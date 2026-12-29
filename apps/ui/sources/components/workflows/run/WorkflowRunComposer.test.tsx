@@ -887,7 +887,7 @@ describe('workflow composer admission', () => {
         expect(onRun).toHaveBeenCalledWith(undefined, roleOverrides);
         expect(home.requestsFor(route).filter(request => request.input && typeof request.input === 'object'
             && 'operation' in request.input && request.input.operation === 'get').map(request => request.input)).toEqual([
-            { operation: 'get', runId: 'own-run' },
+            { operation: 'get', runId: 'own-run', retainedHistory: true },
         ]);
         if (contextual) {
             const { WorkflowRunRoles } = await import('./WorkflowRunRoles');
