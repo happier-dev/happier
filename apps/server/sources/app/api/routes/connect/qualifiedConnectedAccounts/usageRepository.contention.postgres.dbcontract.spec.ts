@@ -9,6 +9,7 @@ import { initEncrypt } from "@/modules/encrypt";
 import { withAuthenticatedTestApp as withAuthenticatedAppHarness } from "@/app/api/testkit/sqliteFastify";
 import type { Fastify } from "@/app/api/types";
 import { QualifiedProviderAccountUsageRecordResponseV4Schema } from "@happier-dev/protocol/connect/qualified-connected-account-projections";
+import { buildConnectedServicesAccountChangeV1 } from "@happier-dev/protocol/changes";
 import { buildProviderAccountUsageMaterialChangesV1 } from "@happier-dev/protocol/changes/providerAccountUsage";
 import { ConnectedServiceQuotaSnapshotV1Schema } from "@happier-dev/protocol/connect/connected-service-schemas";
 import { ProviderAccountUsageDaySummaryBatchFrameV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
@@ -284,7 +285,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("q
     it("commits ordinary usage while another content writer is in domain work and preserves terminal cursors", async () => {
         const { account, payload, headers } = await fixture();
         const before = await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } });
-        const usageChanges = buildProviderAccountUsageMaterialChangesV1(payload.recordId)
+        // The first usage of a source also links it, which open Apps are told once.
+        const usageChanges = [...buildProviderAccountUsageMaterialChangesV1(payload.recordId),
+            buildConnectedServicesAccountChangeV1(payload.source.ref.service)]
             .map(({ kind, entityId }, index) => ({ kind, entityId, cursor: before.seq + index + 1 }));
         const peerCursor = before.seq + usageChanges.length + 1;
         const pending: Promise<unknown>[] = [];
