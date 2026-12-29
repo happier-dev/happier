@@ -221,14 +221,20 @@ for (const failure of ['ready', 'preserved', 'shared', 'first-launch', 'first-sh
           if (failure !== 'rules-conflict') return;
         }
         if (failure === 'ready') {
+          const readCount = artifactReads.length;
+          const migratedEntry = { ...entry('old-session-entry', 'previous-skill'), skillMigrationV1: true };
+          const reopened = await prepareSessionStackSkillMigration({ work: { promptStack: [migratedEntry] } }, { credentials });
+          const readsOnReopen = artifactReads.slice(readCount);
           const readsBeforeStartup = artifactReads.length;
           const preparation = await prepareSessionStackSkillMigration({ work: { promptStack: [
-            entry('skill-first', 'skill'), entry('generic', 'generic'), entry('skill-repeat', 'skill'),
+            migratedEntry, entry('skill-first', 'skill'), entry('generic', 'generic'), entry('skill-repeat', 'skill'),
           ] } }, { credentials });
           expect(preparation).toMatchObject({ status: 'ready', migration: { skillIds: new Set(['skill']) } });
           expect(artifactReads.slice(readsBeforeStartup)).toEqual([
             { projection: 'headers', artifactIds: ['skill', 'generic'] },
           ]);
+          expect(reopened).toEqual({ status: 'ready' });
+          expect(readsOnReopen).toEqual([]);
         }
         const read = await readProjectAccountRows({ credentials, serverId, publication: 'installed' });
         if (failure === 'shared') {
@@ -350,7 +356,14 @@ for (const failure of ['ready', 'preserved', 'shared', 'first-launch', 'first-sh
             expect(selected.skills.items[1]).toMatchObject({ selected: false, reason: 'session_removed',
               decidedBy: { ruleId: 'profile-rule' } });
             const firstSelection = metadata.skillSelectionV1;
+            const readsBeforeReopen = artifactReads.length;
             const repeatedPreparation = await prepareSessionStackSkillMigration(metadata, { credentials });
+            expect(artifactReads.slice(readsBeforeReopen)).toEqual(expect.arrayContaining([
+              { projection: 'headers', artifactIds: expect.arrayContaining(['skill', 'account-skill', 'profile-skill']) },
+            ]));
+            expect(artifactReads.slice(readsBeforeReopen)).not.toContainEqual({
+              projection: 'headers', artifactIds: ['skill', 'generic'],
+            });
             await applyStartupMetadataUpdateToSession({ session: { updateMetadata: updater => { metadata = updater(metadata); } },
               next: createTestMetadata(), mode: 'start', permissionModeOverride: null,
               stackSkillMigration: repeatedPreparation.status === 'ready' ? repeatedPreparation.migration : undefined });
