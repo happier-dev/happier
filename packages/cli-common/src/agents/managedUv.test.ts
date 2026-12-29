@@ -5,6 +5,9 @@ import { tmpdir } from 'node:os';
 import * as tar from 'tar';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { downloadGitHubReleaseAsset } from './downloadGitHubReleaseAsset.js';
+import { installManagedUvAgent, uninstallManagedUvAgent } from './install/managedUvInstall.js';
+import { managedAcpInstallId } from './managedAcpInstallIdentity.js';
+import { resolveAgentCliManagedInstallRootForRuntime } from './managedToolsRoot.js';
 import { ensureManagedUvCommand, managedUvBinPath } from './managedUv.js';
 
 const network = vi.hoisted(() => ({ origin: '' }));
@@ -57,11 +60,18 @@ describe('managed uv acquisition', () => {
     const address = fixture.address(); if (!address || typeof address === 'string') throw new Error('Missing address');
     network.origin = `http://127.0.0.1:${address.port}`;
     const env = { HAPPIER_HOME_DIR: root, PATH: '' };
+    const spec = { id: managedAcpInstallId({ accountId: 'alice', definitionId: 'uv-agent', version: '1.0' }),
+      definitionId: 'uv-agent', title: 'Uv Agent', package: 'agent-package', version: '1.0' };
     try {
-      expect(await ensureManagedUvCommand(env)).toBeNull();
+      await expect(installManagedUvAgent({ spec, env })).rejects.toMatchObject({ errorCode: 'verification-failed' });
       await expect(access(managedUvBinPath(env))).rejects.toMatchObject({ code: 'ENOENT' });
+      const current = join(resolveAgentCliManagedInstallRootForRuntime(spec, { processEnv: env }), 'current');
+      await mkdir(current, { recursive: true });
+      await writeFile(join(current, 'uv.json'), JSON.stringify({ ...spec, kind: 'uv', command: 'agent' }));
+      await expect(uninstallManagedUvAgent(spec, env)).rejects.toMatchObject({ errorCode: 'verification-failed' });
       const controller = new AbortController(); controller.abort();
-      await expect(ensureManagedUvCommand(env, {}, { signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
+      await expect(installManagedUvAgent({ spec, env, signal: controller.signal })).rejects.toBe(controller.signal.reason);
+      await expect(uninstallManagedUvAgent(spec, env, controller.signal)).rejects.toBe(controller.signal.reason);
     } finally { fixture.closeAllConnections(); await new Promise<void>(resolve => fixture.close(() => resolve())); await rm(root, { recursive: true, force: true }); }
   });
 });
