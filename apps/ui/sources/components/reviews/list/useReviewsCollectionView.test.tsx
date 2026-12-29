@@ -9,6 +9,7 @@ import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { sync } from '@/sync/sync';
+import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useReviewsCollectionView, useReviewsSpaceHeader } from './useReviewsCollectionView';
 
@@ -47,7 +48,7 @@ describe('useReviewsCollectionView', () => {
         } finally { await connection.dispose(); }
     });
 
-    it('does not read an unfocused list and reads current rows when focus returns', async () => {
+    it('reads a visible unfocused pane and keeps a covered list quiet until shown again', async () => {
         const serverUrl = 'https://collection-demand.example';
         const serverId = await homes.addHome({ name: 'Collection demand', serverUrl, accountId: 'alice' });
         let reads = 0;
@@ -58,14 +59,24 @@ describe('useReviewsCollectionView', () => {
         } });
         const connection = await restoreServerAccountForTest({ serverUrl, accountId: 'alice', request: homes.request });
         await sync.awaitBootstrapForegroundAcquisition();
-        const hook = await renderHook(({ focused }) => useReviewsCollectionView(focused, false), { initialProps: { focused: false } });
+        let visible = false;
+        const hook = await renderHook(() => useReviewsCollectionView(false, false), {
+            wrapper: ({ children }) => <DestinationInstanceContext.Provider value={{
+                tabId: 'reviews', ref: { kind: 'reviews', params: {} }, pathname: '/reviews',
+                focused: false, visible, isFocused: () => false,
+            }}>{children}</DestinationInstanceContext.Provider>,
+        });
+        async function show(nextVisible: boolean) {
+            visible = nextVisible;
+            await hook.rerender();
+        }
         try {
             expect(reads).toBe(0);
-            await hook.rerender({ focused: true });
+            await show(true);
             await vi.waitFor(() => expect(hook.getCurrent().list.status).toBe('ready'));
             expect(reads).toBe(1);
             expect(hook.getCurrent().items).toEqual([]);
-            await hook.rerender({ focused: false });
+            await show(false);
             cursor = 'new-page';
             await act(async () => {
                 for (let update = 0; update < 6; update++) publishHomeAccountChange(serverId, ['changed-review'], {
@@ -73,7 +84,7 @@ describe('useReviewsCollectionView', () => {
                 });
             });
             expect(reads).toBe(1);
-            await hook.rerender({ focused: true });
+            await show(true);
             await vi.waitFor(() => expect(hook.getCurrent().list.cursor).toBe('new-page'));
             expect(reads).toBe(2);
         } finally { await hook.unmount(); await connection.dispose(); }
