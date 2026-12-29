@@ -9196,7 +9196,7 @@ localTailscale: {
     requesterCredentialDisclosureRequired: "別の人のマシンへの同期の設定や、そこへのサービスの移動はまだ利用できません。何も送信されていません。",
     requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `アカウントに保存した内容は${machine}では開けません。自分のコンピューターで実行してみてください。`,
     requesterReadmissionRequired: "アカウントの認証情報を更新するには、ご自身のデバイスから承認をもう一度リクエストしてください。",
-    dataViewQueryFailed: "データベースでクエリを実行できませんでした。保存済みクエリとその列を確認してください。",
+    dataViewQueryFailed: "データベースがクエリを拒否しました。保存済みクエリとその列、保存済みログインの読み取り権限を確認してください。",
     heartbeatPluginWebhooksDisabled: "この Home ではプラグインの Webhook が無効です。Home の所有者は、Home 設定の「機能」で有効にできます。",
     unsplashNotConfigured: "この Home では Unsplash が設定されていません。",
     /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */

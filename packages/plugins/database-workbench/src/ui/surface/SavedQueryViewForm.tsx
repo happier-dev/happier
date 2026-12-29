@@ -55,7 +55,7 @@ function projectViewReadFailure(error: unknown, t: ReturnType<typeof usePluginTr
   const failure = projectPluginActionRejectionV1(error, t);
   if (failure.status !== 'error') return failure;
   if (failure.code === 'database_engine_error') {
-    const message = t('happier.plugin-ui.state.dataViewQueryFailed', 'The database couldn’t run the query. Check the saved query and its columns.');
+    const message = t('happier.plugin-ui.state.dataViewQueryFailed', 'The database refused the query. Check the saved query, its columns and what the saved login may read.');
     return { ...failure, message, authoredMessage: message };
   }
   if (failure.code !== 'analytics_view_invalid_source_result') return failure;

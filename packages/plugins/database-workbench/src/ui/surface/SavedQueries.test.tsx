@@ -2045,7 +2045,7 @@ describe('saved queries in the Console', () => {
     try {
       externalDatabase.exec('ALTER TABLE report_days RENAME COLUMN day TO renamed_day');
       const broken = await mountSavedView('broken-orders-view', false, false);
-      const reason = 'The database couldn’t run the query. Check the saved query and its columns.';
+      const reason = 'The database refused the query. Check the saved query, its columns and what the saved login may read.';
       expect(broken.payload.failureCode).toBe('database_engine_error');
       expect(await broken.surface.queryByText(reason)).toBeDefined();
       const board = await readBoardDocument();

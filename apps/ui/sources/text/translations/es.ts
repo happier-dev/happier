@@ -8879,7 +8879,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     requesterCredentialDisclosureRequired: "Configurar una sincronización hacia una máquina de otra persona, o mover un servicio a ella, aún no está disponible. No se envió nada.",
     requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `Lo que has guardado en tu cuenta no se puede abrir en ${machine}. Intenta ejecutarlo en tu propio ordenador.`,
     requesterReadmissionRequired: "Vuelve a solicitar la aprobación desde tu dispositivo para actualizar las credenciales de tu cuenta.",
-    dataViewQueryFailed: "La base de datos no pudo ejecutar la consulta. Revisa la consulta guardada y sus columnas.",
+    dataViewQueryFailed: "La base de datos rechazó la consulta. Revisa la consulta guardada, sus columnas y lo que puede leer el acceso guardado.",
     heartbeatPluginWebhooksDisabled: "Los webhooks de los complementos están desactivados en este Home. Un propietario del Home puede activarlos en Funciones, en la configuración del Home.",
     unsplashNotConfigured: "Unsplash no está configurado en este Home.",
     /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */

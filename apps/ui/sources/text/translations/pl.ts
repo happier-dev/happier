@@ -8727,7 +8727,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     requesterCredentialDisclosureRequired: "Konfiguracja synchronizacji z maszyną innej osoby ani przeniesienie na nią usługi nie są jeszcze dostępne. Nic nie zostało wysłane.",
     requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `Tego, co zapisano na Twoim koncie, nie można otworzyć na ${machine}. Spróbuj uruchomić to na swoim komputerze.`,
     requesterReadmissionRequired: "Poproś ponownie o zatwierdzenie ze swojego urządzenia, aby odświeżyć dane uwierzytelniające konta.",
-    dataViewQueryFailed: "Baza danych nie mogła wykonać zapytania. Sprawdź zapisane zapytanie i jego kolumny.",
+    dataViewQueryFailed: "Baza danych odrzuciła zapytanie. Sprawdź zapisane zapytanie, jego kolumny i to, co może odczytać zapisany login.",
     heartbeatPluginWebhooksDisabled: "Webhooki wtyczek są wyłączone w tym Home. Właściciel Home może je włączyć w sekcji Funkcje w ustawieniach Home.",
     unsplashNotConfigured: "Na tym Home nie skonfigurowano usługi Unsplash.",
     /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */

@@ -7722,7 +7722,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         requesterCredentialDisclosureRequired: "尚不支援設定同步到他人的機器，或將服務移到他人的機器。未傳送任何內容。",
         requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `你儲存在帳戶中的內容無法在 ${machine} 上開啟。請試著在自己的電腦上執行。`,
         requesterReadmissionRequired: "請從您的裝置重新請求核准，以更新帳戶憑證。",
-        dataViewQueryFailed: "資料庫無法執行查詢。請檢查已儲存的查詢及其欄位。",
+        dataViewQueryFailed: "資料庫拒絕了查詢。請檢查已儲存的查詢、其欄位以及已儲存的登入可以讀取的內容。",
         heartbeatPluginWebhooksDisabled: "此 Home 已關閉外掛 Webhook。Home 擁有者可以在 Home 設定的「功能」中開啟它們。",
         unsplashNotConfigured: "此 Home 尚未設定 Unsplash。",
         /** The step a Machine refused an encrypted request at (its daemon's envelope admission). */
