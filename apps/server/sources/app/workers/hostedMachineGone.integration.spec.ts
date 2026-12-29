@@ -1242,7 +1242,7 @@ it.each(['start', 'stop', 'silence', 'message', 'renewal'] as const)('records a 
     } finally { await used.worker.stop(); }
 }, 120_000);
 
-it.each(['idle', 'busy'] as const)('puts an unused computer to sleep on time although its renewal lost the connection in between, and leaves one at work on: %s', async kind => {
+it.each(['idle', 'busy'] as const)('suspends an unused computer without restarting it for renewal and renews a busy computer: %s', async kind => {
     const used = await createUsedComputer();
     try {
         await used.worker.stop();
@@ -1266,7 +1266,9 @@ it.each(['idle', 'busy'] as const)('puts an unused computer to sleep on time alt
         };
         const restarted = startHostedPresetWorker({ serverRole: 'all', redisEnabled: false, fetch: used.e2b.request, onError: used.onError });
         try {
-            await vi.waitFor(() => expect(reconnectedAt).toBeGreaterThan(0), { timeout: 4_000 });
+            if (kind === 'busy') {
+                await vi.waitFor(() => expect(reconnectedAt).toBeGreaterThan(0), { timeout: 4_000 });
+            }
             await restarted.settled();
             const states = () => [...used.e2b.sandboxes.values()].map(sandbox => sandbox.state);
             expect(states()).toEqual(['running']);
@@ -1282,6 +1284,7 @@ it.each(['idle', 'busy'] as const)('puts an unused computer to sleep on time alt
                 }, { timeout: 20_000, interval: 50 });
                 expect(Date.now() - since).toBeGreaterThanOrEqual(60_000);
                 expect(Date.now() - since).toBeLessThan(65_000);
+                expect(reconnectedAt).toBe(0);
             }
             expect(used.onError.mock.calls).toEqual([]);
         } finally { await restarted.stop(); }

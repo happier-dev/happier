@@ -55,7 +55,8 @@ function assertLeanPublicShareSelect(
     expect(shareQueries.length, `expected PublicSessionShare.${action} query`).toBeGreaterThanOrEqual(1);
     for (const query of shareQueries) {
         expect(query.select, `PublicSessionShare.${action} must use explicit lean select`).toBeDefined();
-        expect(query.select!.tokenHash).toBeUndefined();
+        // The owner list reads the lookup fingerprint to project the link address revision.
+        expect(query.select!.tokenHash).toBe(action === "findMany" ? true : undefined);
         expect(query.select!.encryptedDataKey).toBeUndefined();
         expect(query.select!.sealedDiscussionKey).toBeUndefined();
     }
@@ -161,7 +162,7 @@ describe('Stored-content public shares lean DB select & dead projection eliminat
             const { publicShare, viewerOrigin } = StoredContentPublicShareCreateResponseV1Schema.parse(created.json());
             const viewerHost = new URL(viewerOrigin).host;
 
-            // 1) GET /v1/public-shares omits binary key columns (tokenHash, encryptedDataKey, sealedDiscussionKey).
+            // 1) GET /v1/public-shares omits the encrypted data and discussion key columns.
             const listCaptured = await observeQueries(() =>
                 app.inject({
                     method: 'GET',
@@ -233,6 +234,8 @@ describe('Stored-content public shares lean DB select & dead projection eliminat
                     nextBeforeSeq: 2,
                 },
             });
+            expect(initialBody).not.toHaveProperty('tokenHash');
+            expect(initialBody).not.toHaveProperty('addressRevision');
             expect('displayProjectionV1' in initialBody.content).toBe(false);
             expect(typeof initialBody.messagesAccessToken).toBe('string');
 
@@ -254,6 +257,8 @@ describe('Stored-content public shares lean DB select & dead projection eliminat
                 expect(query.select).toBeDefined();
                 expect(query.select!.displayProjectionV1).toBeUndefined();
             }
+            expect(pagedRead.result.json()).not.toHaveProperty('tokenHash');
+            expect(pagedRead.result.json()).not.toHaveProperty('addressRevision');
             expect(pagedRead.result.json().content).toMatchObject({
                 kind: 'session',
                 hasMore: false,
@@ -348,12 +353,18 @@ describe('Stored-content public shares lean DB select & dead projection eliminat
                         subject: { kind: 'artifact', id: artifactId },
                         commentMode: 'open',
                         commentVisibility: 'own_and_replies',
+                        addressRevision: expect.any(String),
                     }),
                 ],
             });
 
+            expect(artifactList.result.json().publicShares[0]).not.toHaveProperty('tokenHash');
+
             // Guest opens share and posts a review comment so discussion exists.
-            expect((await app.inject({ method: 'GET', url: `/v1/public-shares/${lookupId}/content`, headers: guestHeaders })).statusCode).toBe(200);
+            const guestView = await app.inject({ method: 'GET', url: `/v1/public-shares/${lookupId}/content`, headers: guestHeaders });
+            expect(guestView.statusCode, guestView.body).toBe(200);
+            expect(guestView.json()).not.toHaveProperty('tokenHash');
+            expect(guestView.json()).not.toHaveProperty('addressRevision');
             const guestCommentRes = await app.inject({
                 method: 'POST',
                 url: `/v1/public-shares/${lookupId}/comments`,

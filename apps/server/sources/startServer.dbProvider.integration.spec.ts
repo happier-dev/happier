@@ -226,7 +226,9 @@ describe("startServer DB provider selection", () => {
             const { interval, price } = products.get(id)!;
             return Response.json({
                 id, is_archived: false, recurring_interval: interval, recurring_interval_count: interval ? 1 : null,
-                metadata: id === bindings.teamSeat ? teamMetadata : {},
+                metadata: id === bindings.teamSeat ? teamMetadata
+                    : id === bindings.supporter.monthly || id === bindings.supporter.once ? { happier_kind: "supporter" }
+                        : interval === "year" ? { happier_kind: "plus", happier_interval: "year" } : {},
                 prices: [{ is_archived: false, price_currency: "usd", ...price }],
             });
         });

@@ -252,8 +252,8 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
         const { DESIGN_WORK_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
         const { createCliArtifactActions } = await import('../../../../cli/src/session/actions/artifactActions');
         const { readDesignWorkDocument } = await import('../../../../../packages/plugins/design/src/ui/designArtifactReads');
-        const { DesignWorkV1Schema, restoreDesignWork } = await import('../../../../../packages/plugins/design/src/artifacts/designWorkV1');
-        const { createDesignLayerHistory, reconcileObservedDesignSaves } = await import('../../../../../packages/plugins/design/src/ui/editor/designLayerHistory');
+        const { DesignWorkV1Schema, deriveObservedDesignLayerUndo, editDesignWorkLayers } = await import('../../../../../packages/plugins/design/src/artifacts/designWorkV1');
+        const { reconcileObservedDesignSaves } = await import('../../../../../packages/plugins/design/src/ui/editor/designLayerHistory');
         const [owner, member] = await Promise.all([createRotatedE2eeAccount({ seed: 70 }), createRotatedE2eeAccount({ seed: 71 })]);
         const team = await db.team.create({ data: { name: 'Design Team', memberships: { create: [
             { accountId: owner.accountId, role: 'owner' }, { accountId: member.accountId, role: 'member' },
@@ -363,22 +363,26 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
                 const firstAgentRevision = await save(memberStore, typedRevision, 'First Agent change', attribution);
                 await save(memberStore, firstAgentRevision, 'Second Agent change', attribution);
                 const latest = await readWork();
-                const history = createDesignLayerHistory<{ bodyVersion: number; work: typeof typed.work }>();
+                type AgentSave = NonNullable<ReturnType<typeof deriveObservedDesignLayerUndo>>;
+                const undoSteps: { bodyVersion: number; step: AgentSave }[] = [];
                 const reconcile = (previous: typeof typed, opened: typeof typed) => reconcileObservedDesignSaves({
                     previous: previous.work, previousBodyVersion: previous.revision.bodyVersion, opened,
                     selfAccountId: member.accountId, readHistoricalWork: readWork, isCurrent: () => true,
-                    recordRestore: (bodyVersion, work) => history.record({ bodyVersion, work }),
+                    recordRestore: () => { throw new Error('Expected an inverse for an Agent text edit'); },
+                    recordAgentEdit: (step, revision) => undoSteps.push({ bodyVersion: revision.bodyVersion - 1, step }),
                     invalidateOverlaps: () => {},
                 });
                 await reconcile(typed, latest);
 
                 let head = latest;
                 for (const previous of [firstAgentRevision, typedRevision]) {
-                    const step = history.peek('undo');
-                    expect(step?.bodyVersion).toBe(previous.bodyVersion);
-                    if (!step) throw new Error('Expected the Agent save to be undoable');
+                    const undo = undoSteps.pop();
+                    expect(undo?.bodyVersion).toBe(previous.bodyVersion);
+                    if (!undo) throw new Error('Expected the Agent save to be undoable');
                     const retained = await readWork(previous);
-                    const restored = restoreDesignWork(head.work, retained.work, head.revision.bodyVersion + 1);
+                    const { frameId, inverse } = undo.step;
+                    const { work: restored } = editDesignWorkLayers(head.work, frameId, inverse, head.revision.bodyVersion + 1);
+                    expect(restored.frames[frameId]?.layerTree).toEqual(retained.work.frames[frameId]?.layerTree);
                     const writeAsOwner = createCliArtifactActions({ store: ownerStore, beforeDelete: async () => {},
                         resolvePublishCaller: async () => null });
                     const result = await writeAsOwner({
@@ -396,10 +400,9 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
                     const restoredForEditor = await memberStore.read(work.artifactId, { prepareRecipients: false });
                     expect(restoredForEditor?.bodySavedBy).toEqual({ kind: 'person', accountId: owner.accountId });
                     expect(restoredForEditor?.provenance?.restoredFromBodyVersion).toBeUndefined();
-                    history.record(step, { direction: 'undo', entry: step });
                     head = await readWork();
                 }
-                expect(history.peek('undo')).toBeUndefined();
+                expect(undoSteps).toHaveLength(0);
                 expect(head.work.frames.desktop?.layerTree?.nodes.label).toMatchObject({ text: 'Typed by the member' });
 
                 const otherAuthor = artifactWriteAttributionFromActionContextV1({
@@ -412,7 +415,7 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
                 const other = await readWork();
                 expect(other.savedBy).toEqual({ kind: 'agent', accountId: owner.accountId });
                 await reconcile(head, other);
-                expect(history.peek('undo')).toBeUndefined();
+                expect(undoSteps).toHaveLength(0);
             });
         } finally { await app.close(); }
     });

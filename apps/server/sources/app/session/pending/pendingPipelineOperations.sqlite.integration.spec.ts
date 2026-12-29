@@ -316,7 +316,8 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
         const dispatched: string[] = [];
         await drainHomeCloudPendingInputs({
             publisher, signal: new AbortController().signal, readPermissionCeiling: () => 'default',
-            modelRef: 'automatic', reportPublicationFailure,
+            readDispatchSelection: async admission => ({ modelRef: 'automatic', sessionSelection: admission?.sessionSelection }),
+            reportPublicationFailure,
             dispatchTurn: async ({ turn, localId }) => {
                 dispatched.push(localId);
                 const mutation = beginMutation(session.id);
