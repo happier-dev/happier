@@ -107,7 +107,12 @@ import { readDefaultsPlacementApprovalReference, readDefaultsProfileApprovalRefe
 const ACCOUNT_ID_FIELD = approvalField('accountId', 'Account ID', { required: true });
 const HOME_ACCOUNT_APPROVAL = { referenceForField: homeAccountApprovalReferenceForField(ACCOUNT_ID_FIELD.path) };
 const TEAM_PROVIDER_KINDS_PATH = 'teamProviderPolicy.allowedTeamProviderKinds';
-const RESET_ALL_PLANS_FIELD = approvalField('resetAll', 'Put every plan limit back to its default', { widget: 'boolean' });
+// The form fields are also the whole approval reading (see `homeDomainActionRow`), so they name what changes.
+const PLANS_EDITOR_FIELDS = [
+  approvalField('changes', 'Changed limits', { widget: 'json', required: true }),
+  approvalField('effectiveAt', 'Starts on', { widget: 'text' }),
+  approvalField('resetAll', 'Put every plan limit back to its default', { widget: 'boolean' }),
+];
 const HOME_POLICY_FIELDS = [
   approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
   approvalField('teamCreationPolicy', 'Team creation policy'),
@@ -370,7 +375,7 @@ function createHomeGovernanceActionSpecs() {
   homeDomainActionRow({
     id: 'home.plans.editor.preview', approval: { result: 'required' },
     title: 'Preview Home Plans changes', description: 'Count affected Accounts and Always-On capacity before Apply.',
-    inputHints: { description: 'Count affected Accounts and Always-On capacity before Apply.', fields: [RESET_ALL_PLANS_FIELD], },
+    inputHints: { description: 'Count affected Accounts and Always-On capacity before Apply.', fields: PLANS_EDITOR_FIELDS, },
     safety: 'safe', sideEffectClass: 'read',
     cliPath: ['home', 'plans', 'editor', 'preview'], path: '/v1/home/plans/editor/preview',
     inputSchema: HomePlansEditorPreviewInputV1Schema, outputSchema: HomePlansEditorPreviewV1Schema,
@@ -378,7 +383,7 @@ function createHomeGovernanceActionSpecs() {
   homeDomainActionRow({
     id: 'home.plans.editor.apply', approval: { result: 'required' },
     title: 'Apply Home Plans changes', description: 'Set live or scheduled Home plan limits with revision safety.',
-    inputHints: { description: 'Save changes to current or scheduled Home plan limits.', fields: [RESET_ALL_PLANS_FIELD], },
+    inputHints: { description: 'Save changes to current or scheduled Home plan limits.', fields: PLANS_EDITOR_FIELDS, },
     safety: 'danger', sideEffectClass: 'write', changesAccount: true,
     cliPath: ['home', 'plans', 'editor', 'apply'], path: '/v1/home/plans/editor/apply',
     inputSchema: HomePlansEditorApplyInputV1Schema, outputSchema: HomePlansEditorReadV1Schema,
