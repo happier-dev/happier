@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { PluginError } from '@happier-dev/plugin-sdk';
-import { readArtifactHistoryAuthorV1, type ArtifactHistoryWriterV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
-import type { ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
+import { readArtifactHistoryAuthorV1, type ArtifactHistoryWriterV1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import { DesignFramePreview, type DesignPanelPreview } from '../designPanelCard.js';
 import { formatDesignDateTime } from '../designIntlCache.js';
 import { refusalText } from '../designMessages.js';

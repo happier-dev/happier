@@ -48,3 +48,5 @@ export type {
 } from '@happier-dev/protocol/registries/registryAssetPackV1';
 export type { CloudDesignPreviewDestinationV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 export { readArtifactRevisionDisplayAuthorV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
+export { ArtifactHistoryWritersV1Schema, readArtifactHistoryAuthorV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
+export type { ArtifactHistoryWriterV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';

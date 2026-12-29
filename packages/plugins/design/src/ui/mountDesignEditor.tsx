@@ -5,7 +5,6 @@
  * appear after the Action acknowledges them. Artifact writes can rebase. Repo writes use the acknowledged checkout
  * basis, and a refused save keeps the draft on screen until the person chooses to refresh from disk.
  */
-import { ArtifactHistoryWritersV1Schema } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
 import type { PluginUiOpenResourceAnchorV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -17,7 +16,7 @@ import { isPluginActionApprovalRequestCreated, SESSION_INPUT_HANDOFF_ACTION_ID_V
 import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 import { classifyAccountActorLabelV1 } from '@happier-dev/plugin-sdk/ui';
 import type { PluginUiContextEnrichmentV1, PluginUiHostApi, PluginUiActionExecutionOptions, RenderContext } from '@happier-dev/plugin-sdk/ui';
-import { ArtifactActionOutputSchemasV1, ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, PublicShareReviewOwnerOpenedCommentsV1Schema,
+import { ArtifactActionOutputSchemasV1, ArtifactHistoryWritersV1Schema, ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, PublicShareReviewOwnerOpenedCommentsV1Schema,
   type ArtifactDocumentV1Schema, type ArtifactRevisionV1, type CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
 import { DiscussionDetailsResultV1Schema, DiscussionParticipantsListResponseV1Schema, DiscussionPostResultV1Schema,
   DiscussionReadResultV1Schema, type DiscussionOpenedMessageV1, type DiscussionReadInputV1 } from '@happier-dev/plugin-sdk/actions';
