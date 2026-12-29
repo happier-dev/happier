@@ -38,7 +38,9 @@ import {
 
 export type ArtifactPublicLinkActionIdV1 = 'artifact.public_link.create' | ArtifactPublicLinkReviewActionIdV1 | 'artifact.public_link.list' | 'artifact.public_link.revoke' | 'artifact.public_link.audit';
 /** Complete link issued by the keyholding host after approved creation; never an HTTP payload. */
-export type ArtifactPublicLinkIssuedV1 = Readonly<{ lookupId: string; secret: string; shareId: string; url: string; audience: 'anonymous' | 'signed_in' }>;
+export type ArtifactPublicLinkIssuedV1 = Readonly<{ lookupId: string; secret: string; shareId: string; url: string; audience: 'anonymous' | 'signed_in';
+  /** What the link opens; a document when absent. */
+  subject?: 'session' }>;
 export type ArtifactPublicLinkReadProjectionV1 = 'headers' | 'body';
 export type ArtifactPublicLinkKeyholdingResourceV1 = ArtifactSharingResourceV1 & Readonly<{
   encryptionMode: 'plain' | 'e2ee'; dataKey: Uint8Array | null;

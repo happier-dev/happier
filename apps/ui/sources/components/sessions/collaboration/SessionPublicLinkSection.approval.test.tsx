@@ -570,6 +570,11 @@ describe('SessionPublicLinkSection deferred approval', () => {
         }>).filter(config => config.chrome?.testID === 'document-issued-link');
         expect(delivered).toHaveLength(1);
         expect(delivered[0]?.props?.audience).toBe('anonymous');
+        const handedOver = delivered[0] as unknown as Readonly<{ component: React.ComponentType<CustomModalInjectedProps>; props: Record<string, unknown> }>;
+        const window = await renderScreen(<handedOver.component {...handedOver.props} onClose={() => {}} setChrome={() => {}} />);
+        // The window says what the link opens: this Session, not a document.
+        expect(window.getTextContent()).toContain('view this Session');
+        expect(window.getTextContent()).not.toContain('document');
         const issuedUrl = delivered[0]?.props?.shareUrl;
         if (typeof issuedUrl !== 'string') throw new Error('Expected private issued-link presentation');
         const approvedUrl = new URL(issuedUrl);

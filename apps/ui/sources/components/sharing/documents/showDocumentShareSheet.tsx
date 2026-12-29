@@ -83,11 +83,12 @@ export function showDesignRepoShareSheet(scope: ServerAccountScope, repo: Design
         title: t('shareSheet.documents.shareTitle', { name: repo.name }), ...(anchor ? { anchor } : {}) });
 }
 
-type IssuedDocumentLink = Readonly<{ shareUrl: string; scope: ServerAccountScope; audience: 'anonymous' | 'signed_in' }>;
+type IssuedDocumentLink = Readonly<{ shareUrl: string; scope: ServerAccountScope; audience: 'anonymous' | 'signed_in';
+    subject?: 'session' }>;
 
 function IssuedDocumentLinkModal(props: CustomModalInjectedProps & IssuedDocumentLink) {
     return <DocumentSignedInLinkSection value disabled onChange={() => {}} shareUrl={props.shareUrl}
-        scope={props.scope} audience={props.audience} idPrefix="" />;
+        scope={props.scope} audience={props.audience} subject={props.subject} idPrefix="" />;
 }
 
 /** Agent replies retain only the release receipt; the answering App receives the capability privately. */

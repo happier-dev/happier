@@ -545,7 +545,7 @@ export async function executeSessionAccessHttpAction(params: SessionAccessReques
                     const publication = SessionPublicLinkCreateActionResultV1Schema.parse(value);
                     if (!publication.url) throw new Error('public_link_publication_unconfirmed');
                     await params.onPublicLinkIssued({ ...issuedPublicLink, shareId: publication.id,
-                        url: publication.url, audience: 'anonymous' });
+                        url: publication.url, audience: 'anonymous', subject: 'session' });
                     return projectSessionPublicLinkCreateActionResultV1(payload, issuedPublicLink,
                         SessionPublicLinkCreateActionInputV1Schema.parse(publicInput).networkOff === true, true);
                 }
