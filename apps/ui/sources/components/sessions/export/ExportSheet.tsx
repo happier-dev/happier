@@ -37,8 +37,6 @@ export type ExportSheetProps = CustomModalInjectedProps &
     /** A batch the opener names (the sessions leaving Happier Cloud); the sheet exports exactly these. */
     sessionIds?: readonly string[] | null;
     initialScope: ScopeKind;
-    /** Sessions on the cloud, when the opener already knows it; turns "everything" progress into a bar. */
-    totalSessions?: number | null;
   }>;
 
 /** What `session.export` returns (its spec's output). */
@@ -163,9 +161,9 @@ export function ExportSheet(props: ExportSheetProps) {
       const controller = new AbortController();
       runRef.current = controller;
       const only = retrySessionIds ?? (scope === 'sessions' ? sessionIds : null);
-      // The bar needs a known end: the named sessions, the opener's count otherwise.
+      // The bar needs a known end: the named sessions.
       const total = isArchive(scope)
-        ? (only?.length ?? props.totalSessions ?? null)
+        ? (only?.length ?? null)
         : null;
       let done = 0;
       setPhase({ kind: 'running', phase: 'reading', done, total });
@@ -246,7 +244,6 @@ export function ExportSheet(props: ExportSheetProps) {
       props.sessionId,
       props.serverId,
       props.expectedAccountId,
-      props.totalSessions,
       scope,
       selectedMessages,
       sessionIds,

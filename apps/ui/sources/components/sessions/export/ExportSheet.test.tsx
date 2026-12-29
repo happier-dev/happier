@@ -496,7 +496,7 @@ describe('ExportSheet', () => {
     homes.answer(serverId, 'GET /v2/sessions', { status: 503, body: { error: 'unavailable' } });
     const { ExportSheet } = await import('./ExportSheet');
     const { t } = await import('@/text');
-    const screen = await renderScreen(<ExportSheet onClose={() => {}} initialScope="everything" serverId={serverId} totalSessions={2} />);
+    const screen = await renderScreen(<ExportSheet onClose={() => {}} initialScope="everything" serverId={serverId} />);
     await screen.pressByTestIdAsync('export-sheet-start');
     await vi.waitFor(() => expect(screen.findByTestId('export-sheet-error')).not.toBeNull(), { timeout: 5_000 });
     expect(screen.findByTestId('export-sheet-error')?.props.children)
