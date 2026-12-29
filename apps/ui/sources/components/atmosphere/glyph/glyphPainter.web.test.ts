@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { GlyphFrame } from '@happier-dev/brand/glyph-scene';
 
-import { paintWebStill } from './glyphPainter.web';
+import { paintWebStill, warmWebGlyphAtlas } from './glyphPainter.web';
 
 type FakeCanvasRecord = {
     canvas: HTMLCanvasElement;
@@ -12,7 +12,7 @@ type FakeCanvasRecord = {
     lastDrawnSource: unknown;
 };
 
-function createFakeDocument() {
+function createFakeDocument(loadFont = async () => {}) {
     const created: FakeCanvasRecord[] = [];
     const makeCanvas = (): HTMLCanvasElement => {
         const record: FakeCanvasRecord = {
@@ -36,6 +36,10 @@ function createFakeDocument() {
                         record.createImageDataCalls++;
                         return { width: w, height: h, data: new Uint8ClampedArray(w * h * 4) };
                     },
+                    fillText() {},
+                    getImageData(_x: number, _y: number, w: number, h: number) {
+                        return { data: new Uint8ClampedArray(w * h * 4).fill(255) };
+                    },
                     putImageData() {},
                     drawImage(this: { globalCompositeOperation: string }, source: unknown) {
                         if (this.globalCompositeOperation === 'copy') record.replacingDrawCalls++;
@@ -58,6 +62,7 @@ function createFakeDocument() {
         return canvas;
     };
     const doc = {
+        fonts: { load: loadFont },
         createElement(tag: string) {
             if (tag !== 'canvas') throw new Error(`Unexpected element: ${tag}`);
             return makeCanvas();
@@ -93,6 +98,20 @@ function makeAtlas(fill = 200) {
     const pixels = new Uint8Array(width * height * 4).fill(fill);
     return { width, height, pixels };
 }
+
+it('paints the Home planet when the preferred web font fails to load', async () => {
+    const env = createFakeDocument(async () => { throw new Error('font download failed'); });
+    vi.stubGlobal('document', env.doc);
+    vi.stubGlobal('getComputedStyle', () => ({ getPropertyValue: () => '' }));
+    try {
+        const frame = makeFrame();
+        const atlas = await warmWebGlyphAtlas(frame.grid, 1);
+        expect(atlas.pixels.some((pixel) => pixel > 0)).toBe(true);
+        const target = env.makeTarget();
+        paintWebStill(target, frame, atlas);
+        expect(env.created.find((entry) => entry.canvas === target)?.drawImageCalls).toBe(1);
+    } finally { vi.unstubAllGlobals(); }
+});
 
 describe('paintWebStill bounded raster cache (B4)', () => {
     it('reuses the composed still canvas on identical Home re-entry instead of re-rasterizing pixels', () => {

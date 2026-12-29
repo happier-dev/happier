@@ -26,7 +26,8 @@ export async function rasterGlyphAtlas(
   dpr: number,
   font: string,
 ): Promise<AtmosphereGlyphAtlas> {
-  await document.fonts.load(`12px ${font}`);
+  // Canvas can still draw the glyphs with the remaining font families if the download fails.
+  await document.fonts.load(`12px ${font}`).catch(() => undefined);
   const cw = Math.max(3, Math.round(spec.w * dpr)),
     ch = Math.max(5, Math.round(spec.h * dpr)),
     gh = spec.h * dpr;
