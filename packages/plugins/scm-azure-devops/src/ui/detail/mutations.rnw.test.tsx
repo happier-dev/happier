@@ -854,7 +854,7 @@ describe('the mounted Azure DevOps review publication', () => {
     await act(async () => detail.controls.press('Publish 1 comment'));
 
     await expect(detail.queryByText(
-      '1 comment is on Azure DevOps. Verdict not published. The review summary was published.',
+      '1 comment was posted to Azure DevOps. Verdict not published. The review summary was published.',
     )).resolves.toBeDefined();
     expect(completedMutations).toBe(1);
   });

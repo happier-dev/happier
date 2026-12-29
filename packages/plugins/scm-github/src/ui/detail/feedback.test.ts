@@ -123,6 +123,7 @@ describe('the GitHub feedback projection', () => {
         webUrl: 'https://github.com/octo-org/example-app/pull/1284#issuecomment-11',
         truncated: false,
         editable: false,
+        deletable: false,
       },
       {
         resource: 'review',

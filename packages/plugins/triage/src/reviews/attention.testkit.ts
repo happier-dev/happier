@@ -10,10 +10,11 @@ import { createReviewSourceContributionV1, REVIEW_ACTIONS_V1 } from './contribut
 /** Exercise the registered source through its admitted targeted-operation boundary. */
 export async function createRegisteredReviewSourceTestkit(actions: PluginServices['actions']): Promise<PluginTestkit> {
   let kit: PluginTestkit;
-  // Keep the real declaration and handlers without loading unrelated collection schemas.
+  // Exercise the real Account operations without the UI renderer.
+  const { surfaces: _surfaces, ...reviews } = createReviewSourceContributionV1();
   const source = definePlugin({ id: 'happier.triage', version: '0.0.0',
     contributionPoints: PLUGIN_TARGETED_CONTRIBUTION_POINT_DEFINITIONS,
-    contributesTo: { 'happier.triage': { sources: { reviews: createReviewSourceContributionV1() } } },
+    contributesTo: { 'happier.triage': { sources: { reviews } } },
     actions: { ...REVIEW_ACTIONS_V1, 'test-read': { title: 'Read admitted Review attention', surfaces: ['cli'], dangerLevel: 'safe',
       inputSchema: TriageReadAttentionInputV1Schema, resultSchema: TriageReadAttentionResultV1Schema,
       run: async (input, context) => context.services.actions.executeAdmittedTargetedOperation(

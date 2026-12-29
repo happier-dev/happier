@@ -192,7 +192,7 @@ describe('registered GitHub task writes at the provider HTTP boundary', () => {
       http: transport.context.services.http, connectedAccounts: transport.context.services.connectedAccounts,
     } });
     try {
-      const place = { id: route, label: route, kindId: 'issue', fields: { scopeId: route } };
+      const place = { id: route, label: route, kindId: 'issue', assigneeDirectoryScopeId: route, fields: { scopeId: route } };
       const expected = { kind: 'page', status: 'complete', places: [place] };
       expect(await plugin.invokeAction('triage/list-github-creation-places', { v: 1, instance, scopeId: 'Octo-Org/Example-App' })).toEqual(expected);
       expect(await plugin.invokeAction('triage/list-github-creation-places', { v: 1, instance, query: route })).toEqual(expected);
