@@ -1868,6 +1868,8 @@ describe('first Account key external auth', () => {
                 accountId: fixture.accountId,
                 sourceMode: 'plain',
             });
+        const createdAt = Date.now();
+        const expiresAt = createdAt + 10 * 60 * 1000;
         mocks.readPending.mockResolvedValue({
             serverMismatch: false,
             value: {
@@ -1879,8 +1881,8 @@ describe('first Account key external auth', () => {
                     requestDigest,
                     requestJson: JSON.stringify(fixture.request),
                     sharedReadersAwaitingEncryption: true,
-                    createdAt: Date.now(),
-                    expiresAt: Date.now() + 10 * 60 * 1000,
+                    createdAt,
+                    expiresAt,
                 },
             },
         });
@@ -1893,8 +1895,8 @@ describe('first Account key external auth', () => {
                 requestDigest,
                 requestJson: JSON.stringify(fixture.request),
                 sharedReadersAwaitingEncryption: true,
-                createdAt: Date.now(),
-                expiresAt: Date.now() + 10 * 60 * 1000,
+                createdAt,
+                expiresAt,
                 pending: 'oauth-pending',
                 migrationSubmissionAttempted: true,
             },

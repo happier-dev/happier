@@ -613,8 +613,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                         finally { root.fill(0); }
                     }
                     key = await createResourceDataKey({ mode: 'e2ee', sealToAccount: { recipient, purpose: 'discussion', dataKey } });
-                } else key = await createResourceDataKey({ mode: 'plain',
-                    ...(account?.encryption ? { encryptDataEncryptionKey: value => account.encryption!.encryptEncryptionKey(value, { suite: 'legacy', purpose: 'discussion' }) } : {}) });
+                } else key = await createResourceDataKey({ mode: 'plain' });
                 const ownerFingerprint = key?.mode === 'e2ee' ? key.recipientFingerprint : undefined;
                 if (!key || (key.mode === 'e2ee' && !taskKey && !retained && !ownerFingerprint)) return failure('discussion_encryption_mode_mismatch');
                 mutationKey = key;

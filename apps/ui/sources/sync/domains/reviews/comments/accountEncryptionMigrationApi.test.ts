@@ -33,7 +33,9 @@ describe('Review Comment Account-encryption inventory API', () => {
             }), { status: 200 }),
         })).rejects.toThrow();
         await expect(fetchReviewCommentAccountEncryptionMigrationInventory({
-            request: async () => new Response('{}', { status: 409 }),
-        })).rejects.toThrow('review_comment_migration_inventory_fetch_failed');
+            request: async () => new Response(JSON.stringify({ error: 'version-mismatch' }), {
+                status: 409, headers: { 'x-request-id': 'review-inventory' },
+            }),
+        })).rejects.toMatchObject({ status: 409, requestId: 'review-inventory' });
     });
 });

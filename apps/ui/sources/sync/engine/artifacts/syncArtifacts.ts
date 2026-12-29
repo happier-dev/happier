@@ -500,9 +500,7 @@ async function prepareArtifactProvenanceWrite(params: Readonly<{
     const seal = initializeKey && !grantInitialization
         ? await sealAccountRecipientDataKey({ dataKey, purpose: 'artifact-provenance', randomBytes: getRandomBytes,
             recipient: params.accountRecipient ?? await readArtifactOwnerSealRecipient(params) }) : undefined;
-    const envelope = cached.provenanceEnvelope ?? seal?.encryptedDataKey
-        ?? (grantInitialization ? undefined
-            : encodeBase64(await requireArtifactEncryption(params.encryption).encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact-provenance' }), 'base64'));
+    const envelope = cached.provenanceEnvelope ?? seal?.encryptedDataKey;
     let ownerEnvelope = envelope;
     let ownerFingerprint = seal?.recipientContentPublicKeyFingerprint;
     let ownEnvelopes: ArtifactProvenanceWrite['ownEnvelopes'];
@@ -2152,14 +2150,15 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
     const capturedTransport = params.request ?? createServerFetchForActiveServer(active);
     const capturedRequest: ServerFetch = params.request ?? ((path, init, options) =>
         capturedTransport(path, init, { includeAuth: false, ...options }));
-    const accountMode = params.accountMode
+    const mode = params.accountMode
         ?? (await fetchAccountEncryptionMode(credentials, { request: params.request, usage: 'identity' })).mode;
 
     const accountId = params.accountId ?? readTokenAccountId(credentials);
     const libraryPurpose = resolveArtifactLibraryItemOwnKeyPurposeV1(rawHeader);
     const personal = !params.owner || params.owner.kind === 'account' && params.owner.accountId === accountId;
-    const accountRecipient = accountMode === 'e2ee'
-        ? await readArtifactOwnerSealRecipient({ ...params, request: capturedRequest, serverId: sourceServerId }) : undefined;
+    const { accountMode, accountRecipient } = mode === 'e2ee'
+        ? { accountMode: mode, accountRecipient: await readArtifactOwnerSealRecipient({ ...params, request: capturedRequest, serverId: sourceServerId }) } as const
+        : { accountMode: mode, accountRecipient: undefined } as const;
     const root = params.artifactId === undefined && accountRecipient?.kind === 'other' && personal && libraryPurpose
         ? await encryption?.copyCurrentAccountContentRoot() : undefined;
     const needsOwnCopy = !!root && params.artifactId === undefined && (params.creationSource !== undefined || !params.idScope && rawHeader.migratedFromV0_2 !== true);
@@ -2208,13 +2207,14 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
                 if (needsOwnCopy || !(error instanceof PairingContentRelinkRequiredError)) throw error;
             }
         }
-        const seal = ownerEnvelope === undefined && accountRecipient ? await sealAccountRecipientDataKey({
-            dataKey: dataEncryptionKey, purpose, randomBytes: getRandomBytes, recipient: accountRecipient,
-        }) : undefined;
-        const encryptedKey = ownerEnvelope ?? seal?.encryptedDataKey
-            ?? encodeBase64(await requireArtifactEncryption(encryption).encryptEncryptionKey(dataEncryptionKey,
-                { suite: 'legacy', purpose }), 'base64');
-        ownerFingerprint ??= seal?.recipientContentPublicKeyFingerprint;
+        let encryptedKey = ownerEnvelope;
+        if (encryptedKey === undefined) {
+            const seal = await sealAccountRecipientDataKey({
+                dataKey: dataEncryptionKey, purpose, randomBytes: getRandomBytes, recipient: accountRecipient,
+            });
+            encryptedKey = seal.encryptedDataKey;
+            ownerFingerprint = seal.recipientContentPublicKeyFingerprint;
+        }
 
         // Remember the key against the envelope the server will report back, so the
         // next list refresh recognises it as unchanged instead of re-opening it.

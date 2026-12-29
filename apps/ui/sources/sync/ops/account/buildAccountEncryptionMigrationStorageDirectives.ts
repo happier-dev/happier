@@ -1043,7 +1043,7 @@ export async function buildAccountEncryptionMigrationStorageDirectives(
         });
         if (params.discussionsInventory) discussions = await buildAccountEncryptionDiscussionsDirective({
             inventory: params.discussionsInventory, fromMode: params.fromMode, toMode: params.toMode,
-            sourceEncryption: params.sourceEncryption, targetEncryption: params.targetEncryption, scope: params.scope, taskDataKeys, artifactDataKeys,
+            sourceEncryption: params.sourceEncryption, scope: params.scope, taskDataKeys, artifactDataKeys,
             readAttachment: params.readDiscussionAttachment, stageAttachment: params.stageDiscussionAttachment,
             reportSharedRecipients: params.reportSharedRecipients,
             targetAccountRecipient: params.targetAccountRecipient,

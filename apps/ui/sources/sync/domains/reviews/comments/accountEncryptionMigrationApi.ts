@@ -3,6 +3,7 @@ import {
     type ReviewCommentAccountEncryptionMigrationInventoryResponseV1,
 } from '@happier-dev/protocol/reviews/comments/content';
 
+import { accountEncryptionMigrationResponseError } from '@/sync/api/account/apiAccountEncryptionMigrate';
 import { serverFetch } from '@/sync/http/client';
 
 export const REVIEW_COMMENT_ACCOUNT_ENCRYPTION_MIGRATION_INVENTORY_PATH =
@@ -27,7 +28,9 @@ export async function fetchReviewCommentAccountEncryptionMigrationInventory(
         { includeAuth: true, retry: 'none' },
     );
     if (!response.ok) {
-        throw new Error('review_comment_migration_inventory_fetch_failed');
+        throw accountEncryptionMigrationResponseError(
+            response.status, await response.json().catch(() => null), response.headers.get('x-request-id') ?? undefined,
+        );
     }
     return ReviewCommentAccountEncryptionMigrationInventoryResponseV1Schema.parse(
         await response.json(),

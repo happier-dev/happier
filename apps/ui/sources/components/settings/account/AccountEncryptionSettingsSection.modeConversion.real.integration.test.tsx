@@ -735,6 +735,35 @@ it('explains an unreachable Home when turning encryption off cannot read Account
     });
 });
 
+it.each([
+    ['Task inventory', 'todos', 403, 'present_user_required', 'settingsActions.reasons.presentUserRequired'],
+    ['Discussion inventory', 'discussions', 403, 'present_user_required', 'settingsActions.reasons.presentUserRequired'],
+    ['managed Preset inventory', 'managed-machine-presets', 403, 'present_user_required', 'settingsActions.reasons.presentUserRequired'],
+    ['Review Comment inventory', 'review-comments', 500, 'internal', 'settingsAccount.encryptionUpdateFailed'],
+    ['plugin storage inventory', 'plugin-records', 403, 'present_user_required', 'settingsActions.reasons.presentUserRequired'],
+] as const)('shows the Home refusal for %s when turning encryption off', async (_label, inventory, status, code, messageKey) => {
+    await withCurrentAccount(async fixture => {
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            const path = `/v1/account/encryption/migrate/${inventory}/inventory`;
+            const requestId = `conversion-${inventory}`;
+            setRuntimeFetch(async (input, init) => {
+                if (new URL(String(input)).pathname !== path) return homeFetch(input, init);
+                return Response.json({ error: code }, { status, headers: { 'x-request-id': requestId } });
+            });
+            try {
+                await toggle(false);
+            } finally {
+                setRuntimeFetch(homeFetch);
+            }
+            expect(alert).toHaveBeenCalledWith(t('common.error'),
+                `${t(messageKey)}\n\n${t('browserDiagnostics.host.devtools.fields.requestId')}: ${requestId}`);
+            expect(migrations).toEqual([]);
+            await expect(fetchAccountEncryptionCurrentness(fixture.credentials, { request: fixture.request }))
+                .resolves.toMatchObject({ mode: 'e2ee' });
+        });
+    });
+});
+
 it('turns encryption off from Settings while a Session receives an Agent message', async () => {
     await withCurrentAccount(async fixture => {
         const { scope, credentials, request } = fixture;

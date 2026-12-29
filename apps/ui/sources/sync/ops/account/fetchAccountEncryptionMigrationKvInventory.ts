@@ -1,6 +1,7 @@
 import { ACCOUNT_JSON_KV_MODE_KEYS, classifyAccountJsonKvKey, classifyAccountJsonKvModeKey, type AccountJsonKvNamespace } from '@happier-dev/protocol/account/accountJsonKv';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { kvBulkGet, kvList, type KvItem } from '@/sync/api/account/apiKv';
+import { accountEncryptionMigrationResponseError } from '@/sync/api/account/apiAccountEncryptionMigrate';
 import type { ServerFetch } from '@/sync/http/client';
 import { assertAccountEncryptionMigrationScopeCurrent, type AccountEncryptionMigrationScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { AccountEncryptionMigrateTodosInventoryResponseSchema, type AccountEncryptionMigrateTodosInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
@@ -22,7 +23,11 @@ export async function fetchAccountEncryptionMigrationKvInventory(params: Readonl
             method: 'GET', headers: { Authorization: `Bearer ${params.credentials.token}` },
         });
         assertAccountEncryptionMigrationScopeCurrent(params.scope);
-        if (!response.ok) throw new AccountEncryptionMigrationKvInventoryUnavailableError();
+        if (!response.ok) {
+            throw accountEncryptionMigrationResponseError(
+                response.status, await response.json().catch(() => null), response.headers.get('x-request-id') ?? undefined,
+            );
+        }
         const inventory = AccountEncryptionMigrateTodosInventoryResponseSchema.parse(await response.json());
         assertAccountEncryptionMigrationScopeCurrent(params.scope);
         const seen = new Set<string>();

@@ -43,9 +43,9 @@ export async function readAccountEncryptionMigrationPluginDataInventory(request:
   const read = async (path: string): Promise<unknown> => {
     const response = await request(path, { signal }, { retry: 'none' });
     if (!response.ok) {
-      throw new HappyError('Plugin data migration inventory is unavailable', false, {
-        status: response.status, kind: 'server', code: 'plugin_data_migration_inventory_unavailable',
-      });
+      throw accountEncryptionMigrationResponseError(
+          response.status, await response.json().catch(() => null), response.headers.get('x-request-id') ?? undefined,
+      );
     }
     return await response.json();
   };
