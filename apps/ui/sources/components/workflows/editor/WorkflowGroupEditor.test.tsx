@@ -50,6 +50,10 @@ function parallelBlock(): ParallelBlock {
                 input: [],
                 result: { kind: 'text' },
             }],
+        }, {
+            id: 'b2',
+            blocks: [{ kind: 'step', id: 'step-b', document: { text: 'Do the other work', references: [], attachments: [] },
+                input: [], result: { kind: 'text' } }],
         }],
     };
 }
@@ -94,12 +98,25 @@ describe('WorkflowGroupEditor conversation disclosure', () => {
         expect(screen.findByTestId('editor-parallel-p1-label')?.props.accessibilityLabel).toBe('workflows.editor.addParallel');
         expect(screen.findByTestId('editor-loop-opaque-loop-label')?.props.accessibilityLabel).toBe('workflows.loop.modeUntil');
     });
-    it('states the shared conversation under the shared default instead of claiming separation', async () => {
+    it('states separate conversations for inherited Agents in two parallel branches', async () => {
         const screen = await renderGroup(false);
+        expect(screen.findByTestId('editor-parallel-p1-separate-conversations')).not.toBeNull();
+        expect(screen.getTextContent()).not.toContain('workflows.conversation.branchesShareAndTakeTurns');
+    });
 
-        expect(screen.findByTestId('editor-parallel-p1-shared-conversation')).not.toBeNull();
-        expect(screen.getTextContent()).toContain('workflows.conversation.branchesShareAndTakeTurns');
-        expect(screen.getTextContent()).not.toContain('workflows.conversation.branchesUseSeparate');
+    it('states the shared conversation for inherited Agents in a sequential item loop', async () => {
+        const { WorkflowLoopOptions } = await import('./WorkflowLoopEditor');
+        const { createWorkflowEditorDraft } = await import('@/sync/domains/workflows/workflowEditorDraft');
+        const loop: Extract<WorkflowBlock, { kind: 'loop' }> = {
+            kind: 'loop', id: 'items', body: parallelBlock().branches[0]!.blocks,
+            repetition: { kind: 'items', items: { kind: 'literal', value: ['first', 'second'] },
+                execution: 'sequential', failurePolicy: 'fail_stop' },
+        };
+        const draft = createWorkflowEditorDraft({ draftId: 'item-conversation', name: 'Review items', blocks: [loop] });
+        const screen = await renderScreen(<WorkflowLoopOptions draft={draft} block={loop} onChange={() => {}} testIDPrefix="editor" />);
+        const summary = screen.findByTestId('editor-loop-items-conversation-row');
+        expect(summary?.findAll(node => node.props.children === 'workflows.conversation.sharedRun').length).toBeGreaterThan(0);
+        expect(screen.getTextContent()).not.toContain('workflows.page.inspector.itemConversation');
     });
 
     it('keeps the separate-conversations statement only where every branch runs fresh', async () => {

@@ -9,6 +9,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { Text } from '@/components/ui/text/Text';
+import { resolveWorkflowBodyConversationSummary } from '@/sync/domains/workflows/workflowAuthoring';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
 
@@ -115,6 +116,7 @@ export function WorkflowLoopOptions(props: Readonly<{
     const { theme } = useUnistyles();
     const idPrefix = `${props.testIDPrefix}-loop-${block.id}`;
     const repetition = block.repetition;
+    const conversation = repetition.kind === 'items' ? resolveWorkflowBodyConversationSummary(draft, block) : null;
     const updateRepetition = (next: (current: WorkflowRepetition) => WorkflowRepetition) => onChange(updateWorkflowBlock(
         draft,
         block.id,
@@ -207,9 +209,14 @@ export function WorkflowLoopOptions(props: Readonly<{
                             />
                         </SectionContentRow>
                     ) : null}
-                    <SectionContentRow testID={`${idPrefix}-conversation-row`}>
-                        <Text style={workflowEditorStyles.groupSummary}>{t('workflows.page.inspector.itemConversation')}</Text>
-                    </SectionContentRow>
+                    {conversation && (
+                        <SectionContentRow testID={`${idPrefix}-conversation-row`}>
+                            <Text style={workflowEditorStyles.groupSummary}>
+                                {t(conversation === 'separate' ? 'workflows.page.inspector.itemConversation'
+                                    : 'workflows.conversation.sharedRun')}
+                            </Text>
+                        </SectionContentRow>
+                    )}
                 </>
             ) : null}
 

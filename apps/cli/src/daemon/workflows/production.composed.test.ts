@@ -4432,6 +4432,70 @@ describe('production workflow coordinator', () => {
     }
   });
 
+  it('routes inherited Agents to separate parallel lane Sessions and one sequential item Session', async () => {
+    const { resolveWorkflowBodyConversationSummary } = await import('../../../../ui/sources/sync/domains/workflows/workflowAuthoring');
+    const parallel = { kind: 'parallel' as const, id: 'lanes', failurePolicy: 'fail_stop' as const,
+      branches: [{ id: 'first', blocks: [{ ...onlyStep, id: 'first-agent' }] },
+        { id: 'second', blocks: [{ ...onlyStep, id: 'second-agent' }] }] };
+    const sequential = { kind: 'loop' as const, id: 'items', repetition: { kind: 'items' as const,
+      items: { kind: 'literal' as const, value: ['first', 'second'] }, execution: 'sequential' as const,
+      failurePolicy: 'fail_stop' as const }, body: [{ ...onlyStep, id: 'item-agent' }] };
+    const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: { agentTarget }, blocks: [parallel, sequential] };
+    const accountCurrentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition,
+      context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+        origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+      admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true } });
+    if (!accepted.ok) throw new Error(accepted.error.code);
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: accepted.snapshot,
+    }));
+    const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+    const sessions = new Map<string, { sessionId: string; machineId: string; directory: string;
+      agentTarget: typeof agentTarget; origin: { kind: 'run_step'; runId: string }; workDepth: number }>();
+    const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId, storage,
+      execution: { ...productionExecution({
+        enqueue: async request => ({ status: 'accepted', localId: deriveWorkflowSessionInputLocalIdV2(request.workflow) }),
+        observe: async ({ sessionId, localId }) => ({ ok: true, sessionId, localId, result: { kind: 'final_text', text: 'done' } }),
+      }),
+        resolveExistingSessionConversation: async ({ sessionId }) => sessions.get(sessionId) ?? null,
+        sessionStartup: async ({ request }) => {
+          if (request.originKind !== 'run_step') throw new Error('expected_workflow_session_origin');
+          const sessionId = `conversation-session-${sessions.size + 1}`;
+          sessions.set(sessionId, { sessionId, machineId, directory: '/repo', agentTarget,
+            origin: { kind: 'run_step', runId: request.originRunId }, workDepth: 1 });
+          return { sessionId };
+        },
+        action: { executor: createActionExecutor(createUnavailableActionTransportDeps()),
+          buildContext: async execution => buildWorkflowActionContext(execution),
+          observeRun: async () => { throw new Error('unexpected child Run'); } } },
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
+      isAcceptedAuthorizationCurrent: async () => true,
+      workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+    });
+    await expect(coordinate({ runId, attempt: 0, expectedRevision: storage.run().revision, acceptedEnvelope, accountCurrentness }))
+      .resolves.toEqual({ state: 'succeeded' });
+    const steps = storage.rows().flatMap(({ index, contentEnvelope }) => {
+      const row = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', envelope: parseWorkflowStoredContentEnvelopeV1(contentEnvelope),
+        binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: index.id,
+          sequence: index.sequence, parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt } });
+      if (row.kind !== 'available' || row.content.execution?.kind !== 'session') return [];
+      return [{ blockId: row.content.invocationPath.blockId, sessionId: row.content.execution.sessionId }];
+    });
+    const lanes = steps.filter(row => row.blockId === 'first-agent' || row.blockId === 'second-agent').map(row => row.sessionId);
+    const items = steps.filter(row => row.blockId === 'item-agent').map(row => row.sessionId);
+    expect(lanes).toHaveLength(2);
+    expect(items).toHaveLength(2);
+    expect(new Set(lanes).size).toBe(2);
+    expect(new Set(items).size).toBe(1);
+    expect(new Set([...lanes, ...items]).size).toBe(3);
+    expect(resolveWorkflowBodyConversationSummary({ defaults: definition.defaults }, parallel)).toBe('separate');
+    expect(resolveWorkflowBodyConversationSummary({ defaults: definition.defaults }, sequential)).toBe('shared');
+  });
+
   it('publishes authored step counts and completed parallel items rather than admission cursors', async () => {
     const authored: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },

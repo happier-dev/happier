@@ -1,3 +1,4 @@
+import { workflowBodyOwnsConversation } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { AnalyticsViewSeriesInputV1Schema } from '@happier-dev/database-protocol/v1';
 import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
@@ -271,26 +272,30 @@ function readWorkflowStepLineage(definition: WorkflowStepLineageSource): (step: 
   return writes;
 }
 
-/**
- * Whether every step in a parallel group genuinely runs in its own conversation.
- *
- * Only a `fresh` conversation creates one: under the shared-Run default (or an
- * explicit continuation) the branches reach the same conversation and take
- * turns in it. The runtime reads the same effective selection this resolves —
- * a step's own override, else the workflow default — so the editor states the
- * separation only where it is actually true.
- */
-export function doWorkflowParallelBranchesUseSeparateConversations(
+/** Summarize only conversation placement shared by the authored body. */
+export function resolveWorkflowBodyConversationSummary(
   draft: Readonly<Pick<WorkflowEditorDraft, 'defaults'>>,
-  parallel: Extract<WorkflowBlock, Readonly<{ kind: 'parallel' }>>,
-): boolean {
-  const steps = parallel.branches.flatMap(
-    (branch) => walkWorkflowBlocks(branch.blocks).filter((block) => block.kind === 'step'),
-  );
-  if (steps.length === 0) return false;
-  return steps.every(
-    (step) => resolveEffectiveWorkflowStepExecution(draft, step).conversation?.kind === 'fresh',
-  );
+  container: Extract<WorkflowBlock, { kind: 'parallel' | 'loop' }>,
+): 'shared' | 'separate' | null {
+  const blocks = walkWorkflowBlocks(container.kind === 'parallel'
+    ? container.branches.flatMap(branch => branch.blocks) : container.body);
+  const steps = blocks.filter(block => block.kind === 'step');
+  if (steps.length === 0) return null;
+  if (steps.every(step => step.execution?.conversation?.kind === 'shared_run')) return 'shared';
+
+  const choices = steps.map(step => resolveEffectiveWorkflowStepExecution(draft, step).conversation?.kind);
+  const inherits = (choice: typeof choices[number]) => choice === undefined || choice === 'shared_run';
+  // A step that explicitly chooses the Run conversation bypasses the inherited body owner.
+  if (steps.some(step => step.execution?.conversation?.kind === 'shared_run')) return null;
+  const ownsConversation = workflowBodyOwnsConversation(container);
+  if (container.kind === 'parallel') {
+    return ownsConversation && choices.every(choice => inherits(choice) || choice === 'fresh') ? 'separate' : null;
+  }
+
+  // The item summary also promises that the steps inside each item share a single conversation.
+  if (!choices.every(inherits)
+    || blocks.some(block => (block.kind === 'parallel' || block.kind === 'loop') && workflowBodyOwnsConversation(block))) return null;
+  return ownsConversation ? 'separate' : 'shared';
 }
 
 /** The Session-authoring fields a step overrode, in the editor's chip order. */

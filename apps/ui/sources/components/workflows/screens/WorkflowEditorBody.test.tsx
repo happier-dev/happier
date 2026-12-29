@@ -2807,12 +2807,7 @@ describe('workflow editor body', () => {
         await continued.unmount();
     });
 
-    /**
-     * Parallel branches get separate conversations only when every step in
-     * them actually runs fresh. Under the shared default they share the Run's
-     * conversation, so the group must not claim otherwise.
-     */
-    it('says parallel branches use separate conversations only when every branch step runs fresh', async () => {
+    it('says parallel branches use separate conversations for inherited and fresh Agents', async () => {
         const harness = await loadHarness();
         const noteId = 'workflow-editor-inspector-parallel-parallel-1-separate-conversations';
         const withParallel = harness.insertWorkflowBlock(buildDraft(harness), {
@@ -2822,7 +2817,7 @@ describe('workflow editor body', () => {
         const shared = await renderBody(harness, { draft: withParallel });
         expect(shared.findByTestId('workflow-editor-parallel-parallel-1')).not.toBeNull();
         await shared.pressByTestIdAsync('workflow-editor-parallel-parallel-1-summary');
-        expect(shared.findByTestId(noteId)).toBeNull();
+        expect(shared.findByTestId(noteId)?.props.children).toBe('workflows.conversation.branchesUseSeparate');
         await shared.unmount();
 
         const freshDraft = harness.setWorkflowDefaultField(withParallel, 'conversation', { kind: 'fresh' });

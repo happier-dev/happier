@@ -6,7 +6,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { Text } from '@/components/ui/text/Text';
-import { doWorkflowParallelBranchesUseSeparateConversations } from '@/sync/domains/workflows/workflowAuthoring';
+import { resolveWorkflowBodyConversationSummary } from '@/sync/domains/workflows/workflowAuthoring';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { resolveWorkflowUnnamedHeading, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { t } from '@/text';
@@ -104,10 +104,7 @@ export function WorkflowGroupOptions(props: Readonly<{
         block.id,
         (current) => (current.kind === 'parallel' ? next(current) : current),
     ));
-    // True only when every step in the group actually runs a fresh
-    // conversation; under the shared default the lanes reach one conversation
-    // and take turns, so the group must not claim otherwise.
-    const separate = doWorkflowParallelBranchesUseSeparateConversations(draft, block);
+    const conversation = resolveWorkflowBodyConversationSummary(draft, block);
 
     return (
         <ItemGroup title={t('workflows.page.inspector.options')}>
@@ -128,17 +125,15 @@ export function WorkflowGroupOptions(props: Readonly<{
                     testID={`${idPrefix}-max-concurrent`}
                 />
             </SectionContentRow>
-            <SectionContentRow testID={`${idPrefix}-conversation-row`}>
-                {separate ? (
-                    <Text testID={`${idPrefix}-separate-conversations`} style={workflowEditorStyles.groupSummary}>
-                        {t('workflows.conversation.branchesUseSeparate')}
+            {conversation && (
+                <SectionContentRow testID={`${idPrefix}-conversation-row`}>
+                    <Text testID={`${idPrefix}-${conversation === 'separate' ? 'separate-conversations' : 'shared-conversation'}`}
+                        style={workflowEditorStyles.groupSummary}>
+                        {t(conversation === 'separate' ? 'workflows.conversation.branchesUseSeparate'
+                            : 'workflows.conversation.branchesShareAndTakeTurns')}
                     </Text>
-                ) : (
-                    <Text testID={`${idPrefix}-shared-conversation`} style={workflowEditorStyles.groupSummary}>
-                        {t('workflows.conversation.branchesShareAndTakeTurns')}
-                    </Text>
-                )}
-            </SectionContentRow>
+                </SectionContentRow>
+            )}
         </ItemGroup>
     );
 }
