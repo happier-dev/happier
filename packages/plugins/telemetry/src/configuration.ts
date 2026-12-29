@@ -5,6 +5,9 @@ import type { createCaptureBackgroundOwner } from './background.js';
 export const CAPTURE_LAUNCH_ENVIRONMENT_ID = 'capture-launch';
 export type CaptureProjectScope = Readonly<{ serverId: string; machineId: string; projectId: string }>;
 export function capturePreferenceKey(scope: CaptureProjectScope): string { return `capture:${JSON.stringify([scope.serverId, scope.machineId, scope.projectId])}`; }
+export function capturePreferenceChangeKey(scope: CaptureProjectScope, accountId: string): string {
+ return JSON.stringify([accountId, capturePreferenceKey(scope)]);
+}
 /** Account-mode and Account admission remain at the SDK storage owner. */
 export async function readCapturePreference(readAccountKv: AccountKvService['get'], scope: CaptureProjectScope): Promise<boolean> {
  const entry = await readAccountKv(capturePreferenceKey(scope));
@@ -25,12 +28,13 @@ export async function readWorktreeCaptureSetup(
  return { ...(enabled === undefined ? {} : { enabled }), ...readLaunchStatus(partition) };
 }
 
-export async function configureCapturePreference(storage: PluginAccountStorageScope | undefined, scope: CaptureProjectScope, enabled: boolean): Promise<void> {
+export async function configureCapturePreference(storage: PluginAccountStorageScope | undefined, scope: CaptureProjectScope, enabled: boolean): Promise<boolean> {
  const account = requireAccountStorage({ services: { storage: { account: storage } } }, { code: 'plugin_service_unavailable', message: 'Capture preferences require Account storage' });
- await account.kv.transaction(async tx => {
+ return await account.kv.transaction(async tx => {
   const entry = await tx.get(capturePreferenceKey(scope));
   const current = entry !== null && !('deleted' in entry) && entry.value === true;
-  if (current === enabled) return;
+  if (current === enabled) return false;
   await tx.set(capturePreferenceKey(scope), enabled, { expectedVersion: entry?.version ?? 'absent' });
+  return true;
  });
 }

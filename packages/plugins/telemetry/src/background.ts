@@ -11,7 +11,7 @@ import { createCaptureRuntime, type CaptureRuntime } from './runtime.js';
 import { captureDatabaseDefinition, type CaptureChangeKind, type CapturePublish } from './store/capture.js';
 import { createClickHouseAnalyticsStore } from './analytics/clickhouseStore.js';
 import { analyticsDatabaseDefinition, createSqliteAnalyticsStore } from './analytics/sqliteStore.js';
-import type { CaptureProjectScope } from './configuration.js';
+import { capturePreferenceChangeKey, type CaptureProjectScope } from './configuration.js';
 import { createDatabaseFindingPublisher, selectWorktreeFindingSubjects } from './telemetry/databaseFindings.js';
 
 export type LocalCaptureInput = Omit<Parameters<typeof bindLocalCapture>[0], 'runtime' | 'onWorktreeTracesCommitted'> & Readonly<{
@@ -268,6 +268,9 @@ export function createCaptureBackgroundOwner() {
     }
    }
    return status;
+  },
+  publishCapturePreferenceChange(scope: CaptureProjectScope, accountId: string): void {
+   publish([capturePreferenceChangeKey(scope, accountId)]);
   },
   /** Stops only the requesting Account's own recordings of this project. */
   async stopProjectCapture(scope: CaptureProjectScope, ownerAccountId: string): Promise<void> {

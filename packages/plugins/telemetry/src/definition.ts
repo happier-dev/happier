@@ -93,7 +93,8 @@ const capture = createCapturePublicActionProducers({
  async configureCapture({ project, enabled }, context) {
   const ownerAccountId = localCaptureOwner(project.machineId, context);
   return { ok: true as const, ...await configureProjectCapture({ project, enabled }, context.services.storage.account,
-   scope => localCaptureBackground.stopProjectCapture(scope, ownerAccountId)) };
+   scope => localCaptureBackground.stopProjectCapture(scope, ownerAccountId),
+   scope => localCaptureBackground.publishCapturePreferenceChange(scope, ownerAccountId)) };
  },
 });
 

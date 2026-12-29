@@ -8,7 +8,7 @@ import { PluginServiceListFieldResourceInputV1Schema, type PluginServiceListFiel
 import * as database from '@happier-dev/database-protocol';
 import { localCaptureBackground, type createCaptureBackgroundOwner } from './background.js';
 import { captureSourcePartition } from './partition.js';
-import { capturePreferenceUnknown, readWorktreeCaptureSetup } from './configuration.js';
+import { capturePreferenceChangeKey, capturePreferenceUnknown, readWorktreeCaptureSetup } from './configuration.js';
 import { requireProductEvents } from './analytics/actions.js';
 import { createCaptureSelectedSourceReaders, type AdmittedCaptureSource } from './actions.js';
 import { telemetryPartition } from './telemetry/assignments.js';
@@ -271,6 +271,8 @@ export function createCaptureResourceRuntime(options: Readonly<{
                 const source = selected.view === 'metrics'
                     ? { kind: 'environment' as const, serverId: selected.input.serverId, environmentId: selected.input.environmentId }
                     : selected.input.source;
+                const setupSource = options.worktreeSetup && follow.kind === 'all-retained-queries' && source.kind === 'worktree'
+                    ? source : undefined;
                 const actionId = selected.view === 'status' ? database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1
                     : database.DATABASE_CAPTURE_LIST_ACTION_BY_VIEW_V1[selected.view];
                 const databaseTarget = selected.view === 'queries' ? selected.input.databaseTarget : undefined;
@@ -286,7 +288,11 @@ export function createCaptureResourceRuntime(options: Readonly<{
                         const selection = follow.kind === 'status' ? undefined : readsRequestEvidence
                             ? { kinds: ['query'] as const, databaseMember: admission.databaseMember, requestEvidence: true as const }
                             : { kinds: listCaptureKinds[follow.input.view], databaseMember: admission.databaseMember };
-                        stop = options.subscribe([admission.partition], () => invalidate?.(), selection);
+                        const partitions = [admission.partition];
+                        if (setupSource && context.requesterAccount && context.accountStorage) {
+                            partitions.push(capturePreferenceChangeKey(setupSource, context.requesterAccount.accountId));
+                        }
+                        stop = options.subscribe(partitions, () => invalidate?.(), selection);
                         return { readers: createCaptureSelectedSourceReaders(admission), admission };
                     });
                 // The host calls observe before its baseline read. Keep the first typed failure for that read.
@@ -301,9 +307,9 @@ export function createCaptureResourceRuntime(options: Readonly<{
                         }
                         if (follow.kind === 'all-retained-queries') {
                             const source = follow.input.input.source;
-                            const readSetup = options.worktreeSetup && source.kind === 'worktree'
+                            const readSetup = setupSource
                                 ? () => {
-                                    const read = (storage: typeof context.accountStorage) => readWorktreeCaptureSetup(storage, source,
+                                    const read = (storage: typeof context.accountStorage) => readWorktreeCaptureSetup(storage, setupSource,
                                         admission.partition, localCaptureBackground.readWorktreeLaunchStatus);
                                     // The page then says nothing about on or off.
                                     return read(context.accountStorage).catch(error => read(capturePreferenceUnknown(error)));
