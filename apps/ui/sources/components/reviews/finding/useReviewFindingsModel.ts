@@ -43,6 +43,7 @@ import { getStorage } from '@/sync/domains/state/storageStore';
 import { openSessionAuthoringAction } from '@/sync/ops/actions/sessionAuthoringActions';
 import { reserveClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { buildReviewFindingTaskDraft, projectReviewFindingRoots } from './reviewFindingRoots';
+import type { FindingReviewers } from '../detail/useFindingReviewers';
 import { useReviewQuestionRuns } from '../detail/useReviewQuestionRuns';
 import { reviewRosterOf, reviewRoundReviewerIdentity, reviewRoundReviewerName } from '../reviewRoundReviewers';
 export { projectReviewFindingRoots } from './reviewFindingRoots';
@@ -157,7 +158,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         rounds?: Parameters<typeof projectReviewFindingRoundStatusV1>[2];
         comments: readonly ReviewCommentV1[] }>;
     /** The opened finding's reviewers, which a finished round doesn't read by itself. */
-    openedReviewers?: Readonly<{ members: readonly Member[]; settledFindingId: string | null; reviewerSessionId: string | null }>;
+    openedReviewers?: FindingReviewers<Member>;
     reviewerCount: number;
     scope: ServerAccountScope | null;
     accountLifetime: ServerAccountScopeLifetime | null;
@@ -606,16 +607,18 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     } : null, [accountLifetime, endedRunByRowId, serverId]);
     const settledFindingId = openedReviewers?.settledFindingId ?? null;
     const reviewerSessionId = openedReviewers?.reviewerSessionId ?? null;
+    const unavailableFollowUp = openedReviewers?.unavailableFollowUp ?? null;
     /** What the opened finding's own row adds: its reviewer's field, or why it can't be asked. */
     const openedConversation = React.useMemo(() => {
         if (settledFindingId === null) return null;
         const sources = openedSourcesByRowId.get(settledFindingId);
         const asked = sources?.map(source => source.member).filter(canFollowUp) ?? [];
         if (sources?.length && asked.length === 0) return null;
+        if (unavailableFollowUp) return { rowId: settledFindingId, askContext: null, followUp: unavailableFollowUp };
         return { rowId: settledFindingId, askContext: askContextOf(asked, settledFindingId), followUp: asked.length > 0 ? followUpOf(asked)
             : reviewerSessionId !== null ? { available: false as const, reason: t('runs.openSession'), session: { sessionId: reviewerSessionId, serverId } }
             : { available: false as const, reason: describeReviewFollowUpFailure('review_follow_up_resume_unavailable') } };
-    }, [askContextOf, canFollowUp, openedSourcesByRowId, reviewerSessionId, serverId, settledFindingId]);
+    }, [askContextOf, canFollowUp, openedSourcesByRowId, reviewerSessionId, serverId, settledFindingId, unavailableFollowUp]);
     const scopeServerId = scope?.serverId;
     const baseRowViews = React.useMemo(() => {
         const reviewContextFor = (comment: ReviewCommentV1 | null | undefined) =>

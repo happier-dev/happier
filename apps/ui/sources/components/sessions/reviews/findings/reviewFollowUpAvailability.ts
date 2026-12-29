@@ -7,7 +7,11 @@ import { t } from '@/text';
 export type ReviewFollowUpAvailability =
     | Readonly<{ available: true }>
     /** `session`: the reviewer worked in this Session, so it is asked there. */
-    | Readonly<{ available: false; reason: string; session?: Readonly<{ sessionId: string; serverId: string | null }> }>;
+    | Readonly<{ available: false; reason: string; session?: Readonly<{ sessionId: string; serverId: string | null }>; retry?: () => void }>;
+
+export function reviewFollowUpMachineUnavailable(retry?: () => void): ReviewFollowUpAvailability {
+    return { available: false, reason: t('session.reviewFindings.questionsMachineUnavailable'), retry };
+}
 
 /**
  * Project the Run lifecycle when available. Older responses and sealed summaries

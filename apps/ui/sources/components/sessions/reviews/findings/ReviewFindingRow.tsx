@@ -37,6 +37,7 @@ import { StructuredFindText } from '@/components/sessions/transcript/structured/
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
 const ReviewFindingBody = React.lazy(() => import('@/components/reviews/finding/ReviewFindingBody')
@@ -371,6 +372,9 @@ export function ReviewFindingPageBody(props: Readonly<React.ComponentProps<typeo
             {props.threadEntries.length > 0 ? <ReviewFindingThreadHistory entries={props.threadEntries} /> : null}
             {followUp !== null && !followUp.available ? followUp.session ? (
                 <OpenReviewerSession rowId={rowId} label={followUp.reason} session={followUp.session} />
+            ) : followUp.retry ? (
+                <SurfaceStateCard testID={`review-finding-ask-unavailable:${rowId}`} kind="unavailable" size="line"
+                    title={followUp.reason} action={{ label: t('common.retry'), onPress: followUp.retry }} />
             ) : (
                 <Text testID={`review-finding-ask-unavailable:${rowId}`} style={styles.note}>{followUp.reason}</Text>
             ) : null}

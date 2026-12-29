@@ -2,17 +2,22 @@ import * as React from 'react';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ReviewArtifactV1, ReviewRunReferenceV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 
+import {
+    reviewFollowUpMachineUnavailable,
+    type ReviewFollowUpAvailability,
+} from '@/components/sessions/reviews/findings/reviewFollowUpAvailability';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ReviewFindingsMember } from '../finding/useReviewFindingsModel';
 import { reviewRoundReviewerName, type reviewRosterOf } from '../reviewRoundReviewers';
 import { useReviewQuestionRuns } from './useReviewQuestionRuns';
 
-export type FindingReviewers = Readonly<{
-    members: readonly ReviewFindingsMember[];
+export type FindingReviewers<Member extends ReviewFindingsMember = ReviewFindingsMember> = Readonly<{
+    members: readonly Member[];
     /** The opened finding once its reviewers have answered, or couldn't be reached. */
     settledFindingId: string | null;
     /** The Session its reviewer worked in, when no reviewer has a Run of its own to ask. */
     reviewerSessionId: string | null;
+    unavailableFollowUp: ReviewFollowUpAvailability | null;
 }>;
 
 /**
@@ -39,12 +44,16 @@ export function useFindingReviewers(params: Readonly<{
         ? [{ kind: 'execution', runId: appearance.runId, machineId: appearance.machineId,
             ...(appearance.sessionId ? { sessionId: appearance.sessionId } : {}) }] : []), [appearances, inOwnSession]);
     const enabled = params.enabled && appearances.length > 0;
-    const { members: read, state } = useReviewQuestionRuns({ runs, accountLifetime: params.accountLifetime, enabled });
+    const { members: read, state, retry } = useReviewQuestionRuns({ runs, accountLifetime: params.accountLifetime, enabled });
     // The finding itself says which reviewer each Run was.
     const members = React.useMemo(() => !round || read.length === 0 ? read : read.map(member => {
         const reviewerId = appearances.find(appearance => appearance.runId === member.runId)?.reviewerId;
         return reviewerId ? { ...member, reviewerLabel: reviewRoundReviewerName(round, reviewerId, roster) } : member;
     }), [appearances, read, roster, round]);
     const settledFindingId = enabled && state.kind !== 'loading' ? finding?.id ?? null : null;
-    return React.useMemo(() => ({ members, settledFindingId, reviewerSessionId }), [members, reviewerSessionId, settledFindingId]);
+    const temporarilyUnavailable = state.kind === 'unavailable' && state.reason === 'temporarily_unavailable';
+    return React.useMemo(() => ({
+        members, settledFindingId, reviewerSessionId,
+        unavailableFollowUp: temporarilyUnavailable ? reviewFollowUpMachineUnavailable(retry) : null,
+    }), [members, reviewerSessionId, retry, settledFindingId, temporarilyUnavailable]);
 }

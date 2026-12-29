@@ -32,7 +32,8 @@ const runRef = { runId, callId: 'call', backendId: 'claude', retentionPolicy: 'r
 
 /** A finished Review its Workflow started from a pull request: its reviewer ran on a computer, in no Session. */
 async function openBackgroundReview(name: string, input: Readonly<{
-  access?: 'owner' | 'view'; unavailable?: boolean; reviewerSessionId?: string;
+  access?: 'owner' | 'view'; detached?: boolean; reviewerSessionId?: string;
+  readError?: () => 'target_unavailable' | undefined;
   previousQuestion?: string; beforeSavingQuestion?: Promise<void>;
 }> = {}, answering = { ended: false }) {
   const reviewId = `ask-${name}`;
@@ -57,7 +58,8 @@ async function openBackgroundReview(name: string, input: Readonly<{
     rpc: request => {
       if (request.method === RPC_METHODS.CAPABILITIES_DESCRIBE) return EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE;
       if (request.method.endsWith(SESSION_RPC_METHODS.EXECUTION_RUN_GET)) {
-        if (input.unavailable) return { ok: false, errorCode: 'execution_run_target_unavailable', error: 'Disconnected' };
+        const errorCode = input.readError?.();
+        if (errorCode) return { ok: false, errorCode, error: errorCode };
         // An older computer answers in the Run and saves nothing with the finding.
         if ((request.payload as { runId?: string }).runId === 'answering-run') return { run: ExecutionRunPublicStateSchema.parse({ ...runRef,
           runId: 'answering-run', sidechainId: 'side', intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'default',
@@ -96,7 +98,8 @@ async function openBackgroundReview(name: string, input: Readonly<{
   const artifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Pull request', isDecrypted: true,
     header: { kind: 'review.v1', v: 1, reviewId, title: 'Pull request' },
     body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: ['first'],
-      reviewerDisplayNames: { first: 'Claude Opus' }, runs: [{ kind: 'workflow', runId: 'workflow-run' }],
+      reviewerDisplayNames: { first: 'Claude Opus' },
+      runs: input.detached ? [{ kind: 'execution', machineId: 'm1', runId }] : [{ kind: 'workflow', runId: 'workflow-run' }],
       reviewerQuestionSummaries: [{ reviewerId: 'first', runRef, questions: [], assumptions: [] }] }] }),
     ownerAccountId: 'alice', access: input.access ?? 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1,
     seq: 1, createdAt: 1, updatedAt: 1 } satisfies DecryptedArtifact;
@@ -183,8 +186,12 @@ it('stops waiting when the answering Run ended and nothing was saved, and leads 
   } finally { await screen.unmount(); }
 });
 
-it('says why a finding\'s reviewer can\'t be asked, and reads no reviewer before a finding is opened', async () => {
-  const review = await openBackgroundReview('unreachable', { unavailable: true });
+it('retries a saved finding’s reviewer after the computer becomes reachable', async () => {
+  let reachable = false;
+  const review = await openBackgroundReview('unreachable', {
+    detached: true,
+    readError: () => reachable ? undefined : 'target_unavailable',
+  });
   const list = await review.open(false);
   try {
     await vi.waitFor(() => expect(list.getTextContent()).toContain(finding.title));
@@ -193,8 +200,15 @@ it('says why a finding\'s reviewer can\'t be asked, and reads no reviewer before
   const opened = await review.open();
   try {
     await vi.waitFor(() => expect(opened.findByTestId(`review-finding-ask-unavailable:${review.root.id}`)).not.toBeNull());
-    expect(opened.getTextContent()).toContain(t('runPage.review.followUpUnavailable.resumeUnavailable'));
+    const retry = opened.findByTestId(`review-finding-ask-unavailable:${review.root.id}-action`);
+    expect(retry).not.toBeNull();
+    expect(opened.getTextContent()).toContain(t('session.reviewFindings.questionsMachineUnavailable'));
+    expect(opened.getTextContent()).not.toContain(t('runPage.review.followUpUnavailable.resumeUnavailable'));
     expect(opened.findByTestId(`review-finding-ask-field:${review.root.id}`)).toBeNull();
+    reachable = true;
+    await act(async () => { retry!.props.onPress(); });
+    await vi.waitFor(() => expect(opened.findByTestId(`review-finding-ask-field:${review.root.id}`)).not.toBeNull());
+    expect(opened.findByTestId(`review-finding-ask-unavailable:${review.root.id}`)).toBeNull();
   } finally { await opened.unmount(); }
 });
 
