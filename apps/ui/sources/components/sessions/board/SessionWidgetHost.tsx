@@ -60,7 +60,7 @@ import { useAppShellPluginUiProjectionCurrentness } from '@/components/appShell/
 import { resolveWidgetInstanceTitle } from '@/components/widgets/widgetCatalog';
 import { resolveBoardWidgetProvenance } from '@/components/widgets/boardWidgetProvenance';
 import type { SessionPluginRuntimeState } from '@/components/sessions/plugins/useSessionPluginRuntime';
-import type { SessionBoardHostActionBinding } from './sessionBoardHostActions';
+import { resolveSessionBoardActionAudience, type SessionBoardHostActionBinding } from './sessionBoardHostActions';
 import {
     resolveSessionBoardItemMark,
     resolveSessionBoardItemPresentation,
@@ -447,6 +447,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
 
     const fromAnotherPerson = state.kind === 'ready' && state.item.fromAnotherPerson === true;
     const sessionOwned = useSessionOwnedByViewer(props.sessionId, boardSurface.scope?.serverId);
+    const boardActionContentWrittenByViewer = resolveSessionBoardActionAudience(props.item, sessionOwned) === 'viewer' ? true : undefined;
     const inputs = useWidgetInputsEditor({
         instance: widgetInstance,
         candidate: widgetDescriptor,
@@ -833,6 +834,7 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
                         // Presentation-only native height revisions do not change this configured executable.
                         recordRevision={widgetRecordRevision}
                         othersCanWrite={fromAnotherPerson}
+                        boardActionContentWrittenByViewer={state.item.source.instance.definition.kind === 'inline' ? boardActionContentWrittenByViewer : undefined}
                         // The embedded plugin presentation describes the actual
                         // host composition, not persisted outer card chrome.
                         presentation={embeddedPresentation}
@@ -862,7 +864,8 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
                             requestedCapabilities={state.item.source.requestedCapabilities}
                             {...(state.item.input === undefined ? {} : { input: state.item.input })}
                             target={hostedHtmlTarget}
-                            contentFromAnotherPerson={state.item.fromAnotherPerson === true}
+                            contentFromAnotherPerson={fromAnotherPerson}
+                            boardActionContentWrittenByViewer={boardActionContentWrittenByViewer}
                             runtime={props.callerHostedHtmlRuntime}
                             onIntrinsicHeightChange={onReportIntrinsicHeight}
                             testID={`${testID}-hosted-html`}

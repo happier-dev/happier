@@ -135,6 +135,8 @@ export function createSessionCallerHostedHtmlRequestController(input: Readonly<{
     isSessionOwned?: () => boolean;
     /** Host-admitted fact that someone other than the viewer owns the surface this HTML comes from. */
     isContentForeign?: () => boolean;
+    /** The Board host already classified this item's Action as the viewer's own. */
+    boardActionContentWrittenByViewer?: true;
     readActionsSettings?: (signal?: AbortSignal) => Promise<ActionsSettingsV1>;
     pluginTarget: CurrentCallerHostedHtmlPluginTarget | null;
     surfaceTarget?: PluginUiHostApiSurfaceTargetV1;
@@ -163,6 +165,7 @@ export function createSessionCallerHostedHtmlRequestController(input: Readonly<{
     const callerContext = () => input.isContentForeign?.() === true
         || input.sessionId !== undefined && input.isSessionOwned?.() !== true
         ? { callerSurface: 'foreign_session_html' as const } : {};
+    const actionCallerContext = () => input.boardActionContentWrittenByViewer ? {} : callerContext();
     const readSettings = async (signal?: AbortSignal) => {
         const settings = await input.readActionsSettings?.(signal) ?? { v: 1 as const, actions: {} };
         return settings;
@@ -230,7 +233,7 @@ export function createSessionCallerHostedHtmlRequestController(input: Readonly<{
                     ...(input.sessionId ? { defaultSessionId: input.sessionId } : {}),
                     actionRequestId: request.requestId,
                     surface: 'ui',
-                    ...callerContext(),
+                    ...actionCallerContext(),
                     // Caller-authored HTML is executable automation, not a
                     // host-observed present-user gesture. Stamp this at the
                     // bridge so the shared Action policy keeps its dangerous
@@ -266,7 +269,7 @@ export function createSessionCallerHostedHtmlRequestController(input: Readonly<{
                 invocationSurface: 'ui',
                 hostAction: { execute: input.executeHostAction, context: {
                     serverId: input.serverId, serverIdentityId: input.serverIdentityId, runtimeAccountId: input.accountId,
-                    authority: 'account_automation', surface: 'ui', actionsSettings: settings, ...callerContext(),
+                    authority: 'account_automation', surface: 'ui', actionsSettings: settings, ...actionCallerContext(),
                 } },
                 isContributedActionAvailable: target.isCurrent,
                 isCurrent: () => isCurrent() && target.isCurrent(),

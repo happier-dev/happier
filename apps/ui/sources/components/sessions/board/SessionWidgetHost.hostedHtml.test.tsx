@@ -9,9 +9,13 @@ import type {
     PluginHostedWebBridgeEnvelopeV1,
 } from '@happier-dev/protocol/plugins/ui';
 
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import type { RuntimeActionExecute } from '@happier-dev/protocol/actions/executor/types';
+
 import type { CallerHostedHtmlRuntime } from '@/components/ui/surfaces/hostedHtml/HostedHtmlSurfaceAdapter';
 import { loadPluginUiHostSupport } from '@/components/plugins/hostApi/loadPluginUiHostSupport';
 import { createSessionFixture, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createActionExecutorBoundaryFixture, createUiActionExecutorBoundary } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { storage } from '@/sync/domains/state/storage';
 import { createSessionCallerHostedHtmlRequestController } from '@/components/ui/surfaces/hostedHtml/sessionCallerHostedHtmlRequestController';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -70,7 +74,11 @@ const item = {
     },
 } satisfies SessionBoardItemProjection;
 
-function runtime(sessionId = 'session-1', serverIdentityId = 'server-identity-a'): CallerHostedHtmlRuntime {
+function runtime(
+    sessionId = 'session-1',
+    serverIdentityId = 'server-identity-a',
+    executeHostAction = createFrontDoorActionExecute(),
+): CallerHostedHtmlRuntime {
     return {
         serverIdentityId,
         accountId: 'account-a',
@@ -80,9 +88,12 @@ function runtime(sessionId = 'session-1', serverIdentityId = 'server-identity-a'
         // runtime ceiling. The caller manifest must still expose only its exact
         // reviewed request.
         admittedHostMethods: ['context', 'watchContext', 'executeAction', 'notify', 'readClipboard'],
-        createRequestController: publishResourceEvent => createSessionCallerHostedHtmlRequestController({
+        createRequestController: (publishResourceEvent, mount) => createSessionCallerHostedHtmlRequestController({
             sessionId, serverId: 'home-a', serverIdentityId, accountId: 'account-a',
-            executeHostAction: createFrontDoorActionExecute(),
+            executeHostAction,
+            boardActionContentWrittenByViewer: mount?.boardActionContentWrittenByViewer,
+            isSessionOwned: () => storage.getState().sessions[sessionId]?.access?.role === 'owner',
+            isContentForeign: () => mount?.contentFromAnotherPerson === true,
             isAccountCurrent: () => storage.getState().profileScope?.accountId === 'account-a',
             isSessionCurrent: () => storage.getState().sessions[sessionId]?.access?.capabilities.readTranscript === true,
             pluginTarget: null, publishResourceEvent, notify: () => {},
@@ -167,6 +178,40 @@ describe('SessionWidgetHost caller-authored hosted HTML', () => {
         state.openedExternalUrls = [];
         storage.setState({ profileScope: { serverId: 'home-a', accountId: 'account-a' } });
         storage.getState().applySessions([createSessionFixture({ id: 'session-1', serverId: 'home-a' })]);
+    });
+
+    it.each([
+        ['view', true, true],
+        ['view', undefined, false],
+        ['owner', true, false],
+    ] as const)('applies the HTML button policy for %s access (viewer attribution: %s)', async (accessLevel, contentWrittenByViewer, runs) => {
+        storage.getState().applySessions([createSessionFixture({ id: 'session-1', serverId: 'home-a', accessLevel })]);
+        const actions = ActionsSettingsV1Schema.parse({ v: 1, actions: {},
+            approvalWaivedSurfaces: { 'browser.reload': ['ui'] },
+            callerSurfacePolicies: { foreign_session_html: { 'browser.reload': 'ask_first' } } });
+        const ran = vi.fn<RuntimeActionExecute>(async () => ({ v: 1, status: 'dispatched', commandId: 'widget-reload', adapterKind: 'localPreview', events: [] }));
+        const asked = vi.fn(async () => ({ artifactId: 'widget-approval' }));
+        const execute = createFrontDoorActionExecute(createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
+            readActionsSettings: () => actions, isApprovalExecutionOriginCurrent: async () => true,
+            runtimeActionExecute: ran, approvalsCreate: asked,
+        }), 'account-a', actions));
+        const renderedItem = { ...item, ...(contentWrittenByViewer ? { contentWrittenByViewer } : {}), state: { kind: 'ready',
+            item: { ...item.state.item, fromAnotherPerson: true, source: { ...item.state.item.source,
+                requestedCapabilities: { ...item.state.item.source.requestedCapabilities, actions: ['browser.reload'] } } } } } satisfies SessionBoardItemProjection;
+        const screen = await renderScreen(<SessionWidgetHost sessionId="session-1" item={renderedItem}
+            host="details" density="full" canEdit callerHostedHtmlRuntime={runtime('session-1', 'server-identity-a', execute)}
+            resolveSourceAvailability={() => ({ kind: 'available' })} />);
+        await awaitHostedBodies(screen);
+        const bridge = readFrameBridge(state.frames.at(-1)!);
+        await bridge.onMessage({ version: 1, identity: bridge.identity, sequence: 1, kind: 'ready', payload: { ready: true } });
+        await bridge.onMessage({ version: 1, identity: bridge.identity, sequence: 2, kind: 'hostApi',
+            payload: { wireVersion: 1, kind: 'negotiate', identity: bridge.identity, apiRange: '^1.0.0' } });
+        const response = await bridge.onMessage({ version: 1, identity: bridge.identity, sequence: 3, kind: 'hostApi',
+            payload: { wireVersion: 1, kind: 'request', identity: bridge.identity, requestId: 'reload', method: 'executeAction',
+                payload: { action: 'browser.reload', input: { browserSessionId: 'mounted-session', viewId: 'mounted-view',
+                    kind: 'reload', commandId: 'widget-reload' } } } });
+        expect({ ran: ran.mock.calls.length, asked: asked.mock.calls.length }, JSON.stringify(response))
+            .toEqual(runs ? { ran: 1, asked: 0 } : { ran: 0, asked: 1 });
     });
 
     it('gives an expanded caller frame its semantic room, then follows long intrinsic content without a card cap', async () => {

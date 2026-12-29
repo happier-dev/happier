@@ -62,7 +62,7 @@ function companionController(): SessionCompanionController {
 
 /** The same Board item with one button, shown to one person at one of its three places. */
 async function show(placement: Placement, input: Readonly<{
-    level: 'owner' | 'view'; settings: ActionsSettingsV1; fromAnotherPerson?: true; answersNo?: true; measurementOnly?: boolean;
+    level: 'owner' | 'view'; settings: ActionsSettingsV1; fromAnotherPerson?: true; contentWrittenByViewer?: true; answersNo?: true; measurementOnly?: boolean;
 }>) {
     const item = SessionSurfaceItemV1Schema.parse({ v: 1, title: 'Preview', frame: 'card', height: { mode: 'auto', fallback: 'regular' },
         ...(placement === 'reply' ? { destination: 'transcript' } : {}),
@@ -70,10 +70,11 @@ async function show(placement: Placement, input: Readonly<{
         source: { kind: 'declarative', document: { version: 1, root: { kind: 'action', hostAction: 'browser.reload', label: 'Reload',
             input: { browserSessionId: 'mounted-session', viewId: 'mounted-view', kind: 'reload', commandId: 'board-reload' } } } } });
     const owner = input.level === 'owner';
+    const writer = input.contentWrittenByViewer ? { contentWrittenByViewer: true as const } : {};
     const fixture = createSessionSystemRecordHttpFixture({ sessionId: 'session-1',
-        records: [SessionSystemRecordStoredSchema.parse({ id: 'item-record',
+        records: [{ ...SessionSystemRecordStoredSchema.parse({ id: 'item-record',
             address: { owner: 'host', namespace: 'surface', kind: 'item.v1', localId: 'item-1' }, content: { t: 'plain', v: item }, revision,
-            createdAt: '2026-10-10T00:00:00.000Z', updatedAt: '2026-10-10T00:00:00.000Z' })],
+            createdAt: '2026-10-10T00:00:00.000Z', updatedAt: '2026-10-10T00:00:00.000Z' }), ...writer }],
         effectiveAccess: SessionEffectiveAccessV1Schema.parse({ v: 1, level: input.level,
             sources: [owner ? { kind: 'owner' } : { kind: 'direct', shareId: 'reader-grant' }],
             capabilities: projectSessionAccessCapabilitiesV1({ owner, grants: owner ? [] : [{ accessLevel: 'view', canApprovePermissions: false }] }) }) });
@@ -93,7 +94,7 @@ async function show(placement: Placement, input: Readonly<{
     const snapshot: SessionBoardSnapshot = projectSessionBoard({
         layout: { revision: 'layout-1', outcome: { status: 'ready', value: { v: 1,
             tabs: [{ id: 'overview', title: 'Overview', items: [{ itemId: 'item-1', width: 'medium' }] }] } } },
-        items: new Map([['item-1', { revision, outcome: { status: 'ready' as const, value: item } }]]),
+        items: new Map([['item-1', { revision, ...writer, outcome: { status: 'ready' as const, value: item } }]]),
         capabilities: { readTranscript: true, editSessionRecords: owner }, freshness: 'fresh', reachability: 'reachable', loading: 'idle', incomplete: false });
     const binding = { status: 'ready' as const, snapshot, refresh: () => undefined };
     const actions = unavailableSessionBoardActions;
@@ -161,7 +162,7 @@ describe.each(placements)('a Session Board button shown in the %s', placement =>
 
     it('asks the owner before a button that another person wrote', async () => {
         const askAgents = own({ approvalRequiredSurfaces: ['agent'] });
-        const theirs = await show(placement, { level: 'owner', settings: askAgents, fromAnotherPerson: true });
+        const theirs = await show(placement, { level: 'owner', settings: askAgents, fromAnotherPerson: true, contentWrittenByViewer: true });
         expect(await theirs.press()).toEqual({ ran: 1, asked: 0, said: [] });
         expect(theirs.confirmed).toHaveBeenCalledOnce();
     });
@@ -171,6 +172,17 @@ describe.each(placements)('a Session Board button shown in the %s', placement =>
         const outcome = await press();
         expect(outcome).toMatchObject({ ran: 0, asked: 0 });
         expect(outcome.said).toHaveLength(1);
+    });
+
+    it('runs the viewer’s own button on a shared Session Board', async () => {
+        const { press } = await show(placement, { level: 'view', settings: viewing('off'), fromAnotherPerson: true,
+            contentWrittenByViewer: true });
+        expect(await press()).toEqual({ ran: 1, asked: 0, said: [] });
+    });
+
+    it.each([undefined, true] as const)('asks on a shared Session with no viewer attribution (person marker: %s)', async fromAnotherPerson => {
+        const { press } = await show(placement, { level: 'view', settings: viewing('ask_first'), fromAnotherPerson });
+        expect(await press()).toEqual({ ran: 0, asked: 1, said: [sent()] });
     });
 
     it('asks a viewer who chose to be asked, and says so', async () => {

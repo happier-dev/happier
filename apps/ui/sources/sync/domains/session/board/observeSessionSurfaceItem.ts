@@ -29,6 +29,7 @@ export function readRetainedSessionSurfaceItem(options: Pick<SessionSystemRecord
     const outcome = snapshot.data && options.repository.readOpenedSurfaceItem(snapshot.data, options.readContentContext());
     if (!outcome || !snapshot.data) return null;
     return { status: 'ready', item: { itemId: options.itemId, revision: snapshot.data.revision,
+        ...(snapshot.data.contentWrittenByViewer ? { contentWrittenByViewer: snapshot.data.contentWrittenByViewer } : {}),
         state: deriveSessionBoardItemState({ revision: snapshot.data.revision, outcome }, { complete: false }) },
         freshness: snapshot.freshness, reachability: snapshot.reachability, loading: snapshot.loading };
 }
@@ -67,9 +68,11 @@ export function observeSessionSurfaceItem(options: SessionSystemRecordObservatio
             if (!isCurrent()) return;
             const item: SessionBoardItemProjection = {
                 itemId: options.itemId, revision: next.data?.revision ?? null,
+                ...(next.data?.contentWrittenByViewer ? { contentWrittenByViewer: next.data.contentWrittenByViewer } : {}),
                 state: deriveSessionBoardItemState(outcome && next.data ? { revision: next.data.revision, outcome } : undefined, { complete: false }),
             };
             const retained = previous?.item.revision === item.revision && previous.item.state.kind === item.state.kind
+                && previous.item.contentWrittenByViewer === item.contentWrittenByViewer
                 && (item.state.kind !== 'ready' || (previous.item.state.kind === 'ready' && previous.item.state.item === item.state.item))
                 && (item.state.kind !== 'unopenable' || (previous.item.state.kind === 'unopenable' && previous.item.state.reason === item.state.reason))
                 && (item.state.kind !== 'unsupported' || (previous.item.state.kind === 'unsupported' && previous.item.state.version === item.state.version))

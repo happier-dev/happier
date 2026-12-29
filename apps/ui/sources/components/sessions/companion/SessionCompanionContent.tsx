@@ -283,10 +283,7 @@ export const SessionCompanionContent = React.memo(function SessionCompanionConte
         serverId: props.serverId ?? null,
         sessionId: props.session.id,
         enabled: board?.reachability === 'reachable',
-        isFromAnotherPerson: itemId => {
-            const state = boardItemsById?.get(itemId)?.state;
-            return state?.kind === 'ready' && state.item.fromAnotherPerson === true;
-        },
+        readItem: itemId => boardItemsById?.get(itemId),
     });
     const items = React.useMemo(() => resolveSessionCompanionContentItems({
         refs: controller.preference.items,

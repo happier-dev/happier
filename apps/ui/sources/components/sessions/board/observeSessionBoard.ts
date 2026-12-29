@@ -137,6 +137,7 @@ export function observeSessionBoard(options: SessionBoardObservationOptions): ()
                         context: authority.contentContext, decode: value => decode(SessionBoardLayoutV1StoredSchema, value) }) };
                 } else if (record.address.kind === 'item.v1') {
                     items.set(record.address.localId, { revision: record.revision,
+                        ...(record.contentWrittenByViewer ? { contentWrittenByViewer: record.contentWrittenByViewer } : {}),
                         outcome: await options.repository.openSurfaceItem(record, authority.contentContext) });
                 }
             }

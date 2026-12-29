@@ -74,7 +74,13 @@ export type CallerHostedHtmlRuntime = Readonly<{
     admittedHostMethods: readonly PluginUiHostMethodV1[];
     createRequestController: (
         publishResourceEvent: (event: PluginUiResourceSubscriptionEventV1) => void,
-        mount?: Readonly<{ mountInstanceKey: string; input?: PluginUiLaunchInputV1; target?: PluginSurfaceTarget; contentFromAnotherPerson?: boolean }>,
+        mount?: Readonly<{
+            mountInstanceKey: string;
+            input?: PluginUiLaunchInputV1;
+            target?: PluginSurfaceTarget;
+            contentFromAnotherPerson?: boolean;
+            boardActionContentWrittenByViewer?: true;
+        }>,
     ) => SessionCallerHostedHtmlRequestController;
     lifetime: Readonly<{
         isCurrent: () => boolean;
@@ -98,6 +104,7 @@ type CallerHostedHtmlSurfaceProps = Readonly<{
     target: PluginSurfaceTarget;
     /** The mounting host's fact about this record: another person than the viewer wrote this HTML. */
     contentFromAnotherPerson?: boolean;
+    boardActionContentWrittenByViewer?: true;
     runtime: CallerHostedHtmlRuntime;
     onIntrinsicHeightChange?: (height: number) => void;
     testID: string;
@@ -215,15 +222,16 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
         const height = heightReporter.readPublishedHeight();
         if (height !== null && mount.isCurrent()) props.onIntrinsicHeightChange?.(height);
     }, [heightReporter, mount.isCurrent, props.onIntrinsicHeightChange]);
+    const { boardActionContentWrittenByViewer, contentFromAnotherPerson } = props;
     const createRequestController = props.runtime.createRequestController;
     const requestController = React.useMemo(
         () => frameIdentity === null
             ? null
             : createRequestController(
                 (event) => { bridgeRef.current?.publishResourceSubscriptionEvent(event); },
-                { mountInstanceKey: frameIdentity.instanceId, input: launchInput, target, contentFromAnotherPerson: props.contentFromAnotherPerson },
+                { mountInstanceKey: frameIdentity.instanceId, input: launchInput, target, contentFromAnotherPerson, boardActionContentWrittenByViewer },
             ),
-        [createRequestController, frameIdentity, launchInput, props.contentFromAnotherPerson],
+        [createRequestController, frameIdentity, launchInput, contentFromAnotherPerson, boardActionContentWrittenByViewer],
     );
     React.useLayoutEffect(() => { requestController?.updateSurfaceTarget?.(target); }, [requestController, target]);
     const authorizeRequest = React.useCallback((request: CallerHostedHtmlHostApiRequest): boolean => {

@@ -118,6 +118,7 @@ export function useSessionCallerHostedHtmlRuntime(
                 isSessionCurrent: () => sessionCurrentRef.current,
                 isSessionOwned: () => sessionOwnedRef.current,
                 isContentForeign: () => contentForeignRef.current || mount?.contentFromAnotherPerson === true,
+                boardActionContentWrittenByViewer: mount?.boardActionContentWrittenByViewer,
                 readActionsSettings: async signal => {
                     signal?.throwIfAborted();
                     const state = storage.getState();

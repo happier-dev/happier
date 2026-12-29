@@ -149,7 +149,7 @@ function MountedSessionBoardReference(props: Readonly<{
     const resolveActionBinding = useSessionBoardHostActionBindings({
         ...address,
         enabled: binding.status !== 'unavailable' && binding.reachability === 'reachable',
-        isFromAnotherPerson: () => readyItem?.fromAnotherPerson === true,
+        readItem: () => binding.status === 'ready' ? binding.item : undefined,
     });
     const actionBinding = React.useMemo(() => resolveActionBinding(itemId), [itemId, resolveActionBinding]);
     const candidate = contentDemand && readyItem !== null && readyItem.destination !== 'board';

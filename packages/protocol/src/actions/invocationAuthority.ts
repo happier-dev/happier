@@ -15,6 +15,14 @@ export function resolveHostStampedAuthority(ctx: ActionExecutorContext): ActionR
   return ctx.authority ?? 'account_automation';
 }
 
+/** An approval permits the write without attributing its content to the person who approved it. */
+export function shouldSendBoardWriteAutomationCeiling(
+  context: Pick<ActionExecutorContext, 'authority' | 'agentAuthoredContent' | 'approvedActionReplay'>,
+): boolean {
+  return context.authority === undefined || context.authority === 'account_automation' || context.agentAuthoredContent === true
+    || context.approvedActionReplay?.origin !== undefined;
+}
+
 export function isSignedSessionSpawnWithoutRequesterTeam(ctx: Pick<ActionExecutorContext, 'externalActionExecutionAuthorization'>): boolean {
   const binding = ctx.externalActionExecutionAuthorization?.binding;
   return binding?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && binding.projectSessionDefaultsAdmission?.primaryTeamId == null;

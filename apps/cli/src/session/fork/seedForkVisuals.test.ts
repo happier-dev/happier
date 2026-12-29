@@ -1,3 +1,4 @@
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
@@ -196,6 +197,7 @@ describe('fork visual seed', () => {
             return { imported: body.items.length, cursor: body.items.length };
         });
         app.put('/v2/sessions/child/board', async request => {
+            expect(request.headers[AUTHORITY_CEILING_HEADER_V1]).toBe('account_automation');
             writes.push(request.body);
             const body = request.body as { itemId: string; itemContent: unknown };
             childRecords.set(body.itemId, { id: `child-${body.itemId}`, address: { owner: 'host', namespace: 'surface', kind: 'item.v1', localId: body.itemId },

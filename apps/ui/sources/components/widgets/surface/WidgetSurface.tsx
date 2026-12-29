@@ -49,6 +49,8 @@ export type WidgetSurfaceProps = Readonly<{
     addressed?: AddressedWidgetDefinition;
     /** From the layout host's own read: someone besides the owner can change this surface. */
     othersCanWrite?: boolean;
+    /** Board attribution applies to its inline HTML definition's Actions. */
+    boardActionContentWrittenByViewer?: true;
     /** Exact containing document admission, supplied by its canonical layout host. */
     isCurrent?: () => boolean;
     /** Factual pending document observation, independent from effect admission. */
@@ -203,6 +205,7 @@ function AuthoredHtmlBody(props: WidgetSurfaceProps & Readonly<{
             : props.resolution.target.kind === 'session'
                 ? sessionTarget ?? { kind: 'session', sessionId: props.resolution.target.sessionId }
                 : { kind: 'app' }} runtime={runtime}
+        boardActionContentWrittenByViewer={props.boardActionContentWrittenByViewer}
         onIntrinsicHeightChange={props.onIntrinsicHeightChange} testID={props.testID} />;
 }
 

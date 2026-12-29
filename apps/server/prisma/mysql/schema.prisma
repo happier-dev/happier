@@ -2438,6 +2438,7 @@ model SessionManagerNotice {
 model SessionSystemRecord {
     id        String   @id @default(cuid())
     accountId String
+    contentWriterAccountId String?
     sessionId String
     namespace String @db.VarChar(64)
     kind      String @db.VarChar(64)

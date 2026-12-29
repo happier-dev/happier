@@ -1585,7 +1585,7 @@ describe("stored-content public share owner (real SQLite)", () => {
         const recordId = crypto.randomUUID();
         const item = { v: 1, destination: 'transcript', title: 'Published visual', frame: 'card', height: { mode: 'auto', fallback: 'regular' },
             source: { kind: 'declarative', document: { version: 1, root: { kind: 'text', text: 'Published bytes' } } } };
-        const recordData = { accountId: owner.id, sessionId: session.id, ...address, ...deriveSessionSystemRecordAddressKeys(address),
+        const recordData = { accountId: owner.id, contentWriterAccountId: owner.id, sessionId: session.id, ...address, ...deriveSessionSystemRecordAddressKeys(address),
             kind: 'item.v1', version: 1, content: await envelope(item) };
         await db.sessionSystemRecord.create({ data: { id: recordId, ...recordData } });
         const reference = { v: 1 as const, itemId: 'visual', itemRevision: encodeSessionSystemRecordRevision({ id: recordId, version: 1 }), sourceAddress: { serverId: 'home', sessionId: session.id } };
@@ -1617,9 +1617,12 @@ describe("stored-content public share owner (real SQLite)", () => {
             }
             expect((await app.inject({ method: 'GET', url: url + '?consent=true', headers })).statusCode).toBe(404);
             expect((await app.inject({ method: 'GET', url, headers: grantHeaders })).statusCode).toBe(403);
-            const visual = await app.inject({ method: 'GET', url: url + '?consent=true', headers: grantHeaders });
+            const visual = await app.inject({ method: 'GET', url: url + '?consent=true',
+                headers: { ...grantHeaders, accept: 'application/json;happier-session-system-record-projection=viewer-writer-v1' } });
             expect(visual.statusCode, visual.body).toBe(200);
             expect(visual.json()).toMatchObject({ messageId: admitted.id, networkOff: true, record: { id: recordId, content: recordData.content } });
+            expect(visual.json().record).not.toHaveProperty('contentWrittenByViewer');
+            expect(visual.json().record).not.toHaveProperty('contentWriterAccountId');
             for (const denied of [unpublished.id, sidechain.id, 'arbitrary-item-id']) {
                 expect((await app.inject({ method: 'GET', url: `/v1/public-shares/${lookupId}/visual/${denied}?consent=true`, headers: grantHeaders })).statusCode).toBe(404);
             }

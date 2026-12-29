@@ -88,6 +88,8 @@ export type SessionSystemRecordPageResponse = SessionSystemRecordPage;
 // the CLI seals once and sends this stored envelope to the canonical server owner.
 export const SessionSystemRecordStoredSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(SessionSystemRecordSchema, {
   content: createStoredReadSchema(SessionSystemRecordContentSchema),
+  // Only present on a reader-scoped response when that Account wrote this item's content.
+  contentWrittenByViewer: z.optional(z.literal(true)),
 })));
 export type SessionSystemRecordStored = z.infer<typeof SessionSystemRecordStoredSchema>;
 export const SessionSystemRecordStoredUpsertRequestSchema = lazyZodSchema(() => z.strictObject({
@@ -228,6 +230,9 @@ export const SESSION_SYSTEM_RECORDS_PLUGIN_ID_HEADER = 'x-happier-plugin-id' as 
 export const SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER = 'x-happier-session-system-records-protocol' as const;
 /** The wire value of {@link SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER} for protocol v1. */
 export const SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE = '1' as const;
+
+/** The Accept value for the additive viewer writer projection on Session Surface record reads. */
+export const SESSION_SYSTEM_RECORDS_VIEWER_WRITER_ACCEPT_V1 = 'application/json;happier-session-system-record-projection=viewer-writer-v1' as const;
 
 const LegacyHostNamespaceSchema = lazyZodSchema(() => z.enum(SessionSystemRecordNamespaceSchema.options.filter((value): value is Exclude<(typeof SessionSystemRecordNamespaceSchema.options)[number], 'surface'> => !(['surface'] as readonly string[]).includes(value))));
 

@@ -14,6 +14,20 @@ const inventory = { v: 1, serverId: 'home', sessionId: 'shared', capabilities: {
   layout: null, items: [], incomplete: false, page: { hasNext: false, cursor: null } };
 
 describe('configured widget Session Board transport', () => {
+  it('adds a moved widget as copied content under the automation ceiling', async () => {
+    const writeAuthorities: unknown[] = [];
+    const port = createSessionBoardWidgetActionPortV1(async ({ actionId, context }) => {
+      if (actionId === 'session.board.get') return inventory;
+      writeAuthorities.push(context.authority);
+      return { v: 1, serverId: 'home', sessionId: 'shared', destination: { tabId: 'overview', width: 'wide' },
+        result: { operation: 'upsert_item', itemId: instance.id, outcome: 'created', itemRevision: revision, layoutRevision: revision } };
+    });
+    const add = { kind: 'add', instance, placement: { tabId: 'overview', tabTitle: 'Overview', width: 'wide' } } as const;
+    const context = { surface: 'ui_button', authority: 'present_user' } as const;
+    expect(await port.apply(surface, add, context)).toMatchObject({ ok: true });
+    expect(await port.apply(surface, { ...add, captureForMove: true }, context)).toMatchObject({ ok: true });
+    expect(writeAuthorities).toEqual(['present_user', 'account_automation']);
+  });
   it('edits a transcript widget network choice through the revision-checked item owner without a Board layout', async () => {
     let saved: SessionSurfaceItemV1 = { ...item, destination: 'transcript' };
     const port = createSessionBoardWidgetActionPortV1(async ({ actionId, input, includeWidgetItems }) => {

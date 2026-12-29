@@ -63,7 +63,8 @@ function listSelectorKey(namespace: HostSessionSystemRecordListQuery['namespace'
 }
 
 function retainRecord(previous: SessionSystemRecordStored | undefined, next: SessionSystemRecordStored) {
-    return previous?.id === next.id && previous.revision === next.revision ? previous : next;
+    return previous?.id === next.id && previous.revision === next.revision
+        && previous.contentWrittenByViewer === next.contentWrittenByViewer ? previous : next;
 }
 function retainValue(previous: RecordValue | null, next: RecordValue): RecordValue {
     if ('source' in next) return previous && 'source' in previous && (previous === next || sameStrictJsonValue(previous, next, { omitUndefinedObjectMembers: true })) ? previous : next;

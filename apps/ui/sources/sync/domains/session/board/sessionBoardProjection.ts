@@ -40,6 +40,7 @@ export type SessionBoardItemProjection = Readonly<{
     itemId: string;
     /** Opaque System Record revision to echo as expected CAS, when the row was read. */
     revision: string | null;
+    contentWrittenByViewer?: true;
     state: SessionBoardItemState;
 }>;
 
@@ -171,6 +172,7 @@ function reuseItemProjection(
         previous
         && previous.itemId === next.itemId
         && previous.revision === next.revision
+        && previous.contentWrittenByViewer === next.contentWrittenByViewer
         && itemStatesEquivalent(previous.state, next.state)
     ) {
         return previous;
@@ -235,6 +237,7 @@ export function projectSessionBoard(
         const projection: SessionBoardItemProjection = Object.freeze({
             itemId,
             revision: record?.revision ?? null,
+            ...(record?.contentWrittenByViewer ? { contentWrittenByViewer: record.contentWrittenByViewer } : {}),
             state: deriveSessionBoardItemState(record, inventory),
         });
         const reused = reuseItemProjection(previous?.itemsById.get(itemId), projection);

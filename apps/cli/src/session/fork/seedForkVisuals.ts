@@ -235,7 +235,7 @@ export async function seedForkVisualCopies(params: SeedParams): Promise<readonly
                         const item = { ...sourceItem, destination: 'transcript' as const,
                             ...(segment.rawSession.effectiveAccess?.level === 'owner' ? {} : { fromAnotherPerson: true as const }),
                             ...(sourceItem.source.kind === 'widget' ? { source: { ...sourceItem.source, instance: { ...sourceItem.source.instance, id: itemId } } } : {}) };
-                        const result = await mutation!({ actionId: 'session.board.item.upsert', context: {}, input: {
+                        const result = await mutation!({ actionId: 'session.board.item.upsert', context: { authority: 'account_automation' }, input: {
                             sessionId: params.childSessionId, itemId, expectedItemRevision: null, destination: 'transcript', item,
                         } });
                         const ack = record(record(result)?.result);

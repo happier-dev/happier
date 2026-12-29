@@ -813,6 +813,13 @@ describe("Session access owner/direct authority (SQLite)", () => {
                 tx,
                 accountId: actor.id,
                 sessionId: session.id,
+                capability: "editSessionRecords",
+                authentication: { ...qualified, authority: "account_automation" },
+            })).resolves.toMatchObject({ ok: true });
+            await expect(assertSessionCapabilityInTx({
+                tx,
+                accountId: actor.id,
+                sessionId: session.id,
                 capability: "manageAccess",
                 authentication: unqualified,
             })).resolves.toEqual({ ok: false, reason: "authentication_required" });

@@ -19,6 +19,7 @@ import {
   type ExternalActionExecutionAuthorizationV1,
   type PluginInputTypeContributionV1,
 } from '@happier-dev/protocol';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import tweetnacl from 'tweetnacl';
 import { SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS } from '@happier-dev/protocol/rpc';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
@@ -805,8 +806,10 @@ describe('CLI Board Action family', () => {
     } }));
     app.get('/v2/sessions/session-one/system-records/record', async () => ({ record: null }));
     let committed: unknown;
+    let authorityCeiling: unknown;
     app.put('/v2/sessions/session-one/board', async request => {
       committed = request.body;
+      authorityCeiling = request.headers[AUTHORITY_CEILING_HEADER_V1];
       return { operation: 'upsert_item', itemId: 'copied-visual', outcome: 'created', itemRevision: revision };
     });
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...createSessionBoardActionDeps({ credentials: { token: 'token', encryption: null },
@@ -823,6 +826,38 @@ describe('CLI Board Action family', () => {
       ...sourceItem, destination: 'transcript',
     } } });
     expect(sourceItem.destination).toBe('board');
+    expect(authorityCeiling).toBe('account_automation');
+  });
+  it('sends an automation ceiling when an approved Board write is replayed as a present person', async () => {
+    const actionId = 'session.board.item.upsert';
+    app.get('/v2/sessions/session-one/system-records/record', async () => ({ record: null }));
+    let ceiling: unknown;
+    app.put('/v2/sessions/session-one/board', async request => {
+      ceiling = request.headers[AUTHORITY_CEILING_HEADER_V1];
+      return { operation: 'upsert_item', itemId: 'approved-item', outcome: 'created', itemRevision: revision };
+    });
+    let approval: ApprovalRequest | null = null;
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      ...createSessionBoardActionDeps({ credentials: { token: 'token', encryption: null },
+        serverId: 'home-a', serverHttpBaseUrl: 'http://board.test' }),
+      approvalsCreate: async ({ request }) => { approval = request; return { artifactId: 'board-approval' }; },
+      approvalsGet: async () => approval,
+      approvalsUpdate: async ({ request }) => { approval = request; return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+    });
+    const actionsSettings = normalizeActionsSettingsV1({ v: 1, actions: {},
+      callerSurfacePolicies: { foreign_session_html: { [actionId]: 'ask_first' } } });
+    const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      serverId: 'home-a', serverIdentityId: 'home-a', runtimeAccountId: 'editor', defaultSessionId: 'session-one', actionsSettings } as const;
+    expect(await executor.execute(actionId, { sessionId: 'session-one', itemId: 'approved-item', expectedItemRevision: null,
+      destination: 'transcript', item: { ...item, destination: 'transcript' },
+    }, { ...context, actionRequestId: 'button', callerSurface: 'foreign_session_html', agentAuthoredContent: true }))
+      .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'board-approval' } });
+    expect(await executor.execute('approval.request.decide', { artifactId: 'board-approval', decision: 'approve' },
+      { ...context, actionRequestId: 'approve-button' }))
+      .toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+    expect(ceiling).toBe('account_automation');
   });
   it.each([['owner', undefined], ['edit', true]] as const)('stores whose item a copy from a Session with %s access is', async (level, fromAnotherPerson) => {
     app.get('/v2/sessions/source-session', async () => ({ session: { ...rawSession, id: 'source-session', effectiveAccess: { ...rawSession.effectiveAccess, level } } }));
