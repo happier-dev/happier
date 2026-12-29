@@ -4,6 +4,7 @@ import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode } from '@
 import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { SESSION_INPUT_TARGET_UNAVAILABLE_MESSAGE } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { readActionCliPresentationEnvelopeKind } from '@/cli/actions/commandPresentationMetadata';
 import { SESSION_COMPUTER_OFFLINE_MESSAGE } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
 
@@ -144,7 +145,7 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
         : cause === 'access_removed'
         ? 'Your access to this machine was withdrawn, so your message was not sent. Continue in a new session on a machine you can use.'
         : code === 'session_input_target_unavailable' && cause === 'target_unavailable'
-        ? 'Your message was not sent. Its session could not be started: the computer it runs on can’t be reached, or you no longer have access to it.'
+        ? SESSION_INPUT_TARGET_UNAVAILABLE_MESSAGE
         : startFailure
         ? `Message accepted, but its Session could not start: ${startFailure}. Use Re-queue to restore the retained message from Not sent.`
         : `${UNDELIVERED_SEND_MESSAGES[status]}${reason ? `. ${reason.replace(/\.$/u, '')}` : ''} (${code}${causeText}).`,

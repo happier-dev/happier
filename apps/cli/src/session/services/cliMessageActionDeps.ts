@@ -1013,7 +1013,8 @@ export function createCliMessageActionDeps(
         // Original Session input, Home OAuth Sends and root-bounded Refine children
         // are protected even when the caller omits reply. Causal proofs take precedence.
         ...(inputAdmission ? { inputAdmission } : (isOwnHomeMcpSessionSendV1(context?.externalActionExecutionAuthorization?.binding)
-          || reply !== undefined || callerSurface === 'cli' || callerSurface === 'ui' || callerSurface === 'voice' || context?.externalActionExecutionAuthorization
+          || reply !== undefined || callerSurface === 'cli' || callerSurface === 'ui' || context?.surface === 'ui'
+          || callerSurface === 'voice' || context?.externalActionExecutionAuthorization
           && (isOriginalSessionInputExternalActionCustody(context.externalActionExecutionAuthorization.binding)
             || isScmRefineInputPurposeV1({ authorization: context.externalActionExecutionAuthorization,
               effectActionId: 'session.message.send', sessionId, localId, requestedAction, recipient,

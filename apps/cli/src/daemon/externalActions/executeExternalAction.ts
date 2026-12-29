@@ -24,7 +24,7 @@ import { openOwnLimitedTokenRequest, type ProvenOwnLimitedToken } from '@/daemon
 import { admitOwnAccountAction, assertRequesterActionPolicy, keepsOpenedTokenDeploymentRoot, prepareApiTokenDeploymentAccountProjection, projectRequesterTelemetryArtifact } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { ExecutionRunLaunchOriginSchema, isExecutionRunDraftLaunchOriginV1 } from '@happier-dev/protocol/execution/runs/startRequest';
-import { isHomeAdmittedPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
+import { isAppApprovedAgentSessionInputInvocationV1, isHomeAdmittedPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { refuseSharedSessionRunStartV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { REVIEW_START_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, isComputerVoiceShareActionId, isExecutionRunStartActionIdV1, isHomeMcpRequesterMachineSessionActionIdV1, isWorkspaceSyncConflictInspectActionIdV1, isWorkspaceSyncConflictResolveActionIdV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isProjectWorkerCopyInspectActionIdV1, isProjectWorkerCopyRetireActionIdV1 } from '@happier-dev/protocol/actions/specs/projectWorkersActionIdsV1';
@@ -1110,11 +1110,15 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   const patAdmission = executionAuthorization?.success && 'credentialId' in executionAuthorization.data.binding
     ? executionAuthorization.data.binding : apiTokenPrincipal;
   const keptRunStart = executionAuthorization?.success === true && isHomeKeptRunStartV1(executionAuthorization.data.binding);
+  const appApprovedAgentInput = accountPrincipal?.authentication.kind === 'account'
+    && !sessionActionOrigin && !workflowActionOrigin
+    && isAppApprovedAgentSessionInputInvocationV1(actionId.data,
+      ownInvocation ?? (restrictedSessionStart && !envelope.data.managedCreationCodec ? controllerInvocation : undefined));
   const actionSurface = sessionActionOrigin || workflowActionOrigin ? 'agent'
     : executionAuthorization?.success && executionAuthorization.data.binding.homeMcp ? 'mcp'
       : patAdmission ? readExternalActionPatAdmissionSurfaceV1(patAdmission.patSurface)
         // Pressed in the App, only sent by the new computer.
-        : keptRunStart ? 'ui'
+        : keptRunStart || appApprovedAgentInput ? 'ui'
         : resolveExternalActionAccountInvocationSurface(accountPrincipal?.authentication.kind, ownInvocation?.surface ?? input.surface);
   const placementContext = { actionCaller: sessionActionOrigin?.caller ?? invocation?.caller, surface: actionSurface };
   const admittedSessionShell = managedControllerCodec && root ? readRestrictedSessionShellTargetV1(root) : undefined;
@@ -1748,6 +1752,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     } : {}),
     ...(recordActionStartDiagnostic ? { recordActionStartDiagnostic } : {}),
     surface: pluginCaller ? 'plugin' : actionSurface,
+    ...(appApprovedAgentInput ? { agentAuthoredContent: true as const } : {}),
     // Restore the mounted transport only for the signed, Machine-addressed Computer action.
     ...(actionSurface === 'voice' && !pluginCaller && invocation?.caller.kind === 'host'
       && invocation.authority === 'account_automation' && target.kind === 'machine'

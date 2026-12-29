@@ -1,3 +1,4 @@
+import { readSessionActionInputAuthorSurfaceV1 } from '../../invocationAuthority.js';
 import { SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1 } from '../../actionIds.js';
 import { SessionAgentTransitionRequestV1Schema } from '../../../sessions/agentTransition.js';
 import { resolveSessionIdFromInput, resolveServerIdForSession } from '../sessionScope.js';
@@ -189,6 +190,7 @@ export async function dispatchSessionMessages(inv: Pick<CoreInvocation, 'actionI
                 } : {}),
               }
             : undefined;
+          const callerSurface = readSessionActionInputAuthorSurfaceV1(actionId, ctx);
           const sendMessageArgs = {
             context: ctx,
             authoredInput: SessionSendMessageInputSchema.parse({ ...data, sessionId }),
@@ -236,7 +238,7 @@ export async function dispatchSessionMessages(inv: Pick<CoreInvocation, 'actionI
             ...(typeof data.returnToSessionId === 'string' ? { returnToSessionId: data.returnToSessionId } : {}),
             ...(typeof data.timeoutSeconds === 'number' ? { timeoutSeconds: data.timeoutSeconds } : {}),
             ...(serverId ? { serverId } : {}),
-            ...(ctx.surface ? { callerSurface: ctx.surface } : {}),
+            ...(callerSurface ? { callerSurface } : {}),
             ...(sessionInputSource ? { sessionInputSource } : {}),
             ...(ctx.signal ? { signal: ctx.signal } : {}),
           } satisfies Parameters<typeof deps.sessionSendMessage>[0];

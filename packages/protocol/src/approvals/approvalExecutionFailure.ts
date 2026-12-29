@@ -5,7 +5,9 @@ import type { ActionExecuteFailure } from '../actions/actionExecutionResult.js';
 import { ApprovalRequestConflictFailureDetailsV1Schema, ActionFailureCauseV1Schema, AccountActionHttpFailureDetailsV1Schema, ClientActionFailureDetailsV1Schema, ClientActionRpcFailureCodeV1Schema } from '../actions/actionExecutionResult.js';
 import * as z from '../zodRuntimePolicy.js';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '../actions/actionSpecs.js';
-import { ActionIdSchema, WorkflowActionIdV1Schema, isPluginDevLoopActionIdV1, type ActionId } from '../actions/actionIds.js';
+import { ActionIdSchema, SESSION_MESSAGE_SEND_ACTION_ID_V1, WorkflowActionIdV1Schema, isPluginDevLoopActionIdV1, type ActionId } from '../actions/actionIds.js';
+import { SessionInputAdmissionResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
+import { SESSION_INPUT_TARGET_UNAVAILABLE_MESSAGE } from '../sessions/messages/sessionInputAdmissionRejectionV1.js';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
 import { WorkflowActionFailureV1Schema, readActionStartTargetUnavailableDetailsV1 } from '../workflows/workflowProgressV1.js';
 import { WorkflowMachineCommandOutputV1Schema, isAcceptedCommandExitCodeV1 } from '../workflows/commandOutputV1.js';
@@ -761,6 +763,13 @@ function readDomainExecutionFailure(request: Pick<ApprovalRequest, 'actionId' | 
   }
   if (!familySchema) {
     const failure = readDeclaredDomainFailure(schema, result);
+    if (failure?.errorCode === 'session_input_target_unavailable' && request.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
+      const admission = createStoredReadSchema(SessionInputAdmissionResultV1Schema).safeParse(result);
+      const failureCause = admission.success && admission.data.status === 'rejected' ? admission.data.failureCause : undefined;
+      if (failureCause?.errorCode === 'target_unavailable') {
+        return { ...failure, error: SESSION_INPUT_TARGET_UNAVAILABLE_MESSAGE, failureCause };
+      }
+    }
     if (failure && isProviderActionIdV1(request.actionId) && result && typeof result === 'object' && 'error' in result) {
       const error = createStoredReadSchema(ProviderErrorV1Schema).safeParse(result.error);
       if (error.success && error.data.code === failure.errorCode) {

@@ -16,6 +16,7 @@ import {
   resolveInheritedApprovalProfileIdV1,
 } from '../approvalProfiles.js';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '../actionIds.js';
+import { readSessionActionInputAuthorSurfaceV1 } from '../invocationAuthority.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../../bots/templates/botTemplateActionIdsV1.js';
 import { deriveDeploymentPrepareSessionCreationIdentityV1 } from '../../sessions/creation/sessionCreationAuthorizationV1.js';
 import { buildBackendTargetKeyV2, type PersistedBackendTargetRefV2 } from '../../backends/targets/backendTargetRefV2.js';
@@ -288,9 +289,7 @@ export function buildSessionSpawnNewArgs(
   if (ctx.sessionCreationDirectoryApproval) {
     assignIfDefined(args, 'sessionCreationDirectoryApproval', ctx.sessionCreationDirectoryApproval);
   }
-  if (ctx.surface) {
-    assignIfDefined(args, 'callerSurface', ctx.surface);
-  }
+  assignIfDefined(args, 'callerSurface', readSessionActionInputAuthorSurfaceV1(SESSION_SPAWN_NEW_ACTION_ID_V1, ctx));
   if (ctx.surface === 'agent') {
     assignIfDefined(args, 'sessionAgentSpawnPolicyV1', ctx.sessionAgentSpawnPolicyV1);
   }

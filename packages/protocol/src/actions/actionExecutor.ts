@@ -2952,6 +2952,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       || origin.data.sessionListAccess === undefined || origin.data.sessionListAccess === 'mounted_ui');
     const reviewedRequesterDisclosure = appOwnedContextReplay ? readConfirmedRequesterDisclosureV1(request.preview) : undefined;
     const appOwnedSessionStart = appOwnedContextReplay && request.v === 2 && isRequesterAppSessionStartV1(request);
+    const appOwnedSessionSend = appOwnedContextReplay && actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1
+      && request.v === 2 && isRequesterAppSessionAccessV1(request);
     const scopedRequesterSessionStart = appOwnedSessionStart && reviewedRequesterDisclosure
       && readRecord(readRecord(request.preview).requesterCredentialDisclosure).fullSignIn === false;
     // Home operands authored with the creator's local profile follow this
@@ -3074,9 +3076,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     let executionContext: DaemonReplayContext = {
       ...(replayHome !== undefined ? { [verifiedDaemonReplayHome]: replayHome } : {}),
       approvalOrigin: request.origin ?? null,
-      // The requester approved the child Session's first input in their App. Give that input the same
-      // attribution as an ordinary App start. The asking Session keeps its cause on the approval record.
-      ...(!appOwnedSessionStart && origin?.success && originIsCurrent && origin.data.actionRequestAttributionV1
+      // App-approved first input and Send each begin a new input in the destination Session.
+      // Keep the asking Session's cause on the approval record.
+      ...(!appOwnedSessionStart && !appOwnedSessionSend && origin?.success && originIsCurrent && origin.data.actionRequestAttributionV1
         ? { actionRequestAttributionV1: origin.data.actionRequestAttributionV1 } : {}),
       ...(origin?.success && origin.data.callerSurface ? { callerSurface: origin.data.callerSurface } : {}),
       ...(origin?.success && origin.data.approvalProfileId !== undefined ? { approvalProfileId: origin.data.approvalProfileId } : {}),

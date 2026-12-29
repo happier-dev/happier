@@ -1459,7 +1459,7 @@ function deferActionPort<T>(create: () => T): () => T {
           ? bindPresentUserActionConfirmation('session.spawn_new', confirmationInput,
             approvedHere ? { ...context, presentUserConfirmation: undefined } : context, reviewDigest)
           : context;
-        const needsInvocation = Boolean(movesSession || copiesSession || confirmedContext.sessionCreationDefaults) || confirmedContext.surface !== 'plugin'
+        const needsInvocation = Boolean(movesSession || copiesSession || sealApprovedAgentStart || confirmedContext.sessionCreationDefaults) || confirmedContext.surface !== 'plugin'
           && (confirmedContext.surface !== 'ui' || readHostReviewedParentV1(confirmedContext)
             || confirmedContext.presentUserConfirmation?.inputDigest || (confirmedContext.presentUserApproval && isSessionSpawnNewActionIdV1(confirmedContext.presentUserApproval.actionId)));
         const invocation = needsInvocation ? projectExternalActionRequesterInvocationV1({ actionId: 'session.spawn_new',

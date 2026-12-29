@@ -1457,7 +1457,8 @@ describe('requester credential disclosure at the human Action front door', () =>
             const start = openExternalActionRequestV2({ envelope, binding: projectExternalActionEncryptionBindingV2(authorization.binding),
                 material: opened.material, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
             received.push({ depth: opened.startValues?.agentStartWorkDepth, input: start?.input,
-                caller: opened.invocation?.caller, confirmation: opened.invocation?.presentUserConfirmation });
+                caller: opened.invocation?.caller, surface: opened.invocation?.surface,
+                authority: opened.invocation?.authority, confirmation: opened.invocation?.presentUserConfirmation });
             // The installed Action and its outcome are covered in the CLI suite.
             return { status: 403, body: { error: 'credential_scope_denied' } };
         } });
@@ -1474,7 +1475,8 @@ describe('requester credential disclosure at the human Action front door', () =>
         const execute = createFrontDoorActionExecute(createDefaultActionExecutor());
         if (agentApproval) {
             const target = { kind: 'machine', machineId: 'alice-machine' } as const;
-            const actionArgs = { ...input, creationKey: 'agent-approved-start', permissionMode: 'read-only' };
+            const initialInput = { text: 'Start with the approved text.' };
+            const actionArgs = { ...input, creationKey: 'agent-approved-start', permissionMode: 'read-only', initialInput };
             const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
                 createdBy: { surface: 'agent', sessionId: 'asking-session' }, requestedSurface: 'agent',
                 actionId: 'session.spawn_new', actionArgs, approval: { result: 'optional', flow: 'deferred' }, summary: 'Start a Session',
@@ -1514,8 +1516,10 @@ describe('requester credential disclosure at the human Action front door', () =>
             expect(sent[0]).not.toHaveProperty('installationProof');
             expect(received, trace).toEqual([{
                 depth: 2,
-                input: expect.objectContaining({ permissionMode: 'read-only' }),
+                input: expect.objectContaining({ permissionMode: 'read-only', initialInput }),
                 caller: { kind: 'host' },
+                surface: 'agent',
+                authority: 'present_user',
                 confirmation: undefined,
             }]);
             return;

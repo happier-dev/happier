@@ -14,7 +14,7 @@ import {
 } from '@happier-dev/protocol';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { deriveSessionInputActionRequestAttributionV1, materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { createMcpServerActionExecuteV1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
 import { createAccountEncryptionCurrentnessFixture, createMutableApiSessionClientFixture, createSessionReadBatchResponseFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -26,6 +26,8 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { resolveCliAgentStartContextV1 } from './resolveCliAgentStartContextV1';
+import { isAuthoritativeHumanSessionFollowMessageV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowUpdateEnvelopeV1';
+import { settleSessionMessageProvenanceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { sendSessionMessage } from '@/session/services/sendSessionMessage';
 import { buildSessionSpawnInitialInputAdmissionForLocalIdV1 } from '@/session/services/sessionInputAdmissionIdentity';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials, createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
@@ -43,7 +45,7 @@ import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc'
 import { resolveSessionRoleRpcOrigin } from './sessionRoleRpcOrigin';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
-import { ExternalActionRequesterInvocationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { ExternalActionRequesterInvocationV1Schema, projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { sealExternalActionRequestV2, openExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
@@ -104,6 +106,9 @@ function installHomeBoundary(mode: 'e2ee' | 'plain') {
       data: createAccountEncryptionCurrentnessFixture({ mode }) };
     if (String(url).endsWith('/v1/account/profile')) return { status: 200, data: { id: accountId } };
     if (String(url).endsWith('/v2/account/settings')) return { status: 200, data: { content: null, version: 0 } };
+    if (String(url).endsWith(`/v2/sessions/${sessionId}/messages/reply-capability`)) {
+      return { status: 200, data: { v: 1, protocolVersions: [1] } };
+    }
     if (String(url).includes(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: rawSession } };
     throw new Error(`Unexpected Home read: ${url}`);
   });
@@ -706,6 +711,139 @@ describe('CLI input requester through protected custody and danger approval', ()
       requester: { accountId, serverId }, persona, origin: null });
     expect(request.producer).toBe(surface === 'ui' ? 'happierApp' : 'voiceInput');
     expect(request.permission).toEqual({});
+  });
+
+  it.each([
+    { effect: 'send', author: 'agent', actionId: 'session.message.send', producer: 'sessionAction' },
+    { effect: 'send', author: 'person', actionId: 'session.message.send', producer: 'happierApp' },
+    { effect: 'start', author: 'agent', actionId: 'session.spawn_new', producer: 'sessionAction' },
+    { effect: 'start', author: 'person', actionId: 'session.spawn_new', producer: 'happierApp' },
+  ] as const)('attributes App $effect input to its $author author', async ({ effect, author, actionId, producer }) => {
+    const { credentials, accept, accepted } = installHomeBoundary('e2ee');
+    const askingSessionId = 'asking-session';
+    const target = { kind: 'machine', machineId } as const;
+    const custodianAccountId = author === 'agent' ? 'machine-owner' : accountId;
+    const spawnResult = { type: 'success', disposition: 'created', sessionId, executionTarget: { serverId, machineId },
+      organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'accepted', localId } } as const;
+    const message = 'Please answer.';
+    const actionArgs = effect === 'send' ? { sessionId, localId, message, reply: 'wait' }
+      : { creationKey: localId, executionTarget: { serverId, machineId: target.machineId },
+        directory: { kind: 'path', path: '/workspace' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        initialInput: { text: message } };
+    const askingCause = materializeActionRequestAttributionV1({
+      requestRef: 'asking-turn-input', requester: { serverId, accountId },
+      persona: { serverId, sessionId: askingSessionId }, origin: null,
+    });
+    let request: ApprovalRequest = ApprovalRequestV2Schema.parse({
+      v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+      createdBy: { surface: 'agent', sessionId: askingSessionId },
+      requestedSurface: 'agent', actionId, actionArgs,
+      summary: 'Agent input', approval: { flow: 'deferred', result: 'required' },
+      deciderRequirement: 'person',
+      preview: effect === 'send' ? { requesterAppSessionAccess: true } : {
+        requesterCredentialDisclosure: { disposition: 'ordinary_requester', accountId, machineId: target.machineId },
+      },
+      executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent',
+        serverId,
+        serverIdentityId: serverId, accountId, actionId, requestId: 'asking-action', actionRequestAttributionV1: askingCause,
+        caller: { kind: 'session', sessionId: askingSessionId, starterDepth: 0, turnDepth: 0 },
+        sessionId, machineId: effect === 'start' ? target.machineId : 'asking-machine', requesterSessionMachineId: 'asking-machine',
+        target: effect === 'send' ? { kind: 'session', sessionId } : target },
+    });
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(69));
+    const authentication = { kind: 'account', tokenEpoch: 0 } as const;
+    const binding = { serverIdentityId: serverId, accountId, authentication, actionId,
+      requestId: 'asking-action', target };
+    const material = { type: 'dataKey', machineKey: secret } as const;
+    const authorization = { v: 1 as const, token: 'home-issued-input-authorization', binding: {
+      ...binding, custodianAccountId, machineId, installationId: 'installed-machine',
+      requestEnvelopeDigest: accountAuthorization.binding.requestEnvelopeDigest, accountEncryptionMode: 'e2ee' as const,
+    } };
+    const admit = async (text: string, context: Parameters<NonNullable<ActionExecutorDeps['sessionSendMessage']>>[0]['context'],
+      callerSurface: typeof context.surface) => {
+      expect(context).toMatchObject({ surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+      const firstInput = effect === 'start' ? buildSessionSpawnInitialInputAdmissionForLocalIdV1({
+        actionCaller: { kind: 'host' }, callerSurface, callerAuthority: context.authority, localId,
+        actionRequestAttributionV1: context.actionRequestAttributionV1,
+      }) : undefined;
+      const sent = await sendSessionMessage({
+        credentials, idOrPrefix: sessionId, targetMachineId: machineId, expectedSessionAddress: persona,
+        localId, message: text, wait: false, timeoutMs: 30_000,
+        ...(effect === 'send' ? { replyIntent: { mode: 'wait' } } : {}),
+        inputAdmission: firstInput?.inputAdmission
+          ?? buildTrustedHostSessionInputAdmissionV1(callerSurface, context.actionRequestAttributionV1),
+        executionAuthority: context.authority, callerInputAuthorization: context.externalActionExecutionAuthorization,
+        machineAdmissionTransport: async admission => {
+          accept(admission.content, admission.localId);
+          return { status: 'accepted', localId: admission.localId };
+        },
+      });
+      expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, admissionResult: { status: 'accepted', localId } });
+      return sent.admissionResult!;
+    };
+    const actionAutomations = createEmptyActionAutomationPort(accountId);
+    const receiver = createActionExecutor({
+      actionAutomations,
+      sessionSendMessage: input => admit(input.message, input.context, input.callerSurface ?? undefined),
+      sessionSpawnNew: async input => {
+        if (!input.context || !input.initialInput) throw new Error('Missing admitted Start input');
+        await admit(input.initialInput.text, input.context, input.callerSurface ?? undefined);
+        return spawnResult;
+      },
+    });
+    const forward = async (context: Parameters<NonNullable<ActionExecutorDeps['sessionSendMessage']>>[0]['context'],
+      input: unknown) => {
+      const invocation = projectExternalActionRequesterInvocationV1({
+        actionId, context, account: { accountId, serverId, serverIdentityId: serverId }, target,
+      });
+      if (!invocation) throw new Error('Missing Account invocation');
+      expect(invocation).toMatchObject({ authority: 'present_user', caller: { kind: 'host' } });
+      const requestEnvelope = sealExternalActionRequestV2({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        binding, material, input, randomBytes: tweetnacl.randomBytes,
+        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      });
+      const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId, envelope: requestEnvelope,
+        principal: { accountId, authority: 'present_user', authentication }, localRootInvocation: invocation,
+        currentMachineId: machineId, currentServerId: serverId, currentInstallationId: 'installed-machine',
+        executionAuthorization: { ...authorization, binding: { ...authorization.binding,
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(requestEnvelope) } },
+        externalActionMachineRequestPrivateKey: installation.secretKey,
+        resolveEncryption: async () => ({ serverIdentityId: serverId, material }),
+        verifyExecutionAuthorization: async () => true,
+        resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: resolveServerHttpBaseUrl() }),
+        executor: receiver,
+      });
+      if (result.kind !== 'response') throw new Error(`Missing private execution receipt: ${JSON.stringify(result)}`);
+      const execution = openExternalActionResponseV2({ envelope: result.response, binding, material, request: requestEnvelope });
+      if (!execution) throw new Error('Invalid private execution response');
+      return execution.ok ? execution.result : execution;
+    };
+    const app = createActionExecutor({
+      actionAutomations,
+      approvalsGet: async () => request,
+      approvalsUpdate: async ({ request: next }) => { request = next; return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+      sessionSendMessage: async input => input.sessionId === askingSessionId ? { status: 'accepted', localId: input.localId }
+        : forward(input.context, input.authoredInput),
+      sessionSpawnNew: input => forward(input.context, input.admittedInput),
+    });
+    const appContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      runtimeAccountId: accountId, serverId, serverIdentityId: serverId } as const;
+    const result = author === 'agent' ? await app.execute('approval.request.decide', { artifactId: 'input-ask', decision: 'approve' }, appContext)
+      : await app.execute(actionId, actionArgs, appContext);
+    expect(result, JSON.stringify(result)).toMatchObject(author === 'agent'
+      ? { ok: true, result: { status: 'executed', execution: { ok: true } } } : { ok: true });
+    expect(accepted).toHaveLength(1);
+    const inputRequest = SessionInputRequestV1Schema.parse(accepted[0]?.meta?.happierInputRequestV1);
+    const provenance = settleSessionMessageProvenanceV1({ request: inputRequest,
+      requestedProvenance: accepted[0]?.meta?.happierProvenanceV1, inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' } });
+    expect([inputRequest.producer, provenance.kind, isAuthoritativeHumanSessionFollowMessageV1({ provenance })])
+      .toEqual([producer, author === 'agent' ? 'host' : 'happierApp', author === 'person']);
+    expect(inputRequest.actionRequestAttributionV1).toMatchObject({
+      requestRef: localId, requester: { serverId, accountId }, persona, origin: null,
+    });
   });
 
   it.each((['e2ee', 'plain'] as const).flatMap(mode => (['cli', 'ui', 'voice'] as const).map(surface => ({ mode, surface }))))('attributes an admitted shared Machine $surface $mode send to its authenticated Account rather than the custodian', async ({ mode, surface }) => {

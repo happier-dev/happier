@@ -324,13 +324,14 @@ export function createSessionMessageDelivery(params: Readonly<{
       const allowsForgeEvidence = isApprovalResult ? !(pendingForManagedStart || pendingWhileOffline || pendingForHiddenMachine)
         : isRecipient && !pendingForHiddenMachine;
       const humanOrigin = (isRecipient || pendingWithoutSignIn) && args.reply === 'return' && args.returnToSessionId
-        && actionContext.surface === 'ui' && actionContext.authority === 'present_user' && !args.inputAdmission
+        && (args.callerSurface ?? actionContext.surface) === 'ui' && actionContext.authority === 'present_user' && !args.inputAdmission
         ? { sessionId: args.returnToSessionId } : undefined;
       const hostInputAdmission = humanOrigin && buildTrustedHostSessionInputAdmissionV1('ui');
       const homeAdmission = approvalResultAdmission ?? (hostInputAdmission ? {
         ...hostInputAdmission,
         request: { ...hostInputAdmission.request, replyIntent: { mode: 'return' as const, humanOrigin } },
-      } : args.inputAdmission);
+      } : args.inputAdmission ?? (args.callerSurface === 'agent' && actionContext.surface === 'ui'
+        ? buildTrustedHostSessionInputAdmissionV1(args.callerSurface) : undefined));
       const canWaitAtHome = account.credentialAuthorityKind === 'account'
         && (!args.actionCaller || args.actionCaller.kind === 'host')
         && (isApprovalResult ? approvalResultMayWait

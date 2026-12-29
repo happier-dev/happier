@@ -5,6 +5,9 @@ import type { SessionAccessErrorCodeV1 } from '../access/sessionAccessOperations
 export const SESSION_INPUT_STEER_ACCESS_REQUIRED_MESSAGE =
   'You can’t send messages here. Ask the session owner for Can steer.';
 
+export const SESSION_INPUT_TARGET_UNAVAILABLE_MESSAGE =
+  'Your message was not sent. Its session could not be started: the computer it runs on can’t be reached, or you no longer have access to it.';
+
 // A refinement of attachment_unavailable in the existing runtime issue cause.
 export const MODEL_IMAGE_INPUT_UNSUPPORTED_CODE = 'model_image_input_unsupported';
 

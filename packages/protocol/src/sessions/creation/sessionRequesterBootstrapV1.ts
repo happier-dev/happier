@@ -84,7 +84,7 @@ import { SessionCreationTagV1Schema, type SessionCreationTagV1 } from './session
 import { getActionSpec } from '../../actions/actionSpecs.js';
 import { DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { MACHINE_SERVICE_FRONTDOOR_ACTION_IDS } from '../../local/services/actionIdsV1.js';
-import { isPresentUserHostInvocation, isPluginActionInvokeConfirmationV1 } from '../../actions/invocationAuthority.js';
+import { isAppApprovedAgentSessionInputInvocationV1, isPresentUserHostInvocation, isPluginActionInvokeConfirmationV1, readSessionActionInputAuthorSurfaceV1 } from '../../actions/invocationAuthority.js';
 import { ActionRequestAttributionV1Schema, materializeActionRequestAttributionV1, type ActionRequestAttributionV1 } from '../../actions/actionRequestAttributionV1.js';
 import type { ActionExecutorContext } from '../../actions/executor/types.js';
 import { resolveActionSurfaceAvailability } from '../../actions/actionSurfaceAvailability.js';
@@ -327,6 +327,7 @@ export const ExternalActionRequesterInvocationV1Schema: ReturnType<typeof z.exte
 }), z.refine(value => !value.presentUserConfirmation
   || value.caller.kind === 'host' && isPresentUserHostInvocation({ surface: value.surface,
     authority: value.authority, actionCaller: { kind: 'host' } })
+  || isAppApprovedAgentSessionInputInvocationV1(value.presentUserConfirmation.actionId, value)
   || isPluginActionInvokeConfirmationV1({ surface: value.surface, authority: value.authority,
     actionCaller: value.caller, presentUserConfirmation: value.presentUserConfirmation }), {
   message: 'An in-flow confirmation belongs to a present-person host or Plugin action.invoke.',
@@ -436,7 +437,8 @@ export function projectExternalActionRequesterInvocationV1(args: RequesterInvoca
   const actionId = ActionIdSchema.safeParse(args.actionId);
   if (!actionId.success) return null;
   const spec = getActionSpec(actionId.data);
-  const context = { ...args.context, surface: invocation.surface, authority: invocation.authority,
+  const surface = isAppApprovedAgentSessionInputInvocationV1(actionId.data, invocation) ? 'ui' : invocation.surface;
+  const context = { ...args.context, surface, authority: invocation.authority,
     actionCaller: args.context.actionCaller ?? invocation.caller, presentUserConfirmation: invocation.presentUserConfirmation };
   const effective = resolveProfiledActionsSettingsV1(settings, context.approvalProfileId, {
     actionId: actionId.data, boundProfile: context.approvalProfile,
@@ -477,8 +479,9 @@ function projectRequesterInvocation(args: RequesterInvocationProjection): Extern
       accountId: args.account.accountId, serverId: args.context.serverIdentityId ?? args.account.serverId,
       target: args.target,
     } : undefined;
+  const surface = readSessionActionInputAuthorSurfaceV1(args.actionId, args.context);
   const provenance = !args.context.externalActionCredential
-    ? projectExternalActionRequesterInvocationContextV1(args.context, {
+    ? projectExternalActionRequesterInvocationContextV1({ ...args.context, surface }, {
       ...(args.context.actionRequestAttributionV1 ? { actionRequestAttributionV1: args.context.actionRequestAttributionV1 } : {}),
       ...(confirmation ? { presentUserConfirmation: confirmation } : {}),
       ...(reviewedParent ? { reviewedParent } : {}),
