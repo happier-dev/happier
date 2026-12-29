@@ -3425,7 +3425,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const composed = reviewComposition.buildReviewStepsWorkflowV1(reviewInput, binding);
     expect(await h.run(composed.definition, composed.inputs)).toMatchObject({ state: 'succeeded', finalOutput: binding });
     expect((await h.readReview(binding.reviewId))?.rounds[0]).toMatchObject({ state: 'partial', reviewerOutcomes: [
-      { reviewerId: 'step-1-reviewer-1', outcome: 'failed', reason: { errorCode: 'session_input_failed',
+      { reviewerId: 'step-1-reviewer-1', outcome: 'failed', reason: { errorCode: 'agent_cli_not_ready',
         runtimeIssue: { source: 'agent_session_error', code: 'agent_cli_not_ready' } } },
       { reviewerId: 'step-1-reviewer-2', outcome: 'completed' },
     ] });
