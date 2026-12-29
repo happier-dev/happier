@@ -37,6 +37,7 @@ import { captureSqliteTransactionModes, observeSqliteRequests } from '@/testkit/
 import { registerHostedAnalyticsRoutes } from '@/app/api/routes/deployments/hostedAnalyticsRoutes';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { startSocket } from '@/app/api/socket';
+import { registerTeamMemberRoutes } from '@/app/teams/memberships/registerTeamMemberRoutes';
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 
 import { createHostedAnalyticsService, finishPendingHostedAnalyticsEnvironmentErasures } from './hostedAnalyticsService';
@@ -1031,10 +1032,11 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(rows.size).toBe(0);
     });
 
-    it('keeps prepaid usage and events with their admitted owner across Source Move and creator erasure', async () => {
+    it('keeps prepaid usage and events with their admitted owner across Source Move, creator departure and erasure', async () => {
         vi.stubEnv('HAPPIER_TELEMETRY_ANALYTICS_NO_ORIGIN_IP_BURST', '10');
         await start();
         registerDeploymentRoutes(app);
+        registerTeamMemberRoutes(app);
         const f = await fixture(false);
         const retainer = await db.account.create({ data: { encryptionMode: 'plain', plan: 'pro' } });
         const team = await db.team.create({ data: { name: 'Retained analytics Team', paidSeats: 1, memberships: { create: [
@@ -1100,6 +1102,15 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 ]) },
             });
         };
+        await expectRetainedExport();
+
+        expect((await query(f)).json()).toMatchObject({ ok: true, result: { totalEvents: 3 } });
+        const left = await app.inject({ method: 'POST', url: '/v1/teams/members/leave',
+            headers: { authorization: `Bearer ${f.token}` }, payload: { v: 1, teamId: team.id } });
+        expect(left.statusCode, left.body).toBe(200);
+        expect(left.json()).toMatchObject({ status: 'removed' });
+        expect((await query(f)).statusCode).toBe(404);
+        expect((await query(retained)).json()).toMatchObject({ ok: true, result: { totalEvents: 3 } });
         await expectRetainedExport();
 
         expect(await deleteAccountForErasure({ accountId: f.ownerId })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });

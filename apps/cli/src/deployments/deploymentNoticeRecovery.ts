@@ -28,6 +28,7 @@ export function createDeploymentNoticeRollbackHistoryStop(
     activeDeploymentId: string | undefined,
 ): Readonly<{
     needsHistory: boolean;
+    isLatestReceipt(): boolean;
     skip(header: DeploymentReceiptHeaderV1): boolean;
     stopAfter(header: DeploymentReceiptHeaderV1): boolean;
     stopAfterDetail(detail: DeploymentReceiptDetailV1): boolean;
@@ -58,9 +59,14 @@ export function createDeploymentNoticeRollbackHistoryStop(
     };
     const headerTracker = makeTracker();
     const detailTracker = makeTracker();
+    let latestDeploymentId: string | undefined;
     return {
         needsHistory,
-        skip: header => !headerTracker.visit(header).keep,
+        isLatestReceipt: () => latestDeploymentId === receipt.deployment.id,
+        skip: header => {
+            latestDeploymentId ??= header.id;
+            return !headerTracker.visit(header).keep;
+        },
         stopAfter: () => headerTracker.isDone(),
         stopAfterDetail: detail => detailTracker.visit(detail.deployment).done,
     };

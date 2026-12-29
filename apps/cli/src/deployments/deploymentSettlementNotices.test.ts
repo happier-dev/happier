@@ -15,6 +15,7 @@ import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artif
 import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { runDeploymentBackupV1 } from '@happier-dev/deployments';
 import { createActionExecutor } from '@happier-dev/protocol';
+import { DeploymentRollbackInputV1Schema } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createCliInboxReadAction } from '@/session/actions/inboxActions';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -43,6 +44,7 @@ import { logger } from '@/ui/logger';
 import { readDeploymentNoticeHistory } from './deploymentNoticeRecovery';
 import { readDeploymentNoticeMachineLabels } from './deploymentNoticeLabels';
 import { readOwnServerDeploymentReceiptHistoryForHost } from './readReceiptForHost';
+import { prepareRollbackForHost } from './prepareRollbackForHost';
 import { MIGRATION_STEP } from './targets/ownServer/migration';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetActiveAccountSettingsSnapshotForTests(); });
@@ -606,7 +608,12 @@ describe('settlement notice admission and arrival cost', () => {
     })));
   });
 
-  it.each([true, false])('[DN2]: stops history paging and offers image-only rollback for a failed deploy (different image: %s)', async differentImage => {
+  it.each([
+    { scenario: 'distinct retained image', differentImage: true, displaced: false, superseded: false },
+    { scenario: 'identical retained image', differentImage: false, displaced: false, superseded: false },
+    { scenario: 'unhealthy replacement still running', differentImage: true, displaced: true, superseded: false },
+    { scenario: 'newer failed attempt in history', differentImage: true, displaced: true, superseded: true },
+  ])('[DN2]: targets the retained version after a failed deploy ($scenario)', async ({ differentImage, displaced, superseded }) => {
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'account-owner' })).toString('base64url')}.signature`;
     const credentials = { token, encryption: null };
     const baseUrl = 'http://dn2-settlement.test';
@@ -631,12 +638,28 @@ describe('settlement notice admission and arrival cost', () => {
     const active = makeReceipt('dep-active', 'succeeded', 1_999, 'b');
     const firstRollback = makeReceipt('dep-rollback-1', 'succeeded', 1_998, differentImage ? 'c' : 'b');
     const older = Array.from({ length: 17 }, (_, i) => makeReceipt(`dep-old-${i}`, 'succeeded', 1_997 - i, 'd'));
-    const allReceipts = [failed, active, firstRollback, ...older];
+    const allReceipts = [...(superseded ? [makeReceipt('dep-newer', 'failed', 2_001, 'd')] : []),
+      failed, active, firstRollback, ...older];
     const byId = new Map(allReceipts.map(r => [r.deployment.id, r]));
     const page1 = allReceipts.slice(0, 10).map(r => r.deployment);
     const page2 = allReceipts.slice(10).map(r => r.deployment);
 
     link.activeDeploymentId = active.deployment.id;
+    if (displaced) {
+      failed.deployment.predecessorDeploymentId = active.deployment.id;
+      const member = link.members[0]!;
+      failed.content.machineResults = [{ machineId: member.machineId, installationId: member.installationId,
+        activation: 'succeeded', health: 'unhealthy', steps: [], currentDeploymentId: failed.deployment.id }];
+      failed.content.ownServer = { approvedInputBasis: OwnServerDeploymentInputBasisV1Schema.parse({
+        v: 1, environmentId: environment.environment.id, environmentRevision: environment.environment.revision,
+        targetLinkId: link.id, targetLinkRevision: link.revision, sourceIntent: failed.content.sourceIntent,
+        manifestFingerprint: 'manifest', configInputDigests: [], physicalProjectName: 'production',
+        toolVersion: '2.40.1', services: ['app'], profiles: [], members: link.members.map(({ state: _state, ...row }) => row),
+        bindings: environment.content.bindings, images: failed.content.images, ownServer: environment.content.ownServer,
+      }), rollbackTarget: { deploymentId: active.deployment.id, revision: {
+        kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}`,
+      } } };
+    }
     const rows = new Map<string, { id: string } & Record<string, unknown>>();
     vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
       const path = new URL(url).pathname;
@@ -707,9 +730,29 @@ describe('settlement notice admission and arrival cost', () => {
     const noticeArtifact = await runWithServerHttpBaseUrl(baseUrl, () => store.read([...rows.keys()][0]!, { includeSharedAudience: false }));
     const notice = noticeArtifact && readOwnedNoticeArtifactV1(noticeArtifact, 'account-owner');
     if (notice?.kind !== ACCOUNT_NOTICE_ARTIFACT_KIND_V1) throw new Error('Expected an Account rollback notice');
-    expect(notice.recoveryChoices ?? []).toEqual(differentImage ? [
-      expect.objectContaining({ actionId: 'deployments.rollback', input: expect.objectContaining({ deploymentId: firstRollback.deployment.id }) }),
+    const rollbackTarget = displaced && !superseded ? active : differentImage ? firstRollback : null;
+    expect(notice.recoveryChoices ?? []).toEqual(rollbackTarget ? [
+      expect.objectContaining({ actionId: 'deployments.rollback', input: expect.objectContaining({ deploymentId: rollbackTarget.deployment.id }) }),
     ] : []);
+
+    if (displaced && !superseded) {
+      const choice = notice.recoveryChoices?.find(choice => choice.actionId === 'deployments.rollback');
+      const { serverId, environmentId, deploymentId, requestKey, restoreBackupId } = DeploymentRollbackInputV1Schema.parse(choice?.input);
+      const prepared = await prepareRollbackForHost({
+        input: { serverId, environmentId, deploymentId, requestKey,
+          ...(restoreBackupId === undefined ? {} : { restoreBackupId }) },
+        context: {},
+      }, {
+        readEnvironment: host.readEnvironment,
+        readReceipt: host.readReceipt,
+        async createCandidate(_environment, content) {
+          expect(content.images).toEqual(active.content.images);
+          expect(content.machineResults).toEqual([]);
+          return { contentArtifactId: 'rollback-candidate', contentHeaderVersion: 1, contentBodyVersion: 1 };
+        },
+      });
+      expect(prepared.retained.deployment.id).toBe(active.deployment.id);
+    }
 
     // When there is no active serving deployment, no history pages or decrypts are needed at all.
     pagesRead = 0; receiptsOpened = 0;

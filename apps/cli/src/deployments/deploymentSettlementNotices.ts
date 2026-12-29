@@ -190,7 +190,10 @@ export function createDeploymentSettlementNotices(host: OwnServerDeploymentTarge
         readDeploymentNoticeSubject(host, environment, signal),
         deliveryRead,
       ]);
-      const rollbackChoice = rollbackHistory ? deploymentNoticeRollbackChoice(environment, receipt, history) : null;
+      // The scan skips the failed receipt's body. Reuse its settled activation
+      // evidence when the history stream confirms it is the latest attempt.
+      const noticeHistory = rollbackHistory?.isLatestReceipt() ? [receipt, ...history] : history;
+      const rollbackChoice = rollbackHistory ? deploymentNoticeRollbackChoice(environment, receipt, noticeHistory) : null;
       const deploymentLabel = projectDeploymentReceiptHistoryEntryV1(receipt).historyTitle;
       const healthyIncumbent = link.activeDeploymentId !== undefined && link.members.length > 0 && link.members.every(member =>
         receipt.content.machineResults.some(row => row.machineId === member.machineId && row.installationId === member.installationId
