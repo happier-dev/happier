@@ -525,7 +525,7 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
               const only = !failed && forgotten.length === 1 && onItsPage() ? forgotten[0] : undefined;
               fireAndForget(only ? restoreInPlace(only) : restoreEach(forgotten), { tag: 'MemoryDocumentBody.undoForget' });
             } };
-            publishPresentationNotice({ key, severity: failed ? 'error' : 'info', undo,
+            publishPresentationNotice({ key, severity: failed ? 'error' : 'info', sticky: failed, undo,
               message: failed ? t('memoryContext.memory.refused') : t('memoryContext.memory.forgot', { count: forgotten.length }) });
           };
           const restoreEach = async (facts: readonly ForgottenFact[]) => {

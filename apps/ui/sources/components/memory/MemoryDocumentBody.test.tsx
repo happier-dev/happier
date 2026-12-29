@@ -3443,6 +3443,15 @@ describe('MemoryDocumentBody', () => {
       await settled(() => expect(readPresentationNotice()).toMatchObject({
         severity: 'error', message: 'memoryContext.memory.refused' }));
       expect(place(ref, MEMORY_ARCHIVE_TOPIC_TITLE_V1)).toEqual([original]);
+      vi.useFakeTimers();
+      try {
+        const host = await renderScreen(<PresentationNoticeHost />);
+        await React.act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+        expect(readPresentationNotice()?.undo).toBeDefined();
+        await host.unmount();
+      } finally {
+        vi.useRealTimers();
+      }
       refuse = false;
       await pressUndo();
       await settled(() => expect(place(ref, 'Field notes')).toEqual([original]));
