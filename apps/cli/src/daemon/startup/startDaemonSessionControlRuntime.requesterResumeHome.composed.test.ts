@@ -1,10 +1,12 @@
-import { access, unlink, writeFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { access, readFile, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { configuration } from '@/configuration';
 import { createDaemonControlApp, type startDaemonControlServer } from '@/daemon/controlServer';
-import { admitDaemonForegroundAgentRuntime } from '@/daemon/controlClient';
+import { admitDaemonForegroundAgentRuntime, claimDaemonForegroundAgentRuntime } from '@/daemon/controlClient';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { requesterSessionCredentialPath } from '../sessionEncryption/requesterSessionCredentials';
 import { createOnChildExited } from '../sessions/onChildExited';
@@ -200,6 +202,117 @@ it('aborts a disconnected foreground Resume Home read and admits the next attemp
     await app.close();
   }
 });
+
+it.each(['ready', 'changed while waiting'] as const)(
+  'counts the ordinary foreground Account check at Home HTTP with Machine policy %s',
+  async state => {
+    const home = 'srv_foreground_account_reads';
+    const networkFetch = globalThis.fetch;
+    const profileReads: string[] = [];
+    let profileAccount = 'requester';
+    const profileHome = createServer((request, response) => {
+      profileReads.push(request.url ?? '');
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ id: profileAccount }));
+    });
+    profileHome.listen(0, '127.0.0.1');
+    await once(profileHome, 'listening');
+    const address = profileHome.address();
+    if (!address || typeof address === 'string') throw new Error('Missing Home HTTP address');
+    const profileHomeUrl = 'http://127.0.0.1:' + address.port;
+    onTestFinished(() => new Promise<void>((resolve, reject) => {
+      profileHome.close(error => error ? reject(error) : resolve());
+    }));
+
+    let readable = state === 'ready';
+    const waitingForMachine = createDeferred();
+    const publishMachine = createDeferred();
+    let births = 0;
+    const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
+      ordinaryAccountSession: true, externalActionAccountId: 'requester', homeServerIdentityId: home,
+      resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: home, machineId: 'machine' }),
+      readAdditionalHttpResponse: async (url, options) => {
+        if (!url.endsWith('/v1/account/profile') || options?.params?.projection !== 'self') return undefined;
+        const response = await networkFetch(profileHomeUrl + '/v1/account/profile?projection=self');
+        return { status: response.status, data: await response.json() };
+      },
+      agentIsolation: {
+        read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
+        awaitReadable: async () => { waitingForMachine.resolve(); await publishMachine.promise; },
+      },
+      getOrCreateSession: async request => {
+        births++;
+        const session = { id: 'foreground-account-read-test', encryptionMode: 'plain' as const,
+          agentState: null, agentStateVersion: 0, metadataVersion: 0, seq: 0 };
+        return { ...session, metadata: request.metadata,
+          sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } },
+          launchWitness: { accountEncryptionMode: 'plain', rawSession: { ...session, metadata: JSON.stringify(request.metadata) } },
+        };
+      },
+    });
+    vi.spyOn(h.machine, 'getMachineMetadataSnapshot').mockImplementation(() => readable
+      ? { status: 'ready', metadataVersion: 1, metadata: {
+        host: 'fixture', platform: process.platform, happyCliVersion: '1.0.0', homeDir: h.cwd, happyHomeDir: h.f.directory,
+      } }
+      : { status: 'unavailable' });
+    const postHome = vi.mocked(axios.post).getMockImplementation()!;
+    vi.mocked(axios.post).mockImplementation(async (url, body, options) => {
+      if (new URL(url).pathname === '/v2/sessions/foreground-account-read-test/archive') {
+        return { status: 200, data: { success: true, archivedAt: 1 } };
+      }
+      return postHome(url, body, options);
+    });
+    h.trackedSessionsByKey.clear();
+    const control = boundary.control!;
+    const controlToken = 'foreground-account-read-test';
+    const app = createDaemonControlApp({ ...control, controlToken });
+    try {
+      const daemonUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+      const target = { pid: process.pid, httpPort: Number(new URL(daemonUrl).port), controlToken };
+      const request = {
+        v: 1 as const, attemptId: 'foreground-account-read-test', sessionId: 'foreground-provisional',
+        sessionBirth: {}, foregroundPid: process.pid, directory: h.cwd, agentId: 'acme.project-launch/agent',
+        backendTarget: { kind: 'backend' as const, backendId: 'acme.project-launch/agent' },
+      };
+      profileReads.length = 0;
+      const admission = admitDaemonForegroundAgentRuntime(request, { target });
+
+      if (state === 'changed while waiting') {
+        expect(await Promise.race([waitingForMachine.promise.then(() => 'waiting for policy'), admission]))
+          .toBe('waiting for policy');
+        expect(profileReads).toEqual(['/v1/account/profile?projection=self']);
+        profileAccount = 'another-account';
+        readable = true;
+        publishMachine.resolve();
+        await expect(admission).resolves.toMatchObject({ ok: false, error: { code: 'provider_authorization_changed' } });
+        expect(births).toBe(0);
+        expect(profileReads).toHaveLength(2);
+        return;
+      }
+
+      const admitted = await admission;
+      if (!admitted.ok) throw new Error(JSON.stringify(admitted.error));
+      expect(births).toBe(1);
+      expect(admitted.sessionCreation?.sessionId).toBe('foreground-account-read-test');
+      const readsUntilBirth = [...profileReads];
+      profileAccount = 'another-account';
+      const { descriptor, admissionFilePath } = admitted.capability;
+      const { capability } = JSON.parse(await readFile(admissionFilePath, 'utf8')) as { capability: string };
+      const claimed = await claimDaemonForegroundAgentRuntime({
+        v: 1, attemptId: request.attemptId, provisionalSessionId: request.sessionId, canonicalSessionId: 'foreground-account-read-test',
+        foregroundPid: request.foregroundPid, pluginId: descriptor.pluginId, agentId: descriptor.agentId,
+        occurrenceId: descriptor.occurrenceId, sourceCustody: descriptor.sourceCustody, capability,
+        foregroundSatisfiedProfileSecretRequirementNames: [],
+      }, { target });
+      expect(claimed).toMatchObject({ ok: false, error: { code: 'provider_authorization_changed' } });
+      expect(profileReads.slice(readsUntilBirth.length)).toEqual(['/v1/account/profile?projection=self']);
+      expect(readsUntilBirth).toEqual(['/v1/account/profile?projection=self']);
+    } finally {
+      publishMachine.resolve();
+      await app.close();
+    }
+  },
+);
 
 it('qualifies pool birth under its Account before any Session exists', async () => {
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control);

@@ -7742,7 +7742,9 @@ export async function startDaemonSessionControlRuntime(
               return false;
             }
           };
-          if (!(await isForegroundAccountCurrent())) {
+          // Preparation owns entry admission for a fresh local Account launch. Existing
+          // Sessions still capture their owner metadata here for the requester's context.
+          if ((requester || request.existingSessionId || request.vendorResumeId) && !(await isForegroundAccountCurrent())) {
             await releaseUnadoptedContext();
             return {
               ok: false as const,

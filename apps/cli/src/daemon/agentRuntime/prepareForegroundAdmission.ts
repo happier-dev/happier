@@ -624,34 +624,6 @@ export async function prepareForegroundAgentRuntimeAdmission(
   if (dependencies.requesterSessionRuntimeContext && dependencies.requesterSessionRuntimeContext.bootstrap !== requester) {
     return refusal(createProviderErrorV1('provider_authorization_changed', { machineId: request.machineId }));
   }
-  if (!request.existingSessionId && !request.vendorResumeId && dependencies.readMachineMetadataSnapshot) {
-    // The first command after sign-in can arrive before this Machine is connected. A Session birth has
-    // room to wait for that; the short control deadline of another start does not.
-    const snapshot = await readSettledMachineIsolationPolicy({
-      read: dependencies.readMachineMetadataSnapshot,
-      isUnread: read => read.status !== 'ready',
-      ...(request.sessionBirth ? { awaitReadable: dependencies.agentIsolation?.awaitReadable } : {}),
-      signal: dependencies.signal,
-    });
-    if (snapshot.status !== 'ready') {
-      return refuseUnreadMachineIsolationPolicy(
-        'Machine isolation policy is unavailable. Wait for the Machine to reconnect and try again. If it still fails, ask the Machine manager to check the daemon.',
-      );
-    }
-    const { readMachineIsolationPolicyV1 } = await import('@happier-dev/protocol/machines/machineIsolationV1');
-    try {
-      const policy = readMachineIsolationPolicyV1(snapshot.metadata);
-      if (request.nativeFork && policy?.workKinds.sessions.kind === 'sandbox') return { ok: false,
-        error: { kind: 'launch_error', code: 'target_unavailable', message: 'Native forks cannot relocate into a Machine sandbox.' } };
-      if (policy && !request.nativeFork) return { ok: false,
-        error: { kind: 'launch_error', code: 'target_unavailable', message: 'This Machine starts new Sessions through its daemon.' },
-        sessionSpawnRequired: { machineId: request.machineId } };
-    } catch {
-      return refuseUnreadMachineIsolationPolicy(
-        'Machine isolation policy is unreadable. Ask the Machine manager to check its isolation settings.',
-      );
-    }
-  }
   const readAccountSettingsSnapshot = () => readForegroundAccountSnapshot(dependencies);
   const withAccountHome = <T>(operation: () => Promise<T>): Promise<T> => requester
     ? runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, operation) : operation();
@@ -674,9 +646,43 @@ export async function prepareForegroundAgentRuntimeAdmission(
   const assertSessionAccountCurrent = async (canonicalSessionId?: string) => {
     if (!await isSessionAccountCurrent(canonicalSessionId)) throw new ForegroundSessionAccountAdmissionError('requester_session_not_current');
   };
-  if (!await isSessionAccountCurrent()) {
-    return refusal(createProviderErrorV1('provider_authorization_changed', { machineId: request.machineId }));
+  const refuseAccountChange = () => refusal(createProviderErrorV1('provider_authorization_changed', { machineId: request.machineId }));
+  const ordinaryNewSession = !requester && !request.existingSessionId && !request.vendorResumeId;
+  if (ordinaryNewSession && !await isSessionAccountCurrent()) return refuseAccountChange();
+  let waitedForMachinePolicy = false;
+  if (!request.existingSessionId && !request.vendorResumeId && dependencies.readMachineMetadataSnapshot) {
+    const awaitMachinePolicy = request.sessionBirth ? dependencies.agentIsolation?.awaitReadable : undefined;
+    // The first command after sign-in can arrive before this Machine is connected. A Session birth has
+    // room to wait for that; the short control deadline of another start does not.
+    const snapshot = await readSettledMachineIsolationPolicy({
+      read: dependencies.readMachineMetadataSnapshot,
+      isUnread: read => read.status !== 'ready',
+      awaitReadable: awaitMachinePolicy ? () => {
+        waitedForMachinePolicy = true;
+        return awaitMachinePolicy();
+      } : undefined,
+      signal: dependencies.signal,
+    });
+    if (snapshot.status !== 'ready') {
+      return refuseUnreadMachineIsolationPolicy(
+        'Machine isolation policy is unavailable. Wait for the Machine to reconnect and try again. If it still fails, ask the Machine manager to check the daemon.',
+      );
+    }
+    const { readMachineIsolationPolicyV1 } = await import('@happier-dev/protocol/machines/machineIsolationV1');
+    try {
+      const policy = readMachineIsolationPolicyV1(snapshot.metadata);
+      if (request.nativeFork && policy?.workKinds.sessions.kind === 'sandbox') return { ok: false,
+        error: { kind: 'launch_error', code: 'target_unavailable', message: 'Native forks cannot relocate into a Machine sandbox.' } };
+      if (policy && !request.nativeFork) return { ok: false,
+        error: { kind: 'launch_error', code: 'target_unavailable', message: 'This Machine starts new Sessions through its daemon.' },
+        sessionSpawnRequired: { machineId: request.machineId } };
+    } catch {
+      return refuseUnreadMachineIsolationPolicy(
+        'Machine isolation policy is unreadable. Ask the Machine manager to check its isolation settings.',
+      );
+    }
   }
+  if ((!ordinaryNewSession || waitedForMachinePolicy) && !await isSessionAccountCurrent()) return refuseAccountChange();
   let launchProfileArtifacts: ReadonlyMap<string, ArtifactSharingResourceV1> | undefined;
   const profileCredentials = request.profileId ? (requester ? requester.credentials : await readStoredCredentials()) : null;
   if (request.profileId) {
