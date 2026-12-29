@@ -28,7 +28,7 @@ import {
 } from './promptParts.js';
 import { projectOpenCodeSessionConfiguration } from './promptConfig.js';
 import { isOpenCodeInputRefusal, OpenCodePromptIdentityUnresolvedError, OpenCodePromptTurnRetiredBeforeDispatchError } from './promptSubmissionError.js';
-import { createOpenCodeRuntimeDiagnostic as diagnostic, mapOpenCodeRuntimeEvent, type OpenCodeNativeEventInput } from './openCodeRuntimeEvents.js';
+import { createOpenCodeCompactionDiagnostic, createOpenCodeRuntimeDiagnostic as diagnostic, mapOpenCodeRuntimeEvent, type OpenCodeNativeEventInput } from './openCodeRuntimeEvents.js';
 import type { OpenCodeActiveSkillsReaderRegistrar } from '../controls.js';
 import { OPEN_CODE_TURN_COMPLETION_FALLBACK_INTERVAL_MS } from './timeoutPolicy.js';
 import { createOpenCodeIncomingTurnCheckpoint } from './turnCheckpoint.js';
@@ -551,11 +551,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
       } catch (error) {
         return {
           status: 'unavailable',
-          diagnostic: diagnostic(
-            'opencode_compaction_unavailable',
-            error instanceof Error ? error.message : String(error),
-            error,
-          ),
+          diagnostic: createOpenCodeCompactionDiagnostic(error, 'opencode_compaction_unavailable'),
           retryable: true,
         };
       }

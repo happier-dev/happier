@@ -603,6 +603,63 @@ describe('OpenCode catalog observation', () => {
 });
 
 describe('createOpenCodeServerRuntime', () => {
+  it.each([400, null])('reports the V1 summary result after OpenCode accepts /compact (status %s)', async (status) => {
+    const client = createClientFixture();
+    const operations = createOpenCodeServerRuntime({ ctx: createContextFixture().ctx,
+      directory: '/repo', happierSessionId: 'happy-session-1', client,
+      dialect: 'v1', providerModelId: 'anthropic/sonnet',
+      mcpRegistration: readyMcpRegistration, mcpProjection: emptyMcpProjection });
+    await operations.openSession({ kind: 'create' });
+    const runtime = createNativeSessionRuntimeForTest(operations);
+    const events: AgentSessionRuntimeEvent[] = [];
+    const subscription = runtime.watch(event => events.push(AgentSessionRuntimeEventSchema.parse(event)));
+    try {
+      expect(await runtime.compact({ compactionId: 'manual-compact', trigger: 'manual' })).toEqual({ status: 'admitted' });
+      expect(events.filter(event => event.kind === 'context-compaction').map(event => event.phase)).toEqual(['started']);
+      await operations.handleProviderEvent({ type: 'message.updated', properties: { info: {
+        sessionID: 'ses-1', id: 'summary', parentID: 'compact-request', role: 'assistant', summary: true,
+        time: { created: 1, completed: 2 },
+        ...(status === null ? {} : { error: { name: 'APIError', data: {
+          statusCode: status,
+          message: 'private conversation /home/person apiKey=sk-private',
+        } } }),
+      } } });
+      expect(events.filter(event => event.kind === 'context-compaction')).toMatchObject([
+        { compactionId: 'manual-compact', phase: 'started', trigger: 'manual' },
+        status === null
+          ? { compactionId: 'manual-compact', phase: 'completed', trigger: 'manual' }
+          : { compactionId: 'manual-compact', phase: 'failed', trigger: 'manual',
+              diagnostic: { message: `HTTP ${status}` } },
+      ]);
+      expect(JSON.stringify(events)).not.toContain('private conversation');
+    } finally { subscription.dispose(); await runtime.dispose(); }
+  });
+
+  it.each([
+    [{ type: 'provider.invalid-request', status: 400, message: 'Private conversation in /home/person' }, 'HTTP 400'],
+    [{ type: 'compaction.failed', message: 'Compaction produced no summary' }, 'Compaction produced no summary'],
+  ] as const)('reports safe V2 manual compaction failures (%j)', async (error, preview) => {
+    const operations = createOpenCodeServerRuntime({ ctx: createContextFixture().ctx,
+      directory: '/repo', happierSessionId: 'happy-session-1', client: createClientFixture(),
+      dialect: 'v2', providerModelId: 'anthropic/sonnet',
+      mcpRegistration: readyMcpRegistration, mcpProjection: emptyMcpProjection });
+    await operations.openSession({ kind: 'create' });
+    const runtime = createNativeSessionRuntimeForTest(operations);
+    const events: AgentSessionRuntimeEvent[] = [];
+    const subscription = runtime.watch(event => events.push(AgentSessionRuntimeEventSchema.parse(event)));
+    try {
+      expect(await runtime.compact({ compactionId: 'manual-compact', trigger: 'manual' })).toEqual({ status: 'admitted' });
+      await operations.handleProviderEvent({ type: 'session.next.compaction.ended', properties: {
+        sessionID: 'ses-1', reason: 'manual', error,
+      } });
+      expect(events.filter(event => event.kind === 'context-compaction')).toMatchObject([
+        { compactionId: 'manual-compact', phase: 'started', trigger: 'manual' },
+        { compactionId: 'manual-compact', phase: 'failed', trigger: 'manual', diagnostic: { message: preview } },
+      ]);
+      expect(JSON.stringify(events)).not.toContain('Private conversation');
+    } finally { subscription.dispose(); await runtime.dispose(); }
+  });
+
   it('retains typed native compaction event failures', async () => {
     const failureCause = { code: 'provider_endpoint_unavailable', phase: 'turn_start',
       failureReason: 'permission_denied', httpStatus: 503 } as const;

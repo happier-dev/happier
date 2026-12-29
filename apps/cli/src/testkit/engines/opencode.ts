@@ -518,6 +518,17 @@ export const withOpenCodeEngine = (
         return answer([{ name: 'review', description: 'Review changes' }]);
       }
       if (area === 'session' && action === 'command') return prompt(server, id!, { parts: [{ type: 'text', text: read<{ arguments: string }>().arguments }] });
+      if (area === 'session' && action === 'summarize' && method === 'POST' && id) {
+        const { providerID, modelID, auto } = read<{ providerID: string; modelID: string; auto: boolean }>();
+        if (providerID !== MODEL.providerID || modelID !== MODEL.modelID || auto !== false) return answer(null, 400);
+        const info = { id: nextId('msg'), sessionID: id, role: 'assistant', summary: true, time: { created: Date.now() } };
+        server.emit('message.updated', { info });
+        const error = rejection === null ? null : apiError(rejection, 400);
+        if (error) server.emit('session.error', { sessionID: id, error });
+        server.emit('message.updated', { info: { ...info, time: { ...info.time, completed: Date.now() }, ...(error ? { error } : {}) } });
+        if (!error) server.emit('session.compacted', { sessionID: id });
+        return answer(true);
+      }
       if (area === 'session' && action === 'abort') return abort();
       if (area === 'session' && action === 'todo') {
         onTodoRead?.();

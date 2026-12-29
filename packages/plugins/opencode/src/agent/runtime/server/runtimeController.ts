@@ -16,7 +16,7 @@ import { readOpenCodeTurnCheckpoint } from './turnCheckpoint.js';
 import {
   buildOpenCodeRuntimeIssue,
   buildOpenCodeProviderErrorIssue,
-  createOpenCodeRuntimeDiagnostic,
+  createOpenCodeCompactionDiagnostic,
   publishOpenCodeTurnCancelled,
   publishOpenCodeRuntimeEvent,
   publishOpenCodeTurnFailed,
@@ -88,13 +88,9 @@ import type { OpenCodeServerDialect } from './dialect.js';
 import { normalizeSlashCommandName, readLeadingSlashCommandName, type SessionRuntimeIssueV1 } from '@happier-dev/plugin-sdk/sessions';
 import type { AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 
-function readOpenCodeProviderErrorMessage(error: unknown): string {
-  const record = asRecord(error);
-  const data = asRecord(record?.data);
-  return normalizeString(data?.message)
-    || normalizeString(record?.message)
-    || normalizeString(record?.name);
-}
+type OpenCodeCompactionOutcome =
+  | { phase: 'completed' | 'cancelled' }
+  | { phase: 'failed'; diagnostic: ReturnType<typeof createOpenCodeCompactionDiagnostic> };
 
 function isPromptRejectedBeforeProviderEffect(error: unknown): boolean {
   // OpenCode can persist the input before a server error interrupts the response.
@@ -1512,7 +1508,19 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     await completeTurnIfReady({}, historyProjection);
   };
 
+  const settleHostCompaction = (outcome: OpenCodeCompactionOutcome): boolean => {
+    if (!activeHostCompaction) return false;
+    if (!activeHostCompaction.terminal) {
+      const { compactionId, trigger } = activeHostCompaction;
+      activeHostCompaction.terminal = true;
+      publishRuntimeEvent({ kind: 'context-compaction', ...projectOpenCodeRuntimeScope(params.scope),
+        emittedAtMs: Date.now(), compactionId, trigger, ...outcome });
+    }
+    return true;
+  };
+
   const cancelOpenProviderCompactions = (): void => {
+    settleHostCompaction({ phase: 'cancelled' });
     const cancel = (compactionId: string, trigger: 'automatic' | 'manual'): void => {
       publishRuntimeEvent({ kind: 'context-compaction', ...projectOpenCodeRuntimeScope(params.scope),
         emittedAtMs: Date.now(), compactionId, trigger, phase: 'cancelled' });
@@ -2481,25 +2489,10 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         if (!eventSessionId || eventSessionId !== state.providerSessionId) return;
         const started = type === 'session.next.compaction.started';
         const error = asRecord(properties.error);
-        const terminal = error?.type === 'compaction.interrupted' ? { phase: 'cancelled' as const }
-          : error ? {
-            phase: 'failed' as const,
-            diagnostic: createOpenCodeRuntimeDiagnostic('opencode_compaction_failed',
-              readOpenCodeProviderErrorMessage(error) || 'OpenCode compaction failed', error),
-          } : { phase: 'completed' as const };
+        const terminal: OpenCodeCompactionOutcome = error?.type === 'compaction.interrupted' ? { phase: 'cancelled' }
+          : error ? { phase: 'failed', diagnostic: createOpenCodeCompactionDiagnostic(error) } : { phase: 'completed' };
         if (activeHostCompaction) {
-          if (!started && !activeHostCompaction.terminal) {
-            const { compactionId, trigger } = activeHostCompaction;
-            activeHostCompaction.terminal = true;
-            publishRuntimeEvent({
-              kind: 'context-compaction',
-              ...projectOpenCodeRuntimeScope(params.scope),
-              emittedAtMs: Date.now(),
-              compactionId,
-              trigger,
-              ...terminal,
-            });
-          }
+          if (!started) settleHostCompaction(terminal);
           return;
         }
         // OpenCode 2 reports this lifecycle at session scope, without a message ID.
@@ -2685,11 +2678,20 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       }
       observeCurrentTurnMessageId(messageId);
       if (messageId && info?.summary === true && normalizeString(info.role) === 'assistant') {
-        if (activeHostCompaction) {
-          observedV1CompactionPhases.set(messageId, 'terminal');
+        const phase = observedV1CompactionPhases.get(messageId);
+        if (phase === 'terminal') return;
+        const error = info.error;
+        const terminal: OpenCodeCompactionOutcome | null = asRecord(error)?.name === 'MessageAbortedError' ? { phase: 'cancelled' }
+          : error != null ? { phase: 'failed', diagnostic: createOpenCodeCompactionDiagnostic(error) }
+          : asRecord(info.time)?.completed ? { phase: 'completed' } : null;
+        if (activeHostCompaction && !phase) {
+          // V1 HTTP 200 confirms admission. The summary assistant carries the result.
+          if (terminal) {
+            observedV1CompactionPhases.set(messageId, 'terminal');
+            settleHostCompaction(terminal);
+          }
           return;
         }
-        const phase = observedV1CompactionPhases.get(messageId);
         const emittedAtMs = Date.now();
         if (!phase) {
           observedV1CompactionPhases.set(messageId, 'started');
@@ -2702,19 +2704,15 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
             trigger: 'automatic',
           });
         }
-        const error = info.error;
-        if (phase !== 'terminal' && (error != null || asRecord(info.time)?.completed)) {
+        if (terminal) {
           observedV1CompactionPhases.set(messageId, 'terminal');
-          const cancelled = asRecord(error)?.name === 'MessageAbortedError';
           publishRuntimeEvent({
             kind: 'context-compaction',
             ...projectOpenCodeRuntimeScope(params.scope),
             emittedAtMs,
             compactionId: messageId,
-            phase: cancelled ? 'cancelled' : error != null ? 'failed' : 'completed',
             trigger: 'automatic',
-            ...(error != null && !cancelled ? { diagnostic: createOpenCodeRuntimeDiagnostic('opencode_compaction_failed',
-              readOpenCodeProviderErrorMessage(error) || 'OpenCode compaction failed', error) } : {}),
+            ...terminal,
           });
         }
       }
@@ -3794,9 +3792,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       activeHostCompaction = compaction;
       signal?.addEventListener('abort', () => {
         if (activeHostCompaction !== compaction || compaction.terminal) return;
-        compaction.terminal = true;
-        publishRuntimeEvent({ kind: 'context-compaction', ...projectOpenCodeRuntimeScope(params.scope),
-          emittedAtMs: Date.now(), compactionId: request.compactionId, trigger: request.trigger, phase: 'cancelled' });
+        settleHostCompaction({ phase: 'cancelled' });
         void client.sessionAbort({ sessionId: providerSessionId }).catch(() => {
           params.ctx.logger.debug('[OpenCodeServer] session abort failed while stopping a compaction');
         });
@@ -3807,46 +3803,17 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           model,
           auto: false,
         });
-        if ((params.dialect ?? 'v1') === 'v1') {
-          if (activeHostCompaction !== compaction || compaction.terminal) return;
-          // HTTP and native summary events can arrive in either order. Keep this
-          // operation's origin until the next real turn or compaction admission.
-          compaction.terminal = true;
-          publishRuntimeEvent({
-            kind: 'context-compaction',
-            ...projectOpenCodeRuntimeScope(params.scope),
-            emittedAtMs: Date.now(),
-            compactionId: request.compactionId,
-            phase: 'completed',
-            trigger: request.trigger,
-          });
-        }
       } catch (error) {
-        if (activeHostCompaction !== compaction || compaction.terminal) throw error;
-        compaction.terminal = true;
-        publishRuntimeEvent({
-          kind: 'context-compaction',
-          ...projectOpenCodeRuntimeScope(params.scope),
-          emittedAtMs: Date.now(),
-          compactionId: request.compactionId,
-          phase: 'failed',
-          trigger: request.trigger,
-          diagnostic: createOpenCodeRuntimeDiagnostic('opencode_compaction_failed',
-            error instanceof Error ? error.message : String(error), error),
-        });
+        if (activeHostCompaction === compaction) {
+          settleHostCompaction({ phase: 'failed', diagnostic: createOpenCodeCompactionDiagnostic(error) });
+        }
         throw error;
       }
     },
     handleProviderEvent,
     async resetOrDisposeRuntime() {
-      if (activeHostCompaction && !activeHostCompaction.terminal) {
-        const { compactionId, trigger } = activeHostCompaction;
-        activeHostCompaction = null;
-        publishRuntimeEvent({ kind: 'context-compaction', ...projectOpenCodeRuntimeScope(params.scope),
-          emittedAtMs: Date.now(), compactionId, trigger, phase: 'cancelled' });
-      }
-      activeHostCompaction = null;
       cancelOpenProviderCompactions();
+      activeHostCompaction = null;
       paidUsageFingerprints.clear();
       state.disposed = true;
       retireProviderEventSubscription();

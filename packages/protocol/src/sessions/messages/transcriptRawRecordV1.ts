@@ -262,6 +262,24 @@ const ContextCompactionSourceSchema = lazyZodSchema(() => z.enum([
   'runtime',
 ]));
 
+/**
+ * Safe failure facts that can be shown on a compaction row, including rows
+ * written by older daemons. Provider messages may contain conversation text.
+ */
+export function readContextCompactionFailurePreview(preview: string | undefined):
+  | { kind: 'http'; status: number; text: string }
+  | { kind: 'empty' | 'invalidFormat'; text: string }
+  | undefined {
+  if (preview === undefined) return undefined;
+  if (/^HTTP [45][0-9]{2}$/u.test(preview)) return { kind: 'http', status: Number(preview.slice(5)), text: preview };
+  switch (preview) {
+    case 'Compaction produced no summary':
+      return { kind: 'empty', text: preview };
+    case 'Compaction summary did not match the required template':
+      return { kind: 'invalidFormat', text: preview };
+  }
+}
+
 const ContextCompactionShape = {
   phase: ContextCompactionPhaseSchema,
   lifecycleId: z.optional(z.string().check(z.trim(), z.minLength(1))),

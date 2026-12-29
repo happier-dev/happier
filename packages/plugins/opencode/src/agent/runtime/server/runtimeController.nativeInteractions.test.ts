@@ -640,6 +640,7 @@ describe('OpenCode native interactions', () => {
       if (dialect === 'v1') {
         await runtime.handleProviderEvent({ type: 'message.updated', properties: { info: {
           id: 'summary-idle', sessionID: 'provider-session-1', role: 'assistant', summary: true,
+          time: { completed: Date.now() },
         } } });
       }
     });
@@ -656,7 +657,7 @@ describe('OpenCode native interactions', () => {
     expect(events.some((event) => event.kind === 'turn-start' || event.kind === 'turn-complete')).toBe(false);
     expect(events.every((event) => event.turnId === undefined)).toBe(true);
     expect(client.sessionSummarize).toHaveBeenCalledTimes(1);
-    // V2 already reads terminal accounting; V1's summarize response settles directly.
+    // V2 reads terminal accounting; the V1 summary assistant already includes the outcome.
     expect(historyRead).toHaveBeenCalledTimes(dialect === 'v2' ? 1 : 0);
     await runtime.resetOrDisposeRuntime();
   });
@@ -701,6 +702,7 @@ describe('OpenCode native interactions', () => {
     } });
     await runtime.handleProviderEvent({ type: 'message.updated', properties: { info: {
       id: 'late-idle-summary', sessionID: 'provider-session-1', role: 'assistant', summary: true,
+      time: { completed: Date.now() },
     } } });
     await runtime.handleProviderEvent({ type: 'session.idle', properties: { sessionID: 'provider-session-1' } });
     expect(events.filter(event => event.kind === 'context-compaction')).toMatchObject([
@@ -709,6 +711,10 @@ describe('OpenCode native interactions', () => {
     expect(events.some(event => event.kind === 'turn-start' || event.kind === 'turn-complete')).toBe(false);
     expect(historyRead).not.toHaveBeenCalled();
     await runtime.compactContext({ compactionId: 'manual-after-idle', trigger: 'manual' });
+    await runtime.handleProviderEvent({ type: 'message.updated', properties: { info: {
+      id: 'later-manual-summary', sessionID: 'provider-session-1', role: 'assistant', summary: true,
+      time: { completed: Date.now() },
+    } } });
     expect(client.sessionSummarize).toHaveBeenCalledTimes(2);
     expect(events.filter(event => event.kind === 'context-compaction')).toMatchObject([
       { phase: 'started', trigger: 'idle' }, { phase: 'completed', trigger: 'idle' },
@@ -987,7 +993,7 @@ describe('OpenCode native interactions', () => {
     expect(events.filter((event) => event.kind === 'turn-cancelled')).toHaveLength(1);
   });
 
-  it('publishes strict manual compaction start and completion around provider summarize', async () => {
+  it('keeps V1 manual compaction open until the summary assistant finishes', async () => {
     const client = createClient();
     const runtime = await createRuntime({
       client,
@@ -1004,10 +1010,13 @@ describe('OpenCode native interactions', () => {
       model: { providerID: 'anthropic', modelID: 'sonnet' },
       auto: false,
     });
-    expect(events.filter((event) => event.kind === 'context-compaction')).toEqual([
-      expect.objectContaining({ phase: 'started' }),
-      expect.objectContaining({ phase: 'completed' }),
-    ]);
+    const compactions = () => events.filter((event) => event.kind === 'context-compaction');
+    expect(compactions()).toMatchObject([{ phase: 'started' }]);
+    await runtime.handleProviderEvent({ type: 'message.updated', properties: { info: {
+      id: 'manual-summary', sessionID: 'provider-session-1', role: 'assistant', summary: true,
+      time: { completed: Date.now() },
+    } } });
+    expect(compactions()).toMatchObject([{ phase: 'started' }, { phase: 'completed' }]);
     unsubscribe();
   });
 

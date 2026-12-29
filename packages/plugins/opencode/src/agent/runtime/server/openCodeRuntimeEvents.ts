@@ -1,3 +1,4 @@
+import { readContextCompactionFailurePreview } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { projectPluginFailureText } from '@happier-dev/plugin-sdk';
 import { projectSessionRuntimeFailureCause, projectProviderSessionFailureCause, readProviderErrorDiagnosticFacts } from '@happier-dev/plugin-sdk/sessions';
 import { classifyProviderLimitEvidence, parseProviderResetAt } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -114,6 +115,30 @@ export function createOpenCodeRuntimeDiagnostic(code: string, message?: string |
   };
 }
 
+function readOpenCodeProviderHttpStatus(record: Readonly<Record<string, unknown>> | null, data: Readonly<Record<string, unknown>> | null): number | null {
+  const rawStatus = record?.status ?? data?.status ?? record?.statusCode ?? data?.statusCode;
+  const status = typeof rawStatus === 'number' ? rawStatus : Number.parseInt(normalizeString(rawStatus), 10);
+  return Number.isInteger(status) && status >= 100 && status <= 599 ? status : null;
+}
+
+export function createOpenCodeCompactionDiagnostic(error: unknown, code = 'opencode_compaction_failed') {
+  const record = asRecord(error);
+  const data = asRecord(record?.data);
+  const httpStatus = readOpenCodeProviderHttpStatus(record, data);
+  const failureCause = withOpenCodeReason(projectProviderSessionFailureCause(error, 'turn_start', { httpStatus })
+    ?? projectSessionRuntimeFailureCause(error, 'turn_start', 'agent.turn'), undefined);
+  const status = failureCause?.httpStatus ?? httpStatus;
+  const preview = readContextCompactionFailurePreview(status != null && status >= 400
+    ? `HTTP ${status}`
+    : record?.type === 'compaction.failed' ? normalizeString(record.message) : undefined);
+  return {
+    code,
+    severity: 'error' as const,
+    ...(preview ? { message: preview.text } : {}),
+    ...(failureCause ? { details: { failureCause } } : {}),
+  };
+}
+
 /** Normalize native history, event and prompt failures before either runtime scope projects them. */
 export function buildOpenCodeProviderErrorIssue(params: Readonly<{
   code: string;
@@ -125,9 +150,7 @@ export function buildOpenCodeProviderErrorIssue(params: Readonly<{
   const record = asRecord(params.error);
   const nativeType = typeof record?.type === 'string' ? record.type : undefined;
   const data = asRecord(record?.data);
-  const rawStatus = record?.status ?? data?.status ?? record?.statusCode ?? data?.statusCode;
-  const status = typeof rawStatus === 'number' ? rawStatus : Number.parseInt(normalizeString(rawStatus), 10);
-  const httpStatus = Number.isInteger(status) && status >= 100 && status <= 599 ? status : null;
+  const httpStatus = readOpenCodeProviderHttpStatus(record, data);
   let body: unknown = data?.responseBody ?? asRecord(record?.response)?.body
     ?? record?.responseBodyPreview ?? record?.body;
   if (typeof body === 'string') {

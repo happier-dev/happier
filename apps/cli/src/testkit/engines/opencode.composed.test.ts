@@ -118,6 +118,28 @@ it('settles an OpenCode V2 output limit with the partial result and accepts the 
   }
 }));
 
+it.each(['refused', 'completed'] as const)('shows a manual OpenCode 1 compaction that %s', outcome => withOpenCodeEngine(async engine => {
+  const session = await openSession(engine, 'Keep this conversation for the summary.');
+  const rows = () => session.readAppTranscriptSources().rows.flatMap(row =>
+    row.role === 'event' && row.content.type === 'context-compaction' ? [row.content] : []);
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.say('Seed answer.');
+    await engine.vendor.finishTurn();
+    expect(await session.outcome()).toEqual(COMPLETED);
+    if (outcome === 'refused') engine.vendor.rejectRequests('Private conversation in /home/person');
+    await session.send('/compact');
+    await vi.waitFor(() => expect(rows()).toMatchObject([
+      { trigger: 'manual', phase: 'started' },
+      outcome === 'refused'
+        ? { trigger: 'manual', phase: 'failed', sanitizedErrorPreview: 'HTTP 400' }
+        : { trigger: 'manual', phase: 'completed' },
+    ]));
+    expect(rows()[0]?.lifecycleId).toBe(rows()[1]?.lifecycleId);
+    expect(session.shown()).not.toContain('Private conversation');
+  } finally { await session.dispose(); }
+}));
+
 it('shows cancelled compaction when OpenCode V2 reports an interruption after Stop', () => withOpenCodeV2Engine(async engine => {
   const conversation = await openSession(engine, 'Answer after compacting.');
   const compactions = () => conversation.readAppTranscriptSources().rows.flatMap(row =>

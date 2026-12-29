@@ -12,6 +12,7 @@ import {
     type SessionOpenUrlActionV1,
 } from '@happier-dev/protocol/sessions/messages/sessionEventActionV1';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
+import { readContextCompactionFailurePreview } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { SESSION_FOLLOW_WAKE_EVENT_MESSAGE } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import type { FollowDeliveryProjectionV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowDeliveryProjectionV1';
 
@@ -725,6 +726,10 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
         } else if (props.event.phase === 'failed') {
             iconName = 'warning';
             text = t('message.contextCompactionFailed');
+            const reason = isEmbedWindowContext() ? undefined : readContextCompactionFailurePreview(props.event.sanitizedErrorPreview);
+            if (reason?.kind === 'http') detailText = t('tools.webFetch.httpStatus', { status: reason.status });
+            if (reason?.kind === 'empty') detailText = t('tools.fullView.noOutput');
+            if (reason?.kind === 'invalidFormat') detailText = t('errors.invalidFormat');
         } else if (props.event.phase === 'cancelled') {
             iconName = 'x-circle';
             text = t('message.contextCompactionCancelled');
