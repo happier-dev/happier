@@ -488,7 +488,9 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
         );
     }
 
-    if (disabledReason === 'inactive') {
+    const canRecoverInactiveCatalog = disabledReason === 'inactive'
+        && permission.status === 'approved' && nativeChoices !== undefined;
+    if (disabledReason === 'inactive' && !canRecoverInactiveCatalog) {
         return null;
     }
 
@@ -945,7 +947,7 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
             choice.catalog !== undefined && choice.followUp !== undefined);
         const catalogConsent = catalogChoice ? <PermissionFooterCatalogChoice
             choice={catalogChoice} requestId={permission.id} turnId={projectedTurnId}
-            scope={catalogScope} canWriteCatalog={canApprovePermissions} pending={isPending}
+            scope={catalogScope} canWriteCatalog={canApprovePermissions || canRecoverInactiveCatalog} pending={isPending}
             choicesProps={choicesProps}
             answer={(feedback) => runPermissionAction(getSessionPermissionChoiceKind(catalogChoice),
                 (loading) => setLoadingChoiceId(loading ? catalogChoice.id : null),
