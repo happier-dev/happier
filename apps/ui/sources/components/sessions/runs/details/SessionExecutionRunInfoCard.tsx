@@ -90,7 +90,7 @@ function resolveLaunchOriginLabel(run: ExecutionRunPublicState, hostSessionId: s
     }
     if (origin.source === 'cli') return t('executionRuns.details.launchOrigin.externalCli');
     if (origin.source === 'mcp') return t('executionRuns.details.launchOrigin.externalMcp');
-    if (origin.source === 'action') return t('executionRuns.details.launchOrigin.externalAction');
+    if (origin.source === 'action') return null;
     return t('executionRuns.details.launchOrigin.externalUnknown');
 }
 
