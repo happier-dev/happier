@@ -99,6 +99,26 @@ describe('useSelectableMenu (allowEmptySelection)', () => {
     await hook.unmount();
   });
 
+  it.each([undefined, { pinned: 'Pinned' }])('opens and selects rows under ordinary user-supplied headings (%j)', async (categoryTitles) => {
+    const { useSelectableMenu } = await import('./useSelectableMenu');
+    const card = { id: 'card', title: 'Card to organize', category: 'constructor' };
+    const folder = { id: 'folder', title: 'Folder to move into', category: '__proto__' };
+    const items = [card, folder];
+    const hook = await renderHook(() => useSelectableMenu({
+      items, categoryTitles, initialSelectedId: card.id, onRequestClose: () => {},
+    }));
+    try {
+      expect(hook.getCurrent().filteredCategories.map(({ title }) => title))
+        .toEqual(categoryTitles ? ['', ''] : ['constructor', '__proto__']);
+      const activate = vi.fn();
+      await act(async () => { hook.getCurrent().handleKeyPress('Enter', activate); });
+      expect(activate).toHaveBeenLastCalledWith(card);
+      await act(async () => { hook.getCurrent().handleSearchChange('folder'); });
+      await act(async () => { hook.getCurrent().handleKeyPress('Enter', activate); });
+      expect(activate).toHaveBeenLastCalledWith(folder);
+    } finally { await hook.unmount(); }
+  });
+
   it('titles only the groups a caller names, keeping every keyed group its own section', async () => {
     const { useSelectableMenu } = await import('./useSelectableMenu');
     const items: SelectableMenuItem[] = [
