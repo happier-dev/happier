@@ -313,6 +313,7 @@ export type { PublicProfileSnapshotV1 } from './usage.js';
 export type { PublicProfileViewV1 } from './usage.js';
 export type { PublicUsageFactsV1 } from './usage.js';
 export { RAILPACK_RECIPE_REF_V1 } from './machineSetup.js';
+export type { ReadEnvironmentHealthLastCheckedAt } from './healthCheckKinds.js';
 export type { ReadonlyAuthorDeclaration } from './definePlugin.js';
 export type { ReportAutomationReplyDeliveredService } from './services/index.js';
 export { SAVED_HEALTH_CHECKS_OBSERVE_ACTION_REF_V1 } from './healthCheckKinds.js';
