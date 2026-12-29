@@ -3,7 +3,7 @@ import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/
 import { buildAccountStoredContentUpgradeRequired, type AccountStoredContentCompatibilityEvaluation } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import { z } from "zod/mini";
 import type { Prisma } from '@prisma/client';
-import { readSessionComputerBindingsInTx, readSessionReplacementContinuationsInTx } from '@/app/session/metadata/sessionComputerBinding';
+import { hasSessionComputerBindingCandidate, readSessionComputerBindingsInTx, readSessionReplacementContinuationsInTx } from '@/app/session/metadata/sessionComputerBinding';
 import { readWorkflowOriginSessionBindingsInTx } from '@/app/workflows/workflowRunService';
 
 import { AnyClientUpgradeRequiredV1Schema } from '@happier-dev/protocol/clientCompatibility/upgradeRequiredV1';
@@ -976,7 +976,7 @@ async function tryReadSessionDetailsBatchPostgres(params: Readonly<{
             || raw.has_manager_edge || raw.has_replaced_computer
             || (raw.accountId === userId && raw.pendingActivationStatus !== null)
             || (raw.accountId === userId && raw.has_team_credential_binding)
-            || (raw.accountId !== userId && Number(raw.metadataLayoutVersion) === 1 && raw.runtimeMachineTarget !== null)
+            || hasSessionComputerBindingCandidate(raw, userId)
             || (raw.responsibleAccountId !== null && raw.responsibleAccount === null)
         ) {
             return null;
@@ -1390,7 +1390,11 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                 // Owner detail: the Team context a Fork child is created in, as Home holds it.
                 const teamContexts = new Map(candidates.map(row => [row.id, row.primaryTeamId] as const));
                 const computerBindings = await readSessionComputerBindingsInTx(tx, {
-                    accountId: userId, sessions: omitViewer ? [] : projected,
+                    accountId: userId,
+                    sessions: omitViewer ? [] : projected.flatMap(session => {
+                        const candidate = candidatesById.get(session.id);
+                        return candidate ? [candidate] : [];
+                    }),
                 });
                 const continuations = omitViewer ? undefined
                     : await readSessionReplacementContinuationsInTx(tx, userId, candidates);
@@ -1398,19 +1402,20 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                     try {
                         const binding = bindings.get(session.id);
                         if (binding?.status === 'rejected') throw binding.reason;
+                        const computerMachineBinding = computerBindings.get(session.id);
+                        const detail = computerMachineBinding ? { ...session, computerMachineBinding } : session;
                         // A runtime credential's record is admitted by its own subtree schema; every
                         // other record is the producer's validated record, emitted without a re-parse.
                         const payload = runtimeManagedSubtree
                             ? parseProjectedSessionByIdResponse({ session: SessionRuntimeManagedSubtreeSnapshotRecordV1Schema.parse(session) })
-                            : { session: assembleProjectedSessionRecord(owners.has(session.id) ? { ...session,
+                            : { session: assembleProjectedSessionRecord(owners.has(session.id) ? { ...detail,
                                 ...(input.runtimeSnapshot ? {} : { acceptedTeamCredentialBinding: binding?.status === 'fulfilled' ? binding.value : null,
                                     primaryTeamId: teamContexts.get(session.id) ?? null }),
                                 ...(workflowOriginBindings ? { workflowOriginBound: workflowOriginBindings.has(session.id) } : {}),
                                 ...(finishedTurnIds?.has(session.id) ? { finishedTurnId: finishedTurnIds.get(session.id) } : {}),
                                 ...(continuations?.has(session.id) ? { replacementContinuation: continuations.get(session.id) } : {}),
                                 pendingActivationAuthorization: activations.get(session.id), pendingExecutionRunIds: pendingRuns.get(session.id) ?? [],
-                            } : { ...session, ...(computerBindings.has(session.id)
-                                ? { computerMachineBinding: computerBindings.get(session.id) } : {}) }) };
+                            } : detail) };
                         result.set(session.id, { kind: 'found', session: payload.session, observationCursor });
                     } catch (error) { result.set(session.id, sessionDetailFailure(error)); }
                 }

@@ -16799,9 +16799,10 @@ wire epoch or adapter. The inspected `../0.2` frontier
 counterpart at these paths.
 
 Unreleased 0.3 authenticated Session detail adds optional `computerMachineBinding`
-with a closed `{ homeId, machineId }` object. C79 limits this recipient projection
-to Session participants with existing Machine Manage. It is a routing hint, never
-Computer admission, and is absent for other recipients and older producers.
+with a closed `{ homeId, machineId }` object. The Home projects the
+[Session routing hint](encryption-sessions.md) for eligible Session recipients and
+encrypted Workflow step owners with existing Machine access. Each Computer Action
+still uses its own admission. Older producers can omit the hint.
 The outer Session record remains additive-open/preserve; older readers ignore the
 unrecognized hint. The inspected `../0.2` frontier
 `dff0d106e604efb7c9d7e6006e3bd5fb955a4ddf` uses a passthrough

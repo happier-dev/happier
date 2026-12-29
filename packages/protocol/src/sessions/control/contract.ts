@@ -393,7 +393,7 @@ function refineSessionResponsibilityFields(value: {
 }
 
 export const V2SessionRecordSchema = lazyZodSchema(() => z.looseObject({
-    /** Home-projected routing hint for a Session participant who already holds Machine Manage. */
+    /** Home-projected routing hint for an admitted recipient or encrypted Workflow step owner with Machine access. */
     computerMachineBinding: z.optional(z.strictObject({ homeId: z.string().check(z.minLength(1)), machineId: z.string().check(z.minLength(1)) })),
     displayProjectionV1: z.optional(SessionDisplayProjectionV1Schema),
     /** Owner detail only: Home-written inference selection witness, never caller metadata or current broker authority. */
