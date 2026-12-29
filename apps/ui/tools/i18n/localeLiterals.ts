@@ -130,7 +130,7 @@ export function extractLiterals(source: string, fileName = 'locale.ts'): LocaleL
  * module comment for why the files are not uniform.
  */
 export function escapeForSite(raw: string, delim: string, value: string): string {
-    let escaped = value.replace(/\\/g, '\\\\');
+    let escaped = value.replace(/\\/g, '\\\\').replace(/\r/g, '\\r');
     if (delim === '`') {
         escaped = escaped.replace(/`/g, '\\`').replace(/\$\{/g, '\\${');
     } else {
