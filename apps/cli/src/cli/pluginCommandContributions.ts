@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { readPluginCommandPath, renderPluginCommandHelp } from './pluginCommandHelp';
 import { errorFrame, ok } from '@happier-dev/cli-common/output';
 
@@ -7,6 +8,8 @@ import type {
   ResolvedActionContribution,
   ResolvedContributionRegistry,
 } from '@/plugins/projection/registry/types';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
@@ -144,6 +147,7 @@ type ResolvedPluginCommandInvocation = Readonly<{
   qualifiedCommandId: string;
   qualifiedActionId: string;
   sessionActionId: string;
+  accountAction?: PluginContributionIdentityV1;
   input: unknown;
 }>;
 
@@ -228,8 +232,72 @@ function resolvePluginCommandInvocation(params: Readonly<{
     qualifiedCommandId: matched.qualifiedId,
     qualifiedActionId: matched.qualifiedActionId,
     sessionActionId: contribution.identity ? formatQualifiedPluginActionId(contribution.identity) : matched.qualifiedActionId,
+    ...(contribution.identity && contribution.admittedTarget?.declaration.execution?.target === 'account'
+      ? { accountAction: contribution.identity }
+      : {}),
     input: parsed.input,
   };
+}
+
+async function executeNamedAccountAction(
+  action: PluginContributionIdentityV1,
+  input: unknown,
+  args: readonly string[],
+  signal?: AbortSignal,
+) {
+  const [
+    { resolveActionCliCredentialTarget },
+    { createCliActionApprovalPresenter },
+    { readStoredCredentials },
+    { getServerProfile },
+    { createCliActionExecutorFromCredentials },
+  ] = await Promise.all([
+    import('@/cli/actions/actionServerTarget'),
+    import('@/cli/actions/createCliActionApprovalPresenter'),
+    import('@/persistence'),
+    import('@/server/serverProfiles'),
+    import('@/session/actions/createCliActionExecutorFromCredentials'),
+  ]);
+  try {
+    const { credentials, serverIdentityId } = await resolveActionCliCredentialTarget({
+      requestedServerId: null,
+      signal,
+      deps: {
+        readCredentialsFn: readStoredCredentials,
+        readCredentialsForServerIdFn: serverId => readStoredCredentials({ serverId }),
+        getServerProfileFn: getServerProfile,
+      },
+    });
+    if (!credentials) {
+      const { readCliToolName } = await import('@/cli/runtime/publicReleaseChannel');
+      return { ok: false as const, errorCode: 'not_authenticated', error: `Not authenticated. Run "${readCliToolName()} auth login" first.` };
+    }
+    const home = serverIdentityId ? { serverIdentityId } : {};
+    const invocationInput = { action, input };
+    const executor = createCliActionExecutorFromCredentials({
+      credentials,
+      readCredentials: readStoredCredentials,
+      externalActionClient: true,
+      onApprovalRequested: createCliActionApprovalPresenter({
+        actionId: ACTION_INVOKE_ACTION_ID_V1,
+        json: wantsPluginCommandJson(args),
+        envelopeKind: 'plugin_command',
+        credentialToken: credentials.token,
+        getInput: () => invocationInput,
+      }),
+      ...home,
+    });
+    return await executor.execute(ACTION_INVOKE_ACTION_ID_V1, invocationInput, {
+      surface: 'cli',
+      actionRequestId: randomUUID(),
+      ...(signal ? { signal } : {}),
+      ...home,
+    });
+  } catch (error) {
+    const { normalizeCliActionThrownError } = await import('./commands/session/shared/normalizeActionExecuteResult');
+    const { failure } = normalizeCliActionThrownError(error);
+    return { ok: false as const, errorCode: failure.errorCode, error: failure.errorMessage };
+  }
 }
 
 async function printPluginCommandFailure(
@@ -309,6 +377,9 @@ export async function handlePluginCommandCliCommand(
   const { executeAgentShellAction } = await import('@/session/actions/agentShellAction');
   const asked = await executeAgentShellAction(invocation.sessionActionId, invocation.input, { signal: context.signal });
   const requestAsPerson = async () => {
+    if (invocation.accountAction) {
+      return { matched: true as const, result: await executeNamedAccountAction(invocation.accountAction, invocation.input, context.args, context.signal) };
+    }
     const [{ ensureDaemonRunningForSessionCommand }, { requestDaemonPluginActionExecution }] = await Promise.all([
       import('@/daemon/ensureDaemon'),
       import('@/daemon/controlClient'),

@@ -94,9 +94,9 @@ async function decideCanvasEdit(input: z.infer<typeof CanvasEditDecisionInputV1S
 export const designProposalActions = {
     [ids.proposalsDecide]: {
         ...defineDesignAccountAction(ids.proposalsDecide, { key: 'plugins.design.actions.proposals.decide', fallback: 'Decide a Design proposal' }, CanvasEditDecisionInputV1Schema, true, decideCanvasEdit,
-            { invokingUi: true, surfaces: ['ui', 'plugin'], personOnly: true }),
-        // The open review shows the change, and its Accept or Decline is the decision. Every other caller is asked.
-        confirmationWhen: { presentUserUi: false },
+            { invokingUi: true, surfaces: ['ui', 'plugin', 'cli'], personOnly: true }),
+        // An open review and a signed person’s CLI command already express the decision.
+        confirmationWhen: { presentUserUi: false, cli: false },
         confirmVerb: { key: 'plugins.design.text.decide', fallback: 'Decide' },
         confirmation: { title: { key: 'plugins.design.text.decideThisProposalQuestion', fallback: 'Decide this proposal?' }, body: { key: 'plugins.design.text.acceptAppliesTheProposedSceneOperationsDecline', fallback: 'Accept applies the proposed scene operations. Decline closes the proposal.' }, confirmLabel: { key: 'plugins.design.text.decide', fallback: 'Decide' } },
     },
