@@ -6,9 +6,9 @@ import type { DeploymentBackupInventoryResultV1, DeploymentPostgresBackupScopeV1
 import type { DeploymentBackupHistoryResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupHistoryV1';
 import type { DeploymentPreviewDataSelectionV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
 import type { DeploymentEnvironmentReadDetailV1, DeploymentReadControllerV1, DeploymentReadDemandV1 } from '@happier-dev/deployments';
-import { isBackupVaultDestinationRefV1, type BackupDestinationContributionV1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
+import type { BackupDestinationContributionV1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
 import type { DeploymentTemplateDataV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTemplates';
-import { deploymentDataTargetOperands, isDeploymentBackupInSavedPlaceV1, isDeploymentReadDemandActiveV1 } from '@happier-dev/deployments';
+import { deploymentDataTargetOperands, canOpenRecordedDeploymentBackupV1, isDeploymentReadDemandActiveV1 } from '@happier-dev/deployments';
 import { deploymentReceiptAtMs } from './deploymentPresentation';
 import { isPrivateServiceExport } from './privateServiceExportFacts';
 
@@ -31,10 +31,6 @@ export type DeploymentRetainedBackup = Readonly<{
   versionLabel: string | null;
 }>;
 
-/**
- * Restore can reopen a recorded Backup Vault for the requesting Account. Other retained backups still need
- * their saved destination, which supplies the credentials for the copy.
- */
 export function retainedBackupFromSummary(
   summary: DeploymentRetainedBackupSummary,
   versionLabel: string | null,
@@ -42,8 +38,7 @@ export function retainedBackupFromSummary(
 ): DeploymentRetainedBackup | null {
   const { capture } = summary;
   if (capture.source.kind !== 'dump') return null;
-  if (!isBackupVaultDestinationRefV1(capture.configuration.destinationRef)
-    && !isDeploymentBackupInSavedPlaceV1(capture.configuration, saved)) return null;
+  if (!canOpenRecordedDeploymentBackupV1(capture.configuration, saved)) return null;
   const takenAtMs = Date.parse(capture.source.snapshot.time);
   if (!Number.isFinite(takenAtMs)) return null;
   return {

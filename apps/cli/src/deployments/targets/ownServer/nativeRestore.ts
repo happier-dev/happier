@@ -609,7 +609,7 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
  * without requiring a database source or invoking restore preparation. */
 export function withOwnServerNativeBackup<T>(input: OwnServerNativeRestoreInput,
     destinations: readonly NativeBackupTarget[] | undefined,
-    effect: (native: Pick<NativeRestore, 'signal' | 'executeBackup'> & Readonly<{ access: ResticAccessV1 }>) => Promise<T>): Promise<T> {
+    effect: (native: Pick<NativeRestore, 'signal' | 'executeBackup' | 'onBackupSettled'> & Readonly<{ access: ResticAccessV1 }>) => Promise<T>): Promise<T> {
     return withNativeRestore(input, undefined, native => effect({ ...native, access: native.access ?? unsupported() }), destinations?.length ? 'backup' : 'repository', destinations);
 }
 
@@ -749,11 +749,16 @@ export async function prepareOwnServerNativeRestore(input: OwnServerNativeRestor
         native => prepareNativeRestore(capture, native, native, 'upload' in nativeInput ? nativeInput.upload : undefined), operation, safetyBackup?.restoreTargets);
 }
 
+export type OwnServerNativeRestoreSafetyInput = Readonly<{
+    backup: NonNullable<OwnServerNativeRestorePrepareCapture['safetyBackup']>;
+    input: OwnServerNativeRestoreInput;
+}>;
+
 export function confirmOwnServerNativeRestore(input: OwnServerNativeRestoreInput | OwnServerNativeUploadRestoreInput,
     capture: Omit<DeploymentRestoreConfirmInputV1, 'access' | 'signal' | 'execute' | 'runProtectedStage' | 'prepare' | 'safetyBackup'>
         & Readonly<{ prepare: OwnServerNativeRestorePrepareReceipt }>,
     /** Where the replaced data is saved once the app has stopped, through that destination's own credentials. */
-    safety?: Readonly<{ backup: NonNullable<OwnServerNativeRestorePrepareCapture['safetyBackup']>; input: OwnServerNativeRestoreInput }>): Promise<DeploymentRestoreResultV1> {
+    safety?: OwnServerNativeRestoreSafetyInput): Promise<DeploymentRestoreResultV1> {
     const { destination } = capture;
     if (destination.adapter === 'managed-postgres-v1') return unsupported();
     return withNativeRestore('upload' in input ? input : atRecordedRepository(input, capture.prepare.repository ?? unsupported()), destination,
@@ -769,25 +774,29 @@ export function recoverOwnServerNativeRestore(input: OwnServerNativeRestoreRecov
 
 /** One ID admission and one retained P42 group span both native phases. */
 export async function executeOwnServerNativeRestore(factory: OwnServerNativeRestoreInputFactory,
-    capture: OwnServerNativeRestoreByIdCapture): Promise<Extract<DeploymentRestoreResultV1, { kind: 'restored' }>> {
+    capture: Omit<OwnServerNativeRestoreByIdCapture, 'safetyBackup'>,
+    openSafety?: () => Promise<OwnServerNativeRestoreSafetyInput | undefined>): Promise<Extract<DeploymentRestoreResultV1, { kind: 'restored' }>> {
     const resolved = await resolveNativeRestore(factory, capture);
-    if (resolved.capture.destination.adapter === 'managed-postgres-v1') return unsupported();
-    const operation = restoreOperation(resolved.capture);
-    const result = await withNativeRestore(resolved.input, resolved.capture.destination, async native => {
-        const prepare = await prepareNativeRestore(resolved.capture, native);
-        const destination = prepare.destination;
-        return confirmDeploymentRestoreV1({ prepare, source: prepare.source,
-            sourceFormat: prepare.sourceFormat, destination, ...native, safetyBackup: bindSafetyBackup(resolved.capture.safetyBackup, native),
-            async execute(request) {
-                if (request.kind !== 'health' || destination.adapter !== 'postgres-v1') return native.execute(request);
-                // Rollback has yet to reactivate the retained application. Confirm the
-                // restored database directly while the failed release is still installed.
-                const probe = await native.execute({ kind: 'service', mode: 'exec', service: request.service,
-                    argv: ['psql', '-X', '-v', 'ON_ERROR_STOP=1', `--dbname=${formatPostgresDatabaseConninfo(destination.database)}`, '-At', '-c', 'SELECT 1'] });
-                return { kind: 'health', status: probe.kind !== 'completed' || probe.stdoutTruncated ? 'unknown'
-                    : probe.exitCode !== 0 ? 'unhealthy' : probe.stdout.trim() === '1' ? 'healthy' : 'unknown' };
-            } });
-    }, operation);
+    const { destination } = resolved.capture;
+    if (destination.adapter === 'managed-postgres-v1') return unsupported();
+    const safety = await openSafety?.();
+    const result = await withNativeRestore(resolved.input, destination, native => {
+        const restore = async (safetyNative: Parameters<typeof bindSafetyBackup>[1] = native) => {
+            const prepare = await prepareNativeRestore({ ...resolved.capture, safetyBackup: safety?.backup }, native, safetyNative);
+            return confirmDeploymentRestoreV1({ prepare, source: prepare.source, sourceFormat: prepare.sourceFormat,
+                destination: prepare.destination, ...native, safetyBackup: bindSafetyBackup(safety?.backup, safetyNative),
+                async execute(request) {
+                    if (request.kind !== 'health' || destination.adapter !== 'postgres-v1') return native.execute(request);
+                    // Rollback has yet to reactivate the retained application. Confirm the
+                    // restored database directly while the failed release is still installed.
+                    const probe = await native.execute({ kind: 'service', mode: 'exec', service: request.service,
+                        argv: ['psql', '-X', '-v', 'ON_ERROR_STOP=1', `--dbname=${formatPostgresDatabaseConninfo(destination.database)}`, '-At', '-c', 'SELECT 1'] });
+                    return { kind: 'health', status: probe.kind !== 'completed' || probe.stdoutTruncated ? 'unknown'
+                        : probe.exitCode !== 0 ? 'unhealthy' : probe.stdout.trim() === '1' ? 'healthy' : 'unknown' };
+                } });
+        };
+        return safety ? withOwnServerNativeBackup(safety.input, safety.backup.restoreTargets ?? [destination], restore) : restore();
+    });
     if (result.kind !== 'restored') {
         throw new PluginError({ code: result.kind === 'outcome_unknown' ? 'outcome_unknown' : result.code ?? 'restore_failed',
             message: 'Native database recovery did not complete restoration',

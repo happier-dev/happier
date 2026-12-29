@@ -5373,6 +5373,11 @@ is replaced, whichever sources the backup setup lists; without a present destina
 restore over existing data is refused with `backup_required`. The backup before a migration saves every
 configured database, and its automatic way back is the first PostgreSQL one.
 
+After a migration fails, the receipt and Inbox can offer database recovery from a
+recorded Backup Vault even if the backup place changed. Rollback uses the requester's
+Vault access for that copy and saves any required safety backup at the current
+destination. A copy left at a previous non-Vault destination stays unavailable.
+
 A restore's safety backup is itself a restore point: Inventory and Restore
 read it from the retained confirmation, with that confirmation's operation as its
 `backupOperationId`. It is never the last successful backup and never counts

@@ -90,7 +90,7 @@ import {
 } from './deploymentRestore';
 import {
   deploymentDataTargetOperands, deploymentManagedPostgresqlBackupTargetOperands,
-  isCurrentManagedDataLinkV1, isDeploymentBackupInSavedPlaceV1, isManagedPostgresqlDataLinkV1, selectDeploymentTargetRemovalChoicesV1,
+  isCurrentManagedDataLinkV1, canOpenRecordedDeploymentBackupV1, isManagedPostgresqlDataLinkV1, selectDeploymentTargetRemovalChoicesV1,
 } from '@happier-dev/deployments';
 import { useDeploymentEnvironmentDeletion } from './useDeploymentEnvironmentDeletion';
 import { showDeploymentDispositionSheet } from './DeploymentDispositionSheet';
@@ -499,7 +499,7 @@ export function DeploymentDatabasePage(
       : null;
   const retainedBackup = retainedCopy?.service === backupServiceId ? retainedCopy : null;
   const backupCopyLeftBehind = retained.result.value?.capture.target.service === backupServiceId
-    && !isDeploymentBackupInSavedPlaceV1(retained.result.value.capture.configuration, detail.content?.backup);
+    && !canOpenRecordedDeploymentBackupV1(retained.result.value.capture.configuration, detail.content?.backup);
   const restoreOperands = retainedBackup
     ? deploymentRestoreOperands(detail, retainedBackup)
     : null;

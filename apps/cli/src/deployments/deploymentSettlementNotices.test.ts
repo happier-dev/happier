@@ -21,6 +21,7 @@ import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportD
 import { publishBackupFreshnessNotices } from './backups/freshness';
 import { WorkflowTriggerListResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { DeploymentBackupTargetV1Schema, DeploymentPreMigrationBackupV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import { BACKUP_VAULT_DESTINATION_REF_V1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
 import { deploymentNoticeMigrationRecoveryChoices } from './deploymentNoticeRecovery';
 import { createBackupSettlementNotices, createDeploymentSettlementNotices, readEnvironmentAlertDeliveryForHost } from './deploymentSettlementNotices';
 import { readDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
@@ -346,6 +347,15 @@ describe('settlement notice admission and arrival cost', () => {
         link, receipt, noticeId).map(choice => choice.label);
       expect(offered({})).toEqual(['Restore backup and roll back code', 'Roll back code only', 'Keep and fix forward']);
       expect(offered({ path: '/moved' })).toEqual(['Roll back code only', 'Keep and fix forward']);
+      const vaultCapture = DeploymentPreMigrationBackupV1Schema.parse({ ...capture,
+        configuration: { ...capture.configuration, destinationRef: BACKUP_VAULT_DESTINATION_REF_V1 },
+        repository: { repository: 's3:https://vault.example.test/managed/accounts/account-owner/vault' },
+      });
+      const recoveryChoices = deploymentNoticeMigrationRecoveryChoices({ ...environment,
+        content: { ...environment.content, backup: { ...capture.configuration, configRevision: 2, config: { path: '/moved' } } } },
+        link, { ...receipt, content: { ...receipt.content, ownServer: { ...receipt.content.ownServer, preMigrationBackup: vaultCapture } } }, noticeId);
+      expect.soft(recoveryChoices).toContainEqual(expect.objectContaining({ actionId: 'deployments.rollback',
+        input: expect.objectContaining({ deploymentId: restored.deployment.id, restoreBackupId: snapshotId }) }));
 
       rows.clear();
       const publishFailure = async (failed: typeof receipt) => publish(request,

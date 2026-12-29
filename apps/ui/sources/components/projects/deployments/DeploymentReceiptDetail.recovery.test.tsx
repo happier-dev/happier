@@ -10,6 +10,7 @@ function createOpenedReceiptHeaderV1(overrides?: Parameters<typeof createDeploym
 }
 import { DeploymentOwnServerContentV1Schema, type OwnServerEnvironmentConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 import { DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { BACKUP_VAULT_DESTINATION_REF_V1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
 import { DeploymentActionInputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { act, createDeferred, standardCleanup, waitForTestEvent } from '@/dev/testkit';
 import { t } from '@/text';
@@ -381,6 +382,7 @@ describe('failed deployment migration recovery', () => {
     { policy: 'rollbackCodeOnly', capture: true, choice: 'code' },
     { policy: 'restoreBackupAndRollbackCode', capture: 'atAnEarlierPlace', choice: 'code' },
     { policy: 'ask', capture: 'atAnEarlierPlace', choice: 'code' },
+    { policy: 'ask', capture: 'inVaultAtAnEarlierPlace', choice: 'restore' },
     { policy: 'restoreBackupAndRollbackCode', capture: false, choice: 'code' },
     { policy: 'restoreBackupAndRollbackCode', capture: false, choice: 'unavailable' },
   ] as const)('$policy, capture=$capture, choice=$choice, incumbentServing=$incumbentServing reaches the public rollback with the chosen recovery', async scenario => {
@@ -393,7 +395,7 @@ describe('failed deployment migration recovery', () => {
     const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
     const environment = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId }) });
     // The copy is kept with an empty destination config; this Environment backs up somewhere else since.
-    if (capture === 'atAnEarlierPlace') environment.content!.backup = { configRevision: 2,
+    if (capture === 'atAnEarlierPlace' || capture === 'inVaultAtAnEarlierPlace') environment.content!.backup = { configRevision: 2,
       destinationRef: { pluginId: 'happier.backup.destinations', localId: 'open' }, occurrenceId: 'destination',
       config: { bucket: 'moved' }, credentialBindings: [], sources: [{ kind: 'dump', sourceId: 'database', service: 'app', consistency: 'logical' }],
       ownership: { environmentId: environment.environment.id, prefix: 'app' }, retention: { kind: 'keepEverything' } };
@@ -419,7 +421,8 @@ describe('failed deployment migration recovery', () => {
       ...(capture ? { preMigrationBackup: {
         sourceFormat: 'postgresCustom', target: { service: 'app', adapter: 'postgres-v1', database: 'attached-database' },
         repository: { repository: 's3:https://backup.test/bucket' },
-        configuration: { configRevision: 1, destinationRef: { pluginId: 'happier.backup.destinations', localId: 'open' },
+        configuration: { configRevision: 1, destinationRef: capture === 'inVaultAtAnEarlierPlace' ? BACKUP_VAULT_DESTINATION_REF_V1
+          : { pluginId: 'happier.backup.destinations', localId: 'open' },
           occurrenceId: 'destination', config: {}, credentialBindings: [], sources: [{ kind: 'dump', sourceId: 'database',
             service: 'app', consistency: 'logical' }], ownership: { environmentId: detail.environment.id, prefix: 'app' },
           retention: { kind: 'keepEverything' } },

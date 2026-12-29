@@ -5,7 +5,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 const isDeepStrictEqual = (left: unknown, right: unknown): boolean => sameStrictJsonValue(left, right, { omitUndefinedObjectMembers: true });
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { DeploymentRestoreActivationReferenceV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { isDeploymentBackupInSavedPlaceV1, resolveDeploymentRestoreCaptureV1, type DeploymentRestoreResolvedCaptureV1 } from '@happier-dev/deployments';
+import { canOpenRecordedDeploymentBackupV1, resolveDeploymentRestoreCaptureV1, type DeploymentRestoreResolvedCaptureV1 } from '@happier-dev/deployments';
 import { TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1, usesOwnTelemetryCollectorV1 } from '@happier-dev/deployments/telemetry';
 import type { DeploymentChildExecutionProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { readHostAdmittedReviewedChildHttpProofV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
@@ -68,7 +68,7 @@ import { isOwnServerPreviewDataEnvironment, readOwnServerPreviewCleanup } from '
 import { captureOwnServerDeploymentSource, createOwnServerSourceCustodyReader, replaceOwnServerDeploymentSource } from './sourceProvenance';
 import { executeOwnServerNativeRestore, observeOwnServerNativeRestoreDestination, observeOwnServerNativeVolumeRestoreDestination, prepareOwnServerNativeRestore,
     confirmOwnServerNativeRestore, recoverOwnServerNativeRestore, type OwnServerNativeRestoreInputFactory, type OwnServerNativeRestoreInput, type OwnServerNativeUploadRestoreInput,
-    type OwnServerNativeRestoreRecoveryInput,
+    type OwnServerNativeRestoreRecoveryInput, type OwnServerNativeRestoreSafetyInput,
     type OwnServerReceiptContentTransition } from './nativeRestore';
 import { executeOwnServerBackupForHost, executeOwnServerBackupOperationForHost,
     readOwnServerBackupPruneNoopForHost, type AdmittedBackupExecutionForHost } from './backup';
@@ -664,6 +664,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         createBackupInput(operands: Pick<OwnServerNativeRestoreInput, 'execEnv' | 'readAccess'>,
             preparedRuntimeImage?: ReturnType<NativeComposeEnvironmentProject['prepareResticRuntime']>): Promise<OwnServerNativeRestoreInput>;
         prepareResticRuntime(): ReturnType<NativeComposeEnvironmentProject['prepareResticRuntime']>;
+        openSafetyBackup(destination: Parameters<typeof selectRestoreSafetyBackupForHost>[1]): Promise<OwnServerNativeRestoreSafetyInput>;
     }>) => Promise<T>): Promise<T> {
         const generationBasis = input.generation.content.ownServer?.approvedInputBasis;
         if (!generationBasis) refuse('deployment_generation_required');
@@ -787,7 +788,13 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         operationProgress: input.request.context.operationProgress,
                         onStopPending: () => input.onStopPending?.() };
                 };
-                return effect({ native, createInput, runtime: recovery.runtime,
+                const createBackupInput = async (operands: Pick<OwnServerNativeRestoreInput, 'execEnv' | 'readAccess'>,
+                    preparedRuntimeImage?: ReturnType<NativeComposeEnvironmentProject['prepareResticRuntime']>): Promise<OwnServerNativeRestoreInput> => {
+                    return { ...native, ...operands, runtimeImage: await (preparedRuntimeImage ?? project.prepareResticRuntime({ render, context })),
+                        operationProgress: input.request.context.operationProgress,
+                        onStopPending: () => input.onStopPending?.() };
+                };
+                return effect({ native, createInput, createBackupInput, runtime: recovery.runtime,
                     async refreshObservation() {
                         const observed = await project.observeActivated({ render, signal: readSignal(), purpose: 'retire' });
                         if (observed.kind === 'active') {
@@ -804,10 +811,10 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         ...(destination.adapter !== 'postgres-v1' ? { runtimeImage: await project.prepareResticRuntime({ render, context }) } : {}), operationProgress: input.request.context.operationProgress,
                         onStopPending: () => input.onStopPending?.() }; },
                     prepareResticRuntime: () => project.prepareResticRuntime({ render, context }),
-                    async createBackupInput(operands, preparedRuntimeImage) {
-                        return { ...native, ...operands, runtimeImage: await (preparedRuntimeImage ?? project.prepareResticRuntime({ render, context })),
-                            operationProgress: input.request.context.operationProgress,
-                            onStopPending: () => input.onStopPending?.() };
+                    async openSafetyBackup(destination) {
+                        const safety = await recovery.runtime.prepareBackupRepositoryOperands?.({ vaultOperation: 'backup' });
+                        if (!safety) refuse('backup_required');
+                        return { backup: selectRestoreSafetyBackupForHost(safety.configuration, destination), input: await createBackupInput(safety) };
                     } })
                     // A stop still marked here never came back through this work: it counts as an outage again.
                     .finally(() => settleCleanup('Expected service stops end', () => markExpectedStops([])));
@@ -1167,7 +1174,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 copySource: { environment: copySourceEnvironment, targetLinkId: copy.targetLinkId, receipt: captureReceipt },
             } : {}),
             operationKind: 'deployments.backups.restore' },
-        async ({ native, createInput, createUploadInput, runtime, createBackupInput, readActivation, recordActivation }) => {
+        async ({ native, createInput, createUploadInput, runtime, createBackupInput, openSafetyBackup, readActivation, recordActivation }) => {
             const activated = async (effect: Promise<Awaited<ReturnType<typeof confirmOwnServerNativeRestore>>>) => {
                 const result = await effect;
                 return { ...result, activation: readActivation() };
@@ -1186,12 +1193,6 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         env: launch.env,
                     } });
                 } finally { await settleCleanup('Restore snapshot observer release', () => launch.release()); }
-            };
-            // The recorded repository is only read. The safety copy goes where this Environment's backups go now.
-            const openSafetyBackup = async (destination: Parameters<typeof selectRestoreSafetyBackupForHost>[1]) => {
-                const safety = await runtime.prepareBackupRepositoryOperands?.({ vaultOperation: 'backup' });
-                if (!safety) return refuse('backup_required');
-                return { backup: selectRestoreSafetyBackupForHost(safety.configuration, destination), input: await createBackupInput(safety) };
             };
             const retained = request.prepared;
             if (upload) {
@@ -2000,8 +2001,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                             }
                             const backup = current?.content.ownServer?.preMigrationBackup;
                             if (!current || !backup) refuse('backup_required');
-                            // Refused before anything stops: the saved credentials open only the current destination.
-                            if (!isDeploymentBackupInSavedPlaceV1(backup.configuration, snapshot.environment.content.backup)) refuse('backup_destination_changed');
+                            if (!canOpenRecordedDeploymentBackupV1(backup.configuration, snapshot.environment.content.backup)) refuse('backup_destination_changed');
                             const captureReceipt = current;
                             const generationId = previous?.currentDeploymentId ?? snapshot.link.activeDeploymentId;
                             if (!generationId) refuse('deployment_generation_required');
@@ -2019,9 +2019,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                     deploymentId: receipt.deployment.id, sourceDeploymentId: generation.deployment.id } },
                                     // Only a logical dump goes back here, into the database container that is running.
                                     snapshot, generation, installationId: input.installationId, context, servingReleaseAccess: 'existingContainers',
-                                    onIncumbentServicesChanged,
+                                    operationKind: 'deployments.backups.restore', onIncumbentServicesChanged,
                                     onStopPending: () => prepared.stageOutput?.appendRedacted('stderr', Buffer.from('Database recovery: stop_pending\n')) },
-                                async ({ native, createInput }) => {
+                                async ({ native, createInput, openSafetyBackup }) => {
                                     const destination = await observeOwnServerNativeRestoreDestination(native, {
                                         operationId: receipt.deployment.actionOperationId, environmentId: receipt.deployment.environmentId,
                                         revision: snapshot.environment.environment.revision, target: backup.target });
@@ -2029,17 +2029,18 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                     await prepared.stageOutput?.beginStep({ stepId: restoreStepId });
                                     return executeOwnServerNativeRestore(createInput, { receipt: captureReceipt,
                                         operationId: receipt.deployment.actionOperationId, restoreBackupId, destination,
-                                        safetyBackup: {
-                                            ...selectRestoreSafetyBackupForHost(backup.configuration, destination),
-                                            preMigrationBackup: {
-                                                sourceFormat: 'postgresCustom',
-                                                target: backup.target,
-                                                async writeCapture(preMigrationBackup) {
-                                                    const ownServer = receipt.content.ownServer ?? refuse('backup_required');
-                                                    await publishContent({ ...receipt.content, ownServer: { ...ownServer, preMigrationBackup } });
-                                                },
+                                    }, async () => {
+                                        if (!destination.hasMeaningfulData) return undefined;
+                                        const safety = await openSafetyBackup(destination);
+                                        return { ...safety, backup: { ...safety.backup, preMigrationBackup: {
+                                            sourceFormat: 'postgresCustom',
+                                            target: backup.target,
+                                            async writeCapture(preMigrationBackup) {
+                                                const ownServer = receipt.content.ownServer ?? refuse('backup_required');
+                                                await publishContent({ ...receipt.content, ownServer: { ...ownServer, preMigrationBackup } });
                                             },
-                                        } });
+                                        } } };
+                                    });
                                 });
                                 const integrityWarning = restored.verified ? undefined
                                     : 'Data restored; integrity check unavailable because amcheck is not installed. Ask a database administrator to install amcheck and run pg_amcheck.';

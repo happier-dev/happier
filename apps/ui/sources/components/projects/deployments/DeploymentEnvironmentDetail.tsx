@@ -194,7 +194,7 @@ import type { PlatformInspectOutcome } from './platformTargetLink';
 import { managedDataTargets } from './managedData';
 import { DeploymentSourceMethodChoice } from './DeploymentSourceMethodChoice';
 import type { DeploymentRestoreChoice, DeploymentRestoreSheetInput } from './DeploymentRestoreSheet';
-import { deploymentDataTargetOperands, isDeploymentBackupInSavedPlaceV1, isDeploymentEnvironmentSettingsSectionV1 } from '@happier-dev/deployments';
+import { deploymentDataTargetOperands, canOpenRecordedDeploymentBackupV1, isDeploymentEnvironmentSettingsSectionV1 } from '@happier-dev/deployments';
 import { loadDeploymentRestoreChoices, deploymentCopyLatestBackupServices, deploymentLastBackupChoice, type DeploymentCopyBackupRequest, type DeploymentRestoreOpen, deploymentRestoreDatabaseUploadDestination, deploymentRestoreOperands, retainedBackupFromSummary } from './deploymentRestore';
 import { ManagedSectionCount } from '@/components/settings/machines/managed/ManagedSectionCount';
 import { useDeploymentEnvironmentDeletion } from './useDeploymentEnvironmentDeletion';
@@ -1377,7 +1377,7 @@ export const DeploymentEnvironmentDetail = React.memo(
         machine: machineName(restoreOperands?.machineId ?? uploadTarget?.operands.machineId ?? restoreTarget!.machineId),
         ...(loadRestoreChoices ? { loadChoices: loadRestoreChoices, ...(knownChoice ? { fallbackChoice: knownChoice } : {}) } : {}),
         backupsElsewhere: madeEarlier === true || (backupSummary.result.value
-          ? !isDeploymentBackupInSavedPlaceV1(backupSummary.result.value.capture.configuration, environmentContent.backup) : false),
+          ? !canOpenRecordedDeploymentBackupV1(backupSummary.result.value.capture.configuration, environmentContent.backup) : false),
         ...(retainedBackup && restoreOperands ? { backup: retainedBackup, operands: restoreOperands } : {}),
         ...(uploadTarget ? { uploadTarget } : {}),
         restore: (input, operation) => restoreAction(input, operation),

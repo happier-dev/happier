@@ -6,7 +6,7 @@ import {
     type DeploymentReceiptDetailV1,
     type DeploymentReceiptHeaderV1,
 } from '@happier-dev/deployments/contracts/v1';
-import { deploymentRevisionLabelV1, isDeploymentBackupInSavedPlaceV1, projectOpenedDeploymentHistoryEntryV1, projectDeploymentReceiptFactsV1 } from '@happier-dev/deployments';
+import { deploymentRevisionLabelV1, canOpenRecordedDeploymentBackupV1, projectOpenedDeploymentHistoryEntryV1, projectDeploymentReceiptFactsV1 } from '@happier-dev/deployments';
 import { DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { INBOX_NOTICE_DISMISS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/appShellActionIdsV1';
 import type { AccountNoticeRecoveryChoiceV1 } from '@happier-dev/protocol/activity/accountNoticeRecoveryV1';
@@ -125,7 +125,7 @@ export function deploymentNoticeMigrationRecoveryChoices(environment: Deployment
     const rollback = target && deploymentNoticeRollbackInput(environment.environment, link, target.deploymentId, receipt.deployment.id);
     if (rollback) {
         const copy = receipt.content.ownServer?.preMigrationBackup;
-        const restoreBackupId = copy && isDeploymentBackupInSavedPlaceV1(copy.configuration, environment.content?.backup)
+        const restoreBackupId = copy && canOpenRecordedDeploymentBackupV1(copy.configuration, environment.content?.backup)
             ? copy.source.snapshot.snapshotId : undefined;
         if (restoreBackupId) choices.push({ actionId: DEPLOYMENT_ROLLBACK_ACTION_ID_V1,
             label: 'Restore backup and roll back code',

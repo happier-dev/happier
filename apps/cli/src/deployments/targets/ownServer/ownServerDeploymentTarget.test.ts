@@ -163,6 +163,9 @@ import { createAccountArtifactStore, createCredentialedAccountArtifactStore } fr
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { DeploymentChildRpcV1Schema, type MachineServiceRowV1 } from '@happier-dev/protocol';
 import { createCliDeploymentActionDeps } from '../../createCliDeploymentActionDeps';
+import { createProjectAccountRowReaderV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
+import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { BACKUP_VAULT_DESTINATION_REF_V1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
 import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { encodeRequesterCredentials } from '@/persistence';
@@ -626,7 +629,7 @@ describe('own-server target at the Action host boundary', () => {
         serving.deployment.id = 'serving-release';
         serving.deployment.state = 'succeeded';
         if (serving.content.sourceIntent.kind === 'repository') serving.content.sourceIntent.sha = 'b'.repeat(40);
-        if (scenario === 'standalone_public_restore_legacy_vault_over_quota') {
+        if (scenario === 'standalone_public_restore_legacy_vault_over_quota' || scenario === 'public_restore') {
             environment.environment.createdByAccountId = 'c12345678901234567890';
         }
         const accountId = environment.environment.createdByAccountId;
@@ -4298,14 +4301,58 @@ describe('own-server target at the Action host boundary', () => {
                     }
                     return;
                 }
-                if (scenario === 'public_restore') for (const mode of ['unknown', 'otherEnvironment', 'foreignSnapshot', 'noBackup', 'placeChanged', 'nativeFailure', 'recorded', 'unverified'] as const) {
-                    const restores = mode === 'recorded' || mode === 'unverified';
+                const rollbackVaultRequests: Array<{ requester: 'owner' | 'guest' | 'unknown'; requestedBytes: number }> = [];
+                const guestAccountId = 'c98765432109876543210';
+                const guestToken = `header.${Buffer.from(JSON.stringify({ sub: guestAccountId })).toString('base64url')}.signature`;
+                const vaultPrefix = `accounts/${accountId}/vault`;
+                if (scenario === 'public_restore') {
+                    const keyFile = join(root, 'device-local-secret-key.json');
+                    const custody = createVaultRepositoryPasswordCustody({ homeDir: root, keyFile });
+                    await custody.readOrCreate(accountId);
+                    await custody.confirmRecovery(accountId);
+                    const previousKeyFile = configuration.deviceLocalSecretKeyFile;
+                    Reflect.set(configuration, 'deviceLocalSecretKeyFile', keyFile);
+                    onTestFinished(() => { Reflect.set(configuration, 'deviceLocalSecretKeyFile', previousKeyFile); });
+                    const fetchDefault = globalThis.fetch;
+                    vi.stubGlobal('fetch', (async (url, init) => {
+                        if (new URL(String(url)).pathname !== '/v1/account/backup-vault/credentials') return fetchDefault(url, init);
+                        const { requestedBytes } = JSON.parse(String(init?.body)) as { requestedBytes: number };
+                        const authorization = new Headers(init?.headers).get('authorization');
+                        const requester = authorization === `Bearer ${token}` ? 'owner'
+                            : authorization === `Bearer ${guestToken}` ? 'guest' : 'unknown';
+                        rollbackVaultRequests.push({ requester, requestedBytes });
+                        if (requester !== 'owner') {
+                            return Response.json({ error: 'vault_entitlement_required' }, { status: 403 });
+                        }
+                        if (requestedBytes > 0) return Response.json({ error: 'vault_quota_exceeded' }, { status: 409 });
+                        return Response.json({ endpoint: 'https://s3.us-east-005.backblazeb2.com',
+                            region: 'us-east-005', bucket: 'vault-fixture', prefix: vaultPrefix,
+                            accessKeyId: 'scoped-read-id', secretAccessKey: 'scoped-read-secret',
+                            expiresAt: new Date(Date.now() + 3_600_000).toISOString(), usageBytes: 1025, storageBytes: 1024 });
+                    }) satisfies typeof fetch);
+                    onTestFinished(() => { vi.unstubAllGlobals(); });
+                }
+                if (scenario === 'public_restore') for (const mode of [
+                    'unknown', 'otherEnvironment', 'foreignSnapshot', 'noBackup', 'placeChanged',
+                    'nativeFailure', 'recorded', 'vaultMoved', 'vaultDenied', 'unverified',
+                ] as const) {
+                    const fromVault = mode === 'vaultMoved' || mode === 'vaultDenied';
+                    const restores = mode === 'recorded' || mode === 'unverified' || mode === 'vaultMoved';
                     // The backups moved between the failed migration and the way back; the current credentials open the new place.
                     environment.content.backup = mode !== 'placeChanged' ? capture.configuration : { ...capture.configuration,
                         configRevision: 2, config: { ...capture.configuration.config, bucket: 'moved' } };
                     recoveryCapture = structuredClone(serving);
                     recoveryCapture.deployment = { ...recoveryCapture.deployment, id: 'failed-migration', state: 'failed' };
-                    recoveryCapture.content.ownServer!.preMigrationBackup = structuredClone(capture);
+                    const vaultRepository = `s3:https://s3.us-east-005.backblazeb2.com/vault-fixture/${vaultPrefix}/${capture.configuration.ownership.prefix}`;
+                    recoveryCapture.content.ownServer!.preMigrationBackup = fromVault ? {
+                        ...structuredClone(capture), repository: { repository: vaultRepository },
+                        configuration: { ...capture.configuration, destinationRef: BACKUP_VAULT_DESTINATION_REF_V1,
+                            config: {}, credentialBindings: [] },
+                    } : structuredClone(capture);
+                    if (fromVault && environment.content.backup && !('notNeeded' in environment.content.backup)) {
+                        environment.content.backup = { ...environment.content.backup, configRevision: 2,
+                            config: { ...environment.content.backup.config, bucket: 'moved' } };
+                    }
                     // The way back holds one database, also when the backups save another one before it.
                     if (mode === 'recorded') recoveryCapture.content.ownServer!.preMigrationBackup!.configuration.sources.unshift({
                         kind: 'dump', sourceId: 'documents', service: 'documents', consistency: 'logical' });
@@ -4326,6 +4373,28 @@ describe('own-server target at the Action host boundary', () => {
                         restoreBackupId: mode === 'unknown' ? 'f'.repeat(64) : capture.source.snapshot.snapshotId },
                         receipt: { ...originalRequest.receipt, deploymentId: receipt.deployment.id, state: 'running' },
                         context: { ...originalRequest.context, operationAcceptance: { operationId: receipt.deployment.actionOperationId, accept() {} } } };
+                    if (mode === 'vaultDenied') {
+                        const signed = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-rollback', binding: {
+                            accountId: guestAccountId, custodianAccountId: accountId, authentication: { kind: 'account', tokenEpoch: 0 },
+                            accountEncryptionMode: 'plain', serverIdentityId: 'home', machineId: 'machine-a',
+                            installationId: 'installation-a', admittedMachineRole: 'manage', actionId: request.actionId,
+                            requestId: 'guest-rollback', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine-a' },
+                        } });
+                        const requesterAccountProjection = { accountId: guestAccountId, serverId: 'home', accountEncryptionMode: 'plain' as const,
+                            projectAccountRowCipher: createProjectAccountRowReaderV1({ mode: 'plain' }),
+                            isCurrent: async () => true, readArtifact: async () => null,
+                            [requesterActionContext]: { authorization: signed, credentials: { token: guestToken, encryption: null },
+                                serverHttpBaseUrl, isCurrent: async () => true } };
+                        const requesterHttpProjection = { serverId: 'home', serverIdentityId: 'home', accountId: guestAccountId,
+                            serverHttpBaseUrl, accountEncryptionMode: 'plain' as const, isCurrent: async () => true,
+                            createRequestHeaders: async () => ({ 'x-fixture-admitted-account': guestAccountId }) };
+                        request = { ...request, context: { ...request.context, runtimeAccountId: guestAccountId,
+                            machineAdmission: { ...sourceContext.machineAdmission, actorAccountId: guestAccountId, role: 'manage' },
+                            externalActionExecutionAuthorization: { ...signed, requesterAccountProjection, requesterHttpProjection } } };
+                    }
+                    if (mode === 'vaultMoved') request = { ...request, context: { ...request.context, runtimeAccountId: accountId } };
+                    rollbackVaultRequests.length = 0;
+                    const eventsBefore = await readFile(boundary.eventsFile, 'utf8');
                     if (mode === 'nativeFailure' || restores) {
                         const nativeState = JSON.parse(await readFile(boundary.stateFile, 'utf8'));
                         await writeFile(boundary.stateFile, JSON.stringify({ ...nativeState,
@@ -4336,9 +4405,29 @@ describe('own-server target at the Action host boundary', () => {
                     const before = (await docker.readInvocations()).filter(call => call.args.includes('up')).length;
                     const result = await target.executeMember({ request, machineId: 'machine-a', installationId: 'installation-a',
                         phase: 'activate', selectedDeploymentId: receipt.deployment.id });
-                    expect(result, JSON.stringify({ result, failure: receipt.content.failure })).toMatchObject(restores ? { ok: true } : mode === 'nativeFailure' ? { ok: false } : {
+                    expect(result, JSON.stringify({ mode, result, failure: receipt.content.failure })).toMatchObject(restores ? { ok: true } : mode === 'nativeFailure' ? { ok: false } : {
                         ok: false, errorCode: mode === 'otherEnvironment' ? 'stale_input'
-                            : mode === 'placeChanged' ? 'backup_destination_changed' : 'backup_required' });
+                            : mode === 'placeChanged' ? 'backup_destination_changed'
+                            : mode === 'vaultDenied' ? 'vault_read_entitlement_required' : 'backup_required' });
+                    if (fromVault) {
+                        expect(rollbackVaultRequests).toEqual([{ requester: mode === 'vaultDenied' ? 'guest' : 'owner',
+                            requestedBytes: 0 }]);
+                        const eventsAfter = await readFile(boundary.eventsFile, 'utf8');
+                        const events = eventsAfter.slice(eventsBefore.length).trim().split('\n').filter(Boolean)
+                            .map(line => JSON.parse(line) as { kind: string; argv: string[] });
+                        if (mode === 'vaultDenied') {
+                            expect(events.filter(event => event.kind !== 'postgres' || !event.argv.at(-1)?.startsWith('SELECT ')))
+                                .toEqual([]);
+                        } else {
+                            const safety = receipt.content.ownServer?.preMigrationBackup;
+                            expect(safety).toMatchObject({ configuration: { configRevision: 2, config: { bucket: 'moved' } },
+                                target: { adapter: 'postgres-v1', service: 'app', database } });
+                            const commands = events.filter(event => event.kind === 'restic').map(event => event.argv);
+                            expect(commands).toContainEqual(expect.arrayContaining(['--repo', vaultRepository, capture.source.snapshot.snapshotId]));
+                            expect(commands).toContainEqual(expect.arrayContaining(['--repo', safety?.repository.repository, 'backup']));
+                            expect(commands.filter(argv => argv.includes('backup')).every(argv => !argv.includes(vaultRepository))).toBe(true);
+                        }
+                    }
                     expect((await docker.readInvocations()).filter(call => call.args.includes('up'))).toHaveLength(before + (restores ? 1 : 0));
                     if (mode === 'nativeFailure' || mode === 'recorded') {
                         const headers = [...stored.values()].map(row => decodePlainArtifactStoredContent(String(row.header)));

@@ -1,4 +1,4 @@
-import { isDeploymentBackupInSavedPlaceV1, type DeploymentEnvironmentDestinationV1 } from '@happier-dev/deployments';
+import { canOpenRecordedDeploymentBackupV1, type DeploymentEnvironmentDestinationV1 } from '@happier-dev/deployments';
 import * as React from 'react';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { View } from 'react-native';
@@ -559,9 +559,8 @@ export const DeploymentReceiptDetail = React.memo(
     const migrationRan = content.steps.some(step => step.id === 'own-server-migration' && step.state !== 'skipped');
     const migrationPolicy = content.ownServer?.approvedInputBasis.ownServer?.migrationFailurePolicy;
     const backupCopy = content.ownServer?.preMigrationBackup;
-    // A copy left at an earlier backup destination can't be opened now, so only the code can go back.
     const backupLeftBehind = backupCopy !== undefined
-      && !isDeploymentBackupInSavedPlaceV1(backupCopy.configuration, environmentValue?.content?.backup);
+      && !canOpenRecordedDeploymentBackupV1(backupCopy.configuration, environmentValue?.content?.backup);
     const backupId = backupLeftBehind ? undefined : backupCopy?.source.snapshot.snapshotId;
     const needsBackupChoice = migrationRan && (migrationPolicy === 'ask' || migrationPolicy === 'restoreBackupAndRollbackCode');
     // Restoring code does not restore migrated data, even when the incumbent is already serving again.

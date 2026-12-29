@@ -574,6 +574,12 @@ a pre-migration backup, Happier asks once before replacing the current data. If 
 services the chosen one doesn't, **What stops** names them; their saved data
 stays. A deploy that drops a service says the same.
 
+If you moved backups away from Backup Vault after a failed migration, you can
+still choose **Restore backup and roll back code** from the failed deployment's
+receipt or its Inbox entry while you have access to that Vault copy. If the
+current database contains data, Happier saves a safety backup to the current
+backup destination before restoring.
+
 For a stored Compose deployment with a captured registry image, the receipt's
 **Images** section shows the resolved digest and the original tag when recorded.
 Choose **Deploy this release again** there to use that release's captured images.
