@@ -286,7 +286,10 @@ export function createStopSession(params: Readonly<{
       const expected = expectedTrackedSessionsByPid.get(pid);
       return isCurrentTrackedSession(trackedSessionsByKey, expected)
         && isExactTrackedRunner(pid, expected, options?.expectedTrackedRunner)
-        && sameTrackedSessionRunnerIdentity(resolveTrackedSessionRunnerIdentity(expected), expectedRunnerIdentities.get(pid) ?? null);
+        // The host handle addresses this launch by tracking key. A Session report
+        // can fill in its process identity while Stop waits for the census.
+        && ((!options?.expectedTrackedRunner && expected.hostedSession !== undefined)
+          || sameTrackedSessionRunnerIdentity(resolveTrackedSessionRunnerIdentity(expected), expectedRunnerIdentities.get(pid) ?? null));
     };
     const currentTrackedForCapturedPid = (pid: number): TrackedSession | undefined => {
       const expected = expectedTrackedSessionsByPid.get(pid);

@@ -162,7 +162,7 @@ import { PLUGIN_MANIFEST as codexManifest } from '../../../../../packages/plugin
 
 import { createSessionRunnerRespawnManager } from '../processSupervision/sessionRunnerRespawn';
 import { createSparedHeldAgentCustody } from '../processSupervision/sparedHeldAgents';
-import type { OwnerRemainderPort } from '../processes/endOwnerRemainder';
+import { createEndOwnerRemainder, type OwnerRemainderPort } from '../processes/endOwnerRemainder';
 import { createOnChildExited } from '../sessions/onChildExited';
 
 import { createDaemonSessionHost, createSessionHostPlacement } from './daemonSessionHost';
@@ -230,7 +230,9 @@ async function createHarness(startupFailure?: Error,
   readTrustedCaller: Parameters<typeof startSessionHost>[0]['readTrustedCaller'] = () => captureProcessBirthWitness(process.pid),
   runSessionCommand?: Parameters<typeof startSessionHost>[0]['runSessionCommand'],
   processEnv: NodeJS.ProcessEnv = {},
-  processCommand = HOST_COMMAND) {
+  processCommand = HOST_COMMAND,
+  readReportedProcessIdentity: NonNullable<Parameters<typeof createOnHappySessionWebhook>[0]['readProcessIdentityByPidFn']> =
+    async pid => ({ pid, processStartTimeMs: 1_000, command: processCommand })) {
   peerHelper.path ??= resolvePeerHelper();
   const releaseSessions: Array<() => void> = [];
   const hostedEnvironments: Array<Readonly<Record<string, string | undefined>>> = [];
@@ -307,7 +309,7 @@ async function createHarness(startupFailure?: Error,
   });
   const report = createOnHappySessionWebhook({
     trackedSessionsByKey: tracked, spawnAwaiterByKey: awaiters,
-    readProcessIdentityByPidFn: async (pid) => ({ pid, processStartTimeMs: 1_000, command: processCommand }),
+    readProcessIdentityByPidFn: readReportedProcessIdentity,
     readCredentialsFn: async () => null,
   });
   // One spawn at a time, so each report reaches the Session that spawn just tracked.
@@ -1423,6 +1425,63 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     harness.releaseAll();
     await b.record.hostedSession!.observed;
     expect(harness.exits.map(({ exit }) => exit.trackingKey)).toEqual([a.record.trackingKey, b.record.trackingKey]);
+  });
+
+  it('ends a hosted Session on the first Stop when it reports process identity during the census', { timeout: 120_000 }, async () => {
+    let processIdentityAvailable = false;
+    const harness = await createHarness(undefined, undefined, undefined, {}, undefined, async pid =>
+      processIdentityAvailable ? { pid, processStartTimeMs: 1_000, command: HOST_COMMAND } : null);
+    harness.setExitObserver(observeHostedStartupExit(harness));
+    const sessionId = 'ready-hosted-process-report';
+    const { record, result } = await harness.spawnSession(sessionId);
+    const sibling = await harness.spawnSession('ready-hosted-sibling');
+    const daemonScopeKey = '123456789abc';
+    const captureStarted = Promise.withResolvers<void>();
+    const finishCapture = Promise.withResolvers<void>();
+    const ownership = createProcessOwnershipRuntime({
+      daemonScopeKey,
+      platform: 'darwin',
+      listRoots: snapshot => listHappierProcessRoots({ snapshot, trackedSessions: harness.tracked.values() }),
+      censusDependencies: {
+        platform: 'darwin',
+        helperExecutablePath: '/fixture/process-census',
+        async execFile() {
+          captureStarted.resolve();
+          await finishCapture.promise;
+          return { stdout: JSON.stringify({ v: 1, capturedAtMs: Date.now(), logicalCpus: 1, partial: [],
+            rows: [{ pid: process.pid, ppid: 1, pgid: process.pid, name: 'node',
+              start: { startTimeMs: 1_000 }, principal: { kind: 'uid', value: '501' }, memory: null, cpuTimeUs: null }] }) };
+        },
+      },
+    });
+    const ownerRemainder = createEndOwnerRemainder({ processOwnershipRuntime: ownership, daemonScopeKey, firstPass() {} });
+    const stop = createStopSession({
+      trackedSessionsByKey: harness.tracked, ownerRemainder,
+      waitForTrackedRunnersExit: async () => { throw new Error('Hosted Stop must use its Session end observer'); },
+    });
+    try {
+      expect(result).toMatchObject({ type: 'success', sessionId });
+      expect(sibling.result).toMatchObject({ type: 'success' });
+      expect(record.runnerProcessIdentity).toBeUndefined();
+      const stopping = stop(sessionId);
+      await Promise.race([captureStarted.promise, stopping.then(outcome => {
+        throw new Error(`Stop settled before the census: ${JSON.stringify(outcome)}`);
+      })]);
+      processIdentityAvailable = true;
+      await harness.report(sessionId, { hostPid: record.pid, path: testHome, startedBy: 'daemon' } as Metadata,
+        undefined, undefined, record.trackingKey);
+      await record.reportMarkerCustody?.pending;
+      expect(record.runnerProcessIdentity).toMatchObject({ pid: record.pid, processStartTimeMs: 1_000 });
+      finishCapture.resolve();
+
+      await expect(stopping).resolves.toEqual({ status: 'stopped' });
+      expect(harness.tracked.has(record.trackingKey)).toBe(false);
+      expect(harness.hosts[0]!.host.watchSession(sibling.record.trackingKey)).not.toBeNull();
+    } finally {
+      finishCapture.resolve();
+      harness.releaseAll();
+      await Promise.all([record.hostedSession!.observed, sibling.record.hostedSession!.observed]);
+    }
   });
 
   it('settles Stop from the exact hosted end report after the endpoint retires', { timeout: 120_000 }, async () => {
