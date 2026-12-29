@@ -594,7 +594,7 @@ const RECIPE_KIND_GROUPS = [
   { kind: 'softwareRecipe', title: 'machinePresets.setup.tab.recipesSoftware' },
 ] as const;
 
-/** Attention, in order: the Apply this tab started, else a failure in words with its next step, else drift. */
+/** The current review or run, with any failed refresh beside it. */
 function MachineSetupAttention(
   props: Readonly<{
     serverId: string;
@@ -615,12 +615,13 @@ function MachineSetupAttention(
     return <MachineSetupRunProgress serverId={props.serverId} machineId={props.machineId} setup={setup}
       machineName={props.machineName} localize={localize} onRetry={null} />;
   }
+  let run: React.ReactElement | null = null;
   // A refused new review or start says so in place of the finished run before it.
   if (setup.operationId && (!setup.failure || setup.failure.during === 'check')) {
     // A stopped run offers its own proposal again (the native child carries it for a combined Apply).
     const snapshot = setup.progressOperation?.snapshot ?? setup.operation?.snapshot;
     const { retry, edit } = readMachineSetupRunRecovery(snapshot, setup.plan);
-    return (
+    run = (
       <MachineSetupRunProgress serverId={props.serverId} machineId={props.machineId} setup={setup} machineName={props.machineName} localize={localize}
         onRetry={props.editable && setup.operation && retry ? () => {
           const { removeItemKeys, ...intent } = retry;
@@ -631,6 +632,7 @@ function MachineSetupAttention(
           inputs: edit.inputs }) as never) : null} />
     );
   }
+  let notice: React.ReactElement | null = null;
   if (setup.failure) {
     const failure = setup.failure.failure ?? {
       ok: false as const,
@@ -656,7 +658,7 @@ function MachineSetupAttention(
           : t('machinePresets.setup.applyFailed', {
               machine: props.machineName,
             });
-    return (
+    notice = (
       <ItemGroup surface="none" testID="machine-setup-failure">
         <SurfaceStateCard
           testID="machine-setup-error"
@@ -681,6 +683,7 @@ function MachineSetupAttention(
       </ItemGroup>
     );
   }
+  if (run || notice) return <>{run}{notice}</>;
   if (props.drifted > 0) {
     return (
       <AttentionBanner

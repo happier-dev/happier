@@ -86,18 +86,27 @@ export function expandEnvironmentVariables(
         return value === undefined ? undefined : { value };
     }
 
-    function findClosingBrace(value: string, startAfterOpeningBrace: number): number | null {
-        let nesting = 1;
+    function findClosingBrace(value: string, startAfterOpeningBrace: number, balanceLiteralBraces: boolean): number | null {
+        const openings = ['expansion'];
+        let quoted = false;
         for (let i = startAfterOpeningBrace; i < value.length; i++) {
             const ch = value[i];
-            if (ch === '$' && value[i + 1] === '{') {
-                nesting++;
-                i++;
+            if (quoted) {
+                if (ch === '\\') i++;
+                else if (ch === '"') quoted = false;
                 continue;
             }
-            if (ch === '}') {
-                nesting--;
-                if (nesting === 0) return i;
+
+            if (ch === '"' && openings.at(-1) === 'literal') {
+                quoted = true;
+            } else if (ch === '$' && value[i + 1] === '{') {
+                openings.push('expansion');
+                i++;
+            } else if (ch === '{' && balanceLiteralBraces) {
+                openings.push('literal');
+            } else if (ch === '}') {
+                openings.pop();
+                if (openings.length === 0) return i;
             }
         }
         return null;
@@ -148,7 +157,8 @@ export function expandEnvironmentVariables(
 
             out += value.substring(cursor, start);
 
-            const end = findClosingBrace(value, start + 2);
+            // Prefer a balanced object fallback, while accepting existing literal opening braces.
+            const end = findClosingBrace(value, start + 2, true) ?? findClosingBrace(value, start + 2, false);
             if (end === null) {
                 append({ value: value.substring(start), unresolved: ['unknown'] });
                 break;

@@ -533,6 +533,8 @@ const PLUGIN_RUNTIME_KEYS = {
     plugin_ui_artifact_invalid_content: 'pluginRuntime.authorFailure',
     plugin_availability_authentication_required: 'connectionStatus.summary.signInAgain',
     plugin_availability_invalid_request: 'pluginRuntime.invalidParameters',
+    plugin_availability_unavailable: 'pluginRuntime.transportUnavailable',
+    plugin_availability_invalid_response: 'pluginRuntime.responseInvalid',
     response_invalid: 'pluginRuntime.responseInvalid',
     details_destination_policy_unavailable: 'pluginRuntime.disabledByPolicy',
     details_destination_platform_unavailable: 'pluginRuntime.disabledByPolicy',

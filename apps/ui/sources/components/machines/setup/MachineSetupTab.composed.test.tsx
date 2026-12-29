@@ -922,6 +922,41 @@ async function answerSetupApplyAuthorization(home: string, token: string) {
 }
 
 describe('Machine → Setup tab (P-M1)', () => {
+  it('discards a cancelled proposal and prepares the next one independently', async () => {
+    const home = await harness.addHome({ name: 'Build', serverUrl: 'https://cancel-setup.example',
+      serverIdentityId: 'srv_build', accountId: 'owner', currentAccount: true });
+    const serverId = resolveServerProfileScopeIdForIdentifier(home);
+    await publishManagedDevbox(serverId);
+    harness.answer(home, '/v1/machines/devbox', { body: { machine: createPlainMachineRowFixture({ id: 'devbox', accountId: 'owner' }) } });
+    const plan = MachineSetupPlanResultV1Schema.parse({ desiredRevision: 7, exclusions: [], support: [], recipePlans: [],
+      sources: [{ kind: 'direct', setup: { scripts: [{ body: 'echo setup', affects: 'none' }] } }] });
+    const first = Promise.withResolvers<void>();
+    let effectReads = 0;
+    harness.answer(home, '/v1/actions/machines.setup.plan', { select: async input => {
+      const envelope = ExternalActionRequestEnvelopeV1Schema.parse(input);
+      if (MachineSetupPlanInputV1Schema.parse(envelope.input).mode === 'effects' && ++effectReads === 1) {
+        await first.promise;
+      }
+      return { body: { v: 1, actionId: 'machines.setup.plan', requestId: envelope.requestId, execution: { ok: true, result: plan } } };
+    } });
+    const [{ renderHook }, { useMachineSetup }] = await Promise.all([
+      import('@/dev/testkit/hooks/renderHook'), import('./useMachineSetup'),
+    ]);
+    const hook = await renderHook(() => useMachineSetup({ serverId, machineId: 'devbox', active: true, online: true, canCheck: true }));
+    onTestFinished(async () => { first.resolve(); await hook.unmount(); });
+    await waitForHomeGovernance(() => expect(hook.getCurrent().plan?.desiredRevision).toBe(7));
+    let cancelled!: Promise<void>;
+    await act(async () => { cancelled = hook.getCurrent().prepare({ kind: 'reapply' }); });
+    await waitForHomeGovernance(() => expect(effectReads).toBe(1));
+    expect(hook.getCurrent().review?.prepared).toBeNull();
+    await act(async () => { hook.getCurrent().cancelReview(); });
+    await act(async () => { first.resolve(); await cancelled; });
+    expect(hook.getCurrent().review).toBeNull();
+    expect(hook.getCurrent().plan?.desiredRevision).toBe(7);
+    await act(async () => { await hook.getCurrent().prepare({ kind: 'reapply' }); });
+    expect(hook.getCurrent().review?.prepared).toMatchObject({ ok: true });
+  });
+
   it.each(['running', 'succeeded', 'absent', 'different request', 'refused'] as const)(
     'reconciles an unacknowledged Apply against the exact admitted operation (%s)', async retained => {
       const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
@@ -1227,6 +1262,12 @@ describe('Machine → Setup tab (P-M1)', () => {
     if (outcome === 'succeeded') {
       await waitForHomeGovernance(() => expect(hook.getCurrent().failure?.during).toBe('check'));
       expect(hook.getCurrent().checkedAfterOperationId).toBeNull();
+      const planRequests = () => harness.requests.filter(request => request.path === '/v1/actions/machines.setup.plan');
+      const plansBeforeRetry = planRequests().length;
+      await screen.pressByTestIdAsync('machine-setup-check-again');
+      await waitForHomeGovernance(() => expect(planRequests()).toHaveLength(plansBeforeRetry + 1));
+      await waitForHomeGovernance(() => expect(screen.tree.findAll(node =>
+        node.props?.testID === 'machine-setup-error' && node.props.diagnosticCode === 'target_unavailable').length).toBeGreaterThan(0));
       const [{ formatHappierAsOfTime }, { getPreferredLanguage }] = await Promise.all([
         import('@happier-dev/plugin-ui/presentation'), import('@/text'),
       ]);
@@ -1235,7 +1276,8 @@ describe('Machine → Setup tab (P-M1)', () => {
       }))).toBe(true);
       refusePlans = false;
       await act(async () => { await hook.getCurrent().check(); });
-      await screen.pressByTestIdAsync('machine-setup-check-again');
+      await screen.pressByTestIdAsync('machine-setup-error-action');
+      await waitForHomeGovernance(() => expect(screen.findByTestId('machine-setup-error')).toBeNull());
     }
     await waitForHomeGovernance(() => expect(hook.getCurrent().checkedAfterOperationId).toBe(rootId));
     if (outcome === 'succeeded') {

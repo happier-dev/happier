@@ -1440,8 +1440,12 @@ it.each(['plugin_availability_unavailable', 'plugin_availability_invalid_respons
         <PluginAppPageScreen pluginId="happier.fixture" localId="account-page" subPath="" />
     </AppShellPluginUiProjectionProvider></AppPaneProvider>);
     try {
+        const { t } = await import('@/text');
+        const reason = t(code === 'plugin_availability_unavailable'
+            ? 'pluginRuntime.transportUnavailable' : 'pluginRuntime.responseInvalid');
         await waitForHomeGovernance(() => {
             expect(screen.tree.root.findAllByProps({ reasonCode: code }).length).toBeGreaterThan(0);
+            expect(screen.tree.root.findAll(node => node.props.children === reason).length).toBeGreaterThan(0);
             expect(screen.tree.root.findAllByProps({ testID: 'plugin-app-page-unavailable-action' })
                 .some(node => typeof node.props.onPress === 'function')).toBe(true);
         });
