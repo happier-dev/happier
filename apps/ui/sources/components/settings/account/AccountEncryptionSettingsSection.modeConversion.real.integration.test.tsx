@@ -713,6 +713,28 @@ it.each(['same Home', 'another Home'] as const)('handles an encryption-on challe
     }, 'rotated');
 });
 
+it('explains an unreachable Home when turning encryption off cannot read Account currentness', async () => {
+    await withCurrentAccount(async fixture => {
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            setRuntimeFetch(async (input, init) => {
+                if (new URL(String(input)).pathname === '/v1/account/encryption/currentness') {
+                    throw new TypeError('Failed to fetch');
+                }
+                return homeFetch(input, init);
+            });
+            try {
+                await toggle(false, { refusesFirst: true });
+            } finally {
+                setRuntimeFetch(homeFetch);
+            }
+            expect(alert).toHaveBeenCalledWith(t('common.error'), t('settingsPlugins.targetSelection.unreachableThisHome'));
+            expect(migrations).toEqual([]);
+            await expect(fetchAccountEncryptionCurrentness(fixture.credentials, { request: fixture.request }))
+                .resolves.toMatchObject({ mode: 'e2ee' });
+        });
+    });
+});
+
 it('turns encryption off from Settings while a Session receives an Agent message', async () => {
     await withCurrentAccount(async fixture => {
         const { scope, credentials, request } = fixture;

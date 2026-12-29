@@ -24,6 +24,7 @@ import { sync } from '@/sync/sync';
 import { storage } from '@/sync/domains/state/storage';
 import { getMachineDisplayName, readMachineName } from '@/utils/sessions/machineDisplayNames';
 import { HappyError } from '@/utils/errors/errors';
+import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { derivePasswordAuthenticationKey } from '@/auth/password/preparePasswordCredential';
 import { holdsAccountE2eeMaterial, isDataKeyAuthCredentials, isLegacyAuthCredentials, isTokenOnlyAuthCredentials, withAccountE2eeCustody } from '@/auth/storage/tokenStorage';
 import { sealAccountEncryptionOffStatementV1 } from '@happier-dev/protocol/account/encryptionOffStatementV1';
@@ -288,6 +289,11 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             }
         };
         const homeRequest = capturedRequest.request;
+        const readConversionCurrentness = () => fetchAccountEncryptionCurrentness(credentials, { request: homeRequest }).catch((error: unknown) => {
+            const code = readServerUnreachableFetchCode(error);
+            if (code) throw new HappyError(code, true, { code, kind: 'network', cause: error });
+            throw error;
+        });
         const migrationScope = capturedRequest;
         const target = capturedRequest.target;
         // Terminal cleanup remains bound to the old Home/Account even after its active scope retires.
@@ -320,11 +326,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             // Saving the first key retires the captured sign-in. Its receipt still belongs to this Home.
             if (replayed) return replayed;
         }
-        const currentness =
-            await fetchAccountEncryptionCurrentness(
-                credentials,
-                { request: homeRequest },
-            );
+        const currentness = await readConversionCurrentness();
         if (!capturedRequest.isCurrent()) return null;
         requireCurrentScope();
         if (
@@ -984,7 +986,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         // Catalog admission can initialize rows and advance the Account cursor.
         // Capture that cursor after the census, before signing; source key
         // fingerprints stay bound to the material used to open the inventory.
-        const { version: expectedAccountVersion } = await fetchAccountEncryptionCurrentness(credentials, { request: homeRequest });
+        const { version: expectedAccountVersion } = await readConversionCurrentness();
         requireCurrentScope();
         const priorAutomations = storageDirectives.automations;
         const migrationStorageDirectives = {
