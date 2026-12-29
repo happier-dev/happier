@@ -1,3 +1,4 @@
+import { AxiosError, AxiosHeaders } from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol';
 
@@ -8,14 +9,10 @@ const transportMocks = vi.hoisted(() => ({
   createPublisherHeader: vi.fn(),
 }));
 
-vi.mock('axios', () => ({
-  default: {
-    defaults: {},
-    getUri: (config: { url: string }) => config.url,
-    interceptors: { request: { use: vi.fn() } },
-    request: transportMocks.request,
-  },
-}));
+vi.mock('axios', async importOriginal => {
+  const actual = await importOriginal<typeof import('axios')>();
+  return { ...actual, default: { ...actual.default, request: transportMocks.request } };
+});
 vi.mock('@/plugins/installations/publisherProof', () => ({
   createDefaultPluginInstallationPublisherHeader: transportMocks.createPublisherHeader,
 }));
@@ -37,12 +34,12 @@ const correspondenceSetup = {
 describe('createPluginWebhookActionExecutor', () => {
   it('preserves the Home conflict when rotating a stale webhook credential revision', async () => {
     transportMocks.request.mockImplementationOnce(async ({ validateStatus }) => {
-      const response = { status: 409, data: { error: 'resource_changed' } };
+      const response = {
+        status: 409, statusText: 'Conflict', data: { error: 'resource_changed' },
+        headers: new AxiosHeaders(), config: { headers: new AxiosHeaders() },
+      };
       if (validateStatus(response.status)) return response;
-      throw Object.assign(new Error('Request failed with status code 409'), {
-        code: 'ERR_BAD_REQUEST',
-        response,
-      });
+      throw new AxiosError('Request failed with status code 409', AxiosError.ERR_BAD_REQUEST, response.config, undefined, response);
     });
 
     await expect(createPluginWebhookActionExecutor({ credentials })({

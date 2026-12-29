@@ -186,8 +186,10 @@ it('refuses an unknown launch Profile through real admission and MCP without rea
       const text = response.content.find(block => block.type === 'text');
       if (text?.type !== 'text') throw new Error('Missing MCP result text');
       expect({ isError: response.isError, result: JSON.parse(text.text) }).toEqual({ isError: true,
-        result: { errorCode: 'target_unavailable', error: 'target_unavailable', requestId: expect.any(String),
-          details: { code: 'target_unavailable', reason: 'profile_unavailable' } } });
+        result: { errorCode: 'target_unavailable', error: 'This Preset is no longer available. Choose another Preset.',
+          requestId: expect.any(String), details: { code: 'target_unavailable', reason: 'profile_unavailable' },
+          failureCause: { phase: 'agent_start.preset', errorClass: 'Error', errorCode: 'target_unavailable',
+            httpStatus: null, diagnostic: { reason: 'profile_unavailable' } } } });
       expect(ActionExecuteFailureSchema.safeParse({ ok: false, ...JSON.parse(text.text) }).success).toBe(true);
       expect(reads.some(path => path.includes('/entity-rows/profiles'))).toBe(true);
       expect(reads.filter(path => path.includes('authoring-memory'))).toEqual([]);
