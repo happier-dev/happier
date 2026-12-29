@@ -159,7 +159,7 @@ describe('workflow built-in Action approval holds', () => {
       definition: {
         version: 1, inputs: [], defaults: {},
         blocks: [{
-          kind: 'action', id: 'source-effect', actionId,
+          kind: 'action', id: 'source-effect', actionId, timeoutMs: 50,
           input: {
             serverId: { kind: 'literal', value: 'home' },
             machineId: { kind: 'literal', value: 'machine' },
@@ -198,6 +198,9 @@ describe('workflow built-in Action approval holds', () => {
       );
       expect(effects).toBe(0);
 
+      // The person can decide after the authored effect budget would have elapsed.
+      await new Promise(resolve => setTimeout(resolve, 75));
+      expect(readInvocation()).toMatchObject({ lifecycle: 'waiting_for_approval' });
       const decision = await executor.execute('approval.request.decide', { artifactId, decision: choice }, {
         surface: 'ui', authority: 'present_user', serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account',
       });

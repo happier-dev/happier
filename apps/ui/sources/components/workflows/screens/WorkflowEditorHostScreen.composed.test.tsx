@@ -7577,6 +7577,41 @@ describe('WorkflowEditorHostScreen composition', () => {
             }
         });
 
+        it('keeps an Action time limit through Save, reopening, and YAML export', async () => {
+            await serveMountedDraftActionHome();
+            const source = { kind: 'saved' as const, definitionId: SAVED_TRIGGER_WORKFLOW_ID };
+            const effect = { kind: 'action' as const, id: 'list-machines', actionId: 'machines.list', input: {}, timeoutMs: 50 };
+            let screen = await renderRunEditor(<WorkflowEditorHostScreen source={source} />);
+            try {
+                await waitForHomeGovernance(() => expect(readBodyProps()?.saveStatus.kind).toBe('saved'));
+                await act(async () => {
+                    const body = readBodyProps()!;
+                    body.onChange({ ...body.draftStore.get(), blocks: [effect] });
+                });
+                await act(async () => {
+                    expect(await readBodyProps()!.mountedDraftActions!.execute('workflow.authoring.draft.save', {}))
+                        .toMatchObject({ status: 'applied' });
+                });
+                await screen.unmount();
+                screen = await renderRunEditor(<WorkflowEditorHostScreen source={source} />);
+                await waitForHomeGovernance(() => expect(readBodyProps()?.saveStatus.kind).toBe('saved'));
+                expect(readBodyProps()?.draftStore.get().blocks).toMatchObject([effect]);
+
+                const { installPressBoundClipboardBoundary } = await import('@/dev/testkit/harness/browserClipboardBoundary');
+                const { parseWorkflowDocumentYamlIngressV1 } = await import('@happier-dev/protocol/workflows/workflowDocumentV1');
+                const clipboard = installPressBoundClipboardBoundary();
+                const copy = readBodyProps()?.menuActions?.find(action => action.id === 'copyYaml');
+                expect(copy).toBeDefined();
+                await act(async () => clipboard.press(() => copy?.onSelect()));
+                await waitForHomeGovernance(() => expect(clipboard.copied).toHaveLength(1));
+                expect(await parseWorkflowDocumentYamlIngressV1(clipboard.copied[0]!)).toMatchObject({
+                    ok: true, document: { definition: { blocks: [effect] } },
+                });
+            } finally {
+                await screen.unmount();
+            }
+        });
+
         it('retains imported repair title and description when reopening the repair draft', async () => {
             await serveMountedDraftActionHome();
             const definition = createWorkflowDefinitionFixture({ blocks: [{

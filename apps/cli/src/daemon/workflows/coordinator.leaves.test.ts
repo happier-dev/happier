@@ -1,5 +1,5 @@
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
@@ -13,7 +13,8 @@ import { createInMemoryReviewRecordPortV1 } from '../../../../../packages/protoc
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends';
 import { normalizeExecutionBackendOptionValue } from '@happier-dev/protocol/actions/executor/executionRuns';
 import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
-import type { WorkflowActionLeafV1, WorkflowDefinitionV1, WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows';
+import { sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
+  type WorkflowActionLeafV1, type WorkflowDefinitionV1, type WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows';
 import { WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, WorkflowRuntimeInterruption, workflowInvocationKey } from './coordinator';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
@@ -31,6 +32,7 @@ import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/inpu
 import { MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { createWorkflowActionExecutor } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
 import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
+import { DurableWorkflowCoordinatorStore } from './production';
 import { bindWorkflowActionInputV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { ScmComparisonCaptureInputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { reviewReviewerIdForSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
@@ -401,6 +403,83 @@ describe('workflow Action leaves', () => {
     await expect(coordinator.run({ ...request, cancelCleanup: true })).resolves.toMatchObject({ state: 'cancelled' });
     expect(store.list().filter(row => row.lifecycle === 'completed').map(row => row.blockId)).toEqual(['inner', 'outer']);
     expect(cleanupCalls).toBe(2);
+  });
+
+  it.each([50, undefined])('settles a hanging Action and continues its Group when given a deadline (%s)', async timeoutMs => {
+    const controller = new AbortController();
+    const started = Promise.withResolvers<AbortSignal | undefined>();
+    const lateAnswer = Promise.withResolvers<{ exitCode: number; stdout: string; stderr: string }>();
+    const accountId = 'account';
+    const runId = 'action-deadline';
+    const rootRecordId = 'deadline-root';
+    const storage = createWorkflowRunStorageTestkit({ accountId, runId, machineId: workspace.machineId,
+      origin: { kind: 'direct' }, acceptedEnvelope: 'accepted' });
+    await storage.execute({ operation: 'initialize', runId, expectedRevision: 0, checkpointEnvelope: 'checkpoint',
+      rootInvocation: { id: rootRecordId, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: rootRecordId,
+          sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+        progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: '$root', scope: [] },
+          blockKind: 'root', attempt: '0', logicalInvocationRecordId: rootRecordId },
+      })) } });
+    const loadStore = () => DurableWorkflowCoordinatorStore.load({ accountId, runId, parentAttempt: 0, rootRecordId,
+      storage, revision: storage.run().revision,
+      encryption: { witness: { mode: 'plain', version: 1, contentKeyFingerprint: null }, runCrypto: { mode: 'plain' } },
+      checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId, nextSequence: '1',
+        frontier: { nextBlockOrdinal: 0, paused: false } } });
+    const store = await loadStore();
+    const held: WorkflowActionLeafV1 = { kind: 'action', id: 'held', actionId: 'machines.command.run',
+      input: { command: { kind: 'literal', value: 'wait-for-release' } }, onFailure: { then: 'continue' },
+      ...(timeoutMs === undefined ? {} : { timeoutMs }) };
+    const cleanup: WorkflowActionLeafV1 = { kind: 'action', id: 'cleanup', actionId: 'machines.list', input: {} };
+    const next = { ...cleanup, id: 'next' };
+    const executor = createTestActionExecutor({
+      machineCommandRun: async (_input, { signal }) => {
+        started.resolve(signal);
+        return await lateAnswer.promise;
+      },
+      machinesList: async () => ({ items: [] }),
+    });
+    const coordinator = createWorkflowCoordinator({ store, rootInvocationRecordId: rootRecordId,
+      executeStep: async () => { throw new Error('Action has no Agent'); },
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      action: { executor, buildContext: async ({ signal }) => ({ surface: 'cli', authority: 'account_automation', bypassApprovals: true,
+        signal, externalActionTarget: { kind: 'machine', machineId: workspace.machineId,
+          project: { machineId: workspace.machineId, directory: workspace.directory } } }),
+        observeRun: async () => { throw new Error('Immediate Action has no awaited Runs'); } } });
+    const request = { runId, definition: definition([
+      { kind: 'group', id: 'group', body: [held], always: [cleanup] }, next,
+    ]), inputs: {}, executionTarget, authorization, materializedLeaves: [held, cleanup, next].map(frozen) };
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const running = coordinator.run({ ...request, signal: controller.signal });
+    try {
+      const effectSignal = await Promise.race([started.promise, running.then(result => { throw new Error(JSON.stringify(result)); })]);
+      await vi.advanceTimersByTimeAsync(50);
+      expect(effectSignal?.aborted).toBe(timeoutMs !== undefined);
+      if (timeoutMs === undefined) {
+        expect(await store.listByLifecycle({ runId, lifecycles: ['admitting'] })).toEqual([
+          expect.objectContaining({ blockId: 'held' }),
+        ]);
+        controller.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+        expect(effectSignal?.aborted).toBe(true);
+        lateAnswer.resolve({ exitCode: 0, stdout: '', stderr: '' });
+        await expect(running).resolves.toMatchObject({ state: 'cancelled' });
+      } else {
+        await expect(running).resolves.toMatchObject({ state: 'succeeded' });
+        expect(await store.listByLifecycle({ runId, lifecycles: ['completed'] })).toEqual(expect.arrayContaining([
+          expect.objectContaining({ blockId: 'cleanup' }), expect.objectContaining({ blockId: 'next' }),
+        ]));
+        lateAnswer.resolve({ exitCode: 0, stdout: 'late result', stderr: '' });
+        await vi.advanceTimersByTimeAsync(0);
+        const reopened = await loadStore();
+        expect(await reopened.listByLifecycle({ runId, lifecycles: ['failed'] })).toEqual([
+          expect.objectContaining({ blockId: 'held', reason: 'code_step_timeout' }),
+        ]);
+      }
+    } finally {
+      lateAnswer.resolve({ exitCode: 0, stdout: '', stderr: '' });
+      await running;
+      vi.useRealTimers();
+    }
   });
 
   describe('Execution Run Action receipts', () => {

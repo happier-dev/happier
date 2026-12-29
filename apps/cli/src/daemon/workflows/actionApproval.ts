@@ -31,6 +31,7 @@ export type WorkflowActionApprovalContext = ActionExecutorContext & Readonly<{
   workflowActionApprovalHold?: Readonly<{
     actionRequestId: string;
     onRequested(artifactId: string): Promise<void>;
+    onApproved?(): void;
   }>;
 }>;
 

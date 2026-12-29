@@ -1,4 +1,5 @@
 import { projectComparedResultValue } from '@happier-dev/protocol/execution/runs/resultContract';
+import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, isWorkflowHoldAnsweredV1, isTerminalWorkflowInvocationLifecycleV1, projectWorkflowLoopItemDisplayLabelV1, readWorkflowWorkspaceReferenceDescriptorV1, WORKFLOW_STEP_PREPARATION_FAILED, WorkflowSkippedReasonV1Schema, type WorkflowSkippedReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowAcceptedSnapshotV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -1026,7 +1027,8 @@ function persistedFailure(record: WorkflowCoordinatorInvocation, automationCause
         return new WorkflowLeafFailure('failed', code, true);
       }
       // A scheduled database refusal proves the provider was never invoked.
-      if (code === PAID_AUTOMATIC_WORK_REQUIRES_PERSON || code === 'referenced_step_did_not_run' || code === 'workflow_input_too_large') {
+      if (code === PAID_AUTOMATIC_WORK_REQUIRES_PERSON || code === 'referenced_step_did_not_run' || code === 'workflow_input_too_large'
+        || (record.blockKind === 'action' && code === 'code_step_timeout')) {
         return new WorkflowLeafFailure('failed', code, true);
       }
       if (code === 'invalid_reference_scope' || code === 'missing_reference') {
@@ -3422,6 +3424,49 @@ async function settleRetainedActionObservation(context: ExecutionContext, row: W
   }
 }
 
+function createActionDeadline(timeoutMs: number, parent: AbortSignal | undefined) {
+  const deadline = new AbortController();
+  const signal = parent ? AbortSignal.any([parent, deadline.signal]) : deadline.signal;
+  let remainingMs = timeoutMs;
+  let startedAt = 0;
+  let cancelTimer: (() => void) | undefined;
+  let dispatched = false;
+  const resume = () => {
+    if (!dispatched || cancelTimer || signal.aborted) return;
+    startedAt = performance.now();
+    cancelTimer = armDeadlineTimer(startedAt + remainingMs,
+      () => deadline.abort(new Error('code_step_timeout')), { unref: true, now: () => performance.now() });
+  };
+  return {
+    signal,
+    assertActive: () => deadline.signal.throwIfAborted(),
+    pause: () => {
+      if (!cancelTimer) return;
+      cancelTimer();
+      cancelTimer = undefined;
+      remainingMs -= performance.now() - startedAt;
+    },
+    resume,
+    async run<T>(invoke: () => Promise<T>): Promise<T | undefined> {
+      if (signal.aborted) return undefined;
+      const ending = Promise.withResolvers<undefined>();
+      const onDeadline = () => ending.resolve(undefined);
+      // Parent cancellation still lets the Action return its established cancellation receipt.
+      deadline.signal.addEventListener('abort', onDeadline, { once: true });
+      dispatched = true;
+      resume();
+      try {
+        return await Promise.race([invoke(), ending.promise]);
+      } finally {
+        dispatched = false;
+        cancelTimer?.();
+        cancelTimer = undefined;
+        deadline.signal.removeEventListener('abort', onDeadline);
+      }
+    },
+  };
+}
+
 async function executeActionBlock(
   leaf: WorkflowActionLeafV1, scope: WorkflowInvocationPath['scope'], frame: Frame,
   context: ExecutionContext, parentKey?: string, memberOrdinal = '0', recovery?: WorkflowAlertRecovery,
@@ -3729,7 +3774,10 @@ async function executeActionBlock(
       actionSessionId = (await resolveCompletedProducerSession(runtime.producerBinding, conversation.producer))?.sessionId;
       if (actionSessionId === undefined) return await fail('target_unavailable');
     }
+    const deadline = leaf.timeoutMs === undefined ? undefined : createActionDeadline(leaf.timeoutMs, context.signal);
+    const effectSignal = deadline?.signal ?? context.signal;
     const recordApprovalHold = async (approval: ActionApprovalRequestCreatedResult) => {
+      deadline?.assertActive();
       if (row?.execution?.kind !== 'action') throw new Error('workflow_invocation_fact_conflict');
       row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'waiting_for_approval', reason: 'approval_required',
         execution: { ...row.execution, output: approval } });
@@ -3749,7 +3797,7 @@ async function executeActionBlock(
       ...(frozen.approvalProfileSource ? { workflowApprovalProfileSource: frozen.approvalProfileSource } : {}),
       ...(selected.role ? { role: selected.role } : {}),
       ...(selected.inputRoles ? { inputRoles: selected.inputRoles } : {}),
-      ...(context.signal ? { signal: context.signal } : {}) })), actionRequestId,
+      ...(effectSignal ? { signal: effectSignal } : {}) })), actionRequestId,
       ...(context.deps.settleActionObservation && actionId === REPORTS_BOARD_DIGEST_ACTION_ID_V1
         ? { retainBoardDigestSourceUsage: (usage: Promise<WorkflowPaidWorkSourceV1 | undefined>) => { boardSourceReceipts.push(usage); } } : {}),
       ...(reviewVerification ? { reviewVerification } : {}),
@@ -3763,7 +3811,11 @@ async function executeActionBlock(
       ...readWorkflowStepComputerFact({ ...frame.resultContext, input }),
       ...(target ? { workflowActionApprovalHold: {
         actionRequestId,
-        onRequested: (artifactId: string) => recordApprovalHold({ kind: 'approval_request_created', actionId: 'action.invoke', artifactId }),
+        onRequested: (artifactId: string) => {
+          deadline?.pause();
+          return recordApprovalHold({ kind: 'approval_request_created', actionId: 'action.invoke', artifactId });
+        },
+        ...(deadline ? { onApproved: deadline.resume } : {}),
       } } : {}),
       ...(machineSetupAppBlockIds ? { machineSetupAppBlockIds } : {}),
       ...(admittedStartDepth === undefined ? {} : { agentStartWorkDepth: admittedStartDepth,
@@ -3785,6 +3837,8 @@ async function executeActionBlock(
         update(update) {
           builtActionContext.operationOwnerUpdate?.update(update);
           const approval = update.progress?.approval;
+          if (update.progress?.phase === 'waiting_for_approval' && approval?.actionId === nativeActionId) deadline?.pause();
+          else if (update.progress && update.progress.phase !== 'waiting_for_approval') deadline?.resume();
           if (!nativeApprovalProjection && row?.lifecycle === 'admitting'
             && update.progress?.phase === 'waiting_for_approval'
             && approval?.actionId === nativeActionId) {
@@ -3916,7 +3970,10 @@ async function executeActionBlock(
       ? { kind: 'absent_approved_operation', runId: context.runId } : undefined);
     admittedCanvasDiscussion = canvasDiscussion !== undefined && row.lifecycle === 'admitting';
     const invoked = await context.holds.track(async () => {
-      try { return prepared.kind === 'ready' ? await prepared.invocation.run() : prepared.result; }
+      try {
+        if (prepared.kind === 'settled') return prepared.result;
+        return deadline ? await deadline.run(() => prepared.invocation.run()) : await prepared.invocation.run();
+      }
       catch (error) {
         return parseActionExecuteFailure(error) ?? { ok: false as const, errorCode: 'action_failed', error: 'action_failed',
           failureCause: projectActionFailureCauseV1(error, actionId) };
@@ -3925,6 +3982,10 @@ async function executeActionBlock(
         stepAdmissionWitness = undefined;
       }
     });
+    if (invoked === undefined) {
+      assertWorkflowAbortSignal(context);
+      return await fail('code_step_timeout', 'failed', true, undefined, undefined, `Action step timed out after ${leaf.timeoutMs}ms.`);
+    }
     const recordedNativeApprovalId = await nativeApprovalProjection;
     if (boardSourceReceipts.length) {
       paidSourceUsage = (await Promise.all(boardSourceReceipts)).filter(usage => usage !== undefined);

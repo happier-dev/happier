@@ -617,10 +617,14 @@ async function executeInAccountRuntime(params: Parameters<typeof executeAccountP
     invokeContributedAction: createAccountActionInvoker({ registry, purposeRuntime }, {
       ...(params.inheritedInvocation ? { inheritedInvocation: params.inheritedInvocation } : {}),
       requestCurrentIntent: workflowInvocation && approvalHold && approvalHold.actionRequestId === origin?.actionRequestId
-        ? request => requestCurrentIntent({ ...request, onLiveApprovalRequested: async artifactId => {
-          await approvalHold.onRequested(artifactId);
-          await request.onLiveApprovalRequested?.(artifactId);
-        } })
+        ? async request => {
+          const decision = await requestCurrentIntent({ ...request, onLiveApprovalRequested: async artifactId => {
+            await approvalHold.onRequested(artifactId);
+            await request.onLiveApprovalRequested?.(artifactId);
+          } });
+          if (decision.status === 'approved') approvalHold.onApproved?.();
+          return decision;
+        }
         : requestCurrentIntent,
     }),
   });
