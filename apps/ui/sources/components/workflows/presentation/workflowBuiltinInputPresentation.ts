@@ -2,7 +2,7 @@ import { getTranslationValue } from '@/text';
 import type { SupportedLanguage } from '@/text/_all';
 import type { BuiltinWorkflowIdV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 
-import { supportsWorkflowAnotherRoundV1 } from '@happier-dev/protocol/workflows';
+import { supportsWorkflowAnotherRoundV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import {
     resolvePluginLocalizedStringV2Text,
     type PluginLocalizedStringV2,
