@@ -10,7 +10,7 @@ export async function writeOpenCodeResponsesBoundary(directory: string, options?
   nativeReply?: { modelId: string; text: string };
   rateLimitedModelId?: string;
   rateLimitedPrompt?: string;
-  accountLimit?: { exhaustedPrompt: string; message: string };
+  accountLimit?: { exhaustedPrompt: string; message: string; retryAfterMs?: number };
   /** Answers every message with its own words, streams them, and keeps the conversations in a file across restarts. */
   echo?: boolean;
   /** With `echo`: a message containing `words` is answered after `ms`. */
@@ -205,8 +205,11 @@ createServer(async (request, response) => {
   if (path === '/mcp' && request.method === 'POST') return reply({ [(await payload()).name]: { status: 'connected' } });
   if (path.endsWith('/disconnect')) return reply(true);
   if (path.endsWith('/abort')) {
+    const sessionId = path.split('/')[2];
+    const retryKey = 'retry:' + sessionId;
+    gates.get(retryKey)?.(null);
+    gates.delete(retryKey);
     if (stopOpenRequest) {
-      const sessionId = path.split('/')[2];
       audit('abort', { sessionId });
       if (!aborts.has(sessionId)) {
         aborts.add(sessionId);
@@ -245,12 +248,16 @@ createServer(async (request, response) => {
     open.resolve({ providerId: 'fixture', model: 'echo', text: nativeReply === 'once' ? 'Permission allowed' : 'Permission rejected' });
     return reply(true);
   }
-  const [, sessionId, operation] = /^\/session\/([^/]+)(?:\/([^/]+))?$/.exec(path) ?? [];
+  const [, sessionId, operation, messageIdFromPath] = /^\/session\/([^/]+)(?:\/([^/]+)(?:\/([^/]+))?)?$/.exec(path) ?? [];
   const active = sessions.get(sessionId);
   if (!active) return reply({}, 404);
   if (!operation) return reply(active.session);
   if (operation === 'todo' || operation === 'children') return reply([]);
-  if (operation === 'message' && request.method === 'GET') return reply(active.messages);
+  if (operation === 'message' && request.method === 'GET') {
+    if (!messageIdFromPath) return reply(active.messages);
+    const message = active.messages.find(row => row.info.id === decodeURIComponent(messageIdFromPath));
+    return message ? reply(message) : reply({}, 404);
+  }
   if (operation !== 'message') return reply({}, 404);
   writing.set(sessionId, (writing.get(sessionId) ?? 0) + 1);
   const prompt = await payload();
@@ -329,7 +336,12 @@ createServer(async (request, response) => {
       publish('message.updated', { info: active.messages.find(message => message.info.id === userId).info });
       // OpenCode 1.19.6 emits the vendor text alone while retrying. The terminal assistant supplies providerID.
       publish('session.status', { sessionID: sessionId,
-        status: { type: 'retry', attempt: 1, next: Date.now() + 2000, message: accountLimit.message } });
+        status: { type: 'retry', attempt: accountLimit.retryAfterMs ? 2 : 1,
+          next: Date.now() + (accountLimit.retryAfterMs ?? 2000), message: accountLimit.message } });
+      if (accountLimit.retryAfterMs) {
+        await hold('retry:' + sessionId);
+        return reply({ info, parts: [] });
+      }
       await new Promise(resolve => setTimeout(resolve, 2000));
     }
     const now = Date.now();

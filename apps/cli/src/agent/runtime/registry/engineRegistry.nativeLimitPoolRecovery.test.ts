@@ -20,6 +20,7 @@ import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '@/daemon/connect
 import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry, type ConnectedServiceAuthGroupSwitchState } from '@/daemon/connectedServices/accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 import { classifyConnectedServiceRuntimeFailureForTarget } from '@/daemon/connectedServices/catalogHooks';
 import { readConnectedServiceRuntimeAuthFailureSourceBinding, recoverConnectedServiceRuntimeFailure } from '@/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailure';
+import { projectTemporaryThrottleRecoveryMetadata } from '@/daemon/connectedServices/runtimeAuth/projection/temporaryThrottleRecoveryMetadata';
 import { ConnectedServiceTemporaryThrottleRetryScheduler } from '@/daemon/connectedServices/runtimeAuth/temporaryThrottleRetryScheduler';
 import { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runtimeRegistry/registry';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, serializeConnectedServiceChildSelectionValues } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
@@ -174,13 +175,21 @@ const cases = agents.flatMap(agent => [
 ]).map(testCase => ({ ...testCase, allKeysExhausted: false }));
 const runCases = [...cases, ...cases.filter(({ agent }) => agent.openAIKey)
   .map(testCase => ({ ...testCase, allKeysExhausted: true }))];
+const retryCases = cases.filter(({ agent }) => 'nativeServer' in agent).flatMap(testCase =>
+  (['profile', 'group'] as const).map(retrySelection => ({
+    ...testCase, name: 'the flattened 210-second OpenCode 429', retrySelection,
+  })));
 
-it.each(runCases)('moves the $scope pool on after $name when another key is available (all exhausted: $allKeysExhausted)', async ({ scope, agent, allKeysExhausted }) => withTempDir('native-limit-pool-', async cwd => {
+it.each([
+  ...runCases.map(testCase => ({ ...testCase, retrySelection: null })),
+  ...retryCases,
+])('recovers the $scope after $name (all exhausted: $allKeysExhausted, retry selection: $retrySelection)', async ({ scope, agent, allKeysExhausted, retrySelection }) => withTempDir('native-limit-pool-', async cwd => {
   const { agentId, serviceId } = agent;
   const pluginId = `happier.agent.${agentId}`;
   const sessionId = 'pool-session';
   const groupId = 'fixture-pool';
-  const nowMs = Date.now;
+  let clockOffsetMs = 0;
+  const nowMs = () => Date.now() + clockOffsetMs;
   const revision = 'csr_abcdefghijklmnopqrstuv';
   let spent = false;
   let pool: ConnectedServiceAuthGroupSwitchState = {
@@ -191,7 +200,9 @@ it.each(runCases)('moves the $scope pool on after $name when another key is avai
       capturedAtMs: nowMs(), staleAfterMs: 60_000, effectiveRemainingPercent: 0, exhausted: true,
     } }]] : []),
   };
-  const selection = () => ({ kind: 'group', serviceId, groupId, activeProfileId: pool.activeProfileId!,
+  const selection = () => retrySelection === 'profile'
+    ? { kind: 'profile', serviceId, profileId: 'primary', credentialRevision: revision } as const
+    : ({ kind: 'group', serviceId, groupId, activeProfileId: pool.activeProfileId!,
     generation: pool.generation, fallbackProfileId: 'backup', policy: null, credentialRevision: revision } as const);
   const nativeServer = 'nativeServer' in agent;
   const script = join(cwd, nativeServer ? 'fake-opencode-native.mjs' : 'native.mjs');
@@ -200,8 +211,9 @@ it.each(runCases)('moves the $scope pool on after $name when another key is avai
     await writeOpenCodeResponsesBoundary(cwd, {
       keepConversations: true, nativeReply: { modelId: agent.model, text: 'Ready.' },
       rateLimitedModelId: agent.model, rateLimitedPrompt: 'Other',
-      accountLimit: { exhaustedPrompt: 'Spend',
-        message: openAIQuotaMessage },
+      accountLimit: retrySelection
+        ? { exhaustedPrompt: 'Spend', message: 'Rate limit exceeded', retryAfterMs: 210_000 }
+        : { exhaustedPrompt: 'Spend', message: openAIQuotaMessage },
     });
   } else {
     await writeFile(script, vendorScript);
@@ -252,7 +264,9 @@ it.each(runCases)('moves the $scope pool on after $name when another key is avai
   const tracked = { trackingKey: legacyPidSessionTrackingKey(116), pid: 116, startedBy: 'daemon' as const, happySessionId: sessionId };
   const getChildren = () => [tracked];
   const register = () => registry.registerTarget({ pid: tracked.pid, sessionId, agentId,
-    connectedServicesBindingsRaw: { v: 2, bindingsByServiceId: { [serviceId]: { source: 'connected', selection: 'group', groupId } } },
+    connectedServicesBindingsRaw: { v: 2, bindingsByServiceId: { [serviceId]: retrySelection === 'profile'
+      ? { source: 'connected', selection: 'profile', profileId: 'primary' }
+      : { source: 'connected', selection: 'group', groupId } } },
     connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: serializeConnectedServiceChildSelectionValues([selection()])! } });
   register();
   const resolveSource = async () => {
@@ -261,6 +275,17 @@ it.each(runCases)('moves the $scope pool on after $name when another key is avai
   };
   const reportResult = createDeferred<unknown>();
   const continuation = createDeferred<(text: string, localId: string) => Promise<void>>();
+  let recoveryMetadata: Record<string, unknown> = {};
+  const retryScheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({
+    nowMs, store: { read: () => null, write() {} },
+    onStateChange: (_key, intent, previous) => {
+      recoveryMetadata = projectTemporaryThrottleRecoveryMetadata(recoveryMetadata, intent, previous);
+    },
+    resume: async intent => {
+      await (await continuation.promise)('Continue where you left off', intent.issueFingerprint);
+      return { status: 'continued' };
+    },
+  });
   const app = createDaemonControlApp({
     getChildren, machineId: 'machine', controlToken: 'token',
     stopSession: async () => ({ status: 'not_found' }),
@@ -271,6 +296,12 @@ it.each(runCases)('moves the $scope pool on after $name when another key is avai
     }),
     handleConnectedServiceRuntimeAuthFailure: input => handleConnectedServiceRuntimeAuthFailureForSession({
       ...input, getChildren, nowMs, switchCoordinator: coordinator, resolveRegisteredRuntimeAuthFailureSource: resolveSource,
+      ...(retrySelection ? { temporaryThrottleRecovery: { enable: timing => retryScheduler.enable({
+        ...timing, continuation: {
+          interruptedOriginId: input.interruptedOriginId!, resumePromptMode: 'standard',
+          customResumePrompt: null, recoveryKind: 'usage_limit',
+        },
+      }) } } : {}),
       ...(agent.openAIKey ? { continueAfterRuntimeAuthSwitch: async ({ attemptId }) => {
         const interruptedOriginId = resolveConnectedServiceContinuationOriginId({
           source: 'daemon_report', activeTurnId: null, reportId: input.interruptedOriginId,
@@ -442,11 +473,40 @@ it.each(runCases)('moves the $scope pool on after $name when another key is avai
     spent = true;
     const failure = await primary.send('Spend');
     expect(failure).toMatchObject({ action: 'fail', issue: { source: 'usage_limit' } });
-    if (agent.openAIKey) {
+    if (agent.openAIKey && !retrySelection) {
       expect(failure).toMatchObject({ issue: { failureCause: { providerErrorMessage: expect.stringContaining(openAIQuotaMessage) } } });
     }
     const readWire = async () => (await readFile(join(cwd, nativeServer ? 'native-opencode-account-wire.log' : 'wire'), 'utf8'))
       .trim().split('\n').map(line => JSON.parse(line) as { account: string; text: string; sessionId?: string });
+    if (retrySelection) {
+      expect(failure).toMatchObject({ issue: { usageLimit: {
+        quotaScope: 'unknown', resetAtMs: expect.any(Number), connectedService: { serviceId },
+      } } });
+      expect(await reportResult.promise).toMatchObject({ ok: true, result: { status: 'temporary_retry_armed',
+        profileId: 'primary', groupId: retrySelection === 'group' ? groupId : null } });
+      const wait = retryScheduler.read(sessionId);
+      if (!wait || !wait.resetAtMs || !wait.nextRetryAtMs) throw new Error('Expected the timed retry');
+      if (failure.action !== 'fail') throw new Error('Expected a refused turn');
+      expect(wait.resetAtMs).toBe(failure.issue.usageLimit?.resetAtMs);
+      expect(wait.nextRetryAtMs).toBeGreaterThanOrEqual(wait.resetAtMs);
+      expect(recoveryMetadata.sessionUsageLimitRecoveryV1).toMatchObject({
+        selectedAuth: { kind: retrySelection, serviceId, profileId: 'primary' },
+        nextCheckAtMs: wait.nextRetryAtMs,
+      });
+      const before = await readWire();
+      const resumeId = before.at(-1)?.sessionId;
+      if (!resumeId) throw new Error('Expected the native OpenCode Session');
+      continuation.resolve(async text => {
+        expect(await primary.send(text)).toMatchObject({ action: 'complete' });
+      });
+      await retryScheduler.wake({ sessionId, reason: 'timer' });
+      expect(await readWire()).toEqual(before);
+      clockOffsetMs = wait.nextRetryAtMs - Date.now();
+      await expect(retryScheduler.wake({ sessionId, reason: 'timer' })).resolves.toMatchObject({ status: 'resumed' });
+      await retryScheduler.wake({ sessionId, reason: 'timer' });
+      expect(await readWire()).toEqual([...before, { sessionId: resumeId, account: 'primary', text: 'Continue where you left off' }]);
+      return;
+    }
     if (allKeysExhausted) {
       continuation.resolve(async () => { throw new Error('An exhausted pool cannot continue'); });
       expect(await reportResult.promise).toMatchObject({ ok: true, result: { status: 'switch_attempted',
@@ -478,6 +538,7 @@ it.each(runCases)('moves the $scope pool on after $name when another key is avai
       { account: 'primary', text: 'Spend' }, { account: 'backup', text: agent.openAIKey ? 'Continue where you left off' : 'Next' },
     ]);
   } finally {
+    retryScheduler.dispose();
     await close?.();
     await app.close();
     notify.mockReset();

@@ -5,11 +5,10 @@ import {
   claimOpenCodeActiveTurnForTerminalEvent,
   type OpenCodeServerRuntimeState,
 } from './state.js';
-import type { OpenCodeRuntimeContext } from './runtimeContext.js';
 import type { OpenCodeRuntimeEvent, OpenCodeRuntimeScope } from './runtimeEvents.js';
 
 export async function maybeFailOnOpenCodeRetryStatus(params: Readonly<{
-  ctx: OpenCodeRuntimeContext;
+  readTurnProviderId: () => Promise<string | null>;
   publishRuntimeEvent: (event: OpenCodeRuntimeEvent) => void;
   status: unknown;
   state: OpenCodeServerRuntimeState;
@@ -46,11 +45,15 @@ export async function maybeFailOnOpenCodeRetryStatus(params: Readonly<{
     return false;
   }
 
+  const occurredAt = Date.now();
+  const turnId = claimOpenCodeActiveTurnForTerminalEvent(params.state);
+  if (!turnId) return false;
+  const providerId = isUsageLimitRetry ? retryError.providerId || await params.readTurnProviderId() : null;
   const issue = buildOpenCodeRuntimeIssue({
     code: retryError.code,
     source: isUsageLimitRetry ? 'usage_limit' : 'agent_status_error',
     message: retryError.message,
-    occurredAt: Date.now(),
+    occurredAt,
     failureCause: endpointUnreachable ? {
       phase: 'turn',
       code: retryError.code,
@@ -60,10 +63,8 @@ export async function maybeFailOnOpenCodeRetryStatus(params: Readonly<{
       ...(retryError.allowanceCode ? { providerErrorCode: retryError.allowanceCode } : {}),
     } : { phase: 'turn', failureReason: 'unclassified_provider_error' }, retryError.message),
     ...(isUsageLimitRetry && usageLimit ? { ...limit, usageLimit: { ...usageLimit, limitCategory: 'usage_limit' } } : {}),
-    ...(isUsageLimitRetry && retryError.providerId ? { nativeProviderFailure: { providerId: retryError.providerId } } : {}),
+    ...(providerId ? { nativeProviderFailure: { providerId } } : {}),
   });
-  const turnId = claimOpenCodeActiveTurnForTerminalEvent(params.state);
-  if (!turnId) return false;
   params.state.currentTurnObservedMessageIds.clear();
   params.state.currentTurnObservedToolCallKeys.clear();
   await params.stopNativeRetry();

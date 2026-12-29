@@ -20,6 +20,7 @@ import { installDaemonMachineAdmissionTransport } from '@/daemon/machineAdmissio
 import type { CliActionMachineAdmissionTransport } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import type { SessionRuntimeIssueV1, SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
+import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { answerLatestTurnInputsRead, createTurnFailureMarkerFixture, createTurnInputFixture } from '@/testkit/backends/latestTurnInputs';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
@@ -29,12 +30,16 @@ import { createSessionConnectedServiceRuntimeAuthRefreshHandler } from '../sessi
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from '../connectedServiceChildEnvironment';
 import { readQualifiedConnectedAccountCredentialIdentity, readQualifiedConnectedAccountCredentialMaterial } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { reportConnectedServiceRuntimeAuthFailureToDaemon } from '../runtimeAuth/reportConnectedServiceRuntimeAuthFailureToDaemon';
-import { classifySelectedConnectedServiceRuntimeFailure } from '../runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
+import { classifySelectedConnectedServiceRuntimeFailure, sanitizeConnectedServiceRuntimeFailureClassification } from '../runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
 import type { AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createClaudeRuntimeAuthIdentity } from '../../../../../../packages/plugins/claude/src/agent/auth/services/runtime/requestIdentity';
 import { classifyClaudeConnectedServiceRuntimeAuthFailure } from '../../../../../../packages/plugins/claude/src/agent/auth/services/runtime/failure';
+import { createPiAgentRuntime } from '../../../../../../packages/plugins/pi/src/agent/runtime/engine';
+import { hostBoundaries } from '../../../../../../packages/plugins/pi/src/agent/runtime/nativeProcess.test-support';
+import { PI_OPENAI_CODEX_REQUEST_AUTH_PURPOSE_ID } from '../../../../../../packages/plugins/pi/src/agent/auth/services/requestAuth/purposes';
+import { PI_REQUEST_AUTH_CAPABILITY_PATH_ENV } from '../../../../../../packages/plugins/pi/src/agent/auth/services/requestAuth';
 import type { ConnectedServiceRuntimeFailureClassification } from '../runtimeAuth/types';
 import { createConnectedServiceContinuationMessageDispatcher } from './createConnectedServiceContinuationMessageDispatcher';
 import { RuntimeAuthRecoveryScheduler } from '../runtimeAuth/RuntimeAuthRecoveryScheduler';
@@ -363,6 +368,111 @@ describe('continueSessionAfterUsageLimitReset', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     http.post.mockResolvedValue({ status: 200, data: { didWrite: true, terminal: false } });
+  });
+
+  it('resumes once at reset after Pi reports a terminal ChatGPT limit on one connected account', async () => {
+    const directory = await createTempDir('happier-pi-single-account-reset-');
+    const pi = hostBoundaries();
+    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+    const piServiceId = 'happier.agent.codex/openai-codex';
+    const profileId = 'account-1';
+    const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+    const localId = 'pi-request';
+    const turnId = 'native-turn-accepted';
+    pi.getBinding.mockImplementation(async purpose => purpose === PI_OPENAI_CODEX_REQUEST_AUTH_PURPOSE_ID
+      ? { purpose, service, account: { service, accountId: profileId }, target: { kind: 'account', displayName: 'Primary' } } : null);
+
+    const { rawSession } = fixture({ latestTurnId: turnId, latestTurnStatus: 'in_progress', lastRuntimeIssue: null },
+      [createTurnInputFixture({ localId })]);
+    const metadata = { machineId: 'this-machine', connectedServices: { v: 2, bindingsByServiceId: {
+      [piServiceId]: { source: 'connected', selection: 'profile', profileId },
+    } } };
+    rawSession.metadata = JSON.stringify(metadata);
+    let nowMs = Date.now();
+    const scheduler: RuntimeAuthRecoveryScheduler = new RuntimeAuthRecoveryScheduler({
+      nowMs: () => nowMs,
+      recover: async () => ({ status: 'not_group_selection' }),
+      continueAfterUsageLimitReset: (intent, context) => continueSingleAccountUsageLimitReset({
+        intent, ...context, credentials, machineId: 'this-machine', scheduler, nowMs: () => nowMs,
+        readAccount: async () => ({ providerAccountId: null, credentialRevision }),
+        readActiveBinding: () => undefined,
+      }),
+    });
+    let runtime: AgentSessionRuntime | undefined;
+    try {
+      runtime = await createPiAgentRuntime().sessions.open({
+        kind: 'create', sessionId, cwd: directory,
+        launchEnvironment: { values: { PI_CODING_AGENT_DIR: directory,
+          [PI_REQUEST_AUTH_CAPABILITY_PATH_ENV]: join(directory, 'capability.json') }, unset: [] },
+        configuration: {
+          mode: { value: null, updatedAtMs: 0 },
+          model: { value: 'openai-codex/gpt-5.5', updatedAtMs: 1, selectionSource: 'explicit' },
+          permissionIntent: { value: 'read-only', updatedAtMs: 0 }, options: {},
+        },
+      }, pi.context);
+      const events: AgentSessionRuntimeEvent[] = [];
+      runtime.watch(event => events.push(event));
+      await expect(runtime.send({ inputIds: [localId], input: { text: 'Do the work' },
+        delivery: { kind: 'newTurn', turnId } })).resolves.toMatchObject({ status: 'admitted' });
+
+      // Replay Pi's native process records. The refusal is first visible at message_start.
+      const refusal = { role: 'assistant', provider: 'openai-codex', model: 'gpt-5.5',
+        stopReason: 'error', content: [],
+        errorMessage: 'You have hit your ChatGPT usage limit (plus plan). Try again in ~3 min.' };
+      await pi.emit({ type: 'agent_start' });
+      await pi.emit({ type: 'turn_start' });
+      await pi.emit({ type: 'message_start', message: refusal });
+      await pi.emit({ type: 'message_end', message: refusal });
+      await pi.emit({ type: 'turn_end', message: refusal, toolResults: [] });
+      await pi.emit({ type: 'agent_end', messages: [refusal] });
+      await pi.emit({ type: 'agent_settled' });
+      const failure = events.find(event => event.kind === 'turn-failed');
+      if (!failure) throw new Error('Expected the terminal Pi turn failure');
+      expect(failure.turnId).toBe(turnId);
+      const failedIssue = classifyPrimarySessionRuntimeIssue({ provider: 'pi', cause: 'session_error',
+        error: failure.diagnostic, occurredAt: failure.emittedAtMs, agentTurnId: failure.agentTurnId });
+      expect(failedIssue).toMatchObject({ code: 'usage_limit',
+        usageLimit: { connectedService: { serviceId: piServiceId } } });
+      const classified = classifySelectedConnectedServiceRuntimeFailure(failure.diagnostic,
+        [{ kind: 'profile', serviceId: piServiceId, profileId, credentialRevision }], [piServiceId]);
+      if (!classified || !classified.resetsAtMs) throw new Error('Expected the selected account reset');
+      const resetAtMs = classified.resetsAtMs;
+      nowMs = failure.emittedAtMs;
+      rawSession.latestTurnStatus = 'failed';
+      rawSession.lastRuntimeIssue = failedIssue;
+      const classification = { ...classified, runtimeIssueFingerprint: buildUsageLimitIssueFingerprint(failedIssue) };
+      await reportConnectedServiceRuntimeAuthFailureToDaemon({
+        sessionId, classification, inputLocalId: localId,
+        notify: async report => {
+          const accepted = sanitizeConnectedServiceRuntimeFailureClassification(report.classification);
+          if (!accepted) throw new Error('Expected the daemon to read the classified failure');
+          await scheduler.beginClassifiedFailure({ sessionId, classification: accepted, reportId: report.reportId,
+            inputLocalId: report.inputLocalId });
+          const intent = scheduler.readForSession(sessionId)[0]!;
+          await scheduler.settleResultByKey({ sessionId, serviceId: piServiceId, profileId, groupId: null,
+            expectedAttemptId: intent.attemptId, classificationFailureKind: 'usage_limit', classificationResetsAtMs: resetAtMs,
+            result: { status: 'recovery_action_required', action: { kind: 'profile_action_required', reason: 'usage_limit' } } });
+          return { ok: true };
+        },
+      });
+      const waiting = scheduler.readForSession(sessionId)[0]!;
+      expect(waiting).toMatchObject({ status: 'waiting', nextRetryAtMs: expect.any(Number), lastError: 'awaiting_limit_reset' });
+      rawSession.metadata = JSON.stringify({ ...metadata,
+        sessionUsageLimitRecoveryV1: buildRuntimeAuthUsageLimitRecoveryProjection(waiting) });
+      expect(http.post).not.toHaveBeenCalled();
+
+      nowMs = waiting.nextRetryAtMs!;
+      await scheduler.wake({ sessionId, reason: 'timer' });
+      expect(scheduler.readForSession(sessionId)[0]?.status).toBe('resumed_awaiting_proof');
+      expect(http.post).toHaveBeenCalledWith(expect.stringContaining(`/v2/sessions/${sessionId}/pending`),
+        expect.objectContaining({ requestedAction: { v: 1, kind: 'send_now' } }), expect.anything());
+      await scheduler.wake({ sessionId, reason: 'timer' });
+      expect(http.post).toHaveBeenCalledOnce();
+    } finally {
+      scheduler.dispose();
+      await runtime?.dispose();
+      await removeTempDir(directory);
+    }
   });
 
   it.each(['before acceptance', 'after acceptance'] as const)(

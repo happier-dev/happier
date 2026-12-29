@@ -17,7 +17,7 @@ import { buildUsageLimitIssueFingerprint, isSessionUsageLimitRecoveryForIssue } 
 import { readUsageLimitIssueFingerprintAgentId } from '@/session/usageLimitRecoveryControls/readUsageLimitIssueFingerprintAgentId';
 import { hasSameUsageLimitRecoveryIdentity } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
 import { readLatestUsageLimitFailureIssue } from '@/session/usageLimitRecoveryControls/readLatestUsageLimitFailureIssue';
-import { matchesCurrentBinding, resolveUsageLimitRecoverySelectedAuthFromIssue } from '@/session/usageLimitRecoveryControls/usageLimitRecoverySelectedAuth';
+import { matchesCurrentBinding } from '@/session/usageLimitRecoveryControls/usageLimitRecoverySelectedAuth';
 
 import type { CliActionMachineAdmissionTransport } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { resolveUsageLimitContinuationOriginId, usageLimitContinuationAttemptId } from './continuationLocalId';
@@ -261,9 +261,6 @@ export async function continueSessionAfterUsageLimitReset(input: Readonly<{
     ? readLatestUsageLimitFailureIssue(input.rawSession) : null;
   if (!issue?.usageLimit || issue.usageLimit.recoverability === 'manual'
     || issue.usageLimit.recoverability === 'switch_account') return { status: 'superseded' };
-  const failedAuth = resolveUsageLimitRecoverySelectedAuthFromIssue({ issue, connectedServices: input.metadata.connectedServices ?? null });
-  if (!failedAuth || !matchesAuth(failedAuth, recovery.selectedAuth)) return { status: 'superseded' };
-
   const fallbackAgentId = readUsageLimitIssueFingerprintAgentId(recovery.issueFingerprint);
   const fingerprint = buildUsageLimitIssueFingerprint(issue, fallbackAgentId);
   const owned = Boolean(recovery.runtimeAuthRecoveryAttemptId);

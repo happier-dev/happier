@@ -8977,6 +8977,34 @@ describe('createOpenCodeServerRuntime', () => {
   });
 
   describe.each(['session', 'execution run'] as const)('native retry status for a %s', scope => {
+    it('attributes the 210-second retry to the Provider of the dispatched input', async () => {
+      const { ctx, harness, runtimeEvents } = createContextFixture();
+      const client = createClientFixture();
+      const runtime = await createStartedRuntime({
+        ctx, client, harness, ...(scope === 'execution run' ? { executionRunId: 'limit-run' } : {}),
+      });
+      try {
+        runtime.beginTurnLifecycle('retry-turn');
+        const { providerUserMessageId } = await runtime.sendTurnPrompt('Do the work');
+        const user = await client.sessionMessage({ sessionId: 'ses-1', messageId: providerUserMessageId });
+        const row = asRecord(user);
+        client.setMessages([{ ...row, info: { ...asRecord(row?.info), model: { providerID: 'openai', modelID: 'gpt-5.6' } } }]);
+        const resetAtMs = Date.now() + 210_000;
+        await expect(runtime.handleProviderEvent({ type: 'session.status', properties: {
+          sessionID: 'ses-1', status: { type: 'retry', attempt: 2, message: 'Rate limit exceeded', next: resetAtMs },
+        } })).rejects.toThrow(expect.objectContaining({ name: 'OpenCodeRetryStatusError' }));
+        expect(runtimeEvents.find(event => event.kind === 'turn-failed')).toMatchObject({
+          turnId: 'retry-turn',
+          issue: { nativeProviderFailure: { providerId: 'openai' }, usageLimit: {
+            limitCategory: 'usage_limit', resetAtMs, quotaScope: 'unknown',
+          } },
+        });
+        expect(client.sessionAbort).toHaveBeenCalledOnce();
+      } finally {
+        await runtime.resetOrDisposeRuntime();
+      }
+    });
+
     it.each([
       // OpenRouter standard 429 body: https://openrouter.ai/docs/api_reference/limits
       { message: 'Rate limit exceeded', waitMs: 297_073, expected: 'usage_limit' },

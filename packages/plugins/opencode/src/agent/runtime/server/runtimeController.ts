@@ -2514,7 +2514,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         }
         const retryStatus = asRecord(properties.status);
         await maybeFailOnOpenCodeRetryStatus({
-          ctx: params.ctx,
+          readTurnProviderId,
           publishRuntimeEvent,
           status: retryStatus,
           state,
@@ -2928,6 +2928,19 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     }
   };
 
+  const readTurnProviderId = async (): Promise<string | null> => {
+    const { providerSessionId: sessionId, currentTurnProviderUserMessageId: messageId } = state;
+    if (!sessionId || !messageId) return null;
+    // The flattened retry message omits the Provider. The committed input identifies it.
+    const message = await client.sessionMessage({
+      directory: params.directory, sessionId, messageId, signal: params.ctx.abort.signal,
+    }).catch(() => null);
+    const info = asRecord(asRecord(message)?.info);
+    return info?.role === 'user' && info.id === messageId && info.sessionID === sessionId
+      ? readNonBlankOpaqueIdentifier(asRecord(info.model)?.providerID)
+      : null;
+  };
+
   const stopNativeRetry = async (): Promise<void> => {
     if (!state.providerSessionId) return;
     await client.sessionAbort({ sessionId: state.providerSessionId }).catch((error: unknown) => {
@@ -3042,7 +3055,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       return;
     }
     await maybeFailOnOpenCodeRetryStatus({
-      ctx: params.ctx,
+      readTurnProviderId,
       publishRuntimeEvent,
       status,
       state,
