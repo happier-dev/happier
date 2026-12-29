@@ -770,6 +770,7 @@
   "plugins.channels.surface.bindingCreatePairingProofMismatchDescription": "Choisis la conversation que tu connectes, ou l’un de ses sujets, puis recrée le code.",
   "plugins.channels.surface.bindingCreatePairingProofUnavailableTitle": "Impossible de vérifier où envoyer le code",
   "plugins.channels.surface.bindingCreatePairingProofUnavailableDescription": "La connexion ou son fournisseur est injoignable pour le moment. Rien n’a été créé ; réessaie dans un instant.",
+  "plugins.channels.surface.pairingNamedThreadInParent": "{topic} dans {parent}",
   "plugins.channels.surface.pairingThreadInParent": "Un sujet de {parent}",
   "plugins.channels.surface.bindingCreateProofTitle": "Où envoyer le code",
   "plugins.channels.surface.bindingCreateProofChoiceDescription": "Connexion de {destination}. Le code prouve qui tu es ; tu vérifies qui l’a envoyé avant que quoi que ce soit soit activé.",

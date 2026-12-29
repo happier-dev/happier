@@ -770,6 +770,7 @@
   "plugins.channels.surface.bindingCreatePairingProofMismatchDescription": "Wybierz rozmowę, którą łączysz, albo jeden z jej tematów, a potem utwórz kod ponownie.",
   "plugins.channels.surface.bindingCreatePairingProofUnavailableTitle": "Nie udało się sprawdzić, gdzie wysłać kod",
   "plugins.channels.surface.bindingCreatePairingProofUnavailableDescription": "Połączenie lub jego dostawca są teraz niedostępne. Nic nie utworzono; spróbuj ponownie za chwilę.",
+  "plugins.channels.surface.pairingNamedThreadInParent": "{topic} w {parent}",
   "plugins.channels.surface.pairingThreadInParent": "Temat w {parent}",
   "plugins.channels.surface.bindingCreateProofTitle": "Gdzie wysłać kod",
   "plugins.channels.surface.bindingCreateProofChoiceDescription": "Łączona rozmowa: {destination}. Kod potwierdza, kim jesteś; sprawdzisz, kto go wysłał, zanim cokolwiek zostanie włączone.",

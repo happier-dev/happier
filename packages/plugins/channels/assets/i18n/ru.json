@@ -770,6 +770,7 @@
   "plugins.channels.surface.bindingCreatePairingProofMismatchDescription": "Выберите беседу, которую подключаете, или одну из её тем, затем создайте код снова.",
   "plugins.channels.surface.bindingCreatePairingProofUnavailableTitle": "Не удалось проверить, куда отправлять код",
   "plugins.channels.surface.bindingCreatePairingProofUnavailableDescription": "Подключение или его провайдер сейчас недоступны. Ничего не создано; повторите попытку чуть позже.",
+  "plugins.channels.surface.pairingNamedThreadInParent": "{topic} в {parent}",
   "plugins.channels.surface.pairingThreadInParent": "Тема в {parent}",
   "plugins.channels.surface.bindingCreateProofTitle": "Куда отправить код",
   "plugins.channels.surface.bindingCreateProofChoiceDescription": "Подключается {destination}. Код подтверждает, кто вы; вы проверите, кто его отправил, прежде чем что-либо включится.",

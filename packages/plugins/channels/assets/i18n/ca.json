@@ -770,6 +770,7 @@
   "plugins.channels.surface.bindingCreatePairingProofMismatchDescription": "Tria la conversa que connectes, o un dels seus temes, i torna a crear el codi.",
   "plugins.channels.surface.bindingCreatePairingProofUnavailableTitle": "No s’ha pogut comprovar on enviar el codi",
   "plugins.channels.surface.bindingCreatePairingProofUnavailableDescription": "La connexió o el seu proveïdor no són accessibles ara. No s’ha creat res; torna-ho a provar d’aquí a un moment.",
+  "plugins.channels.surface.pairingNamedThreadInParent": "{topic} a {parent}",
   "plugins.channels.surface.pairingThreadInParent": "Un tema de {parent}",
   "plugins.channels.surface.bindingCreateProofTitle": "On enviar el codi",
   "plugins.channels.surface.bindingCreateProofChoiceDescription": "Connectant {destination}. El codi demostra qui ets; comproves qui l’ha enviat abans que s’activi res.",

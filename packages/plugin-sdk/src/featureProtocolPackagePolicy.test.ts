@@ -273,6 +273,8 @@ const FEATURE_PROTOCOL_PROTOCOL_IMPORT_ALLOWLIST = new Set([
     'SessionPullRequestLatestUpdateV1Schema',
     'SessionPullRequestLinkV1Schema',
     'SessionPullRequestUpdateEventKindV1Schema',
+    'SessionPullRequestVisitorTextV1',
+    'SessionPullRequestVisitorTextV1Schema',
     'SessionPullRequestWatchBindingReadV1Schema',
     'SessionPullRequestWatchBindingV1Schema',
     'SessionPullRequestWatchModeV1',

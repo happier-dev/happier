@@ -770,6 +770,7 @@
   "plugins.channels.surface.bindingCreatePairingProofMismatchDescription": "Choose the conversation you are connecting, or one of its own topics, then create the code again.",
   "plugins.channels.surface.bindingCreatePairingProofUnavailableTitle": "Couldn’t check where to send the code",
   "plugins.channels.surface.bindingCreatePairingProofUnavailableDescription": "The connection or its provider isn’t reachable right now. Nothing was created; try again in a moment.",
+  "plugins.channels.surface.pairingNamedThreadInParent": "{topic} in {parent}",
   "plugins.channels.surface.pairingThreadInParent": "A topic in {parent}",
   "plugins.channels.surface.bindingCreateProofTitle": "Where to send the code",
   "plugins.channels.surface.bindingCreateProofChoiceDescription": "Connecting {destination}. The code proves who you are; you check who sent it before anything is turned on.",

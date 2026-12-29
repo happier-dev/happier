@@ -770,6 +770,7 @@
   "plugins.channels.surface.bindingCreatePairingProofMismatchDescription": "Wähle die Unterhaltung, die du verbindest, oder eines ihrer eigenen Themen, und erstelle den Code dann erneut.",
   "plugins.channels.surface.bindingCreatePairingProofUnavailableTitle": "Der Ort für den Code konnte nicht geprüft werden",
   "plugins.channels.surface.bindingCreatePairingProofUnavailableDescription": "Die Verbindung oder ihr Anbieter ist gerade nicht erreichbar. Es wurde nichts erstellt; versuch es gleich noch einmal.",
+  "plugins.channels.surface.pairingNamedThreadInParent": "{topic} in {parent}",
   "plugins.channels.surface.pairingThreadInParent": "Ein Thema in {parent}",
   "plugins.channels.surface.bindingCreateProofTitle": "Wohin der Code gesendet wird",
   "plugins.channels.surface.bindingCreateProofChoiceDescription": "Verbindet {destination}. Der Code zeigt, wer du bist; du prüfst, wer ihn gesendet hat, bevor etwas eingeschaltet wird.",

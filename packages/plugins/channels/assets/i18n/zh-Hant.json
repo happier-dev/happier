@@ -770,6 +770,7 @@
   "plugins.channels.surface.bindingCreatePairingProofMismatchDescription": "請選擇你要連接的對話或它的某個主題，然後重新建立配對碼。",
   "plugins.channels.surface.bindingCreatePairingProofUnavailableTitle": "無法確認配對碼的傳送位置",
   "plugins.channels.surface.bindingCreatePairingProofUnavailableDescription": "連線或其提供者目前無法連線。沒有建立任何內容，請稍後再試。",
+  "plugins.channels.surface.pairingNamedThreadInParent": "{parent} 中的 {topic}",
   "plugins.channels.surface.pairingThreadInParent": "{parent} 中的主題",
   "plugins.channels.surface.bindingCreateProofTitle": "配對碼傳送位置",
   "plugins.channels.surface.bindingCreateProofChoiceDescription": "正在連接 {destination}。配對碼用來證明你的身分；在開啟任何功能之前，你會確認是誰傳送的。",

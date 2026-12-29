@@ -770,6 +770,7 @@
   "plugins.channels.surface.bindingCreatePairingProofMismatchDescription": "接続する会話か、その中のトピックを選んで、もう一度コードを作成してください。",
   "plugins.channels.surface.bindingCreatePairingProofUnavailableTitle": "コードの送信先を確認できませんでした",
   "plugins.channels.surface.bindingCreatePairingProofUnavailableDescription": "接続またはそのプロバイダーに今は到達できません。何も作成されていません。少し待ってからもう一度お試しください。",
+  "plugins.channels.surface.pairingNamedThreadInParent": "{parent} の {topic}",
   "plugins.channels.surface.pairingThreadInParent": "{parent} のトピック",
   "plugins.channels.surface.bindingCreateProofTitle": "コードの送信先",
   "plugins.channels.surface.bindingCreateProofChoiceDescription": "{destination} を接続します。コードであなたが誰かを証明します。何かがオンになる前に、誰が送ったかを確認できます。",
