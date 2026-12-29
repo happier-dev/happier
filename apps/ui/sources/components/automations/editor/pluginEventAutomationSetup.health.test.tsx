@@ -563,7 +563,9 @@ it.each([
     ['machine-offline', undefined],
 ] as const)('configures %s on the selected watcher Home (target %s)', async (eventId, machineId) => {
     const actionId = `${eventId}/setup`;
-    const { inputs, event, fresh, source } = healthSetupFixture('watcher-home', undefined, false, { eventId, actionId });
+    const watcherProfileId = 'watcher-home';
+    const watcherHomeIdentityId = 'srv_watcher_home';
+    const { inputs, event, fresh } = healthSetupFixture(watcherProfileId, watcherHomeIdentityId, false, { eventId, actionId });
     rpc.respond = request => request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ
         ? { ok: true, inputSchema: event.setupAction.inputSchema } : undefined;
     const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: plugin });
@@ -571,7 +573,7 @@ it.each([
     const execute = async (id: string, input: unknown): Promise<PluginActionResultById['machines.presence.read']> => {
         if (id !== 'machines.presence.read') return unexpectedActionCall();
         if (machineId === undefined) throw new Error('Expected the watched Machine for confirmed setup');
-        expect(input).toEqual({ serverId: source.serverId, machineId });
+        expect(input).toEqual({ serverId: watcherHomeIdentityId, machineId });
         return { kind: 'present', machineId, transitions: { v: 1, revision: 7,
             offline: { revision: 7, occurredAt: 1000 }, online: null }, occurrences: [] };
     };
@@ -579,10 +581,11 @@ it.each([
     const presented = new Promise<SetupForm>(resolve => { presentForm = resolve; });
     const setup = configurePluginEventAutomationSetup({ eligibleEvent: event, observationTransport: 'checkpointedPull',
         filter: null, maximumObservationAgeMs: null, resolveExecutionOrigin: () => fresh,
-        accountLifetime: { scope: { serverId: source.serverId, accountId: 'presence-account' }, isCurrent: () => true,
+        accountLifetime: { scope: { serverId: watcherProfileId, accountId: 'presence-account' }, isCurrent: () => true,
             onRetire: () => ({ dispose() {} }) },
         loadCurrentProjection: async () => inputs, present: ({ form }) => presentForm(form),
-        dispatch: async ({ input }) => {
+        dispatch: async ({ input, contributedAction }) => {
+            expect(contributedAction).toEqual({ serverId: watcherProfileId, machineId: fresh.machineTarget.target.machineId });
             if (input === undefined) throw new Error('Expected the setup Action input');
             return { ok: true, result: await kit.invokeAction(actionId, input, {
                 surface: 'ui', services: { actions: {
@@ -599,7 +602,7 @@ it.each([
     try {
         expect(form).not.toBeNull();
         if (!form) return;
-        expect(form.getInput()).toEqual({ v: 1, serverId: source.serverId });
+        expect(form.getInput()).toEqual({ v: 1, serverId: watcherProfileId });
         expect(form.getFields()).toEqual(expect.arrayContaining([
             expect.objectContaining({ path: 'serverId', required: true }),
             expect.objectContaining({ path: 'machineId', widget: 'select', inputType: { hostType: 'machine', field: 'machineId' } }),
@@ -607,7 +610,7 @@ it.each([
         if (machineId !== undefined) form.replaceInput({ ...form.getInput(), machineId });
         expect(await form.submit()).toMatchObject({ kind: 'settled', outcome: { ok: true } });
         expect(await setup).toMatchObject({ kind: 'configured', trigger: { sourceConfig: {
-            v: 1, serverId: source.serverId, ...(machineId ? { machineId } : {}), afterRevision: machineId ? 7 : 0,
+            v: 1, serverId: watcherHomeIdentityId, ...(machineId ? { machineId } : {}), afterRevision: machineId ? 7 : 0,
         } } });
     } finally { form?.cancel(); await setup; await kit.dispose(); }
 });
