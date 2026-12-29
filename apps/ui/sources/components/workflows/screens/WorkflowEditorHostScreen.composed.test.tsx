@@ -1953,17 +1953,31 @@ describe('WorkflowEditorHostScreen composition', () => {
         const withChild = (definition: typeof v2Definition, workflowRef: string) => ({
             ...definition, blocks: [...definition.blocks, { kind: 'workflow' as const, id: 'checklist', name: 'Checklist', workflowRef }],
         });
+        const deletedPrompt = { sourceRef: deletedId, key: memberKey, title: 'Release notes', markdown: 'Read the new release notes.' };
+        const { buildMentionRefForKindV1, MENTION_KIND_V1 } = await import('@happier-dev/protocol/runtime/input/mentionRefV1');
+        const { formatInlineReferenceTokenV1 } = await import('@happier-dev/protocol/runtime/input/inlineReferenceTokenV1');
+        const withPrompt = (definition: typeof v2Definition) => {
+            const kind = MENTION_KIND_V1.artifact;
+            const ref = buildMentionRefForKindV1(kind, deletedPrompt.sourceRef);
+            const token = formatInlineReferenceTokenV1({ label: deletedPrompt.title, ref });
+            return WorkflowDefinitionV1Schema.parse({ ...definition, blocks: [...definition.blocks, {
+                kind: 'wait', id: 'notes', document: { text: token, references: [{ kind, ref, token }], attachments: [] },
+            }] });
+        };
         const publication = freezeRegistryWorkflowV1(choice === 'deleted-child'
             ? { version: '2', definition: withChild(v2Definition, memberId), members: [{
                 key: memberKey, sourceRef: memberId, title: 'Release checklist', definition: v2Definition,
             }] }
-            : { version: '2', definition: v2Definition });
+            : choice === 'keep'
+                ? { version: '2', definition: withPrompt(v2Definition), prompts: [deletedPrompt] }
+                : { version: '2', definition: v2Definition });
         if (!publication) throw new Error('Expected a valid Store Workflow fixture');
         const registryPaths: string[] = [];
         const serveListing = serveWeeklyReviewListing(source, publication, registryPaths);
         let offline = false;
         const storedDefinition = choice === 'unedited' ? v1Definition
-            : choice === 'deleted-child' ? withChild(localDefinition, deletedId) : localDefinition;
+            : choice === 'deleted-child' ? withChild(localDefinition, deletedId)
+                : choice === 'keep' ? withPrompt(localDefinition) : localDefinition;
         const boundary = await serveMountedDraftActionHome(storedDefinition, true, undefined, undefined, 'plain', [], [], undefined,
             undefined, undefined, { source: { id: source.sourceId, title: 'Store', url: catalogUrl, format: 'happier-catalog',
                 kinds: ['workflow'], enabled: true, addedAt: 1 }, handleRequest: request => {
@@ -2019,8 +2033,11 @@ describe('WorkflowEditorHostScreen composition', () => {
             expect(readConfirmation()).toBeUndefined();
             expect(boundary.creates).toHaveLength(0);
         } else if (choice === 'keep') {
+            expect(boundary.creates).toHaveLength(0);
+            expect(boundary.updates).toHaveLength(0);
             await screen.pressByTestIdAsync('workflow-editor-store-update-comparison-keep');
-            await vi.waitFor(() => expect(boundary.creates).toHaveLength(1));
+            await vi.waitFor(() => expect(readCustomModal('workflow-editor-store-update-comparison-modal')).toBeUndefined());
+            expect(boundary.creates).toHaveLength(0);
             expect(boundary.updates).toHaveLength(0);
         } else {
             void screen.pressByTestIdAsync('workflow-editor-store-update-comparison-update');
@@ -2041,7 +2058,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         }
         const storedBody = decodePlainArtifactStoredContent(boundary.artifact.body) as { body: string };
         expect(WorkflowDefinitionArtifactBodyV1Schema.parse(JSON.parse(storedBody.body)).definition)
-            .toEqual(choice === 'replace' || choice === 'unedited' ? v2Definition : localDefinition);
+            .toEqual(choice === 'replace' || choice === 'unedited' ? v2Definition : storedDefinition);
     });
 
     it('publishes a named Account Action Machine Skip after native Save and leaves agent refusals with their caller', async () => {
