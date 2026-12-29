@@ -20,6 +20,7 @@ import { readQualifiedConnectedAccountGroupV4 } from '@/api/client/qualifiedConn
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
+import { readConnectedAccountAuthenticationMode } from '../connectedAccountMachinePlacement';
 import { createRequesterAgentReads } from '@/session/creation/requesterAgentReads';
 import { ConnectedServicesDefaultUnavailableError, createCredentialsSpawnConnectedServicesTeamResourceCatalogResolver,
   resolveSessionSpawnConnectedServicesDefaultsPayload } from '@/session/services/spawnConnectedServicesDefaults';
@@ -33,19 +34,7 @@ type Lender = Readonly<{
   signal?: AbortSignal | undefined;
 }>;
 
-/** The mode an account was established with, as this computer's plugins declare it. */
-function readAccountMode({ pluginId, localId }: QualifiedConnectedAccountRef['service'], modeId: string) {
-  return [...readCurrentContributionRegistry().connectedAccountDescriptorsById.values()].find(candidate =>
-    candidate.pluginId === pluginId && candidate.definition.id === localId)
-    ?.definition.authentication.modes.find(candidate => candidate.id === modeId);
-}
-
-export function readPreviouslyLentConnectedAccountRefusal(
-  account: QualifiedConnectedAccountRef, authenticationModeId: string, ownMachine: boolean,
-) {
-  const mode = readAccountMode(account.service, authenticationModeId);
-  return mode && readPersonalConnectedAccountSessionRefusalV1(mode, ownMachine);
-}
+export { readPersonalConnectedAccountMachineRefusal as readPreviouslyLentConnectedAccountRefusal } from '../connectedAccountMachinePlacement';
 
 type LentContent = ReturnType<typeof projectConnectedServiceSessionGrantContentV1>;
 
@@ -59,7 +48,7 @@ export async function lendConnectedAccount({ credentials, serverHttpBaseUrl, acc
   const { metadata: { displayName } } = material.snapshot;
   const credentialRevision = readKeptAccountVersionV1(material.snapshot);
   const label = displayName ? { label: displayName } : {};
-  const mode = readAccountMode(service, material.snapshot.authenticationModeId);
+  const mode = readConnectedAccountAuthenticationMode(service, material.snapshot.authenticationModeId);
   if (!mode) return { ok: false, credentialRevision, code: 'connected_account_not_lendable', ...label };
   const configuration = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readQualifiedConnectedAccountConfigurationMaterial({ credentials, material, signal }));
   const lent = projectConnectedServiceSessionGrantContentV1({ ...resolveConnectedAccountExportDeclarationV1(mode, material.snapshot.metadata.kind),
@@ -175,7 +164,7 @@ export async function readKeptWorkflowSignIns(lender: RunLender,
 export function readKeptSignInsForStart(signIns: WorkflowRunSignInsV1, nowMs: number, ownMachine: boolean): WorkflowRunSignInsV1 {
   return { ...signIns, accounts: signIns.accounts.map(({ account, content }) => {
     if ('refusal' in content) return { account, content };
-    const mode = readAccountMode(account.service, content.authenticationModeId);
+    const mode = readConnectedAccountAuthenticationMode(account.service, content.authenticationModeId);
     const refusal = mode && readPersonalConnectedAccountSessionRefusalV1(mode, ownMachine);
     if (refusal) return { account, content: { refusal } };
     const endsAt = mode?.accessOnlyExport ? readConnectedAccountAccessOnlyExpiryMsV1(mode.accessOnlyExport, content.payload) : null;

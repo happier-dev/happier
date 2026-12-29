@@ -1,3 +1,4 @@
+import { isSignedInOnAnotherAccountsMachine } from '../sessionEncryption/ownMachineAccountKeys';
 import { offersModelReasoningEffort } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { createScopedConnectedAccountGrantRefusal, readScopedSessionGrants } from '../spawn/readScopedSessionGrants';
 import { createSessionGrantConnectedAccounts } from '../connectedServices/sessionGrants/sessionGrantConnectedAccounts';
@@ -7038,6 +7039,8 @@ export async function startDaemonSessionControlRuntime(
                   currentMachineId: params.machineId,
                 });
               },
+              ownMachine: accountContext?.bootstrap.allowNativeAccountCredentials
+                ?? !isSignedInOnAnotherAccountsMachine(sessionCredentials),
               api: sessionApi,
               qualifiedConnectedAccountApi:
                 accountContext?.qualifiedConnectedAccountApi ??
@@ -7961,6 +7964,7 @@ export async function startDaemonSessionControlRuntime(
                       params.connectedServicesMaterializationBaseDir,
                     credentials:
                       requester?.bootstrap.credentials ?? params.credentials,
+                    ownMachine: requester?.bootstrap.allowNativeAccountCredentials,
                     api: requester?.api ?? params.api,
                     accountUsageStore:
                       requester?.providerAccountUsageStore ??
@@ -11196,10 +11200,10 @@ export async function startDaemonSessionControlRuntime(
           );
         }, undefined, undefined, requesterSessionBootstrap);
       },
-      resolveAuthForSpawn: async ({ parentSessionId, requesterSessionBootstrap, lentConnectedAccounts, ...input }) => {
+      resolveAuthForSpawn: async ({ parentSessionId, requesterSessionBootstrap, lentConnectedAccounts, lentAccountsOwnMachine, ...input }) => {
         if (lentConnectedAccounts) {
           const { owner, credentialRevisionsByServiceId } = await openLentConnectedAccounts({ read: lentConnectedAccounts,
-            connectedServices: input.connectedServicesBindingsRaw, reloadController: pluginRuntimeController });
+            connectedServices: input.connectedServicesBindingsRaw, ownMachine: lentAccountsOwnMachine, reloadController: pluginRuntimeController });
           return await resolveConnectedServiceAuthForLaunch({ ...input, ...(parentSessionId ? { sessionId: parentSessionId } : {}),
             activateQualifiedPurposeBindings: snapshot => input.activateQualifiedPurposeBindings(snapshot, null, owner),
             connectedAccountsOwner: owner, grantedCredentialRevisionsByServiceId: credentialRevisionsByServiceId,
@@ -11228,6 +11232,7 @@ export async function startDaemonSessionControlRuntime(
                 context?.connectedServicesMaterializationBaseDir ??
                 params.connectedServicesMaterializationBaseDir,
               credentials: context?.bootstrap.credentials ?? params.credentials,
+              ownMachine: context?.bootstrap.allowNativeAccountCredentials,
               api: context?.api ?? params.api,
               accountUsageStore:
                 context?.providerAccountUsageStore ?? providerAccountUsageStore,
@@ -13737,6 +13742,7 @@ export async function startDaemonSessionControlRuntime(
     const { createConnectedServiceLaunchAuthGroupSwitch } = await import('../connectedServices/resolveConnectedServiceAuthForLaunch');
     return {
       api: requester ? requester.api : params.api,
+      ownMachine: requester?.bootstrap.allowNativeAccountCredentials,
       qualifiedConnectedAccountApi: requester ? requester.qualifiedConnectedAccountApi : qualifiedConnectedAccountApi,
       accountUsageStore: requester ? requester.providerAccountUsageStore : providerAccountUsageStore,
       predictiveSwitchGuard: requester ? requester.predictiveSwitchGuard : connectedServicePredictiveSwitchGuard,
@@ -17311,6 +17317,8 @@ export async function startDaemonSessionControlRuntime(
                   currentMachineId: params.machineId,
                 });
               },
+              ownMachine: accountContext?.bootstrap.allowNativeAccountCredentials
+                ?? !isSignedInOnAnotherAccountsMachine(sessionCredentials),
               api: sessionApi,
               qualifiedConnectedAccountApi:
                 accountContext?.qualifiedConnectedAccountApi ??

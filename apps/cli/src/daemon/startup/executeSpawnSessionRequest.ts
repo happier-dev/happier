@@ -138,6 +138,7 @@ import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/libra
 import { prepareDaemonProviderLaunch } from '../spawn/prepareDaemonProviderLaunch';
 import type { PreparedConnectedAccountModelRestart } from '../plannedRunnerRestart/versionRuntimeRefreshAttemptHandoff';
 import {
+    admitBirthConnectedServices,
     prepareDaemonConnectedServices,
     type MissingConnectedServiceMaterializationIdentityRepair,
 } from '../spawn/prepareDaemonConnectedServices';
@@ -1519,6 +1520,7 @@ export async function executeSpawnSessionRequest(
             // A Restricted birth's picked connected accounts, served only from its own grants.
             let lentConnectedAccounts: LentConnectedAccounts = new Map();
             let birthAccountCheckpoint: AccountChangesCheckpoint | undefined;
+            let birthAccountAdmission: Parameters<typeof prepareDaemonConnectedServices>[0]['birthAccountAdmission'];
             if (!normalizedExistingSessionId) {
                 if (creationSetup && creationBinding) {
                     const host = params.readPrivateCreationSetupHost?.();
@@ -1544,8 +1546,7 @@ export async function executeSpawnSessionRequest(
                 }
                 // A definite missing executable must not consume the creation
                 // key with a durable row that a later retry can only rejoin.
-                // Credential checks still need the Home-accepted Team binding
-                // and therefore remain at final child-environment admission.
+                // Team credentials need the Home-accepted binding at final child-environment admission.
                 // Member executable admission belongs to the native resolver in
                 // final child-environment preparation, after launch material exists.
                 // The daemon cannot establish presence in that member's private HOME.
@@ -1580,6 +1581,23 @@ export async function executeSpawnSessionRequest(
                     // The same no-effect refusal the Home returns for a Folder it will not accept.
                     return await refuseSpawn(buildSessionCreationTerminalSpawnErrorResult(
                         { kind: 'session_creation_organization_invalid', code: 'organization_invalid', reason: folderRefusal.errorCode }));
+                }
+                if (requesterRuntime && !requesterRuntime.bootstrap.allowNativeAccountCredentials
+                    && !transitionLaunch?.accountAdmission && !launchOptions.multiProviderPoolLaunchAdmission?.account) {
+                    const admitted = await admitBirthConnectedServices({
+                        options: launchOptions,
+                        managedPurpose: daemonProviderLaunch.managedPurpose ?? (poolTeamLaunch ?? undefined),
+                        catalogAgentId, credentials: params.credentials, ownMachine: requesterRuntime.bootstrap.allowNativeAccountCredentials,
+                        api: params.api, qualifiedConnectedAccountApi: requesterRuntime.qualifiedConnectedAccountApi,
+                        providerAccountUsageStore: params.providerAccountUsageStore,
+                        connectedServiceRefreshCoordinator: params.connectedServiceRefreshCoordinator,
+                        predictiveSwitchGuard: params.predictiveSwitchGuard,
+                        createConnectedServiceLaunchAuthGroupCoordinator: params.createConnectedServiceLaunchAuthGroupCoordinator,
+                        pluginRuntimeRegistry: appliedPluginRuntimeLease.registry, signal: preparationSignal ?? params.signal,
+                    });
+                    if (!admitted.ok) return await refuseSpawn(admitted.result);
+                    launchOptions = admitted.options;
+                    birthAccountAdmission = admitted.admission;
                 }
                 // Events after the durable birth still belong to the unborn host's recovery.
                 birthAccountCheckpoint = params.sessionHost ? params.readAccountChangesCheckpoint?.() : undefined;
@@ -1619,7 +1637,7 @@ export async function executeSpawnSessionRequest(
                         rethrowUnavailableRestrictedHomeRead(error);
                         throw error;
                     }))?.acceptedTeamCredentialBinding } : {}),
-                    options: optionsWithProviderIsolation,
+                    options: launchOptions,
                     agentId: catalogAgentId,
                     agentIsolation: params.agentIsolation,
                     directory,
@@ -1809,6 +1827,7 @@ export async function executeSpawnSessionRequest(
                 options: launchOptions,
                 onCredentialPreflightRefused: transitionLaunch?.credentialRefused,
                 transitionAccountAdmission: transitionLaunch?.accountAdmission,
+                birthAccountAdmission,
                 managedPurpose: daemonProviderLaunch.managedPurpose ?? (poolTeamLaunch ?? undefined),
                 normalizedExistingSessionId: launchExistingSessionId,
                 requestedSessionId,

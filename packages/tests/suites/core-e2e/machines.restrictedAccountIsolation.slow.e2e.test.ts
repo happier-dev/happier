@@ -181,6 +181,13 @@ it('runs another person\'s Session on their own connected account, never on the 
     }));
   }
 
+  const fullApiKey = `${MARKER}full-api-key`;
+  await runWithServerHttpBaseUrl(fixture.server.baseUrl, async () => storeConnectedServiceCredentialForAccount({
+    api: await ApiClient.create(full.credentials), credentials: full.credentials,
+    record: buildConnectedServiceCredentialRecord({ serviceId: 'anthropic', profileId: 'work', now: Date.now(), kind: 'token',
+      token: { token: fullApiKey, providerAccountId: fullApiKey, providerEmail: null } }),
+  }));
+
   const cleanCredentialEnvironment = Object.fromEntries(Object.keys(process.env)
     .filter(name => /^(?:ANTHROPIC|CLAUDE|AWS|GOOGLE|OPENAI|CODEX)/u.test(name)).map(name => [name, undefined]));
   const machine = await fixture.enrollDaemon(owner, { workspaceDir: workspace.path, env: {
@@ -210,10 +217,12 @@ it('runs another person\'s Session on their own connected account, never on the 
 
   type Outcome = Readonly<{ sessionId?: string; started: boolean; code: string | null; message: string | null; cause?: unknown; births: number; ownerBirths: number; calls: readonly ProviderCall[] }>;
   const refusal = (value: unknown): Pick<Outcome, 'code' | 'message' | 'cause'> => {
-    const facts = value as { errorCode?: string; error?: string; errorMessage?: string; details?: unknown; failureCause?: unknown } | null | undefined;
-    const details = facts?.details as { errorCode?: string; errorMessage?: string } | undefined;
-    return { code: details?.errorCode ?? facts?.errorCode ?? null,
-      message: details?.errorMessage ?? facts?.errorMessage ?? (typeof facts?.error === 'string' ? facts.error : null),
+    const facts = value as { errorCode?: string; error?: string; errorMessage?: string; details?: unknown;
+      failureCause?: { errorCode?: string } } | null | undefined;
+    const details = facts?.details as { errorCode?: string; errorMessage?: string;
+      launchError?: { code: string; message: string } } | undefined;
+    return { code: details?.launchError?.code ?? details?.errorCode ?? facts?.failureCause?.errorCode ?? facts?.errorCode ?? null,
+      message: details?.launchError?.message ?? details?.errorMessage ?? facts?.errorMessage ?? (typeof facts?.error === 'string' ? facts.error : null),
       ...(facts?.failureCause ?? facts?.details ? { cause: facts?.failureCause ?? facts?.details } : {}) };
   };
   const reachesProvider = (firstCall: number, timeoutMs: number) => waitFor(() => provider.calls.length > firstCall,
@@ -273,7 +282,10 @@ it('runs another person\'s Session on their own connected account, never on the 
   };
   await observe('owner', () => start(owner));
   await observe('full, no sign-in', () => start(full));
-  await observe('full, connected account', () => start(full, connectedSelection));
+  await observe('full, subscription', () => start(full, connectedSelection));
+  await observe('full, API key', () => start(full, { connectedServices: { v: 2, bindingsByServiceId: {
+    'happier.agent.claude/anthropic': { source: 'connected', selection: 'profile', profileId: 'work' },
+  } } }));
 
   const ownerSessionId = sessionIdOf('owner');
   if (ownerSessionId) {
@@ -285,15 +297,20 @@ it('runs another person\'s Session on their own connected account, never on the 
     await observe('owner, reopened after the daemon was replaced', () => reopen(owner, ownerSessionId));
   }
 
-  // Controls: the same fixture starts the owner's Agent on the owner's sign-in, and a Full share on its person's own connected account.
+  // The owner and the guest each have a subscription; the guest can use their own API key here.
   expect(observed.owner).toMatchObject({ started: true, calls: [{ credential: ownerNative, source: 'native-home',
     mcpServers: expect.arrayContaining([ownerMcpServer]) }] });
   // The owner's own Agent still reaches the owner's sign-in with `happier`.
   const ownerCommand = typeof observed.owner === 'object' ? observed.owner.calls[0]?.happierCommand : undefined;
   expect(ownerCommand).toMatch(/^(?!not_authenticated$|no-envelope:)/u);
-  expect(observed['full, connected account']).toMatchObject({ started: true, births: 1, calls: [{ credential: fullConnected }] });
+  expect(observed['full, subscription']).toMatchObject({
+    started: false, births: 0, ownerBirths: 0, code: 'connected_account_own_machine_required', calls: [],
+  });
+  expect(observed['full, API key']).toMatchObject({
+    started: true, births: 1, ownerBirths: 0, calls: [{ credential: fullApiKey }],
+  });
   // A Full start runs as its person: the owner's Agent settings don't reach it (their MCP server marks them).
-  const fullStart = observed['full, connected account'];
+  const fullStart = observed['full, API key'];
   for (const call of typeof fullStart === 'object' ? fullStart.calls : []) expect(call.mcpServers).not.toContain(ownerMcpServer);
   for (const moment of ['after a stop', 'after the daemon was replaced']) {
     expect(observed[`owner, reopened ${moment}`]).toMatchObject({ started: true, calls: [{ credential: ownerNative }] });

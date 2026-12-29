@@ -1,3 +1,4 @@
+import { assertPersonalConnectedAccountMachinePlacement } from '../connectedAccountMachinePlacement';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
@@ -123,12 +124,18 @@ export const readConnectedAccountsInOthersSession: ReadLentConnectedAccounts = c
 /** The incumbent account owners on top of the lent accounts. Throws the typed refusal. */
 export async function openLentConnectedAccounts(input: Readonly<{
   read: ReadLentConnectedAccounts;
+  ownMachine?: boolean;
   connectedServices: unknown;
   reloadController: Parameters<typeof createSessionGrantConnectedAccounts>[0]['reloadController'];
 }>) {
   const connectedServices = ConnectedServicesBindingsIngressSchema.parse(input.connectedServices) ?? { v: 2, bindingsByServiceId: {} };
   const lent = input.read(connectedServices);
   if (!lent.ok) throw new LentConnectedAccountsRefusedError(lent.code, lent.message);
+  if (input.ownMachine === false) {
+    for (const { account, content } of lent.accounts.values()) {
+      assertPersonalConnectedAccountMachinePlacement(account, content.authenticationModeId, input.ownMachine);
+    }
+  }
   return createSessionGrantConnectedAccounts({ grants: lent.accounts, registry: {}, reloadController: input.reloadController,
     ...(lent.runTeamCredentials ? { teamCredentials: lent.runTeamCredentials, teamCredentialConsumer: 'execution_run' } : {}) });
 }

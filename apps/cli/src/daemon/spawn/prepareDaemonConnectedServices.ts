@@ -43,8 +43,10 @@ import {
     resolveSessionMaterializationKey,
 } from '../connectedServices/materialization/identity';
 import type { ConnectedServiceRefreshCoordinator } from '../connectedServices/refresh/ConnectedServiceRefreshCoordinator';
-import { resolveConnectedServiceAuthForLaunch, type ConnectedServiceLaunchAuthGroupCoordinatorFactory } from '../connectedServices/resolveConnectedServiceAuthForLaunch';
+import { createConnectedServiceLaunchAuthGroupSwitch, resolveConnectedServiceAuthForLaunch, type ConnectedServiceLaunchAuthGroupCoordinatorFactory } from '../connectedServices/resolveConnectedServiceAuthForLaunch';
 import {
+    admitConnectedServiceAuthForSpawn,
+    type ConnectedServiceSpawnAdmission,
     ConnectedServiceQualifiedPurposeAuthorityError,
     ConnectedServiceSpawnNoEligibleMemberError,
     ConnectedServiceSpawnResumeUnreachableError,
@@ -128,13 +130,14 @@ export type PreparedDaemonConnectedServices = Readonly<{
     >;
 }>;
 
-export async function prepareDaemonConnectedServices(input: Readonly<{
+type PrepareDaemonConnectedServicesInput = Readonly<{
     preparedAgentIsolationIdentity?: PreparedDaemonAgentIsolationIdentity;
     prepareAgentIsolationMember?: PrepareAgentIsolationMember;
     signal?: AbortSignal;
     options: SpawnSessionOptions;
     onCredentialPreflightRefused?: () => void;
     transitionAccountAdmission?: TransitionConnectedServiceAdmission;
+    birthAccountAdmission?: BirthAccountAdmission;
     managedPurpose?: Pick<PreparedManagedPurposeLaunch, 'agentConnectedServices'>;
     inactiveSessionControl?: true;
     normalizedExistingSessionId: string;
@@ -147,6 +150,7 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
     accountSettingsSnapshot?: ActiveAccountSettingsSnapshot | null;
     /** False when the Machine's native Agent sign-in is not this launch's own; omitted follows the requester bootstrap. */
     allowNativeAccountCredentials?: boolean;
+    ownMachine?: boolean;
     activeServerDir?: string;
     qualifiedConnectedAccountApi?: Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['qualifiedConnectedAccountApi'];
     connectedAccountsOwner?: Parameters<typeof resolveConnectedServiceAuthForSpawn>[0]['connectedAccountsOwner'];
@@ -172,13 +176,94 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
         agentId: CatalogAgentId;
         connectedServices: ConnectedServiceBindingsV2;
     }>) => Promise<MissingConnectedServiceMaterializationIdentityRepair | null>;
-}>): Promise<PreparedDaemonConnectedServices | Readonly<{
+}>;
+
+type LaunchCatalogEntry = Awaited<ReturnType<NonNullable<ResolvedExecutablePluginRuntimeRegistry['acquireAgentCatalogEntry']>>>;
+type BirthAccountAdmission = Readonly<{ auth: ConnectedServiceSpawnAdmission; catalogEntry: LaunchCatalogEntry | undefined }>;
+
+function readLaunchBindings(input: Pick<PrepareDaemonConnectedServicesInput, 'options' | 'managedPurpose'>) {
+    return ConnectedServicesBindingsIngressSchema.safeParse(
+        input.managedPurpose ? input.managedPurpose.agentConnectedServices ?? undefined : input.options.connectedServices,
+    );
+}
+
+function createLaunchPurposeSnapshotResolver(
+    input: Pick<PrepareDaemonConnectedServicesInput, 'pluginRuntimeRegistry'>,
+    options: SpawnSessionOptions, agentId: CatalogAgentId, catalogEntry: LaunchCatalogEntry | undefined,
+) {
+    return (bindings: ConnectedServiceBindingsV2) => resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
+        agentId,
+        bindings,
+        sessionSource: options.runtimeDescriptorV1?.agent.source === 'cloud' ? 'cloud' : 'local',
+        teamCredentialBindings: options.teamCredentialBindings,
+        contributions: input.pluginRuntimeRegistry.contributes,
+        catalogEntry,
+    });
+}
+
+function projectCredentialAdmissionError(
+    agentId: CatalogAgentId, error: unknown, onCredentialPreflightRefused?: () => void,
+) {
+    if (error instanceof ConnectedServiceSpawnNoEligibleMemberError) {
+        return projectConnectedAccountPoolSpawnRefusal(error);
+    }
+    if (error instanceof ConnectedServiceQualifiedPurposeAuthorityError) {
+        return {
+            ...projectSpawnValidationFailure(error.code, `Selected Connected Account is not authorized for this Agent (${error.reason})`),
+            errorMessage: error.code,
+        };
+    }
+    const result = buildConnectedServiceCredentialSpawnErrorResult({ agentId, error });
+    if (result) {
+        onCredentialPreflightRefused?.();
+        logger.warn('[DAEMON RUN] Connected services credential preflight failed; failing closed before spawn', {
+            agentId, code: result.errorCode, ...readConnectedServiceSpawnFailureLogFields(result),
+        });
+    }
+    return result;
+}
+
+/** Admit the requester's personal selection before creating the Session it will serve. */
+export async function admitBirthConnectedServices(input: Pick<PrepareDaemonConnectedServicesInput,
+    'options' | 'managedPurpose' | 'catalogAgentId' | 'credentials' | 'ownMachine' | 'api' | 'qualifiedConnectedAccountApi'
+    | 'providerAccountUsageStore' | 'connectedServiceRefreshCoordinator' | 'predictiveSwitchGuard'
+    | 'createConnectedServiceLaunchAuthGroupCoordinator' | 'pluginRuntimeRegistry' | 'signal'
+>): Promise<Readonly<{ ok: true; options: SpawnSessionOptions; admission?: BirthAccountAdmission }>
+    | Readonly<{ ok: false; result: Extract<SpawnSessionResult, { type: 'error' }> }>> {
+    const bindings = readLaunchBindings(input);
+    if (!bindings.success) return { ok: false, result: projectSpawnValidationFailure('connected_service_bindings_invalid') };
+    const agentId = input.catalogAgentId;
+    if (!agentId || !bindings.data || !Object.values(bindings.data.bindingsByServiceId).some(binding => binding.source === 'connected')) {
+        return { ok: true, options: input.options };
+    }
+    const identity = resolveConnectedServiceMaterializationIdentityForSpawn({ options: input.options });
+    const options = { ...input.options, connectedServiceMaterializationIdentityV1: identity };
+    const catalogEntry = await input.pluginRuntimeRegistry.acquireAgentCatalogEntry?.(agentId);
+    try {
+        const auth = await admitConnectedServiceAuthForSpawn({
+            agentId, ownMachine: input.ownMachine, modelId: options.modelSelection?.ref.modelId, signal: input.signal,
+            connectedServicesBindingsRaw: bindings.data, materializationKey: identity.id,
+            credentials: input.credentials, api: input.api, qualifiedConnectedAccountApi: input.qualifiedConnectedAccountApi,
+            allowQuotaExhaustedPoolLaunch: !input.managedPurpose,
+            accountUsageStore: input.providerAccountUsageStore, predictiveSwitchGuard: input.predictiveSwitchGuard,
+            credentialRefreshService: input.connectedServiceRefreshCoordinator,
+            authGroupSwitchCoordinator: createConnectedServiceLaunchAuthGroupSwitch(
+                input.createConnectedServiceLaunchAuthGroupCoordinator ?? (async () => null), input.signal),
+            resolveQualifiedPurposeBindingSnapshot: createLaunchPurposeSnapshotResolver(input, options, agentId, catalogEntry),
+        });
+        return { ok: true, options, ...(auth ? { admission: { auth, catalogEntry } } : {}) };
+    } catch (error) {
+        const result = projectCredentialAdmissionError(agentId, error);
+        if (!result) throw error;
+        return { ok: false, result };
+    }
+}
+
+export async function prepareDaemonConnectedServices(input: PrepareDaemonConnectedServicesInput): Promise<PreparedDaemonConnectedServices | Readonly<{
     ok: false;
     result: Extract<SpawnSessionResult, { type: 'error' }>;
 }>> {
-    const admittedBindings = ConnectedServicesBindingsIngressSchema.safeParse(
-        input.managedPurpose ? input.managedPurpose.agentConnectedServices ?? undefined : input.options.connectedServices,
-    );
+    const admittedBindings = readLaunchBindings(input);
     if (!admittedBindings.success) {
         return {
             ok: false,
@@ -251,7 +336,8 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
     let auth: ConnectedServiceAuth = null;
     const catalogStartedAt = performance.now();
     const [catalogResult, isolationResult] = await Promise.allSettled([
-        admittedBindings.data && input.catalogAgentId
+        input.birthAccountAdmission ? Promise.resolve(input.birthAccountAdmission.catalogEntry)
+            : admittedBindings.data && input.catalogAgentId
             ? Promise.resolve(input.pluginRuntimeRegistry.acquireAgentCatalogEntry?.(input.catalogAgentId))
             : Promise.resolve(undefined),
         input.preparedAgentIsolationIdentity
@@ -294,7 +380,8 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
                 allowQuotaExhaustedPoolLaunch: !input.managedPurpose && !input.inactiveSessionControl && !input.onCredentialPreflightRefused,
                 connectedServicesBindingsRaw: options.connectedServices,
                 ...(accountAdmission ? { admittedAuth: accountAdmission.auth,
-                    retainAdmittedAccount: input.transitionAccountAdmission?.retainAdmittedAccount ?? true } : {}),
+                    retainAdmittedAccount: input.transitionAccountAdmission?.retainAdmittedAccount ?? true }
+                    : input.birthAccountAdmission ? { admittedAuth: input.birthAccountAdmission.auth } : {}),
                 materializationKey,
                 requesterWorkAttributionV1: options.requesterSessionBootstrap?.attribution
                     ?? options.requesterWorkAttributionV1,
@@ -302,6 +389,7 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
                 baseDir: input.connectedServicesMaterializationBaseDir,
                 sessionDirectory: options.directory,
                 credentials: input.credentials,
+                ownMachine: input.ownMachine ?? options.requesterSessionBootstrap?.allowNativeAccountCredentials,
                 connectedAccountsOwner: granted ? granted.owner : input.connectedAccountsOwner,
                 ...(granted ? { grantedCredentialRevisionsByServiceId: granted.credentialRevisionsByServiceId } : {}),
                 allowNativeAccountState: allowNativeAccountCredentials,
@@ -322,15 +410,8 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
                     ? { runtimeDescriptorV1: options.runtimeDescriptorV1 }
                     : {}),
                 resumeReachabilityRequired: spawnSharedStateContinuityRequested,
-                resolveQualifiedPurposeBindingSnapshot: (bindings) =>
-                    resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
-                        agentId: input.catalogAgentId!,
-                        bindings,
-                        sessionSource: options.runtimeDescriptorV1?.agent.source === 'cloud' ? 'cloud' : 'local',
-                        teamCredentialBindings: options.teamCredentialBindings,
-                        contributions: input.pluginRuntimeRegistry.contributes,
-                        catalogEntry,
-                    }),
+                resolveQualifiedPurposeBindingSnapshot: createLaunchPurposeSnapshotResolver(
+                    input, options, input.catalogAgentId, catalogEntry),
                 ...(activatePurposeBindings
                     ? {
                         activateQualifiedPurposeBindings: (snapshot, selectionsByServiceId) => {
@@ -367,24 +448,10 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
                     : {}),
             }, input.createConnectedServiceLaunchAuthGroupCoordinator ?? (async () => null));
         } catch (error) {
-            if (error instanceof ConnectedServiceSpawnNoEligibleMemberError) {
-                return { ok: false, result: projectConnectedAccountPoolSpawnRefusal(error) };
-            }
-            if (error instanceof ConnectedServiceQualifiedPurposeAuthorityError) {
-                return {
-                    ok: false,
-                    result: {
-                        type: 'error',
-                        errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-                        errorMessage: error.code,
-                        errorDetail: {
-                            kind: 'launch_error',
-                            code: error.code,
-                            message: `Selected Connected Account is not authorized for this Agent (${error.reason})`,
-                        },
-                    },
-                };
-            }
+            const admissionRefusal = projectCredentialAdmissionError(
+                input.catalogAgentId, error, input.effectiveResume ? undefined : input.onCredentialPreflightRefused,
+            );
+            if (admissionRefusal) return { ok: false, result: admissionRefusal };
             if (error instanceof ConnectedServiceSpawnResumeUnreachableError) {
                 logger.warn('[DAEMON RUN] Connected services resume reachability re-verify failed; failing closed before spawn', {
                     agentId: error.agentId,
@@ -422,19 +489,6 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
                         diagnostics: error.diagnostics,
                     }),
                 };
-            }
-            const credentialError = buildConnectedServiceCredentialSpawnErrorResult({
-                agentId: input.catalogAgentId,
-                error,
-            });
-            if (credentialError) {
-                if (!input.effectiveResume) input.onCredentialPreflightRefused?.();
-                logger.warn('[DAEMON RUN] Connected services credential preflight failed; failing closed before spawn', {
-                    agentId: input.catalogAgentId,
-                    code: credentialError.errorCode,
-                    ...readConnectedServiceSpawnFailureLogFields(credentialError),
-                });
-                return { ok: false, result: credentialError };
             }
             // An unclassified resolution failure is still upstream/plugin text:
             // it can name a credential or a local path, and it crosses both the

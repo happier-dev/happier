@@ -1,3 +1,4 @@
+import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED } from './pluginConnectedAccountAuthenticationV2.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
@@ -76,6 +77,7 @@ export type SessionConnectedServiceAuthSwitchOptionsResult = z.infer<typeof Sess
 const SwitchErrorCodeSchema = lazyZodSchema(() => z.enum([
   'session_not_found', 'agent_mismatch', 'unsupported_service', 'continuity_unsupported',
   'profile_missing', 'profile_disconnected', 'profile_action_required', 'group_missing',
+  CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED,
   'not_group_selection', 'connected_service_required',
   'group_generation_conflict', 'provider_state_sharing_required', 'provider_state_sharing_unavailable',
   'provider_state_sharing_settings_unavailable', 'provider_session_state_unavailable_for_resume',

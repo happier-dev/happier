@@ -67,7 +67,7 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
           || !isDeepStrictEqual(attribution, requester.bootstrap?.attribution ?? requester.attribution)
           || !requester.isCurrent() || (requester.bootstrap && !await requester.bootstrap.isCurrent()))) return null;
         const heldRun = requester?.bootstrap?.credentials.heldWorkflowRun;
-        return Object.freeze({ identity: params, parentSessionId: null,
+        return Object.freeze({ identity: params, parentSessionId: null, lentAccountsOwnMachine: !foreign,
           ...(requester?.bootstrap ? { requesterSessionBootstrap: requester.bootstrap } : {}),
           ...(heldRun ? { lentConnectedAccounts: createRunLentConnectedAccountsReader(heldRun.birth.signIns ?? { defaultsByAgentTargetKey: {}, accounts: [] }) }
             : requester && !requester.workflowRunId && (!requester.bootstrap || requester.bootstrap.settingsWithheld || requester.runSignIns?.teamConnectedAccount)
@@ -100,6 +100,9 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
       ? takePendingRunTeamAccount({ sessionId: parentSessionId, runId, requesterAccountId })
       : undefined;
     return Object.freeze({ identity: tracked, parentSessionId,
+      lentAccountsOwnMachine: params.externalActionAccountId === undefined
+        ? undefined
+        : (requesterAccountId ?? sessionAccountId) === params.externalActionAccountId,
       ...(!othersRun && sessionAccountId && tracked.lentRunOwnAgents ? { broughtAgents: { accountId: sessionAccountId, agents: [...tracked.lentRunOwnAgents] } } : {}),
       ...(runTeamAccount ? { lentConnectedAccounts: createRunLentConnectedAccountsReader({
         defaultsByAgentTargetKey: {}, accounts: [], teamConnectedAccount: runTeamAccount,

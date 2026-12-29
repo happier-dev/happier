@@ -52,7 +52,8 @@ vi.mock('@/daemon/controlServer', () => ({
 
 afterEach(() => { vi.restoreAllMocks(); });
 
-const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+const service = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
+const subscription = { pluginId: service.pluginId, localId: 'claude-subscription' };
 const serviceId = `${service.pluginId}/${service.localId}`;
 const revision = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
 const serverId = 'home';
@@ -71,6 +72,7 @@ const teamSelection = {
 /** An encrypted guest's start: their device seals its request, this computer opens it, and the Run keeps what came with it. */
 async function admitEncryptedGuestStart(input: Readonly<{ happyHomeDir: string;
   team?: true;
+  subscription?: true;
   installation: NonNullable<Awaited<ReturnType<typeof createRequesterSessionControlRuntimeFixture>>['installation']> }>) {
   const { installation, happyHomeDir } = input;
   const attribution = { serverId, accountId: 'guest', machineId, installationId: installation.installationId };
@@ -97,8 +99,9 @@ async function admitEncryptedGuestStart(input: Readonly<{ happyHomeDir: string;
         material: { kind: 'qualified_connected_account', authenticationModeId: 'api-key',
           configuration: null, credential: { v: 1, values: { token: 'synthetic-team-key' } } },
       } },
-    } : { accounts: [{ account: { service, accountId: 'work' },
-      content: { kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision: revision, payload: { v: 1, values: { accessToken: 'lent' } } } }] }) }),
+    } : { accounts: [{ account: { service: input.subscription ? subscription : service, accountId: 'work' },
+      content: { kind: 'connectedService', authenticationModeId: input.subscription ? 'oauth' : 'api-key',
+        credentialRevision: revision, payload: { v: 1, values: input.subscription ? { accessToken: 'lent' } : { token: 'lent' } } } }] }) }),
     transportMaterial: { type: 'dataKey', machineKey: nacl.randomBytes(32) },
     ...await readOwnInstallationRecipient(installation), randomBytes: nacl.randomBytes });
   const opened = await prepareInstalledRequesterAccountActionContext({ authorization: sealed, purpose, machineId, serverId, requesterSessionCustodyServerId: serverId,
@@ -118,7 +121,7 @@ async function admitEncryptedGuestStart(input: Readonly<{ happyHomeDir: string;
 
 /** Owner and guest each have a login group "main"; a guest's background Run meets a short limit on theirs. */
 async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'standard' | 'off'>>,
-  accessLost?: 'withdrawn' | 'not found' | 'not opened' | 'not known', encryptedStart?: Readonly<{ chooses: string; team?: true }>) {
+  accessLost?: 'withdrawn' | 'not found' | 'not opened' | 'not known', encryptedStart?: Readonly<{ chooses: string; team?: true; subscription?: true }>) {
   const directory = await mkdtemp(join(tmpdir(), 'happier-guest-run-choice-'));
   const groupReads: string[] = [];
   const accountOf = (authorization: unknown) => String(authorization) === `Bearer ${signIn('guest').token}` ? 'guest' as const : 'owner' as const;
@@ -133,7 +136,7 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
       case '/v1/account/encryption/currentness': return { status: 200, data: { mode, version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
       case '/v4/connect/qualified/configuration': return { status: 404, data: null };
       case '/v4/connect/qualified/accounts': return { status: 200, data: QualifiedConnectedAccountListResponseV4Schema.parse({ service,
-        accounts: ['work', 'backup'].map(accountId => ({ ref: { service, accountId }, status: 'connected', authenticationModeId: 'oauth',
+        accounts: ['work', 'backup'].map(accountId => ({ ref: { service, accountId }, status: 'connected', authenticationModeId: 'api-key',
           revisionSemantics: 'revisioned', credentialRevision: revision, configurationReady: true, configurationRevision: null, scopes: [] })) }) };
       case '/v4/connect/qualified/group':
         groupReads.push(account);
@@ -142,9 +145,9 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
           activeConnectedAccountId: 'work', generation: 7, runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 1,
           members: ['work', 'backup'].map((connectedAccountId, index) => ({ v: 1, connectedAccountId, priority: index + 1, enabled: true, state: {}, createdAt: 1, updatedAt: 1 })) }) } };
       case '/v4/connect/qualified/credential': return { status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
-        ref: { service, accountId: requestUrl.searchParams.get('accountId') ?? 'work' }, authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
+        ref: { service, accountId: requestUrl.searchParams.get('accountId') ?? 'work' }, authenticationModeId: 'api-key', revisionSemantics: 'revisioned',
         credentialRevision: revision, configurationRevision: null, metadata: { scopes: [] },
-        content: { t: 'plain', v: { v: 1, values: { accessToken: `${account}-subscription`, refreshToken: `${account}-refresh`, idToken: `${account}-id`, providerAccountId: `${account}-billing` } } } }) };
+        content: { t: 'plain', v: { v: 1, values: { token: `${account}-api-key` } } } }) };
       default: throw new Error(`Unexpected Home read ${requestUrl.pathname}`);
     }
   });
@@ -204,7 +207,7 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
       savedSecretOperationContext: { readSnapshot: () => ({ settings: {} }), subscribeAccountSettings: () => () => {} },
       isCurrent: async () => guestHere() } as unknown as AdmittedRequesterSessionBootstrap;
     if (encryptedStart) {
-      encryptedRun = await admitEncryptedGuestStart({ installation: fixture.installation!, happyHomeDir: join(directory, 'home'), team: encryptedStart.team });
+      encryptedRun = await admitEncryptedGuestStart({ installation: fixture.installation!, happyHomeDir: join(directory, 'home'), team: encryptedStart.team, subscription: encryptedStart.subscription });
       bootstrap = encryptedRun.bootstrap;
     }
     await retainExecutionRunState({ runId, callId: 'call', sidechainId: 'side', sessionId: null, depth: 0, intent: 'agent',
@@ -217,7 +220,7 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
           [`${teamAccount.service.pluginId}/${teamAccount.service.localId}`]: {
             source: 'team_resource', deliveryMode: 'direct', resourceId: encryptedStart.chooses, disclosedMember: teamAccount,
           },
-        } : { [serviceId]: encryptedStart ? { source: 'connected', selection: 'profile', profileId: encryptedStart.chooses }
+        } : { [encryptedStart?.subscription ? `${subscription.pluginId}/${subscription.localId}` : serviceId]: encryptedStart ? { source: 'connected', selection: 'profile', profileId: encryptedStart.chooses }
           : { source: 'connected', selection: 'group', groupId: 'main', profileId: 'work' } }) } } });
     if (encryptedStart) return { result: materialized, groupReads };
     if (!materialized.ok) throw new Error(JSON.stringify(materialized));
@@ -259,6 +262,12 @@ it("opens the account an encrypted guest lent for their background Run on somebo
   const start = async (chooses: string) => (await recoverGuestRun({ owner: 'standard', guest: 'standard' }, undefined, { chooses })).result;
   expect(await start('work')).toMatchObject({ ok: true });
   expect(await start('backup')).toMatchObject({ ok: false, errorMessage: expect.stringMatching(/"backup".*this Run/), failureCause: { code: 'connected_account_not_lent' } });
+}, 120_000);
+
+it('refuses a previously lent subscription when the guest starts a detached Run', async () => {
+  const { result } = await recoverGuestRun({ owner: 'standard', guest: 'standard' }, undefined,
+    { chooses: 'work', subscription: true });
+  expect(result).toMatchObject({ ok: false, failureCause: { code: 'connected_account_own_machine_required' } });
 }, 120_000);
 
 it("materializes the Team account an encrypted guest lent to their detached Run", async () => {

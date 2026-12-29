@@ -17,6 +17,7 @@ import { readRetainedExecutionRunRecord, retainExecutionRunState } from '@/daemo
 import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { createExecutionRunConnectedServicesRunnerIdentityCapture } from './runnerIdentity';
 import { withPendingRunTeamAccount } from './pendingRunTeamAccount';
+import { keepSignInsForSessionRuns } from '../sessionGrants/lentConnectedAccounts';
 import { deriveExecutionRunIdFromActionRequestId } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { RunTeamConnectedAccountV1Schema } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
@@ -212,4 +213,31 @@ it.each([
     'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'of-the-owner' } } });
   if (ownersAccounts) expect(answer).toBeUndefined();
   else expect(answer).toMatchObject({ ok: false, code: 'connected_account_not_lent' });
+});
+
+
+it.each([
+  { installedAccountId: undefined, ownMachine: undefined },
+  { installedAccountId: 'computer-owner', ownMachine: false },
+])('captures the Session sign-in with placement against installed Account $installedAccountId', async ({ installedAccountId, ownMachine }) => {
+  const attribution = { ...run('running').requesterWorkAttributionV1!, accountId: 'session-owner' };
+  const tracked = { trackingKey: mintSessionTrackingKey(), pid: 4242, sessionRunnerPid: 4242, processStartTimeMs: 1,
+    startedBy: 'daemon' as const, happySessionId: 'session',
+    scopedSessionRequester: { attribution, homeServerIdentityId: 'home' } };
+  const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+  const signIns = WorkflowRunSignInsV1Schema.parse({ defaultsByAgentTargetKey: {}, accounts: [{
+    account: { service, accountId: 'subscription' },
+    content: { kind: 'connectedService', authenticationModeId: 'setup-token', credentialRevision: `csr_${'a'.repeat(22)}`,
+      payload: { v: 1, values: { token: 'synthetic-lent-sign-in' } } },
+  }] });
+  keepSignInsForSessionRuns(tracked, attribution.accountId, signIns);
+  const capture = createExecutionRunConnectedServicesRunnerIdentityCapture({ machineId: 'machine', serverId: 'home',
+    externalActionAccountId: installedAccountId, trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+    isCurrent: () => true, getApiMachineForSessions: () => null });
+  const identity = await capture({ runnerPid: 4242, expectedParentSessionId: 'session' });
+  if (!identity || !('identity' in identity)) throw new Error('The Session runner was not captured');
+  expect(identity.lentConnectedAccounts?.({ v: 2, bindingsByServiceId: {
+    'happier.agent.claude/claude-subscription': { source: 'connected', selection: 'profile', profileId: 'subscription' },
+  } })).toMatchObject({ ok: true });
+  expect(identity.lentAccountsOwnMachine).toBe(ownMachine);
 });

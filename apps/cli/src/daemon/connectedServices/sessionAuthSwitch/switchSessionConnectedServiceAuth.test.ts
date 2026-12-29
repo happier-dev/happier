@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -63,6 +63,7 @@ import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '../accountGroups
 import { handleConnectedServiceRuntimeAuthFailureForSession } from '../runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
 import { reportConnectedServiceRuntimeAuthFailureToDaemon } from '../runtimeAuth/reportConnectedServiceRuntimeAuthFailureToDaemon';
 import { projectConnectedServiceRuntimeAuthRecoveryReport } from '../runtimeAuth/projection/connectedServiceRuntimeAuthRecoverySessionEvent';
+import { createRuntimeAuthRecoverySchedulerForDaemon } from '../runtimeAuth/createRuntimeAuthRecoverySchedulerForDaemon';
 import { RuntimeAuthRecoveryScheduler, type RuntimeAuthRecoveryIntent } from '../runtimeAuth/RuntimeAuthRecoveryScheduler';
 import { createRecoveryIntentFileStore } from '../recoveryScheduler/recoveryIntentFileStore';
 import { createConnectedServiceContinuationHandler } from '../continuation/switchRecovery';
@@ -1327,9 +1328,14 @@ describe('switchSessionConnectedServiceAuth', () => {
     expect(await switchWaiting(waiting, true)).toEqual([]);
   });
 
-  it('preserves a qualified Connected Account service through inactive Session switching', async () => {
-    const service = { pluginId: 'happier.agent.claude', localId: 'anthropic' } as const;
-    const serviceKey = 'happier.agent.claude/anthropic';
+  it.each([
+    { localId: 'anthropic', authenticationModeId: 'api-key', allowed: true },
+    { localId: 'claude-subscription', authenticationModeId: 'setup-token', allowed: false },
+  ])('applies the selected guest account placement before saving a stopped Session switch ($localId)', async ({
+    localId, authenticationModeId, allowed,
+  }) => {
+    const service = { pluginId: 'happier.agent.claude', localId } as const;
+    const serviceKey = `happier.agent.claude/${localId}`;
     const requested: ConnectedServiceBindingsV2 = {
       v: 2,
       bindingsByServiceId: {
@@ -1347,6 +1353,7 @@ describe('switchSessionConnectedServiceAuth', () => {
       core: createCore(),
       postSwitchVerificationMode: testOnlyPostSwitchVerificationBypass(),
       getChildren: () => [],
+      ownMachine: false,
       resolveInactiveSession: async () => ({
         agentId: 'claude',
         connectedServices: {
@@ -1372,7 +1379,7 @@ describe('switchSessionConnectedServiceAuth', () => {
               accountId: 'new-profile',
             },
             status: 'connected',
-            authenticationModeId: null,
+            authenticationModeId,
             configurationReady: true,
             configurationRevision: null,
             revisionSemantics: 'revisioned',
@@ -1393,15 +1400,126 @@ describe('switchSessionConnectedServiceAuth', () => {
         agentId: 'claude',
         bindings: requested,
       },
-    })).resolves.toMatchObject({
-      ok: true,
-      action: 'metadata_updated',
-      normalizedBindings: normalizedRequested,
-    });
+    })).resolves.toMatchObject(allowed
+      ? { ok: true, action: 'metadata_updated', normalizedBindings: normalizedRequested }
+      : { ok: false, errorCode: 'connected_account_own_machine_required' });
 
-    expect(persistSessionBindings).toHaveBeenCalledWith(expect.objectContaining({
-      normalizedBindings: normalizedRequested,
-    }));
+    if (allowed) {
+      expect(persistSessionBindings).toHaveBeenCalledWith(expect.objectContaining({ normalizedBindings: normalizedRequested }));
+    } else {
+      expect(persistSessionBindings).not.toHaveBeenCalled();
+    }
+  });
+
+  it('settles a refused automatic Pool move once and releases the waiting input', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'guest-pool-recovery-'));
+    const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+    const serviceId = 'happier.agent.claude/claude-subscription';
+    const sessionId = 'guest-session';
+    const guestAccountId = 'guest';
+    const revision = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
+    const oldProfileId = 'previously-admitted';
+    const newProfileId = 'new-subscription';
+    const groupId = 'pool';
+    const bindings = (profileId: string): ConnectedServiceBindingsV2 => ({
+      v: 2, bindingsByServiceId: { [serviceId]: { source: 'connected', selection: 'group', groupId, profileId } },
+    });
+    const admitted = bindings(oldProfileId);
+    const tracked = trackedSession({ happySessionId: sessionId, activeTurnId: 'live-turn',
+      requesterWorkAttributionV1: { serverId: 'home', accountId: guestAccountId, machineId: 'machine', installationId: 'installation' },
+      spawnOptions: { directory, backendTarget: { kind: 'backend', backendId: 'claude' }, connectedServices: admitted } });
+    // The guest changed this Pool on their other computer while this runner kept the previously admitted member.
+    const currentGroup = QualifiedConnectedAccountGroupV4Schema.parse({
+      v: 1, ref: { service, groupId }, incarnation: 'pool-row', displayName: 'Pool',
+      activeConnectedAccountId: newProfileId, generation: 2, runtimeStateRevision: 0,
+      members: [oldProfileId, newProfileId].map((connectedAccountId, priority) => ({
+        v: 1, connectedAccountId, priority, enabled: true, state: {}, createdAt: 1, updatedAt: 1,
+      })),
+      policy: { autoSwitch: true }, state: {}, createdAt: 1, updatedAt: 1,
+    });
+    const restartSession = vi.fn(async () => {});
+    const persistSessionBindings = vi.fn(async () => {});
+    const hotApply = vi.fn(async () => ({ ok: true as const }));
+    const applyGeneration = vi.fn(async ({ activeProfileId, generation }: { activeProfileId: string | null; generation: number }) =>
+      applyConnectedServiceAuthGenerationToTrackedSession({
+        getChildren: () => [tracked],
+        reason: 'automatic_runtime_failure',
+        ownMachine: false,
+        api: { listConnectedServiceProfiles: async () => ({ serviceId: 'claude-subscription', profiles: [] }) },
+        qualifiedConnectedAccountApi: {
+          readGroup: async () => currentGroup,
+          listAccounts: async () => QualifiedConnectedAccountListResponseV4Schema.parse({ service, accounts: [{
+            ref: { service, accountId: newProfileId }, status: 'connected', authenticationModeId: 'setup-token',
+            configurationReady: true, configurationRevision: null, revisionSemantics: 'revisioned', credentialRevision: revision, scopes: [],
+          }] }),
+        },
+        resolveContinuity: async () => ({ mode: 'restart_rematerialize' }),
+        restartSession, persistSessionBindings, hotApply, registerHotApplyTargets: () => {}, emitSessionEvent: () => {},
+        request: { sessionId, agentId: 'claude', bindings: bindings(activeProfileId ?? oldProfileId),
+          expectedGroupGenerationByServiceId: { [serviceId]: generation } },
+      }));
+    const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+      leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(),
+      nowMs: () => 1_000,
+      loadState: async () => ({
+        serviceId, groupId, activeProfileId: newProfileId, generation: 2, credentialRevision: revision,
+        policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2,
+        members: currentGroup.members.map(member => ({
+          profileId: member.connectedAccountId, priority: member.priority, enabled: member.enabled, createdAtMs: member.createdAt,
+        })),
+        memberStatesByProfileId: new Map(),
+      }),
+      commitSwitch: async () => { throw new Error('Pool already selected the next member'); },
+      applyGeneration,
+    });
+    const recover = async () => ({
+      status: 'switch_attempted' as const,
+      result: await coordinator.applyCommittedGeneration({
+        sessionId, serviceId, groupId, reason: 'usage_limit',
+        activeProfileId: newProfileId, generation: 2, credentialRevision: revision,
+      }),
+    });
+    const recordDiagnostic = vi.fn();
+    const scheduler = createRuntimeAuthRecoverySchedulerForDaemon({
+      activeServerDir: directory, nowMs: () => 1_000, recover, recordDiagnostic,
+      readInputReportSource: id => id === sessionId ? tracked : null,
+    });
+    onTestFinished(async () => {
+      scheduler.dispose();
+      await rm(directory, { recursive: true, force: true });
+    });
+    const classification = { kind: 'usage_limit', serviceId, profileId: oldProfileId, groupId,
+      resetsAtMs: 120_000, planType: null, rateLimits: null, source: 'structured_provider_error' } as const;
+    const inputLocalId = 'refused-input';
+    const reportId = 'provider-refusal';
+    const intake = await scheduler.beginClassifiedFailure({ sessionId, classification, reportId, inputLocalId });
+    if (intake.status !== 'scheduled') throw new Error('Expected the live input to be waiting for recovery');
+
+    const lifetime = new AbortController();
+    const waiting = scheduler.readInputContinuation({ sessionId, inputLocalId, signal: lifetime.signal });
+    const answer = waiting.catch(error => error);
+    try {
+      const result = await recover();
+      const reason = 'connected_account_own_machine_required';
+      expect(result.result).toMatchObject({ status: 'generation_apply_failed', errorCode: reason });
+      // The control handler first asks for an apply retry, then settles the in-band result.
+      await scheduler.enqueueApplyFailure({ sessionId, reportId, classification, result, expectedAttemptId: intake.attemptId });
+      await scheduler.settleResultByKey({ sessionId, serviceId, profileId: oldProfileId, groupId,
+        expectedAttemptId: intake.attemptId, result, classificationFailureKind: classification.kind,
+        classificationResetsAtMs: classification.resetsAtMs });
+      expect(scheduler.readForSession(sessionId)).toMatchObject([{ terminalReason: reason, nextRetryAtMs: null }]);
+      expect(await scheduler.wake({ sessionId, reason: 'manual', attemptId: intake.attemptId })).toEqual({ status: 'inactive' });
+      expect(applyGeneration).toHaveBeenCalledTimes(1);
+      expect(tracked).toMatchObject({ activeTurnId: 'live-turn', spawnOptions: { connectedServices: admitted } });
+      expect(persistSessionBindings).not.toHaveBeenCalled();
+      expect(restartSession).not.toHaveBeenCalled();
+      expect(hotApply).not.toHaveBeenCalled();
+      await expect(answer).resolves.toEqual({ kind: 'ended', reason });
+      expect(recordDiagnostic.mock.calls.filter(([event]) => event.event === 'runtime_auth_recovery_terminal'))
+        .toEqual([[expect.objectContaining({ sessionId, reason })]]);
+    } finally {
+      lifetime.abort();
+    }
   });
 
   it('rejects a missing session without mutating or restarting', async () => {

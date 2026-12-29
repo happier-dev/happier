@@ -1,3 +1,4 @@
+import { readPersonalConnectedAccountMachineRefusal } from '../connectedAccountMachinePlacement';
 import { groupHasEnabledMember } from './groupHasEnabledMember';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -619,6 +620,7 @@ type SwitchPostAuthRecoveryResult =
 export type SwitchSessionConnectedServiceAuthInput = Readonly<{
   core: ConnectedServiceSessionAuthSwitchCore;
   terminalPoolAccountChanged?: true;
+  ownMachine?: boolean;
   transitionLockMode?: ConnectedServiceTransitionLockMode;
   getChildren: () => ReadonlyArray<TrackedSession>;
   /**
@@ -1269,6 +1271,7 @@ function validateQualifiedConnectedProfile(input: Readonly<{
   serviceId: ConnectedServiceId;
   profileId: string;
   profiles: readonly QualifiedConnectedAccountProfileV4[];
+  ownMachine: boolean;
 }>): SessionConnectedServiceAuthSwitchFailure | null {
   const profile = input.profiles.find((candidate) => (
     candidate.ref.accountId === input.profileId
@@ -1276,6 +1279,8 @@ function validateQualifiedConnectedProfile(input: Readonly<{
   if (!profile) {
     return { ok: false, errorCode: 'profile_missing', serviceId: input.serviceId };
   }
+  const placementRefusal = readPersonalConnectedAccountMachineRefusal(profile.ref, profile.authenticationModeId, input.ownMachine);
+  if (placementRefusal) return { ok: false, errorCode: placementRefusal, serviceId: input.serviceId };
   const healthStatus = normalizeConnectedServiceCredentialHealthStatus(profile.status);
   if (isConnectedServiceCredentialHealthStatusReconnectRequired(healthStatus)) {
     return failureResult('profile_action_required', {
@@ -1299,6 +1304,8 @@ async function normalizeRequestedBindings(input: Readonly<{
   qualifiedConnectedAccountApi: ConnectedServiceQualifiedAuthGroupApi;
   agentId: CatalogAgentId;
   request: SessionConnectedServiceAuthSwitchRequest;
+  previousByServiceId: ReadonlyMap<ConnectedServiceId, EffectiveBinding>;
+  ownMachine: boolean;
   dryRun?: boolean;
 }>): Promise<
   | Readonly<{
@@ -1425,6 +1432,7 @@ async function normalizeRequestedBindings(input: Readonly<{
       };
     }
     try {
+      const previous = input.previousByServiceId.get(step.serviceId);
       if (step.kind === 'group') {
         const { serviceId, binding, qualifiedService } = step;
         const listedAccountsPromise = (() => {
@@ -1481,6 +1489,8 @@ async function normalizeRequestedBindings(input: Readonly<{
           serviceId,
           profileId: activeProfileId,
           profiles: listedAccounts.accounts,
+          ownMachine: input.ownMachine || (previous?.selection === 'group'
+            && previous.groupId === binding.groupId && previous.profileId === activeProfileId),
         });
         if (profileError) return { kind: 'error', failure: profileError };
         const fallbackProfileId = resolveGroupFallbackProfileId({
@@ -1521,6 +1531,7 @@ async function normalizeRequestedBindings(input: Readonly<{
         serviceId,
         profileId: binding.profileId,
         profiles: listedAccounts.accounts,
+        ownMachine: input.ownMachine || (previous?.selection === 'profile' && previous.profileId === binding.profileId),
       });
       if (profileError) return { kind: 'error', failure: profileError };
       return {
@@ -1796,16 +1807,17 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
       return failureResult('agent_mismatch', { failurePhase: 'agent_validation' });
     }
 
+    const previousByServiceId = previousEffectiveBindings(inactive.connectedServices);
     const normalized = await normalizeRequestedBindings({
       api: input.api,
       qualifiedConnectedAccountApi: input.qualifiedConnectedAccountApi,
       agentId: inactiveAgentId,
+      previousByServiceId, ownMachine: input.ownMachine ?? true,
       request: input.request,
       dryRun: input.dryRun === true,
     });
     if (!normalized.ok) return normalized;
 
-    const previousByServiceId = previousEffectiveBindings(inactive.connectedServices);
     const previousBindings = readConnectedServiceBindingsOrEmpty(inactive.connectedServices);
     const nextByServiceId = resolveNextEffectiveBindings({
       previousByServiceId,
@@ -1962,19 +1974,20 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
     return failureResult('agent_mismatch', { failurePhase: 'agent_validation' });
   }
 
+  const previousBindings = readConnectedServiceBindingsOrEmpty(
+    resolveTrackedConnectedServiceBindingsRaw(tracked),
+  );
+  const previousByServiceId = previousEffectiveBindings(previousBindings, tracked.spawnOptions?.environmentVariables);
   const normalized = await normalizeRequestedBindings({
     api: input.api,
     qualifiedConnectedAccountApi: input.qualifiedConnectedAccountApi,
     agentId: trackedAgentId,
+    previousByServiceId, ownMachine: input.ownMachine ?? true,
     request: input.request,
     dryRun: input.dryRun === true,
   });
   if (!normalized.ok) return normalized;
 
-  const previousBindings = readConnectedServiceBindingsOrEmpty(
-    resolveTrackedConnectedServiceBindingsRaw(tracked),
-  );
-  const previousByServiceId = previousEffectiveBindings(previousBindings, tracked.spawnOptions?.environmentVariables);
   const nextByServiceId = resolveNextEffectiveBindings({
     previousByServiceId,
     requestedByServiceId: normalized.effectiveByServiceId,

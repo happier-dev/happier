@@ -1,3 +1,5 @@
+import { projectSpawnValidationFailure } from '@/session/shared/spawnSessionContract';
+import { ConnectedAccountOwnMachineRequiredError } from '../connectedAccountMachinePlacement';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { formatAgentLikeIdForDisplay } from '@happier-dev/agents/presentation';
 import { readSessionStartupFailurePreview, readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -96,6 +98,9 @@ export function buildConnectedServiceCredentialSpawnErrorResult(input: Readonly<
   agentId: CatalogAgentId;
   error: unknown;
 }>): Extract<SpawnSessionResult, { type: 'error' }> | null {
+  if (input.error instanceof ConnectedAccountOwnMachineRequiredError) {
+    return projectSpawnValidationFailure(input.error.code, input.error.message);
+  }
   if (isPluginError(input.error)) {
     const details = readRecord(input.error.details);
     const failureCause = readSessionRuntimeFailureCause(input.error, 'client_start');

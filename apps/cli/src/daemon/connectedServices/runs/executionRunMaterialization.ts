@@ -1,3 +1,4 @@
+import { ConnectedAccountOwnMachineRequiredError } from '../connectedAccountMachinePlacement';
 import { REQUESTER_AGENT_HOME_UNAVAILABLE_MESSAGE } from '@/session/shared/spawnSessionContract';
 import { randomUUID } from 'node:crypto';
 import { readExecutionRunAgentDefinition } from '@/agent/runtime/bridges/executionRun/backendTargets';
@@ -88,6 +89,7 @@ import {
 
 type ResolveAuthForSpawnInput = Readonly<{ parentSessionId: string | null;
     lentConnectedAccounts?: ReadLentConnectedAccounts;
+    lentAccountsOwnMachine?: boolean;
     requesterSessionBootstrap?: CapturedExecutionRunRunnerIdentity['requesterSessionBootstrap'] }> & Pick<
     Parameters<typeof resolveConnectedServiceAuthForSpawn>[0],
     | 'agentId'
@@ -116,6 +118,7 @@ type CapturedExecutionRunRunnerIdentity = Readonly<{
      * Such a Run has no refresh or switch target, because the account's own computer renews it.
      */
     lentConnectedAccounts?: ReadLentConnectedAccounts;
+    lentAccountsOwnMachine?: boolean;
     /** The own Agents a guest's device sent for the Runs of this Session. */
     broughtAgents?: NonNullable<ConnectedServiceRunBroughtAgents>;
     isCurrent(): boolean;
@@ -1064,7 +1067,8 @@ export function createExecutionRunConnectedServicesBridge(
                         signal,
                         parentSessionId: runner.parentSessionId,
                         requesterSessionBootstrap: runner.requesterSessionBootstrap,
-                        ...(runner.lentConnectedAccounts ? { lentConnectedAccounts: runner.lentConnectedAccounts } : {}),
+                        ...(runner.lentConnectedAccounts ? { lentConnectedAccounts: runner.lentConnectedAccounts,
+                            lentAccountsOwnMachine: runner.lentAccountsOwnMachine } : {}),
                         agentId,
                         connectedServicesBindingsRaw: input.connectedServices,
                         materializationKey: runKey,
@@ -1118,16 +1122,16 @@ export function createExecutionRunConnectedServicesBridge(
                         cleanupFilesystem: null,
                         contributionLease,
                     });
+                    if (error instanceof LentConnectedAccountsRefusedError || error instanceof ConnectedAccountOwnMachineRequiredError) {
+                        logger.warn('[DAEMON RUN] Execution-run connected account refused', { runId: input.runId, agentId, errorCode: error.code });
+                        return { ...blocked(error.message), failureCause: { code: error.code, phase: 'authentication',
+                            failureReason: 'authentication_required', retryable: false } };
+                    }
                     if (input.requesterHome) {
                         logger.warn('[DAEMON RUN] Execution-run requester home is unavailable', {
                             runId: input.runId, agentId, error: sanitizeConnectedServiceDiagnosticError(error) });
                         return { ok: false, errorCode: CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.requesterHomeUnavailable,
                             errorMessage: REQUESTER_AGENT_HOME_UNAVAILABLE_MESSAGE };
-                    }
-                    if (error instanceof LentConnectedAccountsRefusedError) {
-                        logger.warn('[DAEMON RUN] Execution-run lent account refused', { runId: input.runId, agentId, errorCode: error.code });
-                        return { ...blocked(error.message), failureCause: { code: error.code, phase: 'authentication',
-                            failureReason: 'authentication_required', retryable: false } };
                     }
                     const currentnessCode = ConnectedServiceRunCurrentnessErrorCodeSchema.safeParse(
                         error && typeof error === 'object' && 'code' in error ? error.code

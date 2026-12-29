@@ -6,6 +6,7 @@ import type {
   DaemonServerWorkErrorClassification,
   DaemonServerWorkErrorKind,
 } from '@/daemon/serverWork/types';
+import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { ConnectedServiceCredentialRevisionV1, ConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol';
@@ -655,6 +656,7 @@ function classifyApplyFailure(failure: Readonly<{
     return {
       classification: { kind: 'protocol_error', retryable: false } satisfies DaemonServerWorkErrorClassification,
       lastError: failure.errorCode,
+      ...(failure.errorCode === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED ? { terminalReason: failure.errorCode } : {}),
     };
   }
 
@@ -2710,6 +2712,10 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
             return { intent: terminal, result: true };
           },
         });
+        if (accepted) {
+          this.#notifyInputContinuation(input.sessionId);
+          this.wakePendingVisibleEventDrain(input.sessionId);
+        }
       }
       if (accepted) this.#emit({
         event: 'runtime_auth_recovery_terminal',

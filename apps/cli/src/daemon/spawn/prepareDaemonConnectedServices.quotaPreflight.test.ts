@@ -28,7 +28,7 @@ import { ConnectedServiceQuotasCoordinator } from '../connectedServices/quotas/C
 import { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator } from '../connectedServices/runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator';
 import { resolveConnectedServiceAuthForLaunch, type ConnectedServiceLaunchAuthGroupCoordinatorFactory } from '../connectedServices/resolveConnectedServiceAuthForLaunch';
 import { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } from '../connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
-import { prepareDaemonConnectedServices } from './prepareDaemonConnectedServices';
+import { admitBirthConnectedServices, prepareDaemonConnectedServices } from './prepareDaemonConnectedServices';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import { SpawnSessionControlErrorResponseSchema, projectSpawnSessionControlErrorResponse } from '@/session/shared/spawnSessionContract';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -221,6 +221,7 @@ describe('connected-service quota spawn preflight', () => {
         ...(['new Session', 'Session resume', 'Run', 'terminal'] as const).flatMap(start =>
             (['unreadable', 'empty'] as const).map(usage => ({ start, usage }))),
         { start: 'new Session', usage: 'mixed' } as const,
+        { start: 'guest birth', usage: 'empty' } as const,
         { start: 'queued message after restart', usage: 'empty' } as const,
     ])('only Session launches use the current account of a known-empty pool ($start, usage $usage)', async ({ start, usage }) => {
         await withRealForegroundAdmissionFixture({}, async fixture => {
@@ -272,7 +273,7 @@ describe('connected-service quota spawn preflight', () => {
             const unexpectedWrite = async (): Promise<never> => { throw new Error('unexpected-pool-http-write'); };
             const qualifiedApi = { readGroup: async () => group, listAccounts: async () => accounts,
                 setActiveAccount: unexpectedWrite, updateRuntimeState: unexpectedWrite };
-            const credentials = { token: 'synthetic-launch-account', encryption: null };
+            const credentials = { token: start === 'guest birth' ? 'synthetic-guest-account' : 'synthetic-computer-owner', encryption: null };
             // Without a usage runtime the real reader can't obtain a reading.
             const quotas = new ConnectedServiceQuotasCoordinator({ api, credentials, accountUsageStore: store,
                 now: () => now, randomBytes: length => new Uint8Array(length) });
@@ -308,16 +309,26 @@ describe('connected-service quota spawn preflight', () => {
                 });
             } else {
                 const materializationIdentity = { v: 1 as const, id: 'pool-session-material', createdAt: now };
-                const launch = async (options: SpawnSessionOptions) => await prepareDaemonConnectedServices({
-                    options,
-                    normalizedExistingSessionId: options.existingSessionId ?? '',
-                    requestedSessionId: 'pool-session', effectiveResume: options.resume ?? '',
-                    catalogAgentId: 'codex', credentials, api, activeServerDir: fixture.home,
-                    connectedServicesMaterializationBaseDir: baseDir, connectedServiceRefreshCoordinator: null,
-                    processEnv: {}, pluginRuntimeRegistry: fixture.runtime.registry, qualifiedConnectedAccountApi: qualifiedApi,
-                    providerAccountUsageStore: store, createConnectedServiceLaunchAuthGroupCoordinator: createCoordinator,
-                    connectedAccountsOwner: owner, activatePurposeBindings: owner.activatePurposeBindings,
-                });
+                const launch = async (options: SpawnSessionOptions) => {
+                    const admission = start === 'guest birth' ? await admitBirthConnectedServices({
+                        options, ownMachine: false, catalogAgentId: 'codex', credentials, api,
+                        pluginRuntimeRegistry: fixture.runtime.registry, qualifiedConnectedAccountApi: qualifiedApi,
+                        providerAccountUsageStore: store, createConnectedServiceLaunchAuthGroupCoordinator: createCoordinator,
+                    }) : null;
+                    if (admission?.ok === false) return admission;
+                    return await prepareDaemonConnectedServices({
+                        options: admission?.options ?? options,
+                        birthAccountAdmission: admission?.admission,
+                        ownMachine: start === 'guest birth' ? false : undefined,
+                        normalizedExistingSessionId: options.existingSessionId ?? '',
+                        requestedSessionId: 'pool-session', effectiveResume: options.resume ?? '',
+                        catalogAgentId: 'codex', credentials, api, activeServerDir: fixture.home,
+                        connectedServicesMaterializationBaseDir: baseDir, connectedServiceRefreshCoordinator: null,
+                        processEnv: {}, pluginRuntimeRegistry: fixture.runtime.registry, qualifiedConnectedAccountApi: qualifiedApi,
+                        providerAccountUsageStore: store, createConnectedServiceLaunchAuthGroupCoordinator: createCoordinator,
+                        connectedAccountsOwner: owner, activatePurposeBindings: owner.activatePurposeBindings,
+                    });
+                };
                 let prepared: Awaited<ReturnType<typeof launch>>;
                 if (start === 'queued message after restart') {
                     // A fresh daemon sees only the Home's sleeping Session and its one waiting message.
@@ -375,7 +386,7 @@ describe('connected-service quota spawn preflight', () => {
                 });
                 const selection = auth && readConnectedServiceChildSelectionsFromEnv(auth.env)?.get(serviceId);
                 expect(selection).toMatchObject({ kind: 'group', groupId: 'pool', activeProfileId: 'primary' });
-                if (usage === 'empty') {
+                if (usage === 'empty' && start !== 'guest birth') {
                     // The newly started runner uses the admitted account. This is the provider's first reply.
                     const wireFailure = { error: { code: 'usage_limit_reached', resetsAtMs: resetAtMs } };
                     if (selection?.kind !== 'group') {

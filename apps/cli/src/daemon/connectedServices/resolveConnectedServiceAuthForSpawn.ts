@@ -1,3 +1,5 @@
+import { isSignedInOnAnotherAccountsMachine } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
+import { assertPersonalConnectedAccountMachinePlacement } from './connectedAccountMachinePlacement';
 import type { AgentPluginAccountSettingsSource } from '@/plugins/runtime/agentPluginSettings';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -679,6 +681,7 @@ async function resolveCredentialBindings(params: Readonly<{
   agentId: CatalogAgentId;
   modelId?: string;
   credentials: StoredCredentials;
+  ownMachine: boolean;
   selections: ReadonlyArray<ConnectedServiceBindingSelection>;
   accountUsageStore: AccountUsageStoreForAuthGroupSwitchState | null;
   qualifiedConnectedAccountApi?: ConnectedServiceQualifiedAuthGroupApi;
@@ -744,6 +747,7 @@ async function resolveCredentialBindings(params: Readonly<{
       const profile = await readQualifiedSpawnProfile({
         serviceId: selection.serviceId, profileId: selection.profileId, api: qualifiedAccountApi,
       });
+      assertPersonalConnectedAccountMachinePlacement(profile.ref, profile.authenticationModeId, params.ownMachine);
       assertQualifiedPurposeCredentialCompatibility({ snapshot: params.qualifiedPurposeBindingSnapshot, profile });
       if (!isQualifiedConnectedAccountProfileActiveV4(profile, params.nowMs)) {
         throw new ConnectedServiceCredentialResolutionError(selection, 'present_but_unusable');
@@ -839,6 +843,16 @@ async function resolveCredentialBindings(params: Readonly<{
         groupId: selection.groupId,
       });
     }
+    if (!params.ownMachine) {
+      // The Pool coordinator can select any enabled owned member during fallback.
+      const enabledMemberIds = new Set(group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4)
+        .filter(member => member.enabled).map(member => member.connectedAccountId));
+      for (const profile of listedAccounts.accounts) {
+        if (enabledMemberIds.has(profile.ref.accountId)) {
+          assertPersonalConnectedAccountMachinePlacement(profile.ref, profile.authenticationModeId, params.ownMachine);
+        }
+      }
+    }
     const state = buildQualifiedConnectedAccountAuthGroupSwitchState({
       group,
       profiles: listedAccounts.accounts,
@@ -870,8 +884,11 @@ async function resolveCredentialBindings(params: Readonly<{
       predictiveSwitchGuard: params.predictiveSwitchGuard ?? null,
       ...(credentialRefreshService ? { prepareCandidateForSwitch: (async (candidate) => {
         candidate.signal?.throwIfAborted();
-        const profile = listedAccounts.accounts.find(profile => profile.ref.accountId === candidate.profileId)
-          ?? await readQualifiedSpawnProfile({ serviceId: selection.serviceId, profileId: candidate.profileId, api: qualifiedAccountApi });
+        const listed = listedAccounts.accounts.find(profile => profile.ref.accountId === candidate.profileId);
+        const profile = listed ?? await readQualifiedSpawnProfile({
+          serviceId: selection.serviceId, profileId: candidate.profileId, api: qualifiedAccountApi,
+        });
+        if (!listed) assertPersonalConnectedAccountMachinePlacement(profile.ref, profile.authenticationModeId, params.ownMachine);
         assertQualifiedPurposeCredentialCompatibility({ snapshot: params.qualifiedPurposeBindingSnapshot, profile });
         const result = await credentialRefreshService.refreshQualifiedConnectedAccountCredentialForSpawnPreflight({ profile });
         if (result.status !== 'ready') return { status: 'ineligible' as const, memberState: {
@@ -976,6 +993,7 @@ async function maybeRecoverGroupAfterSpawnPreflightRefreshFailure(params: Readon
   groupSelections: Map<ConnectedAccountServiceKey, ConnectedServiceResolvedGroupSelection>;
   credentialRevisionsByServiceId: Map<ConnectedAccountServiceKey, ConnectedServiceCredentialRevisionV1>;
   credentials: StoredCredentials;
+  ownMachine?: boolean;
   api: ApiClient;
   qualifiedAccountApi: ConnectedServiceQualifiedAuthGroupApi;
   sessionId?: string;
@@ -995,6 +1013,7 @@ async function maybeRecoverGroupAfterSpawnPreflightRefreshFailure(params: Readon
     groupSelections: params.groupSelections,
     credentialRevisionsByServiceId: params.credentialRevisionsByServiceId,
     credentials: params.credentials,
+    ownMachine: params.ownMachine,
     api: params.api,
     qualifiedAccountApi: params.qualifiedAccountApi,
     ...(params.sessionId ? { sessionId: params.sessionId } : {}),
@@ -1008,6 +1027,7 @@ async function applyCanonicalSpawnFailureSwitch(params: Readonly<{
   groupSelections: Map<ConnectedAccountServiceKey, ConnectedServiceResolvedGroupSelection>;
   credentialRevisionsByServiceId: Map<ConnectedAccountServiceKey, ConnectedServiceCredentialRevisionV1>;
   credentials: StoredCredentials;
+  ownMachine?: boolean;
   api: ApiClient;
   qualifiedAccountApi: ConnectedServiceQualifiedAuthGroupApi;
   sessionId?: string;
@@ -1036,6 +1056,8 @@ async function applyCanonicalSpawnFailureSwitch(params: Readonly<{
     profileId: activeProfileId,
     api: params.qualifiedAccountApi,
   });
+  assertPersonalConnectedAccountMachinePlacement(profile.ref, profile.authenticationModeId,
+    params.ownMachine ?? !isSignedInOnAnotherAccountsMachine(params.credentials));
   const credentialRevision = profile.credentialRevision;
   params.credentialRevisionsByServiceId.set(
     params.serviceId,
@@ -1086,6 +1108,7 @@ async function maybeRecoverGroupAfterSpawnMaterializationFailure(params: Readonl
   groupSelections: Map<ConnectedAccountServiceKey, ConnectedServiceResolvedGroupSelection>;
   credentialRevisionsByServiceId: Map<ConnectedAccountServiceKey, ConnectedServiceCredentialRevisionV1>;
   credentials: StoredCredentials;
+  ownMachine?: boolean;
   api: ApiClient;
   qualifiedAccountApi: ConnectedServiceQualifiedAuthGroupApi;
   sessionId?: string;
@@ -1137,6 +1160,7 @@ async function maybeRecoverGroupAfterSpawnMaterializationFailure(params: Readonl
     groupSelections: params.groupSelections,
     credentialRevisionsByServiceId: params.credentialRevisionsByServiceId,
     credentials: params.credentials,
+    ownMachine: params.ownMachine,
     api: params.api,
     qualifiedAccountApi: params.qualifiedAccountApi,
     ...(params.sessionId ? { sessionId: params.sessionId } : {}),
@@ -1397,6 +1421,7 @@ type SpawnAuthInput = Readonly<{
   baseDir: string;
   sessionDirectory?: string | null;
   credentials: StoredCredentials;
+  ownMachine?: boolean;
   api: ApiClient;
   allowGroupBindingProfileFallback?: boolean;
   allowQuotaExhaustedPoolLaunch?: boolean;
@@ -1445,7 +1470,7 @@ type SpawnAuthInput = Readonly<{
 
 type SpawnAuthAdmissionInput = Pick<SpawnAuthInput,
   'signal' | 'agentId' | 'modelId' | 'connectedServicesBindingsRaw' | 'materializationKey' |
-  'credentials' | 'api' | 'accountUsageStore' | 'qualifiedConnectedAccountApi' | 'nowMs' |
+  'credentials' | 'ownMachine' | 'api' | 'accountUsageStore' | 'qualifiedConnectedAccountApi' | 'nowMs' |
   'sessionId' | 'authGroupSwitchCoordinator' | 'predictiveSwitchGuard' | 'credentialRefreshService' |
   'resolveQualifiedPurposeBindingSnapshot' | 'allowQuotaExhaustedPoolLaunch'
 > & Readonly<{ admitTeamGroupMember?: TeamGroupMemberAdmission }>;
@@ -1475,6 +1500,7 @@ async function resolveConnectedServiceSpawnBindings(params: Omit<SpawnAuthAdmiss
     snapshot: authoredPurposeSnapshot,
   });
   const nowMs = (params.nowMs ?? (() => Date.now()))();
+  const ownMachine = params.ownMachine ?? !isSignedInOnAnotherAccountsMachine(params.credentials);
   const resolvedBindings = await resolveCredentialBindings({
     agentId: params.agentId,
     qualifiedPurposeBindingSnapshot: authoredPurposeSnapshot,
@@ -1484,6 +1510,7 @@ async function resolveConnectedServiceSpawnBindings(params: Omit<SpawnAuthAdmiss
     allowQuotaExhaustedPoolLaunch: params.allowQuotaExhaustedPoolLaunch,
     observeOnly: params.observeOnly,
     credentials: params.credentials,
+    ownMachine,
     selections: authoredSelections,
     accountUsageStore: params.accountUsageStore ?? null,
     ...(params.qualifiedConnectedAccountApi
@@ -1501,14 +1528,14 @@ async function resolveConnectedServiceSpawnBindings(params: Omit<SpawnAuthAdmiss
     selection.serviceId === borrowed.selection.serviceId ? borrowed.selection : selection) : authoredSelections;
   const qualifiedPurposeBindingSnapshot = borrowed ? borrowed.purposes : authoredPurposeSnapshot;
   assertQualifiedPurposeAuthorityForSelections({ selections, snapshot: qualifiedPurposeBindingSnapshot });
-  return { selections, qualifiedPurposeBindingSnapshot, resolvedBindings };
+  return { selections, qualifiedPurposeBindingSnapshot, resolvedBindings, ownMachine };
 }
 
 export async function admitConnectedServiceAuthForSpawn(params: SpawnAuthAdmissionInput) {
   const observed = await observeConnectedServiceMaterializationPhase(params, 'credential_binding_resolution',
     () => resolveConnectedServiceSpawnBindings(params));
   if (!observed) return null;
-  const { selections, resolvedBindings, qualifiedPurposeBindingSnapshot } = observed;
+  const { selections, resolvedBindings, qualifiedPurposeBindingSnapshot, ownMachine } = observed;
 
   const credentialRevisionsByServiceId = new Map<
     ConnectedAccountServiceKey,
@@ -1542,6 +1569,7 @@ export async function admitConnectedServiceAuthForSpawn(params: SpawnAuthAdmissi
           ?? await observeConnectedServiceMaterializationPhase(phaseContext, 'credential_read',
             () => readQualifiedSpawnProfile({ ...binding, api: resolvedBindings.qualifiedAccountApi }));
         if (!preparedProfile && !admittedProfile) {
+          assertPersonalConnectedAccountMachinePlacement(profile.ref, profile.authenticationModeId, ownMachine);
           assertQualifiedPurposeCredentialCompatibility({ snapshot: qualifiedPurposeBindingSnapshot, profile });
         }
         let current = profile;
@@ -1585,6 +1613,7 @@ export async function admitConnectedServiceAuthForSpawn(params: SpawnAuthAdmissi
         groupSelections,
         credentialRevisionsByServiceId,
         credentials: params.credentials,
+        ownMachine,
         api: params.api,
         qualifiedAccountApi: resolvedBindings.qualifiedAccountApi,
         ...(params.sessionId ? { sessionId: params.sessionId } : {}),
@@ -1771,6 +1800,7 @@ export async function resolveConnectedServiceAuthForSpawn(params: SpawnAuthInput
         groupSelections,
         credentialRevisionsByServiceId,
         credentials: params.credentials,
+        ownMachine: params.ownMachine,
         api: params.api,
         qualifiedAccountApi,
         ...(params.sessionId ? { sessionId: params.sessionId } : {}),
