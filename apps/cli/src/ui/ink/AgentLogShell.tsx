@@ -37,21 +37,6 @@ function getMessageColor(type: BufferedMessage['type']): string {
   }
 }
 
-function wrapToWidth(text: string, maxLineLength: number): string {
-  if (maxLineLength <= 0) return text;
-  const lines = text.split('\n');
-  return lines
-    .map((line) => {
-      if (line.length <= maxLineLength) return line;
-      const chunks: string[] = [];
-      for (let i = 0; i < line.length; i += maxLineLength) {
-        chunks.push(line.slice(i, i + maxLineLength));
-      }
-      return chunks.join('\n');
-    })
-    .join('\n');
-}
-
 export type AgentLogShellProps = {
   messageBuffer: MessageBuffer;
   title: string;
@@ -149,8 +134,6 @@ export const AgentLogShell: React.FC<AgentLogShellProps> = ({
       ? 'red'
       : (accentColor ?? 'green');
 
-  const contentMaxLineLength = terminalWidth - 10;
-
   return (
     <Box flexDirection="column" width={terminalWidth} height={terminalHeight}>
       <Box
@@ -180,7 +163,7 @@ export const AgentLogShell: React.FC<AgentLogShellProps> = ({
             visible.map((msg) => (
               <Box key={msg.id} flexDirection="column" marginBottom={1}>
                 <Text color={getMessageColor(msg.type)} dimColor>
-                  {wrapToWidth(msg.content, contentMaxLineLength)}
+                  {msg.content}
                 </Text>
               </Box>
             ))
