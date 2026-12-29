@@ -52,6 +52,7 @@ import {
 import { createInitialPluginWebhookCredentialV1 } from "./credentialStore";
 import { stageManagedSep3415WebhookEndpointTx } from "./endpointStore";
 import { readStoredSep3415SubscriptionMetadata } from "./sep3415SubscriptionMetadata";
+import * as outboundIdentityFetch from "@/app/net/outboundIdentityFetch";
 import { resolveActivePluginWebhookEndpointV1 } from "./routeStore";
 import {
     admitVerifiedSep3415WebhookEndpointV1,
@@ -221,6 +222,14 @@ async function setupShortGrant(
             homeRenewalUrl: options.endpointUrl,
         }),
     });
+}
+
+async function useRealWebhookOutboundPolicy(
+    network: Pick<outboundIdentityFetch.CreateOutboundFetchInput, "resolveAddresses" | "fetchAtBoundary">,
+) {
+    const actual = await vi.importActual<typeof outboundIdentityFetch>("@/app/net/outboundIdentityFetch");
+    return vi.spyOn(outboundIdentityFetch, "createOutboundFetch")
+        .mockImplementationOnce(options => actual.createOutboundFetch({ ...options, ...network }));
 }
 
 async function readGrant(id: string) {
@@ -398,13 +407,22 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         }
     });
 
-    it.each([false, true])("renews an expired grant when resuming its trigger (target unavailable: %s)", async unavailable => {
+    it.each([
+        { label: "online Machine", unavailable: false, homeRefuses: false, sweepFirst: false },
+        { label: "unavailable Machine", unavailable: true, homeRefuses: false, sweepFirst: false },
+        { label: "Home refusal during save", unavailable: false, homeRefuses: true, sweepFirst: false },
+        { label: "Home refusal before save", unavailable: false, homeRefuses: true, sweepFirst: true },
+        { label: "Home DNS failure during save", unavailable: false, homeRefuses: false, sweepFirst: false, dnsFailure: true },
+    ])("renews an expired grant when resuming its trigger ($label)", async ({ unavailable, homeRefuses, sweepFirst, dnsFailure }) => {
         const source = { serverId: "linear-server", eventName: "issues.opened", delivery: "webhook" } as const;
         const fixture = await seedOfflineAutomationTriggerFixture(null, undefined, source);
         const publicBaseUrl = "https://home.happier.example";
         const expiresAt = new Date(Date.now() - 60_000).toISOString();
         const refreshedExpiry = new Date(Date.now() + 300_000).toISOString();
         const target = { machineId: fixture.machineId, installationId: "declaring-installation", materializationId: "declaring-materialization" };
+        const url = dnsFailure ? "https://mcp.internal.example/mcp" : "https://mcp.linear.example/mcp";
+        const routesThroughHome = homeRefuses || dnsFailure;
+        const oldHomeRenewal = { url, argumentHeaders: { "Mcp-Param-Team": "ENG" } };
         let deliveryKey: Buffer | undefined;
         const grant = await setupSep3415WebhookSubscriptionV1({
             accountId: fixture.account.id, automationId: fixture.automation.id, triggerId: fixture.triggerId,
@@ -412,24 +430,49 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             subscribe: async ({ signingSecret }) => {
                 deliveryKey = Buffer.from(signingSecret.slice("whsec_".length), "base64");
                 return {
-                    subscription: { id: "original-grant", refreshBefore: expiresAt, cursor: "saved-position" },
-                    requiresMachineOnlySecret: true,
+                    subscription: {
+                        id: "original-grant", refreshBefore: expiresAt, cursor: "saved-position",
+                        ...(routesThroughHome ? { homeRenewal: oldHomeRenewal } : {}),
+                    },
+                    requiresMachineOnlySecret: !routesThroughHome,
                 };
             },
         });
+        const requests: (string | null)[] = [];
+        const fetchSpy = homeRefuses ? vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+            if (String(input) !== url) throw new Error("Unexpected renewal endpoint");
+            requests.push(new Headers(init?.headers).get("mcp-param-team"));
+            return new Response(null, { status: 400 });
+        }) : undefined;
+        const resolveAddresses = vi.fn(async () => []);
+        const outboundSpy = dnsFailure ? await useRealWebhookOutboundPolicy({ resolveAddresses }) : undefined;
         const calls: { operationId: string; cursor?: string }[] = [];
         let resumeObservationStartsAt: Date | null | undefined;
         const forward: ForwardManagedPluginWebhookOperation = async ({ operation }) => {
             if (operation.kind !== "subscribeSep3415") return { kind: "unavailable", code: "target_unavailable" };
             calls.push({ operationId: operation.operationId, cursor: operation.cursor });
+            if (homeRefuses) {
+                const current = await readGrant(grant.endpointId);
+                expect(current).not.toHaveProperty("homeRenewal");
+                expect(current).not.toHaveProperty("mcpEndpointUrl");
+                expect(current).toHaveProperty("warningCode", "mcp_webhook_subscription_expiring_machine_required");
+            }
+            if (dnsFailure) {
+                const current = await readGrant(grant.endpointId);
+                expect(current).toHaveProperty("homeRenewal", oldHomeRenewal);
+                expect(current).not.toHaveProperty("warningCode");
+            }
             ({ observationStartsAt: resumeObservationStartsAt } = await db.automationTrigger.findUniqueOrThrow({
                 where: { id: fixture.triggerId },
                 select: { observationStartsAt: true },
             }));
             return unavailable ? { kind: "unavailable", code: "target_unavailable" } : {
                 kind: "subscribedSep3415",
-                subscription: { id: "renewed-grant", refreshBefore: refreshedExpiry },
-                requiresMachineOnlySecret: true,
+                subscription: {
+                    id: "renewed-grant", refreshBefore: refreshedExpiry,
+                    ...(dnsFailure ? { homeRenewal: oldHomeRenewal } : {}),
+                },
+                requiresMachineOnlySecret: !dnsFailure,
             };
         };
         vi.stubEnv("HAPPIER_PUBLIC_SERVER_URL", publicBaseUrl);
@@ -454,6 +497,14 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                     expect(response.statusCode).toBe(200);
                     return AutomationDefinitionDetailSchema.parse(response.json());
                 };
+                if (sweepFirst) {
+                    await sweepSep3415WebhookSubscriptionRenewalsV1({
+                        batchSize: 500, now: new Date(),
+                        renewSubscription: input => input.endpointId === grant.endpointId
+                            ? renewSep3415WebhookSubscriptionOverHttpV1(input) : Promise.resolve({ skipped: true }),
+                    });
+                    expect(requests).toEqual(["ENG"]);
+                }
                 const paused = await patch(false, 1);
                 expect(paused.triggers[0]?.enabled).toBe(false);
                 expect(calls).toHaveLength(0);
@@ -466,6 +517,18 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                 expect(await readGrant(grant.endpointId)).toMatchObject(unavailable
                     ? { subscriptionId: "original-grant", expiresAt }
                     : { subscriptionId: "renewed-grant", expiresAt: refreshedExpiry });
+                if (homeRefuses) {
+                    expect(requests).toEqual(["ENG"]);
+                    const renewed = await readGrant(grant.endpointId);
+                    expect(renewed).not.toHaveProperty("homeRenewal");
+                    expect(renewed).not.toHaveProperty("mcpEndpointUrl");
+                    expect(renewed).not.toHaveProperty("warningCode");
+                    expect(renewed).toHaveProperty("requiresMachineOnlySecret", true);
+                }
+                if (dnsFailure) {
+                    expect(resolveAddresses).toHaveBeenCalledWith("mcp.internal.example");
+                    expect(await readGrant(grant.endpointId)).toHaveProperty("homeRenewal", oldHomeRenewal);
+                }
                 const retained = await db.automationTrigger.findUniqueOrThrow({ where: { id: fixture.triggerId } });
                 expect(resumeObservationStartsAt).toBeInstanceOf(Date);
                 expect(resumeObservationStartsAt).not.toEqual(grant.observation.observationStartsAt);
@@ -491,6 +554,8 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                 expect(await db.automationRun.count({ where: { automationId: fixture.automation.id, state: "queued" } })).toBe(1);
             });
         } finally {
+            outboundSpy?.mockRestore();
+            fetchSpy?.mockRestore();
             vi.unstubAllEnvs();
             await db.pluginWebhookEndpoint.update({ where: { id: grant.endpointId }, data: { enabled: false } });
             await db.automation.update({ where: { id: fixture.automation.id }, data: { enabled: false } });
@@ -1842,6 +1907,106 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         });
     });
 
+    it.each([
+        { label: "HTTP 401", status: 401 },
+        { label: "JSON-RPC error", status: 200 },
+        { label: "HTTP 408 with an offline computer", status: 408, offline: true },
+        { label: "HTTP 429 with an offline computer", status: 429, offline: true },
+        { label: "HTTP 503 with an offline computer", status: 503, offline: true },
+        { label: "HTTP 401 on a five-minute grant with a Machine-only neighbor", status: 401, shortGrants: true },
+        { label: "private address blocked by policy", privateAddress: true },
+        { label: "unresolved DNS with an online computer", dnsFailure: true },
+        { label: "unresolved DNS with an offline computer", dnsFailure: true, offline: true },
+    ])("Home renewal offers only the affected grant after $label", async ({
+        status, offline, shortGrants, privateAddress, dnsFailure,
+    }) => {
+        const fixture = await seedOfflineAutomationTriggerFixture();
+        const issuedAt = Date.now();
+        const grantLifetime = 5 * 60_000;
+        const now = new Date(issuedAt + grantLifetime - 30_000);
+        const expiresAt = new Date(issuedAt + grantLifetime).toISOString();
+        const refreshedExpiry = new Date(now.getTime() + grantLifetime).toISOString();
+        const target = { accountId: fixture.account.id, machineId: fixture.machineId, installationId: "declaring-installation" };
+        const url = privateAddress ? "https://192.168.10.1/mcp"
+            : dnsFailure ? "https://mcp.internal.example/mcp" : "https://mcp.linear.example/mcp";
+        const oldHomeRenewal = { url, argumentHeaders: { "Mcp-Param-Team": "ENG" } };
+        const newHomeRenewal = { url, argumentHeaders: { "Mcp-Param-Workspace": "ENG" } };
+        const setup = await setupSep3415WebhookSubscriptionV1({
+            accountId: fixture.account.id, automationId: fixture.automation.id, triggerId: fixture.triggerId,
+            triggerRevision: 1, serverId: "linear-server", eventName: "issues.opened", publicBaseUrl: "https://home.happier.example",
+            target: { ...target, materializationId: "declaring-materialization" },
+            subscribe: async () => ({
+                subscription: { id: "old-grant", refreshBefore: expiresAt, cursor: "saved-position", homeRenewal: oldHomeRenewal },
+                requiresMachineOnlySecret: false,
+            }),
+        });
+        const neighborFixture = shortGrants ? await seedOfflineAutomationTriggerFixture(null, fixture.account) : undefined;
+        const neighbor = neighborFixture ? await setupShortGrant(
+            { ...neighborFixture, machineId: fixture.machineId }, new Date(expiresAt), { machine: true },
+        ) : undefined;
+        const before = await readGrant(setup.endpointId);
+        const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+            expect(String(input)).toBe(url);
+            expect(new Headers(init?.headers).get("mcp-param-team")).toBe("ENG");
+            const request = JSON.parse(String(init?.body)) as { id: string };
+            return status === 200
+                ? Response.json({ jsonrpc: "2.0", id: request.id, error: { code: -32602, message: "Invalid params" } })
+                : new Response(null, { status });
+        });
+        const resolveAddresses = vi.fn(async () => []);
+        const outboundSpy = privateAddress || dnsFailure ? await useRealWebhookOutboundPolicy({
+            fetchAtBoundary: fetchSpy, ...(dnsFailure ? { resolveAddresses } : {}),
+        }) : undefined;
+        const neighborOffers: string[] = [];
+        const forward = vi.fn<ForwardManagedPluginWebhookOperation>(async (request) => {
+            expect(request.target).toEqual(target);
+            expect(request.operation).toMatchObject({
+                kind: "subscribeSep3415", endpointId: setup.endpointId, cursor: "saved-position",
+            });
+            if (dnsFailure) {
+                expect(await readGrant(setup.endpointId)).toEqual(before);
+            }
+            return offline ? { kind: "unavailable", code: "target_unavailable" } : {
+                kind: "subscribedSep3415",
+                subscription: { id: "new-grant", refreshBefore: refreshedExpiry, homeRenewal: newHomeRenewal },
+                requiresMachineOnlySecret: false,
+            };
+        });
+        try {
+            await sweepSep3415WebhookSubscriptionRenewalsV1({
+                batchSize: 500, now, shortGrants,
+                forward: async request => {
+                    const { endpointId } = request.operation;
+                    if (endpointId === setup.endpointId) return forward(request);
+                    if (endpointId === neighbor?.endpointId) neighborOffers.push(endpointId);
+                    return { kind: "unavailable", code: "target_unavailable" };
+                },
+                renewSubscription: input => input.endpointId === setup.endpointId
+                    ? renewSep3415WebhookSubscriptionOverHttpV1(input) : Promise.resolve({ skipped: true }),
+            });
+            expect(fetchSpy).toHaveBeenCalledTimes(privateAddress || dnsFailure ? 0 : 1);
+            if (outboundSpy) expect(outboundSpy).toHaveBeenCalledTimes(1);
+            if (dnsFailure) expect(resolveAddresses).toHaveBeenCalledWith("mcp.internal.example");
+            const renewed = await readGrant(setup.endpointId);
+            if (offline) {
+                expect(renewed).toEqual(before);
+                expect(renewed).not.toHaveProperty("warningCode");
+            } else {
+                expect(renewed).toMatchObject({ subscriptionId: "new-grant", expiresAt: refreshedExpiry, homeRenewal: newHomeRenewal });
+                expect(renewed).not.toHaveProperty("warningCode");
+            }
+            expect(forward).toHaveBeenCalledTimes(1);
+            if (neighbor) expect(neighborOffers).toEqual([neighbor.endpointId]);
+        } finally {
+            outboundSpy?.mockRestore();
+            fetchSpy.mockRestore();
+            await db.pluginWebhookEndpoint.updateMany({
+                where: { id: { in: neighbor ? [setup.endpointId, neighbor.endpointId] : [setup.endpointId] } },
+                data: { enabled: false },
+            });
+        }
+    });
+
     it("hourly maintenance renews through a computer that stays online and warns only when it cannot be reached", async () => {
         const online = await seedOfflineAutomationTriggerFixture();
         const offline = await seedOfflineAutomationTriggerFixture();
@@ -2081,9 +2246,10 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
     });
 
     it.each([
-        ["the default policy", {}],
-        ["an explicit dry run", { HAPPIER_SERVER_RETENTION__DRY_RUN: "true" }],
-    ] as const)("W4D-R7: scheduled Home maintenance renews expiring subscriptions under %s", async (_label, env) => {
+        ["the default policy", {}, false],
+        ["an explicit dry run", { HAPPIER_SERVER_RETENTION__DRY_RUN: "true" }, false],
+        ["a header-routed event with the Machine offline", {}, true],
+    ] as const)("W4D-R7: scheduled Home maintenance renews expiring subscriptions under %s", async (_label, env, headerRouted) => {
         const fixture = await seedOfflineAutomationTriggerFixture();
         const now = new Date("2026-12-09T14:00:00.000Z");
         const soonExpiresAt = new Date(now.getTime() + 5 * 60_000).toISOString();
@@ -2120,10 +2286,14 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             ttlMs: 3_600_000,
             subscribe: async (req) => {
                 capturedSigningSecret = req.signingSecret;
+                const url = "https://mcp.linear.example/mcp";
                 return {
-                    subscription: { id: "sub_intrinsic_renew_1", refreshBefore: soonExpiresAt, cursor: "initial-watermark" },
+                    subscription: {
+                        id: "sub_intrinsic_renew_1", refreshBefore: soonExpiresAt, cursor: "initial-watermark",
+                        ...(headerRouted ? { homeRenewal: { url, argumentHeaders: { "Mcp-Param-team": "ENG" } } } : {}),
+                    },
                     requiresMachineOnlySecret: false,
-                    homeRenewalUrl: "https://mcp.linear.example/mcp",
+                    ...(!headerRouted ? { homeRenewalUrl: url } : {}),
                 };
             },
         });
@@ -2133,6 +2303,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             expect(new Headers(init?.headers).get("mcp-protocol-version")).toBe(MCP_PROTOCOL_VERSION_2026_07_28);
             expect(new Headers(init?.headers).get("mcp-method")).toBe("events/subscribe");
             expect(new Headers(init?.headers).get("mcp-name")).toBe("issues.updated");
+            expect(new Headers(init?.headers).get("mcp-param-team")).toBe(headerRouted ? "ENG" : null);
             const payload = JSON.parse(String(init?.body ?? "{}")) as {
                 id: string;
                 method?: string;

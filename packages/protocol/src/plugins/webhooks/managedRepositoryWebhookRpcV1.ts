@@ -3,7 +3,7 @@ import { AutomationTriggerDefinitionBindingV1Schema } from '../../automations/au
 import { SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS } from '../../rpc/socket.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { McpEventsSubscribeResultSchema, Sep3415ManagedWebhookSourceInstanceIdV1Schema } from '../../mcp/protocol2026V1.js';
+import { MCP_2026_ARGUMENT_HEADER_NAME_PATTERN_V1, McpEventsSubscribeResultSchema, Sep3415ManagedWebhookSourceInstanceIdV1Schema } from '../../mcp/protocol2026V1.js';
 import { PluginWebhookEndpointIdV1Schema, PluginWebhookPublicUrlV1Schema } from './endpointV1.js';
 
 /** Reserved authenticated Home socket. The private operation is not part of the Action interface. */
@@ -47,11 +47,22 @@ export const ManagedPluginWebhookRequestV1Schema = lazyZodSchema(() => z.discrim
   z.strictObject({ kind: z.literal('remove'), ...githubWebhookOperands(), hookId: githubWebhookId() }),
 ]));
 export type ManagedPluginWebhookRequestV1 = z.infer<typeof ManagedPluginWebhookRequestV1Schema>;
+export const Sep3415HomeRenewalV1Schema = lazyZodSchema(() => z.strictObject({
+  url: z.url(),
+  argumentHeaders: z.record(
+    z.string().check(z.regex(MCP_2026_ARGUMENT_HEADER_NAME_PATTERN_V1)),
+    z.string().check(z.regex(/^[\x09\x20-\x7e]*$/u)),
+  ),
+}));
+export type Sep3415HomeRenewalV1 = z.infer<typeof Sep3415HomeRenewalV1Schema>;
+
 export const ManagedPluginWebhookResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('registered'), hookId: githubWebhookId() }),
-  z.strictObject({ kind: z.literal('subscribedSep3415'), subscription: McpEventsSubscribeResultSchema, requiresMachineOnlySecret: z.boolean(),
+  z.strictObject({ kind: z.literal('subscribedSep3415'), subscription: z.extend(McpEventsSubscribeResultSchema, { homeRenewal: z.optional(Sep3415HomeRenewalV1Schema) }),
+    requiresMachineOnlySecret: z.boolean(),
     homeRenewalUrl: z.optional(z.url()) }),
   z.strictObject({ kind: z.literal('removed') }),
   z.strictObject({ kind: z.literal('unavailable'), code: z.string().check(z.regex(/^[a-z][a-z0-9_]*$/u)) }),
 ]));
 export type ManagedPluginWebhookResultV1 = z.infer<typeof ManagedPluginWebhookResultV1Schema>;
+export type ManagedSep3415SubscriptionV1 = Extract<ManagedPluginWebhookResultV1, { kind: 'subscribedSep3415' }>;

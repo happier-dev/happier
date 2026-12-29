@@ -135,7 +135,7 @@ it('unsubscribes the exact SEP-3415 callback using the stored event arguments', 
         client: new Client({ name: 'fixture', version: '1.0.0' }),
         close,
         requiresMachineOnlySecret: false,
-        homeRenewalUrlFor: () => undefined,
+        homeRenewalFor: () => undefined,
         transport: { unsubscribeWebhook, listEvents: async () => ({ events: [] }), pollEvents: async () => ({ events: [] }) },
     }));
     const signal = new AbortController().signal;

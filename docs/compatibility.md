@@ -14377,6 +14377,14 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, the daemon can include the optional `homeRenewal` descriptor
+inside its managed SEP-3415 subscription grant. It carries the public endpoint
+and encoded HTTP headers derived from Plain event arguments. Configured headers
+and authentication stay on the Machine. Earlier Homes strip the descriptor from
+the RPC grant and a rolled-back Home ignores it in saved grants. Both keep
+renewal on the Machine for these events. A daemon that omits the descriptor
+retains the earlier routing behavior.
+
 In unreleased 0.3, the ACP extension fork codec can declare a minimum peer
 version for selected checkpoints and map a vendor's definite refusal. Qwen's
 bundled codec and ACP host update together. Only a peer with a compatible

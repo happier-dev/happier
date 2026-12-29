@@ -5,6 +5,7 @@ import type { FetchLike, Transport, JSONRPCMessage, JSONRPCRequest, RequestId, T
 import {
   createMcp2026HttpRequestHeadersV1,
   encodeMcp2026HttpHeaderValueV1,
+  MCP_2026_ARGUMENT_HEADER_NAME_PATTERN_V1,
   McpServerDiscoverRequestSchema,
   readMcpHttpEventStream,
 } from '@happier-dev/protocol/mcp/protocol2026V1';
@@ -34,10 +35,11 @@ function argumentHeaders(inputSchema: unknown): readonly ArgumentHeader[] | unde
     const schema = record(value);
     if (!schema) return true;
     if ('x-mcp-header' in schema) {
-      const name = schema['x-mcp-header'];
+      const annotation = schema['x-mcp-header'];
+      const name = typeof annotation === 'string' ? `Mcp-Param-${annotation}` : undefined;
       const type = schema.type;
-      if (!reachable || path.length === 0 || typeof name !== 'string'
-        || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/u.test(name)
+      if (!reachable || path.length === 0 || name === undefined
+        || !MCP_2026_ARGUMENT_HEADER_NAME_PATTERN_V1.test(name)
         || (type !== 'string' && type !== 'boolean' && type !== 'integer')
         || names.has(name.toLowerCase())) return false;
       names.add(name.toLowerCase());
@@ -61,12 +63,10 @@ const NAMED_METHODS = new Set([
   'tools/call', 'prompts/get', 'events/poll', 'events/stream', 'events/subscribe', 'events/unsubscribe',
 ]);
 
-function requestHeaders(message: JSONRPCRequest, configured: McpHttpHeaders | undefined, parameters: readonly ArgumentHeader[]): Headers {
-  const name = message.method === 'resources/read' ? message.params?.uri
-    : NAMED_METHODS.has(message.method) ? message.params?.name : undefined;
-  const headers = createMcp2026HttpRequestHeadersV1(message.method, configured, typeof name === 'string' ? name : undefined);
+function encodeArgumentHeaders(parameters: readonly ArgumentHeader[], args: unknown): Record<string, string> {
+  const headers: Record<string, string> = {};
   for (const parameter of parameters) {
-    let value: unknown = message.params?.arguments;
+    let value: unknown = args;
     for (const key of parameter.path) {
       const parent = record(value);
       value = parent && Object.hasOwn(parent, key) ? parent[key] : undefined;
@@ -74,8 +74,18 @@ function requestHeaders(message: JSONRPCRequest, configured: McpHttpHeaders | un
     if ((parameter.type === 'string' && typeof value === 'string')
       || (parameter.type === 'boolean' && typeof value === 'boolean')
       || (parameter.type === 'integer' && typeof value === 'number' && Number.isSafeInteger(value))) {
-      headers.set(`Mcp-Param-${parameter.name}`, encodeMcp2026HttpHeaderValueV1(String(value)));
+      headers[parameter.name] = encodeMcp2026HttpHeaderValueV1(String(value));
     }
+  }
+  return headers;
+}
+
+function requestHeaders(message: JSONRPCRequest, configured: McpHttpHeaders | undefined, parameters: readonly ArgumentHeader[]): Headers {
+  const name = message.method === 'resources/read' ? message.params?.uri
+    : NAMED_METHODS.has(message.method) ? message.params?.name : undefined;
+  const headers = createMcp2026HttpRequestHeadersV1(message.method, configured, typeof name === 'string' ? name : undefined);
+  for (const [header, value] of Object.entries(encodeArgumentHeaders(parameters, message.params?.arguments))) {
+    headers.set(header, value);
   }
   return headers;
 }
@@ -198,6 +208,10 @@ function createModernHttpTransport(url: URL, options: HttpOptions) {
   return {
     transport,
     eventHasArgumentHeaders: (name: string) => (eventParameters.get(name)?.length ?? 0) > 0,
+    readEventArgumentHeaders(name: string, args: unknown) {
+      const parameters = eventParameters.get(name);
+      return parameters?.length ? encodeArgumentHeaders(parameters, args) : undefined;
+    },
   };
 }
 
@@ -290,9 +304,11 @@ function createLegacyHttpTransport(url: URL, options: HttpOptions): Transport {
 export type OutboundMcpHttpTransport = OutboundMcpTransport & Readonly<{
   /** Whether the last read `events/list` asks for this event's arguments in request headers. */
   eventHasArgumentHeaders(name: string): boolean;
+  /** The encoded headers for the last listed event, or undefined if it has no annotations. */
+  readEventArgumentHeaders(name: string, args: unknown): Record<string, string> | undefined;
 }>;
 
 export function createOutboundMcpHttpTransport(url: URL, peer: OutboundMcpPeer, options: HttpOptions = {}): OutboundMcpHttpTransport {
-  const { transport, eventHasArgumentHeaders } = createModernHttpTransport(url, options);
-  return Object.assign(createOutboundMcpTransport(transport, createLegacyHttpTransport(url, options), peer), { eventHasArgumentHeaders });
+  const { transport, eventHasArgumentHeaders, readEventArgumentHeaders } = createModernHttpTransport(url, options);
+  return Object.assign(createOutboundMcpTransport(transport, createLegacyHttpTransport(url, options), peer), { eventHasArgumentHeaders, readEventArgumentHeaders });
 }

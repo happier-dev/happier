@@ -256,6 +256,7 @@ describe('outbound HTTP interoperability with the modern SDK', () => {
     const peer = await createPeer([
       { name: 'invalid_number', inputSchema: { type: 'object', properties: { value: { ...property, type: 'number' } } } },
       { name: 'invalid_name', inputSchema: { type: 'object', properties: { value: { ...property, 'x-mcp-header': 'bad name' } } } },
+      { name: 'non_ascii_header', inputSchema: { type: 'object', properties: { value: { ...property, 'x-mcp-header': 'K' } } } },
       { name: 'duplicate_header', inputSchema: { type: 'object', properties: {
         first: property, second: { ...property, 'x-mcp-header': 'region' },
       } } },

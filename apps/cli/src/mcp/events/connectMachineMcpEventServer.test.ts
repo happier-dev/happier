@@ -23,7 +23,7 @@ describe('Machine MCP event source custody', () => {
     it.each([
         ['found on this computer', { kind: 'machine' as const, machineId: 'declaring-machine', agentId: 'codex' }],
         ['typed in by its owner', undefined],
-    ])('lets Home renew a plain event of a server %s and keeps an event with routed arguments on this computer', async (_label, origin) => {
+    ])('lets Home renew a plain event of a server %s including an event with routed arguments', async (_label, origin) => {
         vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
             const body = await new Request(input, init).json() as { id: string | number; method: string };
             const complete = (result: Record<string, unknown>) => Response.json({
@@ -51,8 +51,10 @@ describe('Machine MCP event source custody', () => {
             const delivery = { callbackUrl: 'https://receiver.example.test/webhook', signingSecret: 'fixture-signing-secret' };
             await connection!.transport.subscribeWebhook!({ name: 'release.ready', arguments: { channel: 'beta' }, ...delivery });
             await connection!.transport.subscribeWebhook!({ name: 'incident.created', arguments: { region: 'eu' }, ...delivery });
-            expect(connection!.homeRenewalUrlFor('release.ready')).toBe(url);
-            expect(connection!.homeRenewalUrlFor('incident.created')).toBeUndefined();
+            expect(connection!.homeRenewalFor('release.ready', { channel: 'beta' })).toBe(url);
+            expect(connection!.homeRenewalFor('incident.created', { region: 'eu' })).toEqual({
+                url, argumentHeaders: { 'Mcp-Param-Region': 'eu' },
+            });
         } finally {
             await connection?.close();
         }

@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { McpServersSettingsV1 } from '@happier-dev/protocol';
 import { canonicalMcpOAuthResourceUrlV1 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthResourceV1';
 import { isMcpProtocol2026OrNewer, readSep3415HomeRenewalUrlV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import type { Sep3415HomeRenewalV1 } from '@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1';
 import { listMcpServerCatalogSavedSecretRefsV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { canWatchMcpServerEventsOnMachineV1, readMachineMcpServerEventsObservationV1, readMcpServerConnectionV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 
@@ -90,8 +91,11 @@ export async function connectMachineMcpEventServer(input: Readonly<{
         const homeRenewalUrl = !requiresMachineOnlySecret && config.transport === 'http' && config.url === remote.url
             && isMcpProtocol2026OrNewer(negotiated?.protocolVersion) ? readSep3415HomeRenewalUrlV1(remote.url) : undefined;
         return { client, close, transport: createMcpClientSep3415Transport(client, redaction), requiresMachineOnlySecret,
-            // Home cannot read the event list, so this computer renews an event whose arguments travel in headers.
-            homeRenewalUrlFor: (eventName: string) => negotiated?.eventHasArgumentHeaders?.(eventName) ? undefined : homeRenewalUrl };
+            homeRenewalFor(eventName: string, args: unknown): string | Sep3415HomeRenewalV1 | undefined {
+                if (!homeRenewalUrl) return undefined;
+                const argumentHeaders = negotiated?.readEventArgumentHeaders?.(eventName, args);
+                return argumentHeaders ? { url: homeRenewalUrl, argumentHeaders } : homeRenewalUrl;
+            } };
     } catch (error) {
         await close().catch(() => undefined);
         throw error;

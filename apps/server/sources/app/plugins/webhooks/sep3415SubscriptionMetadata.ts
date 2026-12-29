@@ -9,6 +9,7 @@ import {
     SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1,
     type McpEventsSubscribeResult,
 } from "@happier-dev/protocol/mcp/protocol2026V1";
+import { Sep3415HomeRenewalV1Schema, type Sep3415HomeRenewalV1 } from "@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1";
 import type { Prisma } from "@prisma/client";
 
 import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
@@ -285,6 +286,7 @@ export type Sep3415StoredSubscriptionMetadataV1 = Readonly<{
     eventName?: string;
     callbackUrl: string;
     mcpEndpointUrl?: string;
+    homeRenewal?: Sep3415HomeRenewalV1;
     inputArgs?: Readonly<Record<string, unknown>>;
     ttlMs?: number;
     expiresAt?: string;
@@ -329,6 +331,7 @@ export function readStoredSep3415SubscriptionMetadata(routingPolicy: unknown): S
         record.inputArgs && typeof record.inputArgs === "object" && !Array.isArray(record.inputArgs)
             ? (record.inputArgs as Readonly<Record<string, unknown>>)
             : undefined;
+    const homeRenewal = record.homeRenewal === undefined ? undefined : Sep3415HomeRenewalV1Schema.safeParse(record.homeRenewal);
     return {
         v: 1,
         subscriptionId: record.subscriptionId,
@@ -336,6 +339,7 @@ export function readStoredSep3415SubscriptionMetadata(routingPolicy: unknown): S
         ...(typeof record.eventName === "string" ? { eventName: record.eventName } : {}),
         callbackUrl: record.callbackUrl,
         ...(typeof record.mcpEndpointUrl === "string" ? { mcpEndpointUrl: record.mcpEndpointUrl } : {}),
+        ...(homeRenewal?.success ? { homeRenewal: homeRenewal.data } : {}),
         ...(inputArgs ? { inputArgs } : {}),
         ...(typeof record.ttlMs === "number" && Number.isFinite(record.ttlMs) && record.ttlMs > 0
             ? { ttlMs: record.ttlMs }

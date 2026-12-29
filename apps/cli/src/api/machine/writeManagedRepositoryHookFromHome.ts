@@ -100,10 +100,11 @@ export function registerManagedRepositoryHookFromHome(input: Readonly<{
                                 cursor: request.cursor,
                                 ttlMs: request.ttlMs,
                             }, signal);
-                            const homeRenewalUrl = encrypted ? undefined : connection.homeRenewalUrlFor(config.data.eventName);
-                            return subscription ? { kind: 'subscribedSep3415', subscription,
+                            const homeRenewal = encrypted ? undefined : connection.homeRenewalFor(callback.name, callback.arguments);
+                            return subscription ? { kind: 'subscribedSep3415',
+                                subscription: typeof homeRenewal === 'object' ? { ...subscription, homeRenewal } : subscription,
                                 requiresMachineOnlySecret: encrypted || connection.requiresMachineOnlySecret,
-                                ...(homeRenewalUrl ? { homeRenewalUrl } : {}) } : unavailable;
+                                ...(typeof homeRenewal === 'string' ? { homeRenewalUrl: homeRenewal } : {}) } : unavailable;
                         } finally {
                             await connection.close().catch(() => logger.debug('MCP webhook connection cleanup failed'));
                         }
