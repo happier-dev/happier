@@ -50,6 +50,11 @@
       "types": "./dist/agents/index.d.ts",
       "default": "./dist/agents/index.js"
     },
+    "./agents/claude-argv": {
+      "happier-source": "./src/agents/claude-argv/index.ts",
+      "types": "./dist/agents/claude-argv/index.d.ts",
+      "default": "./dist/agents/claude-argv/index.js"
+    },
     "./agents/runtime": {
       "happier-source": "./src/agents/runtime/index.ts",
       "types": "./dist/agents/runtime/index.d.ts",
@@ -266,6 +271,11 @@
       "types": "./dist/scm/hosting/runtime/index.d.ts",
       "default": "./dist/scm/hosting/runtime/index.js"
     },
+    "./scm/remote-identity": {
+      "happier-source": "./src/scm/remote-identity/index.ts",
+      "types": "./dist/scm/remote-identity/index.d.ts",
+      "default": "./dist/scm/remote-identity/index.js"
+    },
     "./secrets": {
       "happier-source": "./src/secrets/index.ts",
       "types": "./dist/secrets/index.d.ts",
@@ -285,6 +295,11 @@
       "happier-source": "./src/sessions/file-stores/index.ts",
       "types": "./dist/sessions/file-stores/index.d.ts",
       "default": "./dist/sessions/file-stores/index.js"
+    },
+    "./sessions/file-stores/identity": {
+      "happier-source": "./src/sessions/file-stores/identity/index.ts",
+      "types": "./dist/sessions/file-stores/identity/index.d.ts",
+      "default": "./dist/sessions/file-stores/identity/index.js"
     },
     "./sessions/subagents": {
       "happier-source": "./src/sessions/subagents/index.ts",

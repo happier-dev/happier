@@ -3,7 +3,7 @@ import { afterEach, expect, it } from 'vitest';
 import { configuration } from '@/configuration';
 import { formatCliActionFailureText, normalizeActionExecuteResult } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import { deliverExternalActionRequest } from './externalActionExecutionAuthorization';
-import { formatOfflineActionMachineMessage } from './machine/resolveCurrentAccountMachineTarget';
+import { formatOfflineActionMachineMessage } from './machine/formatOfflineActionMachineMessage';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 const originalBudget = configuration.sessionControlHttpTimeoutMs;

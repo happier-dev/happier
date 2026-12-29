@@ -6,10 +6,9 @@ import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, verifyAccountMlDsa65 } from '../cryp
 import { AccountPqEnrollmentFactsV1Schema, AccountPqEnrollmentKeyFieldsV1Schema, type AccountPqEnrollmentV1 } from '../crypto/accountPqEnrollmentSchemasV1.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
-import { PasswordWrappedRecoverySecretV2Schema, type PasswordWrappedRecoverySecretV2 } from './accountPasswordCredential.js';
+import { PasswordDerivedAuthenticationKeyV1Schema, PasswordWrappedRecoverySecretV2Schema, type PasswordWrappedRecoverySecretV2 } from './accountPasswordCredential.js';
 import { isAccountRecoveryHistoryCapsuleV1Length } from './recoveryHistoryFormatV1.js';
 import { KeyChallengeV2IssueResponseSchema, type KeyChallengeContinuationV1 } from './keyChallenge.js';
-import { NativeEmailPasswordUnlockRequestV1Schema } from './nativeAuthEmailRoutes.js';
 
 export const ACCOUNT_RECOVERY_HISTORY_PATH_V1 = '/v1/account/encryption/recovery/history';
 export const ACCOUNT_RECOVERY_ROTATION_PATH_V1 = '/v1/account/encryption/recovery/rotation';
@@ -62,7 +61,7 @@ export const AccountRecoveryRotationRequestV1Schema = lazyZodSchema(() => z.disc
     z.strictObject({
         operation: z.literal('challenge'),
         facts: AccountRecoveryRotationFactsV1Schema,
-        passwordAuthKey: z.optional(NativeEmailPasswordUnlockRequestV1Schema.shape.authKey),
+        passwordAuthKey: z.optional(PasswordDerivedAuthenticationKeyV1Schema),
     }),
     z.strictObject({
         operation: z.literal('commit'),

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createRetainedExecutionRunTranscriptAppender } from '@/daemon/executionRunRegistry';
 import { logger } from '@/ui/logger';
 import { readExecutionRunErrorCode } from './errors';
-import { prepareAcpTranscriptDispatch, type TranscriptDispatchToolMaps } from '@/api/session/outbound/transcriptDispatch';
+import { prepareAcpTranscriptDispatch, type TranscriptDispatchToolMaps } from '@/api/session/outbound/prepareAcpTranscriptDispatch';
 import { resolveAcpSessionMessageRole } from '@/api/session/messageRole';
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';

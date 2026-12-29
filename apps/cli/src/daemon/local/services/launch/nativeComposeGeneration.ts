@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { nativeComposeContainerDnsName } from './nativeComposeDnsName';
 import type { DeploymentImageV1 } from '@happier-dev/deployments/contracts/v1';
@@ -8,6 +9,11 @@ const record = (value: unknown): value is Record<string, unknown> => value !== n
 const refuse = (reason: string): never => { throw new PluginError({ code: 'native_failed',
     message: 'Native Compose operation could not be completed', details: { reason } }); };
 type Container = Record<string, unknown> & { Id: string; RestartCount: number };
+
+/** The physical start-first generation name is shared with cold observation. */
+export function resolveNativeComposeCandidateProjectName(admissionProjectName: string, deploymentId: string): string {
+    return `happier-g-${createHash('sha256').update(JSON.stringify([admissionProjectName, deploymentId])).digest('hex')}`;
+}
 
 /** Compose run containers are inventory members apart from the regular service replicas. */
 export function isNativeComposeOneOff(labels: Readonly<Record<string, unknown>>): boolean {

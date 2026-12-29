@@ -304,10 +304,6 @@ export function formatOfflineSessionResumeMessage(offlineMachine: string): strin
   return `${offlineMachine}. Nothing was started. Try again when it is on.`;
 }
 
-export function formatOfflineActionMachineMessage(name?: string): string {
-  return `${name ?? 'The computer'} isn’t answering. Try again once it’s back online.`;
-}
-
 /** The Home census shared by Account administration and saved watcher selection. */
 export async function readCurrentAccountPluginMaterializations(params: Readonly<{
   token: string; pluginId: string; serverHttpBaseUrl?: string; authorization?: ExternalActionExecutionAuthorizationV1;

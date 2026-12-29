@@ -37,9 +37,12 @@ const SYMBOL_KINDS = new Set(['type', 'value']);
 const LEAF_ENTRY_BARRELS = new Map([
   ['./actions/external-action-limits', './actions'],
   ['./actions/input-hints', './actions'],
+  ['./agents/claude-argv', './agents'],
   ['./database/operation-results', './database'],
   ['./database/statement-table', './database'],
   ['./database/value-draft', './database'],
+  ['./scm/remote-identity', './scm'],
+  ['./sessions/file-stores/identity', './sessions/file-stores'],
   ['./ui/icon-tokens', './ui'],
   ['./ui/media', './ui'],
   ['./ui/theme-surfaces', './ui'],

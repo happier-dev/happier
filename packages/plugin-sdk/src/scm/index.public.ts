@@ -192,7 +192,7 @@ export { normalizeScmRemoteRequest } from './projections.js';
 export { normalizeScmRemoteUrl } from './projections.js';
 export { normalizeScmOperationOutcome } from './projections.js';
 export { sameScmHostingRepositoryIdentity } from './projections.js';
-export { parseScmRemoteUrl } from './projections.js';
+export { parseScmRemoteUrl } from './remoteUrl.js';
 export { resolveScmScopedChangedPaths } from './projections.js';
 export { stripTrailingSlash } from './projections.js';
 export { ScmComparisonSourceSchema, ScmComparisonSourceProtocolSchema, ScmComparisonSchema } from './projections.js';

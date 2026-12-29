@@ -60,6 +60,12 @@
       "import": "./dist/machines/managed/nativeObservationWait.js",
       "default": "./dist/machines/managed/nativeObservationWait.js"
     },
+    "./machines/managed/setupApply": {
+      "happier-source": "./src/machines/managed/setupApply.ts",
+      "types": "./dist/machines/managed/setupApply.d.ts",
+      "import": "./dist/machines/managed/setupApply.js",
+      "default": "./dist/machines/managed/setupApply.js"
+    },
     "./machines/managed/presetPreparation": {
       "happier-source": "./src/machines/managed/presetPreparation.ts",
       "types": "./dist/machines/managed/presetPreparation.d.ts",

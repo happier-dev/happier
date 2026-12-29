@@ -12,7 +12,7 @@ import { logger } from '@/ui/logger';
 import { readInstalledInfrastructureServices } from '@/daemon/local/services/launch/installedInfrastructureObservation';
 import { observeInstalledInfrastructureDeclarationChanges } from '@/daemon/local/services/launch/installedInfrastructureDeclarationChanges';
 import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
-import { attachInfrastructureServiceHealthNotices } from '@/deployments/deploymentServiceHealthNotices';
+import type { attachInfrastructureServiceHealthNotices } from '@/deployments/deploymentServiceHealthNotices';
 
 /** One ApiMachine façade lifetime; observation custody and pending dedupe remain
  * in the incumbent semanticEntries owner, not in this lifecycle binding. */
@@ -98,6 +98,8 @@ export function createApiMachineServicesBinding(input: Readonly<{
                 const target = { serverId, machineId: input.machineId };
                 const owner = lease.registry.projectManagedServices;
                 if (input.readInstalledRuntime && infrastructureNoticeOwner !== owner) {
+                    const { attachInfrastructureServiceHealthNotices } = await import('@/deployments/deploymentServiceHealthNotices');
+                    if (lifetime.signal.aborted) return;
                     infrastructureNoticeSubscription?.dispose();
                     infrastructureNoticeOwner = owner;
                     infrastructureNoticeSubscription = attachInfrastructureServiceHealthNotices({ owner, target, signal: lifetime.signal,

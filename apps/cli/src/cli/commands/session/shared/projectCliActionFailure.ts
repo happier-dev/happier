@@ -12,7 +12,7 @@ import {
   type ActionFailureCauseV1,
 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1 } from '@happier-dev/protocol/home/governance/accounts';
-import { HomeMtlsMappingReviewV1Schema } from '@happier-dev/protocol/home/governance/settings';
+import { HomeMtlsMappingReviewV1Schema } from '@happier-dev/protocol/home/governance/mtlsMappingReviewV1';
 import { isDeploymentTelemetryNotSetUpV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { readDeploymentInstallationReplacementRefusalV1, readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { SESSION_MODEL_CHOICE_BY_OWNER_MESSAGE_V1, SESSION_MODEL_CHOICE_BY_OWNER_V1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
@@ -20,7 +20,7 @@ import { ActionInputIssueSchema } from '@happier-dev/protocol/actions/executor/a
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
-import { formatOfflineActionMachineMessage } from '@/api/machine/resolveCurrentAccountMachineTarget';
+import { formatOfflineActionMachineMessage } from '@/api/machine/formatOfflineActionMachineMessage';
 import { MACHINE_MANAGE_REQUIRED, MACHINE_MANAGE_REQUIRED_MESSAGE } from '@happier-dev/protocol/machines/machineAccessV1';
 import { CONCURRENT_COMPUTER_LIMIT_REACHED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { managedWakeFailureEnglish, readManagedWakeFailureCopyKind } from '@happier-dev/protocol/machines/managed/managedWakeFailureCopy';

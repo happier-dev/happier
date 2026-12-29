@@ -14,7 +14,7 @@ import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { readSQLiteRuntimeAvailabilityV1 } from '@happier-dev/deployments';
 import type { ManagedServiceNativeObservationV1 } from '@happier-dev/plugin-sdk/managed-services';
 import { tmpdir } from 'node:os';
-import { nativeComposeContainerDnsName } from './nativeComposeDnsName';
+import { projectNativeComposeContainers, type NativeComposeContainer as Container } from './nativeComposeContainerInventory';
 import type { NativeComposeConfigurationMatcher } from './nativeComposeConfiguration';
 import { createHash } from 'node:crypto';
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
@@ -47,7 +47,7 @@ import { assertNativeComposeSharedDataPaths, createNativeComposeIncumbentBindRea
     type NativeComposeSharedDataInput, type NativeComposeSharedDataPlan } from './nativeComposeSharedData';
 import { isDeploymentSourceUnchangedManifestInput, readDeploymentSourceNativeOriginForHost } from '@/deployments/targets/ownServer/exactCommitRelease';
 import { NATIVE_COMPOSE_BINDING_LOOKUP, readNativeComposeEngine, readNativeComposeProjectContainers, assertNativeComposeAvailable, retainNativeDockerContainerRemoval, type NativeComposeEngineFacts } from './nativeComposeEngine';
-import { createNativeComposeGenerationProof, isNativeComposeOneOff, nativeComposeCompletedServices } from './nativeComposeGeneration';
+import { createNativeComposeGenerationProof, isNativeComposeOneOff, nativeComposeCompletedServices, resolveNativeComposeCandidateProjectName } from './nativeComposeGeneration';
 import { createNativeCaddyAdminExchange, observeNativeCaddyContainer } from '@happier-dev/cli-common/machineSetup';
 import { renewNativeCaddyLocalCopies } from '@/machines/reachability/nativeCaddyRoutes';
 import { createNativeComposeCopyController, openNativeComposeCopyFacts, type NativeComposeCopyRule } from './nativeComposeAutomaticCopies';
@@ -79,6 +79,8 @@ import { isFirstPartyNativeMysqlImage } from './nativeMysqlImage';
 export type { NativeResticCommandInput } from './nativeResticCommand';
 import { activateNativeComposeStartFirst, assertNativeComposeStartFirstConfiguration, readNativeComposeEndpointCopiesRefusal, type NativeComposeRoutingGeneration, type NativeComposeStartFirstInput,
     type NativeComposeStartFirstResult, type NativeComposeStartFirstRoutes } from './nativeComposeStartFirst';
+export { projectNativeComposeContainers } from './nativeComposeContainerInventory';
+export { resolveNativeComposeCandidateProjectName } from './nativeComposeGeneration';
 export type { NativeComposeRoutingGeneration, NativeComposeStartFirstRoutes, NativeComposeStartFirstInput,
     NativeComposeStartFirstResult, NativeComposeRouteSwitchResult } from './nativeComposeStartFirst';
 export { executeAdmittedServiceCommand, admitServiceCommandStreamForHost } from './serviceCommand';
@@ -254,13 +256,6 @@ export type NativeComposeEnvironmentProject = Readonly<{
     dispose(): Promise<void>;
 }>;
 
-type Container = ProjectNativeContainerObservation & Readonly<{
-    replica?: number;
-    cpuLimit?: number;
-    state: string; health: string; ports: Readonly<Record<string, unknown>>; workingDirectory?: string;
-    startedAtMs?: number; healthSince?: number; oneOff?: true;
-    configurationDetails?: NonNullable<ProjectNativeRuntimeFacts['configurationDetails']>[number];
-}>;
 const unknown: ManagedServiceNativeObservationV1 = { phase: 'unknown', readiness: 'not_reported', endpoint: null };
 const stopped: ManagedServiceNativeObservationV1 = { phase: 'stopped', readiness: 'not_reported', endpoint: null };
 
@@ -424,55 +419,6 @@ export function readNativeComposeAccountingBatches(captures: readonly NativeComp
             return capture.finish(sample ?? undefined, sampledAt);
         })] as const);
     }));
-}
-
-/** Docker 29.9 inspect arrays retain immutable IDs even after the Compose YAML is removed. */
-export function projectNativeComposeContainers(value: unknown, project?: string): readonly Container[] | null {
-    if (!Array.isArray(value)) return null;
-    const result: Container[] = [];
-    for (const item of value) {
-        if (!record(item) || typeof item.Id !== 'string' || !/^[a-f0-9]{64}$/u.test(item.Id)
-            || !record(item.Config) || !record(item.Config.Labels)
-            || typeof item.Config.Labels['com.docker.compose.project'] !== 'string'
-            || !item.Config.Labels['com.docker.compose.project']
-            || project !== undefined && item.Config.Labels['com.docker.compose.project'] !== project
-            || typeof item.Config.Labels['com.docker.compose.service'] !== 'string'
-            || !record(item.State) || typeof item.State.Status !== 'string'
-            || !record(item.NetworkSettings) || item.NetworkSettings.Ports !== null && !record(item.NetworkSettings.Ports)) return null;
-        if (item.State.Health !== undefined && (!record(item.State.Health) || typeof item.State.Health.Status !== 'string')) return null;
-        const host = record(item.HostConfig) ? item.HostConfig : {};
-        const policy = record(host.RestartPolicy) ? host.RestartPolicy : undefined;
-        const cpuLimit = typeof host.NanoCpus === 'number' && host.NanoCpus > 0 ? host.NanoCpus / 1e9
-            : typeof host.CpuQuota === 'number' && host.CpuQuota > 0 && typeof host.CpuPeriod === 'number' && host.CpuPeriod > 0
-                ? host.CpuQuota / host.CpuPeriod : undefined;
-        const startedAtMs = typeof item.State.StartedAt === 'string' ? Date.parse(item.State.StartedAt) : NaN;
-        const healthSince = record(item.State.Health) ? item.State.Health.Since : undefined;
-        const configurationMatches = typeof item.configurationMatches === 'boolean' ? item.configurationMatches : undefined;
-        const networkNames = record(item.NetworkSettings.Networks) ? Object.keys(item.NetworkSettings.Networks) : undefined;
-        const number = item.Config.Labels['com.docker.compose.container-number'];
-        const replica = typeof number === 'string' && /^[1-9]\d*$/u.test(number) ? Number(number) : NaN;
-        const nativeImageId = typeof item.Image === 'string' && /^sha256:[a-f0-9]{64}$/u.test(item.Image) ? item.Image : undefined;
-        result.push({ ...(cpuLimit === undefined ? {} : { cpuLimit }),
-            ...(configurationMatches === undefined ? {} : { configurationMatches }), id: item.Id,
-            ...(item.configurationDetails ? { configurationDetails: item.configurationDetails as NonNullable<ProjectNativeRuntimeFacts['configurationDetails']>[number] } : {}),
-            composeProject: item.Config.Labels['com.docker.compose.project'], service: item.Config.Labels['com.docker.compose.service'], state: item.State.Status,
-            ...(isNativeComposeOneOff(item.Config.Labels) ? { oneOff: true } : Number.isSafeInteger(replica) ? { replica } : {}),
-            ...(Number.isSafeInteger(startedAtMs) && startedAtMs > 0 && item.State.Status === 'running' ? { startedAtMs } : {}),
-            ...(typeof healthSince === 'number' && Number.isSafeInteger(healthSince) && healthSince > 0 ? { healthSince } : {}),
-            ...(typeof item.Name === 'string' && item.Name.startsWith('/') && item.Name.length > 1
-                ? { containerName: nativeComposeContainerDnsName(item.Id, item.Name.slice(1)) } : {}),
-            ...(networkNames ? { networkNames } : {}),
-            ...(typeof item.Config.Labels['com.docker.compose.project.working_dir'] === 'string'
-                ? { workingDirectory: item.Config.Labels['com.docker.compose.project.working_dir'] } : {}),
-            ...(nativeImageId ? { nativeImageId } : {}),
-            ...(typeof item.State.Pid === 'number' && Number.isSafeInteger(item.State.Pid) && item.State.Pid > 0 ? { pid: item.State.Pid } : {}),
-            ...(typeof item.RestartCount === 'number' && Number.isSafeInteger(item.RestartCount) && item.RestartCount >= 0 ? { restartCount: item.RestartCount } : {}),
-            ...(policy && typeof policy.Name === 'string' ? { restartPolicy: { name: policy.Name,
-                ...(typeof policy.MaximumRetryCount === 'number' && Number.isSafeInteger(policy.MaximumRetryCount) && policy.MaximumRetryCount >= 0
-                    ? { maximumRetryCount: policy.MaximumRetryCount } : {}) } } : {}),
-            health: record(item.State.Health) ? String(item.State.Health.Status) : '', ports: item.NetworkSettings.Ports ?? {} });
-    }
-    return new Set(result.map(item => item.id)).size === result.length ? result : null;
 }
 
 function containers(stdout: string, project?: string): readonly Container[] | null {
@@ -1129,11 +1075,6 @@ function nativeModel(stdout: string): Record<string, unknown> {
     }
     if (!record(value) || !record(value.services)) return nativeRefusal('native_compose_configuration_invalid');
     return value;
-}
-
-/** The physical start-first generation name is shared with cold observation. */
-export function resolveNativeComposeCandidateProjectName(admissionProjectName: string, deploymentId: string): string {
-    return `happier-g-${createHash('sha256').update(JSON.stringify([admissionProjectName, deploymentId])).digest('hex')}`;
 }
 
 function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInput, 'envPort'>

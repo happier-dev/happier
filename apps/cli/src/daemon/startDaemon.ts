@@ -227,7 +227,7 @@ import type { startDaemonSessionControlRuntime as StartDaemonSessionControlRunti
 import { prepareDaemonBootstrapContext } from './startup/prepareDaemonBootstrapContext';
 import { clearDaemonRegistryConfigsAfterLock } from '@/deployments/secrets/environmentRegistryConfig';
 import { createDaemonMachineBootstrapRuntime } from './startup/createDaemonMachineBootstrapRuntime';
-import { LOCAL_SERVICE_PUBLIC_PREVIEW_REVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
+import { LOCAL_SERVICE_PUBLIC_PREVIEW_REVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { listOwnServerTemporaryDomainRoutesForHost } from '@/deployments/targets/ownServer/ownServerTemporaryDomainRoutes';
 import type { LocalServicePublicPreviewRoutes } from './local/services/public/routes';
 import type { createProductionDaemonWorkflowRuntime } from './workflows/daemonRuntime';

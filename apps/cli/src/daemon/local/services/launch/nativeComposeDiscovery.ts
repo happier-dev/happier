@@ -1,4 +1,6 @@
-import { projectNativeComposeContainers, resolveNativeComposeCandidateProjectName, type NativeComposeActivatedServiceFacts } from './nativeComposeLifecycle';
+import type { NativeComposeActivatedServiceFacts } from './nativeComposeLifecycle';
+import { projectNativeComposeContainers } from './nativeComposeContainerInventory';
+import { resolveNativeComposeCandidateProjectName } from './nativeComposeGeneration';
 import { projectNativeComposeReview } from '@/workspaces/projectSetup/nativeComposeReview';
 import { isNativeDefinitionRecord as record } from '@/workspaces/projectSetup/nativePackageScripts';
 import { readNativeComposePorts } from './nativeComposePorts';
