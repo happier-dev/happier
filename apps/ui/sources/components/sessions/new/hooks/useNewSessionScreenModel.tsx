@@ -45,6 +45,7 @@ import { NEW_SESSION_CAPABILITY_PROBE_TIMEOUT_MS } from '@/components/sessions/n
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { useAuthoringMemoryField } from '@/sync/domains/state/storage';
 import { useHomeAiLaunchProfileCatalog } from '@/sync/store/useAiLaunchProfiles';
+import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { useSessionCollaborationAvailabilityState } from '@/hooks/session/useSessionCollaborationAvailability';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { readPresentedMachineIsolationPolicy } from '@/sync/domains/machines/machineIsolationPolicy';
@@ -415,7 +416,7 @@ import {
     presentMaterializedTemporaryComputerSessionAndContinueSettlement,
     settlePersistedMaterializedTemporaryComputerSession,
 } from '@/components/sessions/new/navigation/settleMaterializedTemporaryComputerSession';
-import { resolveAgentSessionStartBlockLine } from '@/components/machines/agents/agentSessionStartBlockLine';
+import { resolveAgentSessionStartBlockLine, type AgentSessionStartBlockLine } from '@/components/machines/agents/agentSessionStartBlockLine';
 import { useStartInstallsAgent } from '@/components/machines/agents/useStartInstallsAgent';
 import { describeInlineMachineAgentStartRefusal } from '@/components/machines/agents/presentMachineAgentStartRefusal';
 import { getMachineSentenceName, readMachineNameBesideOwner } from '@/utils/sessions/machineDisplayNames';
@@ -5127,7 +5128,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         handOffLaunchToBackground,
         providerLaunchError,
         agentLaunchRefusal,
-        startFailureLine,
+        startFailureLine: actionStartFailureLine,
         profileLaunchFailure,
         retryProviderLaunch,
         useOwnAccountForThisStart,
@@ -5553,6 +5554,27 @@ export function useNewSessionScreenModel(input?: Readonly<{
         // A computer made for this draft joins without changing what a Send asks for, yet the draft must remember it.
         draftChangeKey: `${launchIntentSignature}\u0000${automationDraftChangeKey}\u0000${placementForPersistence.selectedMachineId ?? ''}`,
     });
+
+    const failedProgram = profileLaunchFailure?.missingProgram;
+    const failedPresetId = failedProgram ? profileLaunchFailure?.profileId : undefined;
+    const failedPreset = failedPresetId ? profiles.find(profile => profile.id === failedPresetId) : undefined;
+    // Only the Account's inline Presets carry environment values. Shared Artifact Presets carry requirements.
+    const ownsFailedPreset = Boolean(accountSettingsScope && failedPreset && !failedPreset.artifactId
+        && !failedPreset.shared && !isEmbedWindowContext());
+    const startFailureLine = React.useMemo((): AgentSessionStartBlockLine | null => {
+        if (!failedProgram || !profileLaunchFailure) return actionStartFailureLine;
+        const programVariable = ownsFailedPreset
+            ? failedPreset?.environmentVariables.findLast(variable => variable.name === failedProgram.envKey) : undefined;
+        const path = programVariable?.isSecret ? undefined : programVariable?.value;
+        return {
+            text: path && failedPreset
+                ? t('newSession.startPresetProgramMissing', { presetName: failedPreset.name, path }) : profileLaunchFailure.message,
+            wrapText: true,
+            ...(ownsFailedPreset ? { action: { label: t('profiles.actions.editProfile'), testID: 'new-session-start-failure-edit-preset',
+                onPress: () => openProfileEdit({ profileId: profileLaunchFailure.profileId }) }, secondaryAction: failedProgram.details }
+                : { action: failedProgram.details }),
+        };
+    }, [actionStartFailureLine, failedPreset, failedProgram, openProfileEdit, ownsFailedPreset, profileLaunchFailure]);
 
     const requesterDisclosure = React.useMemo(() => targetAccountScopeResolution.kind === 'bound' && selectedMachine?.access
         && selectedMachine.access.custodian.accountId !== targetAccountScopeResolution.scope.accountId

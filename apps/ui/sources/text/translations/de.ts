@@ -9441,6 +9441,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         startSecretLinkedToVault: ({ name }: { name: string }) => `${name} ist mit einem Tresor verknüpft, der auf diesem Computer nicht gelesen werden kann. Speichere den Wert selbst unter Secrets oder starte auf einem anderen eigenen Computer.`,
         startSecretNotShareable: ({ name }: { name: string }) => `Das gespeicherte Secret für ${name} kann nicht an diesen Computer gesendet werden. Speichere unter Secrets ein eigenes Secret als geteilt und wähle es dann aus.`,
         startSecretUnavailable: ({ name }: { name: string }) => `Das gespeicherte Secret für ${name} ist nicht verfügbar. Wähle ein anderes und starte erneut.`,
+        startPresetProgramMissing: ({ presetName, path }: { presetName: string; path?: string }) =>
+          path ? `Der Programmpfad ${path} in der Vorlage „${presetName}“ existiert nicht.` : `Der Programmpfad in der Vorlage „${presetName}“ existiert nicht.`,
         startPresetSecretMissing: ({ presetName, requirementName }: { presetName: string; requirementName: string }) => `Wähle in der Vorlage „${presetName}“ ein gespeichertes Secret für ${requirementName} aus und starte erneut.`,
         startPresetAccountsConflict: 'Dieses Preset nennt zwei Konten für einen Agenten, der immer nur eines nutzt. Behalte im Preset eines davon.',
         startRoleUnavailable: 'Diese Rolle ist nicht mehr verfügbar. Wähle unter „Starten als“ eine andere.',

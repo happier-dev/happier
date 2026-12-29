@@ -9371,6 +9371,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     startSecretLinkedToVault: ({ name }: { name: string }) => `${name} jest powiązany z sejfem, którego nie można odczytać na tym komputerze. Zapisz samą wartość w Sekretach albo uruchom na innym swoim komputerze.`,
     startSecretNotShareable: ({ name }: { name: string }) => `Zapisanego sekretu dla ${name} nie można wysłać na ten komputer. W sekcji Sekrety zapisz własny sekret jako udostępniony i wybierz go.`,
     startSecretUnavailable: ({ name }: { name: string }) => `Zapisany sekret dla ${name} jest niedostępny. Wybierz inny i uruchom ponownie.`,
+    startPresetProgramMissing: ({ presetName, path }: { presetName: string; path?: string }) =>
+      path ? `Ścieżka ${path} do programu w szablonie „${presetName}” nie istnieje.` : `Ścieżka do programu w szablonie „${presetName}” nie istnieje.`,
     startPresetSecretMissing: ({ presetName, requirementName }: { presetName: string; requirementName: string }) => `Wybierz zapisany sekret dla ${requirementName} w szablonie „${presetName}”, a potem uruchom ponownie.`,
     startPresetAccountsConflict: 'Ten preset wskazuje dwa konta dla agenta, który używa jednego naraz. Zostaw w presecie jedno z nich.',
     startRoleUnavailable: 'Ta rola nie jest już dostępna. Wybierz inną w sekcji Uruchom jako.',

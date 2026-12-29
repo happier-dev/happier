@@ -7,6 +7,7 @@ import {
 } from '@happier-dev/agents/agent-ids';
 import {
   getAgentCliBinaryNamesForRuntime,
+  resolveAgentCliOverrideEnvKey,
   type AgentCliRuntimeSpec,
   type AgentCliInstallPlatform,
   type AgentCliManagedInstallSpec,
@@ -23,6 +24,7 @@ import { resolveManagedPackageBin } from './managedPackageBin.js';
 import { readChosenAgentProgram, type AgentProgramPathSetting } from './chosenAgentProgram.js';
 
 export * from './chosenAgentProgram.js';
+export { resolveAgentCliOverrideEnvKey } from '@happier-dev/agents/cli/runtime';
 
 export type AgentCliResolutionSource = 'override' | 'system' | 'managed';
 
@@ -140,11 +142,6 @@ export function resolveAgentCliManagedCommandRelativePathForRuntime(
     throw new Error(`Agent ${runtimeSpec.id} does not define a managed CLI install path`);
   }
   return join('bin', resolveManagedCommandBasename(managedInstall, platform));
-}
-
-export function resolveAgentCliOverrideEnvKey(agentId: string): string {
-  const normalized = agentId.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').toUpperCase();
-  return `HAPPIER_${normalized || agentId.toUpperCase()}_PATH`;
 }
 
 /** The one program choice that replaces the search: the Agent's own setting, then its environment variable. */

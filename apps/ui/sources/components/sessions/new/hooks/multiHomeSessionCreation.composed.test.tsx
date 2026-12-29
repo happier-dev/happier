@@ -90,8 +90,16 @@ const routeBoundary = vi.hoisted(() => ({
     setPickerOptions: undefined as ((options: Record<string, unknown>) => void) | undefined,
 }));
 
-vi.mock('@/text', async () => createTextModuleMock({ translate: (key, params) => key === 'errors.errorWithCode'
-    ? `${key}:${String(params?.code ?? '')}:${String(params?.message ?? '')}` : key }));
+vi.mock('@/text', async () => {
+    const { en } = await import('@/text/translations/en');
+    return createTextModuleMock({ translate: (key, params) => {
+        if (key === 'newSession.startPresetProgramMissing') return en.newSession.startPresetProgramMissing({
+            presetName: String(params?.presetName ?? ''), path: typeof params?.path === 'string' ? params.path : undefined,
+        });
+        return key === 'errors.errorWithCode'
+            ? `${key}:${String(params?.code ?? '')}:${String(params?.message ?? '')}` : key;
+    } });
+});
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     return createModalModuleMock({ spies: {
@@ -5996,6 +6004,72 @@ describe('multi-Home Session creation composition', () => {
             // The Preset's "no folder" isn't saved as the person's own choice.
             expect(readNewSessionDraftFromRepository({ scope, draftId })?.directoryKind).toBeUndefined();
         } finally { await hook.unmount(); }
+    });
+
+    it('shows the missing program from your Preset at the failed Send and opens that Preset', async () => {
+        const { AgentInput } = await import('@/components/sessions/agentInput');
+        const { NewSessionScreen } = await import('../NewSessionScreen');
+        const { writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } = await import('@happier-dev/protocol/profiles/v2/schema');
+        const { PROFILE_ROWS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, ProfileRowsListResponseV1Schema } = await import('@happier-dev/protocol/profiles/profileRecordV1');
+        const { refreshProfileCatalog } = await import('@/sync/engine/settings/profileCatalogEngine');
+        const { createProfileCatalogHttpResponse } = await import('./newSessionScreenModelTestHelpers');
+        const missingProgram = '/workspace/tools/missing-codex';
+        const preset = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'my-program', name: 'My program',
+            extraEnvironmentVariables: [{ name: 'HAPPIER_CODEX_PATH', value: missingProgram }], createdAt: 1, updatedAt: 1 });
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+        const rows = (path: string) => createProfileCatalogHttpResponse(path, { profiles: [preset], profileEnabledById: {} });
+        sessionHttpBoundary = async (url, init) => {
+            const { pathname, search } = new URL(url);
+            if (pathname.startsWith('/v1/artifacts')) return artifacts.handle(`${pathname}${search}`, init);
+            if (pathname !== PROFILE_RECORD_READ_ROUTE_V1) return rows(pathname) ?? coreHttp(pathname);
+            const listed = ProfileRowsListResponseV1Schema.parse(await rows(PROFILE_ROWS_ROUTE_V1)!.json());
+            return Response.json({ row: { status: 'present', revision: 1, content: listed.rows[0]!.content }, transferControl: listed.transferControl });
+        };
+        accountHttpSettings = { useEnhancedSessionWizard: false };
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('missing-preset-program', { applyConnectionManager: true }));
+        await arrangeProductionCreateBoundary({ activeServerId: homeAScopeId, targetServerId: homeAScopeId });
+        const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+        const draftId = crypto.randomUUID();
+        routeBoundary.params = { draftId, machineId: 'machine-b', directory: '/workspace/project', spawnServerId: scope.serverId,
+            draftServerId: scope.serverId, draftAccountId: scope.accountId };
+        writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
+            input: 'Keep this draft', selectedMachineId: 'machine-b', selectedPath: '/workspace/project', targetServerId: scope.serverId,
+            selectedProfileId: preset.id, selectedSecretId: null, agentType: 'codex', permissionMode: 'default',
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            acpSessionModeId: null, updatedAt: 1, entryIntent: 'session',
+        } });
+        await act(async () => refreshProfileCatalog(scope));
+        socketBoundary.result = { type: 'error', code: 'spawn_failed', retryable: false, launchError: {
+            kind: 'launch_error', code: 'profile_launch_unavailable', message: "The program path in Preset My program doesn't exist",
+            profileRefusal: { profileId: preset.id, reason: 'profile_program_path_missing' },
+        } };
+        const screen = await renderScreen(<InjectedAuthProvider credentials={{ token: homeAToken }}>
+            <NewSessionScreen presentation="screen" />
+        </InjectedAuthProvider>);
+        try {
+            const send = 'new-session-composer-send';
+            await vi.waitFor(() => expect(screen.findHostByTestId(send)?.props.accessibilityState?.disabled).toBe(false));
+            await screen.pressByTestIdAsync(send);
+            await vi.waitFor(() => expect(sessionSpawnCalls()).toHaveLength(1));
+            const statusText = () => {
+                const status = screen.findHostByTestId('agent-input-connection-status-text');
+                return status ? screen.getTextContent(status) : '';
+            };
+            await vi.waitFor(() => expect(statusText()).toContain(missingProgram));
+            expect(statusText()).toContain(preset.name);
+            expect(statusText()).not.toContain('profile_program_path_missing');
+            expect(statusText()).not.toContain('new-session-attempt-');
+            expect(composerText(screen.findByType(AgentInput))).toBe('Keep this draft');
+            await screen.pressByTestIdAsync('new-session-start-failure-details');
+            expect(modalBoundary.alert).toHaveBeenCalledWith('approvals.technicalDetails',
+                expect.stringContaining('profile_program_path_missing'));
+            await screen.pressByTestIdAsync('new-session-start-failure-edit-preset');
+            expect(routeBoundary.push).toHaveBeenCalledWith(expect.objectContaining({
+                pathname: '/new/pick/profile-edit', params: expect.objectContaining({ profileId: preset.id, draftId }),
+            }));
+        } finally { await screen.unmount(); }
     });
 
     describe('the worktree of a new Session', () => {

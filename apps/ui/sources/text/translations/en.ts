@@ -9893,6 +9893,8 @@ const enNewSession = {
   startSecretLinkedToVault: ({ name }: { name: string }) => `${name} is linked to a vault, which can’t be read on this computer. Save the value itself in Secrets, or start on another computer of your own.`,
   startSecretNotShareable: ({ name }: { name: string }) => `The saved secret for ${name} can’t be sent to this computer. In Secrets, save a secret you own as Shared, then select it.`,
   startSecretUnavailable: ({ name }: { name: string }) => `The saved secret for ${name} isn’t available. Choose another one and start again.`,
+  startPresetProgramMissing: ({ presetName, path }: { presetName: string; path?: string }) =>
+    path ? `The program path ${path} in Preset “${presetName}” doesn’t exist.` : `The program path in Preset “${presetName}” doesn’t exist.`,
   startPresetSecretMissing: ({ presetName, requirementName }: { presetName: string; requirementName: string }) => `Select a saved secret for ${requirementName} in the “${presetName}” preset, then start again.`,
   startPresetAccountsConflict: 'This Preset names two accounts for an Agent that uses one at a time. Keep one of them in the Preset.',
   startRoleUnavailable: 'This Role is no longer available. Choose another one in Start as.',

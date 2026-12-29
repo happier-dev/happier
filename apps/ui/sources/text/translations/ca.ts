@@ -8971,6 +8971,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         startSecretLinkedToVault: ({ name }: { name: string }) => `${name} està enllaçat a una caixa forta que no es pot llegir en aquest ordinador. Desa el valor mateix a Claus i secrets o inicia en un altre ordinador teu.`,
         startSecretNotShareable: ({ name }: { name: string }) => `El secret desat per a ${name} no es pot enviar a aquest ordinador. A Secrets, desa un secret teu com a Compartit i selecciona’l.`,
         startSecretUnavailable: ({ name }: { name: string }) => `El secret desat per a ${name} no està disponible. Tria’n un altre i torna a iniciar.`,
+        startPresetProgramMissing: ({ presetName, path }: { presetName: string; path?: string }) =>
+          path ? `El camí ${path} del programa al preajust «${presetName}» no existeix.` : `El camí del programa al preajust «${presetName}» no existeix.`,
         startPresetSecretMissing: ({ presetName, requirementName }: { presetName: string; requirementName: string }) => `Selecciona un secret desat per a ${requirementName} al preajust «${presetName}» i torna a iniciar.`,
         startPresetAccountsConflict: 'Aquesta configuració indica dos comptes per a un agent que n’utilitza un cada vegada. Deixa’n només un a la configuració.',
         startRoleUnavailable: 'Aquest rol ja no està disponible. Tria’n un altre a Inicia com a.',

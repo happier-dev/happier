@@ -101,6 +101,7 @@ import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/action
 import { alertActionFailure, formatActionFailureDetails, readableActionFailure, readSafeFailureDetails, showActionFailureDetails } from '@/utils/errors/alertActionFailure';
 import { DEMO_UNAVAILABLE } from '@/sync/runtime/demoUnavailable';
 import type { AgentSessionStartBlockLine } from '@/components/machines/agents/agentSessionStartBlockLine';
+import { resolveAgentCliOverrideEnvKey } from '@happier-dev/agents/cli/runtime';
 import { randomUUID } from '@/platform/randomUUID';
 import { startManagedMachinePrewarm } from '../modules/managedMachinePrewarm';
 import {
@@ -363,13 +364,22 @@ type AgentLaunchRefusal = Readonly<{
     installFailureCode?: string;
 }>;
 
+type ProfileLaunchFailure = Readonly<{
+    profileId: string;
+    message: string;
+    missingProgram?: Readonly<{
+        envKey: string;
+        details: NonNullable<AgentSessionStartBlockLine['action']>;
+    }>;
+}>;
+
 type NewSessionLaunchFailure = Readonly<{ scopeKey: string }> & (
     | Readonly<{ kind: 'preparation'; cause: 'target_changed' }>
     | Readonly<{ kind: 'connectedAccount'; purpose: QualifiedConnectedAccountPurposeV1; intent: string }>
     | Readonly<{ kind: 'provider'; error: ProviderErrorV1 }>
     | Readonly<{ kind: 'agent'; refusal: AgentLaunchRefusal }>
     | Readonly<{ kind: 'start'; failure: Parameters<typeof alertActionFailure>[0]; retryable: boolean }>
-    | Readonly<{ kind: 'profile'; profileId: string; message: string; profile: AIBackendProfile | null }>
+    | (ProfileLaunchFailure & Readonly<{ kind: 'profile'; profile: AIBackendProfile | null }>)
 );
 
 /**
@@ -675,7 +685,7 @@ export function useCreateNewSession(params: Readonly<{
     agentLaunchRefusal: AgentLaunchRefusal | null;
     /** Why the last start from this composer failed, for the line above it. */
     startFailureLine: AgentSessionStartBlockLine | null;
-    profileLaunchFailure: Readonly<{ profileId: string; message: string }> | null;
+    profileLaunchFailure: ProfileLaunchFailure | null;
     retryProviderLaunch: () => void;
     useOwnAccountForThisStart: (() => void) | undefined;
     managedMachineCreationProgress: ManagedMachineCreationProgress;
@@ -3065,11 +3075,20 @@ export function useCreateNewSession(params: Readonly<{
                         const failureScopeKey = buildLaunchErrorScopeKey(current, resolvedTargetServerId, 'profile');
                         if (isLaunchScopeStillActive()
                             && failureScopeKey === buildLaunchErrorScopeKey(latestParamsRef.current, undefined, 'profile')) {
-                            setLaunchFailure({ kind: 'profile', scopeKey: failureScopeKey,
-                                profileId: spawnFailure.launchError.profileRefusal.profileId,
-                                message: resolveSessionSpawnNewResultFailureMessage(spawnFailure,
-                                    requestId),
-                                profile: selectedProfile });
+                            const { code, profileRefusal } = spawnFailure.launchError;
+                            const missingProgram = profileRefusal.reason === 'profile_program_path_missing' ? {
+                                envKey: resolveAgentCliOverrideEnvKey(current.runtimeCarrierAgentId ?? staticAgentId ?? current.agentType),
+                                details: { label: t('approvals.technicalDetails'), testID: 'new-session-start-failure-details',
+                                    onPress: () => showActionFailureDetails({ code, failureCause: launchFailureCause,
+                                        context: { ...spawnFailureContext, reason: profileRefusal.reason, requestId } }) },
+                            } : undefined;
+                            const message = missingProgram
+                                ? readableActionFailure({ code, reason: selectedProfile?.id === profileRefusal.profileId
+                                    ? t('newSession.startPresetProgramMissing', { presetName: selectedProfile.name })
+                                    : t('newSession.startPresetUnavailable') }).reason ?? t('common.requestFailed')
+                                : resolveSessionSpawnNewResultFailureMessage(spawnFailure, requestId);
+                            setLaunchFailure({ kind: 'profile', scopeKey: failureScopeKey, profileId: profileRefusal.profileId,
+                                message, profile: selectedProfile, missingProgram });
                         }
                         current.setIsCreating(false);
                         return;
@@ -3710,7 +3729,8 @@ export function useCreateNewSession(params: Readonly<{
     const providerLaunchError = visibleLaunchFailure?.kind === 'provider' ? visibleLaunchFailure.error : null;
     const agentLaunchRefusal = visibleLaunchFailure?.kind === 'agent' ? visibleLaunchFailure.refusal : null;
     const profileLaunchFailure = React.useMemo(() => visibleLaunchFailure?.kind === 'profile'
-        ? { profileId: visibleLaunchFailure.profileId, message: visibleLaunchFailure.message } : null, [visibleLaunchFailure]);
+        ? { profileId: visibleLaunchFailure.profileId, message: visibleLaunchFailure.message, missingProgram: visibleLaunchFailure.missingProgram }
+        : null, [visibleLaunchFailure]);
     const retryProviderLaunch = React.useCallback(() => {
         const kind = readCurrentLaunchFailure(launchFailure, latestParamsRef.current)?.kind;
         if (kind !== 'provider' && kind !== 'start') return;

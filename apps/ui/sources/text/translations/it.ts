@@ -9731,6 +9731,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     startSecretLinkedToVault: ({ name }: { name: string }) => `${name} è collegato a una cassaforte che non può essere letta su questo computer. Salva il valore stesso in Segreti o avvia su un altro tuo computer.`,
     startSecretNotShareable: ({ name }: { name: string }) => `Il segreto salvato per ${name} non può essere inviato a questo computer. In Segreti, salva un tuo segreto come Condiviso, poi selezionalo.`,
     startSecretUnavailable: ({ name }: { name: string }) => `Il segreto salvato per ${name} non è disponibile. Scegline un altro e avvia di nuovo.`,
+    startPresetProgramMissing: ({ presetName, path }: { presetName: string; path?: string }) =>
+      path ? `Il percorso ${path} del programma nel preset «${presetName}» non esiste.` : `Il percorso del programma nel preset «${presetName}» non esiste.`,
     startPresetSecretMissing: ({ presetName, requirementName }: { presetName: string; requirementName: string }) => `Seleziona un segreto salvato per ${requirementName} nel preset «${presetName}», poi avvia di nuovo.`,
     startPresetAccountsConflict: 'Questo preset indica due account per un agente che ne usa uno alla volta. Tienine uno solo nel preset.',
     startRoleUnavailable: 'Questo ruolo non è più disponibile. Scegline un altro in Avvia come.',

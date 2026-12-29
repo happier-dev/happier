@@ -9532,6 +9532,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     startSecretLinkedToVault: ({ name }: { name: string }) => `${name} está vinculado a un almacén que no se puede leer en este ordenador. Guarda el propio valor en Secretos o inicia en otro de tus ordenadores.`,
     startSecretNotShareable: ({ name }: { name: string }) => `El secreto guardado para ${name} no se puede enviar a este ordenador. En Secretos, guarda un secreto tuyo como Compartido y selecciónalo.`,
     startSecretUnavailable: ({ name }: { name: string }) => `El secreto guardado para ${name} no está disponible. Elige otro y vuelve a iniciar.`,
+    startPresetProgramMissing: ({ presetName, path }: { presetName: string; path?: string }) =>
+      path ? `La ruta ${path} del programa del preajuste «${presetName}» no existe.` : `La ruta del programa del preajuste «${presetName}» no existe.`,
     startPresetSecretMissing: ({ presetName, requirementName }: { presetName: string; requirementName: string }) => `Selecciona un secreto guardado para ${requirementName} en el preajuste «${presetName}» y vuelve a iniciar.`,
     startPresetAccountsConflict: 'Este ajuste indica dos cuentas para un agente que usa una cada vez. Deja solo una en el ajuste.',
     startRoleUnavailable: 'Este rol ya no está disponible. Elige otro en Iniciar como.',
