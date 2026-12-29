@@ -748,7 +748,9 @@ export function createDaemonPluginDevelopmentRootsOwner(params: Readonly<{
         reconciling: false,
         reconcileAgain: false,
       });
+      const alreadyObserved = sources.get(canonicalRoot)?.owners.size;
       await attachSource(canonicalRoot, canonicalRoot, sdkRegistryOrigin, preparation);
+      if (alreadyObserved && sdkRegistryOrigin) await invalidate(canonicalRoot, preparation);
     } else if (registered.kind === 'explicit' && registered.sdkRegistryOrigin !== sdkRegistryOrigin) {
       throw new Error('Unregister the plugin development root before changing its SDK registry');
     } else {

@@ -522,6 +522,48 @@ describe('daemon plugin development root ownership', () => {
     await restarted.stop();
   });
 
+  it('uses the explicit SDK registry for a source already watched by a collection', async () => {
+    const happyHomeDir = await createDirectory('happier-daemon-dev-registry-shared-home-');
+    const projectRoot = await createDirectory('happier-daemon-dev-registry-shared-project-');
+    const sourceRoot = join(projectRoot, '.happier', 'plugins', 'acme-shared');
+    await mkdir(join(sourceRoot, '.happier-plugin'), { recursive: true });
+    await writeFile(join(sourceRoot, '.happier-plugin', 'plugin.json'), '{}');
+    const sdkRegistryOrigin = 'https://registry.example.test';
+    const observation: DaemonPluginDevelopmentObservation = {
+      ok: true, ...packageRootObservation, sourceRootPath: sourceRoot,
+      request: { kind: 'development', projectRoot: sourceRoot },
+    };
+    const starts: Array<string | undefined> = [];
+    let deliver: ((observation: DaemonPluginDevelopmentObservation) => Promise<'adopted' | 'retained'>) | undefined;
+    const owner = createDaemonPluginDevelopmentRootsOwner({
+      happyHomeDir,
+      submitObservation: async () => ({ kind: 'committed', pluginId: 'acme.shared' }),
+      startCollectionObserver: async () => ({ stop() {} }),
+      startSourceObserver: async (_root, onObservation, origin) => {
+        starts.push(origin);
+        deliver = onObservation;
+        return { stop() { deliver = undefined; }, failure: new Promise<Error>(() => undefined) };
+      },
+    });
+    try {
+      await owner.initialize();
+      await owner.control({ kind: 'registerWorkspace', projectRoot, trust: 'accept' });
+      expect(starts).toEqual([undefined]);
+      await expect(owner.control({ kind: 'registerExplicit', rootPath: sourceRoot, sdkRegistryOrigin }))
+        .resolves.toMatchObject({ kind: 'status' });
+      expect(starts).toEqual([undefined, sdkRegistryOrigin]);
+      await expect(deliver?.(observation)).resolves.toBe('adopted');
+      await expect(owner.control({ kind: 'unregisterExplicit', rootPath: sourceRoot }))
+        .resolves.toMatchObject({ kind: 'status' });
+      await expect(deliver?.(observation)).resolves.toBe('adopted');
+      expect(owner.readStatus().plugins).toEqual([
+        expect.objectContaining({ sourceRootPath: await realpath(sourceRoot), pluginId: 'acme.shared' }),
+      ]);
+    } finally {
+      await owner.stop();
+    }
+  });
+
   it('forgets only explicit ownership while a workspace collection still owns the physical source', async () => {
     const happyHomeDir = await createDirectory('happier-daemon-dev-shared-home-');
     const projectRoot = await createDirectory('happier-daemon-dev-shared-project-');
