@@ -683,6 +683,10 @@ export type HomeGovernanceActionResultById = {
         expiresAt: number;
     };
     readonly "home.billing.reset.token.issue": {
+        grantId: string;
+        status: 'redeemed';
+        redeemedAt: number;
+    } | {
         token: string;
         grantId: string;
         claimExpiresAt: number;
