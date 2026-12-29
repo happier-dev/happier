@@ -77,8 +77,10 @@ type RunLender = Lender & Readonly<{ isCurrent(): Promise<boolean>;
 /** What the Run starts on: somebody else's computer, which the lender names the owner of, or one of this person's own that is only made for it. */
 type RunComputer = Readonly<{ kind: 'new-own' }> | Readonly<{ kind: 'machine'; machineId: string }>;
 
+type ProviderSignIns = Pick<WorkflowRunSignInsV1, 'providers' | 'providerKeys'>;
+
 /** The Provider connections the steps name, with their keys as this computer reads them for the one that runs them. */
-async function lendProviders(lender: RunLender, connectionIds: ReadonlySet<ProviderConnectionId>, computer: RunComputer): Promise<Pick<WorkflowRunSignInsV1, 'providers' | 'providerKeys'>> {
+async function lendProviders(lender: RunLender, connectionIds: ReadonlySet<ProviderConnectionId>, computer: RunComputer): Promise<ProviderSignIns> {
   if (connectionIds.size === 0) return {};
   const { credentials, serverHttpBaseUrl, signal } = lender;
   const accountId = readAccountIdFromToken(credentials.token) ?? undefined;
@@ -141,7 +143,7 @@ export async function readRestrictedWorkflowRunSignIns(lender: RunLender,
   return { defaultsByAgentTargetKey: {}, accounts: [], ...providers };
 }
 
-export async function readPlainDetachedStartProviderSignIns(lender: RunLender, actionId: string, input: unknown, machineId: string) {
+export async function readPlainDetachedStartProviderSignIns(lender: RunLender, actionId: string, input: unknown, machineId: string): Promise<ProviderSignIns | undefined> {
   const signIns = await lendProviders(lender, readDetachedStartProviderConnectionIdsV1(actionId, input), { kind: 'machine', machineId });
   assertRunProviderPlacementV1(signIns);
   return signIns.providers?.length ? signIns : undefined;
