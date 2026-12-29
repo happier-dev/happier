@@ -702,6 +702,10 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
                     candidate: { baseFiles: skill('New guide').entries, files: skill('New guide').entries } }, context);
                 if (!content.ok) throw new Error(JSON.stringify(content));
                 expect(SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.updates.diff'].parse(content.result).files.every(file => !file.changed)).toBe(true);
+                // The source is now readable only by an encrypted Account: the review says so, as the template's own page does.
+                homes.answer(serverId, `/v1/artifacts/${sourceId}`, { status: 409, body: { error: 'recipient_key_unavailable', reason: 'plain_account' } });
+                await act(async () => { await hook.getCurrent().reload(); });
+                expect(hook.getCurrent()).toMatchObject({ errorCode: 'recipient_key_unavailable', refusal: 'plain_account' });
             } finally { await hook.unmount(); }
             return;
         }

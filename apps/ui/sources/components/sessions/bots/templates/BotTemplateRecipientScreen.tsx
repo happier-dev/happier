@@ -21,7 +21,7 @@ import { isBundledBotTemplateSource } from '@happier-dev/plugins-bot-templates/c
 import { BotTemplatePreview } from './BotTemplatePreview';
 import { BotTemplatePageLayout, BotTemplateWhatItDoes } from './BotTemplatePageLayout';
 import { useBotTemplateRecipient } from './useBotTemplateRecipient';
-import { describeBotTemplateOpenRefusal } from './botTemplateOpenRefusal';
+import { BotTemplateOpenFailure } from './BotTemplateOpenFailure';
 import { Modal } from '@/modal';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
@@ -117,10 +117,7 @@ export function BotTemplateRecipientBody({ reader, source, serverId }: Readonly<
             navigateToNewSession: openDraft,
         });
     }, [preview, source, draftParams, execution.binding, execution.getSignal, execution.isCurrent, serverId]);
-    // A refusal (deleted, no longer shared, needs an encrypted Account) says why and offers no retry that can't succeed.
-    const failure = reader.failed ? <SurfaceStateCard testID="bot-template-recipient-load" kind={reader.refusal ? 'unavailable' : 'error'} iconName={reader.refusal ? 'lock' : undefined}
-        title={t('botTemplates.unavailable')} reason={reader.refusal ? describeBotTemplateOpenRefusal(reader.refusal) : undefined}
-        action={reader.refusal ? undefined : { label: t('common.retry'), onPress: reader.reload }} /> : null;
+    const failure = reader.failed ? <BotTemplateOpenFailure testID="bot-template-recipient-load" refusal={reader.refusal} retry={reader.reload} /> : null;
     if (!preview) return failure ?? <SurfaceStateCard testID="bot-template-recipient-load" kind="loading" title={t('common.loading')} />;
     const notice = <>
         {changed ? <AttentionBanner testID="bot-template-release-changed" tone="warning" title={t('botTemplateRecipient.releaseChanged')} /> : null}
