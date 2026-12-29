@@ -19,6 +19,29 @@ vi.mock('@/sync/ops', () => {
 });
 
 describe('useEnvironmentVariables (hook)', () => {
+    it('distinguishes an omitted preview key from a returned unset key', async () => {
+        const { useEnvironmentVariables } = await import('./useEnvironmentVariables');
+        const { machinePreviewEnv } = await import('@/sync/ops');
+        const names = Array.from({ length: 201 }, (_, index) => `CONFIG_${index}`);
+        const unset = {
+            value: null, isSet: false, isSensitive: false, isForcedSensitive: false,
+            sensitivitySource: 'none', display: 'unset',
+        } as const;
+        vi.mocked(machinePreviewEnv).mockResolvedValueOnce({
+            supported: true,
+            response: {
+                policy: 'redacted',
+                values: Object.fromEntries(names.slice(0, 200).map(name => [name, unset])),
+            },
+        });
+        const hook = await renderHook(() => useEnvironmentVariables('m1', names));
+        expect(hook.getCurrent().meta.CONFIG_199).toEqual(unset);
+        expect(hook.getCurrent().variables.CONFIG_199).toBeNull();
+        expect(hook.getCurrent().meta.CONFIG_200).toBeUndefined();
+        expect(hook.getCurrent().variables.CONFIG_200).toBeUndefined();
+        await hook.unmount();
+    });
+
     it('sets isLoading=true before consumer useEffect can run', async () => {
         const { useEnvironmentVariables } = await import('./useEnvironmentVariables');
         const hook = await renderHook(

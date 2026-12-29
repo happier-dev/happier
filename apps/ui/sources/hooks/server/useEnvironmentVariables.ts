@@ -132,17 +132,6 @@ export function useEnvironmentVariables(
                     if (entry) {
                         metaResults[name] = entry;
                         results[name] = entry.value;
-                    } else {
-                        // Defensive fallback: treat as unset.
-                        metaResults[name] = {
-                            value: null,
-                            isSet: false,
-                            isSensitive: false,
-                            isForcedSensitive: false,
-                            sensitivitySource: 'none',
-                            display: 'unset',
-                        };
-                        results[name] = null;
                     }
                 });
 
