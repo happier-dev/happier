@@ -100,6 +100,26 @@ it.each(["plain", "e2ee"] as const)("renders an owner's exact published sticker 
   }
 });
 
+it("moves keyboard focus into the comment editor when a guest presses Edit", async () => {
+  const panel = document.body.appendChild(document.createElement("aside"));
+  const controller = new AbortController();
+  const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({
+    ...openReview, nextBeforeSeq: null, comments: [plainComment("existing", "Existing comment", 1)],
+  }));
+  try {
+    mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    await vi.waitFor(() => expect(panel.textContent).toContain("Existing comment"));
+
+    clickButton(panel, "Edit");
+
+    expect(document.activeElement).toBe(panel.querySelector('textarea[aria-label="Edit comment"]'));
+  } finally {
+    controller.abort();
+    panel.remove();
+  }
+});
+
 it("marks replies from another guest as unverified while preserving owner attribution", async () => {
   const review = {
     commentMode: "view_only" as const,
@@ -1552,6 +1572,42 @@ it("keeps a confirmed edit when paging restarts the newest read under a changed 
     await new Promise(resolve => setTimeout(resolve, 0));
     expect(panel.textContent).toContain("Edited comment");
     await vi.waitFor(() => expect(panel.querySelector("[data-comments-mode-short]")?.textContent).toBe("Yours + replies"));
+  } finally {
+    controller.abort();
+  }
+});
+
+it("offers a guest a retry after a refused tab refresh and keeps their reply", async () => {
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  const comment = plainComment("existing", "Existing comment", 1);
+  const updated = plainComment("new", "New comment", 2);
+  const page = (comments: readonly unknown[]) => Response.json({
+    ...openReview, nextBeforeSeq: null, comments,
+  });
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(page([comment]))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(page([comment, updated]));
+  try {
+    mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    await vi.waitFor(() => expect(panel.textContent).toContain("Existing comment"));
+    clickButton(panel, "Reply");
+    const reply = () => panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]')!;
+    reply().value = "My draft";
+    reply().dispatchEvent(new Event("input", { bubbles: true }));
+
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.waitFor(() => expect(
+      [...panel.querySelectorAll("button")].find(button => button.textContent === "Try again")?.hidden,
+    ).toBe(false));
+    expect(panel.textContent).toContain("Existing comment");
+    expect(reply().value).toBe("My draft");
+
+    clickButton(panel, "Try again");
+    await vi.waitFor(() => expect(panel.textContent).toContain("New comment"));
+    expect(reply().value).toBe("My draft");
   } finally {
     controller.abort();
   }

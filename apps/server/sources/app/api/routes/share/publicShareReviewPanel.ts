@@ -387,6 +387,12 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         return body;
     }
 
+    function focusDraft(kind: 'edit' | 'reply') {
+        const area = list.querySelector<HTMLTextAreaElement>(`[data-comment-draft="${kind}"]`);
+        area?.focus();
+        area?.nextElementSibling?.scrollIntoView?.({ block: 'nearest' });
+    }
+
     function line(comment: PublicShareGuestComment, root: boolean, now: number): HTMLElement {
         const node = element('div', { 'data-comment': '' });
         const top = element('div', { 'data-comment-head': '' });
@@ -398,7 +404,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         node.append(top);
         const editDraft = editDrafts.get(comment.id);
         if (editing === comment.id && editDraft) {
-            const area = element('textarea', { rows: '2', 'aria-label': 'Edit comment' });
+            const area = element('textarea', { rows: '2', 'data-comment-draft': 'edit', 'aria-label': 'Edit comment' });
             area.value = editDraft.text;
             onList(area, 'input', () => { editDrafts.set(comment.id, { text: area.value }); });
             const row = element('div', { 'data-comment-actions': '' });
@@ -455,13 +461,14 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
                     replying = comment.id;
                     render();
                 }
-                list.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply"]')?.focus();
+                focusDraft('reply');
             }));
             if (comment.mine && comment.opened) {
                 row.append(listButton('Edit', () => {
                     if (!editDrafts.has(comment.id)) editDrafts.set(comment.id, { text: comment.opened?.text ?? '' });
                     editing = comment.id;
                     render();
+                    focusDraft('edit');
                 }),
                     listButton('Delete', () => { deleting = comment.id; render(); }));
             }
@@ -471,7 +478,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     }
     function renderReply(comment: PublicShareGuestComment, target: HTMLElement) {
         if (replying !== comment.id) return;
-        const area = element('textarea', { rows: '2', 'aria-label': 'Reply', placeholder: 'Reply…' });
+        const area = element('textarea', { rows: '2', 'data-comment-draft': 'reply', 'aria-label': 'Reply', placeholder: 'Reply…' });
         area.value = replyDrafts.get(comment.id)?.text ?? '';
         onList(area, 'input', () => {
             client.discardPostDraft(comment.id);
@@ -673,8 +680,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             const result = first.ok ? await readLoadedRange(first.value, previous, overlappingRows, isCurrent, restart) : first;
             if (!result || !isCurrent()) return;
             if (!result.ok) {
-                if (!retryRead && result.failure !== 'unavailable' && result.failure !== 'comments_disabled') return;
-                fail(result.failure, retryRead);
+                fail(result.failure, true);
             } else {
                 acceptNewest(result.value, previous);
             }
