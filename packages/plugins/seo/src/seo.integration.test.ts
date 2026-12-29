@@ -1609,8 +1609,20 @@ it.each([[3, 'bing_access_denied'], [4, 'rate_limited'], [1, 'bing_unavailable']
             vendorRequest: vi.fn<HttpService['request']>(async ({ url }) => bingRefusal(url, providerCode)),
             siteOptions: { bingProperty: fixtureOrigin + '/', bingConnectedAccountId: connectedAccount.accountId } });
         await expect(action(SEO_ACTION_IDS.searchSync, { siteId: site.id, source: 'bing', bingAccount: connectedAccount }))
-            .rejects.toMatchObject({ code });
+            .rejects.toMatchObject({ code, ...(code === 'bing_unavailable' ? { retryable: true } : {}) });
     });
+
+it('reports an unreachable Bing Webmaster as a retryable provider refusal', async () => {
+    const connectedAccount = { service: { pluginId: 'happier.seo', localId: 'bing' }, accountId: 'bing-account' };
+    const vendorRequest = vi.fn<HttpService['request']>(async () => { throw new TypeError('fetch failed'); });
+    const { site, action } = await hostFixture(fixtureOrigin, {
+        vendorRequest,
+        siteOptions: { bingProperty: fixtureOrigin + '/', bingConnectedAccountId: connectedAccount.accountId },
+    });
+    await expect(action(SEO_ACTION_IDS.searchSync, { siteId: site.id, source: 'bing', bingAccount: connectedAccount }))
+        .rejects.toMatchObject({ code: 'bing_unavailable', retryable: true });
+    expect(vendorRequest).toHaveBeenCalledTimes(3);
+});
 
 // 'unreadable' is the web App: Bing sends no CORS headers, so the browser can't read any answer.
 it.each(['accepted', 'refused', 'unreadable'] as const)('keeps a Bing key unless Bing refuses it: %s', async (answer) => {

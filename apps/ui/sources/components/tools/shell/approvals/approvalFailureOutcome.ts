@@ -343,7 +343,8 @@ export function presentActionFailureOutcome(failure: ApprovalFailureDiagnostics,
     const missingSecrets = scope === 'deployment' && failure.errorCode === 'secret_missing' && asDetailsRecord(failure.details) !== null
         ? DeploymentMissingRequiredSecretsV1Schema.safeParse(failure.details) : null;
     const targetReason = scope === 'deployment'
-        ? (failure.errorCode === 'target_unavailable' || cause?.errorCode === 'target_unavailable'
+        ? (failure.errorCode === 'telemetry_role_inactive'
+            || failure.errorCode === 'target_unavailable' || cause?.errorCode === 'target_unavailable'
             ? resolveActionExecutionFailureMessage(failure, '', { closedCodesOnly: true }) || null
             : resolveTeardownPreviewUnavailableMessage(failure.errorCode, failure.error, cause))
         : null;

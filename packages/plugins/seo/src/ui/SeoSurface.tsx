@@ -434,6 +434,7 @@ export function SeoSiteSurface(
   const sync = useExecutePluginAction(action(SEO_ACTION_IDS.gscSync));
   const saveAccount = useExecutePluginAction(action(SEO_ACTION_IDS.siteSave));
   const syncBing = useExecutePluginAction(action(SEO_ACTION_IDS.searchSync));
+  const lastBingSite = React.useRef<Site | null>(null);
   const [pickerFailure, setPickerFailure] = React.useState<SeoFailure | null>(null);
   const remove = useExecutePluginAction(action(SEO_ACTION_IDS.siteRemove));
   const enrichAudit = useExecutePluginAction(action(SEO_ACTION_IDS.audit));
@@ -460,10 +461,11 @@ export function SeoSiteSurface(
   );
 
   /** One read of a connected search source, after connecting it and whenever the person asks again. */
-  async function readSource(source: 'gsc' | 'bing', { gscProperty, gscConnectedAccountId, bingProperty, bingConnectedAccountId }: Site) {
-    const property = source === 'gsc' ? gscProperty : bingProperty;
-    const accountId = source === 'gsc' ? gscConnectedAccountId : bingConnectedAccountId;
+  async function readSource(source: 'gsc' | 'bing', selectedSite: Site) {
+    const property = source === 'gsc' ? selectedSite.gscProperty : selectedSite.bingProperty;
+    const accountId = source === 'gsc' ? selectedSite.gscConnectedAccountId : selectedSite.bingConnectedAccountId;
     if (!property || !accountId || (source === 'gsc' && !syncsGscByHand)) return;
+    if (source === 'bing') lastBingSite.current = selectedSite;
     const outcome = source === 'gsc'
       ? await sync.execute({ siteId, connectedAccount: { service: gscServiceRef, accountId } })
       : await syncBing.execute({ siteId, source, bingAccount: { service: bingServiceRef, accountId } });
@@ -553,7 +555,12 @@ export function SeoSiteSurface(
   const auditViewCrawl = auditMode === 'diff' ? diffCrawl : audit !== null ? audit.crawl : latest;
   const refused = ({ execution }: { execution: PluginActionExecution }) =>
     execution.status === 'error' || execution.status === 'outcomeUnknown' ? execution : undefined;
-  const syncFailure = refused(sync) ?? refused(syncBing);
+  const bingFailure = refused(syncBing);
+  const syncFailure = refused(sync) ?? bingFailure;
+  const attemptedBingSite = lastBingSite.current;
+  const retryBing = bingFailure?.code === 'bing_unavailable' && bingFailure.retryable && attemptedBingSite?.id === siteId
+    ? () => { void readSource('bing', attemptedBingSite); }
+    : undefined;
   const sourceError = pickerFailure ?? refused(saveAccount) ?? syncFailure;
   const actionError = refused(crawl) ?? refused(remove) ?? refused(enrichAudit) ?? sourceError;
   async function onSiteAction(id: string) {
@@ -612,7 +619,7 @@ export function SeoSiteSurface(
         <Button title={text('plugins.seo.ui.backToTheSite', 'Back to the site')} variant="plain" size="small" onPress={() => setShowSources(false)} />
         {receiptsRead.kind === 'failed' && site.indexNowKey ? <Action.Failure layout="centered" execution={receiptsRead.failure} title={text('plugins.seo.ui.indexnowReceiptsCouldNotBe', 'IndexNow receipts could not be read')} onRetry={retryReceipts} /> : null}
         {checkLatestDeploy && latestReceipts.kind === 'failed' ? <Action.Failure layout="centered" execution={latestReceipts.failure} title={text('plugins.seo.ui.theLatestDeploysIndexnowReceipt', 'The latest deploy’s IndexNow receipt could not be read')} onRetry={retryLatestReceipts} /> : null}
-        {sourceError ? <ContentInset><Action.Failure execution={sourceError} /></ContentInset> : null}
+        {sourceError ? <ContentInset><Action.Failure execution={sourceError} onRetry={sourceError === bingFailure ? retryBing : undefined} /></ContentInset> : null}
         {indexNowError ? <Action.Failure layout="centered" execution={indexNowError} /> : null}
         {indexNowNote ? <ErrorState kind="unavailable" layout="line" title={indexNowNote} /> : null}
         <SeoSearchSources
@@ -677,7 +684,7 @@ export function SeoSiteSurface(
       header={header}
       dailySyncFailed={dailySyncFailed}
       notice={actionError ? <Row gap="small" align="center" wrap>
-        <Action.Failure execution={actionError} />
+        <Action.Failure execution={actionError} onRetry={actionError === bingFailure ? retryBing : undefined} />
         {actionError === syncFailure && ACCOUNT_REFUSALS.has(actionError.code) ? <Button title={text('plugins.seo.ui.changeAccount', 'Change account')} variant="secondary" size="small"
           onPress={() => void connectSource(refused(sync) ? 'gsc' : 'bing')} /> : null}
       </Row> : null}

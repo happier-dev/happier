@@ -2267,6 +2267,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
       actionDenied: "此處不允許此操作。",
       actionStale: "此頁面已過期，請重新開啟後再試。",
       actionNoAnswer: "未及時收到回應，操作可能仍會完成。",
+      actionReadFailed: '無法讀取資料。',
       agentActionOptions: ({ action }: { action: string }) => `${action} 選項`,
       valueChangeChanged: ({ label, before, after }: { label: string; before: string; after: string }) => `${label} 從 ${before} 改為 ${after}`,
       valueChangeSet: ({ label, after }: { label: string; after: string }) => `${label} 設為 ${after}`,

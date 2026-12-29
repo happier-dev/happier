@@ -4066,6 +4066,7 @@ export const zhHans: TranslationStructure = {
       actionDenied: "此处不允许此操作。",
       actionStale: "此页面已过期，请重新打开后再试。",
       actionNoAnswer: "未及时收到响应，操作可能仍会完成。",
+      actionReadFailed: '无法读取数据。',
       agentActionOptions: ({ action }: { action: string }) => `${action} 选项`,
       valueChangeChanged: ({ label, before, after }: { label: string; before: string; after: string }) => `${label} 从 ${before} 改为 ${after}`,
       valueChangeSet: ({ label, after }: { label: string; after: string }) => `${label} 设为 ${after}`,

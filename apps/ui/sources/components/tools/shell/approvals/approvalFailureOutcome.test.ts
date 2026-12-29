@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { buildDiscussionRequesterApprovalArtifact } from '@/dev/testkit/fixtures/discussionRequesterApprovalArtifact';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { t } from '@/text';
+import { DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { ApprovalRequestV1Schema, ApprovalRequestV2Schema, StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { projectApprovalExecutionFailureV2, readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
@@ -22,6 +23,23 @@ import { presentRecordedApprovalFailure } from './useApprovalDecisionHandler';
 import { formatApprovalStatusLabel, resolveApprovalDisplayStatus } from '@/components/approvals/approvalStatusLabel';
 import { readDeploymentActionError } from '@/components/projects/deployments/deploymentActionOutcome';
 import { HappyError } from '@/utils/errors/errors';
+
+it('explains why an approved telemetry change could not use the selected Machine', () => {
+    const code = 'telemetry_role_inactive';
+    const request = ApprovalRequestV1Schema.parse({
+        v: 1, status: 'failed', createdAtMs: 1, updatedAtMs: 2,
+        createdBy: { surface: 'agent', sessionId: 'session' }, requestedSurface: 'agent',
+        actionId: DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1,
+        actionArgs: { environmentId: 'production' }, summary: 'Set up telemetry',
+        decision: { kind: 'approve', decidedAtMs: 2 },
+        execution: { executedAtMs: 3, ok: false, errorCode: code, error: code },
+    });
+    const failure = readApprovalExecutionFailure(request);
+    if (!failure) throw new Error('Missing telemetry refusal');
+    expect(presentApprovalFailureOutcome(request, failure)).toMatchObject({
+        reason: t('deploymentTelemetry.sheet.refused.telemetry_role_inactive'), code, message: null,
+    });
+});
 
 it('says a Home server failure as one, keeping home_unknown as its code', () => {
     const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'home_unknown', error: 'home_unknown', effectAttempted: false });

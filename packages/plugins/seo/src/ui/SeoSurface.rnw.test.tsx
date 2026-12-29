@@ -2940,12 +2940,13 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     }
   });
 
-  it.each(['connected', 'dismissed', 'refused'] as const)('takes the Bing key in the account picker (%s)', async (outcome) => {
+  it.each(['connected', 'dismissed', 'refused', 'unavailable'] as const)('takes the Bing key in the account picker (%s)', async (outcome) => {
     const boundary = handlers(false, []);
     let site: (typeof SITES)[number] = { ...SITES[0]!, baseUrl: 'https://fathom.dev/docs', bingProperty: null, bingConnectedAccountId: null };
     const inventory = liveSites(() => [site]);
     const account = { service: { pluginId: 'happier.seo', localId: 'bing' }, accountId: 'bing-account' };
     const openNewSession = vi.fn();
+    let failBingOnce = outcome === 'unavailable';
     const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
       const { localId } = call.action as { localId?: string };
       if (localId === SEO_ACTION_IDS.siteSave) {
@@ -2954,6 +2955,10 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       }
       if (localId === SEO_ACTION_IDS.searchSync) {
         if (outcome === 'refused') throw new PluginError({ code: 'bing_access_denied' });
+        if (failBingOnce) {
+          failBingOnce = false;
+          throw new PluginError({ code: 'bing_unavailable', retryable: true });
+        }
         return json({ source: 'bing', dailyRows: 1, dimensionRows: 1 });
       }
       return boundary.executeAction(call);
@@ -2981,6 +2986,16 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       id: site.id, displayName: site.displayName, gscConnectedAccountId: site.gscConnectedAccountId,
       bingProperty: 'https://fathom.dev/', bingConnectedAccountId: account.accountId,
     })]);
+    if (outcome === 'unavailable') {
+      const syncInput = { siteId: site.id, source: 'bing', bingAccount: account };
+      await vi.waitFor(() => expect(mounted!.text()).toContain('Bing Webmaster is not available right now.'));
+      await mounted.pressByName('Retry');
+      await vi.waitFor(() => expect(inputsOf(SEO_ACTION_IDS.searchSync)).toEqual([syncInput, syncInput]));
+      await vi.waitFor(() => expect(mounted!.text()).not.toContain('Bing Webmaster is not available right now.'));
+      expect(inputsOf(SEO_ACTION_IDS.siteSave)).toHaveLength(1);
+      expect(openConnectedAccounts).toHaveBeenCalledOnce();
+      return;
+    }
     await inventory.publish(mounted);
     await settle(mounted, 'https://fathom.dev/');
     if (outcome === 'refused') await settle(mounted, 'bing_access_denied');

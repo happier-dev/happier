@@ -12,12 +12,6 @@ export const telemetryPartition = (environmentId: string): string => `${TELEMETR
 type RefreshAssignments = () => Promise<void>;
 const refusedTelemetryToken = { accepted: false, status: 401, code: 'invalid_telemetry_token', message: 'Invalid telemetry token' } as const;
 const refusedOrigin = { accepted: false, status: 403, code: 'origin_not_allowed', message: 'Origin is not assigned' } as const;
-const refusedUnverifiedOrigins = {
-    accepted: false,
-    status: 403,
-    code: 'analytics_origins_unverified',
-    message: 'No verified HTTPS origins are available for this Environment',
-} as const;
 type Assignment = Readonly<{ context: TelemetryContext; eventsAllowedOrigins: ReadonlySet<string> }>;
 type AssignmentAdmission = ({ accepted: true } & Assignment) | typeof refusedTelemetryToken;
 
@@ -59,7 +53,9 @@ export function createTelemetryAssignments() {
                 await refresh().catch(() => {});
                 selected = publicKeys.get(digest);
             }
-            if (!selected) return origin !== undefined && !origins.has(origin) ? refusedOrigin : refusedTelemetryToken;
+            if (!selected || (origin !== undefined && selected.eventsAllowedOrigins.size === 0)) {
+                return origin !== undefined && !origins.has(origin) ? refusedOrigin : refusedTelemetryToken;
+            }
             assignment = selected;
             browser = origin !== undefined;
             publicKeyAuth = true;
@@ -73,7 +69,7 @@ export function createTelemetryAssignments() {
         }
 
         if (origin !== undefined && !assignment.eventsAllowedOrigins.has(origin)) {
-            return assignment.eventsAllowedOrigins.size === 0 ? refusedUnverifiedOrigins : refusedOrigin;
+            return refusedOrigin;
         }
         return { accepted: true, context: { ...assignment.context, browser, publicKeyAuth, ...(browser ? { origin } : {}) } } as const;
     }

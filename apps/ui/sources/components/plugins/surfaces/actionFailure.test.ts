@@ -1,17 +1,36 @@
 import { expect, it } from 'vitest';
+import { projectPluginActionRejectionV1 } from '@happier-dev/plugin-ui/hostApi';
 import { createPluginSurfaceActionFailureError, projectClientActionInvocationFailure, clientActionPreparationFailure } from './actionFailure';
 import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
 import { triageTaskWriteInvocationFailureV1 } from '../../../../../../packages/plugins/triage/src/actions/taskWriteFailure';
 
 it.each([
     { code: 'plugin_action_aborted', reason: 'plugin_action_aborted' },
-    { code: 'plugin_action_outcome_unknown', reason: 'plugin_ui_action_outcome_unknown' },
+    { code: 'plugin_action_outcome_unknown', reason: 'plugin_ui_action_read_failed' },
 ])('preserves the invocation owner terminal result $code', ({ code, reason }) => {
     const outcome = projectClientActionInvocationFailure({ status: 'unavailable', code, message: code }, { readOnly: true }, {});
     expect(outcome).toMatchObject({ ok: false, reason });
     const payload = readPluginSurfaceHostApiErrorPayload(createPluginSurfaceActionFailurePayload(outcome));
     expect(payload).not.toBeNull();
     expect(payload?.message).not.toBe(code);
+});
+
+it('lets a declared read retry a lost Machine reply while preserving its typed cause', () => {
+    const failureCause = { phase: 'plugin_action.machine_rpc', errorClass: 'Error', errorCode: null, httpStatus: null } as const;
+    const invocation = {
+        status: 'failed', code: 'plugin_action_outcome_unknown', message: 'The Machine Action outcome is unknown',
+        data: { failureCause, requestId: 'lost-machine-reply' },
+    } as const;
+    const project = (readOnly: boolean) => projectPluginActionRejectionV1(
+        createPluginSurfaceActionFailureError(projectClientActionInvocationFailure(invocation, { readOnly }, {})),
+        (key, fallback) => fallback ?? key,
+    );
+
+    expect(project(true)).toMatchObject({
+        status: 'error', code: 'plugin_ui_action_read_failed', retryable: true, requestId: 'lost-machine-reply', failureCause,
+    });
+    expect(project(false)).toMatchObject({ status: 'outcomeUnknown', code: invocation.code, failureCause });
+    expect(project(false)).not.toHaveProperty('retryable');
 });
 
 it.each([

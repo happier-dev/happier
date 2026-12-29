@@ -660,19 +660,22 @@ it('allows a full protocol batch in the default Origin-less IP burst and refuses
     } finally { vi.useRealTimers(); }
 });
 
-it('returns a clear typed error when an Environment has no verified origins', async () => {
+it('gives visitors the same refusal for an unaddressed Environment and an unknown key', async () => {
     await withCollector(async ({ endpoint, clearOrigins }) => {
         await clearOrigins();
-        const response = await fetch(`${endpoint}/v1/analytics/events`, {
-            method: 'POST',
-            headers: { authorization: `Bearer ${key}`, origin, 'content-type': 'application/json' },
-            body: JSON.stringify({ events: [{ name: '$pageview', path: '/' }] }),
-        });
-        expect(response.status).toBe(403);
-        expect(await response.json()).toMatchObject({
-            ok: false,
-            code: 'analytics_origins_unverified',
-        });
+        const submit = async (publicKey: string, visitorOrigin: string) => {
+            const response = await fetch(`${endpoint}/v1/analytics/events`, {
+                method: 'POST',
+                headers: { authorization: `Bearer ${publicKey}`, origin: visitorOrigin, 'content-type': 'application/json' },
+                body: JSON.stringify({ events: [{ name: '$pageview', path: '/' }] }),
+            });
+            return { status: response.status, body: await response.json() };
+        };
+        for (const visitorOrigin of [origin, otherOrigin]) {
+            const unknownKey = await submit('pub_unknown', visitorOrigin);
+            expect(unknownKey.status).toBe(visitorOrigin === origin ? 403 : 401);
+            expect.soft(await submit(key, visitorOrigin)).toEqual(unknownKey);
+        }
     });
 });
 

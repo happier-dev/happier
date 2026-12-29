@@ -3526,6 +3526,7 @@ const enUi = {
     actionDenied: "This isn't allowed here.",
     actionStale: "This page is out of date. Reopen it and try again.",
     actionNoAnswer: "No answer came back in time, so it may still finish.",
+    actionReadFailed: 'The data could not be read.',
     agentActionOptions: ({ action }: { action: string }) => `${action} options`,
     valueChangeChanged: ({ label, before, after }: { label: string; before: string; after: string }) => `${label} changed from ${before} to ${after}`,
     valueChangeSet: ({ label, after }: { label: string; after: string }) => `${label} set to ${after}`,

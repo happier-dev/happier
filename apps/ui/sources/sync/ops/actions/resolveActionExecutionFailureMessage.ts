@@ -436,6 +436,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     }
     const installationReplacement = readDeploymentInstallationReplacementRefusalV1(code, record.details);
     if (installationReplacement) return installationReplacement.remedy;
+    if (code === 'plugin_ui_action_read_failed') return t('ui.pluginUi.actionReadFailed');
+    if (code === 'telemetry_role_inactive') return t('deploymentTelemetry.sheet.refused.telemetry_role_inactive');
     if (isDeploymentTelemetryNotSetUpV1(code, record.details)) return t('deploymentTelemetry.sheet.refused.collector_required');
     const moveStorage = describeDeploymentMoveStorageFailure(code, record.details);
     if (moveStorage) return moveStorage;

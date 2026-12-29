@@ -3920,6 +3920,7 @@ export const de: TranslationStructure = {
             actionDenied: "Das ist hier nicht erlaubt.",
             actionStale: "Diese Seite ist veraltet. Öffne sie erneut und versuche es noch einmal.",
             actionNoAnswer: "Es kam nicht rechtzeitig eine Antwort, der Vorgang läuft möglicherweise noch.",
+            actionReadFailed: 'Die Daten konnten nicht gelesen werden.',
             agentActionOptions: ({ action }: { action: string }) => `Optionen für ${action}`,
             valueChangeChanged: ({ label, before, after }: { label: string; before: string; after: string }) => `${label} von ${before} zu ${after} geändert`,
             valueChangeSet: ({ label, after }: { label: string; after: string }) => `${label} auf ${after} gesetzt`,

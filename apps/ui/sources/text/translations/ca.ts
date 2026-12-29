@@ -4091,6 +4091,7 @@ export const ca: TranslationStructure = {
               actionDenied: "Aquí no està permès.",
               actionStale: "Aquesta pàgina no està actualitzada. Torna-la a obrir i prova-ho de nou.",
               actionNoAnswer: "No ha arribat cap resposta a temps, així que encara podria acabar.",
+              actionReadFailed: 'No s’han pogut llegir les dades.',
               agentActionOptions: ({ action }: { action: string }) => `Opcions de ${action}`,
               valueChangeChanged: ({ label, before, after }: { label: string; before: string; after: string }) => `${label} ha canviat de ${before} a ${after}`,
               valueChangeSet: ({ label, after }: { label: string; after: string }) => `${label} establert a ${after}`,

@@ -18,13 +18,18 @@ const apiKey = 'api-key';
 const mode = 'manual';
 const header = 'x-api-key';
 const missingKey = { code: 'reconnect_required', severity: 'error' as const, message: 'Enter the Bing Webmaster API key.' };
+const bingUnavailable = { code: 'bing_unavailable', retryable: true } as const;
 
 async function requestBing(method: 'GetUserSites' | 'GetRankAndTrafficStats' | 'GetQueryStats' | 'GetPageStats',
     query: Readonly<{ apikey: string; siteUrl?: string }>, { services, signal }: Pick<PluginInvocationContext, 'services' | 'signal'>) {
     const url = new URL('/webmaster/api.svc/json/' + method, BING_ORIGIN);
     url.search = new URLSearchParams(query).toString();
     const response = await services.http.request({ url: url.href, method: 'GET', redirect: 'error',
-        headers: { 'content-type': 'application/json; charset=utf-8' } }, { signal });
+        headers: { 'content-type': 'application/json; charset=utf-8' } }, { signal }).catch((error: unknown) => {
+        signal.throwIfAborted();
+        if (isPluginError(error)) throw error;
+        throw new PluginError(bingUnavailable);
+    });
     let body: Record<string, unknown> = {};
     try { body = record(JSON.parse(BING_UTF8_DECODER.decode(response.body))); }
     catch { if (response.status === 200) throw new PluginError({ code: 'invalid_provider_response' }); }
@@ -33,7 +38,7 @@ async function requestBing(method: 'GetUserSites' | 'GetRankAndTrafficStats' | '
         const refusal = Number(body.ErrorCode);
         if (response.status === 429 || refusal === 4 || refusal === 5) throw new PluginError({ code: 'rate_limited' });
         if (response.status === 401 || response.status === 403 || [3, 6, 13, 14].includes(refusal)) throw new PluginError({ code: 'bing_access_denied' });
-        throw new PluginError({ code: 'bing_unavailable' });
+        throw new PluginError(bingUnavailable);
     }
     return body.d;
 }

@@ -23,7 +23,7 @@ afterEach(async () => {
 describe('unknown Action settlement at the existing manual Retry surface', () => {
     it.each([true, false])('shows Retry only for a declared read (readOnly=%s)', async readOnly => {
         const outcome = actionOutcomeUnknownFailure(PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE, { readOnly }, {});
-        expect(outcome).toMatchObject({ code: 'timeout', retryable: readOnly });
+        expect(outcome).toMatchObject({ code: readOnly ? 'plugin_ui_action_read_failed' : 'timeout', retryable: readOnly });
         if (!outcome) throw new Error('Expected an unknown-settlement failure');
         const failure = createPluginSurfaceActionFailureError(outcome);
         expect(failure).toMatchObject({ retryable: readOnly });
@@ -57,7 +57,7 @@ describe('unknown Action settlement at the existing manual Retry surface', () =>
             const retry = await fixture.getByRole('button', { name: 'Retry' });
             const before = attempts;
             await act(async () => { await fixture.press(retry); });
-            expect(attempts).toBeGreaterThan(before);
+            expect(attempts).toBe(before + 1);
         } else {
             await expect(fixture.queryByRole('button', { name: 'Retry' })).resolves.toBeUndefined();
         }

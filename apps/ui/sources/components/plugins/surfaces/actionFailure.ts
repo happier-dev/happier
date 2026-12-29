@@ -147,17 +147,29 @@ export function actionDeclinedFailure(code: string, author?: FailureMetadata): F
         ? createPluginSurfaceActionFailure('denied', code, author) : null;
 }
 
-/** Unknown mutations retain indeterminate effects; declared reads allow manual retry. */
+/** A lost reply leaves writes unsettled and a declared read safely retryable. */
 export function actionOutcomeUnknownFailure(
     code: string,
     declaration: ActionEffectDeclaration | boolean,
     input: unknown,
     author?: FailureMetadata,
 ): Failure | null {
-    return code === PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE
-        ? createPluginSurfaceActionFailure('timeout', 'plugin_ui_action_outcome_unknown',
-            { ...author, layer: 'transport', phase: 'settlement', retryable: typeof declaration === 'boolean' ? declaration
-                : pluginActionDeclarationIsReadOnlyForInput(declaration.accountActionDeclaration ?? declaration, input) }) : null;
+    if (code !== PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE) return null;
+    const readOnly = typeof declaration === 'boolean' ? declaration
+        : pluginActionDeclarationIsReadOnlyForInput(declaration.accountActionDeclaration ?? declaration, input);
+    if (readOnly) {
+        const failedRead = 'plugin_ui_action_read_failed';
+        return createPluginSurfaceActionFailure(failedRead, failedRead, {
+            message: t('ui.pluginUi.actionReadFailed'),
+            retryable: true,
+            requestId: author?.requestId,
+            failureCause: author?.failureCause,
+            automationNotices: author?.automationNotices,
+        });
+    }
+    if (author?.failureCause) return null;
+    return createPluginSurfaceActionFailure('timeout', 'plugin_ui_action_outcome_unknown',
+        { ...author, layer: 'transport', phase: 'settlement', retryable: false });
 }
 
 const PLUGIN_SURFACE_CONTRIBUTED_ACTION_UNAVAILABLE_CODE = 'plugin_surface_contributed_action_unavailable';
@@ -229,9 +241,8 @@ export function projectClientActionInvocationFailure(
     const metadata = projectPluginActionFailure(result.status === 'unavailable' && result.message === result.code
         ? { ...result, message: undefined }
         : result);
-    if (metadata.failureCause) return metadata;
     return actionOutcomeUnknownFailure(result.code, declaration, input, metadata)
-        ?? (result.status === 'unavailable' ? clientActionFailure(result.code, metadata) : metadata);
+        ?? (result.status === 'unavailable' && !metadata.failureCause ? clientActionFailure(result.code, metadata) : metadata);
 }
 
 /** Retain the schema owner's public field paths and the Machine that supplied that schema. */

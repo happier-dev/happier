@@ -13913,7 +13913,7 @@ describe('plugin-surface action branch selection', () => {
             } },
             requiredReadOnly: true, readObservation: { invalidate() {}, accept },
         });
-        expect(outcome).toMatchObject({ ok: false, code: 'timeout', retryable: true });
+        expect(outcome).toMatchObject({ ok: false, code: 'plugin_ui_action_read_failed', retryable: true });
         expect(accept).not.toHaveBeenCalled();
     });
 
@@ -13939,13 +13939,19 @@ describe('plugin-surface action branch selection', () => {
                 machineId: 'machine-1',
                 execute: contributed,
             },
-        })).resolves.toEqual({
+        })).resolves.toEqual(retryable ? {
+            ok: false,
+            code: 'plugin_ui_action_read_failed',
+            reason: 'plugin_ui_action_read_failed',
+            message: expect.any(String),
+            retryable: true,
+        } : {
             ok: false,
             code: 'timeout',
             reason: 'plugin_ui_action_outcome_unknown',
             layer: 'transport',
             phase: 'settlement',
-            retryable,
+            retryable: false,
         });
         expect(contributed).toHaveBeenCalledOnce();
     });

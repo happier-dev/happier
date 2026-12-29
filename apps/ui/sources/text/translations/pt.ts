@@ -4299,6 +4299,7 @@ export const pt: TranslationStructure = {
       actionDenied: "Isto não é permitido aqui.",
       actionStale: "Esta página está desatualizada. Abra-a novamente e tente de novo.",
       actionNoAnswer: "Não chegou nenhuma resposta a tempo, por isso ainda pode terminar.",
+      actionReadFailed: 'Não foi possível ler os dados.',
       agentActionOptions: ({ action }: { action: string }) => `Opções de ${action}`,
       valueChangeChanged: ({ label, before, after }: { label: string; before: string; after: string }) => `${label} mudou de ${before} para ${after}`,
       valueChangeSet: ({ label, after }: { label: string; after: string }) => `${label} definido como ${after}`,
