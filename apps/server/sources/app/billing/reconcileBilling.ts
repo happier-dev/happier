@@ -468,7 +468,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
     const derive = async (tx: Tx, snapshot: Awaited<ReturnType<typeof read>>) => {
         const { id, polar, subscriber } = snapshot;
         const supporterProduct = subscriber?.entitlements.supporter?.product_identifier;
-        const supporterRefunds = (id === first && notice) || (supporterProduct && subscriber?.non_subscriptions[supporterProduct]?.length)
+        const supporterRefunds = (id === first && (notice || rest.length > 0)) || (supporterProduct && subscriber?.non_subscriptions[supporterProduct]?.length)
             ? await readRevenueCatSupporterRefundsInTx(tx, id) : undefined;
         const revenueCat = deriveRevenueCatFacts(subscriber, plans, now, {
             sandboxEarnsSupporter: sandboxSupporterRefs.has(id),

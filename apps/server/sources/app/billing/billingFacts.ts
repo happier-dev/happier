@@ -200,7 +200,15 @@ export function deriveRevenueCatFacts(
         const qualifies = qualifiesForSupporterPack(kind, planOrder);
         const supporterRefunds = kind === "supporter" ? refunds.filter(refund => refund.productId === entitlement.product_identifier) : [];
         const listedPurchases = kind === "supporter" ? subscriber?.non_subscriptions[entitlement.product_identifier] ?? [] : [];
-        const refundedIndexes = new Set(supporterRefunds.map(refund => findRevenueCatSupporterRefundPurchase(listedPurchases, refund)));
+        const refundedIndexes = new Set<number>();
+        for (const refund of supporterRefunds) {
+            const index = findRevenueCatSupporterRefundPurchase(listedPurchases, refund);
+            refundedIndexes.add(index);
+            // The Store can drop a refunded purchase from its list; the notice still names it, and the list dates to the second.
+            if (index === -1 && !refund.sandbox && refund.purchasedAtMs !== undefined) {
+                refundedStandaloneSupporterPurchaseDates.push(refund.purchasedAtMs, Math.floor(refund.purchasedAtMs / 1000) * 1000);
+            }
+        }
         for (const [index, purchase] of listedPurchases.entries()) {
             if (purchase.is_sandbox || !(purchase.refunded_at || refundedIndexes.has(index))) continue;
             const purchasedAt = Date.parse(purchase.purchase_date);
