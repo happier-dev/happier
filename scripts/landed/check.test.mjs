@@ -307,27 +307,20 @@ test('reads the large packages before other runs, and all of them whenever they 
   assert.deepEqual([...second.checked].sort(), ['apps/cli', 'apps/ui', 'packages/a']);
 });
 
-test('CLI has a turn independent of Server and App, which still go oldest first', async t => {
-  const { repo, write, commit, start, types, entry } = repository(t);
+test('Server, App and CLI each have a turn of their own', async t => {
+  const { repo, write, start, entry } = repository(t);
   const apps = ['apps/server', 'apps/ui', 'apps/cli'];
-  for (const folder of apps) {
-    write(`${folder}/package.json`, JSON.stringify({ name: folder.split('/')[1], scripts: { typecheck: 'true' } }));
-    write(`${folder}/src/own.ts`, "import 'node:fs';\n");
-  }
+  for (const folder of apps) write(`${folder}/package.json`, JSON.stringify({ name: folder.split('/')[1], scripts: { typecheck: 'true' } }));
   start();
   const check = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')));
-  const started = [];
-  await check.types({
-    entry, sha: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim(),
-    large: check.LARGE.find(group => group.includes('apps/cli')),
-    tell: ({ now }) => started.push(...now ?? []),
-  });
-  assert.deepEqual(started, ['apps/cli'], 'an unread Server or App cannot take the CLI turn');
-  assert.deepEqual((await types()).checked, ['apps/server', 'apps/ui']);
-  apps.forEach((folder, i) => { entry.packages[folder].began = [3, 2, 1][i]; });
-  for (const folder of apps) write(`${folder}/src/own.ts`, "import 'node:os';\n");
-  commit('feat: change all', 'ONE');
-  assert.deepEqual((await types()).checked, ['apps/ui', 'apps/server', 'apps/cli']);
+  const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+  const turns = [];
+  for (const large of check.LARGE) {
+    const started = [];
+    await check.types({ entry, sha, large, tell: ({ now }) => started.push(...now ?? []) });
+    turns.push(started);
+  }
+  assert.deepEqual(turns, [...apps.map(folder => [folder]), []]);
 });
 
 test('names a regular expression that the setup package refuses, with file, line and Lane, until it is escaped', async t => {
