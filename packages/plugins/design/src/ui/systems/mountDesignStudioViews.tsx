@@ -8,6 +8,7 @@ import { createRoot } from 'react-dom/client';
 
 import {
   computeSha256HexDigest,
+  isPluginError,
   isRecord,
 } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
@@ -66,12 +67,12 @@ type StudioViewBase = Readonly<{
 
 function Waiting({
   phone,
-  error,
+  failure,
   label,
   onBack,
 }: Readonly<{
   phone: boolean;
-  error?: string;
+  failure?: Readonly<{ text: string; retry?: () => void }>;
   label: string;
   onBack(): void;
 }>) {
@@ -81,7 +82,10 @@ function Waiting({
         <button type="button" className="dce-btn ghost" onClick={onBack}>
           {say('plugins.design.ui.backToDesign', 'Back to Design')}
         </button>
-        <p role={error ? 'alert' : 'status'}>{error ?? label}</p>
+        <p role={failure ? 'alert' : 'status'}>{failure?.text ?? label}</p>
+        {failure?.retry && <button type="button" className="dce-btn secondary" onClick={failure.retry}>
+          {say('plugins.design.ui.tryAgain2', 'Try again')}
+        </button>}
       </div>
     </Shell>
   );
@@ -136,29 +140,35 @@ function SavedSystem({
   }>();
   const [commentOpen, setCommentOpen] = useState(Boolean(commentFocus));
   const [focus, setFocus] = useState(commentFocus);
-  const [error, setError] = useState<string>();
+  const [failure, setFailure] = useState<ComponentProps<typeof Waiting>['failure']>();
   useEffect(() => {
-    void readDesignSystemDocument(
-      executeAction,
-      binary,
-      artifactId,
-      { includeAssets: true, ...scope },
-      { signal },
-    )
-      .then(document => {
+    const lifetime = new AbortController();
+    const readSignal = AbortSignal.any([signal, lifetime.signal]);
+    async function read() {
+      if (readSignal.aborted) return;
+      setFailure(undefined);
+      try {
+        const document = await readDesignSystemDocument(
+          executeAction, binary, artifactId, { includeAssets: true, ...scope }, { signal: readSignal },
+        );
         const { title, access, revision } = document;
-        if (!signal.aborted)
+        if (!readSignal.aborted)
           setOpened({ title, owned: access === 'owner', readOnly: access === 'view', revision, document });
-      })
-      .catch(async (reason) => {
-        const text = await failureText(reason, say('plugins.design.ui.theDesignSystemCouldNot', 'The design system could not be opened.'), presentFailure, signal);
-        if (!signal.aborted) setError(text);
-      });
+      } catch (reason) {
+        if (readSignal.aborted) return;
+        const text = await failureText(reason, say('plugins.design.ui.theDesignSystemCouldNot', 'The design system could not be opened.'), presentFailure, readSignal);
+        const code = isPluginError(reason) ? reason.code : undefined;
+        const permanent = code === 'not_found' || code === 'artifact_not_found' || code === 'artifact_access_forbidden';
+        if (!readSignal.aborted) setFailure(permanent ? { text } : { text, retry: () => { void read(); } });
+      }
+    }
+    void read();
+    return () => lifetime.abort();
   }, [artifactId, binary, executeAction, presentFailure, scope, signal]);
   const title = opened?.title.trim();
   usePublishCurrentUiContext(currentUiContextHost, useMemo(() => title
     ? { entity: { kind: 'design-system', label: title, reference: { serverId, artifactId } } } : null, [artifactId, serverId, title]));
-  if (!opened) return <Waiting phone={phone} label={say('plugins.design.ui.loadingDesignSystem', 'Loading design system…')} onBack={onBack} {...(error ? { error } : {})} />;
+  if (!opened) return <Waiting phone={phone} label={say('plugins.design.ui.loadingDesignSystem', 'Loading design system…')} onBack={onBack} failure={failure} />;
   const copy = opened.document.storeCopy;
   const preview = (storeUpdate?: DesignStoreUpdatePresentation) => (
       <SavedDesignSystemPreview

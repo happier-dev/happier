@@ -4,7 +4,7 @@
  * `work/read`, `system/list`) are placed on a Machine receiver. A page waiting on them waits on a Machine it never
  * needed (R2 M-N2, M-N7).
  */
-import { computeSha256HexDigest, isPluginError, isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, isPluginError, isRecord, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 import {
   ArtifactDocumentV1Schema,
@@ -93,7 +93,10 @@ async function openArtifact(
   );
   options.signal.throwIfAborted();
   if (isRecord(result) && result.artifact === null)
-    throw new Error(say('plugins.design.ui.thisDesignCouldNotBe', 'This design could not be found. It may have been deleted, or it is no longer shared with you.'));
+    throw new PluginError({
+      code: 'artifact_not_found',
+      message: say('plugins.design.ui.thisDesignCouldNotBe', 'This design could not be found. It may have been deleted, or it is no longer shared with you.'),
+    });
   const artifact = ArtifactDocumentV1Schema.safeParse(
     isRecord(result) ? result.artifact : undefined,
   );

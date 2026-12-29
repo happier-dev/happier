@@ -2875,6 +2875,33 @@ it('opens a saved Design System on system/<id> in its Soul preview, and its Back
   );
 });
 
+it.each(['503', 'missing', 'not found', 'denied'] as const)('offers a saved System reread only when it can recover from %s', async failure => {
+  const readArtifact = vi.fn<NonNullable<StudioScenario['readArtifact']>>()
+    .mockImplementationOnce(async () => {
+      if (failure === '503') throw new PluginError({ code: 'artifact_content_unavailable', message: 'Artifact details are unavailable: 503' });
+      if (failure === 'not found') throw new PluginError({ code: 'not_found' });
+      if (failure === 'denied') throw new PluginError({ code: 'artifact_access_forbidden' });
+      return { result: { artifact: null }, bytes: new Uint8Array() };
+    })
+    .mockResolvedValue({ bytes: new Uint8Array(), result: { artifact: {
+      artifactId: 'northstar', header: { kind: SYSTEM.kind, title: 'Northstar' },
+      access: 'owner', ownerAccountId: 'person', seq: 1, createdAt: 1, updatedAt: 1,
+      body: JSON.stringify(SYSTEM), revision: { headerVersion: 1, bodyVersion: 1 },
+    } } });
+  const { root, openSurface } = await mountStudio({ subPath: 'system/northstar', readArtifact });
+  expect(root.querySelector('[role="alert"]')?.textContent).toBeTruthy();
+  expect(readArtifact).toHaveBeenCalledTimes(1);
+  if (failure === '503') {
+    await act(async () => button(root, 'Try again').click());
+    expect(root.querySelector('h1')?.textContent).toBe('Northstar');
+    expect(readArtifact).toHaveBeenCalledTimes(2);
+  } else {
+    expect([...root.querySelectorAll('button')].map(button => button.textContent)).not.toContain('Try again');
+    await act(async () => button(root, 'Back to Design').click());
+    expect(openSurface).toHaveBeenCalledWith(DESIGN_HOME_ID, undefined, expect.anything());
+  }
+});
+
 it('L-3 puts the Back control and the system heading in the same phone toolbar', async () => {
   const { root } = await mountStudio({
     subPath: 'system/northstar',
