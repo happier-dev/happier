@@ -20,6 +20,7 @@ import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/se
 import { acquireAccountServiceAuthTransport, type AccountDirectoryAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import type { AuthCredentialLifecycleResult, AuthCredentialPersistenceOptions } from '@/auth/context/AuthContext';
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
+import { signInWithUnansweredKey } from '@/auth/flows/signInWithUnansweredKey';
 import { closeHomeAuthenticationTransport } from '@/auth/flows/withHomeAuthenticationTransport';
 import { createHomeOAuthRequestContext, createTeamOAuthRequestContext, withHomeOAuthTransport } from '@/auth/providers/homeExternalAuthTarget';
 import { getAuthProvider } from '@/auth/providers/registry';
@@ -378,6 +379,8 @@ async function runExecutableHomeAuthentication(
         let credentials: Awaited<ReturnType<typeof authGetTokenAtEndpoint>> | undefined;
         let mode: 'plain' | 'e2ee' | undefined;
         let signedIn = false;
+        // The Home got this key but its answer was lost: the Account may exist, and an invitation may be used up.
+        let unanswered = false;
         let admittedTeamId: string | null | undefined = options.teamAdmission?.teamId;
         try {
             const hostedTermsRequired = isHappierCloudServerUrl(resolvedTarget.canonicalServerUrl);
@@ -403,18 +406,39 @@ async function runExecutableHomeAuthentication(
                         serverId: resolvedTarget.serverId,
                         serverIdentityId: resolvedTarget.serverIdentityId,
                     });
-                    credentials ??= await authGetTokenAtEndpoint({
-                        ...resolvedTarget,
-                        ...homeTransportFields(transport),
-                        signal: options.signal,
-                        secret,
-                        ...(hostedTermsRequired ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
-                        ...(verifiedServerFeaturesSnapshot ? { verifiedServerFeaturesSnapshot } : {}),
-                        ...(options.teamAdmission?.invitationToken
-                            ? { admission: { kind: 'team_invitation' as const, token: options.teamAdmission.invitationToken } }
-                            : {}),
-                        onAdmittedTeam: (teamId) => { admittedTeamId = teamId; },
-                    });
+                    const endpoint = { ...resolvedTarget, ...homeTransportFields(transport) };
+                    const signInWithSentKey = async (sentSecret: Uint8Array) => {
+                        const token = await signInWithUnansweredKey(endpoint, sentSecret);
+                        unanswered = false;
+                        if (token === null) return undefined;
+                        // The lost answer said whether the Team's seat waits for approval; the Team's own page asks again.
+                        admittedTeamId = undefined;
+                        return { token };
+                    };
+                    if (unanswered) credentials = await signInWithSentKey(secret);
+                    if (!credentials) {
+                        let sent = false;
+                        try {
+                            credentials = await authGetTokenAtEndpoint({
+                                ...endpoint,
+                                signal: options.signal,
+                                secret,
+                                ...(hostedTermsRequired ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
+                                ...(verifiedServerFeaturesSnapshot ? { verifiedServerFeaturesSnapshot } : {}),
+                                ...(options.teamAdmission?.invitationToken
+                                    ? { admission: { kind: 'team_invitation' as const, token: options.teamAdmission.invitationToken } }
+                                    : {}),
+                                onProofSent: () => { sent = true; },
+                                onAdmittedTeam: (teamId) => { admittedTeamId = teamId; },
+                            });
+                        } catch (error) {
+                            // Only a refusal is an answer: a cut body or a gateway's error says nothing about the Account.
+                            if (!sent || (error instanceof HappyError && error.kind === 'auth')) throw error;
+                            unanswered = true;
+                            credentials = await signInWithSentKey(secret);
+                            if (!credentials) throw error;
+                        }
+                    }
                     const created = credentials;
                     const requestAtTarget = createServerFetchAtEndpoint({
                         endpointUrl: resolvedTarget.endpointUrl,
@@ -470,8 +494,8 @@ async function runExecutableHomeAuthentication(
                 }
             }
         } finally {
-            // Once the Home answered with a sign-in the Account exists, and this device kept nothing of it.
-            if (secret && credentials && !signedIn) await discloseProvisionedRecoveryKey(secret, persistenceTarget, true);
+            // The Account exists, or may exist, and this device kept nothing of it.
+            if (secret && (credentials || unanswered) && !signedIn) await discloseProvisionedRecoveryKey(secret, persistenceTarget, true);
             secret?.fill(0);
         }
     }
