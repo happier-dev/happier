@@ -758,14 +758,14 @@ describe('realtime_openai source-composed WebRTC gate', () => {
 
             const target = { kind: 'display', displayId: 'main' } as const;
             const machineScope = { serverId: scope.serverId, machineId: 'machine', source: { kind: 'machine-person', personId: scope.accountId } } as const;
-            function ComputerViewer() {
+            const ComputerViewer = () => {
               return useMachineComputerVoiceShare({
                 feature, scope: machineScope, accountLifetime: accountLifetime!,
                 selection: { sourceId: 'screen', selectedTarget: target, provider: 'cua', access: 'see', consentGranted: true,
                   approvalDisplay: { machineDisplayName: 'Machine', requiresTargetSelection: false } },
                 execute: async () => { throw new Error('No Machine input belongs to this question'); },
               }).controls;
-            }
+            };
             await screen.update(React.createElement(React.Fragment, null, glance, React.createElement(ComputerViewer)));
             await screen.pressByTestIdAsync('computer-voice-share');
             expect(questions.at(-1)).toContain(recipient);

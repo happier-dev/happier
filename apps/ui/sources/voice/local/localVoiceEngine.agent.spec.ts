@@ -246,7 +246,7 @@ async function mountCurrentUi(enrichment: CurrentUiContextMountedEnrichment, ses
 describe('local voice engine agent behavior', () => {
     registerLocalVoiceEngineHarnessHooks({ alternateMachineId: 'machine-2' });
 
-    it.each([
+    it.each<{ kind: 'question' | 'permission'; bargeInEnabled: boolean; started: boolean; typedTurn?: boolean }>([
         { kind: 'question', bargeInEnabled: false, started: true },
         { kind: 'question', bargeInEnabled: true, started: true },
         { kind: 'question', bargeInEnabled: false, started: false },
@@ -258,7 +258,7 @@ describe('local voice engine agent behavior', () => {
         { kind: 'question', bargeInEnabled: false, started: true, typedTurn: true },
     ])('accepts another spoken turn after the $kind card settles (barge-in: $bargeInEnabled, audio started: $started, typed turn: $typedTurn)', async ({
         kind, bargeInEnabled, started, typedTurn,
-    }: { kind: 'question' | 'permission'; bargeInEnabled: boolean; started: boolean; typedTurn?: boolean }) => {
+    }) => {
         const { createLocalConversationVoiceAdapter } = await import('@/voice/adapters/localConversation/localConversationAdapter');
         const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('@/voice/session/voiceAdapterRegistry');
         const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
