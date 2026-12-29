@@ -463,9 +463,9 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
         : normalized.endsWith('/marketplace.json') ? 'claude-marketplace' : 'git',
       kinds: ['skill'], enabled: true, addedAt: 0, origin: { kind: 'user' }, removable: true,
     };
+    const placementIntent = { op: request.op === 'link' ? 'list' : 'files', kind: 'skill' } as const;
     const proposedPlacements = resolveRegistryFetchPlanV1({
-      host: deps.host, adapter: adapterFor(proposed), source: proposed,
-      op: request.op === 'linkFiles' ? 'files' : 'list',
+      host: deps.host, adapter: adapterFor(proposed), source: proposed, ...placementIntent,
     });
     if (proposedPlacements[0] === 'daemon') return viaDaemon(request);
     if (request.ref?.kind === 'wellKnown' || !request.ref && couldReadWellKnownSkillsV1(normalized)) {
@@ -495,7 +495,6 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
     const github = createGitHubRegistryOperationV1();
     const adapter = source.format === 'git' ? github : source.format === 'claude-marketplace'
       ? createClaudeMarketplaceRegistryAdapterV1(github) : adapterFor(source);
-    const placementIntent = { op: request.op === 'link' ? 'list' : 'files', kind: 'skill' } as const;
     const readLink = async (placement: 'direct' | 'daemon'): Promise<RegistryFetchResponseV1> => {
       if (placement === 'daemon') {
         return RegistryFetchResponseV1Schema.parse(await viaDaemon(request));
