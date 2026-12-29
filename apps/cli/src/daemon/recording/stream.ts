@@ -24,6 +24,7 @@ export type BrowserRecordingStreamFrameEncoderFrame = Readonly<{
 export type BrowserRecordingStreamFrameEncoderOutput = Readonly<{
   source: BrowserRecordingCapturedArtifact['source'];
   byteSize: number;
+  playbackClock?: BrowserRecordingCapturedArtifact['playbackClock'];
   cleanup?: () => Promise<void>;
 }>;
 
@@ -335,6 +336,7 @@ export function createBrowserRecordingStreamFrameCaptureAdapter<R extends Record
         activeByRecordingId.delete(input.recordingId);
         return {
           durationMs,
+          playbackClock: output.playbackClock,
           byteSize: output.byteSize,
           frameCount: active.frameCount(),
           fps: Math.min(active.recording.fps, calculateFps(active.frameCount(), durationMs)),

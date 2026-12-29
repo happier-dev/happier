@@ -1047,6 +1047,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
         browserRecordingRuntime = createBrowserRecordingDaemonRuntime({
           workingDirectory: configuration.happyHomeDir,
           resolveInputControl: resolveBrowserInputControl,
+          subscribeActionChapters: (view, listener) => browserAutomationServiceForCapture?.subscribeActionChapters(view, listener),
           ...createRecordingSessionMediaHost({
             credentials: params.credentials, serverHttpBaseUrl: params.serverBaseUrl,
             machineId: params.machineId, currentMachineHost: params.currentMachineHost ?? '',

@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { isWindowsReservedPathSegment } from '../../filesystem/portablePathSegment.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { BrowserRecordingOutcomeReasonV1Schema } from '../../browser/recording/v1.js';
+import { BrowserRecordingActionChapterV1Schema, BrowserRecordingOutcomeReasonV1Schema } from '../../browser/recording/v1.js';
 
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 
@@ -414,6 +414,7 @@ export function createSessionMediaItemV1Schema(zod: typeof z) {
       origin: createSessionMediaOriginV1Schema(zod),
       browserRecording: zod.optional(zod.strictObject({
         outcomeReason: BrowserRecordingOutcomeReasonV1Schema,
+        actionChapters: zod.optional(zod.array(BrowserRecordingActionChapterV1Schema)),
       })),
     }).check(zod.superRefine((value, ctx) => {
       if (value.mediaKind === 'image' && !isInlineSessionMediaImageMimeType(value.mimeType)) {

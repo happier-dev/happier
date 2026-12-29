@@ -187,7 +187,7 @@ class FfmpegBrowserRecordingStreamFrameEncoder implements BrowserRecordingStream
   private pendingFrame: Readonly<{ index: number; payload: Buffer }> | null = null;
   readonly ready: Promise<void>;
   private readonly outcome: EncoderProcessOutcome;
-  private readonly appendAvcc: ReturnType<typeof createAvccFfmpegInput> | undefined;
+  private readonly avccInput: ReturnType<typeof createAvccFfmpegInput> | undefined;
 
   constructor(
     private readonly child: BrowserRecordingFfmpegProcess,
@@ -198,7 +198,7 @@ class FfmpegBrowserRecordingStreamFrameEncoder implements BrowserRecordingStream
     private readonly format: RecordingOutputFormat,
     onFailure?: (error: Error) => void,
   ) {
-    this.appendAvcc = format.encoder === 'copy' ? createAvccFfmpegInput(child.stdin) : undefined;
+    this.avccInput = format.encoder === 'copy' ? createAvccFfmpegInput(child.stdin) : undefined;
     this.outcome = { format, exitCode: null, signal: null, stderrClass: 'unclassified' };
     if (child.stderr) {
       const lines = createInterface({ input: child.stderr });
@@ -245,7 +245,7 @@ class FfmpegBrowserRecordingStreamFrameEncoder implements BrowserRecordingStream
     }
 
     try {
-      if (this.appendAvcc) return this.appendAvcc(input);
+      if (this.avccInput) return this.avccInput.appendFrame(input);
       // JPEG has no timestamps. Sample its fixed-rate slots on the capture clock,
       // keeping the last picture across gaps. Retain only the held and pending pictures.
       if (this.child.stdin.writableNeedDrain) return false;
@@ -275,7 +275,7 @@ class FfmpegBrowserRecordingStreamFrameEncoder implements BrowserRecordingStream
         if (!this.state.failure) this.outcome.stderrClass = 'no_frames_captured';
         throw this.fail();
       }
-      const targetFrames = this.appendAvcc ? 0 : Math.max(1, Math.ceil(input.durationMs * this.fps / 1_000));
+      const targetFrames = this.avccInput ? 0 : Math.max(1, Math.ceil(input.durationMs * this.fps / 1_000));
       while (this.pendingFrame || this.writtenFrames < targetFrames) {
         if (this.state.failure || this.child.stdin.destroyed) throw this.fail();
         if (this.child.stdin.writableNeedDrain) {
@@ -310,6 +310,7 @@ class FfmpegBrowserRecordingStreamFrameEncoder implements BrowserRecordingStream
           fileNameHint: this.fileNameHint,
         },
         byteSize: outputStat.size,
+        playbackClock: this.avccInput?.playbackClock(),
         cleanup: async () => {
           await this.removeOutput();
         },

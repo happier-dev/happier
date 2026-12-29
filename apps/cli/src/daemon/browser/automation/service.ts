@@ -2,6 +2,7 @@ import { BROWSER_AUTOMATION_NOT_IMPLEMENTED_ACTION_KINDS } from '@happier-dev/pr
 import { BrowserActiveTargetV1Schema } from '@happier-dev/protocol/browser/events/activeTarget';
 import type { BrowserActiveTargetV1, BrowserCommandV1, BrowserCommandDispatchResultV1, BrowserEventV1, BrowserAutomationActionKindV1, BrowserAutomationActionResultV1, BrowserAutomationControllerKindV1, BrowserAutomationControllerStateV1, BrowserAutomationErrorCodeV1, BrowserAutomationRequesterKindV1, BrowserAutomationRequesterRefV1, BrowserAutomationTimelineEntryV1, BrowserAutomationTimelineV1 } from '@happier-dev/protocol';
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
+import type { RuntimeActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { BrowserAutomationActionResultV1Schema, BrowserExactReviewedClickPayloadV1Schema, BrowserAutomationTimelineEntryV1Schema, BrowserAutomationTimelineV1Schema, isBrowserAutomationMutatingActionKind, isBrowserAutomationPageObservationV1 } from '@happier-dev/protocol/browser/automation/v1';
 
 import { executeBrowserAutomationAction } from './actions';
@@ -11,6 +12,7 @@ import { SecretFillSettlementV1Schema } from '@happier-dev/protocol/computer/v1'
 import type { SecretFillSettlementV1 } from '@happier-dev/protocol/computer/v1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { SurfaceInputAdmissionFailure, SurfaceInputControl, SurfaceInputExecutionResult } from '../../surfaces/inputControl';
+import type { SubscribeRecordingActionChapters, TimedRecordingActionChapter } from '../../recording/service';
 import { classifyBrowserCommandCompletion, type BrowserCommandScope } from '../control/types';
 import { logger } from '@/ui/logger';
 import {
@@ -71,7 +73,7 @@ export type BrowserControllerAuthority = Readonly<{ authority: 'present_user' | 
 export type BrowserAutomationDaemonService = Readonly<{
   getInputControl(view: BrowserAutomationViewRef): SurfaceInputControl;
   prepareConfidentialFill(request: BrowserAutomationSecretFillRequestV1, context?: ActionExecutorContext): Promise<BrowserConfidentialFillPreparation>;
-  execute(request: BrowserAutomationExecutionRequest, context?: BrowserCommandScope): Promise<BrowserAutomationActionResultV1>;
+  execute(request: BrowserAutomationExecutionRequest, context?: BrowserCommandScope, actionId?: RuntimeActionIdV1): Promise<BrowserAutomationActionResultV1>;
   cancelActive(
     input: BrowserAutomationViewRef & BrowserControllerAuthority,
   ): Promise<BrowserAutomationCancelResult>;
@@ -89,6 +91,7 @@ export type BrowserAutomationDaemonService = Readonly<{
   handBack(input: BrowserAutomationViewRef & BrowserControllerAuthority): Promise<Readonly<{ ok: boolean }>>;
   getStatus(view: BrowserAutomationViewRef): BrowserAutomationControllerStateV1;
   getTimeline(view: BrowserAutomationViewRef): BrowserAutomationTimelineV1;
+  subscribeActionChapters: SubscribeRecordingActionChapters<BrowserAutomationViewRef>;
   closeView(view: BrowserAutomationViewRef): void;
   dispose(): void;
   getRuntimeStats(): Readonly<{ runtimeCount: number }>;
@@ -132,6 +135,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
     ?? (() => `timeline_${(timelineCounter += 1)}_${now()}`);
   const runtimes = new Map<string, ViewRuntime>();
   const eventListeners = new Set<(event: BrowserEventV1) => void>();
+  const chapterListenersByView = new Map<string, Set<(entry: TimedRecordingActionChapter) => void>>();
   let eventSequence = 0;
   function emitController(view: BrowserAutomationViewRef): void {
     const runtime = runtimeFor(view);
@@ -170,11 +174,29 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
     return created;
   }
 
-  function appendTimeline(runtime: ViewRuntime, entry: BrowserAutomationTimelineEntryV1): void {
+  function appendTimeline(runtime: ViewRuntime, entry: BrowserAutomationTimelineEntryV1, actionId?: RuntimeActionIdV1): void {
     runtime.timeline.push(entry);
     if (runtime.timeline.length > TIMELINE_MAX_ENTRIES) {
       runtime.timeline.splice(0, runtime.timeline.length - TIMELINE_MAX_ENTRIES);
     }
+    if (chapterListenersByView.size === 0 || entry.startedAtMs === undefined || entry.finishedAtMs === undefined) return;
+    const listeners = chapterListenersByView.get(browserViewKey(runtime.view));
+    if (!listeners || runtime.inputControl.hasConfidentialityHold()) return;
+    const timed: TimedRecordingActionChapter = {
+      startedAtMs: entry.startedAtMs,
+      finishedAtMs: entry.finishedAtMs,
+      chapter: {
+        v: 1,
+        chapterId: entry.automationRequestId,
+        ...(actionId ? { actionId } : {}),
+        actionKind: entry.actionKind,
+        status: entry.status,
+        requesterClass: projectAutomationRequesterToController(entry.requesterKind),
+        ...(entry.reasonCode ? { reason: entry.reasonCode } : {}),
+        diagnosticsRefs: [],
+      },
+    };
+    for (const listener of listeners) listener(timed);
   }
 
   function adoptSoleHumanViewer(runtime: ViewRuntime): boolean {
@@ -259,7 +281,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
     });
   }
 
-  async function execute(request: BrowserAutomationExecutionRequest, context?: BrowserCommandScope) {
+  async function execute(request: BrowserAutomationExecutionRequest, context?: BrowserCommandScope, actionId?: RuntimeActionIdV1) {
     const runtime = runtimeFor(request);
     const engineGeneration = input.adapter.getNavigationGeneration?.(request) ?? 0;
     // The request binds the page generation below. A new page alone is not a
@@ -379,7 +401,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
       if (execution.interrupted) {
         const controlEpochAfter = owners.getControlEpoch(request);
         if (outcome.result.interactionResult?.kind === 'submission') {
-          appendTimeline(runtime, { ...outcome.timelineEntry, controlEpochAfter });
+          appendTimeline(runtime, { ...outcome.timelineEntry, controlEpochAfter }, actionId);
           return { ...outcome.result, controlEpochAfter };
         }
         const cancelReason = execution.reason === 'view_closed' || execution.reason === 'owner_disconnected'
@@ -391,10 +413,10 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
         appendTimeline(runtime, BrowserAutomationTimelineEntryV1Schema.parse({ ...outcome.timelineEntry,
           status: 'canceled', reasonCode: cancelReason, controlEpochAfter: result.controlEpochAfter,
           resultSummary: { ...outcome.timelineEntry.resultSummary, completion },
-        }));
+        }), actionId);
         return result;
       }
-      appendTimeline(runtime, outcome.timelineEntry);
+      appendTimeline(runtime, outcome.timelineEntry, actionId);
       if (outcome.result.status === 'succeeded' && isBrowserAutomationPageObservationV1(request)
         && owners.getControlEpoch(request) === controlEpoch
         && outcome.result.navigationGenerationBefore === outcome.result.navigationGenerationAfter
@@ -614,6 +636,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
         void releasePhysicalInput(runtime.view, runtime, runtime.inputControl.close('owner_disconnected'));
       }
       eventListeners.clear();
+      chapterListenersByView.clear();
     },
     getRuntimeStats: () => ({ runtimeCount: runtimes.size }),
     getTimeline(view) {
@@ -627,6 +650,15 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
       });
     },
     getSupportedOperations: () => input.adapter.supportedOperations ?? null,
+    subscribeActionChapters(view, listener) {
+      const key = browserViewKey(view);
+      const listeners = chapterListenersByView.get(key) ?? new Set();
+      chapterListenersByView.set(key, listeners);
+      listeners.add(listener);
+      return () => {
+        if (listeners.delete(listener) && listeners.size === 0) chapterListenersByView.delete(key);
+      };
+    },
     subscribeBrowserEvents(listener) { eventListeners.add(listener); return () => { eventListeners.delete(listener); }; },
   };
 }

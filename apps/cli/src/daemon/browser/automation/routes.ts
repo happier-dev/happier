@@ -140,7 +140,7 @@ export function createBrowserAutomationRoutes(input: Readonly<{
 
       const requestedBy = resolveBrowserAutomationActionRequester(request.requestedBy, context?.authority);
       if (!requestedBy) return invalidParameters;
-      return input.service.execute({ ...request, requestedBy }, browserCommandScope(context));
+      return input.service.execute({ ...request, requestedBy }, browserCommandScope(context), actionId);
     },
   };
 }

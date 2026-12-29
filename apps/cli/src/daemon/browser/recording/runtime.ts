@@ -59,6 +59,7 @@ export type BrowserRecordingDaemonRuntimeOptions = Readonly<{
   resolveWorkingDirectory?: BrowserRecordingSessionMediaWriterOptions['resolveWorkingDirectory'];
   commitAttachment?: BrowserRecordingSessionMediaWriterOptions['commitAttachment'];
   resolveInputControl?: BrowserRecordingInputControlResolver;
+  subscribeActionChapters?: Parameters<typeof createBrowserRecordingDaemonService>[0]['subscribeActionChapters'];
   resolveStartContext?: (input: Parameters<BrowserRecordingRoutes['startRecording']>[0]) =>
     | BrowserRecordingStartContext
     | Promise<BrowserRecordingStartContext>;
@@ -173,6 +174,7 @@ export function createBrowserRecordingDaemonRuntime(
     captureAdapters: createRuntimeCaptureAdapters(options),
     mediaWriter,
     resolveInputControl: options.resolveInputControl,
+    subscribeActionChapters: options.subscribeActionChapters,
     now: options.now,
   });
   const baseRoutes = createBrowserRecordingRoutes({

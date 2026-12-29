@@ -29,7 +29,7 @@ export function createAvccFfmpegInput(stdin: Writable) {
   let firstTimestamp: number | undefined;
   let lastTimestamp = -1;
 
-  return (frame: BrowserRecordingStreamFrameEncoderFrame): false | void => {
+  function appendFrame(frame: BrowserRecordingStreamFrameEncoderFrame): false | void {
     if (lastSequence !== undefined && frame.sequence !== lastSequence + 1) awaitingKeyframe = true;
     lastSequence = frame.sequence;
 
@@ -68,5 +68,10 @@ export function createAvccFfmpegInput(stdin: Writable) {
       written = true;
     }
     if (!written) return false;
+  }
+
+  return {
+    appendFrame,
+    playbackClock: () => firstTimestamp === undefined ? undefined : { originMs: firstTimestamp, lastOffsetMs: lastTimestamp },
   };
 }
