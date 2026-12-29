@@ -7,17 +7,31 @@ export function resolveSessionSurfaceKeyboardRoute(input: Readonly<{
     selected: EntityDropDestination | null;
     destinations: readonly EntityDropDestination[];
     sourceTargetId: string;
+    viewTargetId?: string;
     resolveLocal?: (intent: 'previous' | 'next' | 'in' | 'out', selected: EntityDropDestination | null, destinations: readonly EntityDropDestination[]) => EntityDropDestination | null;
 }>): EntityDropDestination | null {
     const { destinations, selected, intent } = input;
     const group = (destination: EntityDropDestination) => destination.group ?? destination.targetId;
-    const origin = input.resolveLocal?.('next', null, destinations) ?? input.resolveLocal?.('previous', null, destinations)
-        ?? destinations.find(destination => destination.targetId === input.sourceTargetId) ?? destinations[0];
+    const localAnchor = input.resolveLocal?.('next', null, destinations) ?? input.resolveLocal?.('previous', null, destinations)
+        ?? destinations.find(destination => destination.targetId === input.sourceTargetId);
+    const origin = localAnchor ?? destinations[0];
     const activeGroup = selected ? group(selected) : origin ? group(origin) : null;
     if (intent === 'in' || intent === 'out') {
-        const groups = [...new Set(destinations.map(group))];
-        const nextGroup = groups[groups.indexOf(activeGroup ?? '') + (intent === 'in' ? 1 : -1)];
-        const candidates = destinations.filter(destination => group(destination) === nextGroup);
+        // The Board's strip and per-card anchors share a keyboard group even though
+        // the chooser presents them under separate headings.
+        const viewTargetId = input.viewTargetId;
+        const localTarget = localAnchor ?? destinations.find(destination => destination.targetId === viewTargetId);
+        const localGroup = localTarget ? group(localTarget) : null;
+        const stagingGroup = (destination: EntityDropDestination) =>
+            localGroup !== null && destination.targetId === viewTargetId ? localGroup : group(destination);
+        const currentGroup = viewTargetId === undefined ? activeGroup : selected ? stagingGroup(selected) : localGroup;
+        if (viewTargetId !== undefined && (!selected || currentGroup === localGroup)) {
+            const local = input.resolveLocal?.(intent, selected, destinations);
+            if (local) return local;
+        }
+        const groups = [...new Set(destinations.map(stagingGroup))];
+        const nextGroup = groups[groups.indexOf(currentGroup ?? '') + (intent === 'in' ? 1 : -1)];
+        const candidates = destinations.filter(destination => stagingGroup(destination) === nextGroup);
         return candidates.find(destination => destination.admission.status === 'allowed') ?? candidates[0] ?? null;
     }
     if (input.resolveLocal && (!selected || origin && activeGroup === group(origin))) return input.resolveLocal(intent, selected, destinations);

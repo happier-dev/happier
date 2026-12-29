@@ -1081,6 +1081,7 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                 && controller.snapshot.views.some(view => view.id === activeView.id && view.placements.some(placement => placement.itemId === itemId)),
             get title() { return displayTitleOf(); },
             getItem: () => ({ kind: 'session-board-item', scope: dragScope.scope, address: dragAddress, viewId: activeView.id, itemId }),
+            keyboardViewTargetId: viewStripDrag.targetId,
             keyboardDestination: (intent, selected, destinations) => {
                 const live = controller.snapshot;
                 const sourceView = live?.views.find(view => view.id === activeView.id);
@@ -1097,6 +1098,7 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                 const selectedView = value.success ? value.data.viewId : activeView.id;
                 const viewId = views[views.findIndex(view => view.id === selectedView) + (intent === 'in' ? 1 : -1)]?.id;
                 return destinations.find(destination => {
+                    if (destination.targetId !== viewStripDrag.targetId) return false;
                     const target = SessionBoardViewDestinationSchema.safeParse(destination.destination);
                     return target.success && target.data.viewId === viewId;
                 }) ?? null;

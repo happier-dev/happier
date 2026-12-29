@@ -13,6 +13,11 @@ export type SessionSystemRecordFetchResult<T> =
     | Readonly<{ status: Exclude<SessionBoardSimpleFailureCodeV1, 'server_error' | 'not_found'> | 'feature_disabled' }>
     | Readonly<{ status: 'not_found'; recordAbsent?: true }>
     | Readonly<{ status: 'server_error'; retryable: boolean }>;
+/** A connectivity failure or retryable server answer, as distinct from a definite refusal. */
+export function isTransientSessionSystemRecordFailure(result: SessionSystemRecordFetchResult<unknown>): boolean {
+    return result.status === 'offline' || (result.status === 'server_error' && result.retryable);
+}
+
 export type SessionSystemRecordTransportOptions = Readonly<{
     scope: ServerAccountScope;
     /** Captured authenticated network boundary; the caller owns its request lease. */

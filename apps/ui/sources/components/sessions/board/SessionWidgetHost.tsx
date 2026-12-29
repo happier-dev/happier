@@ -761,10 +761,14 @@ const SessionWidgetHostMemo = React.memo(function SessionWidgetHostInner(props: 
         [props.session, props.sessionId, widgetScope],
     );
     const widgetRecordRevision = React.useMemo(
-        () => widgetInstance ? stableJsonStringify(widgetInstance) : null,
+        () => {
+            if (!widgetInstance) return null;
+            const { displayName: _displayName, ...executable } = widgetInstance;
+            return stableJsonStringify(executable);
+        },
         [widgetInstance],
     );
-    // An installed frame stays mounted when only Board chrome changes. Its
+    // An installed frame stays mounted when only Board chrome or the title changes. Its
     // reporter emits distinct heights, so Fit content must retain that measurement.
     // Native content stays mounted across revisions too, and the platform reports a layout only when
     // its size changes, so its last report stays true for a note saved again with as many lines.

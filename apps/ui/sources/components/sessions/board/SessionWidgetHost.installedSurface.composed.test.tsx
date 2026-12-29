@@ -1197,6 +1197,18 @@ describe('SessionWidgetHost installed surface placements', () => {
             ...item, revision: 'rev-3', state: { kind: 'ready', item: { ...fixed, height: fitted } },
         }));
         await expectViewportHeight(410);
+
+        stage = 'renaming the fitted widget without resetting its mounted body';
+        if (fixed.source.kind !== 'widget') throw new Error('Expected a configured widget');
+        await screen.update(renderWidget({
+            ...item, revision: 'rev-4', state: { kind: 'ready', item: {
+                ...fixed, title: 'Renamed widget', height: fitted,
+                source: { ...fixed.source, instance: { ...fixed.source.instance, displayName: 'Renamed widget' } },
+            } },
+        }));
+        await expectViewportHeight(410);
+        expect(screen.root.findByType('iframe')).toBe(guestFrame);
+
         const distinctReports = channel.port1PostMessage.mock.calls
             .map(([message]) => message)
             .filter(message => message && typeof message === 'object' && Reflect.get(message, 'kind') === 'heightChanged');

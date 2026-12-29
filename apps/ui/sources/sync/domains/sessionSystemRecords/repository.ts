@@ -5,6 +5,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { linearBackoffDelay } from '@/utils/timing/time';
 import {
     createSessionSystemRecordTransport,
+    isTransientSessionSystemRecordFailure,
     type HostSessionSystemRecordAddress,
     type HostSessionSystemRecordListQuery,
     type SessionSystemRecordFetchResult,
@@ -74,14 +75,6 @@ function retainValue(previous: RecordValue | null, next: RecordValue): RecordVal
     const records = next.records.map((record) => retainRecord(byId.get(record.id), record));
     if (records.length === previous.records.length && records.every((record, index) => record === previous.records[index]) && next.nextCursor === previous.nextCursor && next.hasNext === previous.hasNext) return previous;
     return { ...next, records };
-}
-
-/**
- * A connection failure or retryable server answer. Neither proves the retained
- * record gone, nor the Home unreachable. Definite adapter refusals never retry.
- */
-function isTransientFailure(result: FetchError): boolean {
-    return result.status === 'offline' || (result.status === 'server_error' && result.retryable);
 }
 
 export type SessionSystemRecordRepositoryOptions = SessionSystemRecordTransportOptions & Readonly<{
@@ -204,7 +197,7 @@ export function createSessionSystemRecordRepository(options: SessionSystemRecord
             if (result.status === 'ok') {
                 entry.transientFailures = 0;
                 publish(entry, { data: retainObservedValue(entry, result.value), loading: 'idle', freshness: entry.invalidatedWhileLoading ? 'stale' : 'fresh', reachability: 'reachable', lastError: null });
-            } else if (isTransientFailure(result)) {
+            } else if (isTransientSessionSystemRecordFailure(result)) {
                 // A failed read never proves absence. The last record stays, its freshness is
                 // whatever invalidation made it (a failure does not stale it), and reachability
                 // is not demoted: no request answered "unreachable", one simply did not finish.

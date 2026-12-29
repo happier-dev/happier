@@ -11,7 +11,9 @@ import {
 } from '@/sync/domains/session/board/observeSessionSurfaceItem';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { SessionSystemRecordObservationBase } from '@/sync/domains/sessionSystemRecords/observation';
+import { isTransientSessionSystemRecordFailure } from '@/sync/domains/sessionSystemRecords/transport';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { resolveSessionBoardItemMark, resolveSessionBoardItemTitle } from './sessionBoardItemPresentation';
@@ -76,15 +78,34 @@ function observeItem(
         });
     };
     const sync = getSyncSingleton();
-    const retained = sync.readSessionSystemRecordObservation(session);
-    if (retained) start(retained);
-    else fireAndForget(sync.withSessionSystemRecordRuntime(session, async runtime => start({
-        repository: runtime.repository,
-        readCapabilities: () => runtime.readSession()?.access?.capabilities ?? null,
-        readContentContext: runtime.readContentContext,
-        isCurrent: runtime.isCurrent,
-    })), { tag: 'SessionBoard.itemTitle' });
-    return () => { stopped = true; release?.(); };
+    const acquire = async () => {
+        if (stopped || !account.isCurrent()) return;
+        const retained = sync.readSessionSystemRecordObservation(session);
+        if (retained) {
+            start(retained);
+            return;
+        }
+        const result = await sync.withSessionSystemRecordRuntime(session, async runtime => start({
+            repository: runtime.repository,
+            readCapabilities: () => runtime.readSession()?.access?.capabilities ?? null,
+            readContentContext: runtime.readContentContext,
+            isCurrent: runtime.isCurrent,
+        }));
+        if (stopped || !account.isCurrent() || !isTransientSessionSystemRecordFailure(result)) return;
+        // Once the record observer starts it owns refreshes. Only a cold runtime miss needs this wake.
+        release = subscribeHomeAccountChange(event => {
+            if (event.source !== 'connected') return;
+            release?.();
+            release = undefined;
+            fireAndForget(acquire(), { tag: 'SessionBoard.itemTitle' });
+        }, { serverIds: [session.serverId], reconnect: { readNotCurrent: account.isCurrent } });
+    };
+    fireAndForget(acquire(), { tag: 'SessionBoard.itemTitle' });
+    return () => {
+        stopped = true;
+        release?.();
+        release = undefined;
+    };
 }
 
 /**
@@ -114,9 +135,9 @@ export function useSessionBoardItemTabPresentations(addresses: readonly SessionB
                 for (const entry of entries) {
                     const { address, account } = entry;
                     if (!address.demanded || !account?.isCurrent()) continue;
-                    disposals.push(observeItem(address, account, (binding) => { entry.observed = binding; listener(); }));
-                    const retirement = account.onRetire(listener);
-                    disposals.push(() => retirement.dispose());
+                    const stop = observeItem(address, account, (binding) => { entry.observed = binding; listener(); });
+                    const retirement = account.onRetire(() => { stop(); listener(); });
+                    disposals.push(() => { retirement.dispose(); stop(); });
                 }
                 return () => { for (const dispose of disposals) dispose(); };
             },
