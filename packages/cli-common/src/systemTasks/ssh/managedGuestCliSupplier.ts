@@ -63,8 +63,7 @@ export async function readManagedGuestCliInstallIdentity(input: ManagedGuestCliH
 }>): Promise<GuestCliIdentityV1 | undefined> {
   if (input.requireHomePayload !== false) return input.guestCli ?? await readManagedGuestCliIdentity(input);
   try {
-    const identity = await readManagedGuestCliIdentity(input);
-    return identity.source === 'home-payload' ? identity : undefined;
+    return await readManagedGuestCliIdentity(input);
   } catch {
     input.signal?.throwIfAborted();
     // Optional discovery leaves older alpha setup on the existing signed release path.

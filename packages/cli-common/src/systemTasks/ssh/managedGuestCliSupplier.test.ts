@@ -440,11 +440,12 @@ describe('managed guest CLI source supplier', () => {
   });
   it.skipIf(process.platform === 'win32').each([
     { profile: 'alpha', folder: '.happier-alpha/cli-alpha', versions: ['0.2.9-alpha.1', '0.3.8-alpha.1', '0.3.9-alpha.1', '0.3.20-dev.1', '0.4.0-alpha.1'], version: '0.3.9-alpha.1' },
+    { profile: 'alpha', folder: '.happier-alpha/cli-alpha', versions: ['0.3.9-alpha.1', '0.4.0-alpha.1'], version: '0.3.9-alpha.1', publicHome: true },
     { profile: 'alpha', folder: '.happier-alpha/cli-alpha', versions: [], version: '0.3.9-alpha.1', olderHome: 'absent' },
     { profile: 'alpha', folder: '.happier-alpha/cli-alpha', versions: [], version: '0.3.9-alpha.1', olderHome: 'unreadable' },
     { profile: 'stable', folder: '.happier/cli', versions: ['0.2.99', '0.3.8', '0.3.9', '0.3.20-preview.1', '0.4.0'], version: '0.3.9' },
     { profile: 'publicdev', folder: '.happier/cli-dev', versions: ['0.3.8', '0.3.9'], version: '0.3.9', managed: true },
-  ] as const)('installs an official SSH release in its existing $profile profile ($olderHome, managed=$managed)', async row => {
+  ] as const)('installs an official SSH release in its existing $profile profile (olderHome=$olderHome, publicHome=$publicHome, managed=$managed)', async row => {
     const { profile, folder, version, versions } = row;
     const managed = 'managed' in row;
     const olderHome = 'olderHome' in row ? row.olderHome : undefined;
@@ -467,7 +468,7 @@ describe('managed guest CLI source supplier', () => {
       const original = await readFile(fixtureBinary, 'utf8');
       const install = () => installRemoteFirstPartyComponentPayload({ componentId: 'happier-cli', channel: profile, ...placement }, {
         homeFetchImpl: olderHome === 'absent' ? async () => Response.json({ capabilities: {} })
-          : olderHome === 'unreadable' ? async () => new Response(null, { status: 503 }) : homeFetch('home-payload', [], 'publicdev').boundary,
+          : olderHome === 'unreadable' ? async () => new Response(null, { status: 503 }) : homeFetch('publicHome' in row ? 'public-release' : 'home-payload', [], 'publicdev').boundary,
         resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'x64' }),
         runRemoteText: async ({ remoteCommand }) => {
           try {
@@ -485,10 +486,10 @@ describe('managed guest CLI source supplier', () => {
           if (olderHome) {
             expect(channel).toBe('alpha');
             expect(versionId).toBeUndefined(); // Existing signed rolling alpha lookup.
-          } else {
+          } else if (!('publicHome' in row)) {
             expect(versionId).toBeDefined();
           }
-          const acquired = versionId ?? version;
+          const acquired = versionId ?? ('publicHome' in row ? '0.4.0-alpha.1' : version);
           await writeFile(fixtureBinary, original.replace('#!/bin/sh\n', `#!/bin/sh\nif [ "${'$'}{1:-}" = --version ]; then echo ${acquired}; exit 0; fi\n`));
           return { componentId: 'happier-cli', channel, versionId: acquired, payloadRoot: fixture.payloadRoot, source: null, cleanup: async () => {} };
         },
@@ -526,7 +527,7 @@ describe('managed guest CLI source supplier', () => {
     })).resolves.toEqual({ kind: 'public-release', versionId: row.version });
   });
 
-  it('keeps standalone alpha on its usual release except for an official controller joining a source Home', async () => {
+  it('honors readable Home identity for standalone official alpha and leaves it optional for older Homes', async () => {
     const homeUrl = 'https://home.example';
     expect(resolveManagedGuestCliHomePlacement({ homeUrl, channel: 'alpha' })).toEqual({});
     vi.stubGlobal('__HAPPIER_CONTROLLER_BUILD_ORIGIN__', 'official');
@@ -534,7 +535,7 @@ describe('managed guest CLI source supplier', () => {
     expect(placement).toEqual({ homeUrl, requireHomePayload: false });
     await expect(readManagedGuestCliInstallIdentity({
       ...placement, homeUrl, homeFetchImpl: homeFetch('public-release').boundary,
-    })).resolves.toBeUndefined();
+    })).resolves.toEqual({ source: 'public-release', line: '0.3', channel: 'stable' });
     await expect(readManagedGuestCliInstallIdentity({
       ...placement, homeUrl, homeFetchImpl: async () => { throw new TypeError('fetch failed'); },
     })).resolves.toBeUndefined();
