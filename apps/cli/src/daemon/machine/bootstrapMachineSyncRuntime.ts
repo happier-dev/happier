@@ -3,7 +3,7 @@ import { PROVIDER_USAGE_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/provi
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { fetchSessionUsageLimitWaits } from '@/session/transport/http/sessionUsageLimitWaitsHttp';
 import type { SessionPendingRequesterBootstrapV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
-import type { SessionUsageLimitWaitV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import type { SessionUsageLimitRecoveryV1, SessionUsageLimitWaitV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import fs from 'fs/promises';
 import { reconcileSessionManagerNotice } from '../sessions/sessionManagerNotice';
 import type { SessionLaunchActivity } from '../spawn/spawnRequestCoalescer';
@@ -501,6 +501,7 @@ export type BootstrapMachineSyncRuntimeResult = Readonly<{
   daemonSessionMutationCustody: DaemonSessionMutationCustody | null;
   cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop(input: Readonly<{
     sessionId: string;
+    recovery?: SessionUsageLimitRecoveryV1;
   }>): Promise<unknown>;
   /** Whether a message waits for a start of this Session, whose process ended. `startedFor` is the message that process was started for.
    * Reads only this one; a reconnect checks all. */
@@ -3015,11 +3016,13 @@ export async function bootstrapMachineSyncRuntime(
     refreshPeerMediationEndpointPublication,
     resumeMachineConnectionPublications,
     daemonSessionMutationCustody: usageLimitRecoveryMutationCustody,
-    cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop: async ({ sessionId }) =>
-      await inactiveUsageLimitRecoveryCheckOwner.cancelSession({
-        sessionId,
-        scheduler: inactiveUsageLimitRecoveryScheduler,
-      }),
+    cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop: async ({ sessionId, recovery }) =>
+      recovery
+        ? await inactiveUsageLimitRecoveryCheckOwner.cancelExact({
+            sessionId, issueFingerprint: recovery.issueFingerprint, armedAtMs: recovery.armedAtMs,
+            acceptedCancellation: recovery, scheduler: inactiveUsageLimitRecoveryScheduler,
+          })
+        : await inactiveUsageLimitRecoveryCheckOwner.cancelSession({ sessionId, scheduler: inactiveUsageLimitRecoveryScheduler }),
     recoverWaitingSessionStart: (sessionId, startedFor) => recoverWaitingSessionStart(sessionId, startedFor),
     disposeInactiveSessionUsageLimitRecovery: disposeUsageLimitRecovery,
     providerOperationsProducer,

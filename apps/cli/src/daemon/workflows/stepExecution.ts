@@ -1,6 +1,7 @@
 import type { SessionInputAttention } from '@/session/services/sessionInputAttention';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { openSessionInputWaitDeadline } from '@/session/services/sessionInputWaitDeadline';
+import { logger } from '@/ui/logger';
 import type { StoredCredentials } from '@/persistence';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -38,7 +39,7 @@ import { isWorkflowJsonObject } from './workflowValues';
 import { openEnrolledStepSession } from './enrolledStepSession';
 import { withWorkflowActionFailureRequestId } from './actionApproval';
 import { WORKFLOW_SESSION_QUOTA_WAIT_REASON } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import type { RuntimeAuthRecoveryScheduler } from '@/daemon/connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler';
+import type { ReadSessionInputRecoveryContinuation } from '@/daemon/connectedServices/usageLimitRecovery/sessionInputUsageLimitRecovery';
 import { SESSION_REVIEW_INPUT_META_KEY, type SessionReviewInput } from '@/agent/reviews/normalize/sessionReviewAnswer';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import type { MentionRefV1, PortableComposerAttachmentV1, ExecutionRunResultContractV1, SessionInputAdmissionResultV1, SessionInputSourceAuthorityV1, SessionInputWorkflowV2 } from '@happier-dev/protocol';
@@ -137,7 +138,7 @@ export function classifyWorkflowSessionInputResult(
   }
 }
 
-export type ReadWorkflowSessionInputContinuation = RuntimeAuthRecoveryScheduler['readInputContinuation'];
+export type ReadWorkflowSessionInputContinuation = ReadSessionInputRecoveryContinuation;
 
 export function isWorkflowSessionInputUsageLimit(observation: WorkflowSessionInputObservation): observation is
   Extract<WorkflowSessionInputObservation, { kind: 'needs_attention' }> & { runtimeIssueV1: SessionRuntimeIssueV1 & { source: 'usage_limit' } } {
@@ -174,6 +175,8 @@ export async function followWorkflowSessionInputContinuation<Result extends { ki
   stopping?: boolean;
   settle: (localId: string, observation: WorkflowSessionInputObservation) => Promise<Result>;
   abort: (runningLocalId?: string) => Promise<Result>;
+  stopInput: (localId: string, failureIssue?: SessionRuntimeIssueV1) => Promise<void>;
+  shouldStopOnAbort: () => boolean;
   ended: (reason: string, message?: string) => Result;
   unavailable: (code: string) => Result;
 }>): Promise<Result> {
@@ -190,10 +193,25 @@ export async function followWorkflowSessionInputContinuation<Result extends { ki
     const deadlineMs = readDeadline();
     return deadlineMs !== undefined && Date.now() >= deadlineMs;
   };
-  const timedOut = () => finish(params.ended('workflow_step_timeout'), observed.usage);
+  const stop = async (failureIssue?: SessionRuntimeIssueV1) => {
+    try {
+      await params.stopInput(localId, failureIssue);
+    } catch {
+      logger.warn('[WORKFLOW] The Session input could not be stopped');
+    }
+  };
+  const timeOut = async (failureIssue?: SessionRuntimeIssueV1) => {
+    await stop(failureIssue);
+    return finish(params.ended('workflow_step_timeout'), failureIssue ? observed.usage : undefined);
+  };
   while (isWorkflowSessionInputUsageLimit(observed)) {
-    if (params.signal?.aborted) return finish(await params.abort(), observed.usage);
-    if (expired()) return timedOut();
+    const issue = observed.runtimeIssueV1;
+    const abortWaiting = async () => {
+      if (params.stopping || params.shouldStopOnAbort()) await stop(issue);
+      return finish(await params.abort(), observed.usage);
+    };
+    if (params.signal?.aborted) return await abortWaiting();
+    if (expired()) return await timeOut(issue);
     const deadlineMs = readDeadline();
     const deadline = deadlineMs === undefined ? undefined : openSessionInputWaitDeadline(deadlineMs, params.signal);
     let continuation: Awaited<ReturnType<ReadWorkflowSessionInputContinuation>>;
@@ -201,25 +219,25 @@ export async function followWorkflowSessionInputContinuation<Result extends { ki
       const query = {
         sessionId: params.sessionId, inputLocalId: localId,
         signal: deadline?.signal ?? params.signal ?? new AbortController().signal,
-        failureOccurredAt: observed.runtimeIssueV1.occurredAt,
+        failureOccurredAt: issue.occurredAt, issue,
       };
       continuation = await params.readContinuation(query);
       if (continuation.kind === 'waiting') {
-        if (params.stopping || params.signal?.aborted) return finish(await params.abort(), observed.usage);
+        if (params.stopping || params.signal?.aborted) return await abortWaiting();
         await params.onWaiting?.(observed.runtimeIssueV1);
-        if (!params.signal?.aborted && expired()) return timedOut();
+        if (!params.signal?.aborted && expired()) return await timeOut(issue);
         continuation = await params.readContinuation({ ...query, waitingKnown: true });
       }
     } catch (error) {
-      if (params.signal?.aborted) return finish(await params.abort(), observed.usage);
-      if (deadline?.expired()) return timedOut();
+      if (params.signal?.aborted) return await abortWaiting();
+      if (deadline?.expired()) return await timeOut(issue);
       throw error;
     } finally {
       deadline?.dispose();
     }
-    if (!params.signal?.aborted && expired()) return timedOut();
-    if (params.signal?.aborted && continuation.kind !== 'continued') {
-      return finish(await params.abort(), observed.usage);
+    if (continuation.kind !== 'continued') {
+      if (params.signal?.aborted) return await abortWaiting();
+      if (expired()) return await timeOut(issue);
     }
     if (continuation.kind === 'ended') {
       return finish(params.ended(continuation.reason), observed.usage);
@@ -231,6 +249,7 @@ export async function followWorkflowSessionInputContinuation<Result extends { ki
     }
     localId = continuation.localId;
     if (params.signal?.aborted) return finish(await params.abort(localId));
+    if (expired()) return await timeOut();
     let next: WaitForSessionInputReplyResult;
     try {
       next = await params.observe(localId);
@@ -243,11 +262,11 @@ export async function followWorkflowSessionInputContinuation<Result extends { ki
       if (next.code === 'credential_scope_denied') {
         return finish(params.ended(next.code, 'This Workflow step does not have access to the reply after the Session switched accounts.'));
       }
-      if (next.code === 'session_reply_timeout') return finish(params.ended('workflow_step_timeout'));
+      if (next.code === 'session_reply_timeout') return await timeOut();
       return finish(params.unavailable(next.code));
     }
     observed = classifyWorkflowSessionInputResult(next.result, next.replyOutcome);
-    if (observed.kind === 'pending' && expired()) return timedOut();
+    if (observed.kind === 'pending' && expired()) return await timeOut();
   }
   return finish(await params.settle(localId, observed));
 }

@@ -19,6 +19,10 @@ import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/enc
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { decodeExternalActionHttpBodyV1, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
+import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { cancelSessionInput } from '@/session/services/cancelSessionInput';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeSessionKeyDigestV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { createSessionOwnerMetadataV1, SessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -472,7 +476,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
         installationId: installation.installationId, role: 'use' as const, encryptionMode: 'plain' as const };
       const target = { kind: 'machine', machineId };
       const posts: string[] = [];
-      vi.spyOn(axios, 'post').mockImplementation(async (url, sent, config) => {
+      const post = vi.spyOn(axios, 'post').mockImplementation(async (url, sent, config) => {
         expect(String(config?.headers?.Authorization)).toBe(`Bearer ${token}`);
         const path = new URL(String(url)).pathname;
         posts.push(path);
@@ -513,6 +517,40 @@ describe('prepareHeldWorkflowSessionStart', () => {
       expect(await commitRestrictedDaemonSessionBirth({ authorization, authority, token,
         metadata: { path: process.cwd(), host: 'local', machineId } })).toMatchObject({ sessionId: 'plain-step-session' });
       expect(posts).toHaveLength(2);
+      post.mockRestore();
+
+      const sessionId = 'plain-step-session';
+      const localId = deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', runId, invocationRecordId: 'step' });
+      await writeSessionMarker({ trackingKey: mintSessionTrackingKey(), pid: process.pid, happySessionId: sessionId,
+        startedBy: 'daemon', respawn: { version: 1, directory: process.cwd(),
+          backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' } },
+        scopedSessionRequester: { homeServerIdentityId: homeId, start: authorization,
+          attribution: { serverId: homeId, accountId: 'bob', machineId, installationId: installation.installationId } } });
+
+      const markedStopped: string[] = [];
+      const adapter = axios.defaults.adapter;
+      axios.defaults.adapter = async config => {
+        expect(config.method).toBe('post');
+        expect(new URL(String(config.url)).pathname).toBe(`/v2/sessions/${sessionId}/pending/${encodeURIComponent(localId)}/delivery/block`);
+        expect(config.headers.get('Authorization')).toBe(`Bearer ${token}`);
+        const request = decodeExternalActionHttpBodyV1(JSON.parse(config.data));
+        expect(request?.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]).toEqual(expect.any(String));
+        expect(request?.body).toMatchObject({ runtimeIssueV1: { code: INPUT_STOPPED_BEFORE_READ, occurredAt: 12 } });
+        markedStopped.push(localId);
+        return { status: 200, statusText: 'OK', headers: {}, config, data: { ok: true } };
+      };
+      try {
+        const stop = (runCredentials: StoredCredentials) => runWithServerHttpBaseUrl('http://home.test', () =>
+          cancelSessionInput({ credentials: runCredentials, sessionId, localId,
+            failureIssue: { v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit',
+              code: 'usage_limit', occurredAt: 12 } }, async () => false));
+        await expect(stop(credentials)).resolves.toEqual({ kind: 'pending_retired' });
+        await expect(stop(bindPressedRestrictedStartToCredentials({ token, encryption: null }, runId, 'carol', null)))
+          .resolves.toMatchObject({ kind: 'turn_cancel_unavailable' });
+        expect(markedStopped).toEqual([localId]);
+      } finally {
+        axios.defaults.adapter = adapter;
+      }
     });
   });
 

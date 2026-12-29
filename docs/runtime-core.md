@@ -6482,9 +6482,10 @@ restart cancels the input currently running. An ended recovery supplies its type
 reason as the step failure. The step's authored limit begins when an Agent first
 accepts the input, including a continuation that follows refusal before acceptance.
 Waiting for an account before acceptance is outside that limit. The stored cutoff
-covers the continued reply and later scheduler waits, including after daemon restart. Account recovery
-can continue after the step times out. Daemon shutdown leaves the step available
-for startup recovery to rejoin. If the Home refuses access to a continued reply,
+covers the continued reply and later scheduler waits, including after daemon
+restart. Workflow Cancel and the authored deadline use Session Stop to end the
+wait for the step's exact input. The Session remains open. Daemon shutdown
+leaves the step available for startup recovery to rejoin. If the Home refuses access to a continued reply,
 the Workflow ends the step with that refusal.
 
 When the scheduler answers that no local recovery exists, or a detached Run

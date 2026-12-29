@@ -1,3 +1,4 @@
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 import type { StoredCredentials } from '@/persistence';
 import { resolveSessionRuntimeSnapshot } from '@/daemon/sessions/runtimeSnapshot/resolveSessionRuntimeSnapshot';
@@ -48,7 +49,7 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { lookupSessionsByTags } from '@/session/transport/http/sessionsHttp';
 import { findKeptScopedWorkflowStepSession } from '@/daemon/sessionRegistry';
 import { admitEnrolledStepSessionCalls, isEnrolledRunCredentials, openEnrolledStepSession } from './enrolledStepSession';
-import { WORKFLOW_CANCEL_REQUESTED_ABORT_REASON } from './coordinator';
+import { stopsWorkflowOwnedWork, WORKFLOW_CANCEL_REQUESTED_ABORT_REASON } from './coordinator';
 import type { WorkflowInvocationRecoveryObservation } from './recovery';
 import { classifyWorkflowSessionInputResult, followWorkflowSessionInputContinuation, isWorkflowSessionInputUsageLimit, observeWorkflowDetachedExecutionRunInput, observeWorkflowSessionInputResult, resolveWorkflowDetachedExecutionRunInputTurn, workflowRuntimeFailureKind, type ReadWorkflowSessionInputContinuation, type WorkflowSessionInputObservation } from './stepExecution';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -149,6 +150,15 @@ export async function resolveWorkflowAuthorizedSession(params: Readonly<{
       || correspondence.data.recipe.execution.machineId !== metadata.machineId) return null;
   }
   return { target, metadata, machineId: metadata.machineId };
+}
+
+/** An enrolled Run's kept step start admits Stop at the Session owner. Other Runs resolve the owning Machine. */
+export async function resolveWorkflowSessionInputStopTarget(params: Readonly<{
+  credentials: StoredCredentials; sessionId: string; machineId: string | undefined;
+}>): Promise<Pick<Parameters<typeof cancelSessionInput>[0], 'resolvedSessionTarget'> | null> {
+  if (isEnrolledRunCredentials(params.credentials)) return {};
+  const authorized = params.machineId ? await resolveWorkflowAuthorizedSession(params) : null;
+  return authorized ? { resolvedSessionTarget: authorized.target } : null;
 }
 
 /** Recover the Session committed by an admitted startup, using its original requester's authority. */
@@ -1003,6 +1013,17 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
             return deadlineMs;
           } } : {});
       };
+      const stopSessionInput = async (localId: string, failureIssue?: SessionRuntimeIssueV1) => {
+        const target = await resolveWorkflowSessionInputStopTarget({ credentials: params.credentials,
+          sessionId, machineId: input.progress.workspace?.descriptor?.machineId });
+        return target ? await cancelSession({
+          credentials: params.credentials,
+          sessionId,
+          localId,
+          ...target,
+          ...(failureIssue !== undefined ? { failureIssue } : {}),
+        }) : null;
+      };
       const follow = (localId: string, initial: WorkflowSessionInputObservation,
         readContinuation: ReadWorkflowSessionInputContinuation,
         sessionInput: SessionInputProgress): Promise<WorkflowInvocationRecoveryObservation> =>
@@ -1015,13 +1036,23 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
             return current.kind === 'unresolved' && current.waitForCompletion
               ? await current.waitForCompletion(sessionInput) ?? current : current;
           },
-          abort: async () => stopping ? { kind: 'cancelled', code: 'session_input_cancelled' }
-            : { kind: 'unresolved', code: 'session_input_pending' },
+          shouldStopOnAbort: () => stopsWorkflowOwnedWork(input.signal),
+          stopInput: async (stoppedLocalId, failureIssue) => {
+            const stopped = await stopSessionInput(stoppedLocalId, failureIssue);
+            if (!stopped || stopped.kind === 'turn_cancel_unavailable') throw new Error('session_input_cancel_unavailable');
+          },
+          abort: async runningLocalId => {
+            if (runningLocalId && (stopping || stopsWorkflowOwnedWork(input.signal))) {
+              return await settleCurrent(runningLocalId, { kind: 'pending' }, true, true);
+            }
+            return stopping ? { kind: 'cancelled', code: 'session_input_cancelled' }
+              : { kind: 'unresolved', code: 'session_input_pending' };
+          },
           ended: (code, message) => ({ kind: 'failed', code, ...(message !== undefined ? { message } : {}) }),
           unavailable: code => ({ kind: 'unresolved', code }),
         });
       const settleCurrent = async (localId: string, result: WorkflowSessionInputObservation,
-        carryObservation = false): Promise<WorkflowInvocationRecoveryObservation> => {
+        carryObservation = false, stopRequested = stopping): Promise<WorkflowInvocationRecoveryObservation> => {
         let homeOrigin = false;
         const completion: Pick<Extract<WorkflowInvocationRecoveryObservation, { kind: 'unresolved' }>, 'waitForCompletion'> = input.observationOnly ? {} : {
           // A Stop acknowledgement is followed by exact terminal evidence.
@@ -1072,7 +1103,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
             return input.run?.state === 'cancelled' && !input.observationOnly
               ? { ...result, kind: 'stopped' } : result;
           case 'pending':
-            if (!stopping) {
+            if (!stopRequested) {
               return { kind: 'unresolved', code: 'session_input_pending', ...completion };
             }
             break;
@@ -1092,22 +1123,14 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
               return { kind: 'unresolved', code: 'workflow_origin_input_stop_pending', ...completion };
             }
           }
-          const machineId = input.progress.workspace?.descriptor?.machineId;
-          const authorized = machineId ? await resolveWorkflowAuthorizedSession({ credentials: params.credentials,
-            sessionId: execution.sessionId, machineId }) : null;
-          if (!authorized) {
-            return { kind: 'unresolved', code: 'workflow_conversation_unavailable', ...completion };
-          }
-          cancelled = await cancelSession({
-            credentials: params.credentials,
-            sessionId: execution.sessionId,
-            localId,
-            resolvedSessionTarget: authorized.target,
-          });
+          const stop = await stopSessionInput(localId);
+          if (!stop) return { kind: 'unresolved', code: 'workflow_conversation_unavailable', ...completion };
+          cancelled = stop;
         } catch {
           return { kind: 'unresolved', code: 'session_input_cancel_unavailable', ...completion };
         }
         switch (cancelled.kind) {
+          case 'wait_cancelled': return { kind: 'cancelled', code: 'session_input_cancelled' };
           case 'pending_retired': return { kind: 'cancelled', code: 'session_input_pending_retired' };
           // Acknowledging a stop is not exact terminal evidence.
           case 'turn_cancel_requested': return { kind: 'unresolved', code: 'session_input_turn_cancel_requested', ...completion };

@@ -1,3 +1,4 @@
+import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { Socket } from 'socket.io';
@@ -25,6 +26,7 @@ import { parseAccountStoredContentCompatibilityHttpHeadersV1 } from '@happier-de
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { createFakeSocket } from '@/app/api/testkit/socketHarness';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
+import { publishSessionUsageLimitWaitInTx } from '@/app/session/metadata/sessionUsageLimitWait';
 import { blockPendingDelivery, deletePendingMessage, discardPendingMessage, enqueuePendingMessage, listPendingMessages, materializeNextPendingMessage, resolveAcceptedPendingDelivery, restorePendingMessage, sendPendingDeliveryAsNew, settlePendingInputAdmission, updatePendingMessage } from './pendingMessageService';
 
 const SERVER_IDENTITY_ID = 'srv_01234567890123456789012345678901';
@@ -284,6 +286,63 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
             expect(await block('typed-after-stop')).toMatchObject({ ok: true, didUpdate: true, pendingCount: 1, pendingBlockedCount: 1 });
         },
     );
+
+    it.each(['accepted', 'refused before acceptance'] as const)(
+        'offers the waiting person’s input when quota clears without a continuation (%s)', async failure => {
+        const { owner, machine, session } = await placedSession();
+        const binding = { accountId: owner.id, sessionId: session.id, machineId: machine.id };
+        const registered = await createSessionPublisherPresence().registerPublisher({ socket: createFakeSocket() as unknown as Socket,
+            binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        if (registered.status !== 'registered') throw new Error('Expected the placed publisher to be admitted');
+        const publisherAuthority = { ...binding, committedFence: registered.committedFence };
+        const actor = { actorUserId: owner.id, sessionId: session.id };
+        const original = { ...actor, localId: randomUUID(), publisherAuthority };
+        const person = { ...actor, localId: randomUUID() };
+        const sendInput = (input: typeof person, text: string) => enqueuePendingMessage({ ...input, authentication,
+            messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' },
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } } });
+        const claim = () => materializeNextPendingMessage({ ...actor, deliveryState: 'provider',
+            deliveryTiming: 'after_foreground_ready', foregroundState: 'ready', publisherAuthority });
+        expect(await sendInput(original, 'Workflow input')).toMatchObject({ ok: true, didWrite: true });
+        expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: original.localId } });
+        const refusal = { v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit',
+            code: 'insufficient_quota', occurredAt: Date.now() } as const;
+        if (failure === 'refused before acceptance') {
+            expect(await blockPendingDelivery({ ...original, reason: 'provider_rejected_before_acceptance',
+                runtimeIssueV1: refusal })).toMatchObject({ ok: true, didUpdate: true });
+        } else {
+            expect(await settlePendingInputAdmission({ ...original, decision: { kind: 'admit',
+                finalContent: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Workflow input' } } } } }))
+                .toMatchObject({ ok: true, result: { status: 'accepted' } });
+            expect(await resolveAcceptedPendingDelivery(original)).toMatchObject({ ok: true, didResolve: true });
+        }
+        const publishWait = (intentRevision: number, wait: Parameters<typeof publishSessionUsageLimitWaitInTx>[1]['wait']) =>
+            inTx(tx => publishSessionUsageLimitWaitInTx(tx, { sessionId: session.id, accountId: owner.id,
+                archived: false, intentRevision, wait }));
+        await publishWait(1, { status: 'armed', dueAtMs: Date.now() + 60_000 });
+        expect(await sendInput(person, 'Person already waiting')).toMatchObject({ ok: true, didWrite: true });
+        expect(await claim()).toMatchObject({ ok: true, didMaterialize: false, deferredReason: 'waiting_for_quota_reset' });
+
+        const stop = (occurredAt: number) => blockPendingDelivery({ ...actor, localId: original.localId, authentication,
+            reason: 'provider_rejected_before_acceptance',
+            runtimeIssueV1: { ...refusal, code: INPUT_STOPPED_BEFORE_READ, occurredAt },
+        });
+        expect(await stop(refusal.occurredAt - 1)).toMatchObject({ ok: false,
+            error: failure === 'accepted' ? 'not-found' : 'delivery-settlement-conflict' });
+        if (failure === 'refused before acceptance') {
+            expect(await stop(refusal.occurredAt)).toMatchObject({ ok: true, didUpdate: true });
+            expect(await stop(refusal.occurredAt)).toMatchObject({ ok: true, didUpdate: false });
+            expect(await listPendingMessages({ ...actor, authentication })).toMatchObject({ ok: true, pending: expect.arrayContaining([
+                expect.objectContaining({ localId: original.localId, deliveryStatus: expect.objectContaining({ runtimeIssueV1: expect.objectContaining({ code: INPUT_STOPPED_BEFORE_READ }) }) }),
+                expect.objectContaining({ localId: person.localId, status: 'queued' }),
+            ]) });
+        } else {
+            expect(await stop(refusal.occurredAt)).toMatchObject({ ok: false, error: 'not-found' });
+        }
+        // Isolate Home's decision after the owner's cancelled wait has reached its projection.
+        await publishWait(2, { status: 'cleared', dueAtMs: null });
+        expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: person.localId } });
+    });
 
     it('sends one message deciding the Machine target once', async () => {
         const f = await placedSession();

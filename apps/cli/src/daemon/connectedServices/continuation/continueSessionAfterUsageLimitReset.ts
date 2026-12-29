@@ -14,6 +14,7 @@ import { readLatestUsageLimitFailureIssue } from '@/session/usageLimitRecoveryCo
 import { matchesCurrentBinding, resolveUsageLimitRecoverySelectedAuthFromIssue } from '@/session/usageLimitRecoveryControls/usageLimitRecoverySelectedAuth';
 
 import type { CliActionMachineAdmissionTransport } from '@/session/actions/createCliActionExecutorFromCredentials';
+import { usageLimitContinuationAttemptId } from './continuationLocalId';
 import { createConnectedServiceContinuationMessageDispatcher } from './createConnectedServiceContinuationMessageDispatcher';
 import { isCurrentUsageLimitRecoveryAccount } from '../runtimeAuth/isCurrentUsageLimitRecoveryAccount';
 import type { ConnectedServiceRuntimeFailureClassification } from '../runtimeAuth/types';
@@ -155,7 +156,7 @@ export async function continueSessionAfterUsageLimitReset(input: Readonly<{
     ...(input.machineAdmissionTransport ? { machineAdmissionTransport: input.machineAdmissionTransport } : {}) });
   const enqueued = await dispatcher.enqueueInterruptedOriginContinuation({
     sessionId: input.sessionId,
-    attemptId: recovery.runtimeAuthRecoveryAttemptId ?? JSON.stringify([recovery.issueFingerprint, recovery.armedAtMs]),
+    attemptId: usageLimitContinuationAttemptId(recovery),
     interruptedOriginId,
     interruption: 'provider_failed_turn',
     resumePromptMode,

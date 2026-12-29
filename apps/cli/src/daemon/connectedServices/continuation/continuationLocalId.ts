@@ -2,6 +2,13 @@ import { createHash } from 'node:crypto';
 
 import { CONTINUATION_LOCAL_ID_PREFIX, readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 
+import type { SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+
+export function usageLimitContinuationAttemptId(recovery: Pick<SessionUsageLimitRecoveryV1,
+  'runtimeAuthRecoveryAttemptId' | 'issueFingerprint' | 'armedAtMs'>): string {
+  return recovery.runtimeAuthRecoveryAttemptId ?? JSON.stringify([recovery.issueFingerprint, recovery.armedAtMs]);
+}
+
 export { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 
 export function createContinuationLocalId(sessionId: string, attemptId: string, interruptedOriginId: string): string {

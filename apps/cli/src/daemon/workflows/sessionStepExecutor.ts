@@ -1,3 +1,4 @@
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readAgentSessionCloudLaunchV1, readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime';
 import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { StoredCredentials } from '@/persistence';
@@ -57,6 +58,7 @@ import { assertNonEscalatingPermissionMode } from '@happier-dev/protocol/actions
 import { resolveInheritedApprovalProfileIdV1, workflowApprovalProfileReachesStepV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import {
   classifyWorkflowAbort,
+  stopsWorkflowOwnedWork,
   assertWorkflowAdmissionSignal,
   WorkflowRuntimeInterruption,
   type WorkflowStepExecutionResult,
@@ -81,7 +83,7 @@ import type { WorkflowProducerBinding } from './workflowScopeBinding';
 import { resolveSessionRuntimeSnapshot, type SessionRuntimeSnapshot } from '@/daemon/sessions/runtimeSnapshot/resolveSessionRuntimeSnapshot';
 import { requestInactiveSessionResume } from '@/session/services/requestInactiveSessionResume';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
-import { consumeVerifiedWorkflowSessionAuthorization, findCommittedWorkflowStartupSession, resolveWorkflowAuthorizedSession } from './invocationRecoveryObserver';
+import { consumeVerifiedWorkflowSessionAuthorization, findCommittedWorkflowStartupSession, resolveWorkflowAuthorizedSession, resolveWorkflowSessionInputStopTarget } from './invocationRecoveryObserver';
 import { resolveSessionModeOverrideValue } from '@/agent/runtime/permissions/modeFromMetadata';
 import { buildAcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
 import type { SessionSpawnNewSelectionV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewSelectionV2';
@@ -855,7 +857,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         ? { ok: false as const, code: 'cancelled' as const, withdrawn: true }
         : observed;
     };
-    const cancelAcceptedInput = async (sessionId: string, localId: string, originOffer = originInput) => {
+    const cancelAcceptedInput = async (sessionId: string, localId: string, originOffer = originInput, failureIssue?: SessionRuntimeIssueV1) => {
       if (originOffer) {
         if (!deps.originSessionInput) return { kind: 'needs_attention' as const, code: 'workflow_origin_input_withdrawal_unavailable' };
         try {
@@ -881,16 +883,21 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       // Machine must still match before any Pending or turn mutation.
       let authorizedTarget: NonNullable<Awaited<ReturnType<typeof resolveWorkflowAuthorizedSession>>>['target'] | undefined;
       try {
-        const authorized = await resolveWorkflowAuthorizedSession({ credentials: deps.credentials,
+        const target = await resolveWorkflowSessionInputStopTarget({ credentials: deps.credentials,
           sessionId, machineId: params.workspace.machineId });
-        if (!authorized) return { kind: 'needs_attention' as const, code: 'workflow_conversation_unavailable' };
-        authorizedTarget = authorized.target;
+        if (!target) return { kind: 'needs_attention' as const, code: 'workflow_conversation_unavailable' };
+        authorizedTarget = target.resolvedSessionTarget;
       } catch {
         return { kind: 'needs_attention' as const, code: 'workflow_conversation_unavailable' };
       }
       const cancelled = await sessionInput.cancel({ credentials: deps.credentials, sessionId, localId,
-        ...(authorizedTarget ? { resolvedSessionTarget: authorizedTarget } : {}) });
+        ...(authorizedTarget ? { resolvedSessionTarget: authorizedTarget } : {}),
+        ...(failureIssue !== undefined ? { failureIssue } : {}) });
+      if (failureIssue !== undefined && cancelled.kind === 'turn_cancel_refused') {
+        return { kind: 'needs_attention' as const, code: cancelled.code };
+      }
       switch (cancelled.kind) {
+        case 'wait_cancelled': return { kind: 'cancelled' as const, code: 'session_input_cancelled' };
         case 'pending_retired': return { kind: 'cancelled' as const, code: 'session_input_pending_retired' };
         case 'turn_cancel_requested':
         case 'turn_cancel_refused': {
@@ -1003,6 +1010,11 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         settle: (settledLocalId, observed) => projectObservedInput(sessionId, settledLocalId, observed),
         ended: (code, message) => ({ kind: 'failed', code, ...(message !== undefined ? { message } : {}) }),
         unavailable: code => ({ kind: 'needs_attention', code }),
+        shouldStopOnAbort: () => stopsWorkflowOwnedWork(params.signal),
+        stopInput: async (stoppedLocalId, failureIssue) => {
+          const stopped = await cancelAcceptedInput(sessionId, stoppedLocalId, false, failureIssue);
+          if (stopped.kind === 'needs_attention' && stopped.code !== 'notCurrent') throw new Error(stopped.code);
+        },
         abort: async stoppedLocalId => stoppedLocalId === undefined
           ? settleBeforeAdmissionAfterAbort()
           : await settleAcceptedInputAfterAbort(sessionId, stoppedLocalId, originInput && stoppedLocalId === localId),

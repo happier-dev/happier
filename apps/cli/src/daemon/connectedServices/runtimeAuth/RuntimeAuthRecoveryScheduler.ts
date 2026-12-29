@@ -76,6 +76,9 @@ type InputContinuation = Readonly<{ inputKey: string; localId?: string; endedRea
 
 type InputFailureAddress = Readonly<{ inputLocalId: string; failureOccurredAt?: number }>;
 type InputContinuationQuery = InputFailureAddress & Readonly<{ sessionId: string; signal: AbortSignal; waitingKnown?: true }>;
+type RuntimeAuthRecoveryStopAddress = Readonly<{ sessionId: string }> & (
+  Readonly<{ attemptId: string }> | (InputFailureAddress & Readonly<{ failureOccurredAt: number }>)
+);
 type SubscribeInputSessionEnd = (
   sessionId: string,
   listener: (reason: 'session_archived' | 'session_deleted') => void,
@@ -217,7 +220,7 @@ export type RuntimeAuthRecoverySchedulerLike = Readonly<{
   ) => ConnectedServiceRuntimeFailureClassification;
   wake(input: Readonly<{ sessionId: string; reason: 'timer' | 'manual'; attemptId?: string; resumePromptMode?: 'standard' | 'off' | 'custom' }>): Promise<Readonly<{ status: string }>>;
   cancel(input: Readonly<{ sessionId: string }>): Promise<RuntimeAuthRecoveryIntent | null>;
-  cancelExact(input: Readonly<{ sessionId: string; attemptId: string }>): Promise<ReadonlyArray<RuntimeAuthRecoveryIntent>>;
+  cancelExact(input: RuntimeAuthRecoveryStopAddress): Promise<ReadonlyArray<RuntimeAuthRecoveryIntent>>;
   cancelByKey(input: RuntimeAuthRecoveryKeyParts): Promise<RuntimeAuthRecoveryIntent | null>;
   markSucceededByKey(
     input: RuntimeAuthRecoveryKeyParts & Readonly<{ expectedAttemptId?: string }>,
@@ -2252,28 +2255,26 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     return cancelled;
   }
 
-  async cancelExact(input: Readonly<{ sessionId: string; attemptId: string }>): Promise<ReadonlyArray<RuntimeAuthRecoveryIntent>> {
-    const matches = this.#readForSession(input.sessionId).filter((intent) => intent.attemptId === input.attemptId);
+  async cancelExact(input: RuntimeAuthRecoveryStopAddress): Promise<ReadonlyArray<RuntimeAuthRecoveryIntent>> {
+    const inputKey = 'inputLocalId' in input ? inputFailureKey(input) : undefined;
+    const failedInput = inputKey === undefined ? undefined : this.#readInputContinuationIntent(input.sessionId, inputKey);
+    const attemptId = 'attemptId' in input ? input.attemptId : failedInput?.attemptId;
+    if (!attemptId) return [];
+    const matches = failedInput ? [failedInput] : this.#readSessionSnapshot([input.sessionId])(input.sessionId)
+      .filter(intent => intent.attemptId === attemptId);
     const cancelled: RuntimeAuthRecoveryIntent[] = [];
     for (const intent of matches) {
-      const result = await this.#scheduler.transact<RuntimeAuthRecoveryIntent | null>({
+      const result = await this.#scheduler.cancel({
         sessionId: this.#keyForIntent(intent),
-        transaction: (currentValue) => {
-          const current = normalizeRuntimeAuthRecoveryIntent(currentValue);
-          if (
-            !current
-            || current.attemptId !== input.attemptId
-          ) return { intent: current, result: null };
-          const terminalReason = 'usage_limit_recovery_cancelled';
-          const terminal = settleVisibleTransition({
-            ...current,
-            status: 'cancelled',
-            nextRetryAtMs: null,
-            terminalAtMs: this.#nowMs(),
-            terminalReason,
-          }, 'terminal', terminalReason);
-          return { intent: terminal, result: terminal };
+        matches: current => {
+          if (current.attemptId !== attemptId) return false;
+          if (inputKey === undefined) return true;
+          // Stop the current refused turn, never a successor or a later refusal of the same input.
+          const latest = current.inputContinuations?.at(-1);
+          return latest?.inputKey === inputKey && !latest.endedReason
+            && (current.status === 'waiting' || current.status === 'checking');
         },
+        selectIntent: current => current && { ...current, terminalReason: 'usage_limit_recovery_cancelled' },
       });
       if (result) cancelled.push(result);
     }

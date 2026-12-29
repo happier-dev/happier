@@ -1,3 +1,4 @@
+import { INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import type { SessionPendingWithdrawReasonV1 } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
 import { createHash, randomUUID } from 'node:crypto';
 
@@ -3825,7 +3826,8 @@ export async function updatePendingRequestedAction(params: Readonly<{
             }
             if (!canReplaceBlocked || currentAction.kind !== "enqueue"
                 || existing.deliveryBlockedReason !== "provider_rejected_before_acceptance"
-                || issue?.source !== "usage_limit" || issue.occurredAt !== params.expectedQuotaRefusalAtMs) {
+                || issue?.source !== "usage_limit" || issue.code === INPUT_STOPPED_BEFORE_READ
+                || issue.occurredAt !== params.expectedQuotaRefusalAtMs) {
                 return { ok: false, error: "action-conflict" } as const;
             }
             matchedQuotaRefusal = issue;
@@ -5471,6 +5473,7 @@ export async function blockPendingDelivery(params: {
                         updatedAt: true,
                         replyProgress: true,
                         inputAdmissionReceipt: true,
+                        deliveryFailure: true,
                     },
                 });
                 if (!existing) return { ok: false, error: "not-found" } as const;
@@ -5538,25 +5541,40 @@ export async function blockPendingDelivery(params: {
                     return { ok: true, ...state, didUpdate: true } as const;
                 }
                 const current = readPendingDeliveryStatus(existing);
+                const exactQuotaStop = reason === PROVIDER_REJECTED_BEFORE_ACCEPTANCE
+                    && params.runtimeIssueV1?.source === 'usage_limit'
+                    && params.runtimeIssueV1.code === INPUT_STOPPED_BEFORE_READ;
+                if (exactQuotaStop) {
+                    const previous = SessionRuntimeIssueV1Schema.safeParse(existing.deliveryFailure).data;
+                    const accepted = SessionMessageReplyProgressV1Schema.safeParse(existing.replyProgress).data?.acceptedTurnId;
+                    if (targetExecutionRunId !== null || accepted || current.status !== 'blocked' || current.reason !== reason
+                        || previous?.source !== 'usage_limit' || previous.occurredAt !== params.runtimeIssueV1?.occurredAt) {
+                        return { ok: false, error: 'delivery-settlement-conflict' } as const;
+                    }
+                    if (previous.code === INPUT_STOPPED_BEFORE_READ) {
+                        return { ok: true, ...(await readCurrentPendingMutationState(tx, sessionId)), didUpdate: false };
+                    }
+                }
+
                 // A definite refusal ends an automatic input. Typed input keeps its place for the person.
-                const retireAutomaticInput = isHostSentLocalId(localId)
+                const retireAutomaticInput = !exactQuotaStop && isHostSentLocalId(localId)
                     && (reason === "provider_rejected_before_acceptance" || reason === "provider_unavailable_before_acceptance");
                 const target = retireAutomaticInput ? { status: "discarded", reason } as const : { status: "blocked", reason } as const;
                 if (current.status === "discarded"
                     || (retireAutomaticInput && current.status === "blocked" && isPendingDeliveryProviderEffectPossibleV1(current))
-                    || !isPendingDeliveryStatusTransitionAllowedV1(current, target)) {
+                    || (!exactQuotaStop && !isPendingDeliveryStatusTransitionAllowedV1(current, target))) {
                     return { ok: true, ...(await readCurrentPendingMutationState(tx, sessionId)), didUpdate: false };
                 }
                 const progress = SessionMessageReplyProgressV1Schema.safeParse(existing.replyProgress);
                 const definitiveRefusal = reason === 'provider_rejected_before_acceptance' || reason === 'team_access_removed';
-                if (reason !== 'delivery_outcome_uncertain' && (params.runtimeIssueV1 || definitiveRefusal)
+                if (!exactQuotaStop && reason !== 'delivery_outcome_uncertain' && (params.runtimeIssueV1 || definitiveRefusal)
                     && progress.success
                     && (progress.data.workflow
                         ? localId === deriveWorkflowSessionInputLocalIdV2(progress.data.workflow)
                         : definitiveRefusal && params.runtimeIssueV1 !== undefined)) {
                     await settleUnacceptedSessionInputReplyInTx(tx, sessionId, localId, 'failed', params.runtimeIssueV1);
                 }
-                if (existing.deliveryState === "blocked" && existing.deliveryBlockedReason === reason) {
+                if (!exactQuotaStop && existing.deliveryState === "blocked" && existing.deliveryBlockedReason === reason) {
                     return { ok: true, ...(await readCurrentPendingMutationState(tx, sessionId)), didUpdate: false };
                 }
 
@@ -5565,6 +5583,7 @@ export async function blockPendingDelivery(params: {
                     where: { sessionId_localId: { sessionId, localId } },
                     data: {
                         ...persisted,
+                        ...(exactQuotaStop ? { updatedAt: new Date(Math.max(Date.now(), existing.updatedAt.getTime() + 1)) } : {}),
                         ...(target.status === "discarded" ? { discardedAt: new Date() } : {}),
                         deliveryFailure: params.runtimeIssueV1
                             ? projectSessionRuntimeIssueMetadataV1(params.runtimeIssueV1)

@@ -151,7 +151,7 @@ function resolveSessionMachineHomeDir(
   return readString(metadata.homeDir) ?? resolveRawSessionString(rawSession, 'homeDir');
 }
 
-function shouldFallbackFromLiveSessionUsageLimitRpc(result: unknown): boolean {
+export function shouldFallbackFromLiveSessionUsageLimitRpc(result: unknown): boolean {
   if (!result || typeof result !== 'object' || Array.isArray(result)) return false;
   const raw = result as Record<string, unknown>;
   const errorCode = typeof raw.errorCode === 'string' ? raw.errorCode : '';

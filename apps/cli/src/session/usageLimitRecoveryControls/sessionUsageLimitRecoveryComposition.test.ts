@@ -511,8 +511,9 @@ describe('native usage-limit recovery composition', () => {
         await lifecycle.drainAcceptedLifecycle();
         expect(raw.latestTurnStatus).toBe('completed');
         expect(pendingBodies).toEqual([expect.objectContaining({
-          deliveryMode: 'continuation_if_no_queued_user_input', requestedAction: { v: 1, kind: 'send_now' },
+          requestedAction: { v: 1, kind: 'send_now' },
         })]);
+        expect(pendingBodies[0]).not.toHaveProperty('deliveryMode');
         const turns = native.requests.filter(request => request.method === 'turn/start');
         expect(turns).toHaveLength(2);
         expect(turns[1]).toMatchObject({ params: { threadId: 'fresh-thread',

@@ -66,6 +66,8 @@ import { createWorkflowRequesterCustody } from './requesterCustody';
 import { createCredentialedTargetActionCurrentIntent } from '@/session/actions/approvals/credentialedTargetActionCurrentIntent';
 import { createCredentialedWorkflowMaterializationHostV1, createRunMachineCheck, createRestrictedWorkflowMaterializationHostV1, projectWorkflowConversationRoleSelection } from '@/session/actions/workflowMaterializationHost';
 import type { sendSessionMessage } from '@/session/services/sendSessionMessage';
+import type { cancelSessionInput } from '@/session/services/cancelSessionInput';
+import { enqueueWorkflowSessionInput, observeWorkflowSessionInputResult } from './stepExecution';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { readManagedMachines } from '@/machines/managed/readManagedMachine';
@@ -368,6 +370,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       sessionStartup?: import('./sessionStepExecutor').WorkflowSessionStartup;
       postWorkflowMessage?: import('./production').WorkflowProductionExecutionDeps['postWorkflowMessage'];
       readInputContinuation?: import('./production').WorkflowProductionExecutionDeps['readInputContinuation'];
+      cancelWorkflowSessionInput?: typeof cancelSessionInput;
       requesterWorkAttributionV1?: RequesterWorkAttributionV1;
       savedSecretOperationContext?: Parameters<typeof createCredentialedWorkflowMaterializationHostV1>[0]['savedSecretOperationContext'];
       machineAdmissionTransport: MachineAdmissionTransport;
@@ -787,6 +790,11 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           resolveExistingSessionConversation: resolveConversation,
           ...(input.enrolledRunAdmission ? { enrolledRunAdmission: input.enrolledRunAdmission } : {}),
           ...(input.readInputContinuation ? { readInputContinuation: input.readInputContinuation } : {}),
+          ...(input.cancelWorkflowSessionInput ? { sessionInput: {
+            enqueue: enqueueWorkflowSessionInput,
+            observe: observeWorkflowSessionInputResult,
+            cancel: input.cancelWorkflowSessionInput,
+          } } : {}),
           originSessionInput: {
             withdraw: async ({ sessionId, localInputId }) => await withdrawWorkflowOriginSessionInput({
               credentials: params.credentials, machineId: input.machineId, sessionId, localInputId,
@@ -809,6 +817,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
     createRecoveryForMachine(input: Readonly<{
       machineId: string;
       readInputContinuation?: import('./production').WorkflowProductionExecutionDeps['readInputContinuation'];
+      cancelWorkflowSessionInput?: typeof cancelSessionInput;
       requesterWorkAttributionV1?: RequesterWorkAttributionV1;
       postWorkflowMessage?: import('./production').WorkflowProductionExecutionDeps['postWorkflowMessage'];
       machineAdmissionTransport: MachineAdmissionTransport;
@@ -903,6 +912,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           machineId: input.machineId,
           actionExecutor,
           ...(input.readInputContinuation ? { readInputContinuation: input.readInputContinuation } : {}),
+          ...(input.cancelWorkflowSessionInput ? { cancelSession: input.cancelWorkflowSessionInput } : {}),
           homeOrigin: createWorkflowHomeOriginInput(storage),
           observeApproval: async ({ artifactId, actionRequestId, actionId, signal }) => {
             if (!input.serverIdentityId) throw new Error('approval_context_unavailable');

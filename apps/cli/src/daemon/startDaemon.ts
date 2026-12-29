@@ -1276,9 +1276,9 @@ export async function startDaemon(
       resolveMachineProviderBindingSettled = resolve;
     });
     const daemonSessionMutationCustody = createDaemonSessionMutationCustody({ credentials });
-    let cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop = async (
-      _input: Readonly<{ sessionId: string }>,
-    ): Promise<unknown> => null;
+    let cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop: NonNullable<
+      Parameters<typeof StartDaemonSessionControlRuntime>[0]['cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop']
+    > = async () => null;
     let recoverWaitingSessionStart: NonNullable<Parameters<typeof StartDaemonSessionControlRuntime>[0]['recoverWaitingSessionStart']> = async () => {};
     let machineConnectionStateCleanup: (() => void) | null = null;
     let stopPeerMediationLoopbackServer: () => Promise<void> = async () => {};
@@ -3017,6 +3017,7 @@ export async function startDaemon(
       retryTemporaryThrottleNow,
       cancelTemporaryThrottleRecovery,
       readInputContinuation,
+      cancelWorkflowSessionInput,
       restoreReattachedSessionTargetRelays,
       reconcileReattachedConnectedServiceCredentialProjection,
       reconcileConnectedServicesProjection,
@@ -5257,7 +5258,7 @@ export async function startDaemon(
                 });
                 const installation = readInstallationIdentityIfExistsSync();
                 const workflowServerIdentityId = resolveWorkflowHomeServerIdentityId();
-                return runtime.createCoordinatorForMachine({ ...input, readInputContinuation, managedMachineAction: managedMachinePolicyAdapter, openManagedProjectWorkspace, openRunSandbox,
+                return runtime.createCoordinatorForMachine({ ...input, readInputContinuation, cancelWorkflowSessionInput, managedMachineAction: managedMachinePolicyAdapter, openManagedProjectWorkspace, openRunSandbox,
                   resolveRequesterFolder: async (work, signal) => {
                     const attribution = input.requesterWorkAttributionV1;
                     return attribution && workflowServerIdentityId ? await readRequesterWorkFolder({
@@ -5358,6 +5359,7 @@ export async function startDaemon(
                 const installation = readInstallationIdentityIfExistsSync();
                 return runtime.createRecoveryForMachine({ ...input,
                   readInputContinuation,
+                  cancelWorkflowSessionInput,
                   ...(installation ? { installationIdentity: installation } : {}),
                   ...(workflowServerIdentityId ? { serverIdentityId: workflowServerIdentityId } : {}),
                   postWorkflowMessage });

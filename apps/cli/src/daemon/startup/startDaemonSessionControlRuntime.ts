@@ -8,6 +8,7 @@ import { commitDaemonLaunchSession, type CommittedDaemonLaunchSession } from '..
 import { createScopedSessionTeamModelReads, readScopedSessionHomeAuthority } from '../spawn/scopedSessionHomeCalls';
 import { createSessionAttachFile } from '../sessionAttachFile';
 import { archiveSessionOnceInactive } from '@/session/services/archiveSessionOnceInactive';
+import { cancelSessionInput } from '@/session/services/cancelSessionInput';
 import type { HostExternalSessionActionHandler } from '@/session/actions/externalSessions/hostExternalSessionActionTransport';
 import { mergeSessionTeamCredentialBindingIntents } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protocol/sessions/control/contract';
@@ -21,6 +22,9 @@ import { withAgentPreflightCatalog } from '@/capabilities/probes/withAgentPrefli
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
+import { shouldFallbackFromLiveSessionUsageLimitRpc } from '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryControlRouter';
+import { normalizeUsageLimitRecoveryOperationResult } from '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult';
+import { createSessionInputUsageLimitRecovery } from '@/daemon/connectedServices/usageLimitRecovery/sessionInputUsageLimitRecovery';
 import { createSparedHeldAgentCustody, sessionAgentRunsInManagedTarget, usesBrokeredTeamModel, type HeldAgentOwner, type SessionTargetRelayRecovery } from '@/daemon/processSupervision/sparedHeldAgents';
 import { reachHeldTargetAgent, restoreSessionTargetRelay, type OpenManagedSessionTarget } from '@/daemon/spawn/prepareSessionTargetPlacement';
 import { exposeManagedTargetProviderConsumer } from '@/machines/managed/providerConsumer';
@@ -1359,6 +1363,7 @@ export async function startDaemonSessionControlRuntime(
     cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop?: (
       input: Readonly<{
         sessionId: string;
+        recovery?: SessionUsageLimitRecoveryV1;
       }>,
     ) => Promise<unknown>;
     deviceLocalSecretStorage?: DeviceLocalSecretStorage;
@@ -1711,6 +1716,7 @@ export async function startDaemonSessionControlRuntime(
       }>,
     ) => Promise<unknown>;
     readInputContinuation: RuntimeAuthRecoveryScheduler['readInputContinuation'];
+    cancelWorkflowSessionInput: (input: Parameters<typeof cancelSessionInput>[0]) => ReturnType<typeof cancelSessionInput>;
     checkRuntimeAuthUsageLimitRecovery: (
       input: Readonly<{ sessionId: string; attemptId: string; resumePromptMode?: SessionContinuationResumePromptModeV1 }>,
     ) => Promise<unknown>;
@@ -18733,6 +18739,55 @@ export async function startDaemonSessionControlRuntime(
     logDebug: (message, payload) => logger.debug(message, payload),
     logWarn: (message, payload) => logger.warn(message, payload),
   };
+  const sessionInputRecovery = createSessionInputUsageLimitRecovery({
+    pool: runtimeAuthRecoveryScheduler,
+    signal: shutdownCancellationDomains.daemonWorkSignal,
+    withSession: (sessionId, operation) => withSessionAccountContext(sessionId, async accountContext =>
+      await withSessionAccountHome(accountContext, async () => {
+        await assertSessionAccountCurrent(sessionId, accountContext);
+        const credentials = accountContext?.bootstrap.credentials ?? params.credentials;
+        const stage = (accountContext?.daemonSessionMutationCustody ?? params.daemonSessionMutationCustody).stage;
+        return await operation({
+          credentials,
+          mutationCustody: { stage: async input => {
+            if (!stage) throw new Error('Session recovery Stop custody unavailable');
+            await stage(input);
+          } },
+          stopRunningWait: async (rawSession, identity) => {
+            const result = await callSessionRpc({
+              token: credentials.token, sessionId,
+              method: SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL,
+              request: { sessionId, ...identity },
+              ...deferSessionRpcEncryption({ reason: 'session-control', credentials, idOrPrefix: sessionId, session: rawSession }),
+            }).catch(error => {
+              if (error instanceof RpcError && shouldFallbackFromLiveSessionUsageLimitRpc({ errorCode: error.rpcErrorCode })) {
+                return { ok: false, errorCode: error.rpcErrorCode };
+              }
+              throw error;
+            });
+            if (shouldFallbackFromLiveSessionUsageLimitRpc(result)) return undefined;
+            const normalized = normalizeUsageLimitRecoveryOperationResult(result, { sessionId });
+            return normalized.ok && normalized.status === 'cancelled';
+          },
+        });
+      })),
+    subscribe: (sessionId, listener) => {
+      const machine = params.getApiMachineForSessions();
+      const change = machine?.onSessionChanged(update => {
+        if (update.sessionId === sessionId && update.usageLimitWaitChanged) listener();
+      });
+      const archive = machine?.onSessionArchivedStateChange(update => {
+        if (update.sessionId === sessionId && update.archived) listener('session_archived');
+      });
+      const remove = machine?.onSessionDeletedChange(update => {
+        if (update.sessionId === sessionId) listener('session_deleted');
+      });
+      return () => { change?.(); archive?.(); remove?.(); };
+    },
+    cancelInactive: async (sessionId, recovery) =>
+      await params.cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop?.({ sessionId, recovery }),
+  });
+
   return {
     executeGuardLeftBehindAction,
     readRequesterNativeOfferedModel,
@@ -18947,7 +19002,8 @@ export async function startDaemonSessionControlRuntime(
       attemptId,
     }) =>
       await runtimeAuthRecoveryScheduler.cancelExact({ sessionId, attemptId }),
-    readInputContinuation: input => runtimeAuthRecoveryScheduler.readInputContinuation(input),
+    readInputContinuation: sessionInputRecovery.readInputContinuation,
+    cancelWorkflowSessionInput: input => cancelSessionInput(input, sessionInputRecovery.cancel),
     checkRuntimeAuthUsageLimitRecovery: async (input) => {
       runtimeAuthRecoveryScheduler.wakePendingVisibleEventDrain(input.sessionId);
       return await checkRuntimeAuthUsageLimitRecovery({ scheduler: runtimeAuthRecoveryScheduler, ...input });
