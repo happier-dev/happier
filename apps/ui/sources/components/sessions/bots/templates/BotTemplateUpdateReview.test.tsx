@@ -147,6 +147,20 @@ describe('template update review', () => {
         expect(submitted).not.toHaveProperty('firstTask');
         await screen.unmount();
     });
+    it('says which tool the new version no longer needs', async () => {
+        const fixture = reviewFixture();
+        const update = { mutation: { kind: 'idle' as const }, errorCode: null, reload: async () => {},
+            skip: async () => {}, stop: async () => {}, apply: async () => {} };
+        const same = await renderScreen(<BotTemplateUpdateForm review={fixture} ready update={update} />);
+        expect(same.getTextContent()).not.toContain('botTemplateRecipient.needs');
+        await same.unmount();
+        const screen = await renderScreen(<BotTemplateUpdateForm ready update={update}
+            review={BotTemplateUpdateDiffResultV1Schema.parse({ ...fixture, acceptedSuggestions: { needs: ['Harvest search'] } })} />);
+        expect(screen.getTextContent()).toContain('botTemplateRecipient.needs');
+        expect(screen.getTextContent()).toContain('Harvest search');
+        expect(screen.getTextContent()).toContain('common.none');
+        await screen.unmount();
+    });
     it('keeps unchanged first tasks quiet and shows removal explicitly', async () => {
         const update = { mutation: { kind: 'idle' as const }, errorCode: null, reload: async () => {},
             skip: async () => {}, stop: async () => {}, apply: async () => {} };

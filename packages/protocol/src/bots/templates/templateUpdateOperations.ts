@@ -23,7 +23,7 @@ import { BotTemplateUpdateApplyInputV1Schema, BotTemplateUpdateDiffInputV1Schema
   type BotTemplateUpdateDiffResultV1 } from './templateUpdateActionsV1.js';
 import { readBotTemplateInstance, type BotTemplateInstance } from './templateInstanceV1.js';
 import type { BotTemplatePreviewResultV1 } from './botTemplateActionsV1.js';
-import { readBotTemplateArtifactV1, projectBotTemplateArtifactHeaderV1, type BotTemplateReleaseV1 } from './botTemplateV1.js';
+import { listBotTemplateNeedNamesV1, readBotTemplateArtifactV1, projectBotTemplateArtifactHeaderV1, type BotTemplateReleaseV1 } from './botTemplateV1.js';
 import type { BotTemplateOperationPortV1 } from './botTemplateOperations.js';
 import { projectBotTemplatePostBirthNeedsV1, applyBotTemplateMcpSetupV1, prepareBotTemplateSetupV1, buildBotTemplateMachineSetupPlanInputV1 } from './templateSetupV1.js';
 import { bestEffortReportBotTemplateAcceptedVersionV1 } from './templateAcceptedVersionsV1.js';
@@ -149,12 +149,14 @@ async function prepareUpdateReview(port: BotTemplateOperationPortV1, input: unkn
     skills.push({ key, title, skillId, revision: result.revision, canTake: Boolean(next), status: next ? 'existing' : 'removed', files: result.files });
   }
   const previousContent = accepted.release.content;
+  const previousNeeds = listBotTemplateNeedNamesV1(previousContent.needs);
   const review = BotTemplateUpdateDiffResultV1Schema.parse({ sessionRef, metadataRevision: snapshot.revision, instance,
     ...(snapshot.executionTarget ? { executionTarget: snapshot.executionTarget } : {}),
     ...(snapshot.metadata.connectedServices ? { connectedServices: ConnectedServiceBindingsV2IngressSchema.parse(snapshot.metadata.connectedServices) } : {}),
     offer: readBotTemplateUpdateOfferV1(instance, upstream.release.version), upstream,
     acceptedSuggestions: { ...(accepted.release.content.firstTask === undefined ? {} : { firstTask: accepted.release.content.firstTask }),
       ...(previousContent.needs.channels === undefined ? {} : { channels: previousContent.needs.channels }),
+      ...(previousNeeds.length === 0 ? {} : { needs: previousNeeds }),
       ...(previousContent.pausedWorkflows === undefined ? {} : { pausedWorkflows: previousContent.pausedWorkflows }),
       ...(previousContent.workedExample === undefined ? {} : { workedExample: previousContent.workedExample }) },
     startsAs, skills,

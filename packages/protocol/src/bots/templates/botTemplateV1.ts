@@ -138,6 +138,11 @@ export const BotTemplateReleaseV1Schema = lazyZodSchema(() => z.strictObject({ v
   releasedAtMs: z.number().check(z.int(), z.nonnegative()), changelog: z.string(), content: BotTemplateContentV1Schema,
   omittedSetup: z.optional(z.array(PortableStartOmissionV1Schema)) }));
 export type BotTemplateReleaseV1 = z.infer<typeof BotTemplateReleaseV1Schema>;
+
+/** Conversations are listed on their own. */
+export function listBotTemplateNeedNamesV1(needs: BotTemplateReleaseV1['content']['needs']): string[] {
+  return [...needs.software, ...needs.connectedAccounts, ...needs.mcpServers].map(need => need.name);
+}
 export const BotTemplateReleaseV1AuthoringSchema = lazyZodSchema(() => z.safeExtend(BotTemplateReleaseV1Schema, {
   content: BotTemplateContentV1AuthoringSchema,
 }).check(z.superRefine((release, context) => {

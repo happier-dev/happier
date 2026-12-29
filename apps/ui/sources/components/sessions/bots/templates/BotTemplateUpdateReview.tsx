@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { listBotTemplateNeedNamesV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { StyleSheet } from 'react-native-unistyles';
 import { resolveThreeWayTextV1, BotTemplateUpdateFailureDetailsV1Schema, type BotTemplateUpdateApplyInputV1,
@@ -110,6 +111,8 @@ export function BotTemplateUpdateForm({ review, update, ready, setup, isCurrent 
         const changed = <T,>(title: string, previous: T, next: T, line: (value: T) => string | undefined) =>
             sameStrictJsonValue(previous, next) ? [] : [{ title, previous: line(previous), next: line(next) }];
         return [
+            ...changed(t('botTemplateRecipient.needs'), accepted.needs ?? [], listBotTemplateNeedNamesV1(offered.needs),
+                names => names.join('\n') || undefined),
             ...changed(t('botTemplateRecipient.conversations'), accepted.channels, offered.needs.channels,
                 channels => channels?.map(need => `${need.name} · ${need.providerKinds.join(', ')}`).join('\n')),
             ...changed(t('botTemplateRecipient.suggestedAutomations'), accepted.pausedWorkflows, offered.pausedWorkflows,

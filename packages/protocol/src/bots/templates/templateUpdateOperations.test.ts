@@ -423,6 +423,15 @@ describe('template update composition', () => {
     expect(f.state().instance.skippedVersion).toBeUndefined();
   });
 
+  it('names a tool the new version no longer needs', async () => {
+    const f = await fixture();
+    f.accepted({ ...base, content: { ...base.content, needs: { ...base.content.needs, connectedAccounts: [
+      { key: 'mail', name: 'Mail', requirement: 'optional', purpose: '', skipConsequence: '', serviceId: 'mail' }] } } });
+    const review = await f.diff();
+    expect(review.acceptedSuggestions).toEqual({ needs: ['Mail'] });
+    expect(review.needs.connectedAccounts).toEqual([]);
+  });
+
   it('previews a pinned plugin release and adopts the offered release through reviewed update preparation', async () => {
     // Plugin acquisition is a transport boundary; the real update/diff/child owners remain beneath it.
     const f = await fixture({}, async (source, _context, _signal, purpose?: 'update') => readBotTemplateReleaseV1(
