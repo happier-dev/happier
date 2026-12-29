@@ -397,8 +397,10 @@ describe('the content winner of one folded entry', () => {
         if (before === undefined) throw new Error('fixture row missing');
         expect(before.attention?.reasonLabel).toBe('Review requested');
 
-        // The exact read states the entry's revision and no viewer facts: only a scan learns those.
-        const read = present({ sourceInstanceId: INSTANCE[0] ?? '', observedAtMs: 2_000, title: 'Asked of you' });
+        // The exact read states the entry's revision and no involvement: only a scan learns that. It does know its account.
+        const answered = present({ sourceInstanceId: INSTANCE[0] ?? '', observedAtMs: 2_000, title: 'Asked of you' });
+        if (answered.outcome.kind !== 'present') throw new Error('fixture read missing');
+        const read = { ...answered, outcome: { ...answered.outcome, viewer: { ...answered.outcome.viewer, accountName: '@leeroy' } } };
         const kept = foldTriagePostMutationObservation({
             row: before,
             observation: read,
@@ -407,6 +409,7 @@ describe('the content winner of one folded entry', () => {
             keepViewerFacts: true,
         });
         expect(kept?.attention?.reasonLabel).toBe('Review requested');
+        expect(kept?.content?.outcome.viewer.accountName).toBe('@leeroy');
 
         // After a press the same read is the new truth: the request may be gone.
         const pressed = foldTriagePostMutationObservation({

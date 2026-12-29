@@ -4034,6 +4034,7 @@ export const it: TranslationStructure = {
       reviewPublication: {
         title: 'Pubblica revisione',
         lead: ({ forge }: { forge: string }) => `Su ${forge} non viene pubblicato nulla finché non premi Pubblica.`,
+        leadAs: ({ forge, account }: { forge: string; account: string }) => `Pubblica su ${forge} come ${account}. Non viene pubblicato nulla finché non premi Pubblica.`,
         reviewType: 'Tipo di revisione',
         summary: 'Riepilogo',
         findings: 'Problemi trovati',

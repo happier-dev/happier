@@ -4195,6 +4195,7 @@ export const ja: TranslationStructure = {
       reviewPublication: {
         title: 'レビューを公開',
         lead: ({ forge }: { forge: string }) => `「公開」を押すまで ${forge} には何も投稿されません。`,
+        leadAs: ({ forge, account }: { forge: string; account: string }) => `${forge} に ${account} として投稿します。「公開」を押すまで何も投稿されません。`,
         reviewType: 'レビューの種類',
         summary: '概要',
         findings: '指摘',

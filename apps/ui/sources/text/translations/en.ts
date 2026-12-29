@@ -3477,6 +3477,7 @@ const enUi = {
     reviewPublication: {
       title: 'Publish review',
       lead: ({ forge }: { forge: string }) => `Nothing is posted to ${forge} until you press Publish.`,
+      leadAs: ({ forge, account }: { forge: string; account: string }) => `Posts on ${forge} as ${account}. Nothing is posted until you press Publish.`,
       reviewType: 'Review type',
       summary: 'Summary',
       findings: 'Findings',

@@ -2220,6 +2220,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
       reviewPublication: {
         title: '發布審查',
         lead: ({ forge }: { forge: string }) => `在你按下「發布」之前，不會向 ${forge} 發布任何內容。`,
+        leadAs: ({ forge, account }: { forge: string; account: string }) => `將以 ${account} 的身分發布到 ${forge}。在你按下「發布」之前，不會發布任何內容。`,
         reviewType: '審查類型',
         summary: '摘要',
         findings: '發現',

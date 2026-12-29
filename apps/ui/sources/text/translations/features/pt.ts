@@ -16535,6 +16535,7 @@ const pt: ReviewWalkthroughTranslations = {
         glanceRunningProgress: ({ done, total }) => `Revisando · ${done} de ${total} revisores concluídos`,
         glanceFailed: 'A revisão não conseguiu terminar',
         glanceToDecide: ({ count }) => count === 1 ? '1 constatação para decidir' : `${count} constatações para decidir`,
+        glanceNotPosted: ({ count }) => `${count} sem publicar`,
         applyChooseFirst: ({ choice }) => `Escolha “${choice}” nas constatações que quer corrigir na revisão e depois aprove.`,
         applyUnchanged: 'Nada foi aceite, nada mudou',
         quality: ({ score }) => `Qualidade ${score}/5`,

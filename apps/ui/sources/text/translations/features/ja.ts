@@ -16494,6 +16494,7 @@ const ja: ReviewWalkthroughTranslations = {
         glanceRunningProgress: ({ done, total }) => `レビュー中 · ${total} 件中 ${done} 件のレビュアーが完了`,
         glanceFailed: 'レビューを完了できませんでした',
         glanceToDecide: ({ count }) => `判断待ちの指摘${count}件`,
+        glanceNotPosted: ({ count }) => `未投稿 ${count}件`,
         applyChooseFirst: ({ choice }) => `レビューで修正したい指摘に「${choice}」を選んでから承認してください。`,
         applyUnchanged: '承認された指摘がないため、変更はありません',
         quality: ({ score }) => `品質 ${score}/5`,

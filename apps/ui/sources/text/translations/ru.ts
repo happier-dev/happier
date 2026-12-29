@@ -4058,6 +4058,7 @@ export const ru: TranslationStructure = {
       reviewPublication: {
         title: 'Опубликовать ревью',
         lead: ({ forge }: { forge: string }) => `В ${forge} ничего не появится, пока вы не нажмёте «Опубликовать».`,
+        leadAs: ({ forge, account }: { forge: string; account: string }) => `Публикация в ${forge} от имени ${account}. Ничего не появится, пока вы не нажмёте «Опубликовать».`,
         reviewType: 'Тип ревью',
         summary: 'Итог',
         findings: 'Замечания',

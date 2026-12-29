@@ -323,7 +323,7 @@ function OverviewPanel({
       <TriageDetailStory kind={withWrites ? undefined : 'ask'}
         lead={<TriageHappierReviewSummary admittedReview={effectiveInput.admittedReview} reviewSkip={effectiveInput.reviewSkip}
           observedHead={effectiveInput.observation.snapshot.reviewRevision?.headSha}
-          {...(overview.state.presentation === 'active' ? { publish: { forgeName: 'Bitbucket', panel: 'actions' } } : {})} />}
+          {...(overview.state.presentation === 'active' ? { publish: { forgeName: 'Bitbucket', panel: 'actions', entryUrl: effectiveInput.observation.locator.webUrl } } : {})} />}
         changes={withWrites ? null : <BitbucketStoryChanges input={input} firstPages={firstPages} />}
         checks={withWrites ? null : <BitbucketStoryChecks input={input} firstPages={firstPages} />}>
         <TriageSourcePartialReadBanner failure={controller.failure}

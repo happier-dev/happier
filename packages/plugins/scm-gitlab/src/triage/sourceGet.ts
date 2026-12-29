@@ -196,7 +196,8 @@ async function executeGitlabTriageEntry(
     subscribed: entry.viewer.involvement.includes('subscribed'),
   });
 
-  const projected = projectGitlabPresentObservation({ ...entry, viewer: { involvement } });
+  const observed = projectGitlabPresentObservation({ ...entry, viewer: { involvement } });
+  const projected = { ...observed, viewer: { ...observed.viewer, accountName: `@${viewer.viewer.username}` } };
   const number = Number(entry.identity.entryId);
   if (kindId !== 'merge-request' || !Number.isSafeInteger(number) || number < 1) return projected;
   const scope = projected.repository;

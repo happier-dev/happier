@@ -240,6 +240,7 @@ export type ReviewWalkthroughTranslations = {
         glanceRunningProgress: (params: Readonly<{ done: number; total: number }>) => string;
         glanceFailed: string;
         glanceToDecide: (params: Count) => string;
+        glanceNotPosted: (params: { count: string }) => string;
         applyChooseFirst: (params: Readonly<{ choice: string }>) => string;
         applyUnchanged: string;
         quality: (params: Readonly<{ score: number }>) => string;
@@ -624,6 +625,7 @@ export const en: ReviewWalkthroughTranslations = {
         glanceRunningProgress: ({ done, total }) => `Reviewing · ${done} of ${total} reviewers done`,
         glanceFailed: 'The review couldn’t finish',
         glanceToDecide: ({ count }) => count === 1 ? '1 finding to decide' : `${count} findings to decide`,
+        glanceNotPosted: ({ count }) => `${count} not posted`,
         applyChooseFirst: ({ choice }) => `Choose “${choice}” on the findings you want fixed in the Review, then approve.`,
         applyUnchanged: 'Nothing accepted, nothing changed',
         quality: ({ score }) => `Quality ${score}/5`,

@@ -4055,6 +4055,7 @@ export const pl: TranslationStructure = {
       reviewPublication: {
         title: 'Opublikuj przegląd',
         lead: ({ forge }: { forge: string }) => `Nic nie trafi do ${forge}, dopóki nie naciśniesz „Opublikuj”.`,
+        leadAs: ({ forge, account }: { forge: string; account: string }) => `Publikacja w ${forge} jako ${account}. Nic nie zostanie opublikowane, dopóki nie naciśniesz „Opublikuj”.`,
         reviewType: 'Typ przeglądu',
         summary: 'Podsumowanie',
         findings: 'Uwagi',

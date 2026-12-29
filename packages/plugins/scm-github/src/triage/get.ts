@@ -287,7 +287,7 @@ async function observeGithubViewer(
   // GitHub logins compare case-insensitively.
   const isViewer = (name: string | undefined) => name?.toLowerCase() === login.toLowerCase();
   const reviewers = 'requestedReviewers' in overview ? overview.requestedReviewers ?? [] : [];
-  return Object.freeze({ ...observation, viewer: Object.freeze({ involvement: Object.freeze([
+  return Object.freeze({ ...observation, viewer: Object.freeze({ accountName: `@${login}`, involvement: Object.freeze([
     ...(isViewer(overview.author) ? ['author' as const] : []),
     ...(overview.assignees?.some(isViewer) ? ['assignee' as const] : []),
     ...(reviewers.some((reviewer) => reviewer.kind === 'user' && isViewer(reviewer.subject)) ? ['reviewRequested' as const] : []),

@@ -16584,6 +16584,7 @@ const ru: ReviewWalkthroughTranslations = {
         glanceRunningProgress: ({ done, total }) => `Идёт обзор · готово ${done} из ${total} рецензентов`,
         glanceFailed: 'Обзор не удалось завершить',
         glanceToDecide: ({ count }) => count === 1 ? '1 замечание ждёт решения' : `Замечаний ждут решения: ${count}`,
+        glanceNotPosted: ({ count }) => `Не опубликовано: ${count}`,
         applyChooseFirst: ({ choice }) => `Выберите «${choice}» у замечаний, которые нужно исправить, в обзоре, затем одобрите.`,
         applyUnchanged: 'Ничего не принято, ничего не изменено',
         quality: ({ score }) => `Качество ${score}/5`,

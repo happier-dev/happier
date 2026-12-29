@@ -30,6 +30,7 @@ import {
   type TriageSourceScanObservationV1,
   type TriageVerifyReviewWorkspaceInputV1,
   type TriageVerifyReviewWorkspaceResultV1,
+  projectTriageDisplayTextV1,
 } from '@happier-dev/triage-protocol/v1';
 
 import {
@@ -732,7 +733,9 @@ export async function runAzureTriageGet(input: Readonly<{
   ]);
   if (!viewer.ok) return { kind: 'unresolved', localRef, failure: viewer.failure };
 
-  const { observation } = projectAzureEntryObservation({ reread, viewerId: viewer.viewerId, origin, localRef });
+  const projected = projectAzureEntryObservation({ reread, viewerId: viewer.viewerId, origin, localRef }).observation;
+  const observation = projected.kind !== 'present' || viewer.viewerName === null ? projected
+    : { ...projected, viewer: { ...projected.viewer, accountName: projectTriageDisplayTextV1(viewer.viewerName).value } };
   if (observation.kind !== 'present' || observation.repository === undefined || reread.kind !== 'resolved') return observation;
   const { row, scope } = reread;
   const routingToken = observation.locator.routingToken;
@@ -1434,7 +1437,7 @@ async function readAzureViewerId(input: Readonly<{
   client: AzureDevOpsApiClient;
   signal: AbortSignal;
 }>): Promise<
-  | Readonly<{ ok: true; viewerId: string }>
+  | Readonly<{ ok: true; viewerId: string; viewerName: string | null }>
   | Readonly<{ ok: false; failure: TriageSourceFailureV1 }>
 > {
   const connection = await input.client.request({ route: { resource: 'connectionData' }, signal: input.signal });
@@ -1450,7 +1453,7 @@ async function readAzureViewerId(input: Readonly<{
       }),
     };
   }
-  return { ok: true, viewerId: connectionData.authenticatedUserId };
+  return { ok: true, viewerId: connectionData.authenticatedUserId, viewerName: connectionData.authenticatedUserDisplayName };
 }
 
 export async function openClient(input: Readonly<{

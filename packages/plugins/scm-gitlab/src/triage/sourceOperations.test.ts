@@ -1087,7 +1087,7 @@ describe('GitLab get', () => {
     });
     expect(current.result).toMatchObject({
       kind: 'present',
-      viewer: { involvement: subscribed ? ['reviewRequested', 'subscribed'] : ['reviewRequested'] },
+      viewer: { involvement: subscribed ? ['reviewRequested', 'subscribed'] : ['reviewRequested'], accountName: '@example-reviewer' },
     });
 
     const throttled = await get({

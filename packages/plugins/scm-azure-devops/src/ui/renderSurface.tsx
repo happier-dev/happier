@@ -380,7 +380,7 @@ function OverviewPanel({
       <TriageDetailStory kind={withWrites ? undefined : 'ask'}
         lead={<TriageHappierReviewSummary admittedReview={input.admittedReview} reviewSkip={input.reviewSkip}
           observedHead={input.observation.snapshot.reviewRevision?.headSha}
-          {...(overview.state.presentation === 'active' ? { publish: { forgeName: 'Azure DevOps', panel: 'actions' } } : {})} />}
+          {...(overview.state.presentation === 'active' ? { publish: { forgeName: 'Azure DevOps', panel: 'actions', entryUrl: input.observation.locator.webUrl } } : {})} />}
         changes={withWrites ? null : <AzureStoryChanges input={input} iterations={iterations} onRefreshIterations={onRefreshIterations} />}
         checks={policyRollup == null ? null : <TriageDetailChecks title="Policies" titleKey="plugins.azureDevops.ui.tab.policies"
           rollup={policyRollup.rollup} failing={policyRollup.failing} />}>

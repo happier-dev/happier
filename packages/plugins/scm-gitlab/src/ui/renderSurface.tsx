@@ -421,7 +421,7 @@ function OverviewPanel({
       <TriageDetailStory kind={!story ? undefined : input.observation.entryRef.kindId === 'issue' ? 'report' : 'ask'}
         lead={input.observation.entryRef.kindId === 'merge-request' && (input.admittedReview || input.reviewSkip)
           ? <TriageHappierReviewSummary admittedReview={input.admittedReview} reviewSkip={input.reviewSkip} requestKind="mergeRequest"
-              observedHead={input.observation.snapshot.reviewRevision?.headSha} publish={{ forgeName: 'GitLab', panel: 'actions' }} />
+              observedHead={input.observation.snapshot.reviewRevision?.headSha} publish={{ forgeName: 'GitLab', panel: 'actions', entryUrl: input.observation.locator.webUrl }} />
           : null}
         changes={!story || input.observation.entryRef.kindId === 'issue' ? null : <GitlabStoryChanges input={input} />}
         checks={pipelines === undefined || input.observation.entryRef.kindId === 'issue' ? null : <GitlabStoryChecks {...pipelines} />}>

@@ -1714,7 +1714,7 @@ describe('Azure DevOps review-workspace preparation', () => {
     const opened = await runAzureTriageGet({ services: recorder.services, signal, request: {
       ...getInput, lastKnownLocator: found.locator,
     } });
-    expect.soft(opened).toMatchObject({ kind: 'present', repository: checkout });
+    expect.soft(opened).toMatchObject({ kind: 'present', repository: checkout, viewer: { accountName: 'Ada' } });
     const execute = vi.fn(async () => ({
       success: true, targetPath: '/selected/workspace/review', branchName: 'review', created: true,
       currentness: { kind: 'currentAtObservedHead' },

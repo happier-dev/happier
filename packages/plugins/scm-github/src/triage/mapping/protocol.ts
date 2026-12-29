@@ -209,6 +209,7 @@ export function toTriageViewerFacts(
   viewer: GithubTriageViewerFactsV1,
 ): TriageSourceViewerFactsV1 {
   return Object.freeze({ involvement: Object.freeze([...viewer.involvement]),
+    ...(viewer.accountName === undefined ? {} : { accountName: viewer.accountName }),
     ...(viewer.sourceAttention === undefined ? {} : { sourceAttention: viewer.sourceAttention }) });
 }
 

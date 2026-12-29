@@ -3871,6 +3871,7 @@ export const de: TranslationStructure = {
             reviewPublication: {
               title: 'Review veröffentlichen',
               lead: ({ forge }: { forge: string }) => `Auf ${forge} erscheint nichts, bis du auf „Veröffentlichen“ drückst.`,
+              leadAs: ({ forge, account }: { forge: string; account: string }) => `Erscheint auf ${forge} als ${account}. Nichts erscheint, bis du auf „Veröffentlichen“ drückst.`,
               reviewType: 'Review-Art',
               summary: 'Zusammenfassung',
               findings: 'Befunde',

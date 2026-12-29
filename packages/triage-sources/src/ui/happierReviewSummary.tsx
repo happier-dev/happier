@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { presentActionFailure } from '@happier-dev/plugin-sdk/ui';
 import { projectPluginActionRejectionV1 } from '@happier-dev/plugin-ui/hostApi';
-import { Stack, usePluginHostApi, useSurfaceContext } from '@happier-dev/plugin-ui';
+import { Stack, usePluginHostApi, useReviewCommentProposalsForEntry, useSurfaceContext } from '@happier-dev/plugin-ui';
 import {
   Button,
   HAPPIER_PAGE_METRICS,
@@ -24,7 +24,8 @@ import { ReviewPublicationOutcome } from './reviewPublicationResult.js';
 import type { TriageDetailSurfaceInputV1 } from '@happier-dev/triage-protocol/v1';
 
 type TriageReviewSkipSummaryV1 = NonNullable<TriageDetailSurfaceInputV1['reviewSkip']>;
-type TriageReviewPublishPlaceV1 = Readonly<{ forgeName: string; panel: string }>;
+type TriageReviewPublishPlaceV1 = Readonly<{ forgeName: string; panel: string; entryUrl: string | undefined }>;
+const NO_SESSIONS: readonly string[] = [];
 type Translate = ReturnType<typeof usePluginTranslation>;
 
 /**
@@ -64,11 +65,21 @@ function AdmittedReviewSummary({ reviewId, roundOrdinal, observedHead, publish }
   const text = usePluginTranslation();
   const openPublish = useTriageReviewPublicationOpenerV1(publish?.panel ?? '');
   const published = useTriageReviewPublicationReportV1();
+  // The Review's one comment window, which the page's findings and Publish step read too.
+  const proposals = useReviewCommentProposalsForEntry({
+    ...(publish === undefined ? {} : { reviewId }), linkedSessionIds: NO_SESSIONS,
+    entry: { kind: 'pullRequest', ...(publish?.entryUrl === undefined ? {} : { url: publish.entryUrl }) },
+  });
+  const unposted = publish === undefined || (proposals.status !== 'ready' && proposals.proposals.length === 0) ? undefined : {
+    count: proposals.proposals.filter(({ parentCommentId, published: posted }) => parentCommentId === undefined && !posted).length,
+    more: proposals.loadMore !== undefined,
+  };
   const card = <HappierReviewSummaryHost ref={summary} reviewId={reviewId} pullRequest={{
     roundOrdinal,
     ...(observedHead === undefined ? {} : { observedHead }),
     ...(publish === undefined || openPublish === undefined ? {} : { publish: {
       title: text('plugins.triage.publication.publishTo', 'Publish to {forge}…', { forge: publish.forgeName }), onPress: openPublish,
+      ...(unposted === undefined ? {} : { unposted }),
     } }),
   }} />;
   return (

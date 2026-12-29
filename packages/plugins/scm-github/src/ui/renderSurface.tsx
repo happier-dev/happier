@@ -4434,7 +4434,7 @@ function GithubStoryOverview({
   return (
     <TriageDetailStory kind={kindId === 'issue' ? 'report' : 'ask'}
         lead={kindId === 'pull-request' ? <TriageHappierReviewSummary admittedReview={input.admittedReview} observedHead={input.observation.snapshot.reviewRevision?.headSha} reviewSkip={input.reviewSkip} draft={exact?.kindId === 'pull-request' ? exact.draft : undefined}
-          {...(publishOffered ? { publish: { forgeName: 'GitHub', panel: 'actions' } } : {})} /> : null}
+          {...(publishOffered ? { publish: { forgeName: 'GitHub', panel: 'actions', entryUrl: input.observation.locator.webUrl } } : {})} /> : null}
         // Nothing to show yet (no last read, no list summary) while the first read settles: hold ①'s place.
         loading={exact === null && overview.failure === null && (ask === undefined || ask === null || ask.length === 0)}
         changes={kindId === 'pull-request' ? <GithubChangeStep overview={exact} onOpenFile={onOpenFile} /> : null}

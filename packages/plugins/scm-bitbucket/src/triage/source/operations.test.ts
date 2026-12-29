@@ -1130,7 +1130,7 @@ describe('Bitbucket get', () => {
       localRef: { kindId: 'pull-request', collisionScope: `bitbucket:${REPOSITORY_UUID}`, entryId: '42' },
       lastKnownLocator: { v: 1, routingToken: 'example-workspace/deploy-tools' },
     }));
-    expect(result).toMatchObject({ kind: 'present', comparisonSource: { kind: 'pullRequest', locator: {
+    expect(result).toMatchObject({ kind: 'present', viewer: { accountName: 'Example Author' }, comparisonSource: { kind: 'pullRequest', locator: {
       repository: 'example-workspace/deploy-tools', number: 42, ...pinned,
       sourceAction: { action: { localId: 'triage-read-diff' }, input: { comparison: pinned } },
     } } });

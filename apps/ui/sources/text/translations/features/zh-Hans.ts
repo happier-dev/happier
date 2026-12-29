@@ -16434,6 +16434,7 @@ const zhHans: ReviewWalkthroughTranslations = {
         glanceRunningProgress: ({ done, total }) => `正在审查 · ${total} 位审查者中已完成 ${done} 位`,
         glanceFailed: '审查未能完成',
         glanceToDecide: ({ count }) => `${count} 项发现待决定`,
+        glanceNotPosted: ({ count }) => `${count} 项未发布`,
         applyChooseFirst: ({ choice }) => `请在审查中为要修复的发现选择“${choice}”，然后批准。`,
         applyUnchanged: '没有接受任何发现，未做更改',
         quality: ({ score }) => `质量 ${score}/5`,

@@ -81,6 +81,8 @@ export function TriageReviewProposalReadState({ read, onLoadMore = read.loadMore
 export type TriageReviewPublicationFormV1 = Readonly<{
   open: boolean;
   onOpenChange: TriageReviewPublicationOpenChangeV1;
+  /** The account this entry's connection posts with, as its exact read named it. */
+  accountName?: string;
   read: ReviewCommentProposalReadV1;
   draft: ReturnType<typeof useTriageReviewPublicationDraftV1<VerdictChoice>>;
   blocked: ReviewPublicationBlockedCause | null;
@@ -236,6 +238,7 @@ export function useTriageReviewPublicationFormV1({
   return {
     open,
     onOpenChange,
+    ...(input.observation.viewer.accountName === undefined ? {} : { accountName: input.observation.viewer.accountName }),
     read,
     draft,
     blocked,
@@ -310,6 +313,7 @@ export function TriageReviewPublicationStep({
     <Stack gap="medium">
       <ReviewPublicationSheet
         forgeName={forgeName}
+        {...(form.accountName === undefined ? {} : { accountName: form.accountName })}
         testID={testID}
         {...(description === undefined ? {} : { description })}
         blocked={blocked}

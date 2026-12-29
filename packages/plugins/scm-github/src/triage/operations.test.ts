@@ -1466,7 +1466,7 @@ describe('GitHub Triage source operations', () => {
       localRef: { kindId, collisionScope: `github:${GITHUB_FIXTURE_REPOSITORY_ID}`, entryId },
       lastKnownLocator: { v: 1, routingToken: REPOSITORY_KEY },
     }, stub.context);
-    expect(result).toMatchObject({ kind: 'present', viewer: { involvement } });
+    expect(result).toMatchObject({ kind: 'present', viewer: { involvement, accountName: '@monalisa' } });
     expect(stub.requests.filter(request => new URL(request.url).pathname === '/user')).toHaveLength(1);
   });
 

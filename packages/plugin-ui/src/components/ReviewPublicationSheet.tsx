@@ -25,6 +25,8 @@ export { reviewPublicationFindingTitle } from './ReviewPublicationFindings.js';
 export type ReviewPublicationSheetProps = Readonly<{
   /** The forge's name as the person knows it ("GitHub", "GitLab"). */
   forgeName: string;
+  /** The account the plan posts with, as the forge names it ("@octocat"); left out while the forge did not say. */
+  accountName?: string;
   verdict: Readonly<{
     options: readonly Readonly<{ value: string; label: string }>[];
     value: string;
@@ -220,7 +222,10 @@ export function ReviewPublicationSheet(
       <Stack gap="small">
         <Heading level={2} value={text('happier.plugin-ui.reviewPublication.title', 'Publish review')} />
         <Text variant="meta" tone="secondary"
-          value={text('happier.plugin-ui.reviewPublication.lead', 'Nothing is posted to {forge} until you press Publish.', { forge: props.forgeName })} />
+          value={props.accountName === undefined
+            ? text('happier.plugin-ui.reviewPublication.lead', 'Nothing is posted to {forge} until you press Publish.', { forge: props.forgeName })
+            : text('happier.plugin-ui.reviewPublication.leadAs', 'Posts on {forge} as {account}. Nothing is posted until you press Publish.',
+              { forge: props.forgeName, account: props.accountName })} />
         {props.description ? <Text variant="meta" tone="secondary" value={props.description} /> : null}
       </Stack>
       <Field label={text('happier.plugin-ui.reviewPublication.reviewType', 'Review type')}>

@@ -12,9 +12,11 @@ import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/
 import { completeReviewComment, createReviewPublicationPreviewFixture } from '../../../../../plugin-ui/src/testing/reviewPublicationPreview.testSupport.js';
 import { defineUiSurface, Tabs, Text } from '@happier-dev/plugin-ui';
 import {
+  TriageDetailPanelNavigationProvider,
   TriageEvidenceDisclosureProvider,
   TriagePostMutationCompletionProvider,
   triageSourcePanelIntentKeyV1,
+  type TriageDetailPanelNavigationV1,
   type TriageSourcePanelActionsV1,
   type TriageSourcePanelCommandV1,
   type TriageSourcePanelHandlerV1,
@@ -158,6 +160,8 @@ const recorded: Array<{ action: unknown; input: unknown }> = [];
 let nextResult: JsonValue = SETTLED;
 let nextError: PluginError | null = null;
 let completed = 0;
+/** The Review's own comments in the shared finding window. */
+let findingComments: readonly object[] = [];
 
 type MountedControl = 'merge-request' | 'thread-reply' | 'issue-comment';
 
@@ -270,6 +274,7 @@ async function mountControl(kind: MountedControl, options?: Readonly<{
 async function mountRenderedDetail(
   input: TriageDetailSurfaceInputV1,
   renderReviewRoundChanges?: (input: Readonly<{ reviewId: string; roundOrdinal: number }>) => React.ReactElement,
+  publication?: TriageDetailPanelNavigationV1['publication'],
 ): Promise<MountedFixture> {
   const preview = input.admittedReview ? publicationPreviewFor(input.admittedReview, [PROPOSAL]) : undefined;
   const controls = createPluginUiActionControlTestHost(async ({ action, input }) => {
@@ -292,7 +297,8 @@ async function mountRenderedDetail(
           })
           : body as React.ReactNode;
         return <TriagePostMutationCompletionProvider onComplete={async () => { completed += 1; }}>
-          {content}
+          {publication === undefined ? content : <TriageDetailPanelNavigationProvider
+            navigation={{ panels: ['overview', 'actions'], select: () => {}, publication }}>{content}</TriageDetailPanelNavigationProvider>}
         </TriagePostMutationCompletionProvider>;
       },
       surfaceContext: createSurfaceContextFixture(),
@@ -308,8 +314,9 @@ async function mountRenderedDetail(
           const value = resource.hostRead === 'review.get' ? {
             review: { reviewId: 'embedded-review', state: 'completed', counts: { total: 1, needsDecision: 1 } },
             human: { needsYou: { needsYou: true } },
+            ...(findingComments.length === 0 ? {} : { roundRevision: { roundOrdinal: 1, reviewedHead: HEAD } }),
           } : {
-            status: 'loaded', cursor: null, pending: {}, comments: [], unavailableFindings: [],
+            status: 'loaded', cursor: null, pending: {}, comments: findingComments, unavailableFindings: [],
             rows: [{ rowId: PROPOSAL.id,
               finding: { id: 'engine-finding', title: 'Use the shared persisted finding', severity: 'high',
                 category: 'correctness', summary: 'This finding also opens in Reviews.' },
@@ -392,6 +399,7 @@ afterEach(async () => {
   nextResult = SETTLED;
   nextError = null;
   completed = 0;
+  findingComments = [];
   for (const fixture of mounted.splice(0)) await fixture.dispose();
 });
 
@@ -414,6 +422,28 @@ describe('mounted GitLab Review publication controls', () => {
     expect(reads().slice(afterOverview)).toHaveLength(1);
     expect(reads()[afterOverview]?.input).toEqual(expect.objectContaining({ reviewId: 'embedded-review' }));
     expect(reads()[afterOverview]?.input).not.toHaveProperty('sessionId');
+  });
+
+  it('says on the Review card what is not posted yet, and in the sheet which account posts', async () => {
+    const input = { ...INPUT, admittedReview: { reviewId: 'embedded-review', roundOrdinal: 1 },
+      observation: { ...INPUT.observation, viewer: { ...INPUT.observation.viewer, accountName: '@leeroy' } } };
+    const linkedRefs = [{ kind: 'pullRequest', url: INPUT.observation.locator.webUrl }];
+    findingComments = [PROPOSAL, { ...PROPOSAL, id: 'review-comment-2' },
+      { ...PROPOSAL, id: 'review-comment-3', published: true }].map(comment => ({ ...comment, linkedRefs }));
+    const card = { open: false, onOpenChange: () => {} };
+    const page = await mountRenderedDetail({ ...input, panel: 'overview' }, undefined, card);
+    await vi.waitFor(() => page.getByText('2 not posted'));
+    expect(recorded.filter(({ action }) => action === 'reviews.comments.list')).toHaveLength(1);
+
+    // Everything is posted: the card counts nothing any more, on a new opening too.
+    findingComments = findingComments.map(comment => ({ ...comment, published: true }));
+    const reopened = await mountRenderedDetail({ ...input, panel: 'overview' }, undefined, card);
+    await reopened.findByRole('button', { name: 'Publish to GitLab…' });
+    expect(await reopened.queryByText('3 not posted') ?? await reopened.queryByText('2 not posted')).toBeUndefined();
+
+    const changes = await mountRenderedDetail({ ...input, panel: 'actions' });
+    await act(async () => changes.press(await changes.getByRole('button', { name: 'Publish review' })));
+    await vi.waitFor(() => changes.getByText('Posts on GitLab as @leeroy. Nothing is posted until you press Publish.'));
   });
 
   it.each([

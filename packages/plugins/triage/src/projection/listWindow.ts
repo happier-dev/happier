@@ -938,7 +938,8 @@ function keepPriorSelectionFacts(input: Readonly<{
         (candidate) => candidate.sourceInstanceId === input.observation.sourceInstanceId,
     )?.outcome;
     if (read.kind !== 'present' || prior?.kind !== 'present') return input.observation;
-    const viewer = read.viewer.involvement.length === 0 ? prior.viewer : read.viewer;
+    const viewer = read.viewer.involvement.length > 0 ? read.viewer
+        : read.viewer.accountName === undefined ? prior.viewer : { ...prior.viewer, accountName: read.viewer.accountName };
     const oldHead = prior.snapshot.reviewRevision?.headSha;
     const newHead = read.snapshot.reviewRevision?.headSha;
     // A newly observed head invalidates a prior head's check/review summary.

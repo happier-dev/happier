@@ -4042,6 +4042,7 @@ export const ca: TranslationStructure = {
               reviewPublication: {
                 title: 'Publica la revisió',
                 lead: ({ forge }: { forge: string }) => `No es publica res a ${forge} fins que premis Publica.`,
+                leadAs: ({ forge, account }: { forge: string; account: string }) => `Es publica a ${forge} com a ${account}. No es publica res fins que premis Publica.`,
                 reviewType: 'Tipus de revisió',
                 summary: 'Resum',
                 findings: 'Troballes',

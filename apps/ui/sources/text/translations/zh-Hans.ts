@@ -4017,6 +4017,7 @@ export const zhHans: TranslationStructure = {
       reviewPublication: {
         title: '发布评审',
         lead: ({ forge }: { forge: string }) => `在你按下“发布”之前，不会向 ${forge} 发布任何内容。`,
+        leadAs: ({ forge, account }: { forge: string; account: string }) => `将以 ${account} 的身份发布到 ${forge}。在你按下“发布”之前，不会发布任何内容。`,
         reviewType: '评审类型',
         summary: '摘要',
         findings: '发现',

@@ -383,6 +383,8 @@ export function createTriageListSourceSchemasV1(fieldBytes: number) {
                 reasonLabel: TriageTextV1ProtocolSchema,
             }, { policy: 'closed' }),
         ]).optional(),
+        /** The account this connection reads and writes as, as the provider names people (`@octocat`); an exact read states it. */
+        accountName: TriageTextV1ProtocolSchema.optional(),
     }, { policy: 'closed' });
 
     /**

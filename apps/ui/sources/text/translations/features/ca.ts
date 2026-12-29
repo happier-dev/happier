@@ -16541,6 +16541,7 @@ const ca: ReviewWalkthroughTranslations = {
         glanceRunningProgress: ({ done, total }) => `Revisant · ${done} de ${total} revisors han acabat`,
         glanceFailed: 'La revisió no ha pogut acabar',
         glanceToDecide: ({ count }) => count === 1 ? '1 troballa per decidir' : `${count} troballes per decidir`,
+        glanceNotPosted: ({ count }) => `${count} sense publicar`,
         applyChooseFirst: ({ choice }) => `Tria «${choice}» a les troballes que vols corregir a la revisió i després aprova.`,
         applyUnchanged: 'No s’ha acceptat res, no s’ha canviat res',
         quality: ({ score }) => `Qualitat ${score}/5`,

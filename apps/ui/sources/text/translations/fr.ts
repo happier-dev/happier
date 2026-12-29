@@ -4043,6 +4043,7 @@ export const fr: TranslationStructure = {
       reviewPublication: {
         title: 'Publier la revue',
         lead: ({ forge }: { forge: string }) => `Rien n’est publié sur ${forge} tant que vous n’appuyez pas sur Publier.`,
+        leadAs: ({ forge, account }: { forge: string; account: string }) => `Publié sur ${forge} en tant que ${account}. Rien n’est publié tant que vous n’appuyez pas sur Publier.`,
         reviewType: 'Type de revue',
         summary: 'Résumé',
         findings: 'Constats',
