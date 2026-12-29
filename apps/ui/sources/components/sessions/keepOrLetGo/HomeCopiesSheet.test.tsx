@@ -4,6 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { Dimensions } from 'react-native';
+import { BaseModal } from '@/modal/components/BaseModal';
+import { ModalCardFrame } from '@/modal/components/card/ModalCardFrame';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
@@ -190,6 +193,23 @@ it('tells once about the copies from 0.2, and deletes only one whose conversatio
     await vi.waitFor(() => expect(screen.findByTestId('home-copies-done')).not.toBeNull());
     await screen.pressByTestIdAsync('home-copies-done');
     await vi.waitFor(() => expect(screen.findByTestId('home-copies-foot')).toBeNull());
+});
+
+it('keeps the copies from the phone sheet and settles their notice', async () => {
+    const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 2, fontScale: 1 });
+    try {
+        const screen = await renderFoot();
+        try {
+            await act(async () => { showHomeCopiesSheet(); });
+            await vi.waitFor(() => expect(screen.findByTestId('home-copies-delete-there')).not.toBeNull());
+            expect(screen.findAllByType(ModalCardFrame).some(frame => frame.props.presentation === 'sheet')).toBe(true);
+            expect(screen.findByTestId('home-copies-keep')).not.toBeNull();
+            await screen.pressByTestIdAsync('home-copies-keep');
+            await vi.waitFor(() => expect(screen.findByTestId('home-copies-foot')).toBeNull());
+            await vi.waitFor(() => expect(screen.findAllByType(BaseModal).some(modal => modal.props.visible)).toBe(false));
+            expect(deleted).toEqual([]);
+        } finally { await screen.unmount(); }
+    } finally { dimensions.mockRestore(); }
 });
 
 it('leads from Settings to a copy whose Session is archived, which the notice cannot know', async () => {

@@ -79,7 +79,8 @@ export function HomeCopiesReview(props: HomeCopiesReviewProps) {
             subtitle: t('keepOrLetGo.homeCopies.subtitle'),
             footer: settled
                 ? <ModalCardFooterActions noteAction={recheck}><RoundButton testID="home-copies-done" title={t('common.done')} onPress={finish} /></ModalCardFooterActions>
-                : <ModalCardFooterActions noteAction={busy ? null : recheck} cancel={{ onPress: onKeep, title: t('keepOrLetGo.homeCopies.keep'), testID: 'home-copies-keep' }}>
+                : <ModalCardFooterActions noteAction={busy ? null : recheck}>
+                    <RoundButton display="secondary" testID="home-copies-keep" title={t('keepOrLetGo.homeCopies.keep')} onPress={onKeep} />
                     {phase === 'ready' ? <RoundButton testID="home-copies-delete-all" display="destructive" disabled={busy || deletable.length === 0} loading={busy}
                         title={t('keepOrLetGo.homeCopies.deleteAll', { count: Math.max(1, deletable.length) })} onPress={() => onDelete(deletable)} /> : null}
                 </ModalCardFooterActions>,
