@@ -447,9 +447,6 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   const requesterConfirmation = rootBinding?.workflowRequesterConfirmation;
   const pressedWorkflowStart = rootBinding !== undefined && isRestrictedWorkflowStartBindingV1(rootBinding);
   const scopedDetachedRun = rootBinding !== undefined && isScopedDetachedRunBindingV1(rootBinding);
-  if (pressedWorkflowStart && input.receivingFullMachine) {
-    return refuseExternalActionEnvelope(envelope.data, 'requester_prepare_unavailable');
-  }
   const externalSessionCloudPat = apiTokenPrincipal && executionAuthorization?.success
     && readExternalSessionCloudActionScopeV1(actionId.data, envelope.data) === true;
   if (externalSessionCloudPat && executionAuthorization.data.binding.accountId !== executionAuthorization.data.binding.custodianAccountId) {

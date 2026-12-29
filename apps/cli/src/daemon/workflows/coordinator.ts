@@ -392,6 +392,9 @@ export type WorkflowWorkspaceResolver = (params: Readonly<{
 export type WorkflowActionExecutor = Readonly<{
   executor: Pick<ReturnType<typeof createActionExecutor>, 'prepare'>
     & Partial<Pick<ReturnType<typeof createActionExecutor>, 'requestApprovalForAdmittedInvocation'>>;
+  /** Prepares the local script launch approval, without exposing that preparation to the script. */
+  prepareCodeStep?: (input: WorkflowJsonValue, context: ActionExecutorContext) =>
+    ReturnType<WorkflowActionExecutor['executor']['prepare']>;
   prepareStep?: (actionId: ActionId, input: WorkflowJsonValue, context: ActionExecutorContext, review: Readonly<{
     actionRecordId: string;
     trackPreparation: <T>(prepare: () => Promise<T>) => Promise<T>;
@@ -3105,13 +3108,10 @@ async function executeCodeBlock(
     } else {
       const codeApprovalInput = createWorkflowCodeStepCommandInputV1({ blockId: block.id, runId: context.runId,
         step: workflowBlockReferenceLabel(block), code: block.code });
+      const action = context.deps.action!;
       const prepared = await context.holds.track(() =>
-        context.deps.action!.executor.prepare(
-          'machines.command.run',
-          codeApprovalInput,
-          actionContext!,
-          { resolveWorkflowApproval: true },
-        ),
+        action.prepareCodeStep?.(codeApprovalInput, actionContext!)
+          ?? action.executor.prepare('machines.command.run', codeApprovalInput, actionContext!, { resolveWorkflowApproval: true }),
       );
       if (prepared.kind === 'settled') {
         if (!prepared.result.ok) {

@@ -126,8 +126,8 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
   const ownScope = readRestrictedMachineCredentialScope(token);
   const admission = input.admission.context.machineAdmission;
   const accountId = pressed ? admission?.actorAccountId : readAccountIdFromToken(token);
-  if (!accountId || (pressed ? pressed.runId !== runId || !ownScope || ownScope.managedEnrollment
-    || !admission || admission.installationId !== installation.installationId
+  if (!accountId || (pressed ? pressed.runId !== runId || ownScope?.managedEnrollment
+    || !admission || admission.custodianAccountId !== readAccountIdFromToken(token) || admission.installationId !== installation.installationId
     || admission.machineId !== machineId || admission.encryptionMode !== pressed.accountCurrentness.mode
     : ownScope !== undefined && ownScope?.managedEnrollment?.requestId !== runId)) {
     throw new WorkflowSessionCompositionError('credential_scope_denied');
@@ -136,6 +136,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     return await preparePlainPressedWorkflowSessionStart(input, admission);
   }
   if (heldWorkflowRun?.runId !== runId) throw new WorkflowSessionCompositionError('credential_scope_denied');
+  const enrolled = Boolean(ownScope || pressed);
   const managedId = ownScope?.managedEnrollment?.managedId;
   // The accounts the guest's device lent this Run. One it could not lend stops this step with that account's own reason.
   const { signIns } = heldWorkflowRun.birth;
@@ -174,7 +175,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     if (error instanceof AccountRecipientKeyUnavailableError) throw new WorkflowSessionCompositionError('recipient_changed');
     throw error;
   });
-  const guestRecipient = ownScope ? undefined : await confirmRecipient(requireAccountSealCurrentnessProofV1(
+  const guestRecipient = enrolled ? undefined : await confirmRecipient(requireAccountSealCurrentnessProofV1(
     await fetchAccountEncryptionCurrentness({ credentials, token, serverBaseUrl: serverHttpBaseUrl, ...(signal ? { signal } : {}) })));
   const runDataKey = decodeBase64(heldWorkflowRun.birth.runDataKey);
   try {
@@ -190,10 +191,10 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     });
     const minted = await mintExternalActionExecutionAuthorization({ actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, envelope, machineId,
       serverHttpBaseUrl, restrictedSpawnBeforeActionSelection: [], ...(signal ? { signal } : {}),
-      ...(ownScope ? { enrolledWorkflowRunStep: { runId, creationKey }, signRequest: signAsThisComputer(token) }
+      ...(enrolled ? { enrolledWorkflowRunStep: { runId, creationKey }, signRequest: signAsThisComputer(token) }
         : { pat: token, authorityCeiling: 'account_automation' as const }) });
     // The Home names no reason to somebody who may no longer use this computer. It can't be offline: it is the one asking.
-    if (!minted.ok && !ownScope && minted.code === 'target_unavailable' && !minted.diagnostic && !minted.failureCause) {
+    if (!minted.ok && !enrolled && minted.code === 'target_unavailable' && !minted.diagnostic && !minted.failureCause) {
       throw new WorkflowSessionCompositionError('machine_access_withdrawn' satisfies SessionLifecycleStateReason);
     }
     if (!minted.ok) throw new WorkflowSessionCompositionError(minted.code, minted.code, undefined, undefined, undefined, minted.failureCause);
@@ -205,7 +206,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
       // The Session's key and its accounts are sealed to this computer itself, never to a key the Home names for it.
       || installationRecipient.installationXWingPublicKey !== await readInstallationXWingPublicKey(installation)
       || binding.restrictedSessionSpawnCodec !== true || binding.restrictedTarget !== true
-      || binding.enrolledWorkflowRunStep?.runId !== (ownScope ? runId : undefined)
+      || binding.enrolledWorkflowRunStep?.runId !== (enrolled ? runId : undefined)
       || (pressed && (binding.enrolledWorkflowRunStep?.pressed !== true || binding.sealsRequesterSignIn
         || binding.custodianAccountId !== admission?.custodianAccountId || binding.accountEncryptionMode !== 'e2ee'))
       // The Home's signature doesn't make a step: the opened definition must have the one it signed.
@@ -286,7 +287,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
           sessionId: bornSessionId, dataKey: decodeBase64(birth.sessionDataKey), managedId, randomBytes, checkCurrent,
           request: async (method, path, body, headers) => {
             // A cold computer's own sign-in writes nothing by itself; this start's signature admits the Session's key.
-            const credential = ownScope ? await authority.authorizeRequest({ method, path, body }, signal) : { Authorization: `Bearer ${token}` };
+            const credential = enrolled ? await authority.authorizeRequest({ method, path, body }, signal) : { Authorization: `Bearer ${token}` };
             if (!credential) throw new WorkflowSessionCompositionError('credential_scope_denied');
             const response = await axios[method === 'POST' ? 'post' : 'put']<unknown>(`${serverHttpBaseUrl}${path}`, body, {
               headers: { ...credential, ...headers }, ...(signal ? { signal } : {}), maxRedirects: 0, validateStatus: () => true });

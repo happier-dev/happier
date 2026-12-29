@@ -26,6 +26,7 @@ import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import type { AutomationWorkerHandle } from '../automation/automationWorker';
 import type { LiveWorkListenerV1 } from '../lifecycle/managedActivity';
 import type { AutomationClaimClient } from '../automation/automationClaimClient';
+import type { AutomationClaimedRunPayload } from '../automation/automationTypes';
 import type { WorkflowClaimCoordinationResult } from './production';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { invalidateActiveAutomationRun, type ActiveAutomationRun } from '../automation/automationRunInvalidation';
@@ -247,17 +248,12 @@ async function runInstalledManagedFirstStart(input: PrivateFirstStartTransport &
   }
 }
 
-async function runInstalledPressedFirstStart(input: PrivateFirstStartTransport & PressedFirstStart, hold: RunHold):
-  Promise<WorkflowClaimCoordinationResult | null> {
+export async function openPressedWorkflowClaim(claim: AutomationClaimedRunPayload,
+  input: Pick<PrivateFirstStartTransport, 'machineId' | 'homeId' | 'installationId' | 'accountId' | 'loadInstallationXWingSeed' | 'signal'>,
+): Promise<PressedRestrictedWorkflowStart | null | undefined> {
   const { machineId, homeId, installationId, accountId, signal } = input;
-  signal?.throwIfAborted();
-  const claim = await input.claimRun({ machineId, scope: 'workflow', leaseDurationMs: input.leaseDurationMs }).catch(error => {
-    // Older Homes did not allow an existing Restricted computer to make this claim.
-    if (readAxiosResponseErrorCode(error) === 'credential_scope_denied') return null;
-    throw error;
-  });
-  if (!claim || !claim.run || claim.automation !== null || claim.run.automationId !== null) return null;
   const { run, accountCurrentness, pressedWorkflowStart, workflowRunProviderSignIns } = claim;
+  if (claim.automation !== null || run.automationId !== null || !pressedWorkflowStart) return undefined;
   const { machineAdmission } = run;
   const binding = pressedWorkflowStart?.binding;
   if (!machineAdmission || !pressedWorkflowStart || !binding || !isRestrictedWorkflowStartBindingV1(binding)
@@ -266,23 +262,40 @@ async function runInstalledPressedFirstStart(input: PrivateFirstStartTransport &
     || binding.accountId !== machineAdmission.actorAccountId || binding.custodianAccountId !== accountId
     || machineAdmission.custodianAccountId !== accountId || machineAdmission.machineId !== machineId
     || machineAdmission.installationId !== installationId || machineAdmission.encryptionMode !== accountCurrentness.mode
-    || binding.accountEncryptionMode !== accountCurrentness.mode || binding.admittedMachineRole !== machineAdmission.role) return null;
+    || binding.accountEncryptionMode !== accountCurrentness.mode || binding.admittedMachineRole !== machineAdmission.role) return undefined;
 
-  hold.claim = { run, accountCurrentness };
   signal?.throwIfAborted();
   const birth = accountCurrentness.mode === 'e2ee' ? await openClaimedRestrictedWorkflowBirth({
     authorization: pressedWorkflowStart, machineId, installationId, serverIdentityId: homeId,
     loadInstallationXWingSeed: input.loadInstallationXWingSeed,
   }) : null;
-  if (accountCurrentness.mode === 'e2ee' && !birth) return unavailable;
+  if (accountCurrentness.mode === 'e2ee' && !birth) return null;
+  return { machineAdmission, birth, ...(accountCurrentness.mode === 'plain' && workflowRunProviderSignIns
+    ? { providerSignIns: workflowRunProviderSignIns } : {}) };
+}
+
+async function runInstalledPressedFirstStart(input: PrivateFirstStartTransport & PressedFirstStart, hold: RunHold):
+  Promise<WorkflowClaimCoordinationResult | null> {
+  const { machineId, signal } = input;
+  signal?.throwIfAborted();
+  const claim = await input.claimRun({ machineId, scope: 'workflow', leaseDurationMs: input.leaseDurationMs }).catch(error => {
+    // Older Homes did not allow an existing Restricted computer to make this claim.
+    if (readAxiosResponseErrorCode(error) === 'credential_scope_denied') return null;
+    throw error;
+  });
+  if (!claim?.run || claim.automation !== null || !claim.pressedWorkflowStart) return null;
+  const { run, accountCurrentness } = claim;
+  const start = await openPressedWorkflowClaim(claim, input);
+  if (start === undefined) return null;
+  hold.claim = { run, accountCurrentness };
+  if (!start) return unavailable;
   return await withRunClaim(input, hold, run, controls => input.coordinate({
     runId: run.id, attempt: run.attempt, expectedRevision: run.revision, accountCurrentness,
     acceptedEnvelope: run.workflowAcceptedSnapshotEnvelope,
     ...(claim.workflowSnapshot ? { workflowSnapshot: claim.workflowSnapshot } : {}),
     ...(run.workflowResumeRequestedRevision === undefined ? {} : { workflowResumeRequestedRevision: run.workflowResumeRequestedRevision }),
     ...controls.claim,
-  }, { machineAdmission, birth, ...(accountCurrentness.mode === 'plain' && workflowRunProviderSignIns
-    ? { providerSignIns: workflowRunProviderSignIns } : {}) }), binding.accountId);
+  }, start), start.machineAdmission.actorAccountId);
 }
 
 async function withRunClaim<T>(input: PrivateFirstStartTransport, hold: RunHold,

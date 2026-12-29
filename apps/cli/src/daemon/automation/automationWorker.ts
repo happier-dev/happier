@@ -94,7 +94,7 @@ export function startAutomationWorker(params: {
   requesterHomeServerIdentityId?: string;
   machineAdmissionTransport?: AutomationMachineAdmissionTransport;
   env?: NodeJS.ProcessEnv;
-  coordinateWorkflowRun?: (claim: WorkflowCoordinatorClaim, runCredentials: AutomationRunCredentials) =>
+  coordinateWorkflowRun?: (claim: WorkflowCoordinatorClaim, runCredentials: AutomationRunCredentials, pressedClaim?: AutomationClaimedRunPayload) =>
     ReturnType<ReturnType<typeof createProductionWorkflowRunCoordinator>>;
   finishOwnCreationSetup?: Parameters<typeof executeClaimedRun>[0]['finishOwnCreationSetup'];
   /** Existing custody reader, woken by control invalidation or release of a Workflow claim. */
@@ -1027,7 +1027,7 @@ export function startAutomationWorker(params: {
                     publishActivity();
                   };
                 },
-              }, runCredentials) }
+              }, runCredentials, claimed.pressedWorkflowStart ? claimed : undefined) }
               : {}),
             resolveAutomationAccountEncryption: async (signal) => await resolveAutomationWorkerAccountEncryption({
               token: executionCredentials.token,

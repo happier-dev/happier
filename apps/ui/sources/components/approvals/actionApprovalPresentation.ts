@@ -412,7 +412,7 @@ function describeRequesterAppWorkflowStart(input: ActionApprovalPresentationInpu
     const directory = target.project?.directory ?? null;
     return [t('machineRequester.startsFromApp', { machine, directory: directory && (input.formatPath?.(directory) ?? directory) }), formatRequesterDisclosureCopy({
         owner: known?.access?.custodian.displayName?.trim() || (readNonEmptyString(readRecord(custodian).displayName) ?? null), retention: 'run', machine,
-        signIn: readRequesterSignIn(known?.accessClass ?? effectiveAccessClass, 'workflow'),
+        signIn: readRequesterSignIn(known?.accessClass ?? effectiveAccessClass, 'run'),
     }).description].join('\n\n');
 }
 

@@ -230,14 +230,27 @@ it('collects the Provider of a Role selected through the generated Review partic
 it('names the Account-only step before a Restricted Workflow can start', () => {
   const definition = WorkflowDefinitionV1Schema.parse({
     version: 1, inputs: [], defaults: {}, blocks: [
-      { kind: 'action', id: 'check-account', actionId: 'session.folders.list', input: {} },
+      { kind: 'action', id: 'check-account', name: 'List my sections', actionId: 'session.folders.list', input: {} },
     ],
   });
   const result = readRestrictedWorkflowActionRefusalV1({
     request: { source: { kind: 'inline', definition } }, savedSources: [], machineId: 'restricted',
   });
   expect(result).toMatchObject({ errorCode: 'requester_account_material_unavailable', effectAttempted: false,
-    details: { blockId: 'check-account' } });
+    details: { blockId: 'check-account', blockTitle: 'List my sections' } });
+});
+
+it('names an unavailable contributed Action before a Restricted Workflow can start', () => {
+  const definition = WorkflowDefinitionV1Schema.parse({
+    version: 1, inputs: [], defaults: {}, blocks: [
+      { kind: 'action', id: 'check-plugin', name: 'Check the release', actionId: 'example.release/actions/check', input: {} },
+    ],
+  });
+  const result = readRestrictedWorkflowActionRefusalV1({
+    request: { source: { kind: 'inline', definition } }, savedSources: [], machineId: 'restricted',
+  });
+  expect(result).toMatchObject({ errorCode: 'requester_account_material_unavailable', effectAttempted: false,
+    details: { blockId: 'check-plugin', blockTitle: 'Check the release' } });
 });
 
 it('scopes a Restricted Run to the Actions of its authored and called Workflows', () => {

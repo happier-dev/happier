@@ -76,6 +76,7 @@ import { readDeploymentEnvironmentOperandV1 } from '@happier-dev/protocol/deploy
 import { readTriggerTargetV1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { readPreviewEnrollmentSourceV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, prepareWorkflowDestinationPublicationV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { TeamSessionCreationPolicyV1Schema, type TeamSessionCreationPolicyV1 } from '@happier-dev/protocol/teams/team';
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { confirmWorkflowRunTeamV1, prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, type WorkflowRunAccountEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -218,6 +219,7 @@ type RunStorageSnapshot = Readonly<{
   resultEnvelope: string | null;
   keyCensus: WorkflowRunRecipientCensusResponseV1;
   rootProgress?: unknown;
+  pressedTeamPolicy?: TeamSessionCreationPolicyV1 | null;
 }>;
 
 export function projectWorkflowRootSettlementLifecycle(
@@ -260,6 +262,9 @@ function parseRunSnapshot(value: unknown): RunStorageSnapshot {
     resultEnvelope: record.resultEnvelope,
     keyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse(record.keyCensus),
     rootProgress: record.rootProgress,
+    ...(record.pressedTeamPolicy === undefined ? {} : {
+      pressedTeamPolicy: record.pressedTeamPolicy === null ? null : TeamSessionCreationPolicyV1Schema.parse(record.pressedTeamPolicy),
+    }),
   };
 }
 
@@ -2318,15 +2323,18 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
   onReviewEntered?: (entry: Readonly<{ runId: string }>) => Promise<void> | void;
   storage?: StorageClient;
 }>): (claim: WorkflowClaimForCoordination) => Promise<WorkflowClaimCoordinationResult> {
-  const baseStorage = params.storage ?? createWorkflowRunStorageClient({ token: params.token, machineId: params.machineId });
+  const baseStorage = params.storage ?? createWorkflowRunStorageClient({
+    token: params.token, machineId: params.machineId, pressedRunId: params.execution.enrolledRunAdmission?.pressed?.runId,
+  });
   const readRunReportPolicy = createSessionRunReportPolicyReader({
     serverId: params.execution.serverId, serverHttpBaseUrl: resolveServerHttpBaseUrl(), accountId: params.accountId,
     readCredentials: async () => params.execution.credentials,
     // This coordinator captures one admitted Account credential; it never follows ambient Account changes.
     isCurrent: () => params.execution.credentials.token === params.token,
   });
-  // A Restricted computer takes no Continue, not even from its own person (`matchesInstalledRestrictedActionScope`).
-  const cannotBeContinued = readRestrictedMachineCredentialScope(params.token) !== undefined;
+  // Scoped Workflow execution has no Continue path.
+  const cannotBeContinued = params.execution.enrolledRunAdmission?.pressed !== undefined
+    || readRestrictedMachineCredentialScope(params.token) !== undefined;
   const coordinate = async (claim: WorkflowClaimForCoordination, cancellation?: Readonly<{
     snapshot: RunStorageSnapshot; originalReason?: string;
   }>): Promise<WorkflowClaimCoordinationResult> => {
@@ -3689,6 +3697,15 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     const isAcceptedStep = (creationKey: string) =>
       readAcceptedWorkflowStep({ runId: claim.runId, creationKey, materializedLeaves, readRecordedStep: durableStore.readCommittedBindingRow });
     const sessionStartup: typeof startSession = startSession && (request => startSession({ ...request, isAcceptedStep }));
+    // An encrypted Run seals its Team. For a pressed Run Home supplies only that admitted Team's Session policy.
+    const visibleTeamId = encryption.runCrypto.mode === 'e2ee' ? accepted.visibleTeamId : initial.keyCensus.visibleTeamId;
+    let pressedTeamPolicy: TeamSessionCreationPolicyV1 | null | undefined;
+    if (params.execution.enrolledRunAdmission?.pressed && visibleTeamId) {
+      const teamSnapshot = initial.pressedTeamPolicy === undefined && claimedSnapshot
+        ? parseRunSnapshot(await storage.execute({ operation: 'get', runId: claim.runId }, { signal: claim.signal }))
+        : initial;
+      pressedTeamPolicy = teamSnapshot.keyCensus.visibleTeamId === visibleTeamId ? teamSnapshot.pressedTeamPolicy ?? null : null;
+    }
     const freshConversation = createProductionFreshWorkflowSessionConversation({
       credentials: params.execution.credentials,
       serverId: params.execution.serverId,
@@ -3705,8 +3722,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       startedByOriginAgent: isWorkflowRunStartedByOriginAgentV1(accepted),
       ...(accepted.origin?.discussion ? { discussionOrigin: accepted.origin.discussion } : {}),
       machineAdmissionTransport: params.execution.machineAdmissionTransport,
-      // An encrypted Run carries its Team in its own content; its Sessions follow that, like its key.
-      visibleTeamId: encryption.runCrypto.mode === 'e2ee' ? accepted.visibleTeamId : initial.keyCensus.visibleTeamId,
+      visibleTeamId,
+      pressedTeamPolicy,
       runStartupScope,
       ...(params.execution.action ? { action: params.execution.action } : {}),
       ...(sessionStartup ? { sessionStartup } : {}),
@@ -3857,7 +3874,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         machineAdmissionTransport: params.execution.machineAdmissionTransport, sessionStartup, runStartupScope,
       }, input, actionContext) : undefined;
       const pressed = params.execution.enrolledRunAdmission?.pressed;
-      // Only an Action step is signed. What an Agent or Code step asks for on its way needs the ordinary answer.
+      // A pressed Run can prepare its recorded Action, but must never fall back to the computer owner's sign-in.
       return (!pressed && context ? session?.(context) : null)
           ?? (context && materializedLeaves.some(leaf => leaf.kind === 'action' && leaf.actionId === actionId)
             ? await (await import('./heldWorkflowAction')).prepareEnrolledRunAction({
@@ -3869,11 +3886,18 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             prepare: (signed, reviewOptions) => params.execution.action!.executor.prepare(actionId, input, signed, reviewOptions ?? options),
             ...(pressed && session ? { prepareScopedSessionStart: session } : {}),
           }, actionId, input, context, review) : null)
-          ?? await params.execution.action!.executor.prepare(actionId, input, context, options);
+          ?? (pressed ? { kind: 'settled' as const,
+            result: { ok: false as const, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', effectAttempted: false } }
+            : await params.execution.action!.executor.prepare(actionId, input, context, options));
     };
     const action = params.execution.action && { ...params.execution.action,
-      ...(sessionStartup && (params.execution.credentials.heldWorkflowRun || params.execution.enrolledRunAdmission?.pressed) ? {
+      ...(params.execution.enrolledRunAdmission?.pressed || (sessionStartup && params.execution.credentials.heldWorkflowRun) ? {
         executor: { ...params.execution.action.executor, prepare: (...args) => prepareHeldAction(args) },
+        ...(params.execution.enrolledRunAdmission?.pressed ? {
+          openCodeModeMcpBroker: undefined,
+          prepareCodeStep: (input, context) =>
+            params.execution.action!.executor.prepare('machines.command.run', input, context, { resolveWorkflowApproval: true }),
+        } : {}),
         ...(params.execution.enrolledRunAdmission?.pressed || params.execution.credentials.heldWorkflowRun?.stepApprovalAccountMlDsa65Pk ? {
           prepareStep: (actionId, input, context, review) => prepareHeldAction([actionId, input, context], review),
         } : {}),

@@ -29,6 +29,8 @@ export const WorkflowPaidWorkMonthV1Schema = lazyZodSchema(() => z.strictObject(
 }));
 
 export const WORKFLOW_RUN_STORAGE_HTTP_PATH = '/v3/automations/runs/workflow-storage';
+/** A worker carrying a pressed Run names it before Home considers the held assignment. This is a routing hint. */
+export const PRESSED_WORKFLOW_RUN_HEADER_V1 = 'x-happier-pressed-workflow-run';
 
 /** A host-owned sibling of the execution root, outside the authored member slots. */
 export const WORKFLOW_ADMISSION_REVIEW_SLOT_V1 = Object.freeze({

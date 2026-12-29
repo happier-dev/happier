@@ -869,9 +869,50 @@ export function createDaemonMachineBootstrapRuntime(
         try { await automationApiMachine?.releaseCompletedWorkflowRuns(run.id, run.ownerAccountId); }
         catch { logger.warnLocalFile('[Workflow] Could not release completed Execution Runs', { runId: run.id }); }
       };
+      const createCoordinator = params.createWorkflowRunCoordinatorForMachine;
+      type CoordinatorOptions = Parameters<NonNullable<typeof createCoordinator>>[0];
+      type EnrolledAdmission = NonNullable<CoordinatorOptions['enrolledRunAdmission']>;
+      const isCurrent = () => !params.isShuttingDown() && connectedApiMachine === automationApiMachine
+        && configuration.activeServerId === automationHomeId;
+      const makeEnrolledRunCredentials = (admission: EnrolledAdmission, credentials: StoredCredentials) => ({
+        kind: 'requester' as const, credentials, attribution: Object.freeze({ serverId: automationHomeId,
+          accountId: admission.machineAdmission.actorAccountId, machineId: runtimeMachineId,
+          installationId: admission.machineAdmission.installationId }),
+      });
+      const coordinateEnrolled = async (claim: import('../workflows/worker').WorkflowClaimForCoordination,
+        enrolledRunAdmission: EnrolledAdmission, runCredentials: ReturnType<typeof makeEnrolledRunCredentials>,
+        options?: Pick<CoordinatorOptions, 'copyScheduledProjectFiles' | 'homeMadeOwnComputer'>) => {
+        if (!createCoordinator || !automationApiMachine || !isCurrent()) throw new Error('restricted_run_placement_unavailable');
+        const run = await createCoordinator({
+          machineId: runtimeMachineId, requesterWorkAttributionV1: runCredentials.attribution, enrolledRunAdmission,
+          ...options, onCommittedTransition: releaseCompletedWorkflowRuns, runCredentials,
+          machineAdmissionTransport: (request, requestOptions) => automationApiMachine.enqueueSessionPendingByMachine(request, requestOptions),
+          machineActionDirectTargetTransport: {
+            machineId: runtimeMachineId,
+            invoke: (method, request, requestOptions) => automationApiMachine.invokeLocalMachineAction(method, request, {
+              ...requestOptions,
+              rpcContext: requestOptions?.rpcContext ?? { ...enrolledRunAdmission, callerAuthority: 'account_automation' as const },
+              admissionResult: requestOptions?.admissionResult ?? { ok: true, admittedHostWorkflowRequester: enrolledRunAdmission.machineAdmission },
+            }),
+          },
+        });
+        return await run(claim);
+      };
+      const coordinatePressed = async (claim: import('../workflows/worker').WorkflowClaimForCoordination,
+        start: import('../workflows/runInstalledRestrictedWorkflowFirstStart').PressedRestrictedWorkflowStart) => {
+        const { machineAdmission, birth, providerSignIns } = start;
+        const { bindPressedRestrictedStartToCredentials } = await import('../workflows/restrictedWorkflowRunClaimPlaintext');
+        const enrolledRunAdmission = {
+          machineAdmission,
+          verifyMachineAdmissionCurrent: async () => !claim.signal?.aborted && isCurrent(),
+          pressed: { runId: claim.runId, accountCurrentness: claim.accountCurrentness,
+            ...(birth ? { recipientFingerprint: birth.accountXWingPublicKeyFingerprint } : {}) },
+        };
+        return await coordinateEnrolled(claim, enrolledRunAdmission, makeEnrolledRunCredentials(enrolledRunAdmission,
+          bindPressedRestrictedStartToCredentials(params.credentials, claim.runId, machineAdmission.actorAccountId, birth, providerSignIns)));
+      };
       if (restrictedMachineScope !== undefined) {
         const scope = restrictedMachineScope;
-        const createCoordinator = params.createWorkflowRunCoordinatorForMachine;
         const installation = readInstallationIdentityIfExistsSync();
         if (!scope || !automationApiMachine || !createCoordinator || !automationAccountId
           || scope.machineId !== runtimeMachineId || installation?.installationId !== scope.installationId
@@ -883,7 +924,7 @@ export function createDaemonMachineBootstrapRuntime(
           { createAutomationClaimClient },
           { readConfirmedRestrictedMachineInstallation },
           { resolveAutomationPollingConfig },
-          { bindPressedRestrictedStartToCredentials, bindRestrictedStartToCredentials },
+          { bindRestrictedStartToCredentials },
         ] = await Promise.all([
           import('../workflows/runInstalledRestrictedWorkflowFirstStart'),
           import('../machineIdentity/machineRegistrationStore'),
@@ -893,24 +934,19 @@ export function createDaemonMachineBootstrapRuntime(
           import('../automation/automationScheduler'),
           import('../workflows/restrictedWorkflowRunClaimPlaintext'),
         ]);
-        const isCurrent = () => !params.isShuttingDown() && connectedApiMachine === automationApiMachine
-          && configuration.activeServerId === automationHomeId;
         const verifyMachineAdmissionCurrent = async () => isCurrent();
         const confirmedInstallation = scope.managedEnrollment ? await readConfirmedRestrictedMachineInstallation({
           scope, token: params.credentials.token, serverId: automationHomeId,
         }) : null;
         if (!isCurrent()) return null;
         const claimClient = createAutomationClaimClient({ token: params.credentials.token });
-        type EnrolledAdmission = NonNullable<Parameters<typeof createCoordinator>[0]['enrolledRunAdmission']>;
         const coordinate = async (claim: import('../workflows/worker').WorkflowClaimForCoordination,
           enrolledRunAdmission: EnrolledAdmission, credentials: StoredCredentials,
           launchFacts?: import('@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1').RestrictedWorkflowFirstStart['launchFacts']) => {
           if (!isCurrent()) throw new Error('restricted_run_placement_unavailable');
           const restrictedAdmission = enrolledRunAdmission.machineAdmission;
-          const requesterWorkAttributionV1 = Object.freeze({ serverId: automationHomeId, accountId: restrictedAdmission.actorAccountId,
-            machineId: runtimeMachineId, installationId: installation.installationId });
-          const runCredentials = { kind: 'requester' as const, attribution: requesterWorkAttributionV1, credentials };
-          const copyScheduledProjectFiles = enrolledRunAdmission.pressed ? undefined : params.createScheduledProjectWorkspaceCopy?.({
+          const runCredentials = makeEnrolledRunCredentials(enrolledRunAdmission, credentials);
+          const copyScheduledProjectFiles = params.createScheduledProjectWorkspaceCopy?.({
             client: automationApiMachine, homeId: scope.homeId, accountId: restrictedAdmission.actorAccountId,
             machineId: runtimeMachineId, installation, runCredentials,
             ...(confirmedInstallation?.hostedDelegation?.delegate.kind === 'home'
@@ -918,23 +954,10 @@ export function createDaemonMachineBootstrapRuntime(
                 binding: confirmedInstallation.hostedInstallationBinding, managedId: scope.managedEnrollment.managedId, launchFacts,
               } } : {}),
           });
-          const run = await createCoordinator({
-            machineId: runtimeMachineId, requesterWorkAttributionV1, enrolledRunAdmission,
+          return await coordinateEnrolled(claim, enrolledRunAdmission, runCredentials, {
             ...(copyScheduledProjectFiles ? { copyScheduledProjectFiles } : {}),
-            onCommittedTransition: releaseCompletedWorkflowRuns,
             ...(confirmedInstallation?.hostedDelegation?.delegate.kind === 'home' ? { homeMadeOwnComputer: true as const } : {}),
-            runCredentials,
-            machineAdmissionTransport: (request, options) => automationApiMachine.enqueueSessionPendingByMachine(request, options),
-            machineActionDirectTargetTransport: {
-              machineId: runtimeMachineId,
-              invoke: (method, request, options) => automationApiMachine.invokeLocalMachineAction(method, request, {
-                ...options,
-                rpcContext: options?.rpcContext ?? { ...enrolledRunAdmission, callerAuthority: 'account_automation' as const },
-                admissionResult: options?.admissionResult ?? { ok: true, admittedHostWorkflowRequester: restrictedAdmission },
-              }),
-            },
           });
-          return await run(claim);
         };
         type WorkerOptions = Parameters<typeof createInstalledRestrictedWorkflowFirstStartWorker>[0];
         const installed = {
@@ -967,12 +990,7 @@ export function createDaemonMachineBootstrapRuntime(
           }, bindRestrictedStartToCredentials(params.credentials, claim.runId, start), start.launchFacts),
         }) : createInstalledRestrictedWorkflowFirstStartWorker({
           ...installed,
-          coordinate: async (claim, { machineAdmission, birth, providerSignIns }) => await coordinate(claim, {
-            machineAdmission,
-            verifyMachineAdmissionCurrent: async () => !claim.signal?.aborted && isCurrent(),
-            pressed: { runId: claim.runId, accountCurrentness: claim.accountCurrentness,
-              ...(birth ? { recipientFingerprint: birth.accountXWingPublicKeyFingerprint } : {}) },
-          }, bindPressedRestrictedStartToCredentials(params.credentials, claim.runId, machineAdmission.actorAccountId, birth, providerSignIns)),
+          coordinate: coordinatePressed,
         });
         params.onAutomationWorkerStarted?.(worker);
         return worker;
@@ -1065,7 +1083,21 @@ export function createDaemonMachineBootstrapRuntime(
           }
         }
         : null;
-      const coordinateWorkflowRun: CoordinateWorkflowRun | null = coordinateHeldRun && (async (claim, runCredentials) => {
+      const coordinateWorkflowRun: CoordinateWorkflowRun | null = coordinateHeldRun && (async (claim, runCredentials, pressedClaim) => {
+        if (pressedClaim) {
+          const unavailable = { state: 'failed', reason: 'content_unavailable', admission: 'refused' } as const;
+          const installation = readInstallationIdentityIfExistsSync();
+          const homeId = await params.resolveCurrentServerIdentityId?.();
+          if (!installation || installation.installationId !== automationInstallationId || !homeId || !automationAccountId) return unavailable;
+          const [{ openPressedWorkflowClaim }, { readOrCreateInstallationXWingSeed }] = await Promise.all([
+            import('../workflows/runInstalledRestrictedWorkflowFirstStart'),
+            import('../identity/store'),
+          ]);
+          const start = await openPressedWorkflowClaim(pressedClaim, { machineId: runtimeMachineId, homeId,
+            accountId: automationAccountId, installationId: installation.installationId, signal: claim.signal,
+            loadInstallationXWingSeed: () => readOrCreateInstallationXWingSeed(installation) });
+          return start ? await coordinatePressed(claim, start) : unavailable;
+        }
         if (runCredentials.kind !== 'requester' || !runCredentials.armedWorkflow) return await coordinateHeldRun(claim, runCredentials);
         const { armedWorkflow, ...requester } = runCredentials;
         const [{ runRetainedArmedWorkflow }, { readOrCreateInstallationXWingSeed }] = await Promise.all([

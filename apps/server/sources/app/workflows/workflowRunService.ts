@@ -745,8 +745,7 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput, 
             if (pressed) {
                 const installed = await tx.machine.findUnique({ where: { id: params.machineId },
                     select: ADMITTED_EXTERNAL_ACTION_MACHINE_SELECT }).then(decodeMachineStoredContent);
-                const admitted = projectAdmittedExternalActionMachineFromRow(installed, pressed, params.machineId, pressed.installationId);
-                return admitted?.accessClass === 'restricted' ? admitted : null;
+                return projectAdmittedExternalActionMachineFromRow(installed, pressed, params.machineId, pressed.installationId);
             }
             const admitted = await resolveMachineAdmissionFromFactsInTx(tx, machine,
                 { actorAccountId: params.accountId, machineId: params.machineId, purpose: 'workflow',
@@ -835,7 +834,7 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput, 
             await publishManagedRunWakeInTx(tx, { accountId: params.accountId, runId: params.runId, cursor, prefetchedRun: row });
         }
         await publishWorkflowRunMachineWakeInTx(tx, { accountId: params.accountId,
-            run: row, cursor, admittedTargets: [admission] });
+            run: row, cursor, admittedTargets: [{ ...admission, pressedStart: Boolean(pressedWorkflowStart) }] });
         return {
             kind: "created",
             run: projectRun({
@@ -1823,7 +1822,10 @@ async function readPlainWorkflowRunUsageSummaryInTx(
     return usageAccumulator.read();
 }
 
-export async function getWorkflowRun(params: Readonly<{ accountId: string; runId: string; includeUsage?: boolean; retainedHistory?: true; authentication?: SessionAccessAuthentication }>) {
+export async function getWorkflowRun(params: Readonly<{
+    accountId: string; runId: string; includeUsage?: boolean; retainedHistory?: true;
+    authentication?: SessionAccessAuthentication; forPressedRunner?: boolean;
+}>) {
     return await inReadSnapshot(async (tx) => {
         const { run: row, keyCensus } = await withWorkflowRunAccess(() => readWorkflowRunWithKeyProjectionInTx(tx,
             { actorAccountId: params.accountId, runId: params.runId, authentication: params.authentication, retainedHistory: params.retainedHistory },
@@ -1860,7 +1862,12 @@ export async function getWorkflowRun(params: Readonly<{ accountId: string; runId
             frontierContinuationAvailable: continuation.has(row.id),
         }, params.accountId);
         const run = usageSummary === undefined ? runBase : { ...runBase, usageSummary };
+        const pressedTeam = params.forPressedRunner && keyCensus.visibleTeamId
+            ? await tx.team.findFirst({ where: { id: keyCensus.visibleTeamId, archivedAt: null },
+                select: { sessionCreationPolicy: true } })
+            : undefined;
         return { run, managedCreationId: row.managedCreationId, acceptedEnvelope: row.workflowAcceptedSnapshotEnvelope, checkpointEnvelope, resultEnvelope, keyCensus,
+            ...(pressedTeam !== undefined ? { pressedTeamPolicy: pressedTeam?.sessionCreationPolicy ?? null } : {}),
             rootProgress: projectWorkflowInvocationProgress(progress.rootsByRunId.get(row.id), keyCensus),
             heldProgress: projectWorkflowHeldProgress(progress.heldByRunId.get(row.id), progress.approvalHoldsByRunId.get(row.id) ?? [], keyCensus) };
     }, { transactionClass: "workflow-get-run" });

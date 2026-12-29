@@ -809,7 +809,7 @@ async function resolveExternalActionExecutionMachineAccessInTx(
         const admitted = input.actionId === native.actionId && input.actorAccountId === native.accountId
             && input.machineId === native.machineId
             ? await readAdmittedExternalActionMachineInTx(reader, native, native.machineId, native.installationId) : null;
-        return admitted?.accessClass === 'restricted' ? admitted : { kind: 'denied', code: 'machine_unavailable' };
+        return admitted ?? { kind: 'denied', code: 'machine_unavailable' };
     }
     const requesterOperationRead = input.requesterOperationRead || native?.requesterOperationRead;
     const telemetryRead = input.telemetryCollectorCodec || native?.telemetryCollectorCodec;

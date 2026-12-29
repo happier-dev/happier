@@ -11,8 +11,10 @@ import { publishManagedRunWakeInTx } from '@/app/machines/managed/managedWake';
 import type { MachineAdmission } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { Socket } from 'socket.io';
 import { log } from '@/utils/logging/log';
+import { isPressedWorkflowRunAssignment } from './pressedWorkflowRunAdmission';
 
-type AdmittedWorkflowMachineTarget = Pick<Extract<MachineAdmission, { kind: 'admitted' }>, 'machineId' | 'custodianAccountId'>;
+type AdmittedWorkflowMachineTarget = Pick<Extract<MachineAdmission, { kind: 'admitted' }>, 'machineId' | 'custodianAccountId'>
+    & Readonly<{ pressedStart?: boolean }>;
 type CurrentWorkflowRunMachineTarget = AdmittedWorkflowMachineTarget & Readonly<{ installationId: string | null }>;
 type WorkflowWakeRun = Parameters<typeof emitAutomationRunUpdatedToMachineOnly>[0]['run']
     & Readonly<{ triggerId?: string | null; causeKind?: string | null }>;
@@ -33,11 +35,11 @@ function projectQueuedWorkflowWakeRun(row: WorkflowWakeRow): WorkflowWakeRun {
 
 function requesterCustodyWake(
     run: Pick<WorkflowWakeRun, 'id' | 'automationId' | 'causeKind' | 'triggerId'>,
-    accountId: string, custodianAccountId: string,
+    accountId: string, custodianAccountId: string, pressedStart?: boolean,
 ): Pick<
     Parameters<typeof emitAutomationRunUpdatedToMachineOnly>[0], 'requesterScope' | 'workflowAutomationRequesterAccountId'
 > {
-    if (accountId === custodianAccountId) return {};
+    if (pressedStart || accountId === custodianAccountId) return {};
     // Run now is admitted for the saved Automation, with no individual trigger as its cause.
     return run.automationId && run.causeKind === 'manual' ? { workflowAutomationRequesterAccountId: accountId }
         : { requesterScope: { kind: 'workflow_trigger', id: run.triggerId ?? run.id } };
@@ -50,14 +52,14 @@ export async function replayWorkflowRunMachineWakes(input: Readonly<{
     const assignments = await db.automationRunAssignment.findMany({ where: {
         machineId: input.machineId, admittedMachineInstallationId: input.installationId,
         run: { workflowCustodyState: 'pending' },
-    }, select: { run: { select: {
+    }, select: { restrictedRunGrant: true, run: { select: {
         id: true, accountId: true, automationId: true, triggerId: true, causeKind: true, state: true,
         scheduledAt: true, startedAt: true, finishedAt: true, updatedAt: true,
         claimedByMachineId: true, attempt: true,
     } } } });
     const cursors = new Map((await db.account.findMany({ where: { id: { in: [...new Set(assignments.map(({ run }) => run.accountId))] } },
         select: { id: true, seq: true } })).map(account => [account.id, account.seq]));
-    for (const { run } of assignments) {
+    for (const { run, restrictedRunGrant } of assignments) {
         if (!input.socket.connected) return;
         const cursor = cursors.get(run.accountId);
         if (cursor === undefined) continue;
@@ -65,7 +67,7 @@ export async function replayWorkflowRunMachineWakes(input: Readonly<{
             timestamp: new Date().toISOString(), machineId: input.machineId });
         input.socket.emit('update', buildAutomationRunMachineWakeUpdate({ accountId: input.custodianAccountId,
             machineId: input.machineId, run, cursor,
-            ...requesterCustodyWake(run, run.accountId, input.custodianAccountId),
+            ...requesterCustodyWake(run, run.accountId, input.custodianAccountId, isPressedWorkflowRunAssignment(restrictedRunGrant)),
         }));
     }
 }
@@ -87,7 +89,7 @@ export async function publishWorkflowRunMachineWakeInTx(tx: Tx, params: Readonly
                 timestamp: new Date().toISOString(), machineId: target.machineId });
             emitAutomationRunUpdatedToMachineOnly({ accountId: target.custodianAccountId,
                 machineId: target.machineId, run: params.run, cursor,
-                ...requesterCustodyWake(params.run, params.accountId, target.custodianAccountId),
+                ...requesterCustodyWake(params.run, params.accountId, target.custodianAccountId, target.pressedStart),
                 ...(params.workflowControl ? { workflowControl: params.workflowControl } : {}),
             });
         }
@@ -215,11 +217,12 @@ export async function readWorkflowRunMachineTargetsInTx(tx: Tx, params: Readonly
     type TargetRow = Readonly<{
         machineId: string;
         admittedMachineInstallationId: string | null;
+        restrictedRunGrant: unknown;
         accountId: string;
         installationId: string | null;
     }>;
     const rows = await tx.$queryRaw<TargetRow[]>(prismaRuntime.sql`
-        SELECT a.${id('machineId')}, a.${id('admittedMachineInstallationId')},
+        SELECT a.${id('machineId')}, a.${id('admittedMachineInstallationId')}, a.${id('restrictedRunGrant')},
             m.${id('accountId')}, m.${id('installationId')}
         FROM ${id('AutomationRunAssignment')} a
         JOIN ${id('Machine')} m ON m.${id('id')} = a.${id('machineId')}
@@ -233,7 +236,7 @@ export async function readWorkflowRunMachineTargetsInTx(tx: Tx, params: Readonly
             row,
             { id: row.machineId, accountId: row.accountId, installationId: row.installationId },
         );
-        if (target) targets.push(target);
+        if (target) targets.push({ ...target, pressedStart: isPressedWorkflowRunAssignment(row.restrictedRunGrant) });
     }
     return targets;
 }

@@ -51,7 +51,7 @@ import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/acti
 import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1,
     DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1, DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1,
     DATABASE_CAPTURE_STATUS_ACTION_ID_V1, DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
-import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { SESSION_AGENT_TRANSITION_ACTION_IDS } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
 import { PROJECT_DEFINITION_ACTION_IDS, PROJECT_DEFINITION_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
 import { DEPLOYMENT_ACTION_IDS_V1, DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, isStoredDeploymentExecutionActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -278,9 +278,46 @@ describe('Machine current access (real SQLite)', () => {
         const refused = { kind: 'denied', code: 'pq_account_foreign_machine' };
         expect(await access.resolveMachineAdmission({ ...start, actorAccountId: postQuantum.accountId })).toEqual(refused);
         expect(await admitReviewedWorkflow(postQuantum.accountId, classical.id)).toEqual(refused);
-        // A Restricted share gives no Full place, reviewed or not.
+        // A review for a Full placement cannot admit a start after the share changes.
         await db.machineGrant.updateMany({ where: { machineId: machine.id, teamId: team.id }, data: { accessClass: 'restricted' } });
-        expect(await admitReviewedWorkflow(postQuantum.accountId)).toEqual(refused);
+        expect(await admitReviewedWorkflow(postQuantum.accountId)).toEqual({ kind: 'denied', code: 'access_denied' });
+    });
+
+    it.each(['plain', 'e2ee'] as const)('places a %s guest’s reviewed Workflow on a Full computer according to their grant', async mode => {
+        const { owner, machine } = await fixture();
+        const guestId = mode === 'e2ee' ? (await createRotatedE2eeAccount({ seed: 126 })).accountId : (await account()).id;
+        await makeShareEligibleForTest(owner.id, guestId);
+        const principal = { kind: 'account', accountId: guestId } as const;
+        const share = (accessClass: 'full' | 'restricted') => inTx(tx => access.setMachineAccessGrantInTx(tx, {
+            actorAccountId: owner.id, machineId: machine.id, principal, level: 'view', accessClass,
+        }));
+        const admit = (actorAccountId: string, effectiveAccessClass: 'full' | 'restricted') => inTx(tx =>
+            access.resolveMachineAdmissionInTx(tx, { actorAccountId, machineId: machine.id, actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+                requesterStart: { kind: 'workflow_review', custodianAccountId: owner.id, effectiveAccessClass } }));
+        expect(await share('restricted')).toMatchObject({ kind: 'saved' });
+        expect(await admit(guestId, 'restricted')).toMatchObject({ kind: 'admitted', custodianAccountId: owner.id,
+            requesterStart: { placement: 'scoped', effectiveAccessClass: 'restricted' } });
+        expect(await share('full')).toMatchObject({ kind: 'saved' });
+        expect(await admit(guestId, 'full')).toMatchObject({ kind: 'admitted', requesterStart: { placement: 'full' } });
+        expect(await admit(owner.id, 'full')).not.toHaveProperty('requesterStart');
+        await db.machineGrant.deleteMany({ where: { machineId: machine.id } });
+        expect(await admit(guestId, 'restricted')).toEqual({ kind: 'denied', code: 'access_denied' });
+    });
+
+    it('admits reviewed combined Setup in Full placement for a guest with Full access and Manage', async () => {
+        const { owner, machine } = await fixture();
+        const guest = await createRotatedE2eeAccount({ seed: 127 });
+        await makeShareEligibleForTest(owner.id, guest.accountId);
+        expect(await inTx(tx => access.setMachineAccessGrantInTx(tx, {
+            actorAccountId: owner.id, machineId: machine.id, principal: { kind: 'account', accountId: guest.accountId },
+            level: 'admin', accessClass: 'full',
+        }))).toMatchObject({ kind: 'saved' });
+
+        expect(await inTx(tx => access.resolveMachineAdmissionInTx(tx, {
+            actorAccountId: guest.accountId, machineId: machine.id, actionId: MACHINE_SETUP_APPLY_ACTION_ID_V1,
+            requesterStart: { kind: 'workflow_review', custodianAccountId: owner.id, effectiveAccessClass: 'full' },
+        }))).toMatchObject({ kind: 'admitted', custodianAccountId: owner.id,
+            requesterStart: { placement: 'full', effectiveAccessClass: 'full' } });
     });
 
     it('admits an encrypted member’s schedule on a Full computer, and keeps every other kept or unsigned start refused', async () => {

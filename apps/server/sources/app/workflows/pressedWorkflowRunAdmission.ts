@@ -86,14 +86,12 @@ export function readPressedWorkflowClaimDelivery(raw: unknown, identity: Pressed
     if (!assignment) return null;
     const { pressedWorkflowStart, providerSignInsCiphertext } = assignment;
     if (providerSignInsCiphertext === undefined) return { pressedWorkflowStart };
-    if (pressedWorkflowStart.binding.accountEncryptionMode !== 'plain' || typeof providerSignInsCiphertext !== 'string') {
-        throw new Error('pressed_workflow_provider_material_unavailable');
-    }
+    if (pressedWorkflowStart.binding.accountEncryptionMode !== 'plain' || typeof providerSignInsCiphertext !== 'string') return null;
     try {
         const plaintext = decryptString(workflowRunProviderSignInsPath(identity), decodeBase64(providerSignInsCiphertext));
         const workflowRunProviderSignIns = WorkflowRunProviderSignInsV1Schema.parse(JSON.parse(plaintext));
         return { pressedWorkflowStart, workflowRunProviderSignIns };
     } catch {
-        throw new Error('pressed_workflow_provider_material_unavailable');
+        return null;
     }
 }

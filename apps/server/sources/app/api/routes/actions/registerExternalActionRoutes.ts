@@ -1414,8 +1414,7 @@ export function registerExternalActionRoutes(
             if (!installationPublicKey) return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId);
             try {
                 const restrictedWorkflowStart = actionId.data === WORKFLOW_RUN_START_ACTION_ID_V1
-                    && requesterStart?.kind === 'workflow_review' && admission.requesterStart?.placement === 'scoped'
-                    && machine?.accessClass === 'restricted';
+                    && requesterStart?.kind === 'workflow_review' && admission.requesterStart?.placement === 'scoped';
                 if (body.data.envelope.v === 1 && body.data.envelope.workflowRunProviderSignIns
                     && (!restrictedWorkflowStart || requesterMode?.mode !== 'plain')) {
                     return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId);

@@ -132,7 +132,7 @@ describe('the shared Action approval presentation owner', () => {
             actionId: 'workflow.run.start', actionArgs: {}, executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', actionId: 'workflow.run.start', requestId: 'workflow-start', serverId: 'home', caller: { kind: 'session', sessionId: 'asking', starterDepth: 0, turnDepth: 0 },
                 target: { kind: 'machine', machineId: 'devbox' } } });
         expect(shown?.includes(t('machineRequester.fullSignIn', { machine: 'devbox', retention: 'run' }))).toBe(access === 'full');
-        expect(shown?.includes(t('errors.restrictedMachineOperationUnsupported'))).toBe(access === 'restricted');
+        expect(shown?.includes(t('machineRequester.scopedRunSignIn', { machine: 'devbox' }))).toBe(access === 'restricted');
     });
     it('names the package script a terminal will run, as the asking computer read it', () => {
         const actionArgs = { serverId: 'home', machineId: 'machine', terminalKey: 'key', cwd: '/work/hello-world',

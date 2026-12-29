@@ -142,7 +142,7 @@ async function publishFromWorkflow(input: Readonly<{ verdict: Verdict; savedBy?:
   stored?: Readonly<{ start: StoredStart; answer?: 'approve' | 'reject'; answeredWith?: 'token' }>;
   /** An API token with the named grant calls the publish Action itself. */
   token?: true;
-  enrolled?: true }>) {
+  enrolled?: true | 'full guest' }>) {
   let outcome: Readonly<{ result: unknown; stored?: Readonly<{ asked: string | null; writesBeforeAnswer: number; decided?: unknown }>; questions: unknown[]; claims: unknown[]; claimResults: unknown[]; reviews: unknown[]; writes: number }> | undefined;
   // Unless the test answers the step's question, the person saved Allow for the publish Action in their Workflows.
   await withConfiguredDaemonTestHome({ prefix: 'workflow-review-publication-', env: { HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto',
@@ -154,7 +154,8 @@ async function publishFromWorkflow(input: Readonly<{ verdict: Verdict; savedBy?:
     await updateMachineRegistration(() => ({ machineId: 'machine-local' }));
     const machineId = 'machine-local';
     const installation = input.enrolled ? await readOrCreateInstallationIdentity() : undefined;
-    const restricted = installation ? { token: `e30.${Buffer.from(JSON.stringify({ sub: 'owner', sid: 'installed',
+    const pressedRequester = input.enrolled === 'full guest' ? 'guest' : 'owner';
+    const restricted = input.enrolled === 'full guest' ? credentials : installation ? { token: `e30.${Buffer.from(JSON.stringify({ sub: 'owner', sid: 'installed',
       provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
       restrictedMachine: { v: 1, homeId: 'srv_home', machineId, installationId: installation.installationId },
     })).toString('base64url')}.signature`, encryption: null } : undefined;
@@ -180,7 +181,7 @@ async function publishFromWorkflow(input: Readonly<{ verdict: Verdict; savedBy?:
       expect(body).toMatchObject({ machineId, enrolledWorkflowRunStep: { runId: RUN_ID, creationKey },
         envelope: { v: 1, requestId: creationKey, input: publication } });
       return { v: 1, token: 'home-signed-publish-step', binding: { actionId: 'action.invoke', contributedActionId: actionId,
-        authentication: { kind: 'account', tokenEpoch: 0 }, accountId: 'owner', custodianAccountId: 'owner',
+        authentication: { kind: 'account', tokenEpoch: 0 }, accountId: pressedRequester, custodianAccountId: 'owner',
         accountEncryptionMode: 'plain', admittedMachineRole: 'use', serverIdentityId: 'srv_home',
         machineId, installationId: installation.installationId, requestId: creationKey, target: { kind: 'machine', machineId },
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.envelope), restrictedTarget: true,
@@ -280,7 +281,7 @@ async function publishFromWorkflow(input: Readonly<{ verdict: Verdict; savedBy?:
         const prepared = await prepareEnrolledRunAction({ credentials: restricted, runId: RUN_ID, machineId,
           serverId: 'home', serverIdentityId: 'srv_home', serverHttpBaseUrl: home,
           admission: { pressed: { runId: RUN_ID, accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } },
-            machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId,
+            machineAdmission: { actorAccountId: pressedRequester, custodianAccountId: 'owner', machineId,
               installationId: installation.installationId, role: 'use', encryptionMode: 'plain' },
             verifyMachineAdmissionCurrent: async () => true },
           isAcceptedStep: (key, stepAction) => key === creationKey && stepAction === 'action.invoke',
@@ -290,6 +291,11 @@ async function publishFromWorkflow(input: Readonly<{ verdict: Verdict; savedBy?:
           signExternalActionApprovalInput: ({ authorization, ...request }) => signExternalActionApprovalInputV1({
             ...request, authorizationToken: authorization.token, privateKey: installation.privateKey,
           }),
+        }, {
+          actionRecordId: 'publish-step',
+          trackPreparation: async prepare => await prepare(),
+          read: async () => undefined,
+          ask: async () => { throw new Error('The saved Allow should not open a Workflow approval'); },
         });
         if (!prepared) throw new Error('The Run did not use its enrolled computer');
         result = prepared.kind === 'ready' ? await prepared.invocation.run() : prepared.result;
@@ -328,13 +334,19 @@ it('publishes a Review as a comment from the owner\'s own triggered Workflow', a
   expect(reviews).toEqual([expect.objectContaining({ event: 'COMMENT', commit_id: OBSERVED_HEAD })]);
 });
 
-it('publishes the selected comment from an enrolled Workflow Run using its owner’s sign-in', async () => {
+it('publishes the admitted Workflow Run step on a Restricted installation', async () => {
   const { result, claims, claimResults, reviews, writes } = await publishFromWorkflow({ verdict: 'comment', enrolled: true });
   expect(result, JSON.stringify([result, claimResults])).toMatchObject({ ok: true, result: { kind: 'settled',
     publication: { entries: [{ happierCommentId: 'selected-comment', outcome: { kind: 'published', externalRef: '991' } }] } } });
   expect(claims).toHaveLength(2);
   expect(reviews).toEqual([expect.objectContaining({ event: 'COMMENT', body: expect.stringContaining('Check the failure path.') })]);
   expect(writes).toBe(1);
+});
+
+it('carries a Restricted guest’s admitted Workflow step on a Full installation without using the owner’s Review access', async () => {
+  const { result, claims, reviews, writes } = await publishFromWorkflow({ verdict: 'comment', enrolled: 'full guest', requester: 'guest' });
+  expect(result).toMatchObject({ ok: false, errorCode: 'review_comment_account_custody_denied' });
+  expect({ claims, reviews, writes }).toEqual({ claims: [], reviews: [], writes: 0 });
 });
 
 it.each([['approve', 'APPROVE'], ['requestChanges', 'REQUEST_CHANGES']] as const)('sends the verdict %s once, unasked, when the person saved Allow for it', async (verdict, event) => {

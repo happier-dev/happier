@@ -1,5 +1,5 @@
 import { readWorkflowOperationProblemCopyV1, readWorkflowProjectFilesCopyProblemCopyV1, WORKFLOW_PR_HEAD_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
+import { WORKFLOW_START_FILTERED_V1, WorkflowStartRefusalCodeV1Schema, WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import type { ActionExecuteResult, ActionExecutorContext, ActionId, AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol';
@@ -59,6 +59,7 @@ type AutomationV3RunFailureSettlement = Readonly<{
   producedSessionId?: string | null;
   errorCode: string;
   terminalState?: 'skipped';
+  pressedWorkflowRun?: boolean;
   errorDetailEnvelope: string | null;
   errorMessage?: never;
 }>;
@@ -291,6 +292,7 @@ export async function executeClaimedRun(params: {
         attempt,
         leaseDurationMs,
         renewalDeadlineAtMs,
+        ...(claimed.pressedWorkflowStart ? { pressedWorkflowRun: true } : {}),
         signal,
         onProgress,
       });
@@ -338,7 +340,14 @@ export async function executeClaimedRun(params: {
           acquireMachineStartCapacity: params.acquireMachineStartCapacity,
           signal: executionController.signal,
         });
-        await settleUninitializedRun(result);
+        if (claimed.pressedWorkflowStart && isCurrent() && ('admission' in result || 'preInitializationFailure' in result)) {
+          const outcome = result.state === 'skipped' ? { terminalState: 'skipped' as const, errorCode: WORKFLOW_START_FILTERED_V1 }
+            : { errorCode: WorkflowStartRefusalCodeV1Schema.safeParse(result.reason).data ?? 'admission_unavailable' };
+          await claimClient.failRun({ protocol: 'v3', runId: claimed.run.id, machineId, attempt,
+            accountCurrentness: claimed.accountCurrentness, errorDetailEnvelope: null, pressedWorkflowRun: true, ...outcome });
+        } else {
+          await settleUninitializedRun(result);
+        }
         return { custodySettled: isCurrent() && isCleanlySettledWorkflowCoordinationResult(result) };
       }
       if (params.finishOwnCreationSetup && mayOweCreationSetup(claimed)) {

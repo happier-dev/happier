@@ -342,7 +342,9 @@ export function registerWorkflowRunStorageRoutes(
                     const artifactAuthentication = readArtifactAuthentication();
                     const actor = { accountId: request.userId, runId: body.runId, authentication: artifactAuthentication };
                     if (body.projection) return await getWorkflowRunControl({ ...actor, projection: body.projection });
-                    try { return await getWorkflowRun({ ...actor, retainedHistory: body.retainedHistory, ...(body.includeUsage ? { includeUsage: true } : {}) }); }
+                    try { return await getWorkflowRun({ ...actor, retainedHistory: body.retainedHistory,
+                        ...(body.includeUsage ? { includeUsage: true } : {}),
+                        ...(request.restrictedMachineRunAdmission?.pressedRun ? { forPressedRunner: true } : {}) }); }
                     catch (error) {
                         if (!(error instanceof WorkflowRunServiceError) || error.code !== "run_not_found" || !body.prepareAdmission) throw error;
                         // The same census owner authorizes the source and Team audience.

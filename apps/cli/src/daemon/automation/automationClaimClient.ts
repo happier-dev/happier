@@ -12,6 +12,7 @@ import type {
 } from '@happier-dev/protocol';
 import { AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER, AutomationV3WorkerClaimResponseSchema, AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema, AutomationV3WorkerStartResponseSchema, AutomationV3WorkerHeartbeatResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
+import { PRESSED_WORKFLOW_RUN_HEADER_V1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { AutomationExecutionRunLifecycleSourcesResponseSchema, AutomationExecutionRunLifecycleReportResponseSchema } from '@happier-dev/protocol/automations/automationRunLifecycle';
 
 import { captureServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -275,6 +276,7 @@ export function createAutomationClaimClient(params: {
       attempt: number;
       leaseDurationMs: number;
       renewalDeadlineAtMs: number;
+      pressedWorkflowRun?: boolean;
       signal: AbortSignal;
       onProgress?: (progress: AutomationLeaseRenewalProgress) => void;
     }): Promise<number> {
@@ -324,7 +326,11 @@ export function createAutomationClaimClient(params: {
         progress = { ...progress, stage: 'http', stageStartedAtMs: httpStartedAtMs,
           publisherProofDurationMs: httpStartedAtMs - renewalStartedAtMs };
         observeProgress();
-        const response = await axios.post(`${baseUrl}${path}`, body, { headers, timeout, signal: paramsHeartbeat.signal });
+        const response = await axios.post(`${baseUrl}${path}`, body, {
+          headers: paramsHeartbeat.pressedWorkflowRun
+            ? { ...headers, [PRESSED_WORKFLOW_RUN_HEADER_V1]: paramsHeartbeat.runId } : headers,
+          timeout, signal: paramsHeartbeat.signal,
+        });
         const decodeStartedAtMs = Date.now();
         progress = { ...progress, stage: 'response_decode', stageStartedAtMs: decodeStartedAtMs,
           httpDurationMs: decodeStartedAtMs - httpStartedAtMs };
@@ -431,6 +437,7 @@ export function createAutomationClaimClient(params: {
       producedSessionId?: string | null;
       errorCode: string;
       terminalState?: 'skipped';
+      pressedWorkflowRun?: boolean;
       /** Current private failure envelope. */
       errorDetailEnvelope: string | null;
       errorMessage?: never;
@@ -457,7 +464,10 @@ export function createAutomationClaimClient(params: {
         `${baseUrl}${path}`,
         body,
         {
-          headers: await workerHeaders({ method: 'POST', path, body }),
+          headers: {
+            ...await workerHeaders({ method: 'POST', path, body }),
+            ...(paramsFail.pressedWorkflowRun ? { [PRESSED_WORKFLOW_RUN_HEADER_V1]: paramsFail.runId } : {}),
+          },
           timeout: 15_000,
         },
       );

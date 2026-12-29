@@ -61,7 +61,7 @@ describe('workflow built-in Action approval holds', () => {
     let asked = false;
     const answer = await prepareEnrolledRunAction({ credentials, runId, machineId,
       serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://home.example.test', admission,
-      isAcceptedStep: () => { throw new Error('Rejected step must not mint dispatch authority'); },
+      isAcceptedStep: creationKey => creationKey === `workflow:${runId}:step`,
       prepare: (context, options) => executor.prepare(actionId, input, context, options),
     }, actionId, input, {
       surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'workflowRun', runId,

@@ -960,6 +960,44 @@ describe('requester credential disclosure at the human Action front door', () =>
         expect(harness.requestsFor('/v1/actions/workflow.run.start/execution-authorization')).toEqual([]);
     });
 
+    it('keeps the typed Account-only step refusal after confirming a saved Workflow Start', async () => {
+        const serverId = await addHomeWithMachineAccessClass({ name: 'Saved Workflow Home', serverUrl: 'https://saved-workflow.test',
+            serverIdentityId: 'srv_saved_workflow', accountId: 'bob', currentAccount: true, accountEncryptionMode: 'e2ee',
+            credentials: { token: createAccountTokenForTests('bob', { currentAccount: true }),
+                secret: Buffer.from(new Uint8Array(32).fill(24)).toString('base64url') } });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: await createSealingLegacyAccountEncryptionCurrentnessFixture({
+            secret: new Uint8Array(32).fill(24), homeId: 'srv_saved_workflow', accountId: 'bob' }) });
+        const custodian = { accountId: 'alice', displayName: 'Alice' };
+        const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }),
+            installationId: 'alice-installation',
+            installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
+            accessClass: 'restricted' as const,
+            access: { custodian, role: 'use', resourceMode: 'e2ee', accessState: 'ready', sessionStart: 'scoped' } as const };
+        answerMachineAccessClass(serverId, machine, () => 'restricted');
+        harness.answer(serverId, 'GET /v1/machines/alice-machine/access', { body: {
+            machineId: 'alice-machine', custodian, access: { ...machine.access, effectiveAccessClass: 'restricted' }, canManage: false,
+            grants: [], ownDirectGrant: true, ownAccessSources: [],
+        } });
+        const definition = { version: 1 as const, inputs: [], defaults: {}, blocks: [
+            { kind: 'action' as const, id: 'list-sections', name: 'List my sections', actionId: 'session.folders.list', input: {} },
+        ] };
+        const saved = await createWorkflowDefinition({ definitionId: '66666666-6666-4666-8666-666666666667',
+            definition, metadata: { title: 'Saved sections' }, context: { serverId, runtimeAccountId: 'bob' } });
+        const confirm = vi.fn(async () => true);
+        const execute = createFrontDoorActionExecute(createDefaultActionExecutor({ presentUserActionConfirmation: confirm }));
+        const result = await execute('workflow.run.start', {
+            runId: '77777777-7777-4777-8777-777777777779',
+            source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision },
+        }, { surface: 'ui', serverId, actionRequestId: 'saved-sections-start', externalActionTarget: {
+            kind: 'machine', machineId: 'alice-machine', project: { machineId: 'alice-machine', directory: '~' },
+        } });
+        expect(confirm, JSON.stringify(result)).toHaveBeenCalledOnce();
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false,
+            details: { blockId: 'list-sections', blockTitle: 'List my sections', actionId: 'session.folders.list' } });
+        expect(harness.requestsFor('/v1/actions/workflow.run.start/execution-authorization')).toEqual([]);
+        expect(harness.requestsFor('/v1/actions/workflow.run.start')).toEqual([]);
+    });
+
     // The composer's own dispatch, Project and typed input through the real confirmation sheet: what Start sends live.
     // A press after a cancelled one opens the sheet again rather than sending an unconfirmed Start.
     it.each([['plain', 'default', 'inline'], ['plain', 'ask', 'inline'], ['plain', 'default', 'saved'], ['e2ee', 'default', 'inline'], ['e2ee', 'default', 'inline', 'scoped']] as const)('shows the requester disclosure on the sheet each Start press opens, and cancelling sends nothing (%s Account, %s policy, %s Workflow, Home starts it %s)', async (mode, policy, sourceKind, sessionStart?) => {

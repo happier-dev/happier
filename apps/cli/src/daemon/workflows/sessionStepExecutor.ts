@@ -1,3 +1,4 @@
+import type { TeamSessionCreationPolicyV1 } from '@happier-dev/protocol/teams/team';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readAgentSessionCloudLaunchV1, readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime';
 import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -250,6 +251,8 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
   discussionOrigin?: WorkflowAcceptedOriginV1['discussion'];
   /** Frozen Run visibility, not the Workflow's mutable access document. */
   visibleTeamId?: string | null;
+  /** Home projects the admitted Team's Session policy on the signed pressed Run read. */
+  pressedTeamPolicy?: TeamSessionCreationPolicyV1 | null;
   machineAdmissionTransport: NonNullable<Parameters<typeof enqueueWorkflowSessionInput>[0]['machineAdmissionTransport']>;
   sessionStartup?: WorkflowSessionStartup;
   /** Run-claim-scoped reuse of startup harness and /v1/features; cleared on claim abort. */
@@ -512,13 +515,15 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
     const stepAccountSettingsScope = createWorkflowStepAccountSettingsScope();
     const [team, resolvedOriginSessionRoles, startupContext] = await Promise.all([
       deps.visibleTeamId
-        ? resolveScopedWorkflowTeamSummary({
-            credentials: deps.credentials,
-            serverId: deps.serverId,
-            teamId: deps.visibleTeamId,
-            runStartupScope: deps.runStartupScope,
-            ...(signal ? { signal } : {}),
-          })
+        ? deps.pressedTeamPolicy === undefined
+          ? resolveScopedWorkflowTeamSummary({
+              credentials: deps.credentials,
+              serverId: deps.serverId,
+              teamId: deps.visibleTeamId,
+              runStartupScope: deps.runStartupScope,
+              ...(signal ? { signal } : {}),
+            })
+          : { id: deps.visibleTeamId, policy: { sessionCreationPolicy: deps.pressedTeamPolicy } }
         : null,
       deps.originSessionId
         ? resolveScopedWorkflowOriginSessionRoles({
@@ -536,6 +541,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
         : undefined,
       discussionStartupContext ?? buildStartupContext(frozenRole),
     ]);
+    if (team?.policy.sessionCreationPolicy === null) throw new WorkflowSessionCompositionError('target_unavailable');
     const initialAccess: SessionInitialAccessDraftV1 | undefined = team
       ? { grants: [{ subject: { kind: 'team', teamId: team.id }, accessLevel: 'view', canApprovePermissions: false }] }
       : undefined;

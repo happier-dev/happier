@@ -1,4 +1,7 @@
 import Fastify from "fastify";
+import tweetnacl from "tweetnacl";
+import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from "@happier-dev/protocol/plugins/installations/manifests";
+import { PRESSED_WORKFLOW_RUN_HEADER_V1, WORKFLOW_RUN_STORAGE_HTTP_PATH } from "@happier-dev/protocol/workflows/workflowRunStorageV1";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDbTransactionMock, inTxPostgresControlStatementMock } from '../testkit/dbMocks';
 import { homeConfigSnapshotPostgresQueryMock } from '@/app/home/settings/homeConfigSnapshot.testkit';
@@ -12,6 +15,8 @@ const verifyTokenDisposition = vi.fn(async (token: string) => {
 });
 const enforceLoginEligibility = vi.fn();
 const log = vi.fn();
+const readMachine = vi.fn();
+const readPressedRun = vi.fn();
 
 // Request-scoped configuration reads the real Home overlay over an unconfigured database.
 vi.mock('@/storage/db', () => {
@@ -19,6 +24,8 @@ vi.mock('@/storage/db', () => {
         ...inTxPostgresControlStatementMock,
         ...homeConfigSnapshotPostgresQueryMock,
         homeSettings: { findUnique: async () => null },
+        machine: { findFirst: readMachine },
+        automationRun: { findFirst: readPressedRun },
         homeGovernancePolicy: { findUnique: async () => null },
     };
     return { db: createDbTransactionMock(() => tables).wrapDb(tables) };
@@ -50,7 +57,75 @@ describe("enableAuthentication (defensive error handling)", () => {
         verifyTokenDisposition.mockClear();
         enforceLoginEligibility.mockReset();
         log.mockReset();
+        readMachine.mockReset();
+        readPressedRun.mockReset();
     });
+
+    it.each(["get", "initialize", "heartbeat"] as const)(
+        "does no extra publisher check or Run lookup for an ordinary signed %s",
+        async operation => {
+            verifyToken.mockResolvedValue({ userId: "owner", authTokenKind: "account", authority: "present_user" });
+            enforceLoginEligibility.mockResolvedValue({ ok: true });
+            const { createSignedPluginInstallationPublisherHeader } = await import("@/testkit/pluginInstallationPublisherTestkit");
+            const keyPair = tweetnacl.sign.keyPair();
+            const installationId = "e9c7640d-ff2a-4680-9117-68b5ad12dbdf";
+            const machineId = "full-machine";
+            const runId = "e9c7640d-ff2a-4680-9117-68b5ad12dbde";
+            readMachine.mockResolvedValue({ installationId, installationPublicKey: keyPair.publicKey });
+            readPressedRun.mockResolvedValue(null);
+            const app = Fastify({ logger: false });
+            enableAuthentication(app);
+            const url = operation === "heartbeat" ? `/v3/automations/runs/${runId}/heartbeat` : WORKFLOW_RUN_STORAGE_HTTP_PATH;
+            app.post(operation === "heartbeat" ? "/v3/automations/runs/:runId/heartbeat" : url,
+                { preHandler: app.authenticate }, async request => ({ accountId: request.userId }));
+            try {
+                const payload = operation === "heartbeat" ? { machineId, attempt: 1 }
+                    : { operation, runId, publisherMachineId: machineId };
+                const response = await app.inject({ method: "POST", url, payload, headers: {
+                    authorization: "Bearer t",
+                    [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                        machineId, installationId, keyPair, path: url, body: payload,
+                    }),
+                } });
+                expect(response.json()).toEqual({ accountId: "owner" });
+                expect([readMachine.mock.calls.length, readPressedRun.mock.calls.length]).toEqual([0, 0]);
+            } finally { await app.close(); }
+        },
+    );
+
+    it.each(["account", "terminal"] as const)(
+        "looks up a marked %s Run before checking its installation proof",
+        async authTokenKind => {
+            verifyToken.mockResolvedValue({ userId: "owner", authTokenKind,
+                authority: authTokenKind === "terminal" ? "account_automation" : "present_user",
+                ...(authTokenKind === "terminal" ? { terminalCredential: { machineId: "full-machine" } } : {}),
+            });
+            enforceLoginEligibility.mockResolvedValue({ ok: true });
+            const { createSignedPluginInstallationPublisherHeader } = await import("@/testkit/pluginInstallationPublisherTestkit");
+            const keyPair = tweetnacl.sign.keyPair();
+            const installationId = "e9c7640d-ff2a-4680-9117-68b5ad12dbdf";
+            const runId = "e9c7640d-ff2a-4680-9117-68b5ad12dbde";
+            const machineId = "full-machine";
+            const payload = { operation: "get", runId, publisherMachineId: machineId };
+            readMachine.mockResolvedValue({ installationId, installationPublicKey: keyPair.publicKey });
+            readPressedRun.mockResolvedValue(null);
+            const app = Fastify({ logger: false });
+            enableAuthentication(app);
+            app.post(WORKFLOW_RUN_STORAGE_HTTP_PATH, { preHandler: app.authenticate },
+                async request => ({ accountId: request.userId }));
+            try {
+                const response = await app.inject({ method: "POST", url: WORKFLOW_RUN_STORAGE_HTTP_PATH, payload, headers: {
+                    authorization: "Bearer t",
+                    [PRESSED_WORKFLOW_RUN_HEADER_V1]: runId,
+                    [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                        machineId, installationId, keyPair, path: WORKFLOW_RUN_STORAGE_HTTP_PATH, body: payload,
+                    }),
+                } });
+                expect(response.json()).toEqual({ accountId: "owner" });
+                expect([readMachine.mock.calls.length, readPressedRun.mock.calls.length]).toEqual([0, 1]);
+            } finally { await app.close(); }
+        },
+    );
 
     it("never responds with an undefined error when login eligibility rejects", async () => {
         verifyToken.mockResolvedValueOnce({ userId: "u1", authTokenKind: "account", authority: "present_user" });

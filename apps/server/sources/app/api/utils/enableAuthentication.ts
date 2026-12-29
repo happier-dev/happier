@@ -26,6 +26,7 @@ import {
     isLegacyHomeCredentialDeniedForRoute,
     isRestrictedAuthTokenDeniedForRoute,
     admitRestrictedMachineActionRoute,
+    resolvePressedFullMachineRunAdmission,
     resolveRestrictedMachineRunAdmission,
     readRestrictedMachineSessionRoute,
     readRestrictedMachineSessionSignedRequest,
@@ -640,9 +641,11 @@ export function enableAuthentication(app: Fastify) {
         }
         if (tokenKind === "restricted_machine") {
             request.restrictedMachineRunAdmission = await resolveRestrictedMachineRunAdmission(request);
-            const pressedRun = request.restrictedMachineRunAdmission?.pressedRun;
-            if (pressedRun) request.userId = pressedRun.binding.accountId;
+        } else if (tokenKind === "account" || tokenKind === "terminal") {
+            request.restrictedMachineRunAdmission = await resolvePressedFullMachineRunAdmission(request);
         }
+        const pressedRun = request.restrictedMachineRunAdmission?.pressedRun;
+        if (pressedRun) request.userId = pressedRun.binding.accountId;
         if (isRestrictedAuthTokenDeniedForRoute(request)) {
             const error = request.routeOptions?.config?.allowAccountDirectoryToken === true
                 ? ACCOUNT_DIRECTORY_ERROR_CODES_V1.invalidRequest

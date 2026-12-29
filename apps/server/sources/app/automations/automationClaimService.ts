@@ -432,23 +432,29 @@ export function isRunClaimableState(params: {
 export async function listDirectRunClaimDeadlines(params: Readonly<{
     accountId: string;
     machineId: string;
+    installationId?: string;
 }>): Promise<NonNullable<AutomationV3WorkerAssignmentsResponse['directRunClaimDeadlines']>> {
     const runs = await db.automationRun.findMany({
         where: {
-            accountId: params.accountId,
             originKind: "direct",
             workflowCustodyState: { not: null },
-            leaseExpiresAt: { not: null },
-            ...leasedAutomationRunClaimWhere(params.machineId),
+            OR: [
+                { accountId: params.accountId, leaseExpiresAt: { not: null }, ...leasedAutomationRunClaimWhere(params.machineId) },
+                ...(params.installationId ? [{
+                    accountId: { not: params.accountId }, workflowCustodyState: 'pending',
+                    assignments: { some: pressedWorkflowRunAssignmentWhere({ machineId: params.machineId, installationId: params.installationId }) },
+                    OR: [{ state: 'queued' }, leasedAutomationRunClaimWhere(params.machineId)],
+                } satisfies Prisma.AutomationRunWhereInput] : []),
+            ],
         },
         select: { id: true, dueAt: true, leaseExpiresAt: true },
         orderBy: { id: "asc" },
     });
-    return runs.flatMap(run => run.leaseExpiresAt === null ? [] : [{
+    return runs.map(run => ({
         runId: run.id,
         // Claim eligibility follows workerLeaseContract: dueAt <= now and leaseExpiresAt <= now.
-        nextClaimAt: Math.max(run.dueAt.getTime(), run.leaseExpiresAt.getTime()),
-    }]);
+        nextClaimAt: Math.max(run.dueAt.getTime(), run.leaseExpiresAt?.getTime() ?? 0),
+    }));
 }
 
 /**
@@ -526,6 +532,8 @@ const claimDiscoveryRunSelect = {
 type ClaimCandidateDiscoveryRow = Prisma.AutomationRunGetPayload<{
     select: typeof claimDiscoveryRunSelect;
 }>;
+type ClaimDueOrder = Readonly<{ id: string; dueAt: Date; createdAt: Date }>;
+
 type FindClaimCandidatesParams = Readonly<{
     tx: Tx;
     accountId: string;
@@ -536,6 +544,7 @@ type FindClaimCandidatesParams = Readonly<{
     take?: number;
     expectedTriggerKind?: AutomationTriggerKind;
     restrictedRunId?: string;
+    beforePressedRun?: ClaimDueOrder;
     scope?: "session_scoped" | "workflow" | "execution";
     admittedMachineInstallationId?: string | null;
     allowUnboundMachineAssignment?: boolean;
@@ -549,10 +558,15 @@ async function findClaimCandidates(params: FindClaimCandidatesParams & Readonly<
     const eligibility = params.runIds !== undefined
         ? buildAutomationRunClaimEligibilityBaseWhere(params)
         : await readAutomationRunClaimEligibilityWhereInTx(params.tx, params);
+    const before = params.beforePressedRun;
     const where: Prisma.AutomationRunWhereInput = {
         ...(params.runIds ? { id: { in: [...params.runIds] } } : {}),
         ...expectedRunTriggerCauseWhere(params.expectedTriggerKind),
-        AND: [eligibility, ...(params.restrictedRunId ? [{ id: params.restrictedRunId,
+        AND: [eligibility, ...(before ? [{ OR: [
+            { dueAt: { lt: before.dueAt } },
+            { dueAt: before.dueAt, createdAt: { lt: before.createdAt } },
+            { dueAt: before.dueAt, createdAt: before.createdAt, id: { lt: before.id } },
+        ] }] : []), ...(params.restrictedRunId ? [{ id: params.restrictedRunId,
             // A person may have paused it after a computer took it and before it began.
             OR: [{ state: "queued" as const, workflowCheckpointEnvelope: null },
             // A stopped computer takes its Run back once the lease has ended, also before it began.
@@ -893,10 +907,11 @@ async function createClaimReceiptTx(params: Readonly<{
     });
 }
 
-/** Resolve the existing receipt or the oldest due, installation-bound direct Run. */
+/** Resolve the existing receipt or the next eligible Run for this pressed installation. */
 export async function selectPressedWorkflowClaimTarget(params: Readonly<{
     custodianAccountId: string; machineId: string; claimRequest: AutomationClaimRequest;
-}>): Promise<Readonly<{ accountId: string; runId?: string }>> {
+    includeOwnExecution?: boolean;
+}>): Promise<Readonly<{ accountId: string; runId?: string; dueOrder?: ClaimDueOrder }>> {
     return await inReadSnapshot(async tx => {
         const { machineId, custodianAccountId, claimRequest } = params;
         const now = new Date();
@@ -907,16 +922,39 @@ export async function selectPressedWorkflowClaimTarget(params: Readonly<{
         });
         if (receipt) {
             const result = parseAutomationClaimReceiptResultV2(receipt.claimResultJson);
-            return { accountId: receipt.accountId, ...(result.ok && result.result.run ? { runId: result.result.run.id } : {}) };
+            const runId = result.ok ? result.result.run?.id : undefined;
+            if (params.includeOwnExecution && receipt.accountId === custodianAccountId) {
+                return { accountId: custodianAccountId };
+            }
+            return { accountId: receipt.accountId, ...(runId ? { runId } : {}) };
         }
         const assignment = pressedWorkflowRunAssignmentWhere({ machineId, installationId: claimRequest.machineInstallationId });
-        const candidate = await tx.automationRun.findFirst({
-            where: { originKind: 'direct', workflowCustodyState: 'pending', workflowAcceptedSnapshotEnvelope: { not: null },
-                AND: [buildAutomationRunClaimEligibilityBaseWhere({ machineId, now }), { assignments: { some: assignment } }] },
-            select: { id: true, accountId: true },
-            orderBy: [{ dueAt: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
-        });
-        return candidate ? { accountId: candidate.accountId, runId: candidate.id } : { accountId: custodianAccountId };
+        const where: Prisma.AutomationRunWhereInput = {
+            workflowCustodyState: 'pending', workflowAcceptedSnapshotEnvelope: { not: null },
+            managedCreationId: null,
+            ...(params.includeOwnExecution ? { accountId: { not: custodianAccountId } } : {}),
+            AND: [buildAutomationRunClaimEligibilityBaseWhere({ machineId, now }), { assignments: { some: assignment } }],
+        };
+        const orderBy: Prisma.AutomationRunOrderByWithRelationInput[] = [{ dueAt: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }];
+        let afterId: string | undefined;
+        for (;;) {
+            const page = await tx.automationRun.findMany({
+                where, orderBy, take: CLAIM_CANDIDATE_PAGE_SIZE,
+                ...(afterId ? { cursor: { id: afterId }, skip: 1 } : {}),
+                select: { id: true, accountId: true, dueAt: true, createdAt: true,
+                    assignments: { where: assignment, take: 1, select: { restrictedRunGrant: true } } },
+            });
+            for (const candidate of page) {
+                if (!readPressedWorkflowClaimDelivery(candidate.assignments[0]?.restrictedRunGrant, {
+                    runId: candidate.id, accountId: candidate.accountId, custodianAccountId,
+                    machineId, installationId: claimRequest.machineInstallationId,
+                })) continue;
+                return { accountId: candidate.accountId, runId: candidate.id,
+                    dueOrder: { id: candidate.id, dueAt: candidate.dueAt, createdAt: candidate.createdAt } };
+            }
+            if (page.length < CLAIM_CANDIDATE_PAGE_SIZE) return { accountId: custodianAccountId };
+            afterId = page.at(-1)?.id;
+        }
     }, { transactionClass: 'pressed-workflow-claim-target' });
 }
 
@@ -930,8 +968,10 @@ export async function claimAutomationRun(params: {
     claimRequest?: AutomationClaimRequest;
     restrictedRunGrant?: AutomationV3WorkerClaimRequest["restrictedRunGrant"];
     hostedRestrictedClaim?: HostedRestrictedWorkflowClaimTarget;
-    /** A Restricted Machine's authenticated, exact installation selected a pressed direct Run. */
+    /** An authenticated, exact installation selected a pressed direct Run. */
     pressedRestrictedClaim?: Readonly<{ runId?: string; custodianAccountId: string }>;
+    /** An empty search ahead of this guest leaves the signed request open for the guest claim. */
+    beforePressedRun?: ClaimDueOrder;
     /** Pre-verified Machine snapshot from publisher-proof admission to avoid a duplicate Machine read. */
     verifiedMachine?: Readonly<{
         accountId: string;
@@ -1010,6 +1050,7 @@ export async function claimAutomationRun(params: {
             admittedMachineInstallationId: machineInstallationId,
             allowUnboundMachineAssignment: !exactRunId && machineCustodianAccountId === params.accountId,
             restrictedRunId: exactRunId,
+            beforePressedRun: params.beforePressedRun,
             ...(pressedClaim && !exactRunId ? { runIds: [] } : {}),
         };
         // SQLite serializes writers at BEGIN IMMEDIATE and acquireWorkflowPublicationLocksInTx
@@ -1052,7 +1093,7 @@ export async function claimAutomationRun(params: {
             })
             : null;
         const settleClaimRequest = async (result: AutomationClaimResult) =>
-            claimRequestNonceDigest
+            claimRequestNonceDigest && (!params.beforePressedRun || result.run)
                 ? await createClaimReceiptTx({
                     tx,
                     accountId: params.accountId,

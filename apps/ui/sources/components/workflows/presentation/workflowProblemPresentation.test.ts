@@ -22,7 +22,8 @@ import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from './w
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock({ translate: (key: string, params?: Record<string, unknown>) => (
-        key === 'machineAgents.blockNotInstalled' ? `${params?.agent} is not installed on ${params?.machine}` : key) });
+        key === 'machineAgents.blockNotInstalled' ? `${params?.agent} is not installed on ${params?.machine}`
+            : key === 'workflows.start.accountOnlyStep' ? `Localized remedy for ${params?.step}` : key) });
 });
 
 import {
@@ -359,6 +360,18 @@ describe('workflowProblemPresentation', () => {
         expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: 'requester_account_material_unavailable' }))
             .toMatchObject({ code: 'requester_account_material_unavailable',
                 message: 'errors.requesterAccountMaterialUnavailable', repair: 'none', repairLabel: null });
+    });
+    it.each([['List sections', 'List sections'], [undefined, 'list-sections']])('localizes the refused Workflow step (%s) and offers owned placement', (blockTitle, step) => {
+        const actionFailure = {
+            ok: false as const, effectAttempted: false,
+            errorCode: 'requester_account_material_unavailable',
+            error: 'Workflow step "list-sections" needs your Account. Choose your own computer with Full access.',
+            details: { blockId: 'list-sections', ...(blockTitle ? { blockTitle } : {}), actionId: 'sections.list' },
+        };
+        expect(resolveWorkflowProblemPresentation(new WorkflowActionError({
+            rawCode: actionFailure.errorCode, message: actionFailure.error, actionFailure,
+        }), 'start')).toMatchObject({ code: actionFailure.errorCode, message: `Localized remedy for ${step}`,
+            startRecovery: 'choose_own_machine', repair: 'none' });
     });
     it('explains missing requester custody without offering an automatic retry', () => {
         const failure = WorkflowActionFailureV1Schema.parse({ ok: false,

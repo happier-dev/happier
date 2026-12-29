@@ -21,6 +21,7 @@ import type { SessionAccessAuthentication } from "@/app/session/access/sessionAc
 import { readCurrentSessionAccessForOperation, type AdmittedSessionRoutingFacts, type EffectiveSessionAccess, type SessionCapability } from "@/app/session/access/sessionAccess";
 import { readExternalActionPendingResetStartPurpose } from '@/app/auth/externalActionPendingResetStartPurpose';
 import { isExternalActionApprovalReplyPurpose } from '@/app/auth/externalActionApprovalReplyPurpose';
+import { PluginInstallationPublisherProofError, readPluginInstallationPublisherHeader } from "@/app/plugins/installations/publisherProof";
 import { readActivePressedWorkflowRunInTx, readPressedWorkflowStepRecordId } from "@/app/workflows/pressedWorkflowRunAdmission";
 import type { ExternalActionApprovalDecisionAdmissionV1, ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { VerifiedExternalActionExecutionRequest } from "@/app/auth/externalActionExecutionAuthorization";
@@ -30,7 +31,7 @@ import { ManagedRestrictedRunDeliveryV1Schema } from "@happier-dev/protocol/mach
 import { HostedRestrictedRunDeliveryV2Schema } from "@happier-dev/protocol/automations/automationApiV3";
 import type { HostedRestrictedWorkflowClaimTarget } from "@/app/automations/automationArmingGrant";
 import { WORKFLOW_START_FILTERED_V1, WorkflowStartRefusalCodeV1Schema } from "@happier-dev/protocol/workflows/triggers/triggerTargetV1";
-import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from "@happier-dev/protocol/workflows/workflowRunStorageV1";
+import { PRESSED_WORKFLOW_RUN_HEADER_V1, WORKFLOW_RUN_STORAGE_HTTP_PATH } from "@happier-dev/protocol/workflows/workflowRunStorageV1";
 import {
     AUTOMATION_WORKER_CLAIM_HTTP_PATH,
     DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
@@ -547,7 +548,7 @@ const RESTRICTED_RUN_FAIL_ROUTE = "/v3/automations/runs/:runId/fail";
 const TEAM_READ_ROUTE = homeDomainActionTransportV1("teams.get").path;
 /** What a started Run's own step loop reads and writes. It lists no Runs and hands the Run key to nobody. */
 const startedRestrictedRunOperations: ReadonlySet<unknown> = new Set(["get", "run-key.census", "invocations.current", "invocations.get",
-    "invocations.list", "invocations.admit", "invocations.fact", "observation.reserve", "transition", "usage.month", "usage.settle"]);
+    "invocations.list", "invocations.admit", "invocations.fact", "invocations.recover", "observation.reserve", "transition", "usage.month", "usage.settle"]);
 
 export type RestrictedMachineRunAdmission = Readonly<{
     route: RestrictedMachineRunRoute;
@@ -594,17 +595,18 @@ async function holdsRun(accountId: string, runId: string, machineId: string, beg
 
 /** The existing Machine proof authenticates the installer; the leased assignment supplies the requester. */
 async function resolvePressedMachineRunAdmission(
-    request: FastifyRequest, route: RestrictedMachineRunRoute, scope: NonNullable<VerifiedAuthToken["restrictedMachine"]>,
-    body: Record<string, unknown>,
+    request: FastifyRequest, route: RestrictedMachineRunRoute, body: Record<string, unknown>,
+    scope?: NonNullable<VerifiedAuthToken["restrictedMachine"]>,
 ): Promise<RestrictedMachineRunAdmission | undefined> {
-    const sign = async (path: string, captureVerifiedMachine = false) => {
+    const sign = async (machineId: string, path: string, captureVerifiedMachine = false) => {
         const publisher = await resolveExactAutomationWorkerPublisher({ dependencies: DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
-            accountId: request.userId, request, machineId: scope.machineId, path, captureVerifiedMachine });
-        return publisher?.machineInstallationId === scope.installationId ? publisher : undefined;
+            accountId: request.userId, request, machineId, path, captureVerifiedMachine });
+        if (scope && publisher?.machineInstallationId !== scope.installationId) return undefined;
+        return publisher;
     };
     if (route === "claim") {
-        if (body.scope !== "workflow" || body.machineId !== scope.machineId || body.restrictedRunGrant !== undefined) return undefined;
-        const publisher = await sign(AUTOMATION_WORKER_CLAIM_HTTP_PATH, true);
+        if (!scope || body.scope !== "workflow" || body.machineId !== scope.machineId || body.restrictedRunGrant !== undefined) return undefined;
+        const publisher = await sign(scope.machineId, AUTOMATION_WORKER_CLAIM_HTTP_PATH, true);
         return publisher && { route, publisher, pressedClaim: { custodianAccountId: request.userId } };
     }
     if (route !== "started" && route !== "initialize") return undefined;
@@ -613,25 +615,43 @@ async function resolvePressedMachineRunAdmission(
     const stepActionId = readEnrolledRunStepActionId(request);
     const step = stepActionId === undefined ? undefined : readRecord(body.enrolledWorkflowRunStep);
     const runId = heartbeat || refusal ? readRecord(request.params)?.runId : step ? step.runId : body.runId;
-    if (typeof runId !== "string"
-        || (heartbeat || refusal || step ? body.machineId : body.publisherMachineId) !== scope.machineId
+    const machineId = heartbeat || refusal || step ? body.machineId : body.publisherMachineId;
+    if (typeof runId !== "string" || typeof machineId !== "string" || (scope && machineId !== scope.machineId)
         || body.prepareAdmission !== undefined || body.retainedHistory !== undefined
         || body.restrictedRunGrant !== undefined) return undefined;
     if (refusal && (!(body.terminalState === "skipped" ? body.errorCode === WORKFLOW_START_FILTERED_V1
         : body.terminalState === undefined && WorkflowStartRefusalCodeV1Schema.safeParse(body.errorCode).success)
         || body.errorDetailEnvelope !== null || body.producedSessionId != null)) return undefined;
-    const publisher = await sign(heartbeat ? `/v3/automations/runs/${encodeURIComponent(runId)}/heartbeat`
-        : refusal ? `/v3/automations/runs/${encodeURIComponent(runId)}/fail`
-        : stepActionId ? bindExternalActionExecutionAuthorizationHttpPathV1(stepActionId) : WORKFLOW_RUN_STORAGE_HTTP_PATH);
-    if (!publisher) return undefined;
+    if (!scope && !step && request.headers[PRESSED_WORKFLOW_RUN_HEADER_V1] !== runId) return undefined;
+    let installationId = scope?.installationId;
+    if (!installationId) {
+        try {
+            installationId = readPluginInstallationPublisherHeader(request.headers)?.proof.installationId;
+        } catch (error) {
+            if (error instanceof PluginInstallationPublisherProofError) return undefined;
+            throw error;
+        }
+    }
+    if (!installationId) return undefined;
     const beforeBegin = heartbeat || refusal || route === "initialize" || body.operation === "get" || body.operation === "run-key.census";
     const stepRecordId = readPressedWorkflowStepRecordId(runId, step?.creationKey);
     if (step && !stepRecordId) return undefined;
     const authorization = await readActivePressedWorkflowRunInTx(db, {
-        runId, custodianAccountId: request.userId, machineId: scope.machineId, installationId: scope.installationId, beforeBegin, stepRecordId, stepActionId,
+        runId, custodianAccountId: request.userId, machineId, installationId, beforeBegin, stepRecordId, stepActionId,
     });
-    return authorization && authorization.binding.serverIdentityId === scope.homeId
+    if (!authorization || scope && authorization.binding.serverIdentityId !== scope.homeId) return undefined;
+    const publisher = await sign(machineId, heartbeat ? `/v3/automations/runs/${encodeURIComponent(runId)}/heartbeat`
+        : refusal ? `/v3/automations/runs/${encodeURIComponent(runId)}/fail`
+        : stepActionId ? bindExternalActionExecutionAuthorizationHttpPathV1(stepActionId) : WORKFLOW_RUN_STORAGE_HTTP_PATH);
+    return publisher?.machineInstallationId === installationId
         ? { route, publisher, pressedRun: { runId, binding: authorization.binding } } : undefined;
+}
+
+export async function resolvePressedFullMachineRunAdmission(request: FastifyRequest): Promise<RestrictedMachineRunAdmission | undefined> {
+    const route = readRestrictedMachineRunRoute(request);
+    if (route !== "started" && route !== "initialize") return undefined;
+    const body = readRecord(request.body);
+    return body ? resolvePressedMachineRunAdmission(request, route, body) : undefined;
 }
 
 /** Bind the signed request to the Run frozen in the managed enrollment. The Run owner rechecks its arm, assignment and lease in the transaction. */
@@ -651,7 +671,7 @@ export async function resolveRestrictedMachineRunAdmission(request: FastifyReque
     const body = readRecord(request.body);
     if (!body) return undefined;
     if (!scope.managedEnrollment) {
-        return resolvePressedMachineRunAdmission(request, route, scope, body);
+        return resolvePressedMachineRunAdmission(request, route, body, scope);
     }
     const enrollment = scope.managedEnrollment;
     if (route === "run-team") {

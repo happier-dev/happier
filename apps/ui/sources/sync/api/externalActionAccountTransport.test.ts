@@ -6269,6 +6269,25 @@ it.each([EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1])('Restrict
     expect(result).toEqual({ ok: true, result: outcome });
 });
 
+it('reports the Account-only step before sending a Workflow to a Full computer shared with Restricted access', async () => {
+    const account = await captureEncryptedActionHome(getRandomBytes(32), 1);
+    const actionId = WORKFLOW_RUN_START_ACTION_ID_V1;
+    const runId = '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d';
+    await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
+    const result = await executeOriginalAccountActionTransport({ account, accountMode: 'e2ee',
+        binding: { ...binding, actionId, requestId: runId }, authority: 'present_user',
+        input: { runId, source: { kind: 'inline', definition: { version: 1, inputs: [], defaults: {},
+            blocks: [{ kind: 'action', id: 'list-sections', actionId: 'session.folders.list', input: {} }],
+        } } },
+        machineCustody: { accountMode: 'e2ee', installationId: 'install', custodian: { accountId: 'custodian' },
+            accessClass: 'restricted', sessionStart: 'scoped' },
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false,
+        error: 'Workflow step "list-sections" needs your Account. Choose your own computer with Full access.',
+        details: { blockId: 'list-sections', actionId: 'session.folders.list' } });
+    expect(homes.requestsFor(bindExternalActionExecutionAuthorizationHttpPathV1(actionId))).toHaveLength(0);
+});
+
 it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay'] as const)(
     'checks the custodian signature before sealing a pressed Workflow (%s)', async signer => {
     const { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } = await import('@happier-dev/protocol/account/encryptionMode');

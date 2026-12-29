@@ -81,7 +81,7 @@ export type WorkflowProblemPresentation = Readonly<{
     code: WorkflowOperationErrorCodeV1 | typeof DEMO_UNAVAILABLE | null;
     technicalDetails?: readonly TechnicalDetailsLine[];
     title: string;
-    /** Localized copy. Never a raw code and never the server's own sentence. */
+    /** Localized copy, or the preflight refusal naming the exact Workflow step. */
     message: string;
     repair: WorkflowProblemRepair;
     startRecovery?: 'choose_own_machine';
@@ -388,7 +388,18 @@ export function resolveWorkflowProblemPresentation(
         ? failure.details.scheduleSharing : undefined;
     const roleLeftOut = readRoleLeftOutV1(details);
     const rawDetails = error instanceof WorkflowActionError ? error.rawDetails : null;
+    const actionDetails = actionFailure?.details;
+    // Start preflight identifies the block so the App can name it in the current language.
+    const refusedStep = scope === 'start' && actionFailure?.errorCode === 'requester_account_material_unavailable'
+        && actionFailure.effectAttempted === false && actionDetails
+        && typeof actionDetails === 'object' && 'blockId' in actionDetails && typeof actionDetails.blockId === 'string'
+        && 'actionId' in actionDetails && typeof actionDetails.actionId === 'string'
+        ? t('workflows.start.accountOnlyStep', {
+            step: 'blockTitle' in actionDetails && typeof actionDetails.blockTitle === 'string'
+                ? actionDetails.blockTitle : actionDetails.blockId,
+        }) : null;
     return { ...problem,
+        ...(refusedStep ? { message: refusedStep, startRecovery: 'choose_own_machine' } as const : {}),
         ...(scope === 'start' && problem.code === 'role_policy_unenforceable' && rawDetails
             && typeof rawDetails === 'object' && 'field' in rawDetails && typeof rawDetails.field === 'string'
             ? { inputField: rawDetails.field } : {}),

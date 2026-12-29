@@ -1483,8 +1483,9 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
             diagnostic: { reason: 'machine_serves_run_only', requiredFact: 'admitted_run', remedy: 'start_from_run' } };
     }
     let requesterStart: RequesterStartAdmission['requesterStart'];
+    const pressedWorkflow = input.actionId === WORKFLOW_RUN_START_ACTION_ID_V1;
     const reviewedWorkflow = start?.kind === 'workflow_review' && start.custodianAccountId === row.accountId
-        && (start.effectiveAccessClass === 'full' || restrictedWorkflowStart) ? start : undefined;
+        && (pressedWorkflow || start.effectiveAccessClass === 'full') ? start : undefined;
     if (restrictedWorkflowStart && !reviewedWorkflow && !signedStart) return { kind: 'denied', code: 'unsupported_operation' };
     if ((!access.owned || ownRestrictedStart && (accountSessionStart || scopedDetachedRun) || restrictedWorkflowStart)
         && !signedStart && (requesterCustody || accountSessionStart || reviewedWorkflow || backgroundRun)) {
@@ -1492,7 +1493,7 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
         if (placedSessionStart || reviewedWorkflow || backgroundRun) {
             const effectiveAccessClass = runOrReviewStart ? runOrReviewStart.selection.effectiveAccessClass
                 : await resolveEffectiveMachineAccessClassInTx(tx, { machineId: row.id, actorAccountId: input.actorAccountId });
-            if (restrictedWorkflowStart && reviewedWorkflow && reviewedWorkflow.effectiveAccessClass !== effectiveAccessClass) {
+            if (pressedWorkflow && reviewedWorkflow && reviewedWorkflow.effectiveAccessClass !== effectiveAccessClass) {
                 return { kind: 'denied', code: 'access_denied' };
             }
             const account = runOrReviewStart?.account ?? postQuantumAccountsById?.get(input.actorAccountId)
@@ -1502,7 +1503,7 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
                 installationAccessClass: row.accessClass, postQuantumRequester: isPostQuantumAccount(account), bringsSignIn: reviewedWorkflow !== undefined || backgroundRun, startsWithoutSignIn, madeForOneRun,
             }) };
             const denied = readRequesterEncryptionDenial(input.actorAccountId, row.accountId, account,
-                placedSessionStart || restrictedWorkflowStart
+                placedSessionStart || Boolean(pressedWorkflow && reviewedWorkflow && requesterStart.placement === 'scoped')
                     || scopedDetachedRun || requesterStart.placement === 'full');
             if (denied) return denied;
         } else {

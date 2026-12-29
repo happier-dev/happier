@@ -1124,6 +1124,7 @@ export function registerAutomationV3Routes(
             listDirectRunClaimDeadlines({
                 accountId: request.userId,
                 machineId: request.query.machineId,
+                installationId: publisher.machineInstallationId,
             }),
             getAutomationSettings({ accountId: request.userId }),
             // Clients that omit the option still depend on the legacy flag.
@@ -1211,23 +1212,34 @@ export function registerAutomationV3Routes(
             nonce: publisher.requestNonce,
             expiresAt: publisher.proofExpiresAt,
         };
-        const pressedTarget = pressedClaim ? await selectPressedWorkflowClaimTarget({
-            ...pressedClaim, machineId: body.machineId, claimRequest,
+        const fullCustodian = (request.authTokenKind === 'account' || request.authTokenKind === 'terminal') && body.scope === 'execution'
+            && publisher.verifiedMachine?.accountId === request.userId;
+        const pressedTarget = pressedClaim || fullCustodian ? await selectPressedWorkflowClaimTarget({
+            custodianAccountId: request.userId,
+            machineId: body.machineId, claimRequest, includeOwnExecution: fullCustodian,
         }) : undefined;
-        const accountId = pressedTarget?.accountId ?? request.userId;
+        const pressed = pressedClaim || (fullCustodian && pressedTarget?.runId)
+            ? { custodianAccountId: request.userId, runId: pressedTarget?.runId } : undefined;
         const includeWorkflowSnapshot = !hostedRestrictedClaim
             && request.headers[AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER] === '1';
-        const result = await claimAutomationRun({
-            accountId,
+        const claimOptions = {
             machineId: body.machineId,
             leaseDurationMs: body.leaseDurationMs ?? 30_000,
-            ...(body.scope !== undefined ? { scope: body.scope } : {}),
             ...(body.restrictedRunGrant ? { restrictedRunGrant: body.restrictedRunGrant } : {}),
             ...(hostedRestrictedClaim ? { hostedRestrictedClaim } : {}),
             ...(publisher.verifiedMachine ? { verifiedMachine: publisher.verifiedMachine } : {}),
             ...(includeWorkflowSnapshot ? { includeInitialWorkflowSnapshot: true } : {}),
             claimRequest,
-            ...(pressedClaim ? { pressedRestrictedClaim: { ...pressedClaim, runId: pressedTarget?.runId } } : {}),
+        };
+        let accountId = pressedTarget?.accountId ?? request.userId;
+        const ownerClaim = fullCustodian && pressedTarget?.dueOrder && await claimAutomationRun({
+            ...claimOptions, scope: 'execution', accountId: request.userId, beforePressedRun: pressedTarget.dueOrder,
+        });
+        const claimedForOwner = ownerClaim && (ownerClaim.run || ownerClaim.receiptReplay);
+        if (claimedForOwner) accountId = request.userId;
+        const result = claimedForOwner ? ownerClaim : await claimAutomationRun({
+            ...claimOptions, accountId, scope: pressed ? 'workflow' : body.scope,
+            ...(pressed ? { pressedRestrictedClaim: pressed } : {}),
         });
         if (result.hostedClaimRefusal) return reply.code(409).send({ error: result.hostedClaimRefusal });
         const claim = toAutomationV3WorkerClaimResponse(result, accountId);

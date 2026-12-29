@@ -29,11 +29,10 @@ export type RequesterDisclosureModel = Readonly<{
 }>;
 
 /**
- * What another person's Machine gets of this person's sign-in, from the access the Home gives them there. A Restricted
- * one gets a sign-in for that Session only and takes no Workflow at all. An unknown access reads as Full.
+ * What another person's Machine receives for the selected work, from the access the Home gives them there.
  */
-export function readRequesterSignIn(accessClass: unknown, work: 'session' | 'workflow'): RequesterDisclosureModel['signIn'] {
-  return accessClass !== 'restricted' ? 'full' : work === 'session' ? 'scoped' : 'none';
+export function readRequesterSignIn(accessClass: unknown, work: 'session' | 'run' | 'trigger'): RequesterDisclosureModel['signIn'] {
+  return accessClass !== 'restricted' ? 'full' : work === 'trigger' ? 'none' : 'scoped';
 }
 
 /** "Runs on Alice's devbox", or "someone else's devbox" when the owner has no display name: the badge, card and notice. */

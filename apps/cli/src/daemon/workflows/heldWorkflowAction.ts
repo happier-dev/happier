@@ -58,9 +58,12 @@ export async function prepareEnrolledRunAction(deps: Readonly<{
 review?: Parameters<NonNullable<WorkflowActionExecutor['prepareStep']>>[3]): Promise<ActionPrepareResult | null> {
   const scope = readRestrictedMachineCredentialScope(deps.credentials.token);
   const actionId = ActionIdSchema.safeParse(rawActionId).data;
-  if (!scope || !actionId) return null;
-  const { actionKeySeed, actionChoices } = deps.credentials.heldWorkflowRun?.birth.launchFacts ?? {};
   const pressed = deps.admission?.pressed;
+  if ((!scope && !pressed) || !actionId) return null;
+  // Only the coordinator can supply review for a declared Action step. Its
+  // invocation is recorded when it runs, after preparation and before signing.
+  if (pressed && !review) return { kind: 'settled', result: failed('credential_scope_denied') };
+  const { actionKeySeed, actionChoices } = deps.credentials.heldWorkflowRun?.birth.launchFacts ?? {};
   if (pressed && readExternalActionRequesterAccountContentDemandV1({ actionId, input, target: context.externalActionTarget })) {
     return { kind: 'settled', result: failed('requester_account_material_unavailable') };
   }
@@ -68,6 +71,10 @@ review?: Parameters<NonNullable<WorkflowActionExecutor['prepareStep']>>[3]): Pro
   const plain = pressed?.accountCurrentness.mode === 'plain';
   const pin = deps.credentials.heldWorkflowRun?.stepApprovalAccountMlDsa65Pk;
   const invoke: Extract<ActionPrepareResult, { kind: 'ready' }>['invocation']['run'] = async () => {
+    const recordId = context.workflowSessionInput?.purpose === 'invocation' ? context.workflowSessionInput.invocationRecordId : undefined;
+    if (pressed && (!recordId || !deps.isAcceptedStep(`workflow:${deps.runId}:${recordId}`, actionId))) {
+      return failed('credential_scope_denied');
+    }
     const session = deps.prepareScopedSessionStart?.(context);
     if (session) return session.kind === 'ready' ? await session.invocation.run() : session.result;
     const signed = await signEnrolledRunAction(deps, scope, actionId, actionKeySeed, input, context);
@@ -121,17 +128,19 @@ review?: Parameters<NonNullable<WorkflowActionExecutor['prepareStep']>>[3]): Pro
 }
 
 async function signEnrolledRunAction(deps: Parameters<typeof prepareEnrolledRunAction>[0],
-  scope: NonNullable<ReturnType<typeof readRestrictedMachineCredentialScope>>, actionId: ActionId, actionKeySeed: string | undefined, input: unknown,
+  scope: ReturnType<typeof readRestrictedMachineCredentialScope>, actionId: ActionId, actionKeySeed: string | undefined, input: unknown,
   context: ActionExecutorContext): Promise<ActionExecutorContext | ActionExecuteFailure> {
   const { credentials: { token, heldWorkflowRun }, runId, serverIdentityId, serverHttpBaseUrl, machineId } = deps;
   const pressed = deps.admission?.pressed;
   const accountId = pressed ? deps.admission?.machineAdmission.actorAccountId : readAccountIdFromToken(token);
-  const scopeMatches = pressed ? !scope.managedEnrollment && pressed.runId === runId
-    : scope.managedEnrollment?.requestId === runId && heldWorkflowRun?.runId === runId && Boolean(actionKeySeed);
+  const scopeMatches = pressed ? !scope?.managedEnrollment
+    && pressed.runId === runId && deps.admission?.machineAdmission.custodianAccountId === readAccountIdFromToken(token)
+    && deps.admission?.machineAdmission.machineId === machineId
+    : scope?.managedEnrollment?.requestId === runId && heldWorkflowRun?.runId === runId && Boolean(actionKeySeed);
   const recordId = context.workflowSessionInput?.purpose === 'invocation' ? context.workflowSessionInput.invocationRecordId : undefined;
   const requestId = `workflow:${runId}:${recordId}`;
   if (!accountId || !scopeMatches || !serverIdentityId || !recordId
-    || !deps.isAcceptedStep(requestId, actionId)) return failed('credential_scope_denied');
+    || (!pressed && !deps.isAcceptedStep(requestId, actionId))) return failed('credential_scope_denied');
   const target = { kind: 'machine' as const, machineId };
   const seed = !pressed && actionKeySeed ? decodeBase64(actionKeySeed) : undefined;
   const armedActionKey = seed ? deriveArmedActionKeyV1(seed, actionId) : undefined;
@@ -155,7 +164,8 @@ async function signEnrolledRunAction(deps: Parameters<typeof prepareEnrolledRunA
     if (binding.actionId !== actionId || binding.requestId !== requestId || binding.accountId !== accountId
       || binding.enrolledWorkflowRunStep?.runId !== runId || binding.machineId !== machineId
       || (pressed && (binding.enrolledWorkflowRunStep.pressed !== true || binding.accountEncryptionMode !== pressed.accountCurrentness.mode
-        || binding.custodianAccountId !== deps.admission?.machineAdmission.custodianAccountId || binding.sealsRequesterSignIn))) {
+        || binding.custodianAccountId !== deps.admission?.machineAdmission.custodianAccountId
+        || binding.installationId !== deps.admission?.machineAdmission.installationId || binding.sealsRequesterSignIn))) {
       return failed('credential_scope_denied');
     }
     // Command and SCM effects use this computer's admission for their exact signed step.

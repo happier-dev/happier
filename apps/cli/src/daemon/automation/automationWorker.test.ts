@@ -2246,6 +2246,70 @@ describe('automationWorker', () => {
     } finally { heartbeatBoundary.stalled = false; worker.stop(); vi.useRealTimers(); }
   });
 
+  it.each(['restart', 'cannot open'] as const)('handles a pressed guest Workflow on a Full worker (%s)', async (scenario) => {
+    vi.useFakeTimers();
+    process.env.HAPPIER_SERVER_URL = 'https://api.example.test';
+    process.env.HAPPIER_WEBAPP_URL = 'https://app.example.test';
+    process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-pressed-restart-${Math.random().toString(16).slice(2)}`);
+    reloadCapacityConfiguration();
+    const runId = '00000000-0000-4000-8000-000000000064';
+    const machineId = 'machine-1';
+    const installationId = '11c4d65c-d3b7-4868-a416-b18d9ee29c1c';
+    const machineAdmission = { actorAccountId: 'guest', custodianAccountId: 'owner', machineId, installationId,
+      role: 'use' as const, encryptionMode: 'plain' as const };
+    const pressedWorkflowStart = {
+      v: 1 as const, token: 'home-issued-workflow-start', binding: {
+        serverIdentityId: `srv_${'r'.repeat(32)}`, machineId, installationId, accountId: 'guest', custodianAccountId: 'owner',
+        authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain', admittedMachineRole: 'use',
+        actionId: 'workflow.run.start', requestId: 'start-1', requestEnvelopeDigest: 'a'.repeat(43),
+        target: { kind: 'machine', machineId }, restrictedTarget: true, restrictedWorkflowStart: true,
+        workflowRequesterConfirmation: { runId, inputDigest: 'a'.repeat(43),
+          requesterDisclosure: { custodianAccountId: 'owner', effectiveAccessClass: 'restricted' } },
+      },
+    };
+    let attempt = 0;
+    let leaseExpiresAt = Date.now();
+    mockGet.mockImplementation(async (url: string) => {
+      if (!url.endsWith('/worker/assignments')) throw createAxios404(url);
+      return { data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS,
+        directRunClaimDeadlines: [{ runId, nextClaimAt: leaseExpiresAt }] } };
+    });
+    mockPost.mockImplementation(async (url: string, _body: unknown, options: { headers: { Authorization: string } }) => {
+      if (!url.endsWith('/v3/automations/runs/claim')) return { data: { ok: true } };
+      expect(options.headers.Authorization).toBe('Bearer installed-token');
+      if (Date.now() < leaseExpiresAt) return { data: { run: null, automation: null, accountCurrentness: null } };
+      leaseExpiresAt = Date.now() + 30_000;
+      return { data: { run: { id: runId, automationId: null, leaseExpiresAt, attempt: ++attempt, revision: 1, recipeKind: 'workflow-v2',
+        origin: { kind: 'direct' }, machineAdmission, workflowAcceptedSnapshotEnvelope: '{}', triggerId: null, triggerRetired: false },
+        automation: null, accountCurrentness: V3_CLAIM_CURRENTNESS, pressedWorkflowStart } };
+    });
+    const claims: Array<{ attempt: number; requester: string | undefined }> = [];
+    const start = () => startCapacityAutomationWorker({ token: 'installed-token', credentials: { token: 'installed-token', encryption: null },
+      machineId, recoverWorkflowRuns: async () => {},
+      coordinateWorkflowRun: async (claim, _credentials, admitted) => {
+        claims.push({ attempt: claim.attempt, requester: admitted?.run.machineAdmission?.actorAccountId });
+        if (scenario === 'cannot open') return { state: 'failed', admission: 'refused', reason: 'content_unavailable' };
+        return await new Promise((_, reject) => claim.signal?.addEventListener('abort', () => reject(claim.signal?.reason), { once: true }));
+      } });
+    heartbeatBoundary.stalled = true;
+    let worker = start();
+    try {
+      await vi.waitFor(() => expect(claims).toEqual([{ attempt: 1, requester: 'guest' }]));
+      if (scenario === 'cannot open') {
+        await vi.waitFor(() => expect(mockPost).toHaveBeenCalledWith(
+          expect.stringContaining(`/v3/automations/runs/${runId}/fail`),
+          expect.objectContaining({ errorCode: 'content_unavailable', errorDetailEnvelope: null }),
+          expect.anything(),
+        ));
+        return;
+      }
+      worker.stop();
+      worker = start();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.waitFor(() => expect(claims).toEqual([{ attempt: 1, requester: 'guest' }, { attempt: 2, requester: 'guest' }]));
+    } finally { worker.stop(); heartbeatBoundary.stalled = false; vi.useRealTimers(); }
+  });
+
   it.each(['present', 'withdrawn'] as const)('claims a guest Run left without an outcome only with the guest sign-in (%s)', async signIn => {
     mockPost.mockClear();
     const now = Date.now();
