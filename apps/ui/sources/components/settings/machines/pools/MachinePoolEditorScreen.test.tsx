@@ -65,6 +65,7 @@ const boundaries = vi.hoisted(() => ({
     presets: [] as ManagedMachinePresetV1[],
     memberEligibility: null as null | readonly MachinePoolMemberEligibilityV1[],
     memberEligibilityUnavailable: false,
+    loadLimitsSupported: false,
     machineStatus: 'idle' as 'idle' | 'loading' | 'signedOut' | 'error',
     create: vi.fn<(serverId: string, input: Record<string, unknown>) => Promise<MachinePoolViewV1>>(),
     update: vi.fn<(serverId: string, input: Record<string, unknown>) => Promise<MachinePoolViewV1>>(),
@@ -309,6 +310,7 @@ async function actionResponse(url: string, init?: RequestInit): Promise<Response
     const action = pathname.split('/').at(-1) ?? '';
     try {
         if (action === 'list') return Response.json({ pools: (boundaries.pools ?? []).map(poolWire),
+            ...(boundaries.loadLimitsSupported ? { loadLimitsSupported: true } : {}),
             ...(Array.isArray(input.memberMachineIds) && !boundaries.memberEligibilityUnavailable ? { memberEligibility: boundaries.memberEligibility
                 ?? input.memberMachineIds.map((machineId) => ({ machineId, eligible: true })) } : {}),
         });
@@ -378,6 +380,7 @@ describe('MachinePoolEditorScreen', () => {
         boundaries.presets = [];
         boundaries.memberEligibility = null;
         boundaries.memberEligibilityUnavailable = false;
+        boundaries.loadLimitsSupported = false;
         boundaries.machineStatus = 'idle';
         boundaries.create.mockReset();
         boundaries.update.mockReset();
@@ -585,6 +588,90 @@ describe('MachinePoolEditorScreen', () => {
         expect(screen.findByTestId('settings.machinePools.editor.save')?.props.disabled).toBe(true);
         await act(async () => screen.changeTextByTestId('settings.machinePools.editor.name', 'Development 2'));
         expect(screen.findByTestId('settings.machinePools.editor.save')?.props.disabled).toBe(false);
+    });
+
+    describe('busy limits', () => {
+        const CPU = 'settings.machinePools.editor.maximumCpuBusyPercent';
+        const MEMORY = 'settings.machinePools.editor.minimumFreeMemoryPercent';
+        const SAVE = 'settings.machinePools.editor.save';
+        const poolId = twoTierPool(1).pool.id;
+        const openPool = async (pool: MachinePoolViewV1) => {
+            boundaries.pools = [pool];
+            await act(async () => publishBoundaryState());
+            await act(async () => { await invalidateMachinePoolProjection(boundaries.serverId); });
+            const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
+            const screen = await renderScreen(<MachinePoolEditorScreen serverId={boundaries.serverId} poolId={poolId} />);
+            await vi.waitFor(() => expect(screen.findByTestId('settings.machinePools.editor.name')?.props.value).toBe('Development'));
+            return screen;
+        };
+
+        it('saves the limit that was set, shows it again and clears it', async () => {
+            boundaries.loadLimitsSupported = true;
+            boundaries.update.mockImplementation(async (_serverId, input) => {
+                const { maximumCpuBusyPercent } = input;
+                const saved = twoTierPool(2);
+                return { ...saved, pool: { ...saved.pool, ...(typeof maximumCpuBusyPercent === 'number' ? { maximumCpuBusyPercent } : {}) } };
+            });
+            const first = await openPool(twoTierPool(1));
+            expect(first.findByTestId(CPU)?.props.value).toBe('');
+            await act(async () => first.changeTextByTestId(CPU, '80'));
+            await first.pressByTestIdAsync(SAVE);
+            await vi.waitFor(() => expect(boundaries.update).toHaveBeenCalledOnce());
+            expect(boundaries.update.mock.calls[0]?.[1]).toMatchObject({ maximumCpuBusyPercent: 80 });
+            expect(boundaries.update.mock.calls[0]?.[1]).not.toHaveProperty('minimumFreeMemoryPercent');
+            await first.unmount();
+
+            const saved = twoTierPool(2);
+            const second = await openPool({ ...saved, pool: { ...saved.pool, maximumCpuBusyPercent: 80, minimumFreeMemoryPercent: 10 } });
+            expect(second.findByTestId(CPU)?.props.value).toBe('80');
+            expect(second.findByTestId(MEMORY)?.props.value).toBe('10');
+            await act(async () => second.changeTextByTestId(CPU, ''));
+            await second.pressByTestIdAsync(SAVE);
+            await vi.waitFor(() => expect(boundaries.update).toHaveBeenCalledTimes(2));
+            expect(boundaries.update.mock.calls[1]?.[1]).toMatchObject({ maximumCpuBusyPercent: null });
+            expect(boundaries.update.mock.calls[1]?.[1]).not.toHaveProperty('minimumFreeMemoryPercent');
+        });
+
+        it('sends a new pool only the limit that was filled in', async () => {
+            boundaries.loadLimitsSupported = true;
+            boundaries.create.mockResolvedValue(twoTierPool(1));
+            await act(async () => { await invalidateMachinePoolProjection(boundaries.serverId); });
+            const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
+            const screen = await renderScreen(<MachinePoolEditorScreen serverId={boundaries.serverId} />);
+            await vi.waitFor(() => expect(screen.findByTestId(MEMORY)).not.toBeNull());
+            await act(async () => screen.changeTextByTestId('settings.machinePools.editor.name', 'Build farm'));
+            await act(async () => screen.changeTextByTestId(MEMORY, '15'));
+            await screen.pressByTestIdAsync(SAVE);
+            await vi.waitFor(() => expect(boundaries.create).toHaveBeenCalledOnce());
+            expect(boundaries.create.mock.calls[0]?.[1]).toMatchObject({ minimumFreeMemoryPercent: 15 });
+            expect(boundaries.create.mock.calls[0]?.[1]).not.toHaveProperty('maximumCpuBusyPercent');
+        });
+
+        it('refuses a limit outside 1 to 100 at its field and holds Save until it is right', async () => {
+            boundaries.loadLimitsSupported = true;
+            const screen = await openPool(twoTierPool(1));
+            for (const wrong of ['0', '101', '12.5', 'abc']) {
+                await act(async () => screen.changeTextByTestId(MEMORY, wrong));
+                expect(screen.findByTestId(`${MEMORY}.error`)).not.toBeNull();
+                expect(screen.findByTestId(`${CPU}.error`)).toBeNull();
+                expect(screen.findByTestId(SAVE)?.props.disabled).toBe(true);
+            }
+            await act(async () => screen.changeTextByTestId(MEMORY, '100'));
+            expect(screen.findByTestId(`${MEMORY}.error`)).toBeNull();
+            expect(screen.findByTestId(SAVE)?.props.disabled).toBe(false);
+        });
+
+        it('offers no limits on a Home that cannot save them, and leaves them out', async () => {
+            boundaries.update.mockResolvedValue(twoTierPool(2));
+            const screen = await openPool(twoTierPool(1));
+            expect(screen.findByTestId(CPU)).toBeNull();
+            expect(screen.findByTestId(MEMORY)).toBeNull();
+            await act(async () => screen.changeTextByTestId('settings.machinePools.editor.name', 'Development 2'));
+            await screen.pressByTestIdAsync(SAVE);
+            await vi.waitFor(() => expect(boundaries.update).toHaveBeenCalledOnce());
+            expect(boundaries.update.mock.calls[0]?.[1]).not.toHaveProperty('maximumCpuBusyPercent');
+            expect(boundaries.update.mock.calls[0]?.[1]).not.toHaveProperty('minimumFreeMemoryPercent');
+        });
     });
 
     it('adds machines into the tier whose Add row was used', async () => {
