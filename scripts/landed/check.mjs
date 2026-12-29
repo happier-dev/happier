@@ -51,8 +51,9 @@ const TEST_PLACES = 6; // runs at the same time with the ordinary tests of a rou
 const TESTS_AT_ONCE = 20; // files in one run of Vitest, with two processes: the workers have other work
 const INTEGRATION_AT_ONCE = 5; // one such file can take nine minutes
 // Each kind has a loop of its own, so that one that waits long for its place, such as Docker, holds up no other. How many
-// files a round of it takes: new ones, a quarter of them the oldest, and repeated ones.
-const KINDS = { ordinary: [160, 60], integration: [12, 3], core: [4, 1], agents: [4, 1], stress: [2, 1], database: [4, 1], large: [2, 3] };
+// files a round of it takes: new ones, a quarter of them the oldest, and repeated ones. An ordinary run gets about a hundred
+// of them: it waits behind everybody, and with 40 each the round then waited for its last run with four places empty.
+const KINDS = { ordinary: [480, 120], integration: [12, 3], core: [4, 1], agents: [4, 1], stress: [2, 1], database: [4, 1], large: [2, 3] };
 
 /** Runs a shell command and returns its output, also when it fails. The two streams come mixed, but only in whole lines. */
 function sh(command, { cwd = root, env, minutes = 15, onLine, signal } = {}) {

@@ -932,7 +932,7 @@ test('a round takes the tests of Runs, the last landed files and some of the old
   write('apps/ui/vitest.config.ts', 'export default {};\n');
   write(run, "import { it } from 'vitest';\nit('is there', () => {});\n");
   commit('test: add one of Runs', 'THREE');
-  add('early', 119);
+  add('early', 439);
   commit('test: add many', 'FOUR');
   add('late', 3);
   commit('test: add three', 'FIVE');
@@ -941,14 +941,14 @@ test('a round takes the tests of Runs, the last landed files and some of the old
   assert.ok(late.every(file => first.ran[file] === first.sha), 'the last landing is not behind the others');
   assert.ok(first.ran['packages/a/src/first9.test.ts'], 'the one that waits longest has its turn');
   assert.ok(first.ran[run], 'a changed test of Runs does not wait for its turn');
-  assert.equal(Object.keys(first.ran).length, 160);
+  assert.equal(Object.keys(first.ran).length, 480);
   assert.match(first.page, /not run: tests: 8 edited test files wait for their turn, [^\n]*; the oldest landed \d{4}-[^\n]* UTC/u);
   assert.match(untried(first), /^8 edited test files /u);
   // What a restart reads is what the follower wrote.
   const kept = JSON.parse(JSON.stringify(entry));
   for (const key of Object.keys(entry)) delete entry[key];
   Object.assign(entry, kept);
-  assert.equal(Object.keys((await tests()).ran).length, 168);
+  assert.equal(Object.keys((await tests()).ran).length, 488);
 });
 
 test('ordinary tests that a time limit cut off get a run of their own with more time', async t => {
