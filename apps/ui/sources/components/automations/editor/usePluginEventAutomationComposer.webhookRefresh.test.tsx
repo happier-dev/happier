@@ -72,6 +72,7 @@ const endpointReadPath = getActionSpec('plugin.webhook.endpoint.read').serverTra
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 let restoreActionLoader: (() => void) | null = null;
 const editorProjectionReads: string[] = [];
+const offlineEditorWatchers = new Set<string>();
 let setupEvent: DaemonContributionRegistryProjectionAutomationEligibleEventV1 | null = null;
 
 // The machine RPC transport is a process boundary; catalog/cache/hook/editor logic stays real.
@@ -85,6 +86,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
             return { ok: false, code: 'method_not_found' };
         }
         editorProjectionReads.push(request.machineId);
+        if (offlineEditorWatchers.has(request.machineId)) return { ok: false, code: 'machine_offline' };
         const watcherEvent = watcherEvents.get(request.machineId);
         if (watcherEvent) return { protocolVersion: 1, projection: setupProjection(watcherEvent), automationEligibleEvents: [watcherEvent] };
         return { protocolVersion: 1, projection: setupEvent ? setupProjection(setupEvent) : PluginProjectionV2Schema.parse({ v: 2, generation: 0 }),
@@ -861,6 +863,7 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
     beforeEach(async () => {
         editorProjectionReads.length = 0;
         watcherEvents.clear();
+        offlineEditorWatchers.clear();
         setupEvent = null;
         await harness.reset();
         await loadSyncSingletonForTests();
@@ -1243,7 +1246,7 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         expect(endpointReads()).toHaveLength(0);
     });
 
-    it.each([true, false])('opens the selected Machine catalog for an ordinary saved Event (compatible=%s)', async (compatible) => {
+    it.each([[true, false], [false, false], [true, true]] as const)('opens the selected Machine catalog for an ordinary saved Event (compatible=%s, predecessor offline=%s)', async (compatible, predecessorOffline) => {
         const { PluginEventAutomationEditor, InlinePluginEventEditor } = await import('./PluginEventAutomationEditor');
         const { replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
         const { sync } = await import('@/sync/sync');
@@ -1286,6 +1289,7 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
             setupAction: { ...eventA.setupAction, occurrenceId: 'github-generation-b' },
         };
         watcherEvents.set(WATCHER_MACHINE_ID, eventA);
+        if (predecessorOffline) offlineEditorWatchers.add(WATCHER_MACHINE_ID);
         watcherEvents.set(secondMachineId, eventB);
         const seed: PluginEventAutomationEditSeed = {
             ...editSeed(eventA), observation: { kind: 'checkpointedPull',
@@ -1313,12 +1317,18 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
                 onComplete={value => completed.push({ ...value, enabled: seed.enabled })} onCancel={() => {}} />
         </> });
         const model = () => hook.tree.root.findByType(InlinePluginEventEditor).props.model as ReturnType<typeof usePluginEventAutomationComposer>;
-        await waitForHomeGovernance(() => expect({
-            reads: editorProjectionReads, catalog: model().eventCatalogStatus,
-            event: model().selectedEvent?.event.occurrenceId, setup: model().sourceStatus, failure: model().sourceFailure,
-        }).toEqual({ reads: expect.arrayContaining([WATCHER_MACHINE_ID]), catalog: 'ready',
-            event: eventA.event.occurrenceId, setup: 'configured', failure: null }));
-        expect(model().createDraft).not.toBeNull();
+        if (predecessorOffline) {
+            await waitForHomeGovernance(() => expect(model().eventCatalogStatus).toBe('unavailable'));
+            expect(hook.tree.root.findAllByProps({ testID: 'automation-event-watcher-picker' }).length).toBeGreaterThan(0);
+            expect(model().createDraft).toBeNull();
+        } else {
+            await waitForHomeGovernance(() => expect({
+                reads: editorProjectionReads, catalog: model().eventCatalogStatus,
+                event: model().selectedEvent?.event.occurrenceId, setup: model().sourceStatus, failure: model().sourceFailure,
+            }).toEqual({ reads: expect.arrayContaining([WATCHER_MACHINE_ID]), catalog: 'ready',
+                event: eventA.event.occurrenceId, setup: 'configured', failure: null }));
+            expect(model().createDraft).not.toBeNull();
+        }
         const candidate = model().watcherCandidates.find(value =>
             getPluginMachineExecutionOriginRef(getPluginExecutionOriginCandidateOrigin(value)).machineId === secondMachineId);
         expect(candidate).toBeDefined();

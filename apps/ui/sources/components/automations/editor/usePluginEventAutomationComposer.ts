@@ -354,8 +354,9 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     const initialEditSeed = params.initialEditSeed ?? null;
     const initialSetupSeed = params.newSourceSetup?.seed ?? params.initialSetupSeed;
     const movingSavedSource = params.savedSourceSetup?.chooseWatcher === true;
+    const canChooseSavedWatcher = initialEditSeed !== null && initialEditSeed.observation.kind !== 'durablePush' && !params.savedSourceSetup;
     const initialEventRef = params.initialEventRef ?? initialSetupSeed?.eventRef
-        ?? (movingSavedSource ? initialEditSeed?.eventRef : null) ?? null;
+        ?? (movingSavedSource || canChooseSavedWatcher ? initialEditSeed?.eventRef : null) ?? null;
     const [selectedEvent, setSelectedEvent] = React.useState<DaemonContributionRegistryProjectionAutomationEligibleEventV1 | null>(null);
     const setupEventRef = selectedEvent?.event.identity ?? initialEventRef;
     const serviceCheckSubject = React.useMemo(() => setupEventRef && initialSetupSeed
@@ -1002,8 +1003,12 @@ export function usePluginEventAutomationComposer(params: Readonly<{
                 })()
             )) ?? null
             : null;
+        const chosenWatcher = canChooseSavedWatcher ? selectedWatcherOrigin : null;
+        if (chosenWatcher && getPluginMachineExecutionOriginRef(chosenWatcher).machineId !== params.machineId) return;
+        // A chosen replacement must admit the saved Event and run setup on its own Machine.
+        const replacingWatcher = chosenWatcher !== null && watcher === null;
         const watcherOrigin = movingSavedSource
-            ? selectedMoveOrigin : watcher ? getPluginExecutionOriginCandidateOrigin(watcher) : null;
+            ? selectedMoveOrigin : chosenWatcher ?? (watcher ? getPluginExecutionOriginCandidateOrigin(watcher) : null);
         const authoringDraft = event && watcherOrigin
             ? createPluginEventAutomationAuthoringDraft({
                 eligibleEvent: event,
@@ -1029,7 +1034,8 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         // watcher projection. Keep the transient seed retryable until both
         // canonical owners agree, rather than consuming it on a temporary
         // catalog gap.
-        if (!authoringDraft || !event || !watcherOrigin) {
+        if (!authoringDraft || !event || !watcherOrigin
+            || (replacingWatcher && !resolvePluginEventAutomationObserverMaterialization(event, watcherOrigin))) {
             setConfiguredSetup(null);
             setSourceStatus('unavailable');
             setSourceFailure(null);
@@ -1047,6 +1053,14 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         );
         setObservationTransportState(seedObservation.kind);
         setWebhookEndpoint(seededWebhookBinding?.endpoint ?? null);
+        if (replacingWatcher) {
+            setConfiguredSetup(null);
+            setSourceStatus('idle');
+            setSourceFailure(null);
+            appliedEditSeedKeyRef.current = editSeedKey;
+            advanceRevision();
+            return;
+        }
         setConfiguredSetup(Object.freeze({
             draft: authoringDraft,
             // `createDraft` always replaces this with the current
@@ -1069,7 +1083,10 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         eligibleEvents,
         initialEditSeed,
         movingSavedSource,
+        canChooseSavedWatcher,
+        params.machineId,
         params.onEditSeedApplied,
+        selectedWatcherOrigin,
         selectedMoveOrigin,
         seededWebhookBinding,
         watcherCandidates,
@@ -1392,7 +1409,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         catalogServerId: params.serverId,
         selectedEvent,
         hasCurrentSetupEvent: currentSetupEvent !== null,
-        pendingEventRef: !selectedEvent && (!initialEditSeed || movingSavedSource) && initialEventPluginId && initialEventLocalId
+        pendingEventRef: !selectedEvent && (!initialEditSeed || movingSavedSource || canChooseSavedWatcher) && initialEventPluginId && initialEventLocalId
             && accountLifetime?.isCurrent() === true
             ? { pluginId: initialEventPluginId, localId: initialEventLocalId } : null,
         selectEvent: chooseEvent,
@@ -1485,6 +1502,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         initialEventLocalId,
         initialEventPluginId,
         movingSavedSource,
+        canChooseSavedWatcher,
         selectedWatcherOrigin,
         sourceDisplayLabel,
         sourceInstanceId,
