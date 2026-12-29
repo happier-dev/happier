@@ -18,7 +18,8 @@ vi.mock('@/configuration', async importOriginal => ({ ...await importOriginal<ty
     ...(await importOriginal<typeof import('@/configuration')>()).configuration,
     get happyHomeDir() { return boundary.home; },
     set happyHomeDir(value: string) { boundary.home = value; },
-    get logsDir() { return join(boundary.home, 'logs'); },
+    // Read while modules still load, before the path import is ready.
+    get logsDir() { return `${boundary.home}/logs`; },
 } }));
 // The daemon listener is an OS boundary; installed ingress and Action execution stay real.
 vi.mock('@/daemon/controlServer', () => ({ startDaemonControlServer: async () => ({ port: 44322, stop: async () => {} }) }));
