@@ -267,6 +267,8 @@ export type SessionTranscriptsActionResultById = {
                 agentPresentation?: undefined | {
                     agentId: string;
                     label?: string | undefined;
+                    modelId?: string | undefined;
+                    permissionMode?: 'acceptEdits' | 'bypassPermissions' | 'default' | 'plan' | 'read-only' | 'safe-yolo' | 'yolo' | undefined;
                 };
                 modelChoiceByOwner?: true | undefined;
                 externalSessionOperationPresentationV1?: undefined | ActionDtoShape_679bc43f11196ece;
