@@ -1,3 +1,4 @@
+import type { ExternalActionExecutionAuthorizationBindingV1 } from '../actions/externalActionApi.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/sessionSpawnNewActionIdV1.js';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '../machines/managed/acquireActionIdV1.js';
@@ -72,6 +73,15 @@ function isSessionTeamKeyDelivery(binding: Readonly<{ managedAdmission?: Readonl
   const input = binding.managedAdmission.input;
   const release = typeof input === 'object' && input !== null && 'operation' in input && input.operation === 'release';
   return release || binding.nativeCredentialSpawnChild !== undefined;
+}
+
+export function isRestrictedWorkflowStartBindingV1(binding: ExternalActionExecutionAuthorizationBindingV1):
+  binding is ExternalActionExecutionAuthorizationBindingV1 & {
+    restrictedWorkflowStart: true;
+    accountEncryptionMode: 'plain' | 'e2ee';
+    workflowRequesterConfirmation: NonNullable<ExternalActionExecutionAuthorizationBindingV1['workflowRequesterConfirmation']>;
+  } {
+  return binding.restrictedWorkflowStart === true;
 }
 
 /** Signed scoped codecs carry only installation-specific Action material. */

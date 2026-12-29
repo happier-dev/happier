@@ -1,6 +1,7 @@
 import { readAuthTokenProvenance, RestrictedMachineCredentialScopeV1Schema, type RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
 import { REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { isRestrictedWorkflowStartBindingV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isRestrictedWorkflowStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { startsWithoutRequesterAccountKeyV1 } from '@happier-dev/protocol/sessions/creation/enrolledWorkflowRunStepV1';
 
 import { decodeJwtPayload, readAccountSignInIdFromToken } from '@/cloud/decodeJwtPayload';

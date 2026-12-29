@@ -1918,14 +1918,7 @@ export function startsEncryptedForeignRunV1(binding: Readonly<{ actionId: string
   return binding.fullRequesterStart === true && binding.accountEncryptionMode === 'e2ee' && isBackgroundRunRequestV1(binding.actionId);
 }
 
-export function isRestrictedWorkflowStartBindingV1(binding: ExternalActionExecutionAuthorizationBindingV1):
-  binding is ExternalActionExecutionAuthorizationBindingV1 & {
-    restrictedWorkflowStart: true;
-    accountEncryptionMode: 'plain' | 'e2ee';
-    workflowRequesterConfirmation: z.infer<typeof WorkflowRequesterConfirmationV1Schema>;
-  } {
-  return binding.restrictedWorkflowStart === true;
-}
+export { isRestrictedWorkflowStartBindingV1 } from '../auth/restrictedMachineCredentialScope.js';
 
 /** Home stamps `restrictedTarget` for Restricted access or a Restricted installation. */
 export function readAdmittedRequesterAccessClassV1(binding: Readonly<{ restrictedTarget?: true }>): 'full' | 'restricted' {
