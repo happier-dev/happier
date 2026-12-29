@@ -84,6 +84,41 @@ it('offers a retry when a cold library read fails, then shows the checklist', as
   }
 });
 
+it('keeps the checklist and offers Retry when the saved Skill source returns a 503', async () => {
+  const { invalidatePromptLibraryCatalogProjection } = await import('@/sync/engine/settings/promptLibraryCatalogEngine');
+  const route = '/v1/account/entity-rows/prompt-library';
+  let unavailable = false;
+  let failedReads = 0;
+  const home = await createSeededSkillsHome('https://skills-choose-unavailable.test', {
+    skills: [{ id: 'pdf' }],
+    handleRequest: async path => {
+      if (unavailable && (path === route || path.startsWith(`${route}?`) || path === `${route}/skill-rules`)) {
+        failedReads++;
+        return Response.json({ error: 'unavailable' }, { status: 503 });
+      }
+      return null;
+    },
+  });
+  capabilityDismissalState.remove('skillsFirstRunDecidedAt');
+  try {
+    const screen = await renderScreen(<SkillsChooseScreen />);
+    await vi.waitFor(() => expect(screen.findByTestId('skills.choose.pdf')).not.toBeNull());
+    unavailable = true;
+    await act(async () => invalidatePromptLibraryCatalogProjection(home.storage.getState().settingsScope!));
+
+    expect(failedReads).toBeGreaterThan(0);
+    await vi.waitFor(() => expect(screen.findByTestId('skills.choose.loadFailed-action')).not.toBeNull());
+    expect(screen.findByTestId('skills.choose.pdf')).not.toBeNull();
+    unavailable = false;
+    await screen.pressByTestIdAsync('skills.choose.loadFailed-action');
+    await vi.waitFor(() => expect(screen.findByTestId('skills.choose.loadFailed-action')).toBeNull());
+    expect(screen.findByTestId('skills.choose.pdf')).not.toBeNull();
+  } finally {
+    await standardCleanup();
+    await home.dispose();
+  }
+});
+
 it('ranks used skills first and pre-ticks them, then Turn on writes Everywhere for exactly the ticked ones and lands home', async () => {
   const home = await chooseHome('https://skills-choose-turn-on.test');
   const receipt = createDeferred<void>();

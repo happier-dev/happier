@@ -14,6 +14,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { useSkillsLibrary, type SkillsLibrary } from '@/sync/domains/skills/useSkillsLibrary';
@@ -103,8 +104,16 @@ export const SkillsChoosePage = React.memo(function SkillsChoosePage(
               : t('capabilities.skillsUpdates.choose.purposeIdle')
           }
         />
+        {library.status === 'unavailable' && firstRun.eligible ? (
+          <SurfaceFreshnessLine
+            testID="skills.choose.loadFailed"
+            tone="warning"
+            reason={t('capabilities.skills.loadFailed')}
+            action={{ label: t('common.retry'), onPress: library.retry }}
+          />
+        ) : null}
         {library.status === 'loading' &&
-        library.items.length === 0 ? null : library.status === 'unavailable' && library.items.length === 0 ? (
+        library.items.length === 0 ? null : library.status === 'unavailable' && !firstRun.eligible ? (
           <SurfaceStateCard
             testID="skills.choose.loadFailed"
             size="page"
@@ -228,7 +237,7 @@ export const SkillsChoosePage = React.memo(function SkillsChoosePage(
             title={t('capabilities.skillsUpdates.choose.turnOn', {
               count: firstRun.selectedCount,
             })}
-            disabled={firstRun.selectedCount === 0 || firstRun.pending}
+            disabled={firstRun.selectedCount === 0 || firstRun.pending || library.status === 'unavailable'}
             loading={firstRun.pending}
             onPress={() => void turnOn()}
           />
