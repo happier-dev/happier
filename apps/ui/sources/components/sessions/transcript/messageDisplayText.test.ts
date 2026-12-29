@@ -123,6 +123,27 @@ describe('resolveTranscriptMessageDisplayText', () => {
         expect(resolveTranscriptMessageDisplayText(agent({ ...message, isThinking: true })).text).toBe(message.text);
     });
 
+    it.each(['Model', 'Variant'])('shows recovery for an OpenCode %s route refusal', unavailable => {
+        const route = 'happier_test/fixture';
+        const raw = `${unavailable} unavailable: ${route}`;
+        const normalized = normalizeRawMessage('route-refusal', 'route-refusal', 100, {
+            role: 'agent', content: { type: 'acp', agentId: 'opencode', data: { type: 'message', message: raw } },
+            meta: { source: 'runtime', runtimeIssueV1: {
+                v: 1, scope: 'primary_session', status: 'failed', code: 'opencode_provider_session_error',
+                source: 'agent_session_error', occurredAt: 100, agentId: 'opencode', sanitizedPreview: raw,
+                failureCause: { phase: 'turn', failureReason: 'model_selection_invalid',
+                    providerErrorCode: 'provider.no-route', providerErrorMessage: raw, retryable: false },
+            } },
+        });
+        const message = agent({ meta: normalized?.meta, text: raw });
+        const issue = presentSessionRuntimeIssue(readRuntimeIssueMessageMeta(message.meta));
+        const text = resolveTranscriptMessageDisplayText(message).text;
+        expect(issue.recoveryAction).toBe('choose_model');
+        expect(issue.details).toContain(raw);
+        expect(text).not.toContain(route);
+        expect(text).toMatch(/check OpenCode/i);
+    });
+
     it('words a refused model change by its transition status; the Agent\'s raw refusal waits in Details', () => {
         // Stored-issue vector from QA-MATRIX CONT4 CP1 (UNSEEN-COORD-B2-SESSION-1117 row 4): a custom ACP Agent refused
         // the model switch; the host recorded the transition status as the code and the Agent's words as the preview.

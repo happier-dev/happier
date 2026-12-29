@@ -10537,6 +10537,7 @@ localTailscale: {
       providerCreditRequired: "プロバイダーが請求上の理由で拒否しました。プロバイダーで残高を追加するか、別のモデルを選んでください。",
       providerCreditExhausted: "このアカウントのクレジットは使い切られました。",
       providerCreditRecovery: "クレジットを追加してセッションを再開するか、別のアカウントを使用してください。",
+      openCodeRouteUnavailable: "OpenCode はこのモデルまたは推論レベルを使用できませんでした。別のモデルや推論レベルを選ぶか、OpenCode のプロバイダー設定を確認してください。",
       providerPlanEnded: "プロバイダーのプランが終了していないか、支払いが遅れていないかを確認してください。",
       freeModelsLimit: ({ agent }: { agent: string }) => `無料モデルの利用上限に達しました。続けるには、「設定 → エージェント」で${agent}にサインインするかキーを追加するか、別のモデルを選んでください。`,
       providerRefused: "プロバイダーがこのリクエストを拒否しました。プランと地域で許可されている内容を確認するか、別のモデルを選んでください。",

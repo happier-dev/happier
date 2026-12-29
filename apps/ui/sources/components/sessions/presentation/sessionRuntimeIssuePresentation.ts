@@ -947,7 +947,10 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         ? issue.failureCause?.failureReason : null;
     const rejectedTurnModel = issue?.failureCause?.phase === 'turn'
         && issue.failureCause.failureReason === 'model_selection_invalid';
-    const turnModelUnavailable = rejectedTurnModel ? t('session.startFailure.modelUnavailable') : null;
+    const turnModelUnavailable = rejectedTurnModel
+        ? t(issue.failureCause.providerErrorCode === 'provider.no-route'
+            ? 'session.runtimeFailure.openCodeRouteUnavailable' : 'session.startFailure.modelUnavailable')
+        : null;
     const recoveryAction = rejectedTurnModel || providerRecovery === 'choose_model' || providerRecovery === 'review_compatibility'
         || (issue && PROVIDER_REFUSAL_RECOVERIES[issue.code] === 'choose_model')
         || issue?.code === 'team_credential_model_selection_required'
@@ -1012,7 +1015,8 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     // A usage limit is said as the limit itself; the provider's advice stays in Details.
     const usageLimited = isUsageLimitedRuntimeIssue(issue);
     const summary = issue ? (recoveryAction === 'choose_model' && issue.source !== 'team_credential'
-        && issue.code !== 'agent_startup_model_reconciliation_failed' ? t('session.startFailure.modelUnavailable') : null)
+        && issue.code !== 'agent_startup_model_reconciliation_failed'
+        ? turnModelUnavailable ?? t('session.startFailure.modelUnavailable') : null)
         ?? transitionTitle ?? localized ?? inputRefusal ?? (usageLimited ? t('session.usageLimitRecovery.banner.title') : null)
         ?? t('errors.agentStoppedWithError') : null;
     const rawText = context?.failureText

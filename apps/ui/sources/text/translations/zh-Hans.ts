@@ -9917,6 +9917,7 @@ export const zhHans: TranslationStructure = {
       providerCreditRequired: "提供商因账单问题拒绝了此请求。请在提供商处充值，或选择其他模型。",
       providerCreditExhausted: "此账号的额度已用完。",
       providerCreditRecovery: "充值后继续会话，或使用其他账号。",
+      openCodeRouteUnavailable: "OpenCode 无法使用此模型或推理级别。请选择其他模型或推理级别，或检查 OpenCode 的提供商设置。",
       providerPlanEnded: "请检查你在提供商处的套餐是否已结束，或是否有逾期付款。",
       freeModelsLimit: ({ agent }: { agent: string }) => `免费模型已达到使用上限。要继续，请在“设置 → 代理”中为 ${agent} 登录或添加密钥，或选择其他模型。`,
       providerRefused: "提供商拒绝了此请求。请查看你的套餐和地区在该处允许的内容，或选择其他模型。",
