@@ -2,6 +2,7 @@ import { HomeSettingsProjectionV1Schema, composeServerConfigRegistry, defineServ
 import { describe, expect, it } from 'vitest';
 import { join } from 'node:path';
 
+import { DEFAULT_PRESENCE_STREAM_MAX_LEN } from '@/config/presence';
 import { SERVER_CONFIG_REGISTRY } from '@/config/serverConfigRegistry';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { resolveDefaultAuthOffboardingEnabled } from '@/app/auth/authPolicy';
@@ -213,6 +214,20 @@ describe('projectHomeSettings', () => {
         expect(row).toMatchObject({ value: 'local', source: 'deployment', fixed: true, declaration: { default: 's3' }, applied: { value: 'local', pending: false } });
         const pending = projectHomeSettings({ env: { HAPPIER_SERVER_FLAVOR: 'full' }, persisted: { HAPPIER_FILES_BACKEND: 'local' }, persistedSecretKeys: [], startup: buildStartupHomeEnv({ env: { HAPPIER_SERVER_FLAVOR: 'full' }, stored: { values: {}, secrets: {} }, registry: SERVER_CONFIG_REGISTRY, now: new Date(0) }) }).find((entry) => entry.key === 'HAPPIER_FILES_BACKEND');
         expect(pending).toMatchObject({ value: 'local', source: 'home', declaration: { default: 's3' }, applied: { value: 's3', pending: true } });
+    });
+
+    it.each([
+        { env: {}, value: DEFAULT_PRESENCE_STREAM_MAX_LEN, source: 'default' },
+        { env: { HAPPY_PRESENCE_STREAM_MAXLEN: '1e3' }, value: 1000, source: 'deployment' },
+        { env: { HAPPIER_PRESENCE_STREAM_MAXLEN: '1200oops' }, value: DEFAULT_PRESENCE_STREAM_MAX_LEN, source: 'deployment' },
+        { env: { HAPPIER_PRESENCE_STREAM_MAXLEN: '0' }, value: 0, source: 'deployment' },
+    ])('projects the presence stream limit in use for $env', ({ env, value, source }) => {
+        const startup = buildStartupHomeEnv({ env, stored: { values: {}, secrets: {} }, registry: SERVER_CONFIG_REGISTRY, now: new Date(0) });
+        const rows = projectHomeSettings({ env, persisted: {}, persistedSecretKeys: [], startup });
+        expect(rows.find((row) => row.key === SERVER_CONFIG.HAPPIER_PRESENCE_STREAM_MAXLEN.key)).toMatchObject({
+            value, source, declaration: { default: DEFAULT_PRESENCE_STREAM_MAX_LEN },
+            applied: { value, pending: false },
+        });
     });
 
     it('keeps a malformed explicit socket adapter on the startup fallback instead of enabling the legacy flag', () => {
