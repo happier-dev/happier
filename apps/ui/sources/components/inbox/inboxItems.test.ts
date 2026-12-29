@@ -655,8 +655,12 @@ describe('one Inbox row projection', () => {
         { cause: 'provider_sign_in', target: { kind: 'machine', id: 'computer' },
             reconnect: { kind: 'managed_machine', id: 'provider-recovery' },
             route: '/settings/machines/managed/provider-recovery?serverId=sending-home' },
-        { cause: 'unmatched_provider_resource', target: { kind: 'provider', provider: knownProvider.contribution },
-            route: '/machines?serverId=sending-home', title: `${knownProvider.descriptor.title} has a computer that is missing from this Home` },
+        { cause: 'unmatched_provider_resource', target: { kind: 'provider', provider: knownProvider.contribution,
+            serverId: 'sending-home', providerId: 'provider/id', teamId: 'group/id' },
+            route: '/settings/teams/sending-home/group%2Fid/compute/provider%2Fid' },
+        { cause: 'unmatched_provider_resource', target: { kind: 'provider', provider: knownProvider.contribution,
+            serverId: 'sending-home', providerId: 'provider/id' },
+            route: '/settings/home/sending-home/compute', title: `${knownProvider.descriptor.title} has a computer that is missing from this Home` },
     ] as const)('opens the destination for $cause', ({ route, ...specimen }) => {
         const { title, ...source } = specimen as typeof specimen & { title?: string };
         const artifact = createAccountNoticeArtifactFixture({ sourceServerId: 'sending-home', header: {

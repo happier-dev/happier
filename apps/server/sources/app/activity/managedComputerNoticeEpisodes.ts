@@ -60,11 +60,15 @@ export function reportUnmatchedProviderComputerNotice(input: Readonly<{
     recipientAccountId: string;
     connectionId: string;
     provider: PluginContributionIdentityV1;
+    serverId: string;
+    /** Only for a Team's own provider connection. */
+    teamId?: string;
     phase: Phase;
 }>): Promise<void> {
     return publishEpisode(input.recipientAccountId, {
         kind: 'host', topic: 'managed_computer', cause: 'unmatched_provider_resource',
-        target: { kind: 'provider', provider: input.provider },
+        target: { kind: 'provider', provider: input.provider, serverId: input.serverId, providerId: input.connectionId,
+            ...(input.teamId ? { teamId: input.teamId } : {}) },
     }, [input.connectionId], input.phase);
 }
 

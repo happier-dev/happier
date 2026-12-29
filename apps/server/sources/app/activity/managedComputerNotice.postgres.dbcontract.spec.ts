@@ -17,7 +17,7 @@ it('opens one private notice per recipient Account and connection until inventor
     const makeAccount = () => db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     const [recipient, second, unrelated] = await Promise.all([makeAccount(), makeAccount(), makeAccount()]);
     const provider = { pluginId: 'happier.machine.example', localId: 'example' };
-    const input = { recipientAccountId: recipient!.id, connectionId: 'private-provider-connection', provider };
+    const input = { recipientAccountId: recipient!.id, connectionId: 'provider-connection', provider, serverId: 'home', teamId: 'team' };
     const count = (accountId: string) => db.artifact.count({ where: { accountId } });
 
     await reportUnmatchedProviderComputerNotice({ ...input, phase: 'open' });
@@ -31,8 +31,7 @@ it('opens one private notice per recipient Account and connection until inventor
         field: 'header', mode: 'plain', content: artifact.header, dataEncryptionKey: artifact.dataEncryptionKey })!;
     const header = AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(bytes));
     expect(header.source).toEqual({ kind: 'host', topic: 'managed_computer', cause: 'unmatched_provider_resource',
-        target: { kind: 'provider', provider } });
-    expect(JSON.stringify(header)).not.toContain(input.connectionId);
+        target: { kind: 'provider', provider, serverId: 'home', providerId: 'provider-connection', teamId: 'team' } });
 
     await reportUnmatchedProviderComputerNotice({ ...input, phase: 'recovered' });
     await reportUnmatchedProviderComputerNotice({ ...input, phase: 'recovered' });

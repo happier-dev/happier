@@ -7,7 +7,7 @@ import { createMachineExecutionRunRoute, createWorkflowInvocationRoute, createWo
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
 import type { AccountNoticeArtifactHeaderV1, UsageNoticeArtifactHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { inboxNoticeFocusKeyV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
-import { machinePageHref, machinesIndexHref, machineVitalsNoticeHref } from '@/components/machines/page/machinePageHref';
+import { machinePageHref, machineVitalsNoticeHref } from '@/components/machines/page/machinePageHref';
 import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
 import { homeAdministrationCommunityReportPath, homeAdministrationComputePath, homeAdministrationComputeProviderPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
 import { teamComputeProviderPath, teamUsagePath, teamUsageSharingPath } from '@/components/settings/teams/teamsRoutes';
@@ -119,18 +119,19 @@ export function resolveInboxNoticeOwnPageRoute(notice?: InboxNoticePageSource | 
     }
     const source = notice?.kind === 'account_notice.v1' ? notice.source : undefined;
     if (serverId && source?.kind === 'host' && source.topic === 'managed_computer') {
-        if (source.cause === 'spending_limit') {
+        if (source.cause === 'spending_limit' || source.cause === 'unmatched_provider_resource') {
             const target = source.target;
             const computeServerId = resolveServerProfileScopeIdForIdentifier(target.serverId) || serverId;
-            if (target.period === 'day') return homeAdministrationComputePath(computeServerId);
+            if ('period' in target && target.period === 'day') return homeAdministrationComputePath(computeServerId);
             if (target.teamId) return teamComputeProviderPath({ serverId: computeServerId, teamId: target.teamId }, target.providerId);
-            return homeAdministrationComputeProviderPath(computeServerId, target.providerId);
+            // The Home's Compute page lists the left-over computer with its Delete.
+            return source.cause === 'unmatched_provider_resource' ? homeAdministrationComputePath(computeServerId)
+                : homeAdministrationComputeProviderPath(computeServerId, target.providerId);
         }
         const target = source.cause === 'provider_sign_in' ? source.reconnect : source.target;
         switch (target.kind) {
             case 'machine': return machinePageHref({ door: 'rail', target: { machineId: target.id, serverId } });
             case 'managed_machine': return INBOX_ITEM_DETAIL_REGISTRY.managed_machine.route({ kind: target.kind, id: target.id, serverId });
-            case 'provider': return `${machinesIndexHref('rail')}?serverId=${encodeURIComponent(serverId)}`;
         }
     }
     if (notice?.kind === 'account_notice.v1' && notice.homeCheck) return buildServiceCheckHref({ ...notice.homeCheck, serverId });

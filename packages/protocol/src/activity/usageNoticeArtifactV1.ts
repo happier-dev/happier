@@ -96,6 +96,7 @@ const ManagedComputerNoticeSourceV1Schema = lazyZodSchema(() => {
     z.strictObject({ ...identity, cause: z.literal('provider_sign_in'), target: computer, reconnect: managedMachine }),
     z.strictObject({ ...identity, cause: z.literal('unmatched_provider_resource'), target: z.strictObject({
       kind: z.literal('provider'), provider: asProtocolZod(PluginContributionIdentityV1Schema),
+      serverId: id, providerId: id, teamId: z.optional(id),
     }) }),
   ]);
 });
