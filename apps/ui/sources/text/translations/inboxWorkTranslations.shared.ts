@@ -76,6 +76,7 @@ export const en = {
         restartNotConfirmed: "This Home could not confirm the automatic restart.",
         missed_restart: ({ name }: { name: string | null }) => name ? `${name} didn’t come back after a restart` : "A computer didn’t come back after a restart",
         repeated_restarts: ({ name }: { name: string | null }) => name ? `${name} restarted too often` : "A computer restarted too often",
+        automatic_repair_completed: ({ name }: { name: string | null }) => name ? `${name} is back after an automatic repair` : "A computer is back after an automatic repair",
         restartNowAsks: "Automatic restarts now ask you first.",
         dailyLimitTitle: "Daily cloud limit reached",
         monthlyLimitTitle: "Monthly provider limit reached",

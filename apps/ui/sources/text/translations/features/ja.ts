@@ -11694,6 +11694,7 @@ const ja: typeof en = {
         restartNotConfirmed: "このホームは自動再起動を確認できませんでした。",
         missed_restart: ({ name }: { name: string | null }) => name ? `${name}が再起動後に復帰せず` : "再起動後に復帰しないコンピューター",
         repeated_restarts: ({ name }: { name: string | null }) => name ? `${name}の再起動回数が上限に到達` : "コンピューターの再起動回数が上限に到達",
+        automatic_repair_completed: ({ name }: { name: string | null }) => name ? `${name}が自動修復後に復帰` : "コンピューターが自動修復後に復帰",
         restartNowAsks: "自動再起動の前に確認するようになりました。",
         dailyLimitTitle: "クラウドの日次上限に到達",
         monthlyLimitTitle: "プロバイダーの月次上限に到達",

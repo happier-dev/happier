@@ -11748,6 +11748,7 @@ const de: typeof en = {
         restartNotConfirmed: "Dieses Zuhause konnte den automatischen Neustart nicht bestätigen.",
         missed_restart: ({ name }: { name: string | null }) => name ? `${name} nach Neustart offline` : "Computer nach Neustart offline",
         repeated_restarts: ({ name }: { name: string | null }) => name ? `${name} startete zu oft neu` : "Computer startete zu oft neu",
+        automatic_repair_completed: ({ name }: { name: string | null }) => name ? `${name} läuft nach automatischer Reparatur wieder` : "Ein Computer läuft nach automatischer Reparatur wieder",
         restartNowAsks: "Automatische Neustarts fragen jetzt erst nach.",
         dailyLimitTitle: "Cloud-Tageslimit erreicht",
         monthlyLimitTitle: "Anbieter-Monatslimit erreicht",

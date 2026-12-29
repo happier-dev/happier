@@ -11655,6 +11655,7 @@ const zhHant: typeof en = {
         restartNotConfirmed: "此家庭無法確認自動重新啟動。",
         missed_restart: ({ name }: { name: string | null }) => name ? `${name}重新啟動後未恢復` : "有一部電腦重新啟動後未恢復",
         repeated_restarts: ({ name }: { name: string | null }) => name ? `${name}重新啟動次數過多` : "有一部電腦重新啟動次數過多",
+        automatic_repair_completed: ({ name }: { name: string | null }) => name ? `${name}已在自動修復後恢復` : "有一部電腦已在自動修復後恢復",
         restartNowAsks: "現在自動重新啟動前會先徵求你的同意。",
         dailyLimitTitle: "已達雲端電腦每日限額",
         monthlyLimitTitle: "已達供應商每月限額",

@@ -445,7 +445,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
         const computerTitle = limitCopy ? t(`inbox.work.managedComputer.${limitCopy}Title`)
             : computer?.cause === 'stopped_files_delete'
                 ? t('cloudComputers.filesDeletedOn', { date: formatAsOfTime(computer.deleteAt) })
-                : computer && computer.cause !== 'automatic_repair_completed' ? t(`inbox.work.managedComputer.${computer.cause}`, { name: computer.target.kind === 'provider'
+                : computer ? t(`inbox.work.managedComputer.${computer.cause}`, { name: computer.target.kind === 'provider'
             ? describeManagedProvisionerKind(computer.target.provider)?.provider ?? null
             : input.managedComputerNoticeNames?.get(entry) ?? null }) : null;
         const computerContext = computer?.cause === 'stopped_files_delete'
@@ -462,7 +462,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
             ...(title ? { title } : {}),
             ...(budget ? { title: budget.title, context: budget.body, excerpt: budget.body } : {}),
             ...(computerContext ? { context: computerContext, excerpt: computerContext } : {}),
-            ...(computerContext || computer?.cause === 'repeated_restarts' ? { wrapNoticeCopy: true as const } : {}),
+            ...(computer ? { wrapNoticeCopy: true as const } : {}),
             ...(entry.expectedDuring ? { expectedDuring: entry.expectedDuring } : {}) });
     }
     if (input.discussions) {

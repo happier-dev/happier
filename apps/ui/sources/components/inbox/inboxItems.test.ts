@@ -694,16 +694,17 @@ describe('one Inbox row projection', () => {
         });
     });
 
-    it('shows an automatic repair return in Updates and links to the sending Home', () => {
-        const title = 'A computer came back after automatic repair';
+    it.each([['Workshop', 'Workshop is back after an automatic repair'], [null, 'A computer is back after an automatic repair']])
+    ('names the computer %s that an automatic repair brought back, in Updates, and links to the sending Home', (name, title) => {
         const artifact = createAccountNoticeArtifactFixture({ sourceServerId: 'sending-home', header: {
-            title, type: 'update', body: undefined, page: undefined, source: {
+            title: 'Stored title', type: 'update', body: undefined, page: undefined, source: {
                 kind: 'host', topic: 'managed_computer', cause: 'automatic_repair_completed', target: { kind: 'machine', id: 'computer' },
             },
         } });
-        const [row] = buildInboxItems({ ...emptyInput, accountServerId: 'focused-home',
-            notices: [{ artifact, header: artifact.header }] });
-        expect(row).toMatchObject({ title, pageRoute: '/machines/computer?serverId=sending-home' });
+        const entry = { artifact, header: artifact.header };
+        const [row] = buildInboxItems({ ...emptyInput, accountServerId: 'focused-home', notices: [entry],
+            managedComputerNoticeNames: new Map(name ? [[entry, name]] : []) });
+        expect(row).toMatchObject({ title, wrapNoticeCopy: true, pageRoute: '/machines/computer?serverId=sending-home' });
     });
 
     it('uses the named computer and its Home for repeated restart notices', () => {

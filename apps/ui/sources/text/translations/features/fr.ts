@@ -11772,6 +11772,7 @@ const fr: typeof en = {
         restartNotConfirmed: "Ce foyer n’a pas pu confirmer le redémarrage automatique.",
         missed_restart: ({ name }: { name: string | null }) => name ? `${name} absent après redémarrage` : "Ordinateur absent après redémarrage",
         repeated_restarts: ({ name }: { name: string | null }) => name ? `${name} a trop redémarré` : "Un ordinateur a trop redémarré",
+        automatic_repair_completed: ({ name }: { name: string | null }) => name ? `${name} est de retour après une réparation automatique` : "Un ordinateur est de retour après une réparation automatique",
         restartNowAsks: "Les redémarrages automatiques demandent désormais votre accord.",
         dailyLimitTitle: "Limite cloud du jour atteinte",
         monthlyLimitTitle: "Limite mensuelle atteinte",

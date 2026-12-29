@@ -11783,6 +11783,7 @@ const ru: typeof en = {
         restartNotConfirmed: "Этот Дом не смог подтвердить автоматическую перезагрузку.",
         missed_restart: ({ name }: { name: string | null }) => name ? `${name} не вернулся после перезапуска` : "Компьютер не вернулся после перезапуска",
         repeated_restarts: ({ name }: { name: string | null }) => name ? `${name} слишком часто перезапускался` : "Слишком много перезапусков",
+        automatic_repair_completed: ({ name }: { name: string | null }) => name ? `${name} снова работает после автоматического восстановления` : "Компьютер снова работает после автоматического восстановления",
         restartNowAsks: "Теперь для автоперезапуска нужно ваше согласие.",
         dailyLimitTitle: "Достигнут дневной лимит облака",
         monthlyLimitTitle: "Достигнут месячный лимит",

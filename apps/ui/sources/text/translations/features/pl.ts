@@ -11774,6 +11774,7 @@ const pl: typeof en = {
         restartNotConfirmed: "Ten Dom nie mógł potwierdzić automatycznego restartu.",
         missed_restart: ({ name }: { name: string | null }) => name ? `${name} offline po restarcie` : "Komputer offline po restarcie",
         repeated_restarts: ({ name }: { name: string | null }) => name ? `${name}: zbyt wiele restartów` : "Za wiele restartów komputera",
+        automatic_repair_completed: ({ name }: { name: string | null }) => name ? `${name} znów działa po automatycznej naprawie` : "Komputer znów działa po automatycznej naprawie",
         restartNowAsks: "Automatyczne restarty wymagają teraz Twojej zgody.",
         dailyLimitTitle: "Osiągnięto dzienny limit chmury",
         monthlyLimitTitle: "Miesięczny limit dostawcy",

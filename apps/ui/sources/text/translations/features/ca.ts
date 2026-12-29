@@ -11739,6 +11739,7 @@ const ca: typeof en = {
         restartNotConfirmed: "Aquesta llar no ha pogut confirmar el reinici automàtic.",
         missed_restart: ({ name }: { name: string | null }) => name ? `${name} no torna després de reiniciar` : "Un ordinador no torna després de reiniciar",
         repeated_restarts: ({ name }: { name: string | null }) => name ? `${name} s’ha reiniciat massa` : "Un ordinador s’ha reiniciat massa",
+        automatic_repair_completed: ({ name }: { name: string | null }) => name ? `${name} torna a funcionar després d’una reparació automàtica` : "Un ordinador torna a funcionar després d’una reparació automàtica",
         restartNowAsks: "Ara et demanarem permís per reiniciar automàticament.",
         dailyLimitTitle: "Límit diari del núvol assolit",
         monthlyLimitTitle: "Límit mensual del proveïdor assolit",

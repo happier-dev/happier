@@ -11747,6 +11747,7 @@ const it: typeof en = {
         restartNotConfirmed: "Questa casa non ha potuto confermare il riavvio automatico.",
         missed_restart: ({ name }: { name: string | null }) => name ? `${name} assente dopo il riavvio` : "Computer assente dopo il riavvio",
         repeated_restarts: ({ name }: { name: string | null }) => name ? `Troppi riavvii di ${name}` : "Un computer si è riavviato troppo",
+        automatic_repair_completed: ({ name }: { name: string | null }) => name ? `${name} è di nuovo attivo dopo una riparazione automatica` : "Un computer è di nuovo attivo dopo una riparazione automatica",
         restartNowAsks: "Ora i riavvii automatici chiedono il tuo consenso.",
         dailyLimitTitle: "Limite cloud giornaliero raggiunto",
         monthlyLimitTitle: "Limite mensile raggiunto",

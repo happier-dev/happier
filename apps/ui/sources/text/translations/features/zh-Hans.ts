@@ -11634,6 +11634,7 @@ const zhHans: typeof en = {
         restartNotConfirmed: "此家庭无法确认自动重启。",
         missed_restart: ({ name }: { name: string | null }) => name ? `${name}重启后未恢复` : "有一台电脑重启后未恢复",
         repeated_restarts: ({ name }: { name: string | null }) => name ? `${name}重启次数过多` : "有一台电脑重启次数过多",
+        automatic_repair_completed: ({ name }: { name: string | null }) => name ? `${name}已在自动修复后恢复` : "有一台电脑已在自动修复后恢复",
         restartNowAsks: "现在自动重启前会先征求你的同意。",
         dailyLimitTitle: "已达云电脑每日限额",
         monthlyLimitTitle: "已达提供商每月限额",

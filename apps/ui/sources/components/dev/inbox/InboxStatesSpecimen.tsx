@@ -147,6 +147,11 @@ function buildModel(scene: InboxStatesSpecimenScene): InboxModel {
       source: { kind: 'host', topic: 'managed_computer', cause: 'repeated_restarts', target: { kind: 'machine', id: 'specimen-second-computer' } },
     } });
     const repeatedNotice = { artifact: repeated, header: repeated.header };
+    const repaired = createAccountNoticeArtifactFixture({ id: 'specimen-repaired-notice', sourceServerId: SERVER, createdAt: now - 25 * MINUTE, header: {
+      title: 'A computer came back after automatic repair', type: 'update', page: undefined,
+      source: { kind: 'host', topic: 'managed_computer', cause: 'automatic_repair_completed', target: { kind: 'machine', id: 'specimen-repaired-computer' } },
+    } });
+    const repairedNotice = { artifact: repaired, header: repaired.header };
     const monthly = createAccountNoticeArtifactFixture({ id: 'specimen-monthly-limit', sourceServerId: SERVER,
       createdAt: now - 40 * MINUTE, header: {
         title: 'Monthly provider limit reached', page: undefined,
@@ -160,8 +165,8 @@ function buildModel(scene: InboxStatesSpecimenScene): InboxModel {
     } });
     items.splice(0, items.length, ...buildInboxItems({
       sessionPresentation, workGroups: [], workflowServerId: null, accountServerId: SERVER,
-      notices: [notice, repeatedNotice, { artifact: limit, header: limit.header }, { artifact: monthly, header: monthly.header }],
-      managedComputerNoticeNames: new Map([[notice, 'Workshop'], [repeatedNotice, 'Studio']]),
+      notices: [notice, repeatedNotice, repairedNotice, { artifact: limit, header: limit.header }, { artifact: monthly, header: monthly.header }],
+      managedComputerNoticeNames: new Map([[notice, 'Workshop'], [repeatedNotice, 'Studio'], [repairedNotice, 'hetzner-vps']]),
     }));
   }
   // A dev specimen: the screen reads only these fields for the Mentions view, so the rest of the model is omitted.

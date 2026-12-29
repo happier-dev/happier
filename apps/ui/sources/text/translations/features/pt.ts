@@ -11733,6 +11733,7 @@ const pt: typeof en = {
         restartNotConfirmed: "Esta casa não conseguiu confirmar o reinício automático.",
         missed_restart: ({ name }: { name: string | null }) => name ? `${name} não voltou após reiniciar` : "Um computador não voltou após reiniciar",
         repeated_restarts: ({ name }: { name: string | null }) => name ? `${name} reiniciou vezes demais` : "Um computador reiniciou vezes demais",
+        automatic_repair_completed: ({ name }: { name: string | null }) => name ? `${name} voltou após um reparo automático` : "Um computador voltou após um reparo automático",
         restartNowAsks: "Agora os reinícios automáticos pedem autorização.",
         dailyLimitTitle: "Limite diário da nuvem atingido",
         monthlyLimitTitle: "Limite mensal do provedor",

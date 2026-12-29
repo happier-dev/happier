@@ -11634,6 +11634,7 @@ const es: typeof en = {
         restartNotConfirmed: "Este hogar no pudo confirmar el reinicio automático.",
         missed_restart: ({ name }: { name: string | null }) => name ? `${name} no volvió tras reiniciar` : "Un equipo no volvió tras reiniciar",
         repeated_restarts: ({ name }: { name: string | null }) => name ? `${name} se reinició de más` : "Un equipo se reinició de más",
+        automatic_repair_completed: ({ name }: { name: string | null }) => name ? `${name} vuelve a funcionar tras una reparación automática` : "Un equipo vuelve a funcionar tras una reparación automática",
         restartNowAsks: "Ahora te pediremos permiso para reiniciar automáticamente.",
         dailyLimitTitle: "Límite diario de nube alcanzado",
         monthlyLimitTitle: "Límite mensual del proveedor",
