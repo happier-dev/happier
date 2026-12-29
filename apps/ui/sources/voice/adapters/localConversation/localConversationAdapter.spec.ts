@@ -318,8 +318,8 @@ describe('local conversation voice adapter', () => {
     { mode: 'with a second send blocked by the unclear first send', order: ['send', 'blockedSend', 'brief', 'lookup'], refuseSend: true },
   ] as const)(
     'reports a native Brief and respects the send outcome $mode', async ({ order, refuseSend }) => {
-    const sendMessage = order.includes('send');
-    const lookup = order.includes('lookup');
+    const sendMessage = order.some(name => name === 'send');
+    const lookup = order.some(name => name === 'lookup');
     const sendIndex = order.findIndex(name => name === 'send');
     const briefRuns = !refuseSend || order.findIndex(name => name === 'brief') < sendIndex;
     const providerInputs: string[] = [];
