@@ -1877,7 +1877,7 @@ export function registerExternalActionRoutes(
                 });
                 return { policy, modeRejection };
             };
-            if (actionId.data === AGENT_MODELS_LIST_ACTION_ID_V1
+            if (actionId.data === AGENT_MODELS_LIST_ACTION_ID_V1 && envelope.v === 1
                 && typeof envelope.input === 'object' && envelope.input !== null && 'homeCloud' in envelope.input) {
                 if (!canUseHomeSession || !rawEnvelope?.success || envelope.target
                     || requestPrincipal !== principal || request.authTokenKind !== 'account'
