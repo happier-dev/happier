@@ -3110,6 +3110,121 @@ describe("RevenueCat billing on SQLite", () => {
         }
     });
 
+    it.each([false, true])("keeps the Supporter status an earlier paid month earned when a renewal is refunded (restored elsewhere: %s)", async restored => {
+        const payer = await db.account.create({ data: { publicKey: randomUUID() } });
+        const other = await db.account.create({ data: { publicKey: randomUUID() } });
+        const product = "dev.happier.app.plus.monthly";
+        const proProduct = "dev.happier.app.pro.monthly";
+        const start = Date.now() - 100 * DAY_MS;
+        const period = (month: number, refunded = false) => {
+            const purchase_date = new Date(start + month * 30 * DAY_MS).toISOString();
+            const expires_date = new Date(start + (month + 1) * 30 * DAY_MS).toISOString();
+            return {
+                entitlements: { plus: { product_identifier: product, expires_date, purchase_date } },
+                subscriptions: { [product]: { purchase_date, original_purchase_date: new Date(start).toISOString(), expires_date,
+                    store: "app_store", is_sandbox: false, refunded_at: refunded ? purchase_date : null } },
+                non_subscriptions: {},
+            };
+        };
+        const state = new Map<string, unknown>([[payer.id, period(0)]]);
+        const polar = createFakePolar();
+        const fetchImpl: typeof fetch = async (input, init) => {
+            const url = new URL(String(input));
+            if (url.hostname !== "api.revenuecat.com") return polar.fetchImpl(input, init);
+            const value = state.get(decodeURIComponent(url.pathname.split("/").at(-1) ?? ""));
+            return value ? Response.json({ subscriber: value }) : new Response(null, { status: 404 });
+        };
+        const env = { ...CLOUD_ENV, REVENUECAT_SECRET_KEY: "rc-test-secret", REVENUECAT_WEBHOOK_AUTH: "Bearer webhook-test",
+            HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 0, teams: null, supporter: null,
+                plans: [PLUS, { ...ENTRY, id: "pro", name: "Pro", prices: [{ ...ENTRY.prices[0], storeProductId: proProduct }] }] }) };
+        const app = createAuthenticatedTestApp({ authentication: "real" });
+        billingRoutes(app, { env, fetchImpl });
+        try {
+            const webhook = async (event: Record<string, unknown>) => {
+                const result = await app.inject({ method: "POST", url: "/v1/billing/revenuecat",
+                    headers: { authorization: env.REVENUECAT_WEBHOOK_AUTH }, payload: { event: { environment: "PRODUCTION", ...event } } });
+                expect(result.statusCode, result.body).toBe(200);
+            };
+            const recordOf = (accountId: string) => db.supporterRecord.findUnique({ where: { accountId } });
+            await webhook({ type: "INITIAL_PURCHASE", app_user_id: payer.id });
+            const first = await recordOf(payer.id);
+            expect(first).toMatchObject({ number: expect.any(Number), revokedAt: null });
+            const holder = restored ? other : payer;
+            state.set(payer.id, period(1));
+            await webhook({ type: "RENEWAL", app_user_id: payer.id });
+            if (restored) {
+                state.delete(payer.id);
+                state.set(other.id, period(1));
+                await webhook({ type: "TRANSFER", transferred_from: [payer.id], transferred_to: [other.id] });
+            }
+            state.set(holder.id, period(1, true));
+            await webhook({ type: "CANCELLATION", app_user_id: holder.id });
+            expect(await recordOf(holder.id)).toMatchObject({ number: first!.number, revokedAt: null, recurringActive: false });
+            await webhook({ type: "CANCELLATION", app_user_id: holder.id });
+            expect(await recordOf(holder.id)).toMatchObject({ number: first!.number, revokedAt: null });
+
+            // Nothing stays paid when the month that earned the status is refunded, and a later refund takes a later grant.
+            state.set(holder.id, period(0, true));
+            await webhook({ type: "CANCELLATION", app_user_id: holder.id });
+            expect(await recordOf(holder.id)).toMatchObject({ number: first!.number, revokedAt: expect.any(Date) });
+            state.set(holder.id, period(2));
+            await webhook({ type: "RENEWAL", app_user_id: holder.id });
+            expect(await recordOf(holder.id)).toMatchObject({ number: first!.number, revokedAt: null });
+            state.set(holder.id, period(2, true));
+            await webhook({ type: "CANCELLATION", app_user_id: holder.id });
+            expect(await recordOf(holder.id)).toMatchObject({ number: first!.number, revokedAt: expect.any(Date) });
+
+            // Another product earns it again while the refunded one is still listed; the grant dates from the new payment.
+            const refundedPlus = period(0, true);
+            const pro = (refunded = false, month = 2) => {
+                const { subscriptions } = period(month, refunded);
+                const subscription = subscriptions[product]!;
+                return { entitlements: { pro: { product_identifier: proProduct, expires_date: subscription.expires_date,
+                    purchase_date: subscription.purchase_date } }, subscriptions: { [proProduct]: subscription }, non_subscriptions: {} };
+            };
+            for (const readBetween of [true, false]) {
+                state.set(holder.id, period(0));
+                await webhook({ type: "RENEWAL", app_user_id: holder.id });
+                expect(await recordOf(holder.id)).toMatchObject({ revokedAt: null });
+                if (readBetween) {
+                    state.set(holder.id, refundedPlus);
+                    await webhook({ type: "CANCELLATION", app_user_id: holder.id });
+                    expect(await recordOf(holder.id)).toMatchObject({ revokedAt: expect.any(Date) });
+                }
+                state.set(holder.id, { entitlements: { ...refundedPlus.entitlements, ...pro().entitlements },
+                    subscriptions: { ...refundedPlus.subscriptions, ...pro().subscriptions }, non_subscriptions: {} });
+                await webhook({ type: "INITIAL_PURCHASE", app_user_id: holder.id });
+                expect(await recordOf(holder.id)).toMatchObject({ number: first!.number, revokedAt: null,
+                    grantedAt: new Date(pro().entitlements.pro.purchase_date) });
+                // Its renewal is refunded: its first month stays paid, also while the older refund is still listed.
+                const refundedProRenewal = pro(true, 3);
+                for (const stillListed of [refundedPlus, { entitlements: {}, subscriptions: {} }]) {
+                    state.set(holder.id, { entitlements: { ...stillListed.entitlements, ...refundedProRenewal.entitlements },
+                        subscriptions: { ...stillListed.subscriptions, ...refundedProRenewal.subscriptions }, non_subscriptions: {} });
+                    await webhook({ type: "CANCELLATION", app_user_id: holder.id });
+                    expect(await recordOf(holder.id)).toMatchObject({ number: first!.number, revokedAt: null,
+                        grantedAt: new Date(pro().entitlements.pro.purchase_date) });
+                }
+                state.set(holder.id, pro(true));
+                await webhook({ type: "CANCELLATION", app_user_id: holder.id });
+                expect(await recordOf(holder.id)).toMatchObject({ number: first!.number, revokedAt: expect.any(Date) });
+            }
+
+            // A renewal refunded beside another plan leaves the month that earned the status.
+            state.set(holder.id, period(0));
+            await webhook({ type: "RENEWAL", app_user_id: holder.id });
+            const refundedRenewal = period(1, true);
+            state.set(holder.id, { entitlements: { ...refundedRenewal.entitlements, ...pro().entitlements },
+                subscriptions: { ...refundedRenewal.subscriptions, ...pro().subscriptions }, non_subscriptions: {} });
+            await webhook({ type: "INITIAL_PURCHASE", app_user_id: holder.id });
+            state.set(holder.id, pro(true));
+            await webhook({ type: "CANCELLATION", app_user_id: holder.id });
+            expect(await recordOf(holder.id)).toMatchObject({ number: first!.number, revokedAt: null, grantedAt: new Date(start) });
+        } finally {
+            await app.close();
+        }
+    });
+
     it.each(["webhook first", "restore first", "independent Supporter", "refund first"])("settles the Store transfer and refund with %s", async orderOfDelivery => {
         const from = await db.account.create({ data: { publicKey: randomUUID() } });
         const to = await db.account.create({ data: { publicKey: randomUUID() } });
