@@ -3,6 +3,8 @@ import { HOSTED_IMAGE_REPOSITORIES, isExactHostedImage } from '../docker/hosted-
 
 // The hosted alpha server serves the community catalogue; it creates no Accounts.
 const ALPHA_SERVER_OPTIONS = {
+  // Runners and hosted guests follow this channel; the server's default is stable.
+  HAPPIER_PUBLIC_RELEASE_CHANNEL: 'alpha',
   HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true',
   AUTH_ANONYMOUS_SIGNUP_ENABLED: 'false',
   AUTH_SIGNUP_PROVIDERS: '',

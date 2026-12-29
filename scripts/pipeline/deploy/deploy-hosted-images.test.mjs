@@ -98,6 +98,7 @@ test('the alpha server serves the community catalogue and creates no Accounts', 
   assert.equal(updates.length, 2);
   for (const { body } of updates) {
     const written = parseEnv(body.env);
+    assert.equal(written.HAPPIER_PUBLIC_RELEASE_CHANNEL, 'alpha');
     assert.equal(written.HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED, 'true');
     assert.equal(written.AUTH_ANONYMOUS_SIGNUP_ENABLED, 'false');
     assert.equal(written.AUTH_SIGNUP_PROVIDERS, '');

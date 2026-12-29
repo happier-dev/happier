@@ -375,6 +375,8 @@ jobs:
       - name: Build website
         env:
           HAPPIER_NEXT_DEPLOYMENT: ${{ inputs.environment == 'next' }}
+          # The next site shows the 0.3 community catalogue, which the alpha server serves.
+          EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL: ${{ inputs.environment == 'next' && 'alpha' || '' }}
           # PostHog project keys are public by design — posthog-js ships this
           # value to every browser — so it is a var, not a secret, and this job
           # stays secret-free. vite.config.ts hard-fails when it is undefined
