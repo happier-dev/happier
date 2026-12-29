@@ -13,13 +13,14 @@ export async function createPdfjsWebViewBundleSource({ expoAppDir }) {
     const result = await build({
         absWorkingDir: expoAppDir, entryPoints: [entryRelative], bundle: true, write: false,
         format: 'iife', platform: 'browser', target: ['es2020'], minify: true, legalComments: 'none',
+        // Postinstall runs before the workspace packages are built.
+        conditions: ['happier-source'],
         define: { __PDFJS_WORKER_SOURCE__: JSON.stringify(worker) },
         // This private native document runtime needs the canonical pure presentation
         // functions it reaches, not React/React Native's complete presentation barrel.
         alias: {
             '@happier-dev/plugin-ui/presentation': path.resolve(expoAppDir, 'tools/pdfjs/pluginUiPresentationPure.ts'),
             '@/scm/utils/filePresentation': path.resolve(expoAppDir, 'sources/scm/utils/filePresentation.ts'),
-            '@happier-dev/protocol/crypto/base64': path.resolve(expoAppDir, '../../packages/protocol/src/crypto/base64.ts'),
         },
     });
     const js = result.outputFiles[0]?.text;
