@@ -11,7 +11,7 @@ import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../json
 import { ApprovalRequestUpdateSchema, ApprovalRequestV2Schema, isHistoricalPublishApprovalRequestV2, isUnansweredSessionSecretTargetFailureV1, settleApprovalExecutionOriginReplayInputsV1, type ApprovalRequest, type ApprovalRequestV2, type CurrentApprovalRequest, type StoredApprovalRequestV2 } from './approvalRequestV1.js';
 import { RPC_ERROR_CODES } from '../rpc/errors.js';
 import { isMachineRequestReachabilityFailureV1 } from '../machines/machineReachabilityV1.js';
-import type { SessionInputAdmissionResultV1 } from '../sessions/messages/sessionInputAdmission.js';
+import { SESSION_INPUT_MACHINE_DISCONNECTED_PHASE_V1, type SessionInputAdmissionResultV1 } from '../sessions/messages/sessionInputAdmission.js';
 import { actionAutomationTriggerKeyV1, isApprovalRequestExecutionApproved } from './approvalAutomaticChecks.js';
 import { resolveApprovalExecutor } from './resolveApprovalExecutor.js';
 import { projectApprovalArtifactReceiptFactsV1 } from './approvalArtifactHeaderV1.js';
@@ -62,8 +62,10 @@ export function isApprovalResultRouteUnavailableV1(code: string | null | undefin
     || isMachineRequestReachabilityFailureV1({ rpcErrorCode: code });
 }
 
+/** Nothing was sent, because the route was away: a host may send the result again without a person. */
 export function canReplayApprovalResultDeliveryV1(delivery: SessionInputAdmissionResultV1): boolean {
   const cause = delivery.status === 'rejected' ? delivery.failureCause : undefined;
+  if (cause?.phase === SESSION_INPUT_MACHINE_DISCONNECTED_PHASE_V1) return true;
   return Boolean(cause && 'errorCode' in cause && cause.phase === 'approval.result.delivery'
     && isApprovalResultRouteUnavailableV1(cause.errorCode));
 }

@@ -737,3 +737,118 @@ it('sends an answer refused on the way again only for a person, through the real
     'person, refused on the way': { computerSaw: 'present_user', sends: 1, answer: 'accepted' },
   });
 }, 120_000);
+
+it('sends a result the computer could not hand over while its own connection was away, once and without a person', async () => {
+  await withConfiguredDaemonTestHome({ prefix: 'approval-result-reconnect-', env: {
+    HAPPIER_SERVER_URL: 'https://approval-home.test', HAPPIER_WEBAPP_URL: 'https://approval-home.test',
+    HAPPIER_TOKEN: undefined, HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: undefined,
+    HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto', HAPPIER_ACTIONS_SETTINGS_V1: undefined,
+  } }, async () => {
+    const { enqueueSessionPendingByMachineOnSocket } = await import('@/api/machine/enqueueSessionPendingByMachine');
+    const serverId = configuration.activeServerId;
+    const accountId = 'owner', machineId = 'machine', sessionId = 'cmv3approvaldeliveryaaaa';
+    const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
+      provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
+    const sessionCrypto = { mode: 'plain', ctx: null } as const;
+    const origin = await createDeferredOutcomeDeliveryBoundary({ accountId, serverId, serverIdentityId: serverId,
+      machineId, sessionId, sessionCrypto, callerAuthority: 'account_automation', readReceiver: () => computer });
+    onTestFinished(() => origin.close());
+
+    // The Home's HTTP side answers throughout; only the computer's socket is away.
+    let artifact: Record<string, unknown> & { id: string; headerVersion: number; bodyVersion: number } | null = null;
+    let writes = 0;
+    const unexpected: string[] = [];
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json(FeaturesResponseSchema.parse({ features: {},
+      capabilities: { serverIdentity: { serverIdentityId: serverId }, encryption: {
+        storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' } } }))));
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
+      if (path === '/v1/account/encryption/currentness') {
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+      }
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (path.endsWith('/account/settings')) return { status: 200,
+        data: { version: 1, content: { t: 'plain', v: AccountSettingsSchema.parse({}) } } };
+      if (path === `/v1/machines/${machineId}`) return { status: 200, data: { machine: origin.machine } };
+      if (path === '/v1/artifacts') return { status: 200, data: [] };
+      if (artifact && path === `/v1/artifacts/${artifact.id}`) return { status: 200, data: artifact };
+      if (path.includes('/messages/by-local-id/')) {
+        const message = origin.readMessage(decodeURIComponent(path.split('/').at(-1)!));
+        if (message) return { status: 200, data: { message } };
+        throw Object.assign(new axios.AxiosError('Message not found'), { response: { status: 404, data: { error: 'Message not found' } } });
+      }
+      if (path.startsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
+        id: sessionId, active: true, encryptionMode: 'plain', machineId, metadata: JSON.stringify({ machineId }) }) } };
+      unexpected.push(path); throw new Error(`Unexpected HTTP path: ${path}`);
+    });
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/artifacts') {
+        const row = readCarrierMutation(body);
+        artifact = { id: String(row.id), ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+          dataEncryptionKey: row.dataEncryptionKey, header: row.header, body: row.body,
+          headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+        return { status: 200, data: artifact };
+      }
+      if (path === '/v1/artifacts/read') return { status: 200, data: artifactReadResponse(body, id => id === artifact?.id ? artifact : null).data };
+      if (artifact && path === `/v1/artifacts/${artifact.id}`) {
+        const updated = ArtifactJsonUpdateHttpInputV1Schema.parse(body);
+        writes++;
+        artifact = { ...artifact, header: updated.header ?? artifact.header, body: updated.body ?? artifact.body,
+          headerVersion: artifact.headerVersion + 1, bodyVersion: artifact.bodyVersion + 1 };
+        return { status: 200, data: { success: true, headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion } };
+      }
+      unexpected.push(path); throw new Error(`Unexpected HTTP path: ${path}`);
+    });
+
+    const socket = { connected: false, emitted: [] as string[],
+      async emitWithAck(_event: string, payload: Parameters<typeof origin.machineAdmissionTransport>[0]) {
+        socket.emitted.push(payload.localId);
+        return { v: 1, result: await origin.machineAdmissionTransport(payload) };
+      } };
+    const deps = createCliActionDeps({ credentials, token, ...sessionCrypto, sessionId: '', serverId, serverIdentityId: serverId,
+      serverHttpBaseUrl: 'https://approval-home.test',
+      machineAdmissionTransport: (request, options) => enqueueSessionPendingByMachineOnSocket({
+        socket: socket as never, machineId, readInstallation: () => null, request, options }) });
+    const computer = createActionExecutor(deps);
+    const home = { serverId, serverIdentityId: serverId, runtimeAccountId: accountId } as const;
+    const asked = await computer.execute('session.title.set', { title: 'Review the API' }, { ...home,
+      surface: 'agent', authority: 'account_automation', actionRequestId: 'title-ask',
+      defaultSessionId: sessionId, defaultSessionMachineId: machineId,
+      actionRequestAttributionV1: { requestRef: 'original-person-input', requester: { serverId, accountId },
+        persona: { serverId, sessionId }, origin: null },
+      actionsSettings: { v: 1, actions: { 'session.title.set': { enabled: true, approvalRequiredSurfaces: ['agent'] } } } as never,
+      actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } });
+    expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    const artifactId = artifact!.id;
+    // The page that decides goes away before it sends the answer.
+    await createActionExecutor({ ...deps, sessionSendMessage: undefined, approvalRequestOutcomePublication: async () => null })
+      .execute('approval.request.decide', { artifactId, decision: 'reject' }, { ...home, surface: 'ui', authority: 'present_user' });
+    const read = async () => ApprovalRequestV2Schema.parse(await deps.approvalsGet!({ artifactId, serverId }));
+    expect(await read()).toMatchObject({ status: 'rejected', executionOriginV1: { requesterSessionMachineId: machineId } });
+    expect((await read()).delivery).toBeUndefined();
+
+    const feedPass = () => computer.replayApprovedApprovalRequest({ artifactId, publishRecordedResultForMachineId: machineId,
+      currentAccount: { accountId, serverId, serverIdentityId: serverId } });
+    const away = { status: 'rejected', code: 'session_input_target_unavailable',
+      failureCause: { phase: 'session.message.machine_admission_disconnected' } };
+    writes = 0;
+    await feedPass();
+    expect(unexpected).toEqual([]);
+    expect((await read()).delivery).toMatchObject(away);
+    // Still away: the same receipt is not written again, so it names no new change to the feed.
+    await feedPass();
+    expect((await read()).delivery).toMatchObject(away);
+    expect({ writes, emitted: socket.emitted }).toEqual({ writes: 1, emitted: [] });
+
+    socket.connected = true;
+    await feedPass();
+    await feedPass();
+    const localId = `approval-result:${artifactId}`;
+    expect((await read()).delivery).toMatchObject({ status: 'accepted', localId });
+    expect({ writes, emitted: socket.emitted, delivered: [...origin.delivered] })
+      .toEqual({ writes: 2, emitted: [localId], delivered: [localId] });
+  });
+});

@@ -1183,6 +1183,9 @@ export function buildUnavailableSessionInputTargetFailureV1() {
   return { ok: false, errorCode: code, error: code, effectAttempted: false } as const;
 }
 
+/** The computer's own connection to the Home was away before the input was emitted, so nothing was sent. */
+export const SESSION_INPUT_MACHINE_DISCONNECTED_PHASE_V1 = 'session.message.machine_admission_disconnected';
+
 export function rejectUnavailableSessionInputV1(phase: string, error?: unknown) {
   return {
     status: 'rejected',

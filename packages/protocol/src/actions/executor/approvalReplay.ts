@@ -12,6 +12,7 @@ import { readPluginInstallApprovalPendingReview } from '../actionApprovalPresent
 import { isApprovalActionId, isBlockingApprovalRequest } from './approvalOrigins.js';
 import { buildApprovalDecisionResult, hasDeferredApprovalSessionResult, hasDeferredTargetApprovalSessionResult,
   withApprovalResultDeliveryV1, type ApprovalSessionResultRequest } from './approvalResults.js';
+import { canReplayApprovalResultDeliveryV1 } from '../../approvals/approvalRequestTransition.js';
 import { isApprovalRequestV2TerminalStatus } from '../../approvals/approvalRequestStatus.js';
 import type { SessionInputAdmissionResultV1 } from '../../sessions/messages/sessionInputAdmission.js';
 import { normalizeId } from './inputReading.js';
@@ -41,7 +42,8 @@ type Replay = ReturnType<typeof createActionExecutor>['replayApprovedApprovalReq
 
 function needsMachineResultPublication(request: ApprovalSessionResultRequest, machineId: string): boolean {
   return (request.status === 'executed' || request.status === 'failed' || request.status === 'rejected')
-    && request.delivery === undefined && request.executionOriginV1.requesterSessionMachineId === machineId;
+    && (request.delivery === undefined || canReplayApprovalResultDeliveryV1(request.delivery))
+    && request.executionOriginV1.requesterSessionMachineId === machineId;
 }
 
 /** Admission and effect-entry facts for the existing canonical approval execution owner. */

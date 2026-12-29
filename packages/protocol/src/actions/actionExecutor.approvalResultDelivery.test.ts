@@ -162,7 +162,10 @@ async function askAndDecide(
   /** The same repeat on the deciding device, without a person. */
   const replayFromDevice = () => executor.replayApprovedApprovalRequest({
     artifactId: 'title-proposal', callerAuthority: 'account_automation', currentAccount });
-  return { decide, effects, deliveries, updates, refresh, replay, replayFromDevice, read: () => stored };
+  /** What the asking computer does when its Account feed names the finished request; nobody asks for it. */
+  const feedPass = () => computer.replayApprovedApprovalRequest({
+    artifactId: 'title-proposal', currentAccount, publishRecordedResultForMachineId: 'machine' });
+  return { decide, effects, deliveries, updates, refresh, replay, replayFromDevice, feedPass, read: () => stored };
 }
 
 describe('approval result delivery is a receipt beside the run record', () => {
@@ -325,6 +328,27 @@ describe('approval result delivery is a receipt beside the run record', () => {
     expect(await flow.refresh()).toMatchObject({ ok: true, result: { request: { status: 'executed', delivery: unknown } } });
     expect(await flow.replay('account_automation')).toMatchObject({ ok: true, result: { delivery: unknown } });
     expect(flow.deliveries.map(({ localId }) => localId)).toEqual(repeated);
+    expect(flow.effects).toEqual(['origin-session']);
+  });
+
+  it.each([
+    { receipt: 'a refusal because the route was away', sends: 2, first: async () => ({
+      ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }) },
+    { receipt: 'an unknown outcome', sends: 1, first: async () => { throw new Error('socket closed after dispatch'); } },
+    { receipt: 'a refusal of the message itself', sends: 1, first: async () => ({
+      ok: false, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable',
+      failureCause: { phase: 'session.message.input_schema', errorClass: 'Error', errorCode: null, httpStatus: null } }) },
+    { receipt: 'an archived Session', sends: 1, first: async () => ({ status: 'rejected', code: 'session_input_archived' }) },
+  ] as const)('lets the asking computer repeat $receipt: $sends sends in all', async ({ first, sends }) => {
+    let attempts = 0;
+    const flow = await askAndDecide({ deliver: async ({ localId }) =>
+      ++attempts === 1 ? await first() : { status: 'accepted', localId: localId! } });
+    await flow.decide();
+    const refused = flow.read()!.v === 2 ? ApprovalRequestV2Schema.parse(flow.read()).delivery : undefined;
+    expect(refused?.status).toMatch(/^(rejected|outcomeUnknown)$/u);
+    for (let pass = 0; pass < 2; pass++) await flow.feedPass();
+    expect(flow.deliveries.map(({ localId }) => localId)).toEqual(Array(sends).fill('approval-result:title-proposal'));
+    expect(flow.read()).toMatchObject({ status: 'executed', delivery: sends === 2 ? { status: 'accepted' } : refused });
     expect(flow.effects).toEqual(['origin-session']);
   });
 

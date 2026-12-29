@@ -1,7 +1,7 @@
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { rejectUnavailableSessionInputV1, type SessionInputEnqueueResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { rejectUnavailableSessionInputV1, SESSION_INPUT_MACHINE_DISCONNECTED_PHASE_V1, type SessionInputEnqueueResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SESSION_PENDING_EXECUTION_RUN_ENQUEUE_BY_MACHINE_EVENT_V2, SessionPendingExecutionRunEnqueueByMachineRequestV2Schema, SessionPendingExecutionRunEnqueueByMachineResponseV2Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
 import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMachineRequestV1Schema, SessionPendingEnqueueByMachineResponseV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import type { SessionPendingEnqueueByMachineRequestV1, SessionPendingExecutionRunEnqueueByMachineRequestV2 } from '@happier-dev/protocol';
@@ -106,7 +106,7 @@ export async function enqueueSessionPendingByMachineOnSocket(input: Readonly<{
       };
   } catch (error) {
     if (error instanceof SocketAckError && error.code === 'socket_not_connected') {
-      return rejectUnavailableSessionInputV1('session.message.machine_admission_disconnected', error);
+      return rejectUnavailableSessionInputV1(SESSION_INPUT_MACHINE_DISCONNECTED_PHASE_V1, error);
     }
     const code = error instanceof SocketAckAbortError
       ? 'machine_admission_cancelled_after_emit'
