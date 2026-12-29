@@ -1152,8 +1152,9 @@ it("changes nothing for an encrypted guest whose choices and keys the owner's co
   const sealedId = await createSession(home, { accountId: guest.accountId, machineId: guest.machineId, active: true, recipientPublicKey: guest.keys.publicKey });
   const stored = () => Promise.all([readRow(ownId), readRow(sealedId), db.artifact.count({ where: { accountId: guest.accountId } })]);
   const before = await stored();
-  for (const actionId of ['session.status.get', 'session.work_state.get', 'session.wait.idle',
-    'session.transcript.get', 'session.events.get', 'session.history.get', 'session.messages.recent.get'] as const) {
+  // Cross-computer waits and transcript requests create an App approval, covered above.
+  for (const actionId of ['session.status.get', 'session.work_state.get', 'session.events.get',
+    'session.history.get', 'session.messages.recent.get'] as const) {
     expect(await run(actionId, { sessionId: sealedId }), actionId).toMatchObject({ ok: false, errorCode: 'encryption_material_unavailable' });
   }
   // These two write to the Agent's own Session; the others name one.

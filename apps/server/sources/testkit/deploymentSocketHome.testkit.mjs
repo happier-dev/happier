@@ -27,6 +27,7 @@ import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol
 import { AccountPqEnrollmentMutationResponseV1Schema, enrollAccountFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { startSocket } from '../app/api/socket.ts';
+import { stopLocalMachinePresenceTimeout } from '../app/presence/timeout.ts';
 import { auth } from '../app/auth/auth.ts';
 import { readCachedServerIdentityIdForHotPath } from '../app/serverIdentity/serverIdentity.ts';
 import { createArtifact } from '../app/artifacts/artifactWriteService.ts';
@@ -57,18 +58,24 @@ export async function createDeploymentSocketHome({ encryptionMode = 'plain', cre
     const closeListener = async () => {
         if (!home) return;
         const listener = home;
+        const stopSocket = closeSocket;
         home = undefined;
+        closeSocket = undefined;
         listener.server.closeAllConnections();
-        try { await closeSocket?.(); }
+        try { await stopSocket?.(); }
         finally { await listener.close(); }
     };
     const close = async () => {
         try { await closeListener(); }
         finally {
-            try { await harness.close(); }
+            // Disconnects can schedule presence deadlines. Drain their owner before closing this Home's database.
+            try { await stopLocalMachinePresenceTimeout(); }
             finally {
-                setDefaultCACertificates(previousCaCertificates);
-                await tls?.cleanup();
+                try { await harness.close(); }
+                finally {
+                    setDefaultCACertificates(previousCaCertificates);
+                    await tls?.cleanup();
+                }
             }
         }
     };
