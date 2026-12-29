@@ -114,8 +114,11 @@ export function createFilesystemEffectByteOwner(configuration: FilesystemEffectC
     } catch (error) { await disposeTransferPayloadSource(payload); throw error; }
   };
   const entries = createFilesystemEffectEntryOwner(configuration, uploads, registerSource, signal);
-  // The host retains the channel at the producer deadline and pins it during admitted reads.
-  const rpcStore = new TransferSessionStore({ ttlMs: cliConfiguration.filesTransferSessionTtlMs, expiryTrigger: 'owner' });
+  // The Session channel retains multiple transfers. The Machine host retains each transfer individually.
+  const rpcStore = new TransferSessionStore({
+    ttlMs: cliConfiguration.filesTransferSessionTtlMs,
+    expiryTrigger: configuration.sessionAttachment ? 'self' : 'owner',
+  });
   const attachmentPathAllowanceRegistry = configuration.sessionAttachment ? createTransferPathAllowanceRegistry() : undefined;
   const rpcHandlers = new Map<string, RpcHandler<unknown, unknown>>();
   const sessionRpcTransferMaxBytes = configuration.sessionRpcTransferMaxBytes === undefined
