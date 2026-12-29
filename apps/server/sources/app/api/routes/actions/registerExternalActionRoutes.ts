@@ -40,7 +40,7 @@ import { API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accou
 import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { readExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { isExternalActionHomeRelayAccountEligible, isExternalActionManagedWakeRootV1, projectExternalActionRunNowAutomationIdV1, readExternalActionPatAdmissionSurfaceV1, readForeignSessionCollectorRelaySourceV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, isDeploymentRolloutActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, isDeploymentRolloutActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { isExactDeploymentBuildLogCarrierAdmissionV1, isSessionDeploymentTelemetryReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { isNewDeploymentOrBotWorkEnabled } from './actionFeatureAdmission';
 import { ExternalActionTokenSessionInvocationRecipientV1Schema, ExternalActionTokenSessionInvocationSelectionV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -1301,6 +1301,9 @@ export function registerExternalActionRoutes(
                     authentication: { authenticationAuthority: principal.authority,
                         authenticationEvidence: request.authTokenAuthenticationEvidence } });
             if (!admission || admission.kind !== 'admitted') {
+                if (actionId.data === DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1) {
+                    return sendExternalActionHttpError(reply, 'credential_scope_denied', body.data.envelope.requestId);
+                }
                 if (admission?.code === 'machine_reach_denied') return sendExternalActionJson(reply, 403,
                     projectExternalActionMachineReachDeniedV1(admission.details, body.data.envelope.requestId));
                 app.log.warn({ event: 'external_action_machine_admission_refused',
@@ -1593,7 +1596,7 @@ export function registerExternalActionRoutes(
                         undefined, undefined, undefined, undefined, managedFiniteWake.requesterAccountRefusal.failureCause);
                 }
                 const readScope = authorization.binding.deploymentReadAdmission;
-                const deploymentReadCarrier = readScope && (
+                const deploymentReadCarrier = authorization.binding.deploymentBackupHistoryAudience !== undefined || readScope && (
                     isRestrictedDeploymentCarrierCodecV1(authorization.binding)
                     || (body.data.envelope.v === 2 && isPlainDeploymentReadInvocationTransportV1(authorization.binding))
                     || ('scopedDeploymentReadCarrier' in admission && admission.scopedDeploymentReadCarrier === true)

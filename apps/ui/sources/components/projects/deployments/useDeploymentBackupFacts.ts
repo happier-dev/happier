@@ -6,7 +6,8 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { readDeploymentInventoryFailure } from './deploymentActionOutcome';
 import type { createDeploymentActions } from './deploymentActions';
 
-type BackupHistoryEntry = DeploymentBackupHistoryResult['history']['entries'][number];
+type OperatorHistory = Exclude<DeploymentBackupHistoryResult, { audience: 'reader' }>;
+export type BackupHistoryEntry = OperatorHistory['history']['entries'][number];
 type MissedSchedule = Readonly<{ triggerId: string; dueAt: number; lastRunAt: number | null }>;
 export type DeploymentBackupRestorePointCount =
   | Readonly<{ status: 'loading' }>
@@ -64,9 +65,9 @@ export function useDeploymentBackupFacts(
   input: Parameters<ReturnType<typeof createDeploymentActions>['backupHistory']>[0] | null,
   presented: boolean,
   restorePointSourceIds: readonly string[] | null = null,
-  { includeMissedSchedules = true }: Readonly<{ includeMissedSchedules?: boolean }> = {},
+  { includeMissedSchedules = true, readOnly = false }: Readonly<{ includeMissedSchedules?: boolean; readOnly?: boolean }> = {},
 ) {
-  const key = input ? JSON.stringify([input, restorePointSourceIds, includeMissedSchedules]) : null;
+  const key = input ? JSON.stringify([input, restorePointSourceIds, includeMissedSchedules, readOnly]) : null;
   const [historyRead, setHistoryRead] = React.useState<{
     key: string | null;
     actions: typeof actions;
@@ -109,13 +110,14 @@ export function useDeploymentBackupFacts(
         setHistoryRead({ key, actions, facts: { status: 'unavailable' } });
         return;
       }
-      const entries = history.status === 'fulfilled' ? history.value.history.entries : [];
+      const result = history.status === 'fulfilled' ? history.value : null;
+      const entries = result && !('audience' in result) ? result.history.entries : [];
       setHistoryRead({
         key,
         actions,
         facts: {
           status: 'ready',
-          history: history.status === 'fulfilled' ? history.value : null,
+          history: result,
           missed: missed.status === 'fulfilled' ? missed.value ?? NO_MISSED : NO_MISSED,
           entries,
           verifiedOperationIds: readVerifiedBackupOperations(entries),
@@ -179,7 +181,8 @@ export function deploymentBackupAttention(facts: DeploymentBackupFacts | null, s
   const latestBackup = ready?.entries.find(entry => entry.action === 'backup') ?? null;
   const leftOut = (run: Readonly<{ missingServices?: readonly string[] }>) => !!run.missingServices
     && (service === undefined || run.missingServices.includes(service));
-  const last = ready?.history?.lastSuccessfulBackup ?? null;
+  const history = ready?.history;
+  const last = history && !('audience' in history) ? history.lastSuccessfulBackup ?? null : null;
   const lastGood = !last || service === undefined || !leftOut(last) ? last : ready?.entries.find(entry => entry.action === 'backup'
     && entry.state === 'succeeded' && entry.configRevision === last.configRevision && !leftOut(entry)) ?? null;
   return {

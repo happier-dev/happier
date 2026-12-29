@@ -208,25 +208,28 @@ export function DeploymentDatabasePage(
         : null,
     [lifetime, projectSourceId],
   );
-  const controllerInstallationId = useServerScopedMachine(
+  const machineInstallationId = useServerScopedMachine(
     selectedManagedLink ? lifetime?.scope.serverId : null,
     selectedManagedLink ? detail?.environment.controllerMachineId : null,
     selectMachineInstallationId,
   );
+  const controllerInstallationId = detail?.controller?.installationId ?? machineInstallationId;
+  const canOperateBackups = !!detail && (selectedManagedLink ? detail.environment.capabilities.manage
+    : detail.environment.capabilities.manage || detail.environment.capabilities.deploy);
   const target = detail && database?.kind === 'selfHosted'
     ? deploymentDataTargetOperands(detail)
-    : detail && selectedManagedLink && detail.environment.capabilities.manage
+    : detail && selectedManagedLink && detail.environment.capabilities.read
       ? deploymentManagedPostgresqlBackupTargetOperands(detail, selectedManagedLink, controllerInstallationId)
       : null;
   const factsInput = target && backupConfiguration && (activeId || selectedManagedLink)
-    ? { ...target, ...(activeId ? { deploymentId: activeId } : {}), configRevision: backupConfiguration.configRevision }
+    ? { ...target, ...(!selectedManagedLink && activeId ? { deploymentId: activeId } : {}), configRevision: backupConfiguration.configRevision }
     : null;
   // One restore point a run: its dump, or its volume where the database has no dump.
   const ownDumps = ownSources.filter(source => source.kind === 'dump');
-  const restorePointSourceIds = backupConfiguration
+  const restorePointSourceIds = canOperateBackups && backupConfiguration
     ? (ownDumps.length > 0 ? ownDumps : ownSources).map(source => source.sourceId) : null;
   const addToBackups = React.useMemo(() => backupServiceId ? [backupServiceId] : [], [backupServiceId]);
-  const backup = useDeploymentBackupFacts(actions, factsInput, presented, restorePointSourceIds);
+  const backup = useDeploymentBackupFacts(actions, factsInput, presented, restorePointSourceIds, { includeMissedSchedules: canOperateBackups, readOnly: !canOperateBackups });
   const backupOperations = useDeploymentBackupOperations({ detail: canBackup ? detail : null,
     configuration: backupConfiguration, ...(selectedManagedLink ? { backupInput: factsInput } : {}),
     readCurrentRunInput: () => readCurrentDeploymentBackupInput(databaseRead, page => {
@@ -235,10 +238,10 @@ export function DeploymentDatabasePage(
       if (!current || !configuration || !('configRevision' in configuration) || !ownBackupSources(configuration).length) return null;
       if (selectedManagedLink === null) return deploymentBackupTargetOperands(current, configuration);
       if (current.environment.controllerMachineId !== detail?.environment.controllerMachineId) return null;
-      const target = deploymentManagedPostgresqlBackupTargetOperands(current, selectedManagedLink, controllerInstallationId);
+      const target = deploymentManagedPostgresqlBackupTargetOperands(current, selectedManagedLink, current.controller?.installationId ?? controllerInstallationId);
       return target ? { ...target, configRevision: configuration.configRevision } : null;
     }),
-    actions, review: props.review, onSettled: backup.reload });
+    actions: canOperateBackups ? actions : null, review: props.review, onSettled: backup.reload });
   const rebindManagedDatabase = selectedManagedLink && lifetime && detail?.environment.capabilities.manage ? () => {
     const signal = rebindLifetime.current?.signal;
     if (!signal) return;
@@ -249,7 +252,7 @@ export function DeploymentDatabasePage(
     }, { accountLifetime: lifetime, isCurrent: () => !signal.aborted }, signal);
   } : undefined;
   const copyLatestBackup = props.onCopyLatestBackup;
-  const openRestoreDrill = copyLatestBackup && detail && database?.kind === 'selfHosted'
+  const openRestoreDrill = canOperateBackups && copyLatestBackup && detail && database?.kind === 'selfHosted'
     && deploymentCopyLatestBackupServices(detail).includes(database.data.service) ? (snapshotId = 'latest') => copyLatestBackup(detail, { service: database.data.service, snapshotId }) : null;
   // Use the section's existing outcome banner for target and navigation refusals.
   const consoleOpen = useDeploymentChangePress(props.review, noop);
@@ -513,7 +516,7 @@ export function DeploymentDatabasePage(
     ? { scope: lifetime.scope, operands: { ...target, deploymentId: activeId }, destinations: uploadDestinations } : undefined;
   const restoreMachineId = restoreOperands?.machineId ?? target?.machineId ?? null;
   const restoreController = props.controller;
-  const openRestore = restoreAction && restoreController && readInventory && target && backupServiceId && restoreMachineId ? () => {
+  const openRestore = canOperateBackups && restoreAction && restoreController && readInventory && target && backupServiceId && restoreMachineId ? () => {
     let canReuseRetained = true;
     const loadChoices = async (signal: AbortSignal): Promise<readonly DeploymentRestoreChoice[]> => {
       const inventory = canReuseRetained && retainedInventory
@@ -590,12 +593,12 @@ export function DeploymentDatabasePage(
   const restorePointFailure = backup.restorePoints?.status === 'unavailable' ? backup.restorePoints.failure : null;
   const restorePointReason = restorePointFailure ? presentActionFailureOutcome(restorePointFailure, 'deployment').reason : null;
   const headerFacts: FactStripFact[] = !redacted && canBackup ? [
-    { key: 'lastBackup', label: t('projects.deployments.databaseLastBackup'),
+    ...(canOperateBackups ? [{ key: 'lastBackup', label: t('projects.deployments.databaseLastBackup'),
       value: historyStatus === 'loading' ? t('common.loading')
         : historyStatus === 'unavailable' ? t('common.unavailable')
         : lastGood ? formatAsOfTime(lastGood.completedAt) : t('projects.deployments.databaseNoBackupYet'),
       ...(lastVerified ? { detail: t('projects.deployments.databaseBackupVerified') } : {}),
-      ...(missed || (!lastGood && historyStatus !== 'loading') ? { tone: 'attention' as const } : {}) },
+      ...(missed || (!lastGood && historyStatus !== 'loading') ? { tone: 'attention' as const } : {}) }] : []),
     ...(backup.restorePoints ? [{ key: 'restorePoints', label: t('projects.deployments.databaseRestorePoints'),
       value: backup.restorePoints.status === 'ready' ? String(backup.restorePoints.count)
         : backup.restorePoints.status === 'loading' ? t('common.loading') : t('common.unavailable'),
@@ -779,18 +782,18 @@ export function DeploymentDatabasePage(
               testID={`${id}.backups`}
               title={t('projects.deployments.dataBackups')}
               description={t('projects.deployments.databaseBackupsDescription')}
-              action={
+              action={canOperateBackups ? (
                 <DeploymentBackupSectionActions
                   operations={backupOperations}
                   onRestore={openRestore}
                   more={backupMore}
                   testID={id}
                 />
-              }
+              ) : undefined}
             >
               <DeploymentBackupControls operations={backupOperations} facts={facts}
                 machineName={machineName} testID={id} onRebindManagedDatabase={rebindManagedDatabase} />
-              {actions && target ? <DeploymentVaultPhraseRow configuration={backupConfiguration} machineId={target.machineId}
+              {canOperateBackups && actions && target ? <DeploymentVaultPhraseRow configuration={backupConfiguration} machineId={target.machineId}
                 machineName={machineName(target.machineId)} lifetime={lifetime} facts={facts} presented={presented} testID={id} /> : null}
             </ItemGroup>
           ) : null}

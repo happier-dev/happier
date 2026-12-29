@@ -81,6 +81,7 @@ import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, isManagedC
 import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, ActionIdSchema, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '../../actions/actionIds.js';
 import { SessionCreationTagV1Schema, type SessionCreationTagV1 } from './sessionCreationIdentityV1.js';
 import { getActionSpec } from '../../actions/actionSpecs.js';
+import { DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { MACHINE_SERVICE_FRONTDOOR_ACTION_IDS } from '../../local/services/actionIdsV1.js';
 import { isPresentUserHostInvocation, isPluginActionInvokeConfirmationV1 } from '../../actions/invocationAuthority.js';
 import { ActionRequestAttributionV1Schema, materializeActionRequestAttributionV1, type ActionRequestAttributionV1 } from '../../actions/actionRequestAttributionV1.js';
@@ -1050,7 +1051,8 @@ function isRestrictedDeploymentGuestV1(binding: ExternalActionExecutionAuthoriza
 
 export function isRestrictedDeploymentReadCodecV1(binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
   return 'authentication' in binding && binding.restrictedTarget === true
-    && isDeploymentReadOnlyCarrierAdmissionV1(binding.deploymentReadAdmission);
+    && (isDeploymentReadOnlyCarrierAdmissionV1(binding.deploymentReadAdmission)
+      || binding.actionId === DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1 && binding.deploymentBackupHistoryAudience === 'reader');
 }
 
 export function isRestrictedDeploymentDatabaseWriteCodecV1(binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
@@ -1535,6 +1537,7 @@ export function openExternalActionRequesterAccountContextV1(input: OpenRequester
 export function isPlainDeploymentReadInvocationTransportV1(binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
   return 'authentication' in binding && binding.accountEncryptionMode === 'plain'
     && (isDeploymentReadOnlyCarrierAdmissionV1(binding.deploymentReadAdmission)
+      || binding.deploymentBackupHistoryAudience !== undefined
       || binding.accountId !== binding.custodianAccountId && isDeploymentDatabaseStatementWriteAdmissionV1(binding.deploymentReadAdmission));
 }
 

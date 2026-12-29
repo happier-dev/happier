@@ -2035,6 +2035,8 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     deploymentNativeAdmission: z.optional(DeploymentNativeAdmissionV1Schema),
     /** Home-derived Account owner of the admitted backup/restore Environment; omitted for Team-owned Environments. */
     deploymentEnvironmentOwnerAccountId: z.optional(z.string().check(z.minLength(1))),
+    /** Home's projection decision for a finite backup history read. */
+    deploymentBackupHistoryAudience: z.optional(z.enum(['reader', 'operator'])),
     registryAppUpdateAdmission: z.optional(RegistryAppUpdateAdmissionV1Schema),
     projectSessionDefaultsAdmission: z.optional(ProjectSessionDefaultsAdmissionV1Schema),
     projectSourceCheckoutId: z.optional(ProjectAccountWorkspaceRefKeyV1Schema.shape.id),

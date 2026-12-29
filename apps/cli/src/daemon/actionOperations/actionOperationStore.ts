@@ -47,10 +47,12 @@ export type DeploymentBackupOperation = Readonly<{
   input: DeploymentBackupActionInputV1 | DeploymentBackupRestoreInputV1;
 }>;
 
-function backupTargetKey(scope: ActionOperationQueryScope, target: DeploymentBackupOperationTarget): string {
+export type AdmittedDeploymentBackupEnvironment = Pick<DeploymentBackupOperationTarget, 'serverId' | 'environmentId'>;
+
+function backupTargetKey(target: DeploymentBackupOperationTarget): string {
   // Retained backups belong to this Environment target across deployment generations.
   // The original generation remains in the authored input, never in the lookup scope.
-  return JSON.stringify([scope.accountId, scope.machineId, target.serverId, target.environmentId,
+  return JSON.stringify([target.serverId, target.environmentId,
     target.machineId, target.installationId, target.targetLinkId]);
 }
 
@@ -214,7 +216,7 @@ export function createActionOperationStore(options?: Readonly<{
     metadata: NonNullable<ReturnType<typeof invocationMetadata.get>>): void => {
     unindexBackup(snapshot.operationId);
     const backupInput = readBackupInput(snapshot.actionId, metadata);
-    const key = backupInput ? backupTargetKey(snapshot.scope, backupInput) : undefined;
+    const key = backupInput ? backupTargetKey(backupInput) : undefined;
     invocationMetadata.set(snapshot.operationId, { ...metadata, backupInput, backupTargetKey: key });
     if (key !== undefined) {
       const ids = backupOperationIds.get(key) ?? new Set<string>();
@@ -1015,9 +1017,12 @@ export function createActionOperationStore(options?: Readonly<{
     /** Exact host-only receipt read. Work is proportional to this target's
      * retained invocations, never the Machine's whole operation inventory. */
     readDeploymentBackupOperations(scope: ActionOperationQueryScope,
-      target: DeploymentBackupOperationTarget): readonly DeploymentBackupOperation[] {
+      target: DeploymentBackupOperationTarget,
+      admittedEnvironment?: AdmittedDeploymentBackupEnvironment): readonly DeploymentBackupOperation[] {
+      if (admittedEnvironment && (admittedEnvironment.serverId !== target.serverId
+        || admittedEnvironment.environmentId !== target.environmentId || scope.machineId !== target.machineId)) return [];
       assertReceiptHistoryReadable();
-      const ids = backupOperationIds.get(backupTargetKey(scope, target));
+      const ids = backupOperationIds.get(backupTargetKey(target));
       if (!ids) return [];
       const cutoff = now() - settledRetentionMs;
       const operations: DeploymentBackupOperation[] = [];
@@ -1031,7 +1036,9 @@ export function createActionOperationStore(options?: Readonly<{
           continue;
         }
         const input = invocationMetadata.get(operationId)?.backupInput;
-        if (input && inScope(snapshot, scope)) operations.push({ snapshot, input });
+        if (input && snapshot.scope.machineId === target.machineId && (admittedEnvironment || inScope(snapshot, scope))) {
+          operations.push({ snapshot, input });
+        }
       }
       if (removed) notifySubscribers('observation');
       return operations;

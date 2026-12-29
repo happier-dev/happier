@@ -17,7 +17,7 @@ import { retainRequesterTokenAccountProjection } from "@/daemon/sessionEncryptio
 
 import { createActionOperationRpcHandlers, resolveActionOperationScope, type ActionOperationRpcContext, type ActionOperationRpcHandlers } from './actionOperationRpcHandlers';
 import { createActionOperationRunner, type ActionOperationRunner } from './actionOperationRunner';
-import { createActionOperationStore, type ActionOperationStore, type DeploymentBackupOperation, type DeploymentBackupOperationTarget } from './actionOperationStore';
+import { createActionOperationStore, type ActionOperationStore, type DeploymentBackupOperation, type AdmittedDeploymentBackupEnvironment, type DeploymentBackupOperationTarget } from './actionOperationStore';
 import { isManagedCreationAcquisition, readManagedCreationContinuationResultPort, type ManagedCreationContinuationResultPort } from '@/machines/managed/creationContinuation';
 import { isReviewedManagedExecWake } from '@/machines/managed/managedExecWake';
 import { isDeploymentTokenWorkActionId, readDeploymentTokenOperationOrigin } from './deploymentTokenOrigin';
@@ -196,6 +196,7 @@ export type HostActionOperationRuntime = Readonly<{
   }>): Promise<ActionOperationSnapshotV1 | null>;
   readDeploymentBackupOperations(request: Readonly<{
     target: DeploymentBackupOperationTarget; context?: ActionOperationRpcContext;
+    admittedEnvironment?: AdmittedDeploymentBackupEnvironment;
   }>): Promise<readonly DeploymentBackupOperation[]>;
   publishCurrentSnapshot(scope: ActionOperationQueryScope, operationId: string): Promise<void>;
   decideSetupReview: ActionOperationRunner['decideSetupReview'];
@@ -724,11 +725,9 @@ export function createHostActionOperationRuntime(deps: Readonly<{
       const scope = await resolveObservedScope(request.context);
       return scope ? store.get(scope, request.operationId) : null;
     },
-    async readDeploymentBackupOperations(request: Readonly<{
-      target: DeploymentBackupOperationTarget; context?: ActionOperationRpcContext;
-    }>) {
+    async readDeploymentBackupOperations(request: Parameters<HostActionOperationRuntime['readDeploymentBackupOperations']>[0]) {
       const scope = await resolveObservedScope(request.context);
-      return scope ? store.readDeploymentBackupOperations(scope, request.target) : [];
+      return scope ? store.readDeploymentBackupOperations(scope, request.target, request.admittedEnvironment) : [];
     },
     /** Await the incumbent Account-mode publisher before an irreversible
      * boundary can destroy this daemon's only copy of the admitted snapshot. */

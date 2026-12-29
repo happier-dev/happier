@@ -166,6 +166,7 @@ import { isDeploymentDomainDnsActionIdV1, isDeploymentEnvironmentMetadataReadAct
     isDeploymentDomainMetadataReadActionIdV1, isDeploymentReceiptReadActionIdV1, DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1, DEPLOYMENT_CANCEL_ACTION_ID_V1,
     DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
     isDeploymentMembershipActionIdV1, DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1,
+    DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1,
     DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_REFERENCE_READ_CHILD_ROLE_V1, DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1,
     DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, DEPLOYMENT_PREPARE_ACTION_ID_V1, DEPLOYMENT_PREPARE_SESSION_CHILD_ROLE_V1, DEPLOYMENT_LOGS_READ_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1,
     DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -834,6 +835,12 @@ async function resolveExternalActionExecutionMachineAccessInTx(
         // Select the installed carrier. The deployment Environment or operation
         // owner authorizes access to the exact resource under the original Account.
         return selectInstalledCarrierInTx();
+    }
+    if (input.actionId === DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1
+        && (input.envelope || native?.deploymentBackupHistoryAudience !== undefined)) {
+        // This is transport selection. The native root admits the Environment
+        // and its exact installed target before Home issues the signed binding.
+        return selectInstalledCarrierInTx({ scopedDeploymentReadCarrier: true });
     }
     if (native?.managedContinuation && !isHomeKeptRunStartV1(native) && input.actionId === native.actionId && input.actorAccountId === native.accountId
         && input.machineId === native.machineId) {
@@ -5152,6 +5159,14 @@ async function readDeploymentBackupHttpPurpose(verified: VerifiedSignedChildRequ
     proof: ExternalActionExecutionRequestProof): Promise<DeploymentBackupHttpPurpose | false> {
     const admission = verified.binding.deploymentNativeAdmission;
     if (!admission || !('kind' in admission) || admission.kind !== 'restore' && admission.kind !== 'backup') return false;
+    if (verified.binding.actionId === DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1
+        && verified.binding.deploymentBackupHistoryAudience === 'reader') {
+        return verified.effectActionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1
+            && verified.signedChildPurpose.sibling.deploymentRead
+            && await isAdmittedDeclaredDeploymentReadInScope(verified.binding, verified.effectActionId, proof)
+            ? { acceptedDeploymentReceipt: { read: { environmentId: admission.environmentId, contentCustody: true } } }
+            : false;
+    }
     const transition = verified.signedChildPurpose.nativeTransition;
     if (admission.kind === 'restore' && admission.mode !== 'prepare' && transition
         && verified.effectActionId === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1) {

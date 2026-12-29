@@ -167,6 +167,12 @@ import { isDeploymentDatabaseStatementWriteAdmissionV1, isDeploymentReadCarrierA
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_REVIEWED_CHILD_HEADER,
 } from '@happier-dev/protocol/actions/externalActionApi';
 
+import { DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { isDeploymentBackupNativeAdmissionV1, projectDeploymentNativeAdmissionV1,
+    type DeploymentBackupNativeAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
+
+type BackupHistoryCarrier = Extract<DeploymentBackupNativeAdmissionV1, { actionId: typeof DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1 }>;
+
 type MachineCustody = Readonly<{
     sessionReceiverMachineId?: string;
     /** The Home's word on how this person starts Sessions here; `scoped` hands over no Account credentials. */
@@ -764,7 +770,7 @@ type OriginalAccountActionTransportParams = DeploymentReviewTransport & ScopedSe
     machineCustody?: MachineCustody;
     executorKeyPin?: InstallationKeyPinV1;
     telemetryCollector?: Readonly<{ scope: DeploymentEnvironmentMachineReadAdmissionV1; accountMode: 'plain' | 'e2ee' }>;
-    deploymentReadCarrier?: Readonly<{ scope: DeploymentReadAdmissionV1; accountMode: 'plain' | 'e2ee'; buildLogInstallationId?: string }>;
+    deploymentReadCarrier?: Readonly<{ scope: DeploymentReadAdmissionV1 | BackupHistoryCarrier; accountMode: 'plain' | 'e2ee'; buildLogInstallationId?: string }>;
     invocation?: ExternalActionRequesterInvocationV1;
     /** The Ask a decide call approves on another person's Machine; this person's Settings decide its Action here. */
     approvedAsk?: ApprovedAskForForeignMachine;
@@ -1076,6 +1082,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const encryptedForeignReview = foreignGuest && custody.accountMode === 'e2ee' && binding.actionId === 'review.start';
     const telemetryRead = params.telemetryCollector?.scope;
     const deploymentReadCarrier = params.deploymentReadCarrier?.scope;
+    const backupHistoryCarrier = deploymentReadCarrier?.actionId === DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1 ? deploymentReadCarrier : undefined;
+    const deploymentReadScope = deploymentReadCarrier?.actionId !== DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1 ? deploymentReadCarrier : undefined;
     const buildLogInstallationId = params.deploymentReadCarrier?.buildLogInstallationId;
     if (telemetryRead && (readDeploymentReadAdmissionHomeIdV1(telemetryRead, params.input) !== binding.serverIdentityId
         || params.pluginInvocation || account.credentialAuthorityKind !== 'account')) return failure('admission_unavailable');
@@ -1220,7 +1228,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const needsRequesterPolicy = 'authentication' in binding && !params.invocation?.requesterPolicy;
     const settleRead = <T>(promise: Promise<T>): Promise<Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; error: unknown }>> =>
         promise.then((value) => ({ ok: true as const, value }), (error) => ({ ok: false as const, error }));
-    const restrictedReadCandidate = custody?.accessClass === 'restricted' && isDeploymentReadOnlyCarrierAdmissionV1(deploymentReadCarrier);
+    const restrictedReadCandidate = custody?.accessClass === 'restricted'
+        && (backupHistoryCarrier !== undefined || isDeploymentReadOnlyCarrierAdmissionV1(deploymentReadScope));
     const cryptoPromise = !codecMaterial && params.accountMode === 'e2ee'
         ? settleRead((() => {
             // An exact build-log link can skip inventory for predecessor requests.
@@ -1259,8 +1268,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     }
     const recipientTransport = accountCrypto?.kind === 'recipient_transport' ? accountCrypto : undefined;
     const plainDeploymentScope = params.accountMode === 'plain' && (foreignGuest || !custody)
-        ? deploymentReadCarrier ?? projectDeploymentReadAdmissionV1(binding.actionId, input) : undefined;
-    const plainDeploymentRead = params.accountMode === 'plain' && (restrictedReadCandidate
+        ? deploymentReadScope ?? projectDeploymentReadAdmissionV1(binding.actionId, input) : undefined;
+    const plainDeploymentRead = params.accountMode === 'plain' && (restrictedReadCandidate || backupHistoryCarrier !== undefined
         || isDeploymentReadOnlyCarrierAdmissionV1(plainDeploymentScope) || isDeploymentDatabaseStatementWriteAdmissionV1(plainDeploymentScope));
     const transportMaterial = recipientTransport?.material ?? (plainDeploymentRead
         ? resent?.requestKey ?? { type: 'dataKey' as const, machineKey: getRandomBytes(32) } : undefined);
@@ -1454,20 +1463,26 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         const sharedCopySource = custody?.accountMode === 'e2ee' && projectOpen?.kind === 'copy_once'
             && root.workspaceSyncAdmission && root.workspaceSyncAdmission.source.custodianAccountId !== root.accountId;
         if (root.accountId !== account.accountId || root.serverIdentityId !== account.serverIdentityId
-            || (transportMaterial && !plainDeploymentRead && !signedForeign && !isRestrictedDeploymentCarrierCodecV1(root))
             || (deploymentReadCarrier && !retainedRoot && accountCrypto?.kind === 'account_owner'
                 && accountCrypto.writePolicy.writeRule === 'current' && signedForeign)
             || root.machineId !== receivingMachineId
             || (buildLogInstallationId !== undefined && root.installationId !== buildLogInstallationId)
             || (telemetryRead ? !root.telemetryCollectorCodec || ('telemetryCollector' in telemetryRead && !root.deploymentTelemetryRead)
                 || !sameStrictJsonValue(root.deploymentReadAdmission, telemetryRead)
-                : deploymentReadCarrier ? !sameStrictJsonValue(root.deploymentReadAdmission, deploymentReadCarrier)
+                : backupHistoryCarrier ? root.deploymentBackupHistoryAudience === undefined
+                    || !sameStrictJsonValue(root.deploymentNativeAdmission, backupHistoryCarrier)
+                : deploymentReadScope ? !sameStrictJsonValue(root.deploymentReadAdmission, deploymentReadScope)
                 : !custody || root.installationId !== custody.installationId || root.custodianAccountId !== custody.custodian.accountId)
             || root.accountEncryptionMode !== (params.telemetryCollector?.accountMode ?? params.deploymentReadCarrier?.accountMode ?? custody?.accountMode)
             || !('authentication' in root)
             || root.authentication.tokenEpoch !== binding.authentication.tokenEpoch
             || !isExternalActionAuthorizationBoundToEnvelope(root, { actionId: binding.actionId,
                 machineId: mintRequest.machineId, envelope: mintRequest.envelope })) return failure('admission_unavailable');
+        if (transportMaterial && !plainDeploymentRead && !signedForeign
+            && !isRestrictedDeploymentCarrierCodecV1(root)) {
+            const credentialRefusal = backupHistoryCarrier && readRestrictedRequesterAccountRefusalV1(root, 'account_credentials');
+            return credentialRefusal || failure('admission_unavailable');
+        }
         const runInput = readRecord(params.input);
         const resumeRunId = binding.actionId === EXECUTION_RUN_SEND_ACTION_ID_V1 && runInput.resume === true
             && typeof runInput.runId === 'string' ? runInput.runId : undefined;
@@ -2475,13 +2490,20 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         catch { return undefined; }
     })();
     const telemetryRead = isDeploymentEnvironmentMachineReadAdmissionV1(rawDeploymentReadAdmission) ? rawDeploymentReadAdmission : undefined;
-    const deploymentReadCarrier = !telemetryRead && isDeploymentReadCarrierAdmissionV1(rawDeploymentReadAdmission)
+    const deploymentReadScope = !telemetryRead && isDeploymentReadCarrierAdmissionV1(rawDeploymentReadAdmission)
         ? rawDeploymentReadAdmission : undefined;
+    const backupHistoryCarrier = params.actionId === DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1 && !params.machineTarget?.project ? (() => {
+        try {
+            const scope = projectDeploymentNativeAdmissionV1(params.actionId, params.input);
+            return isDeploymentBackupNativeAdmissionV1(scope) && scope.actionId === DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1 ? scope : undefined;
+        } catch { return undefined; }
+    })() : undefined;
+    const deploymentReadCarrier = backupHistoryCarrier ?? deploymentReadScope;
     // The stage reference names the exact installation. Its signed Home mint
     // selects the current sealing key, which can rotate under that same ID.
     const buildLogInstallationId = account.credentialAuthorityKind === 'account' && params.authority === 'present_user'
-        && !pluginInvocation && isExactDeploymentBuildLogCarrierAdmissionV1(deploymentReadCarrier, params.machineId)
-        ? deploymentReadCarrier.installationId : undefined;
+        && !pluginInvocation && isExactDeploymentBuildLogCarrierAdmissionV1(deploymentReadScope, params.machineId)
+        ? deploymentReadScope.installationId : undefined;
     const finite = Object.hasOwn(PROJECT_FINITE_ACTION_RPC_METHODS_V1, params.actionId);
     const requestedShellTarget = params.restrictedShellSessionId
         ? { kind: 'session' as const, sessionId: params.restrictedShellSessionId } : undefined;
@@ -2534,7 +2556,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
             managedAdmission: projectExternalActionManagedAdmissionV1(params.actionId, params.input) });
     const needsAccessClass = directSpawn || actsOnSession
         || (requestedShellTarget !== undefined && isSessionShellTargetV1(params.actionId, requestedShellTarget));
-    const isDeploymentCarrierRead = isDeploymentReadOnlyCarrierAdmissionV1(deploymentReadCarrier);
+    const isDeploymentCarrierRead = backupHistoryCarrier !== undefined || isDeploymentReadOnlyCarrierAdmissionV1(deploymentReadScope);
     let row = currentOwnRow ?? homeRead?.row ?? null;
     const machineAccess = row?.access;
     if (machineAccess && row?.accessClass === undefined

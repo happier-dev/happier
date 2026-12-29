@@ -25,7 +25,7 @@ import { deploymentFailure, resolveDeploymentEnvironmentAdmissionInTx, projectDe
 import { DEPLOYMENT_ENVIRONMENT_HEADER_SELECT, loadDeploymentEnvironmentForReadInTx, loadDeploymentEnvironmentInTx, projectDeploymentEnvironmentHeader, readDeploymentDatabasePolicyInTx,
     readDeploymentEnvironmentRequiredSecretUsesInTx, readDeploymentPreviewTemplateEnvironmentId, readSharedDeploymentRuntimeLinksInTx } from './deploymentEnvironmentService';
 import { readEnvironmentSecretGrantCoverageInTx } from './environmentSecretGrantRepository';
-import { DEPLOYMENT_SECRET_SCOPE_PURPOSES_V1 } from '@happier-dev/deployments';
+import { DEPLOYMENT_SECRET_SCOPE_PURPOSES_V1, isCurrentManagedDataLinkV1 } from '@happier-dev/deployments';
 import { loadDeploymentTargetRowsInTx, projectDeploymentRuntimeReinstallMembers, projectDeploymentTargetHeader,
     readDeploymentEnvironmentMachinesInTx } from './deploymentTargetLinkService';
 import { DEPLOYMENT_MACHINE_INSTALLATION_REPLACED_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
@@ -432,9 +432,13 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
     let runtimeReinstall: Extract<DeploymentEnvironmentGetResultV1, { ok: true }>['runtimeReinstall'];
     if (includeReadinessProjection && environmentMachines) {
         const { currentMachines, controllerMachine } = environmentMachines;
-        if (loaded.row.controllerMachineId) controller = projectDeploymentControllerAvailabilityV1(loaded.row.controllerMachineId, controllerMachine
-            ? { ...serializeMachinePresence(controllerMachine), revokedAt: controllerMachine.revokedAt?.getTime() ?? null }
-            : null);
+        if (loaded.row.controllerMachineId) {
+            const installation = targetLinks.some(isCurrentManagedDataLinkV1)
+                ? currentMachines.get(loaded.row.controllerMachineId) : undefined;
+            controller = { ...projectDeploymentControllerAvailabilityV1(loaded.row.controllerMachineId, controllerMachine
+                ? { ...serializeMachinePresence(controllerMachine), revokedAt: controllerMachine.revokedAt?.getTime() ?? null }
+                : null), ...(installation ? { installationId: installation.installationId } : {}) };
+        }
         const reinstalled = includeRuntimeReinstall ? projectDeploymentRuntimeReinstallMembers(runtimeLink, currentMachines) : [];
         // Deploy admission consumes this scope; operational purposes keep their own exact owners.
         const [secretScopeFacts, reinstallAdmitted] = await Promise.all([

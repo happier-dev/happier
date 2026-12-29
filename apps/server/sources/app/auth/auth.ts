@@ -1142,6 +1142,7 @@ class AuthModule {
         const nativeAdmission = context.deploymentNativeAdmission ?? projectDeploymentNativeAdmissionV1(input.actionId, context.input);
         if (input.deploymentCandidatePublication !== undefined) throw refuse('deployment_candidate_publication_supplied');
         if (input.deploymentEnvironmentOwnerAccountId !== undefined) throw refuse('deployment_environment_owner_supplied');
+        if (input.deploymentBackupHistoryAudience !== undefined) throw refuse('deployment_backup_history_audience_supplied');
         const domainRoot = isDeploymentDomainChildActionIdV1(input.actionId);
         const ingressUpdateRoot = input.actionId === 'deployments.environments.update'
             && isDeploymentEnvironmentUpdateNativeAdmissionV1(nativeAdmission);
@@ -1167,6 +1168,7 @@ class AuthModule {
             && !mintApiTokenPrincipal) throw refuse('api_principal', 'invalid_token');
         let nativeSource: Readonly<{ id: string; revision: number }> | undefined;
         let deploymentEnvironmentOwnerAccountId: string | undefined;
+        let deploymentBackupHistoryAudience: 'reader' | 'operator' | undefined;
         if (nativeAdmission) {
             const { admitDeploymentNativeRootEnvironmentInTx } = await import('@/app/deployments/deploymentRootEnvironmentAdmission');
             const environment = await admitDeploymentNativeRootEnvironmentInTx(db, { ...input, installationId: machine.installationId }, nativeAdmission, 'authentication' in input
@@ -1176,6 +1178,7 @@ class AuthModule {
                     failureCause: environment.placement?.failureCause });
             }
             nativeSource = environment.source;
+            deploymentBackupHistoryAudience = environment.backupHistoryAudience;
             if (isDeploymentBackupEvidenceActionIdV1(input.actionId)) {
                 deploymentEnvironmentOwnerAccountId = environment.environmentOwnerAccountId;
             }
@@ -1432,6 +1435,7 @@ class AuthModule {
                     && (nativeAdmission.kind === 'restart' || nativeAdmission.kind === 'restore' || nativeAdmission.kind === 'backup'))
                 ? { deploymentNativeAdmission: nativeAdmission } : {}),
             ...(deploymentEnvironmentOwnerAccountId ? { deploymentEnvironmentOwnerAccountId } : {}),
+            ...(deploymentBackupHistoryAudience ? { deploymentBackupHistoryAudience } : {}),
             ...(reviewedPublication ? { deploymentCandidatePublication: reviewedPublication }
                 : nativeAdmission && nativeSource && !domainRoot && !nativeMemberRoot && !ingressUpdateRoot && !configureRoot && !telemetryRoot ? { deploymentCandidatePublication: createDeploymentCandidatePublicationV1({
                 ...input, environmentId: nativeAdmission.environmentId, source: nativeSource,

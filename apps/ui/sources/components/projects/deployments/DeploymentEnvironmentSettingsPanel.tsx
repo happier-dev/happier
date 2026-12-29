@@ -83,7 +83,7 @@ import {
   deploymentBackupsMadeEarlier,
   useDeploymentBackupFacts,
 } from './DeploymentBackupControls';
-import { createDeploymentDumpBackupSourceV1, createDeploymentVolumeBackupSourceIdV1, deploymentBackupTargetOperands, isManagedPostgresqlDataLinkV1,
+import { createDeploymentDumpBackupSourceV1, createDeploymentVolumeBackupSourceIdV1, deploymentBackupTargetOperands, deploymentManagedPostgresqlBackupTargetOperands, isManagedPostgresqlDataLinkV1,
   readDeploymentDataOutsideBackupV1, type DeploymentDataOutsideBackupV1 } from '@happier-dev/deployments';
 import { useDeploymentServiceInterruptions } from '@/sync/domains/actionOperations/useActionOperations';
 import { useDeploymentChangePress } from './deploymentActionOutcome';
@@ -951,22 +951,23 @@ function BackupRows(props: SectionProps) {
   const { theme } = useUnistyles();
   const backups = useDeploymentEnvironmentBackups(props.controller, props.detail.environment.id, props.demand);
   const backup = backups.result.items[0];
-  const { manage: manager, deploy: canDeploy } = props.detail.environment.capabilities;
+  const { read, manage: manager, deploy: canDeploy } = props.detail.environment.capabilities;
   const { lifetime } = props;
   const projectSourceId = props.detail.environment.projectSourceId;
-  const backupActions = React.useMemo(() => (manager || canDeploy) && lifetime && props.review
-    ? createDeploymentActions(lifetime, projectSourceId) : null, [manager, canDeploy, lifetime, props.review, projectSourceId]);
+  const backupActions = React.useMemo(() => read && lifetime
+    ? createDeploymentActions(lifetime, projectSourceId) : null, [read, lifetime, projectSourceId]);
   const actions = manager ? backupActions : null;
   const editing = manager ? props.editing ?? null : null;
   const configured = backup && !('notNeeded' in backup) ? backup : null;
   const managedLinkId = configured ? readDeploymentBackupManagedTargetLinkIdV1(configured.sources) : undefined;
+  const readOnly = !manager && (!canDeploy || managedLinkId !== undefined);
   const databases = props.onOpenDatabase && !managedLinkId
     ? props.detail.content?.template?.data?.filter(data => props.deployedServices?.includes(data.service) !== false) ?? [] : [];
   const presented = props.demand.mounted && props.demand.visible && props.demand.focused;
   // The page's read leaves a linked database's own content closed; its name is in there, so this section opens it.
   const dataLinks = React.useMemo(() => props.detail.targetLinks.filter(row => row.targetLink.role === 'data'), [props.detail.targetLinks]);
   const { choices: openedLinks } = useDeploymentTargetLinkChoices({ lifetime: lifetime ?? null,
-    environmentId: props.detail.environment.id, targets: dataLinks, presented });
+    environmentId: props.detail.environment.id, targets: dataLinks, presented: presented && !readOnly });
   const detail = React.useMemo(() => {
     const opened = new Map(openedLinks.rows.map(row => [row.targetLink.id, row.content]));
     return opened.size === 0 ? props.detail : { ...props.detail, targetLinks: props.detail.targetLinks.map(row => {
@@ -978,19 +979,24 @@ function BackupRows(props: SectionProps) {
   const managedLink = detail.targetLinks.find(row => row.targetLink.id === managedLinkId && isManagedPostgresqlDataLinkV1(row, 'postgres'));
   const copied = (service: string) => configured?.sources.some(source => source.service === service) ?? false;
   // A Database page holds only its own copies: other data's have no home but here.
-  const operationsHere = !managedLinkId && (databases.length === 0
+  const operationsHere = !readOnly && !managedLinkId && (databases.length === 0
     || configured?.sources.some(source => !databases.some(data => data.service === source.service)) === true);
   const outside = useDataOutsideBackup(props.detail.content, managedLinkId ? null : configured);
   const backupTarget = configured ? deploymentBackupTargetOperands(props.detail, configured) : null;
-  const factsInput = operationsHere ? backupTarget : null;
-  const backupFacts = useDeploymentBackupFacts(backupActions, factsInput, presented);
+  const managedTarget = managedLink && deploymentManagedPostgresqlBackupTargetOperands(
+    detail, managedLink.targetLink.id, detail.controller?.installationId ?? null);
+  const factsInput = readOnly && configured
+    ? managedTarget ? { ...managedTarget, configRevision: configured.configRevision } : backupTarget
+    : operationsHere ? backupTarget : null;
+  const backupFacts = useDeploymentBackupFacts(backupActions, factsInput, presented, null, { includeMissedSchedules: !readOnly, readOnly });
   // Without a Database page these operations have no other home; one controller serves the action and the list.
   const backupOperations = useDeploymentBackupOperations({ detail: props.detail, configuration: configured,
     readCurrentRunInput: () => readCurrentDeploymentBackupInput(backups.environmentRead, current => {
       const configuration = current.content?.backup;
       return configuration && 'configRevision' in configuration ? deploymentBackupTargetOperands(current, configuration) : null;
     }),
-    actions: canDeploy ? backupActions : null, review: props.review ?? null, onSettled: backupFacts.reload });
+    ...(readOnly ? { backupInput: factsInput } : {}),
+    actions: !readOnly && canDeploy && props.review ? backupActions : null, review: props.review ?? null, onSettled: backupFacts.reload });
   const attention = deploymentBackupAttention(backupFacts.facts);
   const { onRestore } = props;
   // Restore opens with the last backup named below, not with an empty list until the repository answers.
@@ -1052,6 +1058,29 @@ function BackupRows(props: SectionProps) {
     {setup}
   </>);
 
+  const backupStatus = <Item
+    testID={`${props.testID}.status`}
+    title={t('projects.deployments.databaseLastBackup')}
+    detail={attention.historyStatus === 'ready'
+      ? attention.lastGood ? formatAsOfTime(attention.lastGood.completedAt) : t('projects.deployments.databaseNoBackupYet')
+      : attention.historyStatus === 'loading' ? t('common.loading') : t('common.unavailable')}
+    subtitle={attention.missed
+      ? `${t('projects.deployments.databaseStatusMissed')} · ${t('projects.deployments.databaseMissedBody', { time: formatAsOfTime(attention.missed.dueAt) })}`
+      : attention.failed
+        ? `${t('projects.deployments.databaseStatusFailed')} · ${formatAsOfTime(attention.failed.completedAt)}`
+        : attention.incomplete?.missingServices ? `${t('projects.deployments.notBackedUp')}: ${attention.incomplete.missingServices.join(', ')}`
+        : undefined}
+    subtitleLeading={attention.missed || attention.failed || attention.incomplete ? (
+      <StatusDot size={6} color={attention.missed || !attention.failed ? theme.colors.state.warning.foreground : theme.colors.state.danger.foreground} />
+    ) : undefined}
+    mode="info"
+  />;
+
+  if (readOnly) return configSection(<>
+    <DeploymentBackupControls operations={backupOperations} facts={backupFacts.facts}
+      machineName={props.machineName} testID={props.testID} />
+  </>);
+
   const { controllerMachineId } = props.detail.environment;
   const controllerMachineName = controllerMachineId === null ? null : props.machineName(controllerMachineId);
   const pausedServices = [...new Set(backup.sources.flatMap(source => source.kind === 'volume' ? [source.service] : []))].join(', ');
@@ -1108,24 +1137,7 @@ function BackupRows(props: SectionProps) {
       {managedLink && props.onOpenDatabase ? <Item testID={`${props.testID}.database.${managedLink.targetLink.id}`}
         title={managedDatabaseTitle(managedLink.content)}
         subtitle={t('projects.deployments.databaseBackupsDescription')} onPress={() => props.onOpenDatabase?.(managedLink.targetLink.id)} /> : null}
-      {/* The owner-approved missed/failed notice: an overdue unstarted run first, then a latest backup that failed. */}
-      {operationsHere ? <Item
-        testID={`${props.testID}.status`}
-        title={t('projects.deployments.databaseLastBackup')}
-        detail={attention.historyStatus === 'ready'
-          ? attention.lastGood ? formatAsOfTime(attention.lastGood.completedAt) : t('projects.deployments.databaseNoBackupYet')
-          : attention.historyStatus === 'loading' ? t('common.loading') : t('common.unavailable')}
-        subtitle={attention.missed
-          ? `${t('projects.deployments.databaseStatusMissed')} · ${t('projects.deployments.databaseMissedBody', { time: formatAsOfTime(attention.missed.dueAt) })}`
-          : attention.failed
-            ? `${t('projects.deployments.databaseStatusFailed')} · ${formatAsOfTime(attention.failed.completedAt)}`
-            : attention.incomplete?.missingServices ? `${t('projects.deployments.notBackedUp')}: ${attention.incomplete.missingServices.join(', ')}`
-            : undefined}
-        subtitleLeading={attention.missed || attention.failed || attention.incomplete ? (
-          <StatusDot size={6} color={attention.missed || !attention.failed ? theme.colors.state.warning.foreground : theme.colors.state.danger.foreground} />
-        ) : undefined}
-        mode="info"
-      /> : null}
+      {operationsHere ? backupStatus : null}
       {operationsHere && backupActions ? (
         <DeploymentBackupControls operations={backupOperations} facts={backupFacts.facts}
           setup={setupProps ? { props: setupProps, configuration: backup } : null}

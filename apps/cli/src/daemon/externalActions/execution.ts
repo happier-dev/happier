@@ -865,8 +865,8 @@ resolveServerFeaturesSnapshot?: () =>
           return observe ? (context: ActionExecutorContext) => observe(withDeploymentIngress(context)) : undefined;
         }, readOperation: (operationId: string, context: ActionExecutorContext) => apiMachineForSessions.readRestorePreparation({
           operationId, context: withDeploymentIngress(context),
-        }), readBackupOperations: (target, context) => apiMachineForSessions.readDeploymentBackupOperations({
-          target, context: withDeploymentIngress(context),
+        }), readBackupOperations: (target, context, admittedEnvironment) => apiMachineForSessions.readDeploymentBackupOperations({
+          target, context: withDeploymentIngress(context), admittedEnvironment,
         }), acquireUpload: (input, context) => apiMachineForSessions.acquireDeploymentRestoreUpload(input,
           withDeploymentIngress(context)) } : {}),
         ...(requesterAccountContext ? { savedSecretOperationContext: requesterAccountContext.savedSecretOperationContext }

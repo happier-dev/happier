@@ -7,11 +7,10 @@ import type { DeploymentEnvironmentReadDetailV1, DeploymentReadSnapshotV1 } from
 import { DeploymentBackupConfigurationV1Schema, type DeploymentBackupConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentBackupVerifyInputV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
-import type { DeploymentBackupHistoryResult } from '@happier-dev/protocol/deployments/deploymentBackupHistoryV1';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { formatElapsedDuration } from '@/components/machines/durationWords';
-import { deploymentBackupHistoryStatus, type DeploymentBackupFacts } from './useDeploymentBackupFacts';
+import { deploymentBackupHistoryStatus, type BackupHistoryEntry, type DeploymentBackupFacts } from './useDeploymentBackupFacts';
 
 import { Item } from '@/components/ui/lists/Item';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
@@ -96,7 +95,6 @@ const BACKUP_PRUNE_AT = 'backupPrune' satisfies DeploymentBackupPress;
 /** Why some services' data isn't in a backup and what helps, in the recovery owner's words. */
 const missingServicesText = (missingServices: readonly string[]) =>
   readDeploymentRefusalRecovery('backup_source_not_running', { missingServices })?.remedy;
-type BackupHistoryEntry = NonNullable<DeploymentBackupHistoryResult['history']>['entries'][number];
 type ActionsFactoryForOperations = ReturnType<typeof createDeploymentActions>;
 type BackupRunInput = Parameters<ActionsFactoryForOperations['runBackup']>[0];
 
@@ -229,6 +227,8 @@ export function DeploymentBackupControls(props: Readonly<{
   if (!operations.deployed) return <Item title={t('projects.deployments.backupNeedsDeployment')} mode="info" />;
   const ready = facts?.status === 'ready' ? facts : null;
   const historyStatus = deploymentBackupHistoryStatus(facts);
+  const history = ready?.history;
+  const readerEntries = history && 'audience' in history ? history.history.entries : null;
   const backups = (ready?.entries ?? []).filter(entry => entry.action === 'backup')
     .sort((a, b) => b.completedAt - a.completedAt);
   const { banner } = operations.change;
@@ -248,12 +248,19 @@ export function DeploymentBackupControls(props: Readonly<{
         <SurfaceStateCard testID={`${props.testID}.history.unavailable`} size="line" kind="unavailable" title={t('projects.deployments.databaseHistoryUnavailable')} />
       ) : !ready ? (
         <SurfaceStateCard testID={`${props.testID}.history.loading`} size="line" kind="loading" title={t('common.loading')} />
-      ) : backups.length === 0 ? (
+      ) : (readerEntries?.length ?? backups.length) === 0 ? (
         <SurfaceStateCard testID={`${props.testID}.history.empty`} size="line" kind="empty"
           title={t(ready.backupsElsewhere ? 'projects.deployments.databaseBackupsLeftBehind' : 'projects.deployments.databaseHistoryEmpty')}
           action={elsewhereRecovery && controller.openRecovery ? { label: elsewhereRecovery.nextAction.label,
             onPress: () => controller.openRecovery?.('backupSetup') } : undefined} />
-      ) : backups.map((entry, index) => (
+      ) : readerEntries ? readerEntries.map((entry, index) => {
+        const action = t(entry.action === 'backup' ? 'projects.deployments.databaseHistoryBackup'
+          : entry.action === 'verify' ? 'projects.deployments.databaseHistoryVerify' : 'projects.deployments.databaseHistoryPrune');
+        return <Item key={`${entry.completedAt}:${entry.action}:${index}`} testID={`${props.testID}.history.reader.${index}`}
+          title={formatAsOfTime(entry.completedAt)} subtitle={entry.state === 'succeeded' ? action
+            : t('projects.deployments.databaseHistoryFailed', { action })}
+          detail={entry.state === 'succeeded' ? t('common.done') : undefined} mode="info" />;
+      }) : backups.map((entry, index) => (
         <BackupRow key={entry.operationId} entry={entry} operations={operations} latest={index === 0}
           verified={ready?.verifiedOperationIds.has(entry.operationId) === true}
           testID={`${props.testID}.history.${entry.operationId}`} />

@@ -8,6 +8,7 @@ import type { ActionExecuteFailure } from '../actions/actionExecutionResult.js';
 /** Controller-offline pauses Environment jobs and alerts; missing presence makes no availability claim. */
 export const DeploymentControllerAvailabilityV1Schema = lazyZodSchema(() => z.strictObject({
     machineId: DeploymentIdentifierV1Schema,
+    installationId: z.optional(DeploymentIdentifierV1Schema),
     state: z.enum(['available', 'paused', 'unknown']),
 }));
 export type DeploymentControllerAvailabilityV1 = z.infer<typeof DeploymentControllerAvailabilityV1Schema>;

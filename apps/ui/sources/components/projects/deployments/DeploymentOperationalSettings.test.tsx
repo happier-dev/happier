@@ -778,11 +778,20 @@ it.each(['backups', 'checks-alerts'] as const)('brings the addressed Settings se
   } finally { controller.retire(); context.dispose(); }
 });
 
-it.each([true, false])('opens configured Backups with Database route available: %s', async hasDatabasePage => {
+it.each([
+  { hasDatabasePage: true, reader: false },
+  { hasDatabasePage: false, reader: false },
+  { hasDatabasePage: false, reader: true, history: 'entries' },
+  { hasDatabasePage: false, reader: true, history: 'empty' },
+  { hasDatabasePage: false, reader: true, history: 'refused' },
+])('opens configured Backups ($hasDatabasePage Database page, $reader read-only, $history history)', async ({ hasDatabasePage, reader, history }) => {
   let historyBoundary: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | null = null;
   let historyReads = 0;
-  const serverIdentityId = `srv_${(hasDatabasePage ? 'b1' : 'c1').repeat(16)}`;
-  const base = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: serverIdentityId }) });
+  const serverIdentityId = `srv_${(history === 'refused' ? 'e3' : history === 'empty' ? 'e2' : reader ? 'e1' : hasDatabasePage ? 'b1' : 'c1').repeat(16)}`;
+  const environment = createDeploymentEnvironmentHeaderV1({ serverId: serverIdentityId });
+  const base = createDeploymentEnvironmentDetailV1({ environment: reader ? { ...environment,
+    capabilities: { ...environment.capabilities, role: 'reader', deploy: false, manage: false,
+      manageBindings: false, manageTargets: false, delete: false, editData: false } } : environment });
   const environmentId = base.environment.id;
   const detail = createDeploymentEnvironmentDetailV1({ ...base, content: { ...base.content,
     backup: { configRevision: 1, destinationRef: { pluginId: 'happier.backup.destinations', localId: 'open' },
@@ -815,8 +824,14 @@ it.each([true, false])('opens configured Backups with Database route available: 
   const member = runtimeTargetLink.members[0]!;
   historyBoundary = await createExternalActionAccountHttpBoundary({ serverUrl: context.endpointUrl, serverIdentityId,
     accountId: context.accountId, machineId: member.machineId, installationId: member.installationId,
-    actionId: 'deployments.backups.history', tokenEpoch: 0, execute: () => {
+    actionId: 'deployments.backups.history', tokenEpoch: 0,
+    failure: result => result === 'refused' ? { errorCode: 'action_forbidden', error: 'action_forbidden' } : null,
+    execute: () => {
       historyReads++;
+      if (history === 'refused') return 'refused';
+      if (reader) return { kind: 'history', audience: 'reader', environmentId, history: { entries: history === 'empty' ? [] : [
+        { action: 'backup', completedAt: 12345, state: 'succeeded' },
+      ] } };
       return { kind: 'history', environmentId, configRevision: 1, history: { entries: [] } };
     } });
   const controller = createDeploymentReadControllerV1({ scope: { ...home.scope, projectSourceId: detail.environment.projectSourceId },
@@ -836,14 +851,21 @@ it.each([true, false])('opens configured Backups with Database route available: 
       review={{ pendingId: null, request() {}, open() {} }} onOpenDatabase={hasDatabasePage ? openDatabase : null}
     /></ModalProvider>);
     try {
-      await waitForHomeGovernance(() => expect(screen.findByTestId(`${section}.schedule.on`)).not.toBeNull());
+      if (!reader) await waitForHomeGovernance(() => expect(screen.findByTestId(`${section}.schedule.on`)).not.toBeNull());
       if (hasDatabasePage) {
         await screen.pressByTestIdAsync(`${section}.database.postgres`);
         expect(openDatabase).toHaveBeenCalledWith('postgres');
         expect(screen.findByTestId(`${section}.status`)).toBeNull();
       } else {
         await vi.waitFor(() => expect(historyReads).toBe(1));
-        expect(screen.findByTestId(`${section}.status`)).not.toBeNull();
+        expect(screen.findByTestId(`${section}.status`) !== null).toBe(!reader);
+        if (reader) {
+          expect(screen.findByTestId(`${section}.history.reader.0`) !== null).toBe(history === 'entries');
+          expect(screen.findByTestId(`${section}.history.empty`) !== null).toBe(history === 'empty');
+          expect(screen.findByTestId(`${section}.history.unavailable`) !== null).toBe(history === 'refused');
+          expect(screen.findByTestId(`${section}.operations.run`)).toBeNull();
+          expect(screen.findByTestId(`${section}.operations.restore`)).toBeNull();
+        }
       }
       await flushHookEffects();
       expect(historyReads).toBe(hasDatabasePage ? 0 : 1);

@@ -47,7 +47,8 @@ function VaultPhraseRow(props: Props & Readonly<{ lifetime: ServerAccountScopeLi
   const status = read?.lifetime === lifetime && read.machineId === machineId ? read.result : null;
   const [opening, setOpening] = React.useState(false);
   const reads = props.presented && facts?.status !== 'loading';
-  const lastBackup = facts?.status === 'ready' ? facts.history?.lastSuccessfulBackup?.operationId : undefined;
+  const history = facts?.status === 'ready' ? facts.history : null;
+  const lastBackup = history && !('audience' in history) ? history.lastSuccessfulBackup?.operationId : undefined;
   React.useEffect(() => {
     if (!reads) return;
     const abort = new AbortController();

@@ -5110,8 +5110,9 @@ and the exact `source.snapshotId` from inventory or history. The host selects th
 run receipt; callers never provide a manifest or native capture. Omitting
 `source.backupOperationId` retains pre-migration receipt selection. Confirm must repeat
 the preparation's exact operands. Retained run selection spans deployment
-generations within the same Account, Home, Machine installation, Environment
-and target link. Callers keep the active `deploymentId`; the receipt retains its
+generations within the same Home, Machine installation, Environment and target
+Link, including captures made by other admitted operators. Callers keep the
+active `deploymentId`; the receipt retains its
 original generation, and restore targets the active native deployment.
 
 New backup runs retain optional `restoreCaptures` with their original PostgreSQL
@@ -5221,6 +5222,20 @@ Failed backup runs remain in the existing operation history, projected by
 `projectDeploymentBackupHistory` through `deployments.backups.history` with their
 terminal state, safe error code and step. Backups failure notices consume those
 facts; an enabled schedule alone does not establish that its last backup succeeded.
+Home admits backup history using the Environment read permission and binds the exact
+backup target. The target daemon reads retained captures for that Environment across
+requesters, including its recorded runtime Link lineage on the same Machine.
+Environment readers see the operation kind, completion time and done or failed status.
+Readers can open history without repository access. For the signed reader History
+Action, the backup daemon matches the admitted Environment and installation to the
+recorded target and returns a sealed summary of its local operations. The Restricted
+route carries the request and response without opening Environment content. An
+unavailable history is shown separately from an admitted history with no entries.
+Other reads continue to require their admitted content proof. Restore review remains
+scoped to the requester who prepared it.
+The reader response and managed-data controller installation are unreleased 0.3
+wire additions. Reload Home, Protocol, daemon and App together so each uses the
+matching schemas. Existing on-disk receipts keep their format.
 
 In 0.3 development, one service that isn't running doesn't cost the others their
 backup. `runDeploymentBackupV1` leaves out a source whose native producer reports

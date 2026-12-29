@@ -3,7 +3,7 @@ import { DeploymentRestorePreparationV1Schema, type DeploymentBackupSourceV1, ty
 import { DeploymentNativeSnapshotOfferV1Schema, DeploymentNativeSnapshotUnavailableV1Schema, type DeploymentNativeSnapshotOfferV1, type DeploymentNativeSnapshotUnavailableV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentBackupRestoreResultV1 } from '@happier-dev/protocol';
 import type { DeploymentBackupInventoryResultV1, DeploymentPostgresBackupScopeV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
-import type { DeploymentBackupHistoryResult } from '@happier-dev/protocol/deployments/deploymentBackupHistoryV1';
+import type { DeploymentBackupHistoryResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupHistoryV1';
 import type { DeploymentPreviewDataSelectionV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
 import type { DeploymentEnvironmentReadDetailV1, DeploymentReadControllerV1, DeploymentReadDemandV1 } from '@happier-dev/deployments';
 import type { BackupDestinationContributionV1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
@@ -308,7 +308,7 @@ export function deploymentCopyLatestBackupServices(source: Pick<DeploymentEnviro
 }
 
 /** Opens Restore; the caller passes the last successful backup it already shows, and whether earlier settings made others. */
-export type DeploymentRestoreOpen = (lastBackup: DeploymentBackupHistoryResult['lastSuccessfulBackup'] | null, madeEarlier?: boolean) => void;
+export type DeploymentRestoreOpen = (lastBackup: DeploymentBackupHistoryResultV1['lastSuccessfulBackup'] | null, madeEarlier?: boolean) => void;
 
 /**
  * The last successful backup the page already holds from history, as a restore choice before the inventory answers.
@@ -316,7 +316,7 @@ export type DeploymentRestoreOpen = (lastBackup: DeploymentBackupHistoryResult['
  * decides where it restores, and only the inventory names it).
  */
 export function deploymentLastBackupChoice(input: Readonly<{
-  lastBackup: DeploymentBackupHistoryResult['lastSuccessfulBackup'] | null;
+  lastBackup: DeploymentBackupHistoryResultV1['lastSuccessfulBackup'] | null;
   configRevision: number;
   target: NonNullable<ReturnType<typeof deploymentDataTargetOperands>>;
   deploymentId: string;

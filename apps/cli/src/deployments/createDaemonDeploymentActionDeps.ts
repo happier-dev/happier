@@ -6,7 +6,7 @@ import { executeOwnServerDatabaseOperationForHost } from './targets/ownServer/da
 import { ApiClient } from '@/api/api';
 import { readDeploymentMachineForHost } from './readDeploymentMachineForHost';
 import { isManagedDeploymentDataRoleBindingPatchV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
-import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_TELEMETRY_BINDINGS_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1, DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_TELEMETRY_BINDINGS_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { createActionExecuteFailureError, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createOwnServerDataRoleBindingsForHost } from './targets/ownServer/dataRoleBindings';
 import { createDomainDnsActionsForHost } from './targets/domainDnsActionsForHost';
@@ -36,7 +36,7 @@ import { createDeploymentBackupConfigureForHost } from './actions/backupConfigur
 import { prepareBackupAnotherMachineChildrenForHost } from './backups/anotherMachineForHost';
 import { DeploymentBackupConfigureInputV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupConfigureV1';
 import { DEPLOYMENT_BACKUP_BINDINGS_CHILD_ROLE_V1, DEPLOYMENT_WORKER_BUILDS_SETTINGS_CHILD_ROLE_V1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
-import { DeploymentWorkerBuildsOptionsV1Schema } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
+import { DeploymentWorkerBuildsOptionsV1Schema, isDeploymentBackupNativeAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { createProjectReadinessActionForHost, projectReadinessEnvironmentFactForHost } from './actions/projectReadiness';
 import { readScmHostingProjectReadinessForHost } from '@/scm/hostingProviders/projectReadinessForHost';
 import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
@@ -93,7 +93,7 @@ import { readDeploymentReceiptArtifactV1,
 import { hasNativeDeploymentCommitStartedV1, readDeploymentReceiptActionFactsV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1, type DeploymentContentV1, type DeploymentMachineResultV1, type DeploymentReceiptHeaderV1, type DeploymentSourceIntentV1, DeploymentContentV1Schema, DeploymentEnvironmentContentV1Schema, DeploymentDataTeardownContentV1Schema, DeploymentOwnServerContentV1Schema, DeploymentPlatformContentV1Schema, DeploymentProviderTeardownContentV1Schema, OwnServerDeploymentInputBasisV1Schema, getDeploymentTargetLinkCustodyLineageV1, getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployments/contracts/v1';
 import { createDeploymentReceiptArtifactHeaderV1, resolveStatelessDeploymentMoveSourceV1 } from '@happier-dev/deployments';
 import { admitDeploymentSourceIntent } from './deploymentSourceAdmission';
-import { findExistingNativeComposeTargetLinkV1, isCurrentManagedDataLinkV1, isManagedPostgresqlDataLinkV1,
+import { findExistingNativeComposeTargetLinkV1, isCurrentDeploymentTargetLinkV1, isCurrentManagedDataLinkV1, isManagedPostgresqlDataLinkV1,
     readCreatedPlatformResourceName } from '@happier-dev/deployments';
 import type { LiveDeploymentContentRowV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
@@ -321,7 +321,9 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
     /** Existing installed operation owner; absence leaves ordinary cold preparation. */
     preparePendingDeploymentObservation?: HostActionOperationRuntime['preparePendingDeploymentObservation'];
     readOperation?(operationId: string, context: ActionExecutorContext): Promise<import('@happier-dev/protocol/actions').ActionOperationSnapshotV1 | null>;
-    readBackupOperations?: Parameters<typeof createDeploymentBackupActionForHost>[0]['readBackupOperations'];
+    readBackupOperations?(target: Parameters<HostActionOperationRuntime['readDeploymentBackupOperations']>[0]['target'],
+        context: ActionExecutorContext, admittedEnvironment: NonNullable<Parameters<HostActionOperationRuntime['readDeploymentBackupOperations']>[0]['admittedEnvironment']>):
+        ReturnType<HostActionOperationRuntime['readDeploymentBackupOperations']>;
     readActiveBackupAutomationIds?(environment: Awaited<ReturnType<typeof readDeploymentEnvironmentForHost>>,
         context: ActionExecutorContext): Promise<readonly string[]>;
     acquireUpload?: Parameters<typeof createDeploymentRestoreActionForHost>[0]['acquireUpload'];
@@ -496,25 +498,29 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             assertRequesterCurrent: () => assertCurrent(context),
             onAuthorityChanged: () => refuse('authorityChanged'),
         }).then(opened => opened.document);
-    const readRetainedBackupOperations: typeof host.readBackupOperations = host.readBackupOperations
-        && (async (target, context) => {
-            const read = host.readBackupOperations!;
-            const detail = await readEnvironmentMetadata({ environmentId: target.environmentId, context });
+    type BackupOperationRead = NonNullable<Parameters<typeof createDeploymentBackupActionForHost>[0]['readBackupOperations']>;
+    const readRetainedBackupOperations = async (target: Parameters<BackupOperationRead>[0], context: ActionExecutorContext,
+        detail: Awaited<ReturnType<typeof readEnvironmentMetadata>>) => {
+            const read = (coordinates: typeof target) => host.readBackupOperations!(coordinates, context, {
+                serverId: detail.environment.serverId, environmentId: detail.environment.id,
+            });
             const selected = detail.targetLinks.find(link => link.id === detail.environment.runtimeTargetLinkId);
-            const current = read(target, context);
+            const current = read(target);
             if (!selected || selected.id !== target.targetLinkId || !selected.predecessorTargetLinkId
                 || !selected.members.some(member => member.state === 'active' && member.machineId === target.machineId
                     && member.installationId === target.installationId)) return current;
-            // Read only exact requester-scoped receipts on this Machine. The
-            // Home's retained Link lineage supplies historical capture coordinates.
+            // The Home's retained Link lineage supplies historical capture coordinates on this Machine.
             const lineage = getDeploymentTargetLinkLineageV1(selected, detail.targetLinks);
             const predecessors = detail.targetLinks.flatMap(link => {
                 if (link.id === selected.id || !lineage.has(link.id)) return [];
                 const member = link.members.find(candidate => candidate.machineId === target.machineId);
-                return member ? [read({ ...target, targetLinkId: link.id, installationId: member.installationId }, context)] : [];
+                return member ? [read({ ...target, targetLinkId: link.id, installationId: member.installationId })] : [];
             });
             return (await Promise.all([current, ...predecessors])).flat();
-        });
+    };
+    const readBackupOperations: BackupOperationRead | undefined = host.readBackupOperations
+        && (async (target, context) => readRetainedBackupOperations(target, context,
+            await readEnvironmentMetadata({ environmentId: target.environmentId, context })));
     const readTargetLink = async (targetLink: DeploymentTargetLinkHeaderV1, context: ActionExecutorContext,
         environment: TargetLinkEnvironment, admitOpened?: ReadAdmission) => {
         const document = admitOpened ? await openDatabaseContent(targetLink.contentArtifactId, context, admitOpened)
@@ -2320,7 +2326,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
     };
     const createDeploymentRestore = () => createDeploymentRestoreActionForHost({ ...host, assertCurrent,
         readPreparation: host.readOperation, restore: target.restore, nativeSnapshot,
-        readBackupOperations: readRetainedBackupOperations,
+        readBackupOperations,
         async checkData(request, input, context) {
             const environment = await targetHostReaders.readEnvironment({ environmentId: input.environmentId,
                 targetLinkId: input.targetLinkId, targetLinkScope: 'selected', context });
@@ -2402,7 +2408,48 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         deploymentTelemetrySet,
         deploymentChild,
         deploymentBackupAction: createDeploymentBackupActionForHost({ ...host, assertCurrent, backup: target.backup,
-            readBackupOperations: readRetainedBackupOperations }),
+            readBackupOperations,
+            readBackupHistoryOperations: host.readBackupOperations && (async (input, context) => {
+                const binding = context.externalActionExecutionAuthorization?.binding;
+                const historyBinding = binding?.actionId === DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1 ? binding : undefined;
+                const admittedReader = historyBinding?.deploymentBackupHistoryAudience === 'reader' ? historyBinding : undefined;
+                if (admittedReader) {
+                    await assertHttpAuthority(context);
+                    const native = admittedReader.deploymentNativeAdmission;
+                    if (!isDeploymentBackupNativeAdmissionV1(native) || native.actionId !== DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1
+                        || admittedReader.environmentId !== input.environmentId || native.environmentId !== admittedReader.environmentId
+                        || admittedReader.machineId !== input.machineId || native.machineId !== admittedReader.machineId
+                        || admittedReader.installationId !== input.installationId || native.installationId !== admittedReader.installationId
+                        || native.targetLinkId !== input.targetLinkId || native.deploymentId !== input.deploymentId) {
+                        return refuse('target_mismatch');
+                    }
+                    const detail = await readEnvironmentMetadata({ environmentId: admittedReader.environmentId, context });
+                    const { environment, targetLinks } = detail;
+                    const link = targetLinks.find(candidate => candidate.id === native.targetLinkId
+                        && candidate.environmentId === environment.id);
+                    const matchesPlacement = link && (native.deploymentId === undefined
+                        // The installed identity was checked above. This metadata read carries no controller readiness.
+                        ? isCurrentManagedDataLinkV1(link) && environment.controllerMachineId === native.machineId
+                            && environment.revision === native.expectedRevision
+                        : isCurrentDeploymentTargetLinkV1(link) && link.role === 'runtime' && link.source.kind === 'host'
+                            && link.targetKind === 'ownServer' && environment.runtimeTargetLinkId === link.id
+                            && link.activeDeploymentId === native.deploymentId && link.members.some(member => member.state === 'active'
+                                && member.machineId === native.machineId && member.installationId === native.installationId));
+                    if (environment.id !== admittedReader.environmentId || environment.serverId !== host.serverId
+                        || environment.deletedAtMs !== undefined || !matchesPlacement) {
+                        return refuse('target_mismatch');
+                    }
+                    // Home admitted the read. Only the exact installed target may summarize its local operations.
+                    return { operations: await readRetainedBackupOperations(input, context, detail), audience: 'reader' };
+                }
+                await assertCurrent(context);
+                const request = { environmentId: input.environmentId, context };
+                const detail = await readEnvironmentMetadata(request);
+                await readDeploymentEnvironmentForHost(request, { readMetadata: async () => detail, open, assertCurrent });
+                const { manage, deploy } = detail.environment.capabilities;
+                return { operations: await readRetainedBackupOperations(input, context, detail),
+                    audience: historyBinding?.deploymentBackupHistoryAudience ?? (manage || deploy ? 'operator' : 'reader') };
+            }) }),
         projectReadinessRead: (async (input, context, executeCanonicalAction) => {
             try {
                 if (input.serverId !== host.serverId || input.machineId !== host.machineId) return {
