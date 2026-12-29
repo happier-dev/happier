@@ -792,6 +792,20 @@ test('a file with cases that ran and cases that were skipped ran in part, and do
   assert.equal(Object.values((await tests()).ran)[0], open.sha, 'a source-only landing leaves the partial result at its tested revision');
 });
 
+test('a case that needs a built package did not run, and an older failure of it is gone', async t => {
+  const { commit, file, tests } = await repositoryWithTests(t);
+  const start = path => `it('starts', () => { expect(() => execFileSync(process.execPath, ['--input-type=module', '-e', "import '${path}'"], { encoding: 'utf8', stdio: 'pipe' })).not.toThrow(); }); it('is one', () => expect(value).toBe(1));`;
+  const imports = "import { execFileSync } from 'node:child_process';\n";
+  file('one', imports + start('/src/gone.js'));
+  commit('test: add one', 'TWO');
+  assert.equal(Object.keys((await tests()).failures).length, 1, 'a missing source file stays red');
+  file('one', imports + start('/a/dist/index.js'));
+  commit('test: start the built one', 'THREE');
+  const open = await tests();
+  assert.deepEqual(open.failures, {});
+  assert.match(open.page, /ran in part, some of its cases did not run: src\/one\.test\.ts/u);
+});
+
 test('what goes wrong outside a test is named at its file, and hides neither a failed test nor a good file', async t => {
   const { commit, file, tests } = await repositoryWithTests(t);
   const late = "it('is one', () => { setTimeout(() => { throw new Error('too late'); }, 5); return new Promise(done => setTimeout(done, 50)); });";

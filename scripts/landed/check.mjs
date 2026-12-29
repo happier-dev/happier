@@ -692,13 +692,20 @@ export async function tests({ entry, sha, tell, only, patience = 30 }) {
       const healthy = code === 0 || kind === 'node' && code === 1 && report.numFailedTests > 0 || suites.some(suite => suite.status === 'failed') || strays.length > 0;
       // What failed did fail. Nothing else is known, not even that an earlier failure is gone.
       const lost = code === 137 ? `a part of the run was killed: ${reason}` : code === 124 ? reason : healthy ? '' : `no test failed, but the run did: ${reason}`;
+      // A copy of the sources has no built packages. A case that starts a program from one didn't run; GitHub, which builds them, answers.
+      const unbuilt = /(?:Cannot find module '[^']*\/|entrypoint modules: )dist\//u.test(output);
       for (const file of group) {
         const suite = suites.find(({ name }) => name.endsWith(`/${file}`));
+        const failed = (suite?.assertionResults ?? []).filter(({ status }) => status === 'failed');
+        if (unbuilt && failed.some(({ failureMessages }) => /internal\/modules\/esm\/resolve|\bdist\//u.test(failureMessages?.join('\n')))) {
+          for (const one of failed) one.status = 'unbuilt';
+          suite.status = 'passed';
+        }
         const red = (suite?.assertionResults ?? []).filter(({ status }) => status === 'failed');
         if (lost) leave([file], lost, 'round');
         if (lost && !red.length) continue;
         if (!suite) { leftOut.push(file); continue; }
-        for (const { status, fullName } of suite.assertionResults) if (!['passed', 'failed'].includes(status)) skipped.add(`${file} ${fullName}`);
+        for (const { status, fullName } of suite.assertionResults) if (!['passed', 'failed', 'unbuilt'].includes(status)) skipped.add(`${file} ${fullName}`);
         if (suite.status !== 'failed' && noneRan(suite.assertionResults.map(({ status }) => status))) { leave([file], 'skipped, no test of it ran', 'change'); continue; }
         const from = entry.ran[file] ?? entry.open[file]?.from ?? null;
         if (!lost) {
