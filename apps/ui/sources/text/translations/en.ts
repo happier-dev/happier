@@ -6996,8 +6996,8 @@ const enSettingsNotifications = {
   pushTroubleshooting: {
     remoteTest: {
       title: "Send a remote test",
-      subtitle: "Send a real push through this Home. This checks delivery plumbing, not alert, mute, quiet-hour or enrollment settings.",
-      notRegistered: "Register this phone’s token, then try again.",
+      subtitle: "Sends a real notification to this phone.",
+      notRegistered: "Set up this phone first, then try again.",
       accepted: "The push service accepted the test. This does not confirm that your phone received or displayed it. Check your notifications.",
       rejected: "The push service did not confirm acceptance. Check your notifications and registration before trying again.",
       invalidCredentials: "The push provider rejected this app’s credentials. Check APNs or FCM configuration.",
@@ -7511,8 +7511,7 @@ const enSettingsProviders = {
     preview: 'Review changes',
     previewDescription: 'Validate this exact mapping without changing settings',
     confirm: 'Create provider connection',
-    confirmDescription:
-      'Apply the reviewed mapping atomically and keep the remaining launch preferences',
+    confirmDescription: 'Use these choices and keep the rest.',
     reviewAction: 'Review provider migration',
     reviewActionDescription:
       'Move legacy endpoint and model settings into a provider connection',

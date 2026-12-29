@@ -7247,8 +7247,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     pushTroubleshooting: {
       remoteTest: {
         title: "Enviar prueba remota",
-        subtitle: "Envía una notificación push real mediante este Home. Comprueba el envío, no las reglas de alertas, silencio, horario ni inscripción.",
-        notRegistered: "Registra el token de este teléfono y vuelve a intentarlo.",
+        subtitle: "Envía una notificación real a este teléfono.",
+        notRegistered: "Configura primero este teléfono y vuelve a intentarlo.",
         accepted: "El servicio push aceptó la prueba. Esto no confirma que el teléfono la haya recibido o mostrado. Revisa tus notificaciones.",
         rejected: "El servicio push no confirmó la aceptación. Revisa tus notificaciones y el registro antes de intentarlo de nuevo.",
         invalidCredentials: "El proveedor push rechazó las credenciales de esta app. Revisa la configuración de APNs o FCM.",

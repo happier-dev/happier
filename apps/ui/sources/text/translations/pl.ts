@@ -7094,8 +7094,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     pushTroubleshooting: {
       remoteTest: {
         title: "Wyślij zdalny test",
-        subtitle: "Wyślij prawdziwe powiadomienie push przez ten Home. Test sprawdza wysyłanie, a nie reguły alertów, wyciszenia, godzin ciszy ani rejestracji.",
-        notRegistered: "Zarejestruj token tego telefonu i spróbuj ponownie.",
+        subtitle: "Wysyła prawdziwe powiadomienie na ten telefon.",
+        notRegistered: "Najpierw skonfiguruj ten telefon, a potem spróbuj ponownie.",
         accepted: "Usługa push przyjęła test. Nie potwierdza to odbioru ani wyświetlenia na telefonie. Sprawdź powiadomienia.",
         rejected: "Usługa push nie potwierdziła przyjęcia. Sprawdź powiadomienia i rejestrację przed ponowną próbą.",
         invalidCredentials: "Dostawca push odrzucił dane uwierzytelniające tej aplikacji. Sprawdź konfigurację APNs lub FCM.",

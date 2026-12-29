@@ -19623,7 +19623,7 @@ const providerSharedFieldTranslations = { zhHans: {
 
 const providerFirstSessionValidationTranslations = { zhHans: '此提供商不支持自动连接测试。请启动会话来试用模型。' } as const;
 
-const providerMigrationTranslations = { zhHans: { reviewTitle: '检查供应商迁移', reviewFooter: '应用更改前，请检查端点、API 格式、凭据和模型。', legacyProfileDescription: '确认前，此配置文件会继续使用旧路由。', credentialTitle: '凭据', credentialFooter: '仅移动已保存密钥的引用；密钥值不会显示或复制。', noCredential: '无 API 密钥', credentialMoveDescription: '将此凭据移到新连接', noCredentialDescription: '创建无凭据连接', actionsTitle: '迁移', preview: '检查更改', previewDescription: '验证配置而不更改设置', confirm: '创建供应商连接', confirmDescription: '以原子方式应用更改并保留启动偏好', reviewAction: '检查供应商迁移', reviewActionDescription: '将旧端点和模型移到供应商连接', retainedTitle: '已保留旧配置', retainedDescription: '在能够无损迁移之前，此配置会保持可用。' } } as const;
+const providerMigrationTranslations = { zhHans: { reviewTitle: '检查供应商迁移', reviewFooter: '应用更改前，请检查端点、API 格式、凭据和模型。', legacyProfileDescription: '确认前，此配置文件会继续使用旧路由。', credentialTitle: '凭据', credentialFooter: '仅移动已保存密钥的引用；密钥值不会显示或复制。', noCredential: '无 API 密钥', credentialMoveDescription: '将此凭据移到新连接', noCredentialDescription: '创建无凭据连接', actionsTitle: '迁移', preview: '检查更改', previewDescription: '验证配置而不更改设置', confirm: '创建供应商连接', confirmDescription: '使用这些选择，其余保持不变。', reviewAction: '检查供应商迁移', reviewActionDescription: '将旧端点和模型移到供应商连接', retainedTitle: '已保留旧配置', retainedDescription: '在能够无损迁移之前，此配置会保持可用。' } } as const;
 
 const providerMigrationPreviewTranslations = { zhHans: { willMoveTitle: '将移至供应商', willMoveFooter: '只会移动这些路由和凭据名称。密钥值绝不会显示。', willKeepTitle: '将保留在预设中', willKeepFooter: '这些仅用于启动的设置会在迁移后保留在配置文件中。', permissionDefaults: '默认权限', persistenceDefaults: '默认会话存储' } } as const;
 

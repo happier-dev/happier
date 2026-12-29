@@ -6985,8 +6985,8 @@ export const zhHans: TranslationStructure = {
     pushTroubleshooting: {
       remoteTest: {
         title: "发送远程测试",
-        subtitle: "通过此 Home 发送真实的推送通知。这仅检查发送链路，不验证提醒、静音、免打扰时段或登记设置。",
-        notRegistered: "请注册此手机的令牌，然后重试。",
+        subtitle: "向这部手机发送一条真实通知。",
+        notRegistered: "请先设置这部手机，然后重试。",
         accepted: "推送服务已接受测试。这并不确认手机已收到或显示通知。请检查通知。",
         rejected: "推送服务未确认接受。再次尝试前，请检查通知和注册状态。",
         invalidCredentials: "推送提供商拒绝了此应用的凭据。请检查 APNs 或 FCM 配置。",

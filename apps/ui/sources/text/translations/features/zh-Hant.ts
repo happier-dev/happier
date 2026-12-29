@@ -19644,7 +19644,7 @@ const providerSharedFieldTranslations = { zhHant: {
 
 const providerFirstSessionValidationTranslations = { zhHant: '此供應商不支援自動連線測試。請啟動工作階段來試用模型。' } as const;
 
-const providerMigrationTranslations = { zhHant: { reviewTitle: '檢查供應商遷移', reviewFooter: '套用變更前，請檢查端點、API 格式、憑證和模型。', legacyProfileDescription: '確認前，此設定檔會繼續使用舊路由。', credentialTitle: '憑證', credentialFooter: '只會移動已儲存密鑰的參照；密鑰值不會顯示或複製。', noCredential: '無 API 密鑰', credentialMoveDescription: '將此憑證移至新連線', noCredentialDescription: '建立無憑證連線', actionsTitle: '遷移', preview: '檢查變更', previewDescription: '驗證設定而不變更偏好', confirm: '建立供應商連線', confirmDescription: '以不可分割方式套用變更並保留啟動偏好', reviewAction: '檢查供應商遷移', reviewActionDescription: '將舊端點與模型移至供應商連線', retainedTitle: '已保留舊設定', retainedDescription: '在能夠無損遷移前，此設定會保持可用。' } } as const;
+const providerMigrationTranslations = { zhHant: { reviewTitle: '檢查供應商遷移', reviewFooter: '套用變更前，請檢查端點、API 格式、憑證和模型。', legacyProfileDescription: '確認前，此設定檔會繼續使用舊路由。', credentialTitle: '憑證', credentialFooter: '只會移動已儲存密鑰的參照；密鑰值不會顯示或複製。', noCredential: '無 API 密鑰', credentialMoveDescription: '將此憑證移至新連線', noCredentialDescription: '建立無憑證連線', actionsTitle: '遷移', preview: '檢查變更', previewDescription: '驗證設定而不變更偏好', confirm: '建立供應商連線', confirmDescription: '使用這些選擇，其餘保持不變。', reviewAction: '檢查供應商遷移', reviewActionDescription: '將舊端點與模型移至供應商連線', retainedTitle: '已保留舊設定', retainedDescription: '在能夠無損遷移前，此設定會保持可用。' } } as const;
 
 const providerMigrationPreviewTranslations = { zhHant: { willMoveTitle: '將移至供應商', willMoveFooter: '只會移動這些路由和憑證名稱。密鑰值絕不會顯示。', willKeepTitle: '將保留在預設中', willKeepFooter: '這些僅用於啟動的設定會在遷移後保留在設定檔中。', permissionDefaults: '預設權限', persistenceDefaults: '預設工作階段儲存空間' } } as const;
 

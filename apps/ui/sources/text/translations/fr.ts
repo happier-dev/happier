@@ -7074,8 +7074,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     pushTroubleshooting: {
       remoteTest: {
         title: "Envoyer un test distant",
-        subtitle: "Envoyez une vraie notification push via ce Home. Ce test vérifie l’envoi, pas les règles d’alerte, de silence, d’horaires ou d’inscription.",
-        notRegistered: "Enregistrez le jeton de ce téléphone, puis réessayez.",
+        subtitle: "Envoie une vraie notification à ce téléphone.",
+        notRegistered: "Configurez d’abord ce téléphone, puis réessayez.",
         accepted: "Le service push a accepté le test. Cela ne confirme pas sa réception ou son affichage sur le téléphone. Vérifiez vos notifications.",
         rejected: "Le service push n’a pas confirmé l’acceptation. Vérifiez vos notifications et l’enregistrement avant de réessayer.",
         invalidCredentials: "Le fournisseur push a rejeté les identifiants de cette app. Vérifiez la configuration APNs ou FCM.",

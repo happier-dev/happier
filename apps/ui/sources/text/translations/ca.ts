@@ -7036,8 +7036,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         pushTroubleshooting: {
             remoteTest: {
                 title: "Envia una prova remota",
-                subtitle: "Envia una notificació push real mitjançant aquest Home. Comprova l’enviament, no les regles d’alertes, silenci, horaris ni inscripció.",
-                notRegistered: "Registra el token d’aquest telèfon i torna-ho a provar.",
+                subtitle: "Envia una notificació real a aquest telèfon.",
+                notRegistered: "Configura primer aquest telèfon i torna-ho a provar.",
                 accepted: "El servei push ha acceptat la prova. Això no confirma que el telèfon l’hagi rebut o mostrat. Revisa les notificacions.",
                 rejected: "El servei push no ha confirmat l’acceptació. Revisa les notificacions i el registre abans de tornar-ho a provar.",
                 invalidCredentials: "El proveïdor push ha rebutjat les credencials d’aquesta app. Revisa la configuració d’APNs o FCM.",
