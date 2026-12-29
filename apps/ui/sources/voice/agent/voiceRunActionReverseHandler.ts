@@ -24,6 +24,7 @@ import { Modal } from '@/modal';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { isVoiceBrowserReviewId } from '@/voice/visual/voiceBrowserWork';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { VoiceAgentHandle } from './types';
 
 /** The Machine-authenticated per-Run room owns provenance; the request carries only operands. */
@@ -45,7 +46,9 @@ export function createVoiceRunActionReverseHandler(handle: VoiceAgentHandle, con
     const target = binding ? await resolveToolSessionAddress({ binding }) : null;
     const serverId = handle.accountLifetime.scope.serverId;
     const turn = handle.toolTurnContext?.current;
+    const approvalScopes = new Map<string, ServerAccountScope>();
     const tools = createVoiceToolHandlers({
+      onApprovalCreated: ({ artifactId, scope }) => approvalScopes.set(artifactId, scope),
       voiceSessionBinding: binding, currentSessionAddress: target,
       resolveCurrentSessionAddress: async () => target, currentServerId: serverId,
       currentExecutionTarget: binding ? readAdmittedVoiceSessionExecutionTarget({ adapterId: binding.adapterId,
@@ -68,7 +71,6 @@ export function createVoiceRunActionReverseHandler(handle: VoiceAgentHandle, con
       Modal.hide(id);
     };
     let stopApprovalObservation: (() => void) | undefined;
-    let approvalAccount: ReturnType<typeof captureLazyActionAccountContext> | undefined;
     try {
       return await withActionAccountRequestSignal(handle, cancellation.signal, async signal => {
         const execution: unknown = JSON.parse(await tools.action_execute!({ actionId: request.actionId, input: request.input }, {
@@ -80,31 +82,37 @@ export function createVoiceRunActionReverseHandler(handle: VoiceAgentHandle, con
         if (!result.success) return failure('invalid_action_output');
         const initial = result.data.execution;
         const approval = initial.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(initial.result) : null;
-        const resumeHome = () => resumeActionExecutionResult({ result: initial, actionId: request.actionId,
-          scope: handle.accountLifetime.scope, signal,
-          aborted: () => failure(dismissal.signal.aborted ? 'cancelled' : 'action_account_scope_changed').execution,
-          requestId: request.voiceRun.actionRequestId,
-          onApprovalPending: registration => {
-            const observer = createActionApprovalContinuationObserver({ onExecuted: () => {} });
-            const deliver = observer.subscribe(() => observer.deliverSettlement());
-            const observe = observeActionApprovalContinuation({ observer, scope: handle.accountLifetime.scope,
-              isCurrent: () => !signal?.aborted && handle.accountLifetime.isCurrent(),
-              fetchArtifact: async artifactId => {
-                approvalAccount ??= captureLazyActionAccountContext(serverId, signal);
-                return (await approvalAccount).fetchArtifact(artifactId, { signal });
-              } });
-            stopApprovalObservation = () => { observe(); deliver(); observer.dispose(); };
-            observer.requestApproval(registration);
-            let answered = false;
-            reviewId = showApprovalReview({ artifactId: registration.artifactId, serverId,
-              onDecisionRecorded: () => { answered = true; },
-              onDismissed: () => {
-                closeReview();
-                if (!answered && !signal?.aborted) dismissal.abort();
-              },
-            });
-            announceVoiceApprovalTap(ask.voiceApprovalGuidance, turn?.playHostText, signal);
-          } });
+        const resumeHome = async (scope: ServerAccountScope) => {
+          const approvalAccount = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+          try {
+            return await withActionAccountRequestSignal(approvalAccount, signal, approvalSignal =>
+              resumeActionExecutionResult({ result: initial, actionId: request.actionId, scope, signal: approvalSignal,
+                aborted: () => failure(dismissal.signal.aborted ? 'cancelled' : 'action_account_scope_changed').execution,
+                requestId: request.voiceRun.actionRequestId,
+                onApprovalPending: registration => {
+                  const observer = createActionApprovalContinuationObserver({ onExecuted: () => {} });
+                  const deliver = observer.subscribe(() => observer.deliverSettlement());
+                  const observe = observeActionApprovalContinuation({ observer, scope,
+                    isCurrent: () => !approvalSignal?.aborted && approvalAccount.accountLifetime.isCurrent(),
+                    fetchArtifact: artifactId => approvalAccount.fetchArtifact(artifactId, { signal: approvalSignal }) });
+                  stopApprovalObservation = () => { observe(); deliver(); observer.dispose(); };
+                  observer.requestApproval(registration);
+                  let answered = false;
+                  reviewId = showApprovalReview({ artifactId: registration.artifactId, serverId: scope.serverId,
+                    onDecisionRecorded: () => { answered = true; },
+                    onDismissed: () => {
+                      closeReview();
+                      if (!approvalSignal?.aborted && !answered) dismissal.abort();
+                    },
+                  });
+                  announceVoiceApprovalTap(ask.voiceApprovalGuidance, turn?.playHostText, approvalSignal);
+                } }));
+          } finally {
+            stopApprovalObservation?.();
+            stopApprovalObservation = undefined;
+            approvalAccount.dispose();
+          }
+        };
         const artifactId = approval?.success ? approval.data.artifactId : undefined;
         const feature = artifactId ? await getRegisteredVoiceVisualFeature() : null;
         let settled: ActionExecuteResult = initial;
@@ -116,7 +124,7 @@ export function createVoiceRunActionReverseHandler(handle: VoiceAgentHandle, con
             settled = await answer;
           }
         } else if (artifactId && !feature?.waitingRequests.readAsked(artifactId)) {
-          settled = await resumeHome();
+          settled = await resumeHome(approvalScopes.get(artifactId) ?? handle.accountLifetime.scope);
         }
         if (!handle.accountLifetime.isCurrent()) {
           const receipt = projectKnownAccountAuthorityRetirementReceipt(spec, settled);
@@ -137,7 +145,6 @@ export function createVoiceRunActionReverseHandler(handle: VoiceAgentHandle, con
     } finally {
       closeReview();
       stopApprovalObservation?.();
-      if (approvalAccount) void approvalAccount.then(account => account.dispose(), () => {});
       cancellation.dispose();
     }
   };

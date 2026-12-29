@@ -100,7 +100,7 @@ const coldEncryptedSendKey = createSessionDataKeyFixture();
 async function executeReverseVoiceAction(actionId: import('@happier-dev/protocol/actions/actionIds').ActionId,
   input: unknown, actionRequestId: string, turnOrigin: 'person' | 'synthetic' = 'person',
   signal: AbortSignal = new AbortController().signal, observedRequestKey?: string,
-  playHostText?: import('@happier-dev/plugin-sdk/voice/client').VoiceHostTextPlayback) {
+  playHostText?: import('@happier-dev/plugin-sdk/voice/client').VoiceHostTextPlayback, controlSessionId = 'voice-refusal-control') {
   const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
   const actionAccount = await captureLazyActionAccountContext(homeA);
   const { DaemonVoiceAgentClient } = await import('@/voice/agent/daemonVoiceAgentClient');
@@ -121,7 +121,7 @@ async function executeReverseVoiceAction(actionId: import('@happier-dev/protocol
   }
   try {
     const { createVoiceRunActionReverseHandler } = await import('@/voice/agent/voiceRunActionReverseHandler');
-    return await createVoiceRunActionReverseHandler(handle, 'voice-refusal-control')({ v: 1, actionId, input,
+    return await createVoiceRunActionReverseHandler(handle, controlSessionId)({ v: 1, actionId, input,
       voiceRun: { runId: handle.voiceAgentId, sessionId: handle.rpcSessionId, occurrenceId: 'refusal-occurrence',
         turnId: 'refusal-turn', actionRequestId },
     }, { signal });
@@ -635,7 +635,7 @@ async function createElevenLabsToolHarness({ spokenDecisions = false } = {}) {
   };
   onTestFinished(close);
   return {
-    sent, failures, directEffect, connection, close,
+    sent, failures, directEffect, connection, close, controlSessionId,
     beginPersonTurn() { personTurnSeq = decisionLedger.beginPersonTurn(); },
     beginReadout() { decisionLedger.markReadoutBegun(); },
     deliver(callId: string | undefined, message: string) {
@@ -1125,6 +1125,50 @@ describe('voice tool handlers', () => {
       expect(getActiveServerSnapshot().serverId).toBe(focusedHomeBeforeRefusal);
       expect(routerNavigate).toHaveBeenCalledTimes(3);
       expect(delivered).toHaveLength(2);
+      sourceReadable = true;
+
+      const { Modal } = await import('@/modal');
+      for (const [requestId, input] of [
+        ['reverse-open-other-id', { sessionId: 's_other', serverId: homeB }],
+        ['reverse-open-other-title', { sessionTitle: 'Other summary' }],
+      ] as const) {
+        const presentation = createDeferred<{ serverId: string; artifactId: string }>();
+        const unregister = Modal.registerProvider({
+          showModal: config => {
+            if (config.type === 'custom') {
+              const { serverId, artifactId } = config.props;
+              if (typeof serverId === 'string' && typeof artifactId === 'string') presentation.resolve({ serverId, artifactId });
+            }
+            return requestId;
+          },
+          hideModal: () => {},
+          hideAllModals: () => {},
+          updateCustomModalProps: () => {},
+        });
+        const cancel = new AbortController();
+        const reverse = executeReverseVoiceAction(SESSION_OPEN_ACTION_ID_V1, input, requestId, 'person', cancel.signal,
+          undefined, undefined, harness.controlSessionId);
+        try {
+          const pending = await Promise.race([presentation.promise, reverse]);
+          expect.soft(pending).toMatchObject({ serverId: homeB, artifactId: expect.any(String) });
+          if (!('artifactId' in pending) || pending.serverId !== homeB) continue;
+          expect(otherArtifacts.readPlainBody(pending.artifactId)).toBeTruthy();
+          const beforeApproval = routerNavigate.mock.calls.length;
+          const accepted = await createDefaultActionExecutor().execute(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, {
+            artifactId: pending.artifactId, decision: 'approve',
+          }, { surface: 'ui', serverId: homeB });
+          expect(accepted).toMatchObject({ ok: true, result: { status: 'executed' } });
+          await expect(reverse).resolves.toMatchObject({ execution: { ok: true } });
+          expect(routerNavigate).toHaveBeenCalledTimes(beforeApproval + 1);
+          const route = new URL(String(routerNavigate.mock.calls.at(-1)?.[0]), 'https://app.example.test');
+          expect(route.pathname).toBe('/session/s_other');
+          expect(areServerProfileIdentifiersEquivalent(route.searchParams.get('serverId'), homeB)).toBe(true);
+        } finally {
+          cancel.abort();
+          await reverse;
+          unregister();
+        }
+      }
     } finally {
       stopConcurrentSessionCacheSync();
       if (previousSelection) await updateEffectiveHomeViewState(() => previousSelection, { scope: 'device' });

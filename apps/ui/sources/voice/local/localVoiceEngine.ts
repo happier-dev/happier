@@ -8,7 +8,6 @@ import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { resolveSpokenPermissionDecision } from '@/sync/domains/permissions/resolveSpokenPermissionDecision';
 import { presentSessionProviderCreditRequired } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
-import { speakDeviceText } from './speakDeviceText';
 import { presentVoiceUsageLimitMessage } from '@/voice/runtime/machine/voiceMachineErrorCopy';
 import { classifyVoiceMachineError, createVoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
 import { VoiceMachineFailure } from '@/voice/runtime/machine/VoiceMachineFailure';
@@ -232,7 +231,7 @@ const localVoiceCaptureOwner = createLocalVoiceCaptureOwner({
 subscribeToPrivateEntry(() => {
   const admission = captureAdmission;
   if (!admission) return;
-  const applyingPrivacy = admission.heldInput && isPrivateEntryOpen()
+  const applyingPrivacy = admission.heldInput
     ? admission.heldInput.cancel()
     : localVoiceCaptureOwner.setMuted({ sessionId: admission.controlSessionId });
   fireAndForget(applyingPrivacy.catch(async () => {
@@ -1338,16 +1337,18 @@ async function submitVoiceTurn(
       return;
     }
     await surfaceLocalVoiceTurnFailure(sessionId, error, admission, captureAttempt);
-    if (captureAttempt && resolveLocalVoiceAdapterSettings(captureAttempt.settings).config?.tts?.autoSpeakReplies !== false) {
+    if (captureAttempt) {
+      const { config } = resolveLocalVoiceAdapterSettings(captureAttempt.settings);
       const creditMessage = presentSessionProviderCreditRequired(
         readSafeVoiceRuntimeFailureCode(error), readSafeVoiceRuntimeFailureFacts(error).failureCause,
       );
-      if (creditMessage) {
-        const playback = new AbortController();
-        const registerPlaybackStopper = playbackController.registerStopper.captureAttempt?.() ?? playbackController.registerStopper;
-        const unregister = registerPlaybackStopper(() => playback.abort());
-        fireAndForget(speakDeviceText(creditMessage, undefined, { signal: playback.signal }).finally(unregister),
-          { tag: 'localVoiceEngine.providerCreditRequired', logError: false });
+      if (creditMessage && config.tts.autoSpeakReplies !== false) {
+        fireAndForget(speakAssistantText({
+          sessionId, text: creditMessage, settings: captureAttempt.settings,
+          networkTimeoutMs: resolveVoiceNetworkTimeoutMs(config.networkTimeoutMs, 15_000),
+          registerPlaybackStopper: playbackController.registerStopper,
+          onSpeaking: () => {},
+        }), { tag: 'localVoiceEngine.providerCreditRequired', logError: false });
       }
     }
     throw error;

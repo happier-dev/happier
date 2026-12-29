@@ -1929,26 +1929,22 @@ export function createBundledRealtimeProviderRuntime(
     getInterruptionPolicy,
   });
 
-  const unsubscribePrivateEntry = subscribeToPrivateEntry(open => {
+  const unsubscribePrivateEntry = subscribeToPrivateEntry(() => {
     const controlSessionId = runtime?.getOwnedControlSessionId();
     const attemptId = runtime?.getOwnedAttemptId();
     if (!controlSessionId || attemptId == null || !isCurrentGeneration()) return;
     const attempt = resourceAttempts.get(attemptId);
     if (!attempt || attempt.releasePromise) return;
-    if (!usesProviderManagedMic) mic.setMuted(open || attempt.inputMuted);
-    if (open) {
-      inputLevelWriter?.reset();
-      spokenObservation?.abort();
-      bargeInCoordinator?.discardInput();
-    }
+    if (!usesProviderManagedMic) mic.setMuted(true);
+    inputLevelWriter?.reset();
+    spokenObservation?.abort();
+    bargeInCoordinator?.discardInput();
     fireAndForget((async () => {
-      await settleInputMute(controlSessionId, attemptId, attempt, () => attempt.inputMuted);
-      if (open) {
-        if (runtime?.getOwnedAttemptId() !== attemptId || !isPrivateEntryOpen()) return;
-        await runtime.cancelHoldToTalk?.();
-        if (runtime.getOwnedAttemptId() === attemptId && isPrivateEntryOpen()) {
-          await runtime.performTurnControl('clear_input');
-        }
+      await settleInputMute(controlSessionId, attemptId, attempt, () => true);
+      if (runtime?.getOwnedAttemptId() !== attemptId || !isPrivateEntryOpen()) return;
+      await runtime.cancelHoldToTalk?.();
+      if (runtime.getOwnedAttemptId() === attemptId && isPrivateEntryOpen()) {
+        await runtime.performTurnControl('clear_input');
       }
     })().catch(async error => {
       if (isPrivateEntryOpen() && runtime?.getOwnedAttemptId() === attemptId) {

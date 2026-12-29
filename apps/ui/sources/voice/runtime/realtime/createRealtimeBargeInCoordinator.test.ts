@@ -11,6 +11,7 @@ import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testH
 import { createPublicPcmVoiceConversationForTest } from '@/voice/registry/externalVoiceProviderActivation.testkit';
 import { createDeferred, renderScreen, waitForTestEvent } from '@/dev/testkit';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
+import { createVoiceSessionLifecycleController } from '@/voice/session/voiceSessionLifecycleController';
 import { createRealtimeBargeInCoordinator } from './createRealtimeBargeInCoordinator';
 
 vi.mock('react-native', async () => (
@@ -412,7 +413,7 @@ describe('public SDK PCM interruption conformance', () => {
 });
 
 
-async function startActualOpenAiConversation() {
+async function startActualOpenAiConversation(throughLifecycle = false) {
   const environment = await createOpenAiVoiceRuntimeEnvironment();
   const { voiceSettingsParse } = await import('@/sync/domains/settings/voiceSettings');
   await environment.configureVoice(acceptHostedVoiceProcessing(voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1)));
@@ -439,7 +440,10 @@ async function startActualOpenAiConversation() {
   let now = Date.now();
   const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
   const composed = await environment.createRuntime(browser);
+  const lifecycle = throughLifecycle ? createVoiceSessionLifecycleController() : null;
+  lifecycle?.setConfiguredProviderId(composed.runtime.adapter.id);
   cleanups.push(async () => {
+    await lifecycle?.dispose();
     await composed.runtime.dispose();
     composed.hostLease.revoke();
     await environment.dispose();
@@ -448,7 +452,7 @@ async function startActualOpenAiConversation() {
     clock.mockRestore();
     vi.useRealTimers();
   });
-  const starting = composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
+  const starting = lifecycle ? lifecycle.toggle(null) : composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
   void starting.catch(() => {});
   const peer = await Promise.race([
     browser.peerCreated(),
@@ -501,15 +505,17 @@ async function startActualOpenAiConversation() {
     notify => { audioListeners.add(notify); return () => { audioListeners.delete(notify); }; },
     () => remoteAudio.volume, predicate,
   );
-  return { composed, controller, browser, remoteAudio, emit, controls, startOutput, stopOutput, startSpeech, stopSpeech, finalizeUser, waitForUser,
+  return { composed, controller, lifecycle, browser, remoteAudio, emit, controls, startOutput, stopOutput, startSpeech, stopSpeech, finalizeUser, waitForUser,
     readTranscript, scope: storage.getState().profileScope,
     waitForControl, waitForVolume, playbackEntered: playbackEntered.promise,
     advanceClock: (milliseconds: number) => { now += milliseconds; } };
 }
 
 describe('realtime barge-in through the actual OpenAI producer', () => {
-  it.each([false, true])('suspends audio and pictures while the confidential form is open and restores mute=%s', async (muted) => {
-    const conversation = await startActualOpenAiConversation();
+  it.each([false, true])('keeps the microphone and picture off after private entry (initially muted=%s)', async (muted) => {
+    const conversation = await startActualOpenAiConversation(true);
+    const { lifecycle } = conversation;
+    if (!lifecycle) throw new Error('Expected the Voice lifecycle');
     const { ConfidentialSecretApproval } = await import('@/components/approvals/ConfidentialSecretApproval');
     const { registerVoiceVisualFeature } = await import('@/voice/visual/registerVoiceVisualFeature');
     const scope = conversation.scope;
@@ -518,12 +524,13 @@ describe('realtime barge-in through the actual OpenAI producer', () => {
     cleanups.push(async () => lifetime.abort());
     const feature = await registerVoiceVisualFeature({ attemptId: 'private-test', signal: lifetime.signal, readAccountScope: () => scope });
     if (!feature.available) throw new Error('Expected the installed visual feature');
-    const shared = await feature.reviewComputerShare({
+    const share = () => feature.reviewComputerShare({
       source: { machineId: 'machine', target: { kind: 'display', displayId: 'display' }, provider: 'cua' },
       access: 'see', processingDestination: 'Voice',
     }, { sourceId: 'screen', signal: lifetime.signal, accountLifetime: {
       scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }),
     } }).share();
+    const shared = await share();
     if (!('marks' in shared)) throw new Error('Expected the shared Computer');
     expect(feature.presentComputerCapture(shared, { ok: true, result: {
       status: 'captured', captureId: 'picture', sourceId: shared.sourceId, provider: shared.source.provider, target: shared.source.target,
@@ -533,14 +540,16 @@ describe('realtime barge-in through the actual OpenAI producer', () => {
     } }).ok).toBe(true);
     const picture = feature.readHeldComputerObservation('Selected picture');
     expect(await picture?.readImage(lifetime.signal)).toMatchObject({ kind: 'image' });
-    await conversation.composed.runtime.adapter.setMuted({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, muted });
+    await lifecycle.setMuted(VOICE_AGENT_GLOBAL_SESSION_ID, muted);
     expect(conversation.browser.micTrack.enabled).toBe(!muted);
-    const field = await renderScreen(createElement(ConfidentialSecretApproval, {
+    await conversation.startOutput();
+    const openForm = () => renderScreen(createElement(ConfidentialSecretApproval, {
       artifactId: 'secret-approval', serverId: scope.serverId, isOpen: true, isDeciding: false, blocked: null,
       approval: { kind: 'action_inputs', actionId: 'secrets.request', requestId: 'test-secret', request: {}, machineId: null,
         expectedServerIdentityId: null, inputs: [{ path: 'value', label: 'Value' }] },
       onDecision: async () => {},
     }));
+    const field = await openForm();
     try {
       expect(conversation.browser.micTrack.enabled).toBe(false);
       expect(feature.readHeldComputerObservation('Selected picture')).toBeNull();
@@ -551,9 +560,19 @@ describe('realtime barge-in through the actual OpenAI producer', () => {
     } finally {
       await field.unmount();
     }
-    expect(conversation.browser.micTrack.enabled).toBe(!muted);
+    expect.soft(conversation.browser.micTrack.enabled).toBe(false);
+    expect.soft(lifecycle.getSnapshot()).toMatchObject({ micMuted: true });
     expect(picture?.isCurrent?.()).toBe(false);
-    expect(await feature.readHeldComputerObservation('Selected picture')?.readImage(lifetime.signal)).toMatchObject({ kind: 'image' });
+    expect.soft(feature.readComputerShare()).toBeNull();
+    expect.soft(feature.readHeldComputerObservation('Selected picture')).toBeNull();
+    expect(createVoiceConversationRuntimeMachine().getSnapshot()).toMatchObject({ state: 'speaking' });
+    conversation.stopOutput();
+
+    await lifecycle.setMuted(VOICE_AGENT_GLOBAL_SESSION_ID, false);
+    expect(conversation.browser.micTrack.enabled).toBe(true);
+    expect(lifecycle.getSnapshot().micMuted).not.toBe(true);
+    const reshared = await share();
+    expect(feature.readComputerShare()).toBe(reshared);
     conversation.startSpeech('public-user');
     conversation.finalizeUser('Private fixture input');
     conversation.stopSpeech('public-user');
@@ -580,6 +599,16 @@ describe('realtime barge-in through the actual OpenAI producer', () => {
       item: expect.objectContaining({ role: 'user', content: [{ type: 'input_text', text: 'Public fixture input' }] }),
     }));
     expect(JSON.stringify(replay)).not.toContain('Private fixture input');
+
+    const nextForm = await openForm();
+    try {
+      expect(conversation.browser.micTrack.enabled).toBe(false);
+      await lifecycle.stop(VOICE_AGENT_GLOBAL_SESSION_ID);
+    } finally {
+      await nextForm.unmount();
+    }
+    expect(lifecycle.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
+    expect(conversation.browser.micTrack.stop).toHaveBeenCalled();
   });
 
   it('cancels the idle response requested before the final Stop transcript', async () => {

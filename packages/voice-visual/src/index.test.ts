@@ -143,7 +143,8 @@ it('moves and removes what Voice drew before on the new picture of the same page
     const { feature, disclose, scope, second } = setup({ readNavigation: () => 1, readDraft: () => draft, subscribe: () => () => {} });
     expect(disclose('second')?.share()).toBe(true);
     const viewer = feature.readBrowserPictures(scope, second)!;
-    const present = (id: string, size = 1000) => viewer.present({ id, uri: `picture:${id}`, image: { width: size, height: size, scale: 1 } }, 1);
+    const present = (id: string, size = 1000, uri = `picture:${id}`) =>
+        viewer.present({ id, uri, image: { width: size, height: size, scale: 1 } }, 1);
     const arrow = (id: string, x: number) => ({ id, kind: 'arrow' as const, from: { x: 0, y: 0 }, to: { x, y: 100 }, color: 'red' as const, size: 'm' as const });
     const apply = (captureRef: string, ...operations: ImageMarksOperationV1[]) => feature.executeComputerAnnotation({
         actionId: 'media.annotation.apply', input: { scope, target: { kind: 'capture', captureRef }, operations } });
@@ -163,9 +164,17 @@ it('moves and removes what Voice drew before on the new picture of the same page
     draft = { source: { ...held.picture.image, uri: held.picture.uri }, document: held.person };
     expect(apply('one', { kind: 'mark.update', mark: arrow('save', 300) })).toEqual({ status: 'replaced' });
     expect(shown()).toEqual(['one', 'save:300', 'name:200']);
-    expect(apply('two', { kind: 'mark.update', mark: arrow('save', 500) })).toEqual({ status: 'replaced' });
+    expect(apply('two', { kind: 'mark.update', mark: arrow('save', 500) }))
+        .toEqual({ status: 'unavailable', reason: 'annotation.targetUnavailable' });
+    present('same-size-reflow');
+    expect(apply('same-size-reflow', { kind: 'mark.update', mark: arrow('save', 500) }))
+        .toEqual({ status: 'unavailable', reason: 'annotation.targetUnavailable' });
+    expect(shown()).toEqual(['one', 'save:300', 'name:200']);
+    present('same-picture', 1000, held.picture.uri);
+    expect(apply('same-picture', { kind: 'mark.update', mark: arrow('save', 500) })).toEqual({ status: 'replaced' });
     expect(shown()).toEqual(['one', 'save:500', 'name:200']);
     draft = null;
+    present('two', 500);
     expect(apply('two', { kind: 'mark.update', mark: arrow('save', 600) })).toEqual({ status: 'replaced' });
     expect(shown()).toEqual(['two', 'save:300', 'name:100']);
     present('three', 500);

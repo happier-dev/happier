@@ -256,6 +256,50 @@ describe('local voice engine TTS behavior', () => {
         expect((await present()).failureMessage).toBe(messageKey ? t(messageKey) : before);
     });
 
+    it.each(['ready', 'unavailable'] as const)('reads a credit refusal through the selected output when it is %s', async output => {
+        await configureLocalSpeech('device', 'agent');
+        const storage = await getStorage();
+        const voice = storage.getState().settings.voice;
+        const config = readLocalConversationVoiceSettings(voice);
+        storage.__setState({ settings: { ...storage.getState().settings, voice: {
+            ...voice, spokenReplies: 'always',
+            providers: { ...voice.providers,
+                local_conversation: { schemaVersion: 1, config: {
+                    ...config, tts: { ...config.tts, provider: 'happier.voice.google/google-cloud-tts' },
+                } },
+                'happier.voice.google/google-cloud-tts': { schemaVersion: 2, config: {
+                    voiceName: 'fr-FR-Wavenet-A', languageCode: 'fr-FR', format: 'mp3', speakingRate: 1, pitch: 0,
+                } },
+            },
+        } } });
+        const originalRpc = sessionRpcWithServerScope.getMockImplementation();
+        sessionRpcWithServerScope.mockImplementation(async request => {
+            if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START
+                || request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START_V2) throw new RpcError('credits exhausted', 'billing_error');
+            return originalRpc?.(request);
+        });
+        if (output === 'unavailable') {
+            localVoiceSpeechOutputBoundary.speechSynthesizeRpc.mockResolvedValueOnce({ errorCode: 'provider_unavailable' });
+        }
+        const { deriveLocalVoiceSessionSnapshot } = await import('@/voice/runtime/machine/deriveLocalVoiceSessionSnapshot');
+        const { t } = await import('@/text');
+        const credit = t('session.runtimeFailure.providerCreditRequired');
+        await localVoiceEngine.toggleLocalVoiceTurn('s1');
+        await expect(localVoiceEngine.sendLocalVoiceAgentTextTurn('s1', 'Question')).rejects.toMatchObject({ rpcErrorCode: 'billing_error' });
+
+        const snapshot = deriveLocalVoiceSessionSnapshot('local_conversation', 'local', voiceConversationRuntimeMachine.getSnapshot());
+        expect((await presentFailure(snapshot)).failureMessage).toBe(credit);
+        await vi.waitFor(() => expect(localVoiceSpeechOutputBoundary.speechSynthesizeRpc).toHaveBeenCalledWith(
+            expect.objectContaining({ input: credit, target: { pluginId: 'happier.voice.google', localId: 'google-cloud-tts' } }),
+        ));
+        if (output === 'ready') {
+            await vi.waitFor(() => expect(localVoiceSpeechOutputBoundary.encodedAudio.start).toHaveBeenCalled());
+        } else {
+            expect(localVoiceSpeechOutputBoundary.encodedAudio.start).not.toHaveBeenCalled();
+        }
+        expect(expoSpeechSpeak).not.toHaveBeenCalled();
+    });
+
     it.each(['End', 'fresh Start'] as const)('keeps finite synthesis visibly pending and drops its late audio after %s', async recovery => {
         const storage = await getStorage();
         const config = readLocalDirectVoiceSettings(storage.getState().settings.voice);

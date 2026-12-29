@@ -72,7 +72,9 @@ export function presentRecordingStopOutcome(answer: unknown): void {
     });
 }
 
-export function presentBrowserRecordingActionFailure(action: 'start' | 'stop' | 'discard', outcome?: unknown): void {
+export function presentBrowserRecordingActionFailure(
+    action: 'start' | 'stop' | 'discard', outcome?: unknown, onRetry?: () => void,
+): void {
     const title = t(action === 'start' ? 'browserRecording.failure.startTitle'
         : action === 'stop' ? 'browserRecording.failure.stopTitle' : 'browserRecording.failure.discardTitle');
     const refusal = readActionFailureEnvelope(outcome);
@@ -89,5 +91,6 @@ export function presentBrowserRecordingActionFailure(action: 'start' | 'stop' | 
     }
     const presentation = presentActionExecutionFailure(refusal, fallback, { closedCodesOnly: true });
     alertActionFailure({ title, reason: presentation.reason, code: refusal.errorCode, requestId: refusal.requestId,
+        recovery: onRetry ? { label: t('common.retry'), onPress: onRetry } : undefined,
         context: Object.fromEntries(presentation.technicalDetails.filter(line => line.key !== 'code').map(line => [line.key, line.value])) });
 }

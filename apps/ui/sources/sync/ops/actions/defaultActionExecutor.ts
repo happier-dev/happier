@@ -1027,6 +1027,8 @@ function deferActionPort<T>(create: () => T): () => T {
   listedProjectSourceRequirements?: ListedProjectSourceRequirements;
   /** Native/process task transport for local client Actions; admission stays with this executor. */
   homeRuntimeRunner?: SystemTaskRunner;
+  /** Host-local continuation address for a newly created or reopened approval. */
+  onApprovalCreated?: (input: Readonly<{ artifactId: string; scope: ServerAccountScope }>) => void;
   /** Mounted presentation only; the existing blocking executor retains input and decision custody. */
   onBlockingApprovalPending?: (input: Readonly<{ artifactId: string; scope: ServerAccountScope;
     signal?: AbortSignal; voiceApprovalGuidance?: VoiceApprovalGuidance }>) => void;
@@ -7067,6 +7069,7 @@ function deferActionPort<T>(create: () => T): () => T {
         create: async (artifactId, header, body, idScope) => (await context.createArtifactDocument({ artifactId, header, body, idScope })).artifact,
       });
       approvalCoordinator.notifyApprovalUpdated(created);
+      opts?.onApprovalCreated?.({ artifactId: created.artifactId, scope });
       return created;
     },
 

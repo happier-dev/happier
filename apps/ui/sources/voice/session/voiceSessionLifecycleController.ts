@@ -1,3 +1,4 @@
+import { isPrivateEntryOpen, subscribeToPrivateEntry } from '@/components/ui/forms/privateEntry';
 import { getCurrentAppShellVoiceProviderActivation } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { getVoiceAdapterRegistry, resolveVoiceAdapterSurfaceCapabilities } from './voiceAdapterRegistry';
 import type { VoiceConversationSelection } from '@/voice/binding/voiceConversationBindingTypes';
@@ -364,6 +365,10 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         muteChoice?: MuteChoice,
     ): Promise<void> => {
         heldInput = null;
+        if (isPrivateEntryOpen()) {
+            if (muteChoice) muteChoice.userMuted = true;
+            else startMuted = true;
+        }
         const ownedSessionId = startAttempt.expectedSnapshotSessionId;
         const replacementMuteOwner = muteChoice
             ? createMuteAttemptOwner(adapter, ownedSessionId, muteChoice, muteChoice.userMuted)
@@ -1341,7 +1346,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         return completion;
     };
 
-    return {
+    const controller: VoiceSessionLifecycleController = {
         observeSyncedConversationMessages: (address, messages) => {
             if (!disposed) deps?.onSyncedConversationMessages?.(address, messages);
         },
@@ -1380,6 +1385,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
                 });
             }
             disposed = true;
+            unsubscribePrivateEntry();
             unsubscribeWaitingPreference();
             waitingPlayback.interrupt();
             recoveryBinding = null;
@@ -1658,7 +1664,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
             stopForCurrentUiContextToolSetRestart(owned.adapter, owned.snapshot.sessionId);
         },
         setMuted: async (sessionId, muted) => {
-            if (disposed) return;
+            if (disposed || (!muted && isPrivateEntryOpen())) return;
             const owned = resolveOwnedAdapter();
             if (!owned || owned.snapshot.sessionId !== sessionId) {
                 const choice = pendingStart?.sessionId === sessionId ? pendingStart.muteChoice
@@ -1852,4 +1858,9 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         },
         toggle,
     };
+    const unsubscribePrivateEntry = subscribeToPrivateEntry(() => {
+        const { sessionId } = publishedSnapshot;
+        if (sessionId) void controller.setMuted(sessionId, true).catch(() => undefined);
+    });
+    return controller;
 }

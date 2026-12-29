@@ -17,7 +17,8 @@ import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalR
 import { ComputerRecordingCapturePreparedV1Schema } from '@happier-dev/protocol/computer/recording';
 import { DaemonComputerActionExecuteRequestV1Schema, type ComputerProviderIdV1 } from '@happier-dev/protocol/computer/v1';
 import { PreparedTransferRpcRequestV1Schema } from '@happier-dev/protocol/machines/transfer/preparedTransferRpcV1';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { SessionAttachmentHandleV1Schema } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
 import { decodeVoiceAssistantActions } from '@happier-dev/protocol/voice/actions';
 import type { VoiceRealtimeJsonValue, VoiceRealtimeToolResultV1 } from '@happier-dev/protocol/voice/realtime/events';
@@ -194,6 +195,7 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
     } });
     const recorder = makeRecorder(SOURCE_MACHINE);
     const machineStops: string[] = [];
+    let lostStop: 'request' | 'reply' | undefined;
     let transferId = '';
     const homeId = resolvePortableServerIdentityForRoutingId(serverId)!;
     // The network hop only: the source Machine's real recorder answers, and the caller reads its real prepared transfer.
@@ -216,10 +218,18 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         }
         const recordingAction = actionId as ComputerRecordingActionIdV1;
         if (recordingAction === recordingIds.stop) {
+            if (lostStop === 'request') {
+                lostStop = undefined;
+                throw new RpcError('Machine disconnected before Stop', RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE);
+            }
             machineStops.push(COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS[recordingIds.stop].parse(input).recordingId);
         }
         const result = await recorder.dispatch(recordingAction, COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS[recordingAction].parse(input), source.sourceIdentity, undefined,
             { surface: 'ui', authority: 'present_user', actionRequestId: undefined }, accountId);
+        if (recordingAction === recordingIds.stop && lostStop === 'reply') {
+            lostStop = undefined;
+            throw new RpcError('Machine disconnected after Stop', RPC_ERROR_CODES.OUTCOME_UNKNOWN);
+        }
         const prepared = ComputerRecordingCapturePreparedV1Schema.safeParse(result);
         if (prepared.success) transferId = prepared.data.prepared.transferId;
         return { protocolVersion: 1, result };
@@ -414,6 +424,7 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
     return {
         inReply, worksWith, startsRecording, saysStop: () => call('action_execute', { actionId: recordingIds.stop, input: {} }), hangUp, stopSharing: () => feature.stopSharing(), shown: () => feature.readComputerRecording(),
         machineStops,
+        loseNextStop(part: 'request' | 'reply') { lostStop = part; },
         async openOtherMachineViewer() {
             const { renderHook } = await import('@/dev/testkit/hooks/renderHook');
             const { useSessionComputerRecording } = await import('@/components/computer/useSessionComputerRecording');
@@ -1113,6 +1124,38 @@ describe.runIf(visualPackage)('A recording Voice starts', () => {
         held[ending]();
         await expectFinishedAndShown();
         expect(held.machineStops).toEqual([recordingId]);
+    });
+
+    it.each([
+        ['hangUp', 'request'],
+        ['stopSharing', 'request'],
+        ['hangUp', 'reply'],
+    ] as const)('lets the person retry the same Stop after %s loses the %s', async (ending, lost) => {
+        await begin();
+        const { Modal } = await import('@/modal');
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        try {
+            const recordingId = idOf(await held.startsRecording());
+            expect(recordingId).toBeTruthy();
+            held.loseNextStop(lost);
+            held[ending]();
+            const retry = await vi.waitFor(() => {
+                const failure = alert.mock.calls.find(([title]) => title === t('browserRecording.failure.stopTitle'));
+                expect(failure).toBeDefined();
+                expect(held.share.signal.aborted).toBe(true);
+                expect(held.recorded()).toEqual([expect.objectContaining({ recordingId, status: lost === 'request' ? 'recording' : 'finalized' })]);
+                expect(held.machineStops).toEqual(lost === 'request' ? [] : [recordingId]);
+                const button = failure?.[2]?.find(action => action.text === t('common.retry'));
+                expect(button?.onPress).toBeTypeOf('function');
+                return button!;
+            });
+            retry.onPress?.();
+            await expectFinishedAndShown();
+            expect(held.machineStops).toEqual(lost === 'request' ? [recordingId] : [recordingId, recordingId]);
+            expect(held.recorded()).toEqual([expect.objectContaining({ recordingId, status: 'finalized' })]);
+        } finally {
+            alert.mockRestore();
+        }
     });
 
     it.each([2, 20])('hangs up without stopping any of %i finished clips again', async count => {

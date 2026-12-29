@@ -5,7 +5,7 @@ import { presentBrowserRecordingActionFailure, presentRecordingStopOutcome } fro
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { createComputerControlClient, type ComputerOutcome } from '@/sync/domains/computer/computerControlClient';
 import { isRunningComputerRecording, readAnsweredComputerRecording } from '@/sync/domains/computer/computerRecording';
-import { readPrivateEntryMediaSignal } from '@/components/ui/forms/privateEntry';
+import { readPrivateEntryMediaSignal, subscribeToPrivateEntry } from '@/components/ui/forms/privateEntry';
 import type { DirectedVoicePlaybackControl } from '@/voice/runtime/input/resolveBackchannelDecision';
 import type { VoiceAgentSpokenPicture } from '@/voice/agent/types';
 import { prepareVoicePicture } from './prepareVoicePicture';
@@ -866,14 +866,17 @@ export async function registerVoiceVisualFeature(
         computerRecording = next;
         for (const listener of computerControlListeners) listener();
     };
-    const stopComputerRecording: RegisteredVoiceVisualFeature['stopComputerRecording'] = async (
-        { accountScope: { serverId, accountId } }, { machineId, sourceId, recordingId },
-    ) => {
+    const stopComputerRecording: RegisteredVoiceVisualFeature['stopComputerRecording'] = async (selection, targetRecording) => {
+        const { serverId, accountId } = selection.accountScope;
+        const { machineId, sourceId, recordingId } = targetRecording;
         const result = await executeSharedComputerAction(recordingIds.stop, { machineId, sourceId, recordingId }, {
             surface: 'ui', authority: 'present_user', defaultSessionId: null, serverId, runtimeAccountId: accountId, expectedAccountId: accountId,
             externalActionTarget: { kind: 'machine', machineId },
         });
-        if (!result.ok) return presentBrowserRecordingActionFailure('stop', result);
+        if (!result.ok) {
+            return presentBrowserRecordingActionFailure('stop', result, () =>
+                fireAndForget(stopComputerRecording(selection, targetRecording), { tag: 'VoiceComputer.recording.stop' }));
+        }
         const recording = readAnsweredComputerRecording(result.result);
         // No recording in the answer: the person had already discarded it.
         if (!recording) return;
@@ -1261,5 +1264,9 @@ export async function registerVoiceVisualFeature(
             }
         },
     };
+    if (!attempt.signal.aborted) {
+        const unsubscribePrivateEntry = subscribeToPrivateEntry(() => mounted.stopSharing());
+        attempt.signal.addEventListener('abort', unsubscribePrivateEntry, { once: true });
+    }
     return mounted;
 }

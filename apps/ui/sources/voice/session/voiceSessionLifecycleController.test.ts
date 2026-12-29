@@ -2144,6 +2144,46 @@ describe('createVoiceSessionLifecycleController', () => {
             }
         });
 
+        it('keeps Local Voice muted after private entry until the person unmutes', async () => {
+            const state = await getStorage();
+            const settings = state.getState().settings;
+            state.__setState({ settings: { ...settings, voice: { ...settings.voice, providerId: 'local_direct' } } });
+            await loadLocalVoiceEngineWithCompatState();
+            const { renderScreen } = await import('@/dev/testkit');
+            const { VoiceSessionRuntime } = await import('./VoiceSessionRuntime');
+            const { getVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleControllerStore');
+            const { ConfidentialSecretApproval } = await import('@/components/approvals/ConfidentialSecretApproval');
+            const runtime = await renderScreen(React.createElement(VoiceSessionRuntime));
+            try {
+                const controller = getVoiceSessionLifecycleController();
+                if (!controller) throw new Error('Mounted Voice lifecycle unavailable');
+                await act(async () => { await controller.toggle({ serverId: localVoiceHomeId, sessionId: 's1' }); });
+                const sessionId = controller.getSnapshot().sessionId;
+                if (!sessionId) throw new Error('Expected the Local Voice control Session');
+                expect(controller.getSnapshot().status).toBe('connected');
+                expect(controller.getSnapshot().micMuted).not.toBe(true);
+                const form = await renderScreen(React.createElement(ConfidentialSecretApproval, {
+                    artifactId: 'secret-approval', serverId: localVoiceHomeId, isOpen: true, isDeciding: false, blocked: null,
+                    approval: { kind: 'action_inputs', actionId: 'secrets.request', requestId: 'test-secret', request: {}, machineId: null,
+                        expectedServerIdentityId: null, inputs: [{ path: 'value', label: 'Value' }] },
+                    onDecision: async () => {},
+                }));
+                try {
+                    expect(localVoiceSpeechOutputBoundary.fileRecording.setMuted)
+                        .toHaveBeenLastCalledWith(expect.objectContaining({ muted: true }));
+                } finally {
+                    await form.unmount();
+                }
+                expect.soft(controller.getSnapshot()).toMatchObject({ micMuted: true });
+                expect.soft(localVoiceSpeechOutputBoundary.fileRecording.setMuted)
+                    .toHaveBeenLastCalledWith(expect.objectContaining({ muted: true }));
+                await act(async () => { await controller.setMuted(sessionId, false); });
+                expect(localVoiceSpeechOutputBoundary.fileRecording.setMuted)
+                    .toHaveBeenLastCalledWith(expect.objectContaining({ muted: false }));
+                expect(controller.getSnapshot().micMuted).not.toBe(true);
+            } finally { await runtime.unmount(); }
+        });
+
         it('keeps the ended local conversation muted with no live microphone controls', async () => {
             const state = await getStorage();
             const settings = state.getState().settings;

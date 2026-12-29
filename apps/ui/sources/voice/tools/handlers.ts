@@ -54,6 +54,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { readUsableHomeServerIds } from '@/sync/domains/scope/usableHomeServerIds';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getSessionListQueryHomeAvailability } from '@/sync/domains/session/listing/sessionListQueryRuntime';
 import { resolveHomeListDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId';
@@ -309,6 +310,8 @@ export function createVoiceToolHandlers(
     readVoiceAgentHandle?: () => VoiceAgentHandle | undefined;
     /** Undefined uses Local's host-owned tool-result playback. */
     playHostText?: VoiceHostTextPlayback;
+    /** Carry the approval owner's exact scope into the caller's continuation. */
+    onApprovalCreated?: (input: Readonly<{ artifactId: string; scope: ServerAccountScope }>) => void;
     /** Present a setup refusal through the connected attempt's existing recovery owner. */
     onSetupRequired?: (error: VoiceMachineError) => void;
     /** Conversation-scoped host ledger binding spoken approval/permission decisions to a follow-up person turn. */
@@ -458,6 +461,7 @@ export function createVoiceToolHandlers(
         readInvocation: () => deps.readVoiceAgentHandle?.()?.actionInvocation,
       } : {}),
     },
+    onApprovalCreated: deps.onApprovalCreated,
     ...(deps.playHostText ? { onBlockingApprovalPending: ({ voiceApprovalGuidance, signal }) =>
       announceVoiceApprovalTap(voiceApprovalGuidance, deps.playHostText, signal) } : {}),
     trackSessionMessageSend: voiceHooks.trackSessionMessageSend,
@@ -725,7 +729,7 @@ export function createVoiceToolHandlers(
       const resolution = await resolveVoiceActionSessionReferenceFromAdmittedCorpus({
         sessionTitle,
         sessionId: ignoreAddress ? undefined : sessionId,
-        serverId: ignoreAddress ? undefined : requestedServerId || (sends ? undefined : ctx?.serverId),
+        serverId: ignoreAddress ? undefined : requestedServerId || undefined,
         signal: ctx?.signal,
       });
       if (ctx?.signal?.aborted) return jsonError('tool_cancelled');

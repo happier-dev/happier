@@ -74,9 +74,9 @@ export function createBrowserPictures(selection: VoiceVisualSelection, host: Voi
             const latest = newer ?? current?.picture;
             const draft = host?.readDraft(selection);
             if (draft && current && matchesDraft(current.picture, draft)
-                && (captureRef === current.picture.id || captureRef === latest?.id)) {
+                && (captureRef === current.picture.id || (latest?.id === captureRef && matchesDraft(latest, draft)))) {
                 if (readComputerPictureConcealment(draft.document)) return 'person_marks' as const;
-                // Both addresses refer to this page. Keep edits on the frozen picture the person sees.
+                // Both addresses refer to the same image. Keep edits on the frozen picture the person sees.
                 return {
                     read: () => ({ ...current, picture: { ...current.picture, id: captureRef } }),
                     update: (_picture, author, next) => marks.update(current.picture, author, next),
