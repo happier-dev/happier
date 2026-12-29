@@ -107,16 +107,27 @@ export const SessionFollowActionInputSchemasV1 = Object.freeze({
   'session.delivery.mute.remove': z.extend(muteReceiver, ChangeDeliveryMuteRequestV1Schema.shape),
   'session.delivery.mute.list': muteReceiver,
 });
+const sessionFollowSessionSelectorsV1: ReadonlyMap<string, (input: unknown) => string | null> = new Map([
+  [SESSION_FOLLOW_LIST_ACTION_ID_V1, (input: unknown) => {
+    const follow = SessionFollowActionInputSchemasV1[SESSION_FOLLOW_LIST_ACTION_ID_V1].safeParse(input);
+    if (!follow.success) return null;
+    const operand = follow.data.direction === 'followers' ? follow.data.source : follow.data.receiver;
+    return operand.kind === 'session' && typeof operand.sessionId === 'string' ? operand.sessionId : null;
+  }],
+  [SESSION_DELIVERY_MUTE_LIST_ACTION_ID_V1, (input: unknown) => {
+    const mute = SessionFollowActionInputSchemasV1[SESSION_DELIVERY_MUTE_LIST_ACTION_ID_V1].safeParse(input);
+    const receiver = mute.success ? mute.data.receiver : null;
+    return receiver?.kind === 'session' && typeof receiver.sessionId === 'string' ? receiver.sessionId : null;
+  }],
+]);
+
+export function hasSessionFollowSessionSelectorV1(actionId: string): boolean {
+  return sessionFollowSessionSelectorsV1.has(actionId);
+}
+
 /** The authorized Session is the receiver, except when listing followers of a source Session. */
 export function readSessionFollowReadSessionIdV1(actionId: string, input: unknown): string | null {
-  const follow = actionId === SESSION_FOLLOW_LIST_ACTION_ID_V1
-    ? SessionFollowActionInputSchemasV1[actionId].safeParse(input) : null;
-  const mute = actionId === SESSION_DELIVERY_MUTE_LIST_ACTION_ID_V1
-    ? SessionFollowActionInputSchemasV1[actionId].safeParse(input) : null;
-  const operand = follow?.success
-    ? (follow.data.direction === 'followers' ? follow.data.source : follow.data.receiver)
-    : mute?.success ? mute.data.receiver : null;
-  return operand?.kind === 'session' && typeof operand.sessionId === 'string' ? operand.sessionId : null;
+  return sessionFollowSessionSelectorsV1.get(actionId)?.(input) ?? null;
 }
 
 export const SessionFollowActionOutputSchemasV1 = Object.freeze({

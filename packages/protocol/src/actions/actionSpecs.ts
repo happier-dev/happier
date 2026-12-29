@@ -409,6 +409,7 @@ import { isAttachedExecutionRunStartV1, startsSessionRunOnPersonsAccountV1 } fro
 import type { MachineAccessClassV1 } from '../machines/machineAccessV1.js';
 import { PROJECT_CONTEXT_ACTION_SPECS } from './specs/projects.js';
 import { SESSION_FOLLOW_ACTION_SPECS, SESSION_FOLLOW_RELATION_ACTION_SPECS } from './specs/session/follow.js';
+import { hasSessionFollowSessionSelectorV1, isSessionFollowActionIdV1 } from '../sessions/follow/actions.js';
 import { WORK_BOARD_ACTION_SPECS_V1, SESSION_BOARD_ACTION_SPECS } from './specs/session/boards.js';
 import { SESSION_LIFETIME_CONTROL_ACTION_SPECS, SESSION_RECOVERY_ACTION_SPECS, SESSION_PENDING_ACTION_SPECS } from './specs/session/control.js';
 import { ACTION_CATALOG_ACTION_SPECS, ACTION_OPTIONS_ACTION_SPECS, SESSION_TOOLS_ACTION_SPECS_V1 } from './specs/catalog.js';
@@ -2070,6 +2071,12 @@ export function evaluateApiTokenActionDiscoveryV1(input: Pick<Parameters<typeof 
   'grant' | 'actionId' | 'surface'>): ReturnType<typeof evaluateApiTokenGrantV1> {
   const admission = evaluateApiTokenGrantV1({ ...input, discovery: true });
   if (!admission.ok && admission.reason !== 'target_required') return admission;
+  const targets = input.grant.targets;
+  if (!admission.ok && input.surface === 'mcp' && targets?.sessions.length && !targets.machines.length
+    && isSessionFollowActionIdV1(input.actionId) && !hasSessionFollowSessionSelectorV1(input.actionId)) {
+    // Follow can name Sessions as data without binding a Session for MCP admission.
+    return admission;
+  }
   return PublicActionIdSchema.safeParse(input.actionId).success ? { ok: true } : { ok: false, reason: 'action_not_granted' };
 }
 

@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { ACTION_INVOKE_ACTION_ID_V1, isApprovalRequestObservationActionIdV1 } from '../actions/actionIds.js';
-import { getActionSpec, listActionSpecs, projectSessionSpawnNewApiRequest, resolveActionExecutionPlacementForInput } from '../actions/actionSpecs.js';
+import { evaluateApiTokenActionDiscoveryV1, getActionSpec, listActionSpecs, projectSessionSpawnNewApiRequest, resolveActionExecutionPlacementForInput } from '../actions/actionSpecs.js';
 import { DECISION_ACTION_IDS } from '../actions/actionIds.js';
 import { MACHINE_SERVICE_CONTROL_ACTION_ID } from '../local/services/actionIdsV1.js';
 import { MACHINE_REPAIR_ACTION_IDS_V1 } from '../machines/managed/repairActionIdsV1.js';
@@ -40,6 +40,22 @@ const spawn = {
 const grant = (patch: Partial<ApiTokenGrantV1> = {}): ApiTokenGrantV1 => ApiTokenGrantV1Schema.parse({ ...full, ...patch });
 
 describe('API token grant admission', () => {
+  it.each([
+    ['follow.get', false],
+    ['follow.set', false],
+    ['follow.remove', false],
+    ['session.delivery.mute.set', false],
+    ['session.delivery.mute.remove', false],
+    ['follow.list', true],
+    ['session.delivery.mute.list', true],
+  ] as const)('offers %s only when it can bind the granted Session', (actionId, offered) => {
+    const discover = (credential: ApiTokenGrantV1) =>
+      evaluateApiTokenActionDiscoveryV1({ grant: credential, actionId, surface: 'mcp' }).ok;
+
+    expect(discover(full)).toBe(true);
+    expect(discover(grant({ targets: { sessions: ['s1'], machines: [] } }))).toBe(offered);
+  });
+
   it('keeps a token for one computer there, also when a placement would move the work', () => {
     const project = (sessionPlacement?: unknown) => ({ ...machine, project: { machineId: 'm1', directory: '/repo', ...(sessionPlacement ? { sessionPlacement } : {}) } }) as never;
     const on = (machineId: string) => ({ kind: 'machine', target: { serverId: 'home', machineId } });
