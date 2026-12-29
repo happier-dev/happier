@@ -122,8 +122,19 @@ export const DeploymentStoredDefinitionV1Schema = lazyZodSchema(() => z.strictOb
     kind: z.literal('stored'), contentRevision: revision, composeDigest: DeploymentDigestV1Schema,
     document: z.string().check(z.minLength(1)), publicFiles: z.optional(DeploymentComposePublicFilesV1Schema), ...DeploymentComposeSelectorsV1Schema.shape,
 }));
-export const DeploymentRepositoryComposeV1Schema = lazyZodSchema(() => z.strictObject({
+const DeploymentComposeFileSelectionV1Schema = lazyZodSchema(() => z.strictObject({
     path: ScmRepositoryContainedSubdirV1Schema, ...DeploymentComposeSelectorsV1Schema.shape,
+}));
+export const DeploymentServiceCopiesPerComputerV1Schema = lazyZodSchema(() => z.array(z.strictObject({
+    service: DeploymentTextV1Schema,
+    copies: z.number().check(z.int(), z.minimum(1)),
+})).check(z.refine(entries => new Set(entries.map(entry => entry.service)).size === entries.length, {
+    message: 'Set one copy count per Compose service.',
+})));
+export type DeploymentServiceCopiesPerComputerV1 = z.infer<typeof DeploymentServiceCopiesPerComputerV1Schema>;
+export const DeploymentRepositoryComposeV1Schema = lazyZodSchema(() => z.extend(DeploymentComposeFileSelectionV1Schema, {
+    /** Environment preferences for a repository file Happier does not edit. */
+    copiesPerComputer: z.optional(DeploymentServiceCopiesPerComputerV1Schema),
 }));
 export const DeploymentRailpackOverridesV1Schema = lazyZodSchema(() => z.strictObject({
     root: z.optional(ScmRepositoryContainedSubdirV1Schema),
@@ -160,7 +171,7 @@ export function projectDeploymentRepositoryBuildSelectionV1(
 const deploymentFolderSelectionV1 = {
     workspaceId: id,
     includeEnvFiles: z.optional(z.literal(true)),
-    compose: z.optional(DeploymentRepositoryComposeV1Schema),
+    compose: z.optional(DeploymentComposeFileSelectionV1Schema),
 };
 export const DeploymentFolderDefinitionInputV1Schema = lazyZodSchema(() => z.strictObject({
     from: z.literal('folder'), ...deploymentFolderSelectionV1,

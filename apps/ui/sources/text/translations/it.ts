@@ -23006,6 +23006,7 @@ settingsSession: {
           servicesTitle: "Cosa si avvia",
           servicesOn: ({ machine }: { machine: string }) => `Cosa si avvia su ${machine}`,
           copies: ({ count }: { count: number }) => `${count} copie`,
+          copiesFromEnvironment: ({ count }: { count: number }) => `Copie: ${count} (impostate nell’ambiente)`,
           port: ({ port }: { port: string }) => `Porta ${port}`,
           portLocal: ({ port }: { port: string }) => `Porta ${port}, solo questa macchina`,
           noHealthCheck: "Nessun controllo di integrità",

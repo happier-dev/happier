@@ -22919,6 +22919,7 @@ settingsSession: {
           servicesTitle: "起動するもの",
           servicesOn: ({ machine }: { machine: string }) => `${machine} で起動するもの`,
           copies: ({ count }: { count: number }) => `${count} 個のコピー`,
+          copiesFromEnvironment: ({ count }: { count: number }) => `コピー数：${count}（環境の設定）`,
           port: ({ port }: { port: string }) => `ポート ${port}`,
           portLocal: ({ port }: { port: string }) => `ポート ${port}、このマシンのみ`,
           noHealthCheck: "ヘルスチェックなし",

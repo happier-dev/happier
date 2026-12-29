@@ -597,6 +597,12 @@ describe('own-server target at the Action host boundary', () => {
         } else {
             if (receipt.content.sourceIntent.kind !== 'repository') throw new Error('Repository fixture required');
             receipt.content.sourceIntent.sha = git('rev-parse', 'HEAD');
+            if (scenario === 'routing_review') {
+                const compose = { ...receipt.content.sourceIntent.compose, path: 'compose.yaml', copiesPerComputer: [{ service: 'app', copies: 3 }] };
+                receipt.content.sourceIntent.compose = compose;
+                if (environment.content.definition.kind !== 'repository') throw new Error('Repository fixture required');
+                environment.content.definition.compose = compose;
+            }
         }
         let serving = structuredClone(receipt);
         serving.deployment.id = 'serving-release';
@@ -1789,10 +1795,12 @@ describe('own-server target at the Action host boundary', () => {
                 expect(multiReview.inputBasis.runtimeProjections?.map(value => value.engineKind)).toEqual(['dockerDesktop', 'dockerDesktop']);
                 expect(routedMembers).toEqual(['machine-a', 'machine-a', 'machine-b']);
                 expect(multiReview.reviewedEffect).toMatchObject({ runtimeMachines: [
-                    { machineId: 'machine-a' },
-                    { machineId: 'machine-b', review: { receivingImageStagingDisk: { stagingFreeBytes: expect.any(Number),
-                        archiveBytes: null, diskNeeds: { importArchivePayloadBytes: null,
-                            loadArchivePayloadBytes: null, simultaneousDiskBytes: null } } } },
+                    { machineId: 'machine-a', review: { services: [{ name: 'app', replicas: 3, replicasFromEnvironment: true }] } },
+                    { machineId: 'machine-b', review: {
+                        services: [{ name: 'app', replicas: 3, replicasFromEnvironment: true }],
+                        receivingImageStagingDisk: { stagingFreeBytes: expect.any(Number), archiveBytes: null,
+                            diskNeeds: { importArchivePayloadBytes: null, loadArchivePayloadBytes: null, simultaneousDiskBytes: null } },
+                    } },
                 ] });
                 expect(reviewed.reviewedEffect).not.toHaveProperty('receivingImageStagingDisk');
                 expect(JSON.stringify(multiReview.reviewedEffect)).not.toContain(root);

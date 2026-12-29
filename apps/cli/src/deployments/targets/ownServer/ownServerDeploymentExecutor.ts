@@ -557,6 +557,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         }
                     },
                     files: [compose.path], profiles: compose.profiles, services: content.services ?? compose.services, sourceKind: sourceIntent.kind,
+                    ...(sourceIntent.kind === 'repository' ? { copiesPerComputer: sourceIntent.compose?.copiesPerComputer } : {}),
                     ...readOwnServerAdoptedComposeIdentity(nativeOrigin, runtime.source.installationId),
                     // Review a new deployment's current policy. Execution and
                     // restoration consume only their exact captured receipt;

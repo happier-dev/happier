@@ -23101,6 +23101,7 @@ settingsSession: {
           servicesTitle: "O que é iniciado",
           servicesOn: ({ machine }: { machine: string }) => `O que é iniciado em ${machine}`,
           copies: ({ count }: { count: number }) => `${count} cópias`,
+          copiesFromEnvironment: ({ count }: { count: number }) => `Cópias: ${count} (definidas no ambiente)`,
           port: ({ port }: { port: string }) => `Porta ${port}`,
           portLocal: ({ port }: { port: string }) => `Porta ${port}, apenas esta máquina`,
           noHealthCheck: "Sem verificação de integridade",

@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -26,12 +26,14 @@ describe('Environment changed-service recreation', () => {
             const io = createProjectNativeToolchainIoForHost({
                 async resolveTool() { return { executablePath: docker.executablePath, version: 'fixture' }; },
             }).createInvocation({ signal: new AbortController().signal, retainCapture(capture) { captures.add(capture); } });
-            async function activate(deploymentId: string, web: DeploymentImageV1) {
+            async function activate(deploymentId: string, web: DeploymentImageV1, copiesPerComputer?: number) {
                 const rootPath = join(root, deploymentId);
                 await mkdir(rootPath);
-                await writeFile(join(rootPath, 'compose.yaml'), JSON.stringify({ services: {
-                    web: { image: web.registryReference }, db: { image: database.registryReference },
-                } }));
+                const composePath = join(rootPath, 'compose.yaml');
+                const document = JSON.stringify({ services: {
+                    web: { image: web.registryReference, deploy: { replicas: 1 } }, db: { image: database.registryReference },
+                } });
+                await writeFile(composePath, document);
                 const source: DeploymentSourceMaterializationV1 = {
                     environmentId: 'environment', environmentInstanceId: 'instance', deploymentId,
                     machineId: 'machine', installationId: 'installation', rootPath,
@@ -53,6 +55,7 @@ describe('Environment changed-service recreation', () => {
                     },
                 });
                 const project = createNativeComposeLifecycle({ kind: 'environmentProject', source, exec, envPort,
+                    sourceKind: 'repository', ...(copiesPerComputer === undefined ? {} : { copiesPerComputer: [{ service: 'web', copies: copiesPerComputer }] }),
                     files: ['compose.yaml'], services: ['web', 'db'], images: [web, database], io,
                     async settleNative() { await Promise.all([...captures].map(capture => capture.waitForSettlement())); } });
                 try {
@@ -65,7 +68,9 @@ describe('Environment changed-service recreation', () => {
                     // and native waits do not identify the engine again.
                     expect((await docker.readInvocations()).slice(beforeActivation)
                         .filter(invocation => invocation.args.includes('info'))).toHaveLength(0);
+                    expect(await readFile(composePath, 'utf8')).toBe(document);
                     return { web: activated.nativeIdsForService('web'), db: activated.nativeIdsForService('db'),
+                        review: rendered.review.services,
                         webFacts: activated.nativeFactsForService('web'), dbFacts: activated.nativeFactsForService('db') };
                 } finally { await project.dispose(); }
             }
@@ -86,8 +91,12 @@ describe('Environment changed-service recreation', () => {
             expect(second.dbFacts.containerImages).toMatchObject(first.dbFacts.containerImages.map(
                 ({ id, nativeImageId, imageConfigDigest }) => ({ id, nativeImageId, imageConfigDigest })));
             expect(second.dbFacts.containerImages[0]?.imageConfigDigest).toBe(database.configDigest);
+            const scaled = await activate('deployment-C', webB, 3);
+            expect(scaled.review).toContainEqual(expect.objectContaining({ name: 'web', replicas: 3, replicasFromEnvironment: true }));
+            expect(scaled.web).toHaveLength(3);
+            expect(scaled.db).toEqual(first.db);
             const invocations = await docker.readInvocations();
-            expect(invocations.filter(invocation => invocation.args.includes('up'))).toHaveLength(2);
+            expect(invocations.filter(invocation => invocation.args.includes('up'))).toHaveLength(3);
             expect(invocations.some(invocation => invocation.args.includes('stop') || invocation.args.includes('down')
                 || invocation.args.includes('--force-recreate') || invocation.args.includes('--no-recreate'))).toBe(false);
         } finally {

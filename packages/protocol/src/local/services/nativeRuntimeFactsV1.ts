@@ -7,6 +7,7 @@ const scalar = lazyZodSchema(() => z.nullable(z.union([z.string(), z.number()]))
 export const DeploymentReviewServiceV1Schema = lazyZodSchema(() => z.strictObject({
   name: z.string(),
   replicas: scalar,
+  replicasFromEnvironment: z.optional(z.literal(true)),
   resources: z.strictObject({ cpus: scalar, memory: scalar }),
   restartPolicy: z.nullable(z.string()),
   healthcheck: z.enum(['configured', 'absent']),

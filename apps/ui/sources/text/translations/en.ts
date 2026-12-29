@@ -25440,6 +25440,7 @@ const enProjects = {
         servicesTitle: "What starts",
         servicesOn: ({ machine }: { machine: string }) => `What starts on ${machine}`,
         copies: ({ count }: { count: number }) => `${count} copies`,
+        copiesFromEnvironment: ({ count }: { count: number }) => `Copies: ${count} (set by the Environment)`,
         port: ({ port }: { port: string }) => `Port ${port}`,
         portLocal: ({ port }: { port: string }) => `Port ${port}, this Machine only`,
         noHealthCheck: "No health check",

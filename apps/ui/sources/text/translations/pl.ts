@@ -22819,6 +22819,7 @@ settingsSession: {
           servicesTitle: "Co się uruchamia",
           servicesOn: ({ machine }: { machine: string }) => `Co się uruchamia na ${machine}`,
           copies: ({ count }: { count: number }) => `Kopie: ${count}`,
+          copiesFromEnvironment: ({ count }: { count: number }) => `Kopie: ${count} (ustawione w środowisku)`,
           port: ({ port }: { port: string }) => `Port ${port}`,
           portLocal: ({ port }: { port: string }) => `Port ${port}, tylko ta maszyna`,
           noHealthCheck: "Brak kontroli stanu",

@@ -401,6 +401,17 @@ describe('DeploymentReviewApprovalFacts', () => {
     if (target === 'platform') expect(text).not.toContain('projects.deployments.review.promotionImages');
   });
 
+  it('shows when the saved Environment count overrides repository Compose', async () => {
+    const approval = readDeploymentReviewApproval({ preview: { deploymentReview: {
+      ...machineReview, services: [{ ...machineReview.services[0], replicasFromEnvironment: true }],
+    } } });
+    if (!approval) throw new Error('Expected a typed deployment review');
+    const screen = await renderScreen(
+      <DeploymentReviewApprovalFacts approval={approval} serverId={null} testID="repository-copies-review" />,
+    );
+    expect(screen.getTextContent()).toContain('projects.deployments.review.copiesFromEnvironment');
+  });
+
   it('shows that the selected Production version will be rebuilt', async () => {
     const revision = { kind: 'repository' as const, sha: 'a'.repeat(40) };
     const preview = { deploymentReview: {

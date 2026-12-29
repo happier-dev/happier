@@ -1,4 +1,4 @@
-import { projectDeploymentRailpackComposeSelectionV1, type DeploymentSourceIntentV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import { projectDeploymentRailpackComposeSelectionV1, type DeploymentServiceCopiesPerComputerV1, type DeploymentSourceIntentV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import type { DeploymentRailpackBuildV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 import { createDeploymentServingReleaseVariablesRefusalV1, DeploymentFailureRecoveryV1Schema, projectDeploymentFailureRecoveryV1,
@@ -159,6 +159,7 @@ export type NativeComposeEnvironmentProjectInput = Readonly<{
     source: DeploymentSourceMaterializationV1;
     files: readonly string[];
     sourceKind?: DeploymentSourceIntentV1['kind'];
+    copiesPerComputer?: DeploymentServiceCopiesPerComputerV1;
     railpack?: NativeRailpackOverrides;
     /** Receipt plans accepted with the corresponding service/platform image pins. */
     railpackBuilds?: readonly DeploymentRailpackBuildV1[];
@@ -1040,6 +1041,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
     const files = [...input.files];
     const profiles = [...(input.profiles ?? [])];
     const selected = [...input.services];
+    const copiesPerComputer = new Map<string, number>(input.copiesPerComputer?.map(({ service, copies }) => [service, copies]));
     const health = input.health?.map(value => ({ ...value }));
     const excludedFromHealth = new Set(health?.filter(value => !value.participates).map(value => value.service));
     const images = input.images.map(image => ({ ...image }));
@@ -1316,6 +1318,19 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                 io: input.io, assertCurrent: () => assertCurrent(signal) }));
         try {
             const model = nativeModel((await runAuthorized(launch, signal)).stdout);
+            if ((definitionReview || input.phase !== 'build') && record(model.services)) {
+                for (const [service, copies] of copiesPerComputer) {
+                    const definition = model.services[service];
+                    if (!Object.hasOwn(model.services, service) || !record(definition)) continue;
+                    // The Environment overrides the effective Compose model, never the source file.
+                    if (record(definition.deploy) && Object.hasOwn(definition.deploy, 'replicas')) {
+                        definition.deploy.replicas = copies;
+                        delete definition.scale;
+                    } else {
+                        definition.scale = copies;
+                    }
+                }
+            }
             return { model, configInputDigests, toolVersion };
         } finally { await launch.release(); }
     };
@@ -1511,7 +1526,8 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
             // Compose also reads the launch's own environment, and sets the first two names itself.
             const suppliedNames = new Set(['PWD', 'COMPOSE_PROJECT_NAME', ...Object.keys(actualLaunch.env ?? {})]);
             review = projectNativeComposeReview(model, input.source.rootPath, actualLaunch.secretRedactionLease.redact,
-                { ...composeVariables, withoutDefault: composeVariables.withoutDefault.filter(name => !suppliedNames.has(name)) });
+                { ...composeVariables, withoutDefault: composeVariables.withoutDefault.filter(name => !suppliedNames.has(name)) },
+                copiesPerComputer);
             // An image that isn't here yet leaves nothing in the Compose file unread; activation inspects its storage after the pull.
             // Keep this capture's redactor alive through resolved-image storage
             // review; structural service/mount values may contain bound secrets.
@@ -1636,7 +1652,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
     const owner: NativeComposeEnvironmentProject = {
         async reviewDefinition(options) {
             const { model } = await normalize(options?.signal, true);
-            return projectNativeComposeReview(model, input.source.rootPath, value => value);
+            return projectNativeComposeReview(model, input.source.rootPath, value => value, undefined, copiesPerComputer);
         },
         async readNativeDocker(request) {
             if (!renderedCaptures.has(request.render)) return nativeRefusal('deployment_generation_unavailable');

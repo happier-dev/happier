@@ -334,6 +334,11 @@ For a repository-backed Project, open its **Deployments** tab and choose
 **Deploy**. The Project must first be saved as a Source; follow the page's prompt
 if it is not.
 
+For a repository Compose deployment, `scale` or `deploy.replicas` sets the
+number of copies of a service on each computer. If the Environment has a saved
+copy count for that service, Deploy uses that count and leaves the repository
+file untouched. Review identifies counts set by the Environment.
+
 In 0.3 development, a repository without a Compose file can use **Railpack**
 by setting **Build with** to **Automatic**. In **Prepare**, review the detected facts and set
 any needed root, framework, start command or port override. Choose a Linux

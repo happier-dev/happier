@@ -22949,6 +22949,7 @@ settingsSession: {
           servicesTitle: "Что запустится",
           servicesOn: ({ machine }: { machine: string }) => `Что запустится на ${machine}`,
           copies: ({ count }: { count: number }) => `Копий: ${count}`,
+          copiesFromEnvironment: ({ count }: { count: number }) => `Копий: ${count} (задано в окружении)`,
           port: ({ port }: { port: string }) => `Порт ${port}`,
           portLocal: ({ port }: { port: string }) => `Порт ${port}, только эта машина`,
           noHealthCheck: "Нет проверки состояния",

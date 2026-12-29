@@ -1,5 +1,15 @@
 # Compatibility and version skew
 
+## Repository Compose copy counts (unreleased 0.3)
+
+A repository Compose selection can carry an optional `copiesPerComputer` list
+of service and count pairs in the Environment definition and captured source
+intent. Deploy review marks
+effective counts set by the Environment. Current readers accept definitions,
+intents and reviews that omit these fields. Earlier strict development readers
+reject payloads that include them. Use matching 0.3 App, Home and daemon
+builds for Environments that carry the override. No database migration is needed.
+
 ## Deploy receipts for saved content (unreleased 0.3)
 
 A failed Deploy receipt can carry an optional `savedContentKind` in its failure

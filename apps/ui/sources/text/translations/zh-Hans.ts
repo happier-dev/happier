@@ -22630,6 +22630,7 @@ settingsSession: {
           servicesTitle: "将启动的内容",
           servicesOn: ({ machine }: { machine: string }) => `将在 ${machine} 上启动的内容`,
           copies: ({ count }: { count: number }) => `${count} 个副本`,
+          copiesFromEnvironment: ({ count }: { count: number }) => `副本数：${count}（由环境设置）`,
           port: ({ port }: { port: string }) => `端口 ${port}`,
           portLocal: ({ port }: { port: string }) => `端口 ${port}，仅限这台机器`,
           noHealthCheck: "无健康检查",

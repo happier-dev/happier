@@ -116,7 +116,9 @@ function describeEngine(
 function describeService(service: DeploymentReviewServiceV1): string {
   const copies = Number(service.replicas);
   return joinHappierFacts(
-    copies > 1 ? t('projects.deployments.review.copies', { count: copies }) : null,
+    service.replicasFromEnvironment
+      ? t('projects.deployments.review.copiesFromEnvironment', { count: copies })
+      : copies > 1 ? t('projects.deployments.review.copies', { count: copies }) : null,
     ...service.ports.filter(port => port.published !== null).map(port => (
       port.bindAddress !== null && isLiteralLoopbackHostname(port.bindAddress)
         ? t('projects.deployments.review.portLocal', { port: String(port.published) })

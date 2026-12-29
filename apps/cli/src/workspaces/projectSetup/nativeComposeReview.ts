@@ -14,7 +14,8 @@ type RiskKind = NativeComposeRuntimeReview['risks'][number]['kind'];
 
 /** Only native effective facts enter review. Raw env/config/argv never leave this capture. */
 export function projectNativeComposeReview(model: Readonly<Record<string, unknown>>, releaseRoot: string,
-    redact: (value: string) => string, composeVariables?: NativeComposeSourceVariables): NativeComposeRuntimeReview {
+    redact: (value: string) => string, composeVariables?: NativeComposeSourceVariables,
+    copiesPerComputer?: ReadonlyMap<string, number>): NativeComposeRuntimeReview {
     const services: NativeComposeRuntimeReview['services'][number][] = [];
     const risks: NativeComposeRuntimeReview['risks'][number][] = [];
     let inspection: NativeComposeRuntimeReview['inspection'] = 'complete';
@@ -63,6 +64,7 @@ export function projectNativeComposeReview(model: Readonly<Record<string, unknow
         const resources = deploy && record(deploy.resources) ? deploy.resources : undefined;
         const limits = resources && record(resources.limits) ? resources.limits : undefined;
         services.push({ name: service, replicas: scalar(value.scale ?? deploy?.replicas),
+            ...(copiesPerComputer?.has(name) ? { replicasFromEnvironment: true } : {}),
             resources: { cpus: scalar(value.cpus ?? limits?.cpus), memory: scalar(value.mem_limit ?? limits?.memory) },
             restartPolicy: text(value.restart), healthcheck: record(value.healthcheck) && value.healthcheck.disable !== true ? 'configured' : 'absent',
             ports, mounts });

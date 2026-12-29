@@ -23001,6 +23001,7 @@ settingsSession: {
           servicesTitle: "Qué se inicia",
           servicesOn: ({ machine }: { machine: string }) => `Qué se inicia en ${machine}`,
           copies: ({ count }: { count: number }) => `${count} copias`,
+          copiesFromEnvironment: ({ count }: { count: number }) => `Copias: ${count} (configuradas en el entorno)`,
           port: ({ port }: { port: string }) => `Puerto ${port}`,
           portLocal: ({ port }: { port: string }) => `Puerto ${port}, solo esta máquina`,
           noHealthCheck: "Sin comprobación de estado",

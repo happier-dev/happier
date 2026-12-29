@@ -23116,6 +23116,7 @@ settingsSession: {
               servicesTitle: "Was startet",
               servicesOn: ({ machine }: { machine: string }) => `Was auf ${machine} startet`,
               copies: ({ count }: { count: number }) => `${count} Kopien`,
+              copiesFromEnvironment: ({ count }: { count: number }) => `Kopien: ${count} (in der Umgebung festgelegt)`,
               port: ({ port }: { port: string }) => `Port ${port}`,
               portLocal: ({ port }: { port: string }) => `Port ${port}, nur dieser Rechner`,
               noHealthCheck: "Keine Integritätsprüfung",

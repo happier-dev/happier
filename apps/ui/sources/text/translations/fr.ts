@@ -22883,6 +22883,7 @@ settingsSession: {
           servicesTitle: "Ce qui démarre",
           servicesOn: ({ machine }: { machine: string }) => `Ce qui démarre sur ${machine}`,
           copies: ({ count }: { count: number }) => count < 2 ? `${count} copie` : `${count} copies`,
+          copiesFromEnvironment: ({ count }: { count: number }) => `Copies : ${count} (définies dans l’environnement)`,
           port: ({ port }: { port: string }) => `Port ${port}`,
           portLocal: ({ port }: { port: string }) => `Port ${port}, cette machine uniquement`,
           noHealthCheck: "Pas de contrôle d’état",
