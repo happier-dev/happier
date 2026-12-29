@@ -524,10 +524,11 @@ describe('Session directory preflight through the Action and Machine transport o
     });
 
     it.each([
-        { errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, cause: undefined, code: 'incompatible_target', retryable: false },
-        { errorCode: RPC_ERROR_CODES.FORBIDDEN, cause: 'access_denied', code: 'permission_denied', retryable: false },
-        { errorCode: RPC_ERROR_CODES.FORBIDDEN, cause: 'machine_unavailable', code: 'target_unavailable', retryable: true },
-    ] as const)('retains the directory refusal $errorCode ($cause) through the real RPC binding', async ({ errorCode, cause, code, retryable }) => {
+        { errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, cause: undefined, code: 'incompatible_target', retryable: false, reason: 'daemon_rpc_unavailable' },
+        { errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND, cause: undefined, code: 'incompatible_target', retryable: false, reason: 'target_preparation_rpc_unavailable' },
+        { errorCode: RPC_ERROR_CODES.FORBIDDEN, cause: 'access_denied', code: 'permission_denied', retryable: false, reason: undefined },
+        { errorCode: RPC_ERROR_CODES.FORBIDDEN, cause: 'machine_unavailable', code: 'target_unavailable', retryable: true, reason: undefined },
+    ] as const)('retains the directory refusal $errorCode ($cause) through the real RPC binding', async ({ errorCode, cause, code, retryable, reason }) => {
         boundary.resetRequests();
         const failureCause = cause && { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: cause, httpStatus: 403 };
         const home = await boundary.addHome('https://spawn-preflight-refusal.test', 'spawn-account');
@@ -548,6 +549,12 @@ describe('Session directory preflight through the Action and Machine transport o
             const result = await sessionSpawnNewAction.executeSessionSpawnNewAction(input,
                 { surface: 'ui', authority: 'present_user' }, executor);
             expect(result).toMatchObject({ ok: false, errorCode: code, details: { type: 'error', code, retryable } });
+            if (reason) {
+                expect(result).toMatchObject({ details: { incompatibleTarget: { reason } } });
+                if (result.ok) throw new Error('Expected the directory preflight refusal');
+                expect(sessionSpawnNewAction.resolveSessionSpawnNewActionFailureMessage(result, 'details'))
+                    .toBe(t(reason === 'daemon_rpc_unavailable' ? 'newSession.daemonRpcUnavailableBody' : 'newSession.actionMethodUnavailable'));
+            }
             if (failureCause) expect(result).toMatchObject({ details: { failureCause } });
             expect(new Set(boundary.requests.map(request => request.method))).toEqual(new Set([RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT]));
             expect(JSON.stringify(result)).not.toContain('operation has timed out');

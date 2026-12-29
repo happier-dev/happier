@@ -133,6 +133,11 @@ export function projectSessionCreationTargetPreparationRpcFailureV1(
   if (code === RPC_ERROR_CODES.FORBIDDEN || httpStatus === 401 || httpStatus === 403) {
     return { type: 'error', code: 'permission_denied', retryable: false, ...failureEvidence };
   }
+  if (code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE || code === RPC_ERROR_CODES.METHOD_NOT_FOUND) {
+    return { type: 'error', code: 'incompatible_target', retryable: false, ...failureEvidence,
+      incompatibleTarget: { reason: code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
+        ? 'daemon_rpc_unavailable' : 'target_preparation_rpc_unavailable' } };
+  }
   if (code === 'checkout_failed' || code === 'checkout_unavailable') {
     return { ...projectSessionCreationTargetPreparationFailureV1({ ok: false, code }), ...failureEvidence };
   }

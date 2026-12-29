@@ -692,7 +692,7 @@ import {
 } from '../sessions/control/handoff/handoffTargetReplacementApprovalV1.js';
 import type { SessionContinueWithReplayRpcParams } from '../sessions/continueWithReplay.js';
 import { SessionForkRpcParamsSchema } from '../sessions/fork.js';
-import { readRpcErrorCode, RPC_ERROR_CODES } from '../rpc/errors.js';
+import { readRpcErrorCode } from '../rpc/errors.js';
 import {
   SessionSpawnNewInputV2Schema,
   SessionSpawnNewMachineActionInputV2Schema,
@@ -5258,15 +5258,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ...(ctx.signal ? { signal: ctx.signal } : {}),
         });
       } catch (error) {
-        const rpcCode = readRpcErrorCode(error);
         const preparationFailure = !ctx.signal?.aborted && projectSessionCreationTargetPreparationRpcFailureV1(error);
         if (preparationFailure) return completeSpawnActionResult(preparationFailure);
         const refusal = !ctx.signal?.aborted && parseActionExecuteFailure(error);
         if (refusal) return refusal;
-        if (!ctx.signal?.aborted && (rpcCode === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE || rpcCode === RPC_ERROR_CODES.METHOD_NOT_FOUND)) {
-          return completeSpawnActionResult({ type: 'error', code: 'incompatible_target', retryable: false,
-            incompatibleTarget: { reason: 'target_preparation_rpc_unavailable' } });
-        }
         return completeSpawnActionResult({
           type: 'error',
           code: ctx.signal?.aborted ? 'cancelled' : 'spawn_failed',

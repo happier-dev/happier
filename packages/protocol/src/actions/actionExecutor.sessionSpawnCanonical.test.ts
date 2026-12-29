@@ -738,10 +738,13 @@ describe('session.spawn_new canonical execution', () => {
     { failure: new RpcError('Forbidden', RPC_ERROR_CODES.FORBIDDEN, {
       phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'access_denied', httpStatus: 403,
     }), code: 'permission_denied', retryable: false },
-    { failure: new RpcError('RPC method not available', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE), code: 'incompatible_target', retryable: false },
+    { failure: new RpcError('RPC method not available', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE), code: 'incompatible_target',
+      retryable: false, reason: 'daemon_rpc_unavailable' },
+    { failure: new RpcError('RPC method not found', RPC_ERROR_CODES.METHOD_NOT_FOUND), code: 'incompatible_target',
+      retryable: false, reason: 'target_preparation_rpc_unavailable' },
     { failure: Object.assign(new Error('Machine RPC timed out'), { code: 'MACHINE_RPC_TIMEOUT' }), code: 'spawn_failed', retryable: true },
     { failure: new Error('Target preparation failed'), code: 'spawn_failed', retryable: true },
-  ])('does not claim the daemon is offline when directory preflight fails with $code', async ({ failure, code, retryable }) => {
+  ])('preserves the directory preflight refusal $code ($reason)', async ({ failure, code, retryable, reason }) => {
     let spawned = false;
     const deps = {
       // The transported target read and native Session launch are system boundaries.
@@ -760,9 +763,7 @@ describe('session.spawn_new canonical execution', () => {
       } } });
       expect(JSON.stringify(result)).not.toContain('private Machine content details');
     }
-    if (code === 'incompatible_target') expect(result).toMatchObject({ details: {
-      incompatibleTarget: { reason: 'target_preparation_rpc_unavailable' },
-    } });
+    if (reason) expect(result).toMatchObject({ details: { incompatibleTarget: { reason } } });
     expect(spawned).toBe(false);
   });
 
