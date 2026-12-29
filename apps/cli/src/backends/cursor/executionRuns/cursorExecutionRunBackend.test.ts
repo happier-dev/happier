@@ -7,6 +7,7 @@ import type { SessionConfigOption } from '@/agent/acp/AcpBackend';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import type { AgentBackend, AgentMessage } from '@/agent/core';
 import { getExecutionRunBackendFactory } from '@/agent/executionRuns/registry/executionRunBackendRegistry';
+import { createCursorBackend } from '@/backends/cursor/acp/backend';
 import { createApprovedPermissionHandler } from '@/testkit/backends/permissionHandler';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
@@ -52,15 +53,19 @@ function writeFakeCursorAcpShim(params: Readonly<{
   tracePath: string;
   failModeConfigOption?: boolean;
   promptGateFile?: string;
+  availableModelsGateFile?: string;
+  extraModeAliasOption?: boolean;
 }>): string {
   const scriptPath = writeAcpTestAgentScript({
     dir: params.dir,
     fileName: `${params.name}.mjs`,
     source: [
-      `import { existsSync, writeFileSync } from 'node:fs';`,
+      `import { existsSync, renameSync, writeFileSync } from 'node:fs';`,
       `const tracePath = ${JSON.stringify(params.tracePath)};`,
       `const failModeConfigOption = ${JSON.stringify(params.failModeConfigOption === true)};`,
       `const promptGateFile = ${JSON.stringify(params.promptGateFile ?? null)};`,
+      `const availableModelsGateFile = ${JSON.stringify(params.availableModelsGateFile ?? null)};`,
+      `const extraModeAliasOption = ${JSON.stringify(params.extraModeAliasOption === true)};`,
       `const decoder = new TextDecoder();`,
       `let buf = '';`,
       `let configOptions = [`,
@@ -89,6 +94,19 @@ function writeFakeCursorAcpShim(params: Readonly<{
       `    ],`,
       `  },`,
       `];`,
+      `if (extraModeAliasOption) {`,
+      `  configOptions.push({`,
+      `    id: 'workflow_mode',`,
+      `    name: 'Mode',`,
+      `    category: ' Mode ',`,
+      `    type: 'select',`,
+      `    currentValue: 'agent',`,
+      `    options: [`,
+      `      { value: 'agent', name: 'Agent' },`,
+      `      { value: 'ask', name: 'Ask' },`,
+      `    ],`,
+      `  });`,
+      `}`,
       `const trace = {`,
       `  argv: process.argv.slice(2),`,
       `  env: {`,
@@ -105,7 +123,9 @@ function writeFakeCursorAcpShim(params: Readonly<{
       `  promptCalls: [],`,
       `};`,
       `function persist() {`,
-      `  writeFileSync(tracePath, JSON.stringify(trace, null, 2), 'utf8');`,
+      `  const tmpPath = tracePath + '.tmp.' + process.pid;`,
+      `  writeFileSync(tmpPath, JSON.stringify(trace, null, 2), 'utf8');`,
+      `  renameSync(tmpPath, tracePath);`,
       `}`,
       `function send(obj) {`,
       `  process.stdout.write(JSON.stringify(obj) + '\\n');`,
@@ -187,6 +207,20 @@ function writeFakeCursorAcpShim(params: Readonly<{
       `        }, 10);`,
       `      } else {`,
       `        ok(id, { stopReason: 'end_turn' });`,
+      `      }`,
+      `      continue;`,
+      `    }`,
+      `    if (method.endsWith('cursor/list_available_models')) {`,
+      `      persist();`,
+      `      if (availableModelsGateFile && !existsSync(availableModelsGateFile)) {`,
+      `        const poll = setInterval(() => {`,
+      `          if (existsSync(availableModelsGateFile)) {`,
+      `            clearInterval(poll);`,
+      `            ok(id, { models: [] });`,
+      `          }`,
+      `        }, 10);`,
+      `      } else {`,
+      `        ok(id, { models: [] });`,
       `      }`,
       `      continue;`,
       `    }`,
@@ -784,6 +818,293 @@ describe('cursor execution-run backend factory', () => {
         expect(readModeConfigCurrentValue(resumeBackend)).toBe('ask');
       } finally {
         await resumeBackend.dispose();
+      }
+    });
+  }, 20_000);
+
+  it.each([
+    { permissionMode: 'read_only', expectedModeId: 'ask' },
+    { permissionMode: 'no_tools', expectedModeId: 'ask' },
+    { permissionMode: 'plan', expectedModeId: 'plan' },
+  ] as const)(
+    'ignores conflicting saved mode overrides for restrictive $permissionMode runs across start, load, and replay resume',
+    async ({ permissionMode, expectedModeId }) => {
+      await withTempDir(`happier-cursor-exec-mode-guard-${permissionMode}-`, async (dir) => {
+        const tracePath = join(dir, 'mode-guard-trace.json');
+        const fakeCursorBin = writeFakeCursorAcpShim({
+          dir,
+          name: 'cursor-mode-guard',
+          tracePath,
+          extraModeAliasOption: true,
+        });
+
+        envScope.patch({
+          PATH: '',
+          HAPPIER_CURSOR_PATH: undefined,
+          HAPPIER_CURSOR_AGENT_FALLBACK_ENABLED: undefined,
+          HAPPIER_CURSOR_API_ENDPOINT: undefined,
+        });
+
+        const factory = getExecutionRunBackendFactory('cursor');
+        const runOptions = {
+          cwd: dir,
+          backendId: 'cursor',
+          permissionMode,
+          permissionHandler: createApprovedPermissionHandler(),
+          accountSettings: { cursorBinaryPath: fakeCursorBin },
+          modelId: 'gpt-5.1-codex-max',
+          sessionConfigOptionOverrides: {
+            v: 1 as const,
+            updatedAt: 1,
+            overrides: {
+              mode: { updatedAt: 1, value: 'agent' },
+              workflow_mode: { updatedAt: 1, value: 'agent' },
+              reasoning_effort: { updatedAt: 1, value: 'high' },
+            },
+          },
+        };
+
+        const expectedConfigCalls = [
+          { sessionId: 'cursor-exec-session-1', configId: 'mode', value: expectedModeId },
+          { sessionId: 'cursor-exec-session-1', configId: 'model', value: 'gpt-5.1-codex-max[reasoning=medium,fast=false]' },
+          { sessionId: 'cursor-exec-session-1', configId: 'model', value: 'gpt-5.1-codex-max[reasoning=high,fast=false]' },
+        ];
+
+        const startBackend = factory!(runOptions) as AgentBackend & {
+          setSessionMode?: (sessionId: string, modeId: string) => Promise<void>;
+          setSessionConfigOption?: (sessionId: string, configId: string, value: unknown) => Promise<void>;
+        };
+        try {
+          await startBackend.startSession();
+          // Direct mode mutations must also be blocked on restrictive runs.
+          await startBackend.setSessionMode?.('cursor-exec-session-1', 'agent');
+          await startBackend.setSessionConfigOption?.('cursor-exec-session-1', 'mode', 'agent');
+          await startBackend.setSessionConfigOption?.('cursor-exec-session-1', 'workflow_mode', 'agent');
+          const trace = JSON.parse(readFileSync(tracePath, 'utf8')) as RecordedCursorAgentTrace;
+          expect(trace.setModeCalls).toEqual([]);
+          expect(trace.setConfigOptionCalls).toEqual(expectedConfigCalls);
+          expect(readModeConfigCurrentValue(startBackend)).toBe(expectedModeId);
+        } finally {
+          await startBackend.dispose();
+        }
+
+        const loadBackend = factory!(runOptions);
+        try {
+          await loadBackend.loadSession!('cursor-exec-session-1');
+          const trace = JSON.parse(readFileSync(tracePath, 'utf8')) as RecordedCursorAgentTrace;
+          expect(trace.setConfigOptionCalls).toEqual(expectedConfigCalls);
+          expect(readModeConfigCurrentValue(loadBackend)).toBe(expectedModeId);
+        } finally {
+          await loadBackend.dispose();
+        }
+
+        const replayBackend = factory!(runOptions);
+        try {
+          await replayBackend.loadSessionWithReplayCapture!('cursor-exec-session-1');
+          const trace = JSON.parse(readFileSync(tracePath, 'utf8')) as RecordedCursorAgentTrace;
+          expect(trace.setConfigOptionCalls).toEqual(expectedConfigCalls);
+          expect(readModeConfigCurrentValue(replayBackend)).toBe(expectedModeId);
+        } finally {
+          await replayBackend.dispose();
+        }
+      });
+    },
+    20_000,
+  );
+
+  it('applies model and config options BEFORE dispatching initialPrompt on startSession(initialPrompt) without blocking on turn completion', async () => {
+    await withTempDir('happier-cursor-exec-initial-prompt-options-', async (dir) => {
+      const tracePath = join(dir, 'initial-prompt-options-trace.json');
+      const promptGateFile = join(dir, 'release-prompt.gate');
+      const fakeCursorBin = writeFakeCursorAcpShim({
+        dir,
+        name: 'cursor-initial-prompt-options',
+        tracePath,
+        promptGateFile,
+      });
+
+      envScope.patch({
+        PATH: '',
+        HAPPIER_CURSOR_PATH: undefined,
+        HAPPIER_CURSOR_AGENT_FALLBACK_ENABLED: undefined,
+        HAPPIER_CURSOR_API_ENDPOINT: undefined,
+      });
+
+      const factory = getExecutionRunBackendFactory('cursor');
+      const backend = factory!({
+        cwd: dir,
+        backendId: 'cursor',
+        permissionMode: 'read_only',
+        permissionHandler: createApprovedPermissionHandler(),
+        accountSettings: { cursorBinaryPath: fakeCursorBin },
+        modelId: 'gpt-5.1-codex-max',
+        sessionConfigOptionOverrides: {
+          v: 1,
+          updatedAt: 1,
+          overrides: {
+            mode: { updatedAt: 1, value: 'agent' },
+            reasoning_effort: { updatedAt: 1, value: 'high' },
+          },
+        },
+      });
+
+      try {
+        const started = await backend.startSession('Inspect workspace on configured model.');
+        expect(started.sessionId).toBe('cursor-exec-session-1');
+        expect(readModeConfigCurrentValue(backend)).toBe('ask');
+
+        const responseCompletePromise = backend.waitForResponseComplete?.() ?? Promise.resolve();
+        const settledBeforeGate = await Promise.race([
+          responseCompletePromise.then(() => 'completed' as const),
+          new Promise<'pending'>((resolve) => setTimeout(() => resolve('pending'), 50)),
+        ]);
+        expect(settledBeforeGate).toBe('pending');
+
+        writeFileSync(promptGateFile, 'release', 'utf8');
+        await responseCompletePromise;
+
+        const trace = JSON.parse(readFileSync(tracePath, 'utf8')) as RecordedCursorAgentTrace;
+        const lastConfigIdx = trace.methods.lastIndexOf('session/set_config_option');
+        const promptIdx = trace.methods.indexOf('session/prompt');
+        expect(lastConfigIdx).toBeGreaterThan(-1);
+        expect(promptIdx).toBeGreaterThan(lastConfigIdx);
+        expect(trace.setConfigOptionCalls).toEqual([
+          { sessionId: 'cursor-exec-session-1', configId: 'mode', value: 'ask' },
+          { sessionId: 'cursor-exec-session-1', configId: 'model', value: 'gpt-5.1-codex-max[reasoning=medium,fast=false]' },
+          { sessionId: 'cursor-exec-session-1', configId: 'model', value: 'gpt-5.1-codex-max[reasoning=high,fast=false]' },
+        ]);
+        expect(trace.promptCalls).toHaveLength(1);
+      } finally {
+        await backend.dispose();
+      }
+    });
+  }, 20_000);
+
+  it('resolves startSession and dispatches initialPrompt without waiting for optional model discovery even when model options are configured', async () => {
+    await withTempDir('happier-cursor-exec-prompt-before-discovery-', async (dir) => {
+      const tracePath = join(dir, 'prompt-before-discovery-trace.json');
+      const availableModelsGateFile = join(dir, 'release-models.gate');
+      const fakeCursorBin = writeFakeCursorAcpShim({
+        dir,
+        name: 'cursor-prompt-before-discovery',
+        tracePath,
+        availableModelsGateFile,
+      });
+
+      envScope.patch({
+        PATH: '',
+        HAPPIER_CURSOR_PATH: undefined,
+        HAPPIER_CURSOR_AGENT_FALLBACK_ENABLED: undefined,
+        HAPPIER_CURSOR_API_ENDPOINT: undefined,
+      });
+
+      const factory = getExecutionRunBackendFactory('cursor');
+      const backend = factory!({
+        cwd: dir,
+        backendId: 'cursor',
+        permissionMode: 'read_only',
+        permissionHandler: createApprovedPermissionHandler(),
+        accountSettings: { cursorBinaryPath: fakeCursorBin },
+        modelId: 'gpt-5.1-codex-max',
+        sessionConfigOptionOverrides: {
+          v: 1,
+          updatedAt: 1,
+          overrides: {
+            reasoning_effort: { updatedAt: 1, value: 'high' },
+          },
+        },
+      });
+
+      try {
+        // cursor/list_available_models stays blocked by availableModelsGateFile; startSession
+        // must still resolve and dispatch session/prompt after mode + model options apply.
+        const started = await backend.startSession('Do not wait for cursor/list_available_models.');
+        expect(started.sessionId).toBe('cursor-exec-session-1');
+
+        await vi.waitFor(() => {
+          expect(existsSync(tracePath)).toBe(true);
+          const trace = JSON.parse(readFileSync(tracePath, 'utf8')) as RecordedCursorAgentTrace;
+          expect(trace.promptCalls).toHaveLength(1);
+          const lastConfigIdx = trace.methods.lastIndexOf('session/set_config_option');
+          const promptIdx = trace.methods.indexOf('session/prompt');
+          expect(lastConfigIdx).toBeGreaterThan(-1);
+          expect(promptIdx).toBeGreaterThan(lastConfigIdx);
+        }, { timeout: 5_000 });
+      } finally {
+        await backend.dispose();
+      }
+
+      // Direct CursorAcpBackend (default awaitAvailableModelsOnSessionOpen: true) must also
+      // resolve startSession(initialPrompt) without waiting on cursor/list_available_models.
+      const directTracePath = join(dir, 'direct-prompt-before-discovery-trace.json');
+      const directBin = writeFakeCursorAcpShim({
+        dir,
+        name: 'cursor-direct-prompt-before-discovery',
+        tracePath: directTracePath,
+        availableModelsGateFile,
+      });
+      const directBackend = createCursorBackend({
+        cwd: dir,
+        permissionMode: 'read-only',
+        permissionHandler: createApprovedPermissionHandler(),
+        accountSettings: { cursorBinaryPath: directBin },
+        trustWorkspace: true,
+      });
+      try {
+        const started = await directBackend.startSession('Direct initial prompt without waiting for discovery.');
+        expect(started.sessionId).toBe('cursor-exec-session-1');
+
+        await vi.waitFor(() => {
+          expect(existsSync(directTracePath)).toBe(true);
+          const trace = JSON.parse(readFileSync(directTracePath, 'utf8')) as RecordedCursorAgentTrace;
+          expect(trace.promptCalls).toHaveLength(1);
+          const modeIdx = trace.methods.indexOf('session/set_config_option');
+          const promptIdx = trace.methods.indexOf('session/prompt');
+          expect(modeIdx).toBeGreaterThan(-1);
+          expect(promptIdx).toBeGreaterThan(modeIdx);
+        }, { timeout: 5_000 });
+      } finally {
+        writeFileSync(availableModelsGateFile, 'release', 'utf8');
+        await directBackend.dispose();
+      }
+    });
+  }, 20_000);
+
+  it('does not dispatch deferred initialPrompt when openOptions.signal is already aborted', async () => {
+    await withTempDir('happier-cursor-exec-aborted-initial-prompt-', async (dir) => {
+      const tracePath = join(dir, 'aborted-initial-prompt-trace.json');
+      const fakeCursorBin = writeFakeCursorAcpShim({
+        dir,
+        name: 'cursor-aborted-initial-prompt',
+        tracePath,
+      });
+
+      envScope.patch({
+        PATH: '',
+        HAPPIER_CURSOR_PATH: undefined,
+        HAPPIER_CURSOR_AGENT_FALLBACK_ENABLED: undefined,
+        HAPPIER_CURSOR_API_ENDPOINT: undefined,
+      });
+
+      const factory = getExecutionRunBackendFactory('cursor');
+      const backend = factory!({
+        cwd: dir,
+        backendId: 'cursor',
+        permissionMode: 'read_only',
+        permissionHandler: createApprovedPermissionHandler(),
+        accountSettings: { cursorBinaryPath: fakeCursorBin },
+        modelId: 'gpt-5.1-codex-max',
+      });
+
+      const abortController = new AbortController();
+      abortController.abort();
+
+      try {
+        await backend.startSession('Must not be sent when aborted.', { signal: abortController.signal });
+        const trace = JSON.parse(readFileSync(tracePath, 'utf8')) as RecordedCursorAgentTrace;
+        expect(trace.promptCalls).toEqual([]);
+      } finally {
+        await backend.dispose();
       }
     });
   }, 20_000);

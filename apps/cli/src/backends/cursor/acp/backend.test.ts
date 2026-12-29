@@ -242,6 +242,7 @@ describe('buildCursorAcpBackendOptions', () => {
 
   it('passes --trust for non-force permission modes only when trustWorkspace is enabled', () => {
     process.env.PATH = '';
+    envScope.patch({ HAPPIER_CURSOR_API_ENDPOINT: undefined });
     process.env.HAPPIER_CURSOR_PATH = createFakeCursorAgent();
 
     for (const permissionMode of ['read-only', 'default', 'plan', undefined] as const) {
@@ -271,6 +272,7 @@ describe('buildCursorAcpBackendOptions', () => {
 
   it('does not add --trust when --force already implies workspace trust', () => {
     process.env.PATH = '';
+    envScope.patch({ HAPPIER_CURSOR_API_ENDPOINT: undefined });
     process.env.HAPPIER_CURSOR_PATH = createFakeCursorAgent();
 
     for (const [permissionMode, expectedArgs] of [

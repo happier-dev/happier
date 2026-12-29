@@ -32,7 +32,7 @@ import { logger } from '@/ui/logger';
 
 const CURSOR_READ_ONLY_ACP_MODE_ID = 'ask';
 const CURSOR_PLAN_ACP_MODE_ID = 'plan';
-const CURSOR_ACP_MODE_CONFIG_OPTION_ID = getAgentSessionModeDescriptor('cursor').acpModeConfigOptionId ?? 'mode';
+export const CURSOR_ACP_MODE_CONFIG_OPTION_ID = getAgentSessionModeDescriptor('cursor').acpModeConfigOptionId ?? 'mode';
 
 export type CursorInitialAcpModeId = typeof CURSOR_READ_ONLY_ACP_MODE_ID | typeof CURSOR_PLAN_ACP_MODE_ID;
 
@@ -50,6 +50,13 @@ export interface CursorBackendOptions extends AgentFactoryOptions {
    * `plan` -> `'plan'`) are enforced post-start via ACP `session/set_config_option` (`configId: 'mode'`).
    */
   trustWorkspace?: boolean;
+  /**
+   * Whether `startSession` / `loadSession` awaits optional `cursor/list_available_models`
+   * discovery before resolving. Defaults to `true` for interactive sessions and preflight probes,
+   * and is disabled (`false`) by headless execution runs so optional discovery never holds the
+   * first turn.
+   */
+  awaitAvailableModelsOnSessionOpen?: boolean;
 }
 
 class CursorAccountSettingsCliNotFoundError extends ProviderCliNotFoundError {
@@ -87,6 +94,7 @@ export class CursorAcpBackend extends AcpBackend {
   private readonly cursorListeners: AgentMessageHandler[] = [];
   private readonly permissionMode: PermissionMode | undefined;
   private readonly initialAcpModeId: CursorInitialAcpModeId | null;
+  private readonly awaitAvailableModelsOnSessionOpen: boolean;
   private suppressIdleDuringInitialModeApply = false;
   private heldInitialIdleMessage: AgentMessage | null = null;
   private readonly availableModelsContribution = new CursorAvailableModelsContribution({
@@ -100,6 +108,7 @@ export class CursorAcpBackend extends AcpBackend {
     super(buildCursorAcpBackendOptions(options, extensionMessageRelay));
     this.permissionMode = options.permissionMode;
     this.initialAcpModeId = resolveCursorInitialAcpModeId(options.permissionMode);
+    this.awaitAvailableModelsOnSessionOpen = options.awaitAvailableModelsOnSessionOpen ?? true;
     extensionMessageRelay.emit = (message) => this.emitCursorMessage(message);
     super.onMessage(this.forwardBaseMessage);
   }
@@ -152,12 +161,33 @@ export class CursorAcpBackend extends AcpBackend {
       }
       this.emitCursorMessage(heldInitialIdleMessage ?? { type: 'status', status: 'idle' });
     }
-    await this.discoverAvailableModels(generation);
     if (initialPrompt) {
-      this.sendPrompt(result.sessionId, initialPrompt).catch((error) => {
-        logger.debug('[CursorAcpBackend] Error sending initial prompt:', error);
-        this.emitCursorMessage({ type: 'status', status: 'error', detail: String(error), error });
-      });
+      let emittedErrorDuringDispatch = false;
+      const errorObserver: AgentMessageHandler = (message) => {
+        if (message.type === 'status' && message.status === 'error') {
+          emittedErrorDuringDispatch = true;
+        }
+      };
+      this.onMessage(errorObserver);
+      this.sendPrompt(result.sessionId, initialPrompt).then(
+        () => {
+          this.offMessage(errorObserver);
+        },
+        (error) => {
+          this.offMessage(errorObserver);
+          logger.debug('[CursorAcpBackend] Error sending initial prompt:', error);
+          if (!emittedErrorDuringDispatch) {
+            this.emitCursorMessage({ type: 'status', status: 'error', detail: String(error), error });
+          }
+        },
+      );
+      this.startAvailableModelsDiscovery(generation);
+      return result;
+    }
+    if (this.awaitAvailableModelsOnSessionOpen) {
+      await this.discoverAvailableModels(generation);
+    } else {
+      this.startAvailableModelsDiscovery(generation);
     }
     return result;
   }
@@ -168,7 +198,11 @@ export class CursorAcpBackend extends AcpBackend {
     const result = await this.loadAcpSession(sessionId, async (loadedSessionId) => {
       await this.applyInitialSessionMode(loadedSessionId);
     });
-    await this.discoverAvailableModels(generation);
+    if (this.awaitAvailableModelsOnSessionOpen) {
+      await this.discoverAvailableModels(generation);
+    } else {
+      this.startAvailableModelsDiscovery(generation);
+    }
     return result;
   }
 
@@ -210,6 +244,12 @@ export class CursorAcpBackend extends AcpBackend {
       this.emitProjectedModels(readAcpConfigModelEvidence(message.payload, findCursorModelConfigOption(options)?.id));
     }
   };
+
+  private startAvailableModelsDiscovery(generation: number): void {
+    void this.discoverAvailableModels(generation).catch((error) => {
+      logger.debug('[CursorAcpBackend] Optional available-models discovery failed:', error);
+    });
+  }
 
   private async discoverAvailableModels(generation: number): Promise<void> {
     await this.availableModelsContribution.discover(
