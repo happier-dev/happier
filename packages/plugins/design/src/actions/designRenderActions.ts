@@ -189,7 +189,8 @@ export async function runDesignRenderAction(localId: RenderActionId, input: Json
     const rendered = await effects.render([frame]);
     if (!rendered.ok) {
         const rendererUnavailable = rendered.errorCode === 'design_renderer_unavailable' || rendered.errorCode === 'adapter_unavailable';
-        if (reportUnavailable && (rendererUnavailable || rendered.errorCode === 'sandbox_unavailable')) {
+        if (reportUnavailable && (rendererUnavailable
+            || rendered.errorCode === 'sandbox_unavailable' || rendered.errorCode === 'browser_runtime_provisioning_failed')) {
             return { unavailable: rendered.errorCode, ...(rendered.cleanupFailed ? { cleanupFailed: true } : {}) };
         }
         if (operation.kind === 'pdf' && rendererUnavailable) {

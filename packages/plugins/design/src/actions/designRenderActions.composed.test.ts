@@ -267,7 +267,8 @@ it.each(['mount', 'daemon'] as const)('captures the unsaved scene through the %s
         .resolves.toMatchObject({ ...screenshot, placement: placement === 'mount' ? 'mounted' : 'daemon' });
 });
 
-it('reports a sandbox-blocked screenshot as unavailable only when the caller can continue without an image', async () => {
+it.each(['sandbox_unavailable', 'browser_runtime_provisioning_failed'] as const)(
+    'reports %s as unavailable only when the screenshot caller can continue without an image', async (errorCode) => {
     const effects: DesignRenderEffects = {
         ...renderFixture(),
         async reverse() {
@@ -278,14 +279,14 @@ it('reports a sandbox-blocked screenshot as unavailable only when the caller can
                 revision: artifactTarget.revision, body: JSON.stringify(work) } };
         },
         async render() {
-            return { ok: false, errorCode: 'sandbox_unavailable' };
+            return { ok: false, errorCode };
         },
     };
     const capture = { ...artifactTarget, destination: 'artifact' as const };
     await expect(runDesignRenderAction(ids.screenshot, { ...capture, reportUnavailable: true }, effects))
-        .resolves.toEqual({ unavailable: 'sandbox_unavailable' });
+        .resolves.toEqual({ unavailable: errorCode });
     await expect(runDesignRenderAction(ids.screenshot, capture, effects))
-        .rejects.toMatchObject({ code: 'sandbox_unavailable' });
+        .rejects.toMatchObject({ code: errorCode });
     expect(effects.persist).not.toHaveBeenCalled();
 });
 
