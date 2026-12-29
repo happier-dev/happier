@@ -9,11 +9,11 @@ import {
   type FakeTokenServerRequest,
   type StartedConnectedServicesCodexDaemonFixture,
 } from '../../src/testkit/connectedServicesCodexDaemon';
+import { createInactiveConnectedServiceSession } from '../../src/testkit/connectedServiceInactiveSession';
 import { createConnectedServiceProfile } from '../../src/testkit/connectedServicesRecovery';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
-import { fetchJson } from '../../src/testkit/http';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { fetchSessionV2 } from '../../src/testkit/sessions';
+import { fetchSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
 
 const run = createRunDirs({ runLabel: 'core' });
 
@@ -24,19 +24,12 @@ function asRecord(value: unknown): UnknownRecord | null {
   return value as UnknownRecord;
 }
 
-function readPlainSessionMetadata(raw: string): UnknownRecord {
-  const metadata = asRecord(JSON.parse(raw) as unknown);
-  if (!metadata) throw new Error('Expected plain session metadata object');
-  return metadata;
-}
-
 async function createStoppedOpenCodeSession(params: Readonly<{
   fixture: StartedConnectedServicesCodexDaemonFixture;
   serviceId: ConnectedServiceId;
   profileId: string;
-}>): Promise<string> {
+}>) {
   const metadata = {
-    v: 1,
     name: 'Stopped OpenCode connected-service auth switch e2e',
     path: params.fixture.workspaceDir,
     flavor: 'opencode',
@@ -53,29 +46,7 @@ async function createStoppedOpenCodeSession(params: Readonly<{
     },
   };
 
-  const response = await fetchJson<{ session?: { id?: unknown } }>(
-    `${params.fixture.serverBaseUrl}/v1/sessions`,
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${params.fixture.auth.token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        tag: `opencode-inactive-auth-switch-${run.runId}`,
-        metadata: JSON.stringify(metadata),
-        agentState: null,
-        dataEncryptionKey: null,
-        encryptionMode: 'plain',
-      }),
-      timeoutMs: 20_000,
-    },
-  );
-  const sessionId = response.data?.session?.id;
-  if (response.status !== 200 || typeof sessionId !== 'string' || sessionId.length === 0) {
-    throw new Error(`Failed to create stopped OpenCode session (status=${response.status})`);
-  }
-  return sessionId;
+  return createInactiveConnectedServiceSession(params.fixture, metadata);
 }
 
 describe('core e2e: stopped OpenCode connected-service auth switch', () => {
@@ -121,7 +92,7 @@ describe('core e2e: stopped OpenCode connected-service auth switch', () => {
       profileId: 'backup',
       providerEmail: 'backup@example.test',
     });
-    const sessionId = await createStoppedOpenCodeSession({
+    const { sessionId, credentials } = await createStoppedOpenCodeSession({
       fixture,
       serviceId,
       profileId: 'work',
@@ -173,8 +144,9 @@ describe('core e2e: stopped OpenCode connected-service auth switch', () => {
       },
     });
 
-    const updated = await fetchSessionV2(fixture.serverBaseUrl, fixture.auth.token, sessionId);
-    const metadata = readPlainSessionMetadata(updated.metadata);
+    const metadata = await fetchSessionMetadataV2({
+      baseUrl: fixture.serverBaseUrl, token: fixture.auth.token, sessionId, credentials,
+    });
     expect(metadata.connectedServices).toMatchObject({
       v: 1,
       bindingsByServiceId: {
