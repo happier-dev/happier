@@ -20,6 +20,7 @@ import {
 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import type { PluginSourceCustodyV1 } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import type { PluginWebhookEndpointAuthoringSetupV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { embedProtocolJsonSchema } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 
@@ -74,6 +75,16 @@ function buildUntrustedEventSchema(data: PluginJsonSchemaV2 = {}): PluginJsonSch
   };
 }
 
+function requiresSourceArguments(inputSchema: PluginJsonSchemaV2 | undefined): boolean {
+  if (!inputSchema) return false;
+  try {
+    return !compilePluginJsonSchema(inputSchema)({});
+  } catch {
+    // Preserve the catalog when a provider's schema cannot be compiled.
+    return Boolean(inputSchema.required?.length);
+  }
+}
+
 function buildSourceConfigSchema(
   serverId: string,
   eventName: string,
@@ -86,7 +97,7 @@ function buildSourceConfigSchema(
       eventName: { type: 'string', const: eventName },
       input: inputSchema ? embedProtocolJsonSchema(inputSchema, ['properties', 'input']) : { type: 'object' },
     },
-    required: ['serverId', 'eventName', ...(inputSchema?.required?.length ? ['input'] : [])],
+    required: ['serverId', 'eventName', ...(requiresSourceArguments(inputSchema) ? ['input'] : [])],
     additionalProperties: false,
   };
 }

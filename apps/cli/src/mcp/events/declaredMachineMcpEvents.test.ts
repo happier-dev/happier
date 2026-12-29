@@ -7,6 +7,7 @@ import { compileActionCliFieldsFromJsonSchema } from '@/cli/actions/fieldCompile
 import { parseActionCliInput } from '@/cli/actions/parseCommandInput';
 
 import { declareMachineMcpEvents } from './declaredMachineMcpEvents';
+import { projectMcpEventsToAutomationCatalog } from './projectMcpEventsToAutomationCatalog';
 
 it('asks a person only for the arguments an MCP event declares', () => {
   const declared = declareMachineMcpEvents({
@@ -17,6 +18,10 @@ it('asks a person only for the arguments an MCP event declares', () => {
       } },
       { name: 'stock.low', delivery: ['push'], inputSchema: {
         type: 'object', properties: { product: { type: 'string' } }, required: ['product'],
+      } },
+      { name: 'stock.high', delivery: ['push'], inputSchema: {
+        type: 'object', properties: { product: { type: 'string' } },
+        allOf: [{ required: ['product'] }],
       } },
     ] }],
     cliRoot: process.cwd(), version: '1.0.0',
@@ -38,6 +43,8 @@ it('asks a person only for the arguments an MCP event declares', () => {
   expect(validate('order.shipped', {})).toBe(true);
   expect(validate('stock.low', { input: { product: 'one' } })).toBe(true);
   expect(validate('stock.low', {})).toBe(false);
+  expect(validate('stock.high', { input: { product: 'one' } })).toBe(true);
+  expect(validate('stock.high', {})).toBe(false);
 });
 
 it('offers delivery to direct Action callers while the event editor asks for source details', () => {
@@ -61,4 +68,17 @@ it('offers delivery to direct Action callers while the event editor asks for sou
   }
   expect(resolveEffectiveInputFields({ inputHints }, {}, { contextSlots: [] }).map(field => field.path))
     .toEqual(['input']);
+});
+
+it('retains the rest of the catalog when a provider argument schema cannot compile', () => {
+  const events = projectMcpEventsToAutomationCatalog({ serverId: 'shop', events: [
+    { name: 'broken', inputSchema: {
+      type: 'object', properties: { product: { type: 'string', pattern: '[' } },
+    } },
+    { name: 'available' },
+  ] });
+  expect(events.map(event => event.setupAction.inputSchema?.properties?.eventName?.const)).toEqual([
+    'broken',
+    'available',
+  ]);
 });
