@@ -338,15 +338,11 @@ describe('Session Run Details Screen', () => {
         expect(screen.getTextContent()).not.toContain('structured');
     });
 
-    it('opens the owning tool details when the run sidechain maps to a transcript tool message', async () => {
+    it('offers no second link to the Run it already shows before its transcript row exists', async () => {
         transcriptHoldsToolMarker = false;
         const screen = await renderRunDetailsScreen();
-        expect(screen.findByTestId('session-run-details-open-tool-message')).toBeTruthy();
-
-        await screen.pressByTestIdAsync('session-run-details-open-tool-message');
-
-        expect(navigateWithBlurOnWebSpy).toHaveBeenCalledTimes(1);
-        expect(routerPushSpy).toHaveBeenCalledWith(`/session/session-1/message/tool%3Aside_1?serverId=${runtime.serverId}`);
+        expect(screen.findByType(SessionExecutionRunInfoCard).props.run?.runId).toBe('run_1');
+        expect(screen.findByTestId('session-run-details-open-run')).toBeNull();
     });
 
     it('stops a running bounded run without ever offering it a direct send box', async () => {

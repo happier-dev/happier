@@ -2165,6 +2165,56 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         await act(async () => publishMarker());
         expect(screen.findByTestId('session-run-details-pre-marker-state')).toBeNull();
     });
+    it('opens the Session Run route on its Home before the first tool marker', async () => {
+        runState = liveRun({ display: { title: 'Prepared handoff' } });
+        await mount(); await loaded();
+        const { router } = await import('expo-router');
+        await screen.pressByTestIdAsync('session-run-details-open-run');
+        const href = vi.mocked(router.push).mock.calls.at(-1)?.[0];
+        if (typeof href !== 'string') throw new Error('Expected the clicked link to supply a URL');
+        const url = new URL(href, 'https://happier.test');
+        expect(url.pathname).toBe('/session/s1/runs/run_1');
+        expect(url.searchParams.get('serverId')).toBe(serverId);
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: false, inbox: false, workflows: false, friends: false,
+        } });
+        routeBoundary.pathname = url.pathname;
+        const events = new EventTarget();
+        Object.assign(window, { location: url,
+            history: { state: null, pushState: () => {}, replaceState: () => {} }, sessionStorage: { getItem: () => 'main' },
+            addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events),
+            dispatchEvent: events.dispatchEvent.bind(events) });
+        const { SessionRunDetailsScreen } = await import('@/app/(app)/session/[id]/runs/[runId]');
+        const { renderRealAppRoute } = await import('@/dev/testkit/render/renderRealAppRoute');
+        const credentials = await TokenStorage.getCredentialsForServerUrl(home.homes.home!.serverUrl);
+        await screen.unmount();
+        // Opening from an already visible Session carries its current turn projection.
+        const session = getStorage().getState().sessions.s1!;
+        getStorage().getState().applySessions([{ ...session,
+            sessionTurns: { v: 1, sessionId: session.id, updatedAt: session.updatedAt, turns: [] },
+        }]);
+        screen = await renderRealAppRoute(() => (
+            <WorkspaceProvider enabled catalog={catalog}>{navigation => {
+                const group = navigation.state.groups[navigation.state.focusedGroupId];
+                const tab = navigation.state.tabs[group.activeTabId];
+                expect(tab.target.params).toMatchObject({ id: 's1', runId: 'run_1', serverId });
+                return <DestinationInstanceHost tabId={tab.id} ref={tab.target} pathname={url.pathname}
+                    focused visible navigation={navigation.navigationForTab(tab.id)}>
+                    <SessionRunDetailsScreen />
+                </DestinationInstanceHost>;
+            }}</WorkspaceProvider>
+        ), credentials);
+        await loaded();
+        expect(info().run).toMatchObject({ runId: 'run_1', display: { title: 'Prepared handoff' } });
+        expect(screen.findByTestId('session-run-details-open-run')).toBeNull();
+    });
+    it('preserves an unqualified Session address when opening the Run route', async () => {
+        runState = liveRun();
+        await mount({ serverId: undefined }); await loaded();
+        const { router } = await import('expo-router');
+        await screen.pressByTestIdAsync('session-run-details-open-run');
+        expect(router.push).toHaveBeenLastCalledWith('/session/s1/runs/run_1');
+    });
     it('does not announce waiting for updates for a finished empty Run', async () => {
         runState = createRun({ status: 'succeeded', finishedAtMs: 2 });
         await mount(); await loaded();

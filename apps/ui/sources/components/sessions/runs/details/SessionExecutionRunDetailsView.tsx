@@ -29,6 +29,7 @@ import {
 } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { buildSessionExecutionRunRouteHref } from '@/components/sessions/agents/navigation/buildSessionExecutionRunRouteHref';
 import { ExecutionRunSetupAnswerNotice } from '@/components/sessions/runs/ExecutionRunSetupAnswerNotice';
 import { useRunSetupWait } from '@/components/sessions/runs/useRunSetupWait';
 import { readExecutionRunRecoveryWaitTitle, resolveExecutionRunStatusPresentation, resolveSessionAgentActivityAttention } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
@@ -1122,6 +1123,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const leadTitle = session ? getSessionName(session, leadServerId) : null;
     const presentation = props.presentation;
     const leadSessionId = props.sessionId;
+    const openRunHref = presentation === 'panel' && !transcriptMessage && leadSessionId !== null
+        ? buildSessionExecutionRunRouteHref({ sessionId: leadSessionId, serverId: explicitServerId, runId: props.runId })
+        : null;
     const sendToSession = React.useMemo(() => (!sessionWriteDenied && leadSessionId !== null && leadTitle && leadServerId ? {
         sessionTitle: leadTitle,
         onSend: (resultText: string) => {
@@ -1587,20 +1591,12 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                         </Text>
                     </View>
                 ) : null}
-                {leadSessionId !== null && !transcriptMessage && transcriptToolRouteId ? (
+                {openRunHref ? (
                     <HappierPressable
                         accessibilityRole="button"
                         accessibilityLabel={t('toolView.open')}
-                        testID="session-run-details-open-tool-message"
-                        onPress={() => {
-                            navigateWithBlurOnWeb(() => {
-                                router.push(buildScopedSessionRouteHref({
-                                    sessionId: leadSessionId,
-                                    serverId: props.serverId ?? session?.serverId,
-                                    suffix: `/message/${encodeURIComponent(transcriptToolRouteId)}`,
-                                }));
-                            });
-                        }}
+                        testID="session-run-details-open-run"
+                        onPress={() => navigateWithBlurOnWeb(() => router.push(openRunHref))}
                         style={{
                             alignSelf: 'flex-start',
                             paddingVertical: theme.space.s8,
