@@ -35,7 +35,7 @@ import { resolveStrictV2ProfileSecretReadiness } from '@/components/sessions/new
 import { encodeBase64 } from '@/encryption/base64';
 import { readConnectedAccountCatalogRowInContext } from '@/sync/api/account/apiConnectedAccountCatalog';
 import { deleteProfileRecord, readProfileCatalogInContext, writeProfileRecord } from '@/sync/api/account/apiProfileCatalog';
-import { readSavedSecretReferenceInContext } from '@/sync/api/account/apiSavedSecretCatalog';
+import { readSavedSecretCatalogLabelsInContext, readSavedSecretReferenceInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { createAccountSettingsStoredContentReader } from '@/sync/domains/settings/accountSettingsNormalization';
 import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -1071,9 +1071,10 @@ describe.each(['plain', 'e2ee'] as const)('the choices a 0.2 Account made, on a 
         };
         expect.soft(await resolves(bound, selected ?? direct), 'computer resolves the bound key').toBe(true);
         if (extra) {
-            const other = await db.savedSecretResource.findFirst({ where: { ownerAccountId: account.id,
-                displayName: `Voice: ${stt} (Local Direct)` } });
-            expect.soft(await resolves(other && formatSharedSavedSecretRefV1(other.id) || undefined, direct),
+            // An encrypted Account keeps the names in the encrypted content, so look as the App does.
+            const catalog = await readSavedSecretCatalogLabelsInContext(context);
+            const other = catalog.ok ? catalog.resources.find(({ name }) => name === `Voice: ${stt} (Local Direct)`) : undefined;
+            expect.soft(await resolves(other?.ref, direct),
                 'the additional key opens as a Saved Secret').toBe(true);
         }
     }, timeout);
