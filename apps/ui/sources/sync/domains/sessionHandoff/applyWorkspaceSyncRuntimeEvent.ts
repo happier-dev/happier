@@ -14,6 +14,6 @@ export function applyWorkspaceSyncRuntimeEvent(input: Readonly<{
         serverId: input.serverId,
         controllerMachineId: input.machineId,
     };
-    invalidateWorkspaceSyncStatuses(controller);
     invalidateWorkspaceSyncControllerConflicts(controller);
+    invalidateWorkspaceSyncStatuses(controller, { conflictsAlreadyInvalidated: true });
 }

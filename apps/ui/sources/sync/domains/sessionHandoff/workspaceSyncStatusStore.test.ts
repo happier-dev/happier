@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createWorkspaceSyncStatusWatchBoundary } from '@/dev/testkit/harness/workspaceSyncStatusWatchBoundary';
 import { createWorkspaceSyncHarness, createWorkspaceSyncRelationshipsListFixture } from '@/dev/testkit/harness/workspaceSyncHarness';
 
@@ -21,6 +22,10 @@ const workspace = createWorkspaceSyncHarness(async input => {
             ...(input.payload as Readonly<{ sinceRevision?: number }>), signal: input.signal });
     }
     if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST) return createWorkspaceSyncRelationshipsListFixture(await listWorkspaceSyncStatuses(scope), input.machineId, watchBoundary.currentRevision());
+    if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICTS_LIST) {
+        const { relationshipId } = input.payload as { relationshipId: string };
+        return { status: 'page', relationshipId, totalCount: 0, nextCursor: null, conflicts: [] };
+    }
     if (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_GET) return { status: await getWorkspaceSyncStatus({ ...scope,
         relationshipId: (input.payload as Readonly<{ relationshipId: string }>).relationshipId }) };
     throw new Error(`Unexpected RPC: ${input.method}`);
@@ -38,6 +43,8 @@ const {
     setWorkspaceSyncStatusError,
     subscribeWorkspaceSyncStatus,
 } = await import('./workspaceSyncStatusStore');
+const { getWorkspaceSyncConflictSnapshot, refreshWorkspaceSyncConflicts, resetWorkspaceSyncConflictStoreForTests,
+    subscribeWorkspaceSyncConflicts } = await import('./workspaceSyncConflictStore');
 const { applyWorkspaceSyncRuntimeEvent } = await import('./applyWorkspaceSyncRuntimeEvent');
 const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 
@@ -80,6 +87,7 @@ describe('workspaceSyncStatusStore', () => {
     });
 
     afterEach(async () => {
+        resetWorkspaceSyncConflictStoreForTests();
         resetWorkspaceSyncStatusStoreForTests();
         watchBoundary.reset();
         vi.useRealTimers();
@@ -213,6 +221,42 @@ describe('workspaceSyncStatusStore', () => {
         });
         expect(getWorkspaceSyncStatusSnapshot(scope).status?.alphaPath).toBe('/private/alpha');
         unsubscribe();
+    });
+
+    it.each([true, false])('reads one conflict page after Machine publication with changed status %s', async changed => {
+        const scope = { serverId: workspace.serverId, controllerMachineId: 'machine-a', relationshipId: 'relationship-1' };
+        const status = {
+            relationshipId: scope.relationshipId, controllerMachineId: scope.controllerMachineId,
+            state: 'watching' as const, alphaPath: '/alpha', betaPath: '/beta', mode: 'keep_synced' as const,
+            endpointStates: { alpha: null, beta: null }, conflictCount: 0, lastCycleObservedAtMs: null,
+        };
+        const next = changed ? { ...status, state: 'conflicted' as const, conflictCount: 1 } : status;
+        const read = createDeferred<readonly unknown[]>();
+        listWorkspaceSyncStatuses.mockImplementationOnce(() => read.promise);
+        setWorkspaceSyncStatus(scope, status);
+        await refreshWorkspaceSyncConflicts(scope);
+        const stopConflicts = subscribeWorkspaceSyncConflicts(scope, () => {});
+        const stopStatus = subscribeWorkspaceSyncStatus(scope, () => {});
+        const pageCount = () => machineRpcCalls.mock.calls.filter(([method]) => method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICTS_LIST).length;
+        try {
+            applyWorkspaceSyncRuntimeEvent({ serverId: scope.serverId, machineId: scope.controllerMachineId,
+                event: { v: 1, readiness: { engine: { state: 'ready' }, carrier: { state: 'ready' } } } });
+            await vi.waitFor(() => {
+                expect(pageCount()).toBe(2);
+                expect(getWorkspaceSyncConflictSnapshot(scope).phase).toBe('ready');
+            });
+            read.resolve([next]);
+            await vi.waitFor(() => expect(getWorkspaceSyncStatusSnapshot(scope)).toMatchObject({ phase: 'ready', status: next }));
+            expect(getWorkspaceSyncConflictSnapshot(scope).phase).toBe('ready');
+            expect(pageCount()).toBe(2);
+            listWorkspaceSyncStatuses.mockResolvedValueOnce([{ ...next, state: 'disconnected' }]);
+            await refreshWorkspaceSyncStatuses([scope]);
+            await vi.waitFor(() => expect(pageCount()).toBe(3));
+        } finally {
+            read.resolve([next]);
+            stopConflicts();
+            stopStatus();
+        }
     });
 
     it('does not accept a relationship read begun before the next Machine invalidation', async () => {
