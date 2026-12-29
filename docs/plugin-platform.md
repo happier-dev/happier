@@ -9159,6 +9159,14 @@ managed runtime, without a system-Node or shell-shim launch. Acquisition is an
 explicit install operation, not a document-open side effect. This path is shared
 by bundled and installed external plugins.
 
+In 0.3 development, `managedJavaScriptPackage` can also declare `dependencyPins`
+as npm package names mapped to exact versions. The installer applies these
+overrides inside the private package workspace. Promotion and launch both check
+the pinned versions resolved from the installed executable package. Document
+previews requests BetterOffice through `managedServices.dependencies.ensure`
+when an Office Action first needs the engine. Opening the passive preview does
+not acquire it.
+
 The approved 0.3 delivery starts a server for an explicit language query or on
 entering Edit; View and Changes keep query-driven activation. A plugin supplies definitions only on
 the Machine where it is installed and enabled. Public source availability,

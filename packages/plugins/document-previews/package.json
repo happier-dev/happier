@@ -22,7 +22,7 @@
     "./happier-plugin-ui/zip": "./src/ui/zip.ts",
     "./happier-plugin-ui/epub": "./src/ui/epub.ts"
   },
-  "files": ["src", "dist", ".happier-plugin", "package.json"],
+  "files": ["src", "dist", ".happier-plugin", ".happier-plugin-build", "package.json"],
   "scripts": {
     "build": "node ../../../scripts/workspaces/buildTypeScriptPackageDist.mjs -p tsconfig.json",
     "build:finite": "pnpm --silent run build",
@@ -41,6 +41,7 @@
   },
   "devDependencies": {
     "@happier-dev/protocol": "0.0.0",
+    "@types/node": "^22.0.0",
     "@types/react": "~19.3.0",
     "react": "19.3.0",
     "react-native": "0.88.2",

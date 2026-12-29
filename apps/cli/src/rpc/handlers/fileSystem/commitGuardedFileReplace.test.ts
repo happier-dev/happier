@@ -68,6 +68,25 @@ describe('commitGuardedFileReplace', () => {
     expect(await readdir(root)).toEqual(['file']);
   });
 
+  it('refuses the second replacement when two writers prepared against the same bytes', async () => {
+    const { path } = await fixture();
+    await writeFile(path, 'opened');
+    const prepared = Promise.withResolvers<void>();
+    let ready = 0;
+    const values = ['first replacement', 'second replacement'];
+    const results = await Promise.all(values.map(value => commitGuardedFileReplace({
+      destPath: path, expectation: hash('opened'), source: { kind: 'bytes', bytes: Buffer.from(value) },
+      prepareCommit: async () => {
+        if (++ready === values.length) prepared.resolve();
+        await prepared.promise;
+      },
+    })));
+    const winner = results.findIndex(result => result.success);
+    expect(results.filter(result => result.success)).toHaveLength(1);
+    expect(results[1 - winner]).toMatchObject({ success: false, errorCode: 'hash_mismatch' });
+    expect(await readFile(path, 'utf8')).toBe(values[winner]);
+  });
+
   it.each(['bytes', 'staged'] as const)('checks related file hashes at publication for %s writes', async kind => {
     const { root, path } = await fixture();
     const operand = join(root, 'operand.css');

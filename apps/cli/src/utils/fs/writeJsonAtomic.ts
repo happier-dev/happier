@@ -5,6 +5,7 @@
  * exclusive copy when the filesystem does not support hard links.
  */
 
+import { renameSync } from 'node:fs';
 import { constants, copyFile, mkdir, link, rename, unlink, writeFile, chmod, open, stat, lstat, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -32,8 +33,13 @@ export async function renameWithWindowsRetries(
   for (let attempt = 1; attempt <= WINDOWS_RENAME_MAX_ATTEMPTS; attempt += 1) {
     try {
       if (prepareAttempt) await prepareAttempt();
-      beforeAttempt?.();
-      await rename(sourcePath, destinationPath);
+      if (beforeAttempt) {
+        // Keep the content guard and publication in the same turn as other local writes.
+        beforeAttempt();
+        renameSync(sourcePath, destinationPath);
+      } else {
+        await rename(sourcePath, destinationPath);
+      }
       return;
     } catch (error) {
       if (!isRetryableWindowsRenameError(error) || attempt === WINDOWS_RENAME_MAX_ATTEMPTS) {

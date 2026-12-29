@@ -62,6 +62,7 @@ export type AgentCliManagedInstallSpec =
       /** Approve this package's vendor build during managed installation. */
       allowBuild?: boolean;
       packageBinarySetup?: Readonly<{ kind: 'npm_package_bin'; packageName: string; version: string; bin?: string;
+          dependencyPins?: Readonly<Record<string, string>>;
           managedAcpDefinition?: Readonly<{ definitionId: string; title: string }> }> | null;
     }>;
 

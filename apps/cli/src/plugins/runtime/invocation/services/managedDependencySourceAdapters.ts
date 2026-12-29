@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 
-import { projectArchiveInstallableSource } from '@/plugins/projection/registry/managedDependencyExecutables';
+import { projectArchiveInstallableSource, projectManagedJavaScriptPackageSource } from '@/plugins/projection/registry/managedDependencyExecutables';
 
 import { resolveExecutableCommand } from '@happier-dev/cli-common/process';
 import { PluginError } from '@happier-dev/plugin-sdk';
@@ -70,8 +70,7 @@ export async function createProductionManagedDependencySourceAdapter(input: Read
         if (!descriptor || descriptor.key !== source.installId || descriptor.id !== source.installId
             || descriptor.capabilityId !== source.installId || descriptor.binary.commands.length !== 1
             || descriptor.binary.commands[0] !== input.dependency.definition.executable
-            || !isDeepStrictEqual(descriptor.source, { kind: 'managed_package', packageManager: 'managed_js_runtime',
-                packageName: source.packageName, version: source.version })) {
+            || !isDeepStrictEqual(descriptor.source, projectManagedJavaScriptPackageSource(source))) {
             return fail('plugin_managed_dependency_source_invalid', 'Managed JavaScript package acquisition is unavailable');
         }
         return getManagedJavaScriptPackageRuntimeInstallableAdapter(descriptor)

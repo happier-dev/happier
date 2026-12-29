@@ -1,0 +1,218 @@
+import { execFile } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import type { PluginServices } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { pluginActionRequiresPresentUserIntent, pluginActionRequiresSessionContext } from '@happier-dev/protocol/plugins/actions/invocation';
+import { expect, test } from 'vitest';
+import { DocumentArchive } from '../src/archive.js';
+import { activate, manifest } from '../src/manifest.js';
+import { OFFICE_ACTION_IDS } from '../src/office/officeActionIds.js';
+
+const samples = new URL('./fixtures/office/', import.meta.url);
+const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+const cli = promisify(execFile);
+
+async function fixture(name: string, onCleanup: (callback: () => Promise<void>) => void, sheet = 'Inputs') {
+    const root = await mkdtemp(join(tmpdir(), 'happier-price-test-'));
+    onCleanup(() => rm(root, { force: true, recursive: true }));
+    const path = join(root, name);
+    await copyFile(fileURLToPath(new URL(name, samples)), path);
+    const original = await readFile(path);
+    const source = { kind: 'workspaceFile', workspaceId: 'workspace', machineId: 'machine', path: name } as const;
+    const address = { v: 1, source, sha256: sha256(original), place: { format: 'xlsx', sheet, range: 'B4:B9' }, label: `Sheet ${sheet}, B4:B9` };
+    let reply: 'before' | 'after' | undefined;
+    let writes = 0;
+    let launches = 0;
+    let reads = 0;
+    const requesterAccount = { accountId: 'agent-requester' };
+    const services = {
+        fs: { async getPluginDataDirectory(input?: { relativePath?: string }) {
+            const directory = join(root, 'plugin-data', input?.relativePath ?? '');
+            await mkdir(directory, { recursive: true });
+            return directory;
+        } },
+        managedServices: { dependencies: { async ensure() {
+            if (!process.env.PRICE_TEST_BETTEROFFICE) throw new Error('Set PRICE_TEST_BETTEROFFICE to the exact BetterOffice CLI 0.2.0 bin with agents 0.6.0.');
+            return { state: 'ready', id: 'betteroffice', version: '0.2.0', sourceId: 'dependency.betteroffice',
+                executable: { kind: 'managedDependency', id: 'betteroffice' } };
+        } } },
+        exec: { async run(request: Parameters<PluginServices['exec']['run']>[0]) {
+            launches++;
+            const entry = process.env.PRICE_TEST_BETTEROFFICE!;
+            let result;
+            let exitCode = 0;
+            try {
+                const child = cli(process.execPath, [entry, ...request.args ?? []], { encoding: 'buffer' });
+                child.child.stdin?.end(request.stdin);
+                result = await child;
+            } catch (error) {
+                const child = error as { code: unknown; stdout: Buffer; stderr: Buffer };
+                if (typeof child.code !== 'number') throw error;
+                exitCode = child.code;
+                result = child;
+            }
+            return { stdout: result.stdout, stderr: result.stderr, stdoutTruncated: false, stderrTruncated: false,
+                termination: { observed: { kind: 'exit', exitCode }, requestedBy: { kind: 'none' } } };
+        } },
+        worktreeEnvironment: { async admitCheckout(input: { workspaceId: string; machineId: string; access: 'read' | 'write' }) {
+            expect(input).toMatchObject({ workspaceId: source.workspaceId, machineId: source.machineId });
+            return {
+                async readFiles(paths: readonly string[]) {
+                    expect(paths).toEqual([name]);
+                    reads++;
+                    return [await readFile(path)];
+                },
+                ...(input.access === 'write' ? { async replaceFile(req: { bytes: Uint8Array; expectedHash: string; path: string }) {
+                    expect(req.path).toBe(name);
+                    if (reply === 'before') throw new PluginError({ code: 'reply_lost' });
+                    if (sha256(await readFile(path)) !== req.expectedHash) {
+                        return { success: false, errorCode: 'hash_mismatch', error: 'Changed by another writer' };
+                    }
+                    const staged = join(root, 'replacement');
+                    await writeFile(staged, req.bytes);
+                    await rename(staged, path);
+                    writes++;
+                    if (reply === 'after') throw new PluginError({ code: 'reply_lost' });
+                    return { success: true, hash: sha256(req.bytes) };
+                } } : {}),
+            };
+        } },
+    // The testkit replaces only the OS/external service ports used by this Action.
+    } as unknown as Partial<PluginServices>;
+    const kit = await createPluginTestkit({ manifest, module: { activate }, services });
+    onCleanup(() => kit.dispose());
+    const edit = (changeId = randomUUID(), opened = address, operations = [
+        { kind: 'setCells', sheet, cells: [{ ref: 'B6', value: 19 }] },
+    ]) => kit.invokeAction(OFFICE_ACTION_IDS.edit, {
+        address: opened, changeId, operations,
+    }, { requesterAccount, agentCaller: true, surface: 'agent', sessionId: 'agent-session' });
+    const inspect = (opened = address) => kit.invokeAction(OFFICE_ACTION_IDS.inspect, { address: opened }, { requesterAccount, surface: 'ui' });
+    const review = (changeId: string, account = requesterAccount) =>
+        kit.invokeAction(OFFICE_ACTION_IDS.inspect, { changeId }, { requesterAccount: account, surface: 'ui' });
+    const follow = (changeId: string, kind: 'undo' | 'keep' | 'applyAgain', account = requesterAccount) =>
+        kit.invokeAction(OFFICE_ACTION_IDS.edit, { changeId, operation: { kind } }, { requesterAccount: account, surface: 'ui' });
+    return { address, edit, inspect, review, follow, original, path, writes: () => writes, reads: () => reads, launches: () => launches,
+        loseReply: (point?: 'before' | 'after') => { reply = point; } };
+}
+
+test('PRICE edits workbook bytes once with cross-sheet consequences, then Undo and Keep', async ({ onTestFinished }) => {
+    const book = await fixture('sheet-priced.xlsx', onTestFinished);
+    const inspected = await book.inspect();
+    expect(inspected).toMatchObject({ kind: 'inspected', sheets: ['Inputs', 'Summary'],
+        cells: expect.arrayContaining([expect.objectContaining({ ref: 'B6', value: 7, name: 'Porcelain', text: '€7' })]) });
+    const id = randomUUID();
+    const result = await book.edit(id, book.address, [
+        { kind: 'setCells', sheet: 'Inputs', cells: [{ ref: 'B6', value: 19 }] },
+        { kind: 'setCells', sheet: 'Summary', cells: [{ ref: 'B1', value: 8 }] },
+    ]);
+    const after = await readFile(book.path);
+    expect(result).toMatchObject({ kind: 'edited', change: {
+        changeId: id, before: { sha256: sha256(book.original) }, after: { sha256: sha256(after) },
+        changes: [
+            { place: { sheet: 'Inputs', range: 'B6' }, before: 7, after: 19, name: 'Porcelain', beforeText: '€7', afterText: '€19' },
+            { place: { sheet: 'Summary', range: 'B1' }, before: null, after: 8 },
+        ],
+        consequences: [
+            { place: { sheet: 'Summary', range: 'A1' }, before: 14, after: 38 },
+            { place: { sheet: 'Summary', range: 'A2' }, before: 13, after: 25 },
+            { place: { sheet: 'Inputs', range: 'C6' }, before: 12, after: 24, name: 'Porcelain' },
+        ],
+    } });
+    expect(book.writes()).toBe(1);
+    expect(await book.review(id, { accountId: 'installed-account' })).toEqual({ kind: 'no_review' });
+    await expect(book.follow(id, 'undo', { accountId: 'installed-account' })).rejects.toMatchObject({ code: 'office_change_not_found' });
+    expect(await book.follow(id, 'undo')).toMatchObject({ kind: 'undone' });
+    expect(await readFile(book.path)).toEqual(book.original);
+    expect(await book.review(id)).toEqual({ kind: 'no_review' });
+    const second = randomUUID();
+    await book.edit(second);
+    expect(await book.follow(second, 'keep')).toEqual({ kind: 'kept' });
+    expect(book.writes()).toBe(3);
+    const kept = await readFile(book.path);
+    expect(await book.inspect({ ...book.address, sha256: sha256(kept) })).toMatchObject({ cells: expect.arrayContaining([
+        expect.objectContaining({ ref: 'B6', value: 19 }),
+    ]) });
+});
+
+test('lost replies are resolved by hashes and stale Undo preserves another writer', async ({ onTestFinished }) => {
+    const book = await fixture('sheet-plain.xlsx', onTestFinished);
+    const id = randomUUID();
+    book.loseReply('before');
+    await expect(book.edit(id)).rejects.toMatchObject({ code: 'reply_lost' });
+    expect(await book.review(id)).toMatchObject({ kind: 'review', state: 'original' });
+    book.loseReply();
+    await book.follow(id, 'applyAgain');
+    expect(await book.review(id)).toMatchObject({ state: 'prepared' });
+    await writeFile(book.path, book.original);
+    expect(await book.review(id)).toMatchObject({ state: 'original' });
+    expect(await readFile(book.path)).toEqual(book.original);
+    await book.follow(id, 'applyAgain');
+    book.loseReply('after');
+    await expect(book.follow(id, 'undo')).rejects.toMatchObject({ code: 'reply_lost' });
+    expect(await book.review(id)).toMatchObject({ state: 'original' });
+    expect(await readFile(book.path)).toEqual(book.original);
+    const second = randomUUID();
+    book.loseReply('after');
+    await expect(book.edit(second)).rejects.toMatchObject({ code: 'reply_lost' });
+    expect(await book.review(second)).toMatchObject({ state: 'prepared' });
+    book.loseReply();
+    const otherBytes = Buffer.from('second writer');
+    await writeFile(book.path, otherBytes);
+    await expect(book.follow(second, 'undo')).rejects.toMatchObject({ code: 'hash_mismatch' });
+    expect(await book.review(second)).toMatchObject({ state: 'changed' });
+    expect(await readFile(book.path)).toEqual(otherBytes);
+    const launched = book.launches();
+    await expect(book.edit()).rejects.toMatchObject({ code: 'hash_mismatch' });
+    expect(book.launches()).toBe(launched);
+    expect(book.writes()).toBe(4);
+});
+
+test('pivot edits and locked, macro or password refusals preserve the file as required', async ({ onTestFinished }) => {
+    const pivot = await fixture('sheet-pivot.xlsx', onTestFinished, 'Tabelle1');
+    expect(await pivot.edit()).toMatchObject({ kind: 'edited', change: {
+        changes: [{ place: { sheet: 'Tabelle1', range: 'B6' }, before: null, after: 19 }],
+    } });
+    expect(pivot.writes()).toBe(1);
+    const before = new DocumentArchive(pivot.original);
+    const after = new DocumentArchive(await readFile(pivot.path));
+    const pivotParts = before.entries.filter(entry => entry.kind === 'file' && /^xl\/pivot(?:Tables|Cache)\//u.test(entry.name));
+    expect(pivotParts.length).toBeGreaterThan(0);
+    const signal = new AbortController().signal;
+    for (const part of pivotParts) {
+        const retained = after.find(part.name);
+        expect(retained).toBeDefined();
+        const original = await before.read(part, { remaining: part.size }, signal);
+        expect(await after.read(retained!, { remaining: retained!.size }, signal)).toEqual(original);
+    }
+    // Both encrypted spreadsheet and Word files carry the same encrypted OOXML wrapper.
+    for (const [name, code] of [
+        ['sheet-protected.xlsx', 'locked-target'], ['sheet-macro.xlsm', 'office_macros'], ['word-password.docx', 'office_password'],
+    ] as const) {
+        const book = await fixture(name, onTestFinished);
+        await expect(book.edit()).rejects.toMatchObject({ code });
+        expect(await readFile(book.path)).toEqual(book.original);
+        expect(book.writes()).toBe(0);
+    }
+});
+
+test('the hosted review press answers the default confirmation and the Session write still asks', () => {
+    const action = manifest.contributes.actions?.find(item => item.id === OFFICE_ACTION_IDS.edit);
+    if (!action) throw new Error('Missing Office edit Action');
+    expect(pluginActionRequiresSessionContext(action.scopes)).toBe(false);
+    for (const kind of ['keep', 'undo', 'applyAgain']) {
+        const followUp = { changeId: randomUUID(), operation: { kind } };
+        expect(pluginActionRequiresPresentUserIntent(action, 'ui', followUp, 'present_user')).toBe(false);
+        expect(pluginActionRequiresPresentUserIntent(action, 'ui', followUp, 'account_automation')).toBe(true);
+        expect(pluginActionRequiresPresentUserIntent({ ...action, approvalRequiredByActionSettings: true },
+            'ui', followUp, 'present_user')).toBe(true);
+    }
+    const edit = { operations: [{ kind: 'setCells', sheet: 'Prices', cells: [{ ref: 'B6', value: 19 }] }] };
+    expect(pluginActionRequiresPresentUserIntent(action, 'agent', edit, 'account_automation')).toBe(true);
+    expect(pluginActionRequiresPresentUserIntent(action, 'ui', edit, 'present_user')).toBe(true);
+});

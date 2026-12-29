@@ -131,6 +131,35 @@ describe('managed JavaScript package executable', () => {
         });
     });
 
+    it('carries an exact dependency pin from the declaration and rejects a different installed dependency', async () => {
+        const definition = PluginManagedDependencyContributionV2Schema.parse({
+            id: 'tool', title: 'Pinned tool', executable: 'tool',
+            sources: [{ kind: 'managedJavaScriptPackage', installId: 'dep.pin-test', packageName: '@fixture/tool',
+                version: '1.2.3', dependencyPins: { '@fixture/engine': '0.6.0' } }],
+        });
+        const [source] = definition.sources;
+        if (source?.kind !== 'managedJavaScriptPackage') throw new Error('Expected the managed source');
+        const projected = projectManagedJavaScriptPackageInstallableDescriptor({
+            definition, source, pluginId: 'fixture.tool', manifestPath: '/fixture/plugin.json',
+        });
+        if (!projected) throw new Error('Expected an installable');
+        const adapter = await getRuntimeInstallableAdapterForDescriptor(projected, { ownerId: 'fixture.tool' });
+        await withTempDir('happier-managed-js-pin-', async home => {
+            const env = { HAPPIER_HOME_DIR: home, HAPPIER_JS_RUNTIME_PATH: process.execPath, PATH: '' };
+            const workspace = join(home, 'tools', 'providers', projected.key, 'current', 'workspace');
+            const tool = join(workspace, 'node_modules', '@fixture', 'tool');
+            const engine = join(tool, 'node_modules', '@fixture', 'engine');
+            await mkdir(engine, { recursive: true });
+            await writeFile(join(tool, 'tool.cjs'), '');
+            await writeFile(join(tool, 'package.json'), JSON.stringify({ name: '@fixture/tool', version: '1.2.3', bin: 'tool.cjs' }));
+            const installEngine = (version: string) => writeFile(join(engine, 'package.json'), JSON.stringify({ name: '@fixture/engine', version }));
+            await installEngine('0.6.1');
+            expect(await adapter.resolveLaunchCommand?.({ env })).toMatchObject({ ok: false });
+            await installEngine('0.6.0');
+            expect(await adapter.resolveLaunchCommand?.({ env })).toMatchObject({ ok: true, args: [await realpath(join(tool, 'tool.cjs'))] });
+        });
+    });
+
     it('runs the exact installed package entry with empty PATH, without a shell launcher or acquisition on read', async () => {
         await withTempDir('happier-managed-js-package-', async home => {
             const adapter = await getRuntimeInstallableAdapterForDescriptor(descriptor, { ownerId: 'acme.language' });

@@ -62,6 +62,14 @@ type PinnedArchiveProjectionInput = ManagedDependencyProjectionInput<PinnedArchi
 
 type ManagedJavaScriptPackageSourceV2 = Extract<PluginManagedDependencyContributionV2['sources'][number], { kind: 'managedJavaScriptPackage' }>;
 
+export function projectManagedJavaScriptPackageSource(source: ManagedJavaScriptPackageSourceV2) {
+    return {
+        kind: 'managed_package' as const, packageManager: 'managed_js_runtime' as const,
+        packageName: source.packageName, version: source.version,
+        ...(source.dependencyPins === undefined ? {} : { dependencyPins: source.dependencyPins }),
+    };
+}
+
 export function projectManagedJavaScriptPackageInstallableDescriptor(
     input: ManagedDependencyProjectionInput<ManagedJavaScriptPackageSourceV2>,
 ): InstallableDependencyDescriptor | null {
@@ -70,7 +78,7 @@ export function projectManagedJavaScriptPackageInstallableDescriptor(
     return InstallableDependencyDescriptorSchema.parse({
         id: input.source.installId, key: input.source.installId, kind: 'dep', version: '1', capabilityId: input.source.installId,
         display: { name: gate.title }, description: gate.description,
-        source: { kind: 'managed_package', packageManager: 'managed_js_runtime', packageName: input.source.packageName, version: input.source.version },
+        source: projectManagedJavaScriptPackageSource(input.source),
         binary: { commands: [gate.executable], systemFirst: false, managedFallback: true },
         defaultPolicy: { autoInstallWhenNeeded: false, autoUpdateMode: 'off' },
         consent: { install: 'not_required', update: 'required' }, stability: { experimental: true, supported: true },

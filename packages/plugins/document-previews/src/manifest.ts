@@ -1,6 +1,9 @@
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import type { PluginUiViewV2Input } from '@happier-dev/plugin-sdk/ui';
 import english from './i18n/en.json' with { type: 'json' };
+import { DOCUMENT_PREVIEWS_PLUGIN_ID } from './office/officeActionIds.js';
+import { officeActions, officeHostAccess } from './office/actions.js';
+import { betterOfficeDependencyId, betterOfficeVersion } from './office/betterOffice.js';
 
 const formats = {
     docx: 'plugins.documentPreviews.word',
@@ -28,11 +31,23 @@ const viewFormats = Object.entries(formats).flatMap(([format, titleKey]) =>
     }));
 
 export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
-    id: 'happier.document-previews',
+    id: DOCUMENT_PREVIEWS_PLUGIN_ID,
     version: '0.0.0',
     engines: { happier: '>=0.3.0-0' },
     displayName: { key: 'plugin.documentPreviews.name', fallback: 'Document previews' },
     description: { key: 'plugin.documentPreviews.description', fallback: 'Preview Word documents, workbooks, presentations, ZIP archives, and EPUB books in Files.' },
+    entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
+    hostAccess: { required: officeHostAccess, optional: [] },
+    managedDependencies: {
+        [betterOfficeDependencyId]: {
+            id: betterOfficeDependencyId,
+            title: 'BetterOffice CLI',
+            executable: 'betteroffice',
+            sources: [{ kind: 'managedJavaScriptPackage', installId: 'dep.betteroffice', packageName: '@betteroffice/cli',
+                version: betterOfficeVersion, dependencyPins: { '@betteroffice/agents': '0.6.0' } }],
+        },
+    },
+    actions: officeActions,
     resources: Object.fromEntries(translations.map(({ locale, resourceId }) => [resourceId, {
         kind: 'asset' as const, path: `src/i18n/${locale}.json`, contentType: 'application/json',
     }])),

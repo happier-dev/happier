@@ -187,6 +187,9 @@ export async function installManagedPackageAgentCli(params: Readonly<{
         } } : {}) }, null, 2),
       'utf8',
     );
+    if (packageSetup?.dependencyPins) {
+      await writeFile(join(workspaceDir, 'pnpm-workspace.yaml'), JSON.stringify({ overrides: packageSetup.dependencyPins }), 'utf8');
+    }
 
     const childEnv = buildManagedPackageInstallEnvironment(params.env, workspaceDir);
     if (runtimePathEntries.length > 0) {
