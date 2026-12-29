@@ -315,6 +315,7 @@ export const WorkflowRunSummaryV1Schema = lazyZodSchema(() => z.strictObject({
       // Existing review holds have no discriminator on the wire.
       kind: z.optional(z.literal('waiting_for_review')),
       invocationId: WorkflowInvocationRecordIdSchema,
+      attempt: z.optional(WorkflowDecimalV1Schema),
       label: z.string().check(z.minLength(1)),
       laneLabel: z.optional(z.string().check(z.minLength(1))),
     }),

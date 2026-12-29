@@ -1280,11 +1280,13 @@ describe('dispatchActivityNotificationAsync', () => {
     });
     // Each callback denotes a different post-commit invocation hold; the producer
     // owns replay admission, so Activity must not conflate them by Run/update kind.
-    await notify({ runId: 'two-review-holds' });
-    await notify({ runId: 'two-review-holds' });
+    const first = { invocationId: 'first', attempt: '0' };
+    const second = { invocationId: 'second', attempt: '1' };
+    await notify({ runId: 'two-review-holds', review: first });
+    await notify({ runId: 'two-review-holds', review: second });
     expect(sendToAllDevicesAsync.mock.calls).toHaveLength(2);
     expect(sendToAllDevicesAsync).toHaveBeenLastCalledWith(expect.any(String), expect.any(String),
-      expect.objectContaining({ runId: 'two-review-holds', updateKind: 'review_required' }), expect.anything());
+      expect.objectContaining({ runId: 'two-review-holds', updateKind: 'review_required', review: second }), expect.anything());
   });
 
   it('marks push unavailable until a token is registered and preserves configured webhook availability in quiet hours', async () => {

@@ -1,3 +1,4 @@
+import { WorkflowDecimalV1Schema, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { InboxWorkItem } from '@/activity/presentation/buildInboxWorkGroups';
 import { buildDeploymentEnvironmentHref, buildServiceCheckHref } from '@/components/projects/deployments/deploymentNavigation';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -41,7 +42,7 @@ export type InboxItemFocus = Readonly<{ serverId: string; id: string } & (
     | { kind: 'session'; jumpSeq?: number }
     | { kind: 'approval' | 'notice' }
     | { kind: 'managed_machine' }
-    | { kind: 'workflow_run'; invocationId?: string }
+    | { kind: 'workflow_run'; invocationId?: string; invocationAttempt?: string }
     | { kind: 'execution_run'; sessionId: string; machineId?: never }
     | { kind: 'execution_run'; machineId: string; sessionId?: never }
     | { kind: 'automation_run'; automationId: string }
@@ -78,7 +79,7 @@ export const INBOX_ITEM_DETAIL_REGISTRY = {
             focus.kind === 'session' && readInboxJumpSeq(focus.jumpSeq) !== null ? { jumpSeq: String(focus.jumpSeq) } : undefined) },
     workflow_run: { prefix: 'run:', detail: 'workflow_run', openLabel: 'inbox.work.groups.openRun',
         route: (focus: InboxItemFocus) => focus.kind === 'workflow_run' && focus.invocationId
-            ? createWorkflowInvocationRoute(focus.id, focus.invocationId, focus.serverId) : createWorkflowRunRoute(focus.id, focus.serverId) },
+            ? createWorkflowInvocationRoute(focus.id, focus.invocationId, focus.serverId, focus.invocationAttempt) : createWorkflowRunRoute(focus.id, focus.serverId) },
     approval: { prefix: 'approval:', detail: 'approval', openLabel: 'inbox.work.detail.openApproval',
         route: (focus: InboxItemFocus) => `/inbox/approvals/${encodeURIComponent(focus.id)}${focus.serverId ? `?serverId=${encodeURIComponent(focus.serverId)}` : ''}` },
     notice: { prefix: 'notice:', detail: 'notice', openLabel: 'common.open',
@@ -178,11 +179,22 @@ export function resolveInboxNoticeSubjectRoute(notice?: Pick<AccountNoticeArtifa
         tab: { id: 'services', page: 'service', service: page.service.serviceId } });
 }
 
+export function resolveInboxWorkflowRunFocus(
+    serverId: string,
+    runId: string,
+    hold: WorkflowRunSummaryV1['heldStep'],
+): InboxItemFocus {
+    if (hold?.kind === 'child_session_permission') return { kind: 'session', serverId, id: hold.sessionId };
+    return { kind: 'workflow_run', serverId, id: runId,
+        ...(hold ? { invocationId: hold.invocationId, invocationAttempt: hold.attempt } : {}) };
+}
+
 export function createInboxItemRoute(focus: InboxItemFocus, view?: InboxItemView) {
     return { pathname: '/inbox', params: {
         item: focus.kind === 'notice' ? inboxNoticeFocusKeyV1(focus.serverId, focus.id)
             : `${INBOX_ITEM_DETAIL_REGISTRY[focus.kind].prefix}${encodeURIComponent(focus.serverId)}:${encodeURIComponent(focus.id)}${focus.kind === 'automation_run' ? `:${encodeURIComponent(focus.automationId)}` : focus.kind === 'discussion' ? `:${encodeURIComponent(focus.messageId)}` : focus.kind === 'execution_run' ? focus.machineId !== undefined ? `:machine:${encodeURIComponent(focus.machineId)}` : `:${encodeURIComponent(focus.sessionId)}` : ''}`,
         ...(focus.kind === 'workflow_run' && focus.invocationId ? { invocationId: focus.invocationId } : {}),
+        ...(focus.kind === 'workflow_run' && focus.invocationAttempt !== undefined ? { invocationAttempt: focus.invocationAttempt } : {}),
         ...(focus.kind === 'session' && readInboxJumpSeq(focus.jumpSeq) !== null ? { jumpSeq: String(focus.jumpSeq) } : {}),
         ...(view ? { view } : {}),
     } } as const;
@@ -199,7 +211,7 @@ function readInboxJumpSeq(raw: number | string | string[] | undefined): number |
     return Number.isSafeInteger(seq) && seq > 0 ? seq : null;
 }
 
-export function readInboxItemFocus(raw: string | string[] | undefined, rawInvocationId?: string | string[], rawJumpSeq?: string | string[]): InboxItemFocus | null {
+export function readInboxItemFocus(raw: string | string[] | undefined, rawInvocationId?: string | string[], rawJumpSeq?: string | string[], rawInvocationAttempt?: string | string[]): InboxItemFocus | null {
     const value = Array.isArray(raw) ? raw[0] : raw;
     if (!value) return null;
     for (const kind of Object.keys(INBOX_ITEM_DETAIL_REGISTRY) as InboxItemFocus['kind'][]) {
@@ -229,8 +241,12 @@ export function readInboxItemFocus(raw: string | string[] | undefined, rawInvoca
                 return sessionId ? { kind, serverId, id, sessionId } : null;
             }
             const invocationId = kind === 'workflow_run' ? readWorkflowInvocationId(rawInvocationId) : null;
+            const invocationAttempt = invocationId ? WorkflowDecimalV1Schema.safeParse(
+                Array.isArray(rawInvocationAttempt) ? rawInvocationAttempt[0] : rawInvocationAttempt,
+            ).data : undefined;
             const jumpSeq = kind === 'session' ? readInboxJumpSeq(rawJumpSeq) : null;
-            return { kind, serverId, id, ...(invocationId ? { invocationId } : {}), ...(jumpSeq === null ? {} : { jumpSeq }) };
+            return { kind, serverId, id, ...(invocationId ? { invocationId } : {}),
+                ...(invocationAttempt === undefined ? {} : { invocationAttempt }), ...(jumpSeq === null ? {} : { jumpSeq }) };
         } catch { return null; }
     }
     return null;

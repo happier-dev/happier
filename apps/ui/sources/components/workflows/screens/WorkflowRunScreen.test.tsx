@@ -2356,7 +2356,7 @@ describe('WorkflowRunScreen', () => {
         { width: 390, workflowsOn: true },
         { width: 1440, workflowsOn: true },
         { width: 390, workflowsOn: false },
-    ])('opens the first actionable review in Needs you order (width: $width, Workflows on: $workflowsOn)', async ({ width, workflowsOn }) => {
+    ])('opens the addressed settled review without selecting the other live wait (width: $width, Workflows on: $workflowsOn)', async ({ width, workflowsOn }) => {
         Object.assign(platformViewport, { width, height: 900 });
         workflowsEnabled = workflowsOn;
         const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
@@ -2372,45 +2372,39 @@ describe('WorkflowRunScreen', () => {
         const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333', runId: run.id, lifecycle: 'running' });
         const loop = createWorkflowInvocationIndexFixture({ id: '44444444-4444-4444-8444-444444444444', runId: run.id,
             parentRecordId: root.id, sequence: '1', lifecycle: 'running' });
-        const heldOccurrence = (id: string, index: number, sequence: string) => {
+        const heldOccurrence = (id: string, index: number, sequence: string, lifecycle: 'waiting_for_review' | 'completed') => {
             const held = createWorkflowInvocationIndexFixture({ id, runId: run.id, parentRecordId: loop.id,
-                sequence, lifecycle: 'waiting_for_review' });
+                sequence, lifecycle });
             return { index: held, parentRevision: run.revision, progress: WorkflowProgressEnvelopeV1Schema.parse({
                 kind: 'happier.workflow-progress.v1', blockKind: 'wait', attempt: held.attempt,
                 logicalInvocationRecordId: held.id, invocationPath: { blockId: 'review', scope: [{ kind: 'iteration', blockId: 'items', index }] },
                 result: 'Ready to review', resultContract: { kind: 'text' },
             }) };
         };
-        const second = heldOccurrence('55555555-5555-4555-8555-555555555555', 1, '2');
-        const first = heldOccurrence('66666666-6666-4666-8666-666666666666', 0, '3');
+        const second = heldOccurrence('55555555-5555-4555-8555-555555555555', 1, '2', 'completed');
+        const first = heldOccurrence('66666666-6666-4666-8666-666666666666', 0, '3', 'waiting_for_review');
         const push = vi.fn();
         const setParams = vi.fn();
-        routeState.review = '1';
-        const render = () => renderRunScreen({ run, definition, invocations: [root, loop, second.index, first.index],
-            attentionInvocations: [second.index, first.index], invocationDetails: [second, first], wrap: () =>
-                <DestinationInstanceHost tabId="review-intent" ref={{ kind: 'workflowRun', params: { runId: run.id, serverId: servedHomeId, ...(routeState.review === undefined ? {} : { review: routeState.review }) } }}
+        const render = (invocationId?: string) => renderRunScreen({ run, definition, invocations: [root, loop, second.index, first.index],
+            attentionInvocations: [first.index], invocationDetails: [second, first], wrap: () =>
+                <DestinationInstanceHost tabId="review-notice" ref={{ kind: 'workflowRun', params: { runId: run.id, serverId: servedHomeId,
+                    ...(invocationId === undefined ? { review: 'overview' } : { invocationId }) } }}
                     pathname={`/workflows/runs/${run.id}`} focused visible phone={width === 390} navigation={{ ...routerSpy, replace: vi.fn(), push, setParams }}>
                     <AppPaneProvider><ModalProvider><WorkflowRunDetailRoute /></ModalProvider></AppPaneProvider>
                 </DestinationInstanceHost> });
+        const overview = await render();
+        await vi.waitFor(() => expect(readContentProps()?.selectedInvocationId).toBeNull());
+        expect(push).not.toHaveBeenCalled();
+        await overview.unmount();
+
+        routeState.invocationId = second.index.id;
         try {
-            const screen = await render();
-            if (width === 390) {
-                await vi.waitFor(() => expect(push).toHaveBeenCalledWith(expect.stringContaining(`invocationId=${first.index.id}`)));
-                expect(push).toHaveBeenCalledTimes(1);
-                expect(setParams).toHaveBeenCalledWith({ review: undefined });
-                await screen.unmount();
-                delete routeState.review;
-                const overview = await render();
-                expect(readContentProps()?.selectedInvocationId).toBeNull();
-                expect(push).toHaveBeenCalledTimes(1);
-                await overview.unmount();
-            } else {
-                await vi.waitFor(() => expect(readContentProps()?.selectedInvocationId).toBe(first.index.id));
-                expect(push).not.toHaveBeenCalled();
-                await screen.unmount();
-            }
+            const addressed = await render(second.index.id);
+            await vi.waitFor(() => expect(readContentProps()?.selectedInvocationId).toBe(second.index.id));
+            expect(push).not.toHaveBeenCalled();
+            await addressed.unmount();
         } finally {
-            delete routeState.review;
+            delete routeState.invocationId;
         }
     });
 

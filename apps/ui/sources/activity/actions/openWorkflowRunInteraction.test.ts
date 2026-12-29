@@ -63,9 +63,27 @@ describe('workflow_run_update notification interaction', () => {
             .toBe('/workflows/runs/run-42?serverId=server-1');
     });
 
-    it('carries a review notification as intent on the Run address', () => {
+    it('opens the Run overview for a legacy review notice without an invocation address', () => {
         expect(tap({ topic: 'workflow_run_update', runId: 'run-42', updateKind: 'review_required', serverId: 'home' }))
-            .toMatchObject({ route: '/workflows/runs/run-42?serverId=home&review=1' });
+            .toMatchObject({ route: '/workflows/runs/run-42?serverId=home&review=overview' });
+    });
+
+    it('opens the review in the delivered notice even when other Runs and attempts have notices', () => {
+        const addresses = [
+            { runId: 'december', invocationId: 'december-review', attempt: '0' },
+            { runId: 'january', invocationId: 'january-first-review', attempt: '0' },
+            { runId: 'january', invocationId: 'january-second-review', attempt: '0' },
+            { runId: 'january', invocationId: 'january-first-review-retry', attempt: '1' },
+        ];
+        const delivered = addresses.map(({ runId, invocationId, attempt }) => buildActivityNotificationContent({
+            topic: 'workflow_run_update', runId, updateKind: 'review_required', review: { invocationId, attempt },
+        }, { readyIncludeMessageText: false }).data);
+        expect(delivered.map(data => tap({ ...data, serverId: 'home', accountId: 'person' }))).toMatchObject(
+            addresses.map(({ runId, invocationId, attempt }) => ({
+                kind: 'openWorkflowRun', runId, serverId: 'home',
+                route: `/workflows/runs/${runId}?invocationId=${invocationId}&invocationAttempt=${attempt}&serverId=home`,
+            })),
+        );
     });
 
     it('never routes to a caller-supplied url for a workflow update', () => {

@@ -1,3 +1,4 @@
+import type { WorkflowRunReviewEntry } from '@/notifications/activity/dispatchWorkflowRunUpdateNotification';
 import { readWorkflowLocatorRepairTargetV1 } from '@happier-dev/protocol/workflows/workflowLocatorRepairV1';
 import { WorkflowSkippedReasonV1Schema } from '@happier-dev/protocol/workflows/workflowSkippedReasonV1';
 import { readWorkflowTestOutcomeV1, WORKFLOW_PR_HEAD_UNAVAILABLE_V1, WORKFLOW_TESTS_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -2398,7 +2399,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     }>;
     publicationRecovery?: true;
   }>) => Promise<WorkflowClaimFollowUps | void> | WorkflowClaimFollowUps | void;
-  onReviewEntered?: (entry: Readonly<{ runId: string }>) => Promise<void> | void;
+  onReviewEntered?: (entry: WorkflowRunReviewEntry) => Promise<void> | void;
   storage?: StorageClient;
 }>): (claim: WorkflowClaimForCoordination) => Promise<WorkflowClaimCoordinationResult> {
   const baseStorage = params.storage ?? createWorkflowRunStorageClient({
@@ -2887,7 +2888,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             }, options));
             admissionRevision = WorkflowRunSummaryV1Schema.shape.revision.parse(held.revision);
             if (park) {
-              try { await params.onReviewEntered?.({ runId: claim.runId }); }
+              try {
+                await params.onReviewEntered?.({ runId: claim.runId, review: { invocationId, attempt: binding.attempt } });
+              }
               catch (error) { logger.warnLocalFile('[WORKFLOW] Admission review notification failed', { runId: claim.runId, error }); }
               return { state: 'waiting_for_review', parkRevision: admissionRevision };
             }
@@ -4373,7 +4376,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       codeModePlacement: placement?.kind === 'in_place' || (placement?.kind === 'machine' && placement.configuredSandbox)
         ? 'sandbox' : 'machine',
       ...(workspaceSource ? { codeModeWorkspaceSource: workspaceSource } : {}),
-      onReviewEntered: async ({ runId }) => await params.onReviewEntered?.({ runId }),
+      onReviewEntered: async ({ runId, invocation }) => await params.onReviewEntered?.({
+        runId, review: { invocationId: invocation.recordId, attempt: String(invocation.attempt) },
+      }),
       ...(accepted.resultDelivery?.kind === 'originating_discussion' ? { resolveDiscussionReplyParent: async ({ runId, invocation }) => {
         const destination = accepted.resultDelivery!;
         if (destination.kind !== 'originating_discussion') throw new WorkflowDiscussionPublicationUnavailable();

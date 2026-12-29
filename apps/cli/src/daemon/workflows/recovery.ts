@@ -1,3 +1,4 @@
+import type { WorkflowRunReviewEntry } from '@/notifications/activity/dispatchWorkflowRunUpdateNotification';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
 import { readWorkflowActionOutputSchemaV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -168,7 +169,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
   requireActiveCustody?: boolean;
   /** Already-fetched `get` response for this Run to avoid a duplicate `get` RTT. */
   initialRunBody?: Readonly<Record<string, unknown>> | null;
-  onReviewEntered?: (entry: Readonly<{ runId: string }>) => Promise<void>;
+  onReviewEntered?: (entry: WorkflowRunReviewEntry) => Promise<void>;
   onInvocationSettled?: RecoveredInvocationPublisher;
   retryFailedPublications?: boolean;
 } & WorkflowSessionReviewRecoveryContext & (
@@ -665,7 +666,9 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       return null;
     }
     if (!options?.deferRootRefresh) await refreshRootStepProgress({ fresh: true });
-    if (reviewRequired) await params.onReviewEntered?.({ runId: params.run.id });
+    if (reviewRequired) await params.onReviewEntered?.({
+      runId: params.run.id, review: { invocationId: exactIndex.id, attempt: exactIndex.attempt },
+    });
     return { id: exactIndex.id, expectedLifecycle: lifecycle, lifecycle,
       ...(observationDeadline ? { observationDeadline } : {}),
       ...(updatedIndex.lifecycle === lifecycle ? { expectedContentRevision: updatedIndex.contentRevision } : {}) };
@@ -776,7 +779,7 @@ async function recoverInvocationCustody(params: Readonly<{
   }>) => Promise<WorkflowInvocationRecoveryObservation>;
   signal?: AbortSignal;
   parentAttempt: number;
-  onReviewEntered?: (entry: Readonly<{ runId: string }>) => Promise<void>;
+  onReviewEntered?: (entry: WorkflowRunReviewEntry) => Promise<void>;
   onInvocationSettled?: RecoveredInvocationPublisher;
   paidWorkActionExecutor?: Parameters<typeof createWorkflowPaidWorkSettlement>[0]['actionExecutor'];
   onCompletionPending?: (invocation: OpenedInvocationRow, wait: WaitForWorkflowInvocationRecoveryCompletion,
@@ -1192,7 +1195,7 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
   resolveAccountEncryption: (signal?: AbortSignal) => Promise<WorkflowRunAccountEncryptionV1>;
   reconcileInvocation: Parameters<typeof recoverInvocationCustody>[0]['reconcileInvocation'];
   paidWorkActionExecutor?: Parameters<typeof createWorkflowPaidWorkSettlement>[0]['actionExecutor'];
-  onReviewEntered?: (entry: Readonly<{ runId: string }>) => Promise<void>;
+  onReviewEntered?: (entry: WorkflowRunReviewEntry) => Promise<void>;
   onInvocationSettled?: RecoveredInvocationPublisher;
 }> & WorkflowSessionReviewRecoveryContext): (trigger: WorkflowRecoveryTrigger, signal?: AbortSignal, workflowRunId?: string) => Promise<void> {
   let inFlight: Promise<ReadonlyMap<string, WorkflowReviewSettlementFailure>> | null = null;

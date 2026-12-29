@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { buildActivityNotificationContent } from '../../../../cli/src/notifications/activity/buildActivityNotificationContent';
 
 import { isUnsafeNotificationServerUrl, parseNotificationTap } from './notificationRouting';
 import { buildGuardStopWarningPushDataV1, machineVitalsNotificationIdV1, MachineVitalsNotificationV1Schema, MachineVitalsPushRoutingDataV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
@@ -301,6 +302,34 @@ describe('notification server URL safety', () => {
         expect(isUnsafeNotificationServerUrl('http://127.0.0.2:3005')).toBe(true);
         expect(isUnsafeNotificationServerUrl('http://relay.localhost:3005')).toBe(true);
         expect(isUnsafeNotificationServerUrl('https://machine.tailnet.ts.net')).toBe(false);
+    });
+});
+
+describe('Workflow review notification taps', () => {
+    beforeEach(clearProfiles);
+    afterEach(clearProfiles);
+
+    it('reopens the delivered attempt on its saved Home and Account from another active Home', async () => {
+        const home = await serverProfiles.upsertServerProfile({ serverUrl: 'https://work.example.test', name: 'Work' });
+        const other = await serverProfiles.upsertServerProfile({ serverUrl: 'https://other.example.test', name: 'Other' });
+        const homeServerIdentityId = 'srv_workflow_home';
+        await serverProfiles.setServerProfileIdentityForUrl(home.serverUrl, homeServerIdentityId, home.id);
+        await serverProfiles.setActiveServerId(other.id);
+        const accountId = 'person-on-work';
+        const base = { topic: 'workflow_run_update', updateKind: 'review_required', runId: 'december' } as const;
+        const review = { invocationId: 'december-review-retry', attempt: '1' };
+        const delivered = buildActivityNotificationContent({ ...base, review }, { readyIncludeMessageText: false }).data;
+        const { clear } = splitPushDataForEncryptionV1({ ...delivered, homeServerIdentityId, accountId });
+        const parse = (data: object) => parseNotificationTap({ response: tapResponse(data), defaultActionIdentifier: DEFAULT_ACTION_IDENTIFIER });
+
+        expect(parse(clear)).toMatchObject({ accountId, command: {
+            kind: 'openWorkflowRun', runId: base.runId, serverId: home.id, serverUrl: home.serverUrl,
+            route: `/workflows/runs/december?invocationId=december-review-retry&invocationAttempt=1&serverId=${encodeURIComponent(home.id)}`,
+        } });
+        expect(parse({ ...base, serverUrl: home.serverUrl, accountId })?.command).toMatchObject({
+            kind: 'openWorkflowRun', route: '/workflows/runs/december?review=overview',
+        });
+        expect(parse({ ...clear, homeServerIdentityId: 'srv_missing' })?.command).toEqual({ kind: 'ignore', reason: 'unknown_server' });
     });
 });
 

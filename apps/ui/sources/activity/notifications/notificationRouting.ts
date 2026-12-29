@@ -126,6 +126,15 @@ export function parseNotificationTap(params: Readonly<{
             ...(press ? { pluginNotificationPress: press } : {}) },
             dedupeKey, actionIdentifier, accountId: notice.data.accountId };
     }
+    if (route?.topic === 'workflow_run_update') {
+        const { homeServerIdentityId, serverId, serverUrl, accountId } = route.data;
+        const home = homeServerIdentityId === undefined ? null
+            : resolveNotificationSavedHome({ homeServerIdentityId, serverId, serverUrl: serverUrl ?? '' });
+        if (homeServerIdentityId !== undefined && !home) return { command: { kind: 'ignore', reason: 'unknown_server' }, dedupeKey };
+        return { command: resolveActivityInteractionCommand({ actionIdentifier, defaultActionIdentifier: params.defaultActionIdentifier,
+            data: home ? { ...route.data, serverId: home.id, serverUrl: home.serverUrl } : route.data, requireKnownIdentity: false }),
+            dedupeKey, accountId, actionIdentifier };
+    }
     if (route?.topic === 'guard_stop_warning') {
         const warning = route;
         const home = resolveNotificationSavedHome({ serverId: warning.data.serverId, serverUrl: warning.data.serverUrl ?? '' });

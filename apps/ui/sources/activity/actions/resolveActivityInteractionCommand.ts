@@ -436,7 +436,7 @@ export function resolveActivityInteractionCommand(params: Readonly<{
             runId: parsed.workflowRun.runId,
             serverId: target.serverId,
             serverUrl: target.serverUrl ?? parsed.serverUrl ?? null,
-            route: createWorkflowRunUpdateRoute(parsed.workflowRun.runId, parsed.workflowRun.updateKind, target.serverId),
+            route: createWorkflowRunUpdateRoute(parsed.workflowRun, target.serverId),
         };
     }
 

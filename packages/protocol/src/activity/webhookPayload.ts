@@ -3,7 +3,8 @@ export { ConnectedServiceUsageNotificationV1Schema, MachineVitalsNotificationV1S
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
-import { WorkflowRunIdV1Schema } from '../workflows/workflowIdsV1.js';
+import { WorkflowInvocationRecordIdSchema, WorkflowRunIdV1Schema } from '../workflows/workflowIdsV1.js';
+import { WorkflowDecimalV1Schema } from '../workflows/workflowDecimalV1.js';
 import { SessionGuardStateV1Schema, SessionGuardMemoryObservationV1Schema } from '../machines/guard/sessionGuardStateV1.js';
 import { TerminalGuardStateV1Schema } from '../machines/guard/terminalGuardStateV1.js';
 import { PUSH_NOTIFICATION_CATEGORY_IDS } from '../push/pushNotificationActions.js';
@@ -249,6 +250,10 @@ export const WorkflowRunUpdateNotificationV1Schema = lazyZodSchema(() => z.stric
   runId: WorkflowRunIdV1Schema,
   updateKind: WorkflowRunUpdateKindV1Schema,
   reason: z.optional(WorkflowRunUpdateReasonV1Schema),
+  review: z.optional(z.strictObject({
+    invocationId: WorkflowInvocationRecordIdSchema,
+    attempt: WorkflowDecimalV1Schema,
+  })),
 }));
 export type WorkflowRunUpdateNotificationV1 = z.infer<typeof WorkflowRunUpdateNotificationV1Schema>;
 /**
@@ -356,6 +361,7 @@ export function buildActivityWebhookPayload(params: Readonly<{
     runId: string;
     updateKind: WorkflowRunUpdateKindV1;
     reason?: WorkflowRunUpdateReasonV1;
+    review?: WorkflowRunUpdateNotificationV1['review'];
   }> | null;
   metadata?: Readonly<Record<string, unknown>> | undefined;
   notificationOpen?: Readonly<{ kind: 'session'; sessionId: string }> | Readonly<{ kind: 'workflow_run'; runId: string }>;

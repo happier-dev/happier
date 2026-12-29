@@ -235,6 +235,11 @@ it.each([
   const sent = await run({ channels: [channel('guest')] });
   expect(sent.map(({ to }) => to)).toEqual(['/guest']);
   expect(sent[0]!.body).toContain(updateKind);
+  if (updateKind === 'review_required') {
+    expect(JSON.parse(sent[0]!.body)).toMatchObject({
+      workflowRun: { runId: parentId, review: { invocationId: reviewId, attempt: '0' } },
+    });
+  }
   // This computer can't read an encrypted guest's Settings: nobody else gets the notice instead.
   expect(await run({ channels: [channel('guest')], settingsWithheld: true })).toEqual([]);
   if (read === 'recover') expect(await run()).toEqual([]);

@@ -1243,7 +1243,7 @@ function openHeldStep(
   if (progress.kind !== 'available') return null;
   if (isWorkflowAdmissionReviewInvocationV1(index)) {
     const facts = WorkflowPrAdmissionReviewFactsV1Schema.safeParse(progress.content.input);
-    return facts.success ? { invocationId: index.id, label: `Approve pull request #${facts.data.number}` } : null;
+    return facts.success ? { invocationId: index.id, attempt: index.attempt, label: `Approve pull request #${facts.data.number}` } : null;
   }
   const execution = progress.content.execution;
   const permissionSessionId = index.lifecycle === 'waiting_for_approval'
@@ -1253,7 +1253,7 @@ function openHeldStep(
   const label = (authored.block?.kind === progress.content.blockKind ? authored.block.name?.trim() : undefined)
     || progress.content.blockKind;
   const step = { invocationId: index.id, label, ...(authored.laneLabel ? { laneLabel: authored.laneLabel } : {}) };
-  return permissionSessionId === null ? step : { ...step, kind: 'child_session_permission', sessionId: permissionSessionId };
+  return permissionSessionId === null ? { ...step, attempt: index.attempt } : { ...step, kind: 'child_session_permission', sessionId: permissionSessionId };
 }
 
 export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActionDeps): WorkflowRunActionOwner & Readonly<{

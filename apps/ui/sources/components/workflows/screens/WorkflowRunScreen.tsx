@@ -115,7 +115,7 @@ import {
     type WorkflowRecoveryChoiceHandlers,
 } from '../run/workflowRunDetailPresentation';
 import { isTerminalWorkflowRunState, isWorkflowRunStopPending } from '../presentation/workflowLifecyclePresentation';
-import { projectWorkflowAttentionIndexRows, createWorkflowInvocationStructureProjector, projectUnconfirmedWorkflowWaitReview, projectWorkflowInvocationStructure, resolveWorkflowInvocationBlockContext } from '../run/workflowInvocationStructure';
+import { createWorkflowInvocationStructureProjector, projectUnconfirmedWorkflowWaitReview, projectWorkflowInvocationStructure, resolveWorkflowInvocationBlockContext } from '../run/workflowInvocationStructure';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { hasWorkflowInvocationRequest } from '../run/workflowPermissionRequests';
 import { useWorkflowRunPublicationRequests } from '../run/useWorkflowRunPublicationRequests';
@@ -171,7 +171,7 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import type { ExecutionRunPromptResponse } from '@/components/tools/shell/permissions/executionRunPromptResponseTarget';
 import { RunWorkNotifications } from '@/components/sessions/work/RunWorkNotifications';
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
-import { createWorkflowDefinitionRoute, createWorkflowInvocationRoute, createWorkflowRunRoute, readWorkflowFailedStepEditIntent, readWorkflowReviewIntent, readWorkflowRunAgainIntent, readWorkflowRunTarget, resolveWorkflowRunOccurrenceTarget, type WorkflowRunRouteTarget } from '@/sync/domains/workflows/workflowRunRoute';
+import { createWorkflowDefinitionRoute, createWorkflowInvocationRoute, createWorkflowRunRoute, readWorkflowFailedStepEditIntent, readWorkflowReviewOverviewIntent, readWorkflowRunAgainIntent, readWorkflowRunTarget, resolveWorkflowRunOccurrenceTarget, type WorkflowRunRouteTarget } from '@/sync/domains/workflows/workflowRunRoute';
 import { WorkflowInvocationReview, type WorkflowInvocationReviewBuffers } from '../run/WorkflowInvocationReview';
 import { runNamesItsPreset, WorkflowOccurrenceRunContent, WorkflowOccurrenceRunDetails } from '../run/WorkflowOccurrenceRunContent';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
@@ -489,7 +489,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const routeTarget = props.routeTarget ?? runId;
     const requestedInvocationId = readWorkflowInvocationId(firstParam(params.invocationId));
     const editFailedStep = readWorkflowFailedStepEditIntent(params);
-    const reviewIntent = readWorkflowReviewIntent(params);
+    const reviewOverview = readWorkflowReviewOverviewIntent(params);
     const exactServerId = firstParam(params.serverId);
     const activeLifetime = useActiveServerAccountScopeLifetime();
     const { binding } = useServerCredentialAccountScopeBinding(exactServerId ?? null);
@@ -1494,24 +1494,6 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const visibleAttentionInvocations = React.useMemo(() => selectWorkflowRunWindowInvocations(visibleInvocations, 'attention')
         .filter(entry => isWorkflowAttentionInvocation(entry.lifecycle, invocationStructure.get(entry.id)?.coverageKind, summary?.state)),
     [invocationStructure, visibleInvocations, summary?.state]);
-    const reviewOpeningId = React.useMemo(() => {
-        if (!reviewIntent || !canStop || summary === null || isTerminalWorkflowRunState(summary.state)) return null;
-        const permissionInvocationId = summary.heldStep?.kind === 'child_session_permission' ? summary.heldStep.invocationId : undefined;
-        const rows = allInvocations.filter(entry =>
-            isWorkflowAttentionInvocation(entry.lifecycle, invocationStructure.get(entry.id)?.coverageKind, summary.state, cancelRequested));
-        return projectWorkflowAttentionIndexRows(rows, invocationStructure, permissionInvocationId)
-            .find(row => row.invocation.lifecycle === 'waiting_for_review')?.invocation.id ?? null;
-    }, [allInvocations, canStop, cancelRequested, invocationStructure, reviewIntent, summary]);
-    const openedReviewIntent = React.useRef<string | null>(null);
-    React.useEffect(() => {
-        if (!reviewIntent) openedReviewIntent.current = null;
-        if (!activelyViewed || detailsPaneAvailable || routeTarget === null || reviewOpeningId === null
-            || requestedInvocationId !== null || openedReviewIntent.current === contentIdentity) return;
-        openedReviewIntent.current = contentIdentity;
-        router.setParams({ review: undefined });
-        router.push(createWorkflowInvocationRoute(routeTarget, reviewOpeningId, routeServerId) as never);
-    }, [activelyViewed, contentIdentity, detailsPaneAvailable, requestedInvocationId,
-        reviewIntent, reviewOpeningId, routeServerId, routeTarget, router]);
     const selectedInvocation = selectedInvocationId === null
         ? null
         : allInvocations.find((entry) => entry.id === selectedInvocationId) ?? null;
@@ -1583,7 +1565,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         ? allInvocations.at(-2) : lastInvocation;
     const resultOnPage = React.useMemo(() => summary?.state === 'succeeded'
         && resolveWorkflowRunReport({ definition: visibleDefinition, result: visibleResult }) !== null, [summary?.state, visibleDefinition, visibleResult]);
-    const openingInvocationId = reviewIntent ? reviewOpeningId : openingAdmissionReviewId ?? (summary !== null && isTerminalWorkflowRunState(summary.state)
+    const openingInvocationId = reviewOverview ? null : openingAdmissionReviewId ?? (summary !== null && isTerminalWorkflowRunState(summary.state)
         && firstFailedInvocationResolution !== 'resolved' ? null
         : failurePresentation?.invocationId ?? (summary?.state === 'succeeded'
             // A result the page already shows (its Review, or its Report) opens no step beside it (U8 R4 R1).

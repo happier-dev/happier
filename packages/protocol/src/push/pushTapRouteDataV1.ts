@@ -1,7 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 
-import { GuardStopWarningPushDataV1Schema, MachineVitalsPushRoutingDataV1Schema } from '../activity/webhookPayload.js';
+import { GuardStopWarningPushDataV1Schema, MachineVitalsPushRoutingDataV1Schema, WorkflowRunUpdateNotificationV1Schema } from '../activity/webhookPayload.js';
 import { AccountNoticePushDataV1Schema, PluginSessionPushDataV1Schema } from '../activity/usageNoticeArtifactV1.js';
 import { ENCRYPTED_PUSH_CONTENT_DATA_FIELD_V1, PUSH_CONTENT_RECIPIENT_BINDING_KEYS_V1 } from './encryptedPushContentSchemaV1.js';
 
@@ -21,6 +21,12 @@ const ConnectedAccountHealthPushRouteDataV1Schema = lazyZodSchema(() => z.object
   homeServerIdentityId: z.optional(id), serverUrl: z.optional(id), accountId: z.optional(id), sessionId: z.optional(id),
   serviceId: z.optional(id), profileId: z.optional(id),
 }));
+
+const WorkflowRunUpdatePushRouteDataV1Schema = lazyZodSchema(() => {
+  const { topic, runId, updateKind, review } = WorkflowRunUpdateNotificationV1Schema.shape;
+  return z.object({ topic, runId, updateKind, review,
+    serverId: z.optional(id), serverUrl: z.optional(id), homeServerIdentityId: z.optional(id), accountId: z.optional(id) });
+});
 
 const MachineResourcePushRouteDataV1Schema = lazyZodSchema(() => {
   const { topic, kind, machineId, serverId, serverUrl } = MachineVitalsPushRoutingDataV1Schema.shape;
@@ -42,6 +48,7 @@ const PUSH_TAP_ROUTE_SCHEMAS_V1 = {
   plugin_session: PluginSessionPushDataV1Schema,
   guard_stop_warning: GuardStopWarningPushDataV1Schema,
   resource_limit: MachineResourcePushRouteDataV1Schema,
+  workflow_run_update: WorkflowRunUpdatePushRouteDataV1Schema,
   home_check: HomeCheckPushDataV1Schema,
   connected_service_credential_health: ConnectedAccountHealthPushRouteDataV1Schema,
 } as const;

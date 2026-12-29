@@ -78,6 +78,7 @@ function resolveNotificationCommandRouteForVerifiedHome(command: NotificationRes
         case 'openMachine':
             return machinePageHref({ door: 'rail', target: { machineId: command.machineId, serverId }, tab: command.tab });
         case 'openSession':
+        case 'openWorkflowRun':
         case 'focusComposer':
         case 'executeAction': {
             const route = resolveNotificationCommandRoute(command);

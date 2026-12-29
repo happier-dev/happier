@@ -1,3 +1,4 @@
+import type { WorkflowRunUpdateNotificationV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { WorkflowInvocationRecordIdSchema, WorkflowRunIdV1Schema } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
@@ -26,10 +27,15 @@ export function createWorkflowFailedStepEditRoute(target: Extract<WorkflowRunRou
     return `${createWorkflowRunRoute(target, serverId)}&editFailedStep=1`;
 }
 
-export function createWorkflowRunUpdateRoute(runId: string, updateKind: string | undefined, serverId?: string | null): ReturnType<typeof createWorkflowRunRoute> {
-    const route = createWorkflowRunRoute(runId, serverId);
-    if (updateKind !== 'review_required') return route;
-    return `${route}${route.includes('?') ? '&' : '?'}review=1`;
+export function createWorkflowRunUpdateRoute(
+    target: Pick<WorkflowRunUpdateNotificationV1, 'runId' | 'review'> & Partial<Pick<WorkflowRunUpdateNotificationV1, 'updateKind'>>,
+    serverId?: string | null,
+): ReturnType<typeof createWorkflowRunRoute> {
+    if (target.review) return createWorkflowInvocationRoute(target.runId, target.review.invocationId, serverId, target.review.attempt);
+    const route = createWorkflowRunRoute(target.runId, serverId);
+    return target.updateKind === 'review_required'
+        ? `${route}${route.includes('?') ? '&' : '?'}review=overview`
+        : route;
 }
 
 export function createWorkflowRunAgainRoute(runId: string, serverId: string): ReturnType<typeof createWorkflowRunRoute> {
@@ -40,8 +46,9 @@ export function readWorkflowRunAgainIntent(params: Readonly<Record<string, unkno
     return routeParam(params.runAgain) === '1';
 }
 
-export function readWorkflowReviewIntent(params: Readonly<Record<string, unknown>>): boolean {
-    return routeParam(params.review) === '1';
+export function readWorkflowReviewOverviewIntent(params: Readonly<Record<string, unknown>>): boolean {
+    const review = routeParam(params.review);
+    return review === 'overview' || review === '1';
 }
 
 export function readWorkflowFailedStepEditIntent(params: Readonly<Record<string, unknown>>): boolean {
@@ -118,9 +125,12 @@ export function createAdmittedWorkflowRunRoute(
 }
 
 /** Address one exact invocation while retaining the Run as the route owner. */
-export function createWorkflowInvocationRoute(target: string | WorkflowRunRouteTarget, invocationId: string, serverId?: string | null): ReturnType<typeof createWorkflowRunRoute> {
+export function createWorkflowInvocationRoute(
+    target: string | WorkflowRunRouteTarget, invocationId: string, serverId?: string | null, invocationAttempt?: string,
+): ReturnType<typeof createWorkflowRunRoute> {
     const route = createWorkflowRunRoute(target);
-    return appendWorkflowRunHome(`${route}${route.includes('?') ? '&' : '?'}invocationId=${encodeURIComponent(invocationId)}`, serverId);
+    const attemptQuery = invocationAttempt === undefined ? '' : `&invocationAttempt=${encodeURIComponent(invocationAttempt)}`;
+    return appendWorkflowRunHome(`${route}${route.includes('?') ? '&' : '?'}invocationId=${encodeURIComponent(invocationId)}${attemptQuery}`, serverId);
 }
 
 /**

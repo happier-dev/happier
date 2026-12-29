@@ -146,7 +146,7 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
         const scope = { serverId: 'server-1', accountId: 'account-1' };
         const summary = createWorkflowRunSummaryFixture({
             id: 'private-run', state: 'waiting_for_review', attentionRequired: true, invocationAttentionRequired: true,
-            heldStep: { invocationId: '018f9427-ce27-4182-8f02-941f590b88ef', label: 'Private step' },
+            heldStep: { invocationId: '018f9427-ce27-4182-8f02-941f590b88ef', attempt: '0', label: 'Private step' },
         });
         const source = { ...createOverlaySource({ sessions: [] }), nonSession: { scope,
             workflowRuns: [{ id: summary.id, updatedAt: 950, metadata: null, summary }] } };
@@ -157,6 +157,10 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
             snapshot: buildDesktopActivityOverlaySnapshot({ source, sourceOverview: overview, activityPolicy: policy, desktopPolicy }) });
         const widget = buildActivitySurfaceSnapshot({ sessions: [], overview, policy });
 
+        expect(overview.items?.[0]).toMatchObject({ scope, openTarget: {
+            kind: 'workflow_run', serverId: scope.serverId, id: summary.id,
+            invocationId: summary.heldStep?.invocationId, invocationAttempt: '0',
+        } });
         expect(notch.visible).toBe(true);
         // The notch only adds where each item reads among its Session rows (none here: after every row).
         expect(notch.expanded.items).toEqual(widget.items?.map(item => ({ ...item, beforeRowKey: null })));
@@ -166,7 +170,7 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
         expect(JSON.stringify(widget.items)).not.toContain('Private step');
 
         const nextSummary = createWorkflowRunSummaryFixture({ ...summary,
-            heldStep: { invocationId: '018f9427-ce27-4182-8f02-941f590b88ee', label: 'Another step' },
+            heldStep: { invocationId: '018f9427-ce27-4182-8f02-941f590b88ee', attempt: '1', label: 'Another step' },
         });
         const nextOverview = buildActivityOverviewFromSource({ source: { ...source, nonSession: { scope,
             workflowRuns: [{ id: nextSummary.id, updatedAt: 960, metadata: null, summary: nextSummary }] } }, nowMs: 1_010 });

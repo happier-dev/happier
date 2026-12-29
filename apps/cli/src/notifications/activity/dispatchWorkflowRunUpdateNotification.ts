@@ -1,5 +1,5 @@
 import type { TargetSecretSourcesV1 } from '@/plugins/runtime/lifecycle/contributions/targetSecretSources';
-import type { AccountSettings, WorkflowRunUpdateKindV1 } from '@happier-dev/protocol';
+import type { AccountSettings, WorkflowRunUpdateKindV1, WorkflowRunUpdateNotificationV1 } from '@happier-dev/protocol';
 import axios from '@/api/client/credentialAxios';
 import { resolveSessionFollowActionRequest } from '@happier-dev/protocol/sessions/follow/actionTransport';
 import { GetOtherAccountFollowResponseV1Schema, SessionFollowErrorResponseSchema } from '@happier-dev/protocol/sessions/follow/api';
@@ -25,10 +25,15 @@ type SettingsSnapshot = Readonly<{
   isCurrent?: () => boolean | Promise<boolean>;
 }>;
 
+export type WorkflowRunReviewEntry = Readonly<{
+  runId: string;
+  review: NonNullable<WorkflowRunUpdateNotificationV1['review']>;
+}>;
+
 type CommittedWorkflowTransition = Readonly<{
   run: Readonly<{ id: string }>;
   result: WorkflowCoordinatorResult;
-  reviewEntry?: true;
+  review?: WorkflowRunReviewEntry['review'];
 }>;
 
 function updateKindForResult(
@@ -64,15 +69,15 @@ export function createWorkflowRunCommittedNotificationHandler(params: Readonly<{
   const getSettingsSnapshot: () => SettingsSnapshot | null = params.getSettingsSnapshot ?? getActiveAccountSettingsSnapshot;
   const dispatch = params.dispatch ?? dispatchActivityNotificationAsync;
   const followSource = params.followSource;
-  return async ({ run, result, reviewEntry }) => {
-    const updateKind = reviewEntry === true ? 'review_required' : updateKindForResult(result);
+  return async ({ run, result, review }) => {
+    const updateKind = review ? 'review_required' : updateKindForResult(result);
     if (!updateKind) return;
     const { operationContext } = params;
     if (operationContext === null || operationContext?.settingsWithheld) {
       logger.debug("[workflowRunNotifications] Not sent: the settings of the person this Run belongs to can't be read here", { runId: run.id });
       return;
     }
-    const event = { topic: 'workflow_run_update', runId: run.id, updateKind } as const;
+    const event: WorkflowRunUpdateNotificationV1 = { topic: 'workflow_run_update', runId: run.id, updateKind, ...(review ? { review } : {}) };
     const prepareEventContent = followSource
       && (result.state === 'succeeded' || result.state === 'failed' || result.state === 'interrupted')
       ? async () => {
@@ -119,7 +124,7 @@ export function createWorkflowRunCommittedNotificationHandler(params: Readonly<{
 /** Called only after a new invocation hold has been durably committed. */
 export function createWorkflowRunReviewEntryNotificationHandler(
   params: Parameters<typeof createWorkflowRunCommittedNotificationHandler>[0] = {},
-): (entry: Readonly<{ runId: string }>) => Promise<void> {
+): (entry: WorkflowRunReviewEntry) => Promise<void> {
   const notify = createWorkflowRunCommittedNotificationHandler(params);
-  return async ({ runId }) => await notify({ run: { id: runId }, result: { state: 'waiting_for_review' }, reviewEntry: true });
+  return async ({ runId, review }) => await notify({ run: { id: runId }, result: { state: 'waiting_for_review' }, review });
 }

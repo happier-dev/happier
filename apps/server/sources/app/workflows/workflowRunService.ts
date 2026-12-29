@@ -563,10 +563,10 @@ const REPORTED_WORKFLOW_RUN_STATES: Partial<Record<WorkflowRunState, WorkflowRun
 };
 
 /** A Restricted computer may not read the person's devices, so this Home tells them. Every other computer does it itself. */
-async function tellPersonForRestrictedMachineInTx(tx: Tx, params: Readonly<{ accountId: string; runId: string; machineId: string; updateKind: WorkflowRunUpdateKindV1 }>): Promise<void> {
+async function tellPersonForRestrictedMachineInTx(tx: Tx, params: Parameters<typeof submitRunAlert>[0] & Readonly<{ machineId: string }>): Promise<void> {
     const machine = await tx.machine.findUnique({ where: { id: params.machineId }, select: { accessClass: true } });
     if (machine?.accessClass !== 'restricted') return;
-    afterTx(tx, () => { void submitRunAlert({ accountId: params.accountId, runId: params.runId, updateKind: params.updateKind }); });
+    afterTx(tx, () => { void submitRunAlert(params); });
 }
 
 /** Says on a waiting Run why no computer was made for it, or takes that back. A Run that moved on keeps its own state. */
@@ -1108,7 +1108,10 @@ export async function recordWorkflowTriggerAdmission(input: WorkflowTriggerAdmis
             sequence: BigInt(slot.sequence), memberOrdinal: BigInt(slot.memberOrdinal), attempt: BigInt(slot.attempt),
             lifecycle: park ? "waiting_for_review" : "completed", contentEnvelope: input.contentEnvelope,
         } });
-        if (park) await tellPersonForRestrictedMachineInTx(tx, { accountId: input.accountId, runId: input.runId, machineId: input.machineId, updateKind: "review_required" });
+        if (park) await tellPersonForRestrictedMachineInTx(tx, {
+            accountId: input.accountId, runId: input.runId, machineId: input.machineId, updateKind: "review_required",
+            review: { invocationId: id, attempt: slot.attempt },
+        });
         await markWorkflowRunChangedTx(tx, input.accountId, input.runId, undefined, false, undefined, {
             lifecyclePoolSelections: input.lifecyclePoolSelections,
         });
@@ -4068,7 +4071,10 @@ export async function commitWorkflowInvocationFact(params: WorkflowInvocationFac
         });
         if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
         if (params.lifecycle === "waiting_for_review" && params.expectedLifecycle !== "waiting_for_review") {
-            await tellPersonForRestrictedMachineInTx(tx, { accountId: params.accountId, runId: params.runId, machineId: params.machineId, updateKind: "review_required" });
+            await tellPersonForRestrictedMachineInTx(tx, {
+                accountId: params.accountId, runId: params.runId, machineId: params.machineId, updateKind: "review_required",
+                review: { invocationId: current.id, attempt: current.attempt.toString() },
+            });
         }
         await writeWorkflowDestinationsInTx(tx, current.id, destinationWrites);
         let frontierCommitted = false;

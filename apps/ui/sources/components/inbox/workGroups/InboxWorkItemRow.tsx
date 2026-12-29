@@ -23,10 +23,7 @@ import { InboxWorkRow } from '../InboxWorkRow';
 import { InboxRelativeTime } from '../InboxRelativeTime';
 import type { InboxModel } from '@/hooks/inbox/useInboxModel';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
-import { workflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { captureActiveServerAccountScopeLifetime, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
-import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
-import { Modal } from '@/modal';
 import { resolveSessionListRenderableMeaningfulActivityAt } from '@/sync/domains/session/listing/sessionListRenderableSorting';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
@@ -40,7 +37,7 @@ import { useSessionContentDemand } from '@/sync/domains/session/useSessionConten
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { ApprovalInboxCard } from '@/components/inbox/cards/ApprovalInboxCard';
 import { formatAutomationRunStateLabel } from '@/components/automations/list/automationListFormatting';
-import { resolveInboxItemPageRoute } from '../inboxItemFocus';
+import { resolveInboxItemPageRoute, resolveInboxWorkflowRunFocus } from '../inboxItemFocus';
 import { resolveApprovalHomeServerId } from '@/components/approvals/approvalHomeServerId';
 import type { InboxItem } from '../inboxItems';
 
@@ -73,7 +70,6 @@ function sessionServerId(session: Pick<Session, 'serverId'>): string | null {
     return session.serverId ?? null;
 }
 
-/** Resolve the current held invocation on intent, never with a per-row background read. */
 function InboxWorkflowRunRow(props: Readonly<{
     item: Extract<InboxWorkItem, { kind: 'workflow_run' }>;
     serverId: string | null;
@@ -88,38 +84,11 @@ function InboxWorkflowRunRow(props: Readonly<{
     const { item, serverId } = props;
     const held = item.row.summary?.heldStep;
     const permissionSessionId = held?.kind === 'child_session_permission' ? held.sessionId : null;
-    const pending = React.useRef<AbortController | null>(null);
-    React.useEffect(() => () => { pending.current?.abort(); pending.current = null; }, [item.runId, serverId]);
-    const open = async () => {
-        if (pending.current !== null) return;
+    const open = () => {
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime || !selectActiveServerAccountScopeForServer(lifetime.scope, serverId)) return;
-        if (permissionSessionId !== null) {
-            const focus: InboxItemFocus = { kind: 'session', id: permissionSessionId, serverId: lifetime.scope.serverId };
-            props.openItem(focus, resolveInboxItemPageRoute(focus));
-            return;
-        }
-        const controller = new AbortController();
-        pending.current = controller;
-        const retirement = lifetime.onRetire(() => controller.abort());
-        try {
-            const result = await workflowRunDetailActions.listInvocations({
-                runId: item.runId, lifecycles: ['waiting_for_review'], limit: 1, includeContent: false,
-            }, controller.signal);
-            if (controller.signal.aborted || !lifetime.isCurrent()) return;
-            const invocationId = result.invocations[0]?.id;
-            const focus: InboxItemFocus = { kind: 'workflow_run', serverId: lifetime.scope.serverId, id: item.runId,
-                ...(invocationId ? { invocationId } : {}) };
-            props.openItem(focus, resolveInboxItemPageRoute(focus));
-        } catch (error) {
-            if (!controller.signal.aborted && lifetime.isCurrent()) {
-                const problem = resolveWorkflowProblemPresentation(error);
-                await Modal.alert(problem.title, problem.message);
-            }
-        } finally {
-            retirement.dispose();
-            if (pending.current === controller) pending.current = null;
-        }
+        const focus = resolveInboxWorkflowRunFocus(lifetime.scope.serverId, item.runId, held);
+        props.openItem(focus, resolveInboxItemPageRoute(focus));
     };
     const summary = item.row.summary;
     const status = summary ? resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary) }) : null;
@@ -150,7 +119,7 @@ function InboxWorkflowRunRow(props: Readonly<{
                 : <Icon name="hand" size={18} color={theme.colors.text.secondary} />}
         trailingAccessory={props.showReview ? <RoundButton testID={`inbox.run.${item.runId}.review`}
             size="small" display="secondary" title={settled ? t('inbox.work.groups.openRun') : permissionSessionId !== null ? t('runs.openSession') : t('inbox.work.rows.review')} action={open} /> : undefined}
-        onPress={() => { void open(); }} />;
+        onPress={open} />;
 }
 
 function InboxRunUpdateRow(props: Pick<React.ComponentProps<typeof InboxWorkRow>,

@@ -1,3 +1,4 @@
+import { WorkflowRunUpdateNotificationV1Schema } from "@happier-dev/protocol/activity/webhookPayload";
 import { serializeFollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { sourceKeyForSessionFollowSourceV1 } from '@/app/session/follow/sessionFollowSourceIdentity';
 import { deriveAccountRemoteAlertPolicyV1 } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
@@ -1766,15 +1767,25 @@ describe("workflowRunService (integration)", () => {
             ...(withOrigin ? { originSessionId: seeded.sessionId, deliver: true } : {}) }),
             ...(hasCleanup ? { hasCleanup: true } : {}),
             ...(withOrigin ? { resultDelivery: { kind: "originating_session" as const } } : {}) });
-        await initializeWorkflowRunExecution({ accountId: seeded.accountId, runId, expectedRevision: 0,
+        await claimRun(runId, seeded.machineId);
+        return await startPendingInvocation(seeded, runId, rootId, invocationId, 0, 1, nextBlockOrdinal);
+    }
+
+    async function startPendingInvocation(
+        seeded: Awaited<ReturnType<typeof seed>>, runId: string, rootId: string, invocationId: string,
+        expectedRevision: number, parentAttempt: number, nextBlockOrdinal?: number,
+    ) {
+        const claim = { accountId: seeded.accountId, runId, machineId: seeded.machineId, parentAttempt,
+            accountCurrentness: await accountCurrentness(seeded.accountId) };
+        const initialized = await initializeWorkflowRunExecutionOwner({ ...claim, expectedRevision,
             checkpointEnvelope: checkpointEnvelope(seeded.accountId, runId, rootId, 1n),
             rootInvocation: { id: rootId, contentEnvelope: progressEnvelope({ ...seeded, runId, id: rootId, sequence: 0n, parentRecordId: null, memberOrdinal: 0n }) } });
         const contentEnvelope = progressEnvelope({ ...seeded, runId, id: invocationId, sequence: 1n, parentRecordId: rootId, memberOrdinal: 0n });
-        await admitWorkflowInvocationsWithClaim({ accountId: seeded.accountId, runId, expectedRevision: 1,
+        await admitWorkflowInvocationsOwner({ ...claim, accountCurrentness: await accountCurrentness(seeded.accountId), expectedRevision: initialized.run.revision,
             checkpointEnvelope: checkpointEnvelope(seeded.accountId, runId, rootId, 2n, nextBlockOrdinal),
             invocations: [{ id: invocationId, sequence: 1n, parentRecordId: rootId, memberOrdinal: 0n, contentEnvelope }] });
         await db.automationRun.update({ where: { id: runId }, data: { state: "running" } });
-        const fact = { accountId: seeded.accountId, runId, machineId: seeded.machineId, parentAttempt: 1,
+        const fact = { accountId: seeded.accountId, runId, machineId: seeded.machineId, parentAttempt,
             invocationId, invocationAttempt: 0n, expectedLifecycle: "pending" as const, lifecycle: "admitting" as const, contentEnvelope };
         return { ...seeded, runId, rootId, invocationId, fact };
     }
@@ -3246,7 +3257,9 @@ describe("workflowRunService (integration)", () => {
             const seeded = await seedPendingAdmission();
             await db.machine.update({ where: { id: seeded.machineId }, data: { accessClass } });
             const token = `ExponentPushToken[${randomUUID()}]`;
-            await db.accountPushToken.create({ data: { accountId: seeded.accountId, token } });
+            const clientServerUrl = 'https://workflow-home.example.test';
+            await db.accountPushToken.create({ data: { accountId: seeded.accountId, token,
+                ...(step === "review" ? { clientServerUrl } : {}) } });
             const parent = await db.automationRun.findUniqueOrThrow({ where: { id: seeded.runId } });
             sendPush.mockClear();
             if (step === "review") {
@@ -3264,7 +3277,76 @@ describe("workflowRunService (integration)", () => {
             if (accessClass === "restricted" && updateKind) await vi.waitFor(() => expect(told()).not.toEqual([]));
             else await new Promise(resolve => setTimeout(resolve, 50));
             expect(told()).toEqual(accessClass === "full" || !updateKind ? [] : [expect.objectContaining({ to: token, title, body,
-                data: { topic: "workflow_run_update", runId: seeded.runId, updateKind, accountId: seeded.accountId } })]);
+                data: { topic: "workflow_run_update", runId: seeded.runId, updateKind, accountId: seeded.accountId,
+                    ...(step === "review" ? { review: { invocationId: seeded.invocationId, attempt: "0" }, serverUrl: clientServerUrl, homeServerIdentityId: expect.any(String) } : {}) } })]);
+        }
+    });
+
+    it("reopens a scheduled December notice after the desktop answer while January still waits", async () => {
+        const seeded = await seed();
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const scheduled = await createAutomation({ accountId: seeded.accountId, input: {
+            automationId: randomUUID(), name: "Monthly review", enabled: true,
+            executionRecipe: createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/repo", prompt: "Work" }),
+            assignments: [{ machineId: seeded.machineId }],
+            triggers: [{ triggerId, trigger: { kind: "schedule", enabled: true,
+                schedule: { kind: "interval", everyMs: 60_000, scheduleExpr: null, timezone: null } } }],
+        } });
+        const start = async (label: number) => {
+            const at = Date.now();
+            const cause = AutomationRunCauseSchema.parse({ kind: "trigger", triggerId,
+                triggerRevision: scheduled.triggers[0]!.revision, triggerKind: "schedule",
+                occurrenceKey: Buffer.alloc(32, label).toString("base64url"), occurredAt: at, evidence: { scheduledFor: at } });
+            const admitted = await inTx(tx => admitAutomationRunTx({ tx, accountId: seeded.accountId, automationId: scheduled.id, now: new Date(at), cause }));
+            if (admitted.kind !== "admitted") throw new Error("Expected a schedule admission");
+            const runId = admitted.run.id;
+            const claimed = await claimAutomationRun({ ...seeded, scope: "workflow", leaseDurationMs: 30_000 });
+            if (claimed.run?.id !== runId) throw new Error("Expected the admitted schedule claim");
+            const accepted = await resolveAutomationWorkflowAcceptedSnapshotOwner({ ...seeded, runId,
+                automationId: scheduled.id, expectedAttempt: claimed.run.attempt, expectedRevision: claimed.run.revision,
+                accountCurrentness: await accountCurrentness(seeded.accountId), definitionEnvelope: claimed.run.executionInputEnvelope,
+                acceptedEnvelope: await acceptedEnvelope({ ...seeded, runId, automationId: scheduled.id }) });
+            expect(accepted.run.origin).toMatchObject({ kind: "automation", cause });
+            expect(accepted.run.origin.originSessionId).toBeUndefined();
+            return await startPendingInvocation(seeded, runId, randomUUID(), randomUUID(), accepted.run.revision, claimed.run.attempt);
+        };
+        const december = await start(12);
+        const january = await start(1);
+        await db.machine.update({ where: { id: seeded.machineId }, data: { accessClass: "restricted" } });
+        const token = `ExponentPushToken[${randomUUID()}]`;
+        await db.accountPushToken.create({ data: { accountId: seeded.accountId, token } });
+        sendPush.mockClear();
+        await commitWorkflowInvocationFact({ ...december.fact, lifecycle: "waiting_for_review" });
+        await commitWorkflowInvocationFact({ ...january.fact, lifecycle: "waiting_for_review" });
+        const notices = () => sendPush.mock.calls.flatMap(([messages]) => messages as { to: string; data: { topic: unknown; runId: unknown; updateKind: unknown; review: unknown } }[])
+            .filter(message => message.to === token).map(({ data: { topic, runId, updateKind, review } }) =>
+                WorkflowRunUpdateNotificationV1Schema.parse({ topic, runId, updateKind, review }));
+        await vi.waitFor(() => expect(notices()).toHaveLength(2));
+        const oldNotice = notices().find(notice => notice.runId === december.runId);
+        if (!oldNotice?.review) throw new Error("Expected the notice for December's review");
+        const address = oldNotice.review;
+        const read = () => getWorkflowRunInvocation({
+            accountId: seeded.accountId, runId: oldNotice.runId, invocationId: address.invocationId,
+        });
+        const held = await read();
+        const { app, headers } = await createReviewStorageApp(seeded.accountId);
+        try {
+            const response = await app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage", headers, payload: {
+                operation: "invocations.complete_review", mode: "use_result", runId: oldNotice.runId,
+                invocationId: address.invocationId, invocationAttempt: address.attempt,
+                expectedContentRevision: held.invocation.index.contentRevision,
+                accountCurrentness: await accountCurrentness(seeded.accountId),
+                contentEnvelope: progressEnvelope({ ...december, id: address.invocationId, sequence: 1n,
+                    parentRecordId: december.rootId, memberOrdinal: 0n, result: "December accepted",
+                    review: { decision: { kind: "use_result", requestedFromContentRevision: held.invocation.index.contentRevision } } }),
+            } });
+            expect(response.statusCode, response.body).toBe(200);
+            const settled = await read();
+            expect(settled.invocation.index).toMatchObject({ lifecycle: "completed", attempt: address.attempt });
+            expect(settled.invocation.contentEnvelope).toContain("December accepted");
+            expect((await getWorkflowRunInvocation(january)).invocation.index.lifecycle).toBe("waiting_for_review");
+        } finally {
+            await app.close();
         }
     });
 

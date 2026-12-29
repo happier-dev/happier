@@ -56,7 +56,10 @@ function readWorkflowRunTarget(data: unknown): ActivityWorkflowRunTarget | null 
         updateKind: data.updateKind,
         ...(data.reason === undefined ? {} : { reason: data.reason }),
     });
-    return parsed.success ? { runId: parsed.data.runId, updateKind: parsed.data.updateKind } : null;
+    if (!parsed.success) return null;
+    const review = parsed.data.updateKind === 'review_required'
+        ? WorkflowRunUpdateNotificationV1Schema.shape.review.safeParse(data.review) : null;
+    return { runId: parsed.data.runId, updateKind: parsed.data.updateKind, ...(review?.success && review.data ? { review: review.data } : {}) };
 }
 
 function resolveRoute(data: unknown): string | null {
@@ -149,7 +152,7 @@ export function parseActivityInteraction(params: Readonly<{
     // A workflow Run is addressed by identity, so its route is derived here and
     // deliberately takes precedence over any `url` the payload carries.
     const route = workflowRun
-        ? createWorkflowRunUpdateRoute(workflowRun.runId, workflowRun.updateKind, readServerId(params.data))
+        ? createWorkflowRunUpdateRoute(workflowRun, readServerId(params.data))
         : activitySurfaceRoute ?? resolveRoute(params.data);
     const resolvedPermissionAction =
         permissionAction && sessionId && requestId

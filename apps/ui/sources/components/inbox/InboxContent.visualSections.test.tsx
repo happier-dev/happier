@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSessionFixture, createSessionViewerFixture, renderScreen } from '@/dev/testkit';
 import { chooseDropdownMenuItem } from '@/dev/testkit/harness/dropdownMenuHarness';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { createAutomationRunFixture, createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createAutomationRunFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createInboxAttentionFixture, createInboxApprovalArtifactFixture } from '@/dev/testkit/fixtures/inboxFixtures';
 import { readOpenApprovalInboxEntry } from '@/sync/domains/artifacts/approvalArtifactAdmission';
 import { createAccountNoticeArtifactFixture, createServiceHealthNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
@@ -60,8 +60,6 @@ import { readWorkflowRunTarget } from '@/sync/domains/workflows/workflowRunRoute
 
 const routerPush = vi.hoisted(() => vi.fn());
 const viewport = vi.hoisted(() => ({ width: 1024 }));
-let heldInvocationId: string | null = null;
-let refuseInvocationLookup = false;
 const initialStorageState = storage.getState();
 
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
@@ -154,7 +152,7 @@ function createModel(options: Readonly<{
     automationRunRows?: readonly WorkflowRunRow[];
     automationServerId?: string;
     /** The step a run's summary says waits, with its lane. */
-    heldStep?: Readonly<{ invocationId: string; label: string; laneLabel?: string }>;
+    heldStep?: Readonly<{ invocationId: string; attempt?: string; label: string; laneLabel?: string }>;
     /** Rows other owners contribute to the canonical item model (Discussion mentions, notices). */
     extraItems?: readonly InboxItem[];
     /** Read-ready Sessions in Updates, in order (default one, `ready`). */
@@ -285,8 +283,6 @@ function NavigableInbox(props: Readonly<{ model: InboxModel; view: InboxItemView
 }
 
 beforeEach(async () => {
-    heldInvocationId = null;
-    refuseInvocationLookup = false;
     viewport.width = 1024;
     storage.setState({ settings: { ...storage.getState().settings, sessionListIdentityDisplay: 'agentLogo' } });
     routerPush.mockClear();
@@ -301,10 +297,7 @@ beforeEach(async () => {
             });
             if (path === '/v3/automations/runs/workflow-storage') {
                 const operation = JSON.parse(String(init?.body)) as { operation: string };
-                if (operation.operation === 'invocations.list' && refuseInvocationLookup) return new Response('{}', { status: 503 });
-                if (operation.operation === 'invocations.list') return Response.json({ invocations: heldInvocationId ? [
-                    createWorkflowInvocationIndexFixture({ id: heldInvocationId, runId: 'library-run', lifecycle: 'waiting_for_review' }),
-                ] : [], parentRevision: 0 });
+                if (operation.operation === 'invocations.list') return new Response('{}', { status: 503 });
             }
             return new Response('{}', { status: 404 });
         },
@@ -511,14 +504,13 @@ describe('InboxContent rows, attention sources and popover (ORC R-10, lab inbox-
 
     it.each([false, true])('keeps the exact Run and Home through mobile and wide navigation (held=%s)', async (held) => {
         const { InboxContent } = await import('./InboxContent');
-        heldInvocationId = held ? 'held/step' : null;
-        const model = createModel();
+        const model = createModel(held ? { heldStep: { invocationId: 'held/step', attempt: '1', label: 'Review' } } : {});
         const hosted = { ...model, workflowAttention: { ...model.workflowAttention, serverId: 'server-a' } };
         const routes: string[] = [];
         for (const width of [390, 1440]) {
             viewport.width = width;
             const selected: InboxItemFocus[] = [];
-            const screen = await renderScreen(<InboxContent model={hosted} view="updates"
+            const screen = await renderScreen(<InboxContent model={hosted} view={held ? "needs_you" : "updates"}
                 {...(width > 390 ? { onSelectItem: (focus: InboxItemFocus) => selected.push(focus) } : {})} />);
             await screen.pressByTestIdAsync('inbox.run.library-run');
             await vi.waitFor(() => expect(width === 390 ? routerPush.mock.calls.length : selected.length).toBeGreaterThan(0));
@@ -526,7 +518,8 @@ describe('InboxContent rows, attention sources and popover (ORC R-10, lab inbox-
             routes.push(route);
             const url = new URL(route, 'https://app.test');
             expect(url.searchParams.get('serverId')).toBe('server-a');
-            expect(url.searchParams.get('invocationId')).toBe(heldInvocationId);
+            expect(url.searchParams.get('invocationId')).toBe(held ? 'held/step' : null);
+            expect(url.searchParams.get('invocationAttempt')).toBe(held ? '1' : null);
             expect(readWorkflowRunTarget({ runId: decodeURIComponent(url.pathname.split('/').at(-1)!), ...Object.fromEntries(url.searchParams) }))
                 .toEqual({ kind: 'managed', runId: 'library-run' });
             await screen.unmount();
@@ -554,13 +547,6 @@ describe('InboxContent rows, attention sources and popover (ORC R-10, lab inbox-
         const screen = await renderScreen(<InboxContent model={{ ...model, markItemOpened: async item => {
             acknowledged.push(item.focus.id);
         } }} view="updates" />);
-        if (state === 'succeeded') {
-            refuseInvocationLookup = true;
-            await screen.pressByTestIdAsync('inbox.run.library-run');
-            expect(routerPush).not.toHaveBeenCalled();
-            expect(acknowledged).toEqual([]);
-            refuseInvocationLookup = false;
-        }
         await screen.pressByTestIdAsync('inbox.run.library-run');
         await vi.waitFor(() => expect(routerPush).toHaveBeenCalledWith(expect.stringContaining('library-run')));
         expect(acknowledged).toEqual(['library-run']);

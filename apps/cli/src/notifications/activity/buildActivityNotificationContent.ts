@@ -276,6 +276,7 @@ export function buildActivityNotificationContent(
         runId: workflowEvent.runId,
         updateKind: workflowEvent.updateKind,
         ...(workflowEvent.reason ? { reason: workflowEvent.reason } : {}),
+        ...(workflowEvent.review ? { review: workflowEvent.review } : {}),
       },
     };
   }
