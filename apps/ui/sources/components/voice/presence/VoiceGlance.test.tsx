@@ -742,11 +742,11 @@ describe('Global Voice Computer summon', () => {
         ['front_window', ['voice-computer-summon-picker', 'voice-browser-picker'], 'voice-computer-summon-picker'],
     ] as const)('offers both a tab and a window when %s is preferred, with the preferred one first', async (summonShare, order, opened) => {
         const previous = storage.getState();
-        const scope = { serverId: 'visual-home', accountId: 'visual-person' };
+        const scope = { serverId: 'visual-home', accountId: `visual-person-${summonShare}` };
+        const { writeVoiceVisualDeviceChoice } = await import('@/sync/domains/settings/voiceSettings');
         try {
-            // This device's own choice decides over the one another device left on the Account.
+            expect(writeVoiceVisualDeviceChoice(scope, 'summonShare', summonShare)).toBe(true);
             storage.setState(state => ({ profileScope: scope, settingsScope: scope,
-                localSettings: { ...state.localSettings, voiceSummonShare: summonShare },
                 settings: { ...state.settings, voice: { ...state.settings.voice,
                     visual: { ...state.settings.voice.visual, summonShare: 'whole_display' },
                 } },
@@ -770,7 +770,7 @@ describe('Global Voice Computer summon', () => {
             await screen?.unmount();
             screen = null;
             resetVoiceSessionStoreForTests();
-            storage.setState({ settings: previous.settings, localSettings: previous.localSettings, profileScope: previous.profileScope, settingsScope: previous.settingsScope });
+            storage.setState({ settings: previous.settings, profileScope: previous.profileScope, settingsScope: previous.settingsScope });
         }
     });
 

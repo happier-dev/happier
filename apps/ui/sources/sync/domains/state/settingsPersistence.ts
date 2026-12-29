@@ -266,6 +266,7 @@ function persistLocalSettings(settings: LocalSettings, storedValue: unknown, pre
     for (const legacyKey of ['mainAppTab', 'sessionMruOrderV1', 'sessionComposerCollapsedBannerKinds',
         'sessionLastMobileSurfaceBySessionId', 'collapsedGroupKeysV1', 'brandHeroSeenAt', 'hasCompletedAuthOnce',
         'acknowledgedCliVersions', 'petsDismissedCompanionTrayItemKeys', 'petsCompanionPosition', 'sidebarCollapsed',
+        'voiceSummonShare', 'voiceDefaultAccess', 'voicePointOnScreenEnabled',
         retainedNewSessionProjectAgentMemoryKey, retainedMachineStorageViewKey,
         ...retainedPaneGeometryKeys]) {
         if (storedValue && typeof storedValue === 'object' && Object.hasOwn(storedValue, legacyKey)) {

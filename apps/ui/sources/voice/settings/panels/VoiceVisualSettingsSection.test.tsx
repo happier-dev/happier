@@ -9,9 +9,11 @@ import {
 } from '@/dev/testkit';
 import {
   voiceSettingsParse,
+  writeVoiceVisualDeviceChoice,
   type VoiceSettings,
 } from '@/sync/domains/settings/voiceSettings';
 import { t } from '@/text';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { isVoiceVisualFeatureAvailable } from '@/voice/visual/registerVoiceVisualFeature';
 
 import { storage } from '@/sync/domains/state/storage';
@@ -28,13 +30,14 @@ vi.mock('@/utils/platform/desktopHost', async importOriginal => (await import('@
   },
 }));
 
+const previousScope = storage.getState().settingsScope;
 let screen: RenderScreenResult | null = null;
 afterEach(async () => {
   await screen?.unmount();
   screen = null;
   host.kind = null;
   host.platform = null;
-  storage.getState().applyLocalSettings({ voicePointOnScreenEnabled: false });
+  storage.setState({ settingsScope: previousScope });
 });
 
 function voiceWith(visual: Partial<VoiceSettings['visual']>): VoiceSettings {
@@ -49,7 +52,6 @@ async function renderSection(
   const section = (
     <VoiceVisualSettingsSection
       voice={voice}
-      setVoice={vi.fn()}
       popoverBoundaryRef={React.createRef()}
     />
   );
@@ -107,8 +109,35 @@ describe('VoiceVisualSettingsSection', () => {
     expect(toggle() !== null).toBe(offered);
     if (!offered) return;
     expect(toggle()!.props.value).toBe(false);
-    await act(async () => { storage.getState().applyLocalSettings({ voicePointOnScreenEnabled: true }); });
+    const scope = { serverId: 'voice-settings-home', accountId: 'pointing-on' };
+    const otherScope = { ...scope, accountId: 'pointing-off' };
+    await act(async () => {
+      storage.setState({ settingsScope: scope });
+      expect(writeVoiceVisualDeviceChoice(scope, 'pointOnScreenEnabled', true)).toBe(true);
+    });
     expect(toggle()!.props.value).toBe(true);
+    await act(async () => { storage.setState({ settingsScope: otherScope }); });
+    expect(toggle()!.props.value).toBe(false);
+    await act(async () => { storage.setState({ settingsScope: scope }); });
+    expect(toggle()!.props.value).toBe(true);
+  });
+
+  it('selects Automatic once for either saved value', async ({ skip }) => {
+    if (!(await isVoiceVisualFeatureAvailable())) return skip();
+    for (const observationMode of ['auto', 'turn_snapshot'] as const) {
+      const rendered = await renderScreen(<VoiceVisualSettingsSection
+        voice={voiceWith({ observationMode })}
+        popoverBoundaryRef={React.createRef()}
+      />);
+      try {
+        const menu = rendered.findAllByType(DropdownMenu)
+          .find(node => node.props.testID === 'settings.voice.visual.observationMode')!;
+        expect(menu.props.selectedId).toBe('auto');
+        expect(menu.props.items.map((item: { id: string }) => item.id)).toEqual(['auto', 'live_watch']);
+      } finally {
+        await rendered.unmount();
+      }
+    }
   });
 
   it.for([
@@ -133,13 +162,13 @@ describe('VoiceVisualSettingsSection', () => {
       } as const;
       const observationNote = {
         auto: 'settingsVoice.visual.autoNote',
-        turn_snapshot: 'settingsVoice.visual.turnSnapshotNote',
         live_watch: 'settingsVoice.visual.liveWatchNote',
       } as const;
       expect(text).toContain(t(`settingsVoice.visual.${summonShare}`));
       expect(text).toContain(t(summonNote[summonShare]));
-      expect(text).toContain(t(`settingsVoice.visual.${observationMode}`));
-      expect(text).toContain(t(observationNote[observationMode]));
+      const effectiveMode = observationMode === 'turn_snapshot' ? 'auto' : observationMode;
+      expect(text).toContain(t(`settingsVoice.visual.${effectiveMode}`));
+      expect(text).toContain(t(observationNote[effectiveMode]));
     },
   );
 });

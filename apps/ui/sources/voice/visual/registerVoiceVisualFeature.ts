@@ -1039,7 +1039,7 @@ export async function registerVoiceVisualFeature(
             const scope = computer?.accountScope ?? browser?.accountScope;
             if (!scope) return null;
             const { observationMode } = readVoiceVisualPreferences(scope);
-            const snapshot = observationMode === 'turn_snapshot' || observationMode === 'auto';
+            const snapshot = observationMode === 'auto';
             if (!computer) return browser ? readSharedBrowserObservation(
                 browser, label, snapshot, feature.readComputerPictureConcealment, delivery ? undefined : sentBrowserDrawings,
                 delivery, sessionAttachment ? null : registered.readBrowserPictures(browser.accountScope, browser.target),

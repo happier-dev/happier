@@ -119,7 +119,7 @@ export function VoiceConversationsSettingsScreen() {
           {/* Lab C1/C2: Language follows the service (and a realtime service's own fields), before Hear. */}
           <VoiceConversationLanguageSection voice={voice} setVoice={setVoice} popoverBoundaryRef={popoverBoundaryRef} />
           <VoiceDuringConversationSection voice={voice} setVoice={setVoice} />
-          <VoiceVisualSettingsSection voice={voice} setVoice={setVoice} popoverBoundaryRef={popoverBoundaryRef} />
+          <VoiceVisualSettingsSection voice={voice} popoverBoundaryRef={popoverBoundaryRef} />
         </ItemList>
       </DaemonVoiceModelCatalogProvider>
     </View>

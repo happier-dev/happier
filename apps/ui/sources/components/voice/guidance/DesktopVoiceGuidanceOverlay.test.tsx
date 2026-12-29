@@ -62,6 +62,7 @@ const { default: VoiceGuidanceScreen } = await import('@/app/(app)/desktop/voice
 const { useMachineComputerVoiceShare } = await import('@/components/computer/useMachineComputerVoiceShare');
 const { Modal } = await import('@/modal');
 const { storage } = await import('@/sync/domains/state/storage');
+const { writeVoiceVisualDeviceChoice } = await import('@/sync/domains/settings/voiceSettings');
 
 const doc = (marks: ImageMarksDocumentV1['marks']): ImageMarksDocumentV1 => ({ v: 1, image: { width: 1000, height: 500, scale: 1 }, marks });
 const assistantDocument = doc([{ id: 'a1', kind: 'arrow', color: 'blue', size: 'm', from: { x: 100, y: 100 }, to: { x: 300, y: 200 } }]);
@@ -152,6 +153,8 @@ describe('Desktop Voice guidance overlay', () => {
         const overlay = createRoot(document.createElement('div'));
         const paint = createDeferred<void>();
         host.paint = paint.promise;
+        const otherScope = { ...scope, accountId: 'other-person' };
+        expect(writeVoiceVisualDeviceChoice(otherScope, 'pointOnScreenEnabled', true)).toBe(true);
         try {
             await act(async () => root.render(<ComputerShare />));
             async function press(id: string) {
@@ -184,7 +187,7 @@ describe('Desktop Voice guidance overlay', () => {
             await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
             expect(calls('desktop_native_overlay_open')).toEqual([]);
             expect(node.querySelector('[data-testid="computer-voice-guidance-fallback"]')).toBeNull();
-            await act(async () => { storage.getState().applyLocalSettings({ voicePointOnScreenEnabled: true }); });
+            await act(async () => { expect(writeVoiceVisualDeviceChoice(scope, 'pointOnScreenEnabled', true)).toBe(true); });
             await vi.waitFor(() => expect(host.route).not.toBe(''));
             host.label = 'native_overlay';
             history.replaceState(null, '', host.route);
@@ -201,7 +204,7 @@ describe('Desktop Voice guidance overlay', () => {
             paint.resolve();
             await act(async () => {
                 overlay.unmount();
-                storage.getState().applyLocalSettings({ voicePointOnScreenEnabled: false });
+                writeVoiceVisualDeviceChoice(scope, 'pointOnScreenEnabled', false);
             });
             confirm.mockRestore();
         }

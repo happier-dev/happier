@@ -244,8 +244,21 @@ describe('BundledConversationSettingsSection', () => {
     });
     lookup.abort();
     if (!optional.available) return skip();
-    account.replaceVoice(voiceSettingsParse({ visual: { summonShare: 'front_window' } }));
-    disposals.push(() => storage.getState().applyLocalSettings({ voiceSummonShare: null, voiceDefaultAccess: null }));
+    account.replaceVoice(voiceSettingsParse({ visual: { summonShare: 'front_window', observationMode: 'turn_snapshot' } }));
+    const writesBeforeOpening = account.writes.length;
+    const { getPersistenceStorage } = await import('@/sync/domains/state/persistenceStorage');
+    const { LOCAL_SETTINGS_STORAGE_KEY } = await import('@/sync/domains/state/persistenceStorageKeys');
+    const { saveLocalSettingsDelta } = await import('@/sync/domains/state/settingsPersistence');
+    const { readVoiceVisualPreferences } = await import('@/voice/visual/readVoiceVisualPreferences');
+    const device = getPersistenceStorage();
+    const previous = device.getString(LOCAL_SETTINGS_STORAGE_KEY);
+    const legacy = { voiceSummonShare: 'active_browser_tab', voiceDefaultAccess: 'use', voicePointOnScreenEnabled: true };
+    const seeded = JSON.stringify({ ...JSON.parse(previous ?? '{}'), ...legacy });
+    device.set(LOCAL_SETTINGS_STORAGE_KEY, seeded);
+    disposals.push(() => {
+      if (previous === undefined) device.delete(LOCAL_SETTINGS_STORAGE_KEY);
+      else device.set(LOCAL_SETTINGS_STORAGE_KEY, previous);
+    });
     const screen = await render(account.settings.voice,
       <InjectedAuthProvider credentials={account.credentials}><VoiceConversationsSettingsScreen /></InjectedAuthProvider>);
     await flushHookEffects();
@@ -253,21 +266,35 @@ describe('BundledConversationSettingsSection', () => {
     expect(screen.getTextContent()).toContain('Window in front');
     expect(screen.getTextContent()).toContain('See only');
     expect(screen.getTextContent()).toContain('Automatic');
+    expect(account.writes).toHaveLength(writesBeforeOpening);
+    expect(account.persistedSettings.voice.visual.observationMode).toBe('turn_snapshot');
+    expect(readVoiceVisualPreferences(account.scope)).toMatchObject({
+      summonShare: 'front_window', defaultAccess: 'see', pointOnScreenEnabled: false,
+    });
+    expect(device.getString(LOCAL_SETTINGS_STORAGE_KEY)).toBe(seeded);
 
     await screen.pressByTestIdAsync('settings.voice.visual.summonShare');
     await flushHookEffects({ frames: 1 });
     await screen.pressByTestIdAsync('settings.voice.visual.summonShare:whole_display');
-    await waitForTestEvent(storage.subscribe, () => expect(storage.getState().localSettings.voiceSummonShare).toBe('whole_display'));
     await waitForTestEvent(screen.subscribe, () => expect(screen.getTextContent()).toContain('Whole display'));
 
     await screen.pressByTestIdAsync('settings.voice.visual.defaultAccess:use');
-    await waitForTestEvent(storage.subscribe, () => expect(storage.getState().localSettings.voiceDefaultAccess).toBe('use'));
+    await vi.waitFor(() => expect(readVoiceVisualPreferences(account.scope)).toMatchObject({
+      summonShare: 'whole_display', defaultAccess: 'use',
+    }));
+    expect(device.getString(LOCAL_SETTINGS_STORAGE_KEY)).toBe(seeded);
+    saveLocalSettingsDelta({ voiceHoldToTalkEnabled: !storage.getState().localSettings.voiceHoldToTalkEnabled });
+    expect(JSON.parse(device.getString(LOCAL_SETTINGS_STORAGE_KEY)!)).toMatchObject(legacy);
 
     await screen.pressByTestIdAsync('settings.voice.visual.observationMode');
     await flushHookEffects({ frames: 1 });
-    await screen.pressByTestIdAsync('settings.voice.visual.observationMode:turn_snapshot');
+    await screen.pressByTestIdAsync('settings.voice.visual.observationMode:live_watch');
+    await waitForTestEvent(account.subscribe, () => expect(account.persistedSettings.voice.visual.observationMode).toBe('live_watch'));
+    await screen.pressByTestIdAsync('settings.voice.visual.observationMode');
+    await flushHookEffects({ frames: 1 });
+    await screen.pressByTestIdAsync('settings.voice.visual.observationMode:auto');
     await waitForTestEvent(account.subscribe, () => expect(account.persistedSettings.voice.visual).toEqual({
-      summonShare: 'front_window', defaultAccess: 'see', observationMode: 'turn_snapshot',
+      summonShare: 'front_window', defaultAccess: 'see', observationMode: 'auto',
     }));
     await screen.unmount();
   });

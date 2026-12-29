@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { VOICE_DEFAULT_ACCESS_CHOICES, VOICE_OBSERVATION_MODE_CHOICES, VOICE_SUMMON_SHARE_CHOICES } from '@happier-dev/protocol/voice/settings/voiceSettings';
+import { VOICE_DEFAULT_ACCESS_CHOICES, VOICE_SUMMON_SHARE_CHOICES } from '@happier-dev/protocol/voice/settings/voiceSettings';
 
 import { settingRendersOnHost } from '@/components/settings/catalog/settingDeclarations';
 import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
@@ -8,9 +8,8 @@ import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Switch } from '@/components/ui/forms/Switch';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
-import { resolveVoiceVisualPreferences, type VoiceSettings } from '@/sync/domains/settings/voiceSettings';
-import { useLocalSettingMutable } from '@/sync/store/hooks';
-import { useLocalSetting } from '@/sync/store/settingsReadHooks';
+import { useVoiceVisualPreferences, VOICE_EFFECTIVE_OBSERVATION_MODE_CHOICES, type VoiceSettings } from '@/sync/domains/settings/voiceSettings';
+import { useAccountSettingsScope } from '@/sync/store/settingsReadHooks';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { isVoiceVisualFeatureAvailable, readSettledVoiceVisualFeatureAvailability } from '@/voice/visual/registerVoiceVisualFeature';
@@ -29,21 +28,18 @@ const SUMMON_SHARE_NOTE_KEYS = {
 
 const OBSERVATION_MODE_NOTE_KEYS = {
     auto: 'settingsVoice.visual.autoNote',
-    turn_snapshot: 'settingsVoice.visual.turnSnapshotNote',
     live_watch: 'settingsVoice.visual.liveWatchNote',
-} as const satisfies Record<(typeof VOICE_OBSERVATION_MODE_CHOICES)[number], string>;
+} as const satisfies Record<(typeof VOICE_EFFECTIVE_OBSERVATION_MODE_CHOICES)[number], string>;
 
-export function VoiceVisualSettingsSection({ voice, setVoice, popoverBoundaryRef }: Readonly<{
+export function VoiceVisualSettingsSection({ voice, popoverBoundaryRef }: Readonly<{
     voice: VoiceSettings;
-    setVoice: (next: VoiceSettings) => void;
     popoverBoundaryRef: React.RefObject<unknown>;
 }>) {
     const [available, setAvailable] = React.useState(() => readSettledVoiceVisualFeatureAvailability() === true);
     const [open, setOpen] = React.useState<'summonShare' | 'observationMode' | null>(null);
     const writeSetting = useSettingActionWriter();
-    const voiceSummonShare = useLocalSetting('voiceSummonShare');
-    const voiceDefaultAccess = useLocalSetting('voiceDefaultAccess');
-    const [pointOnScreenEnabled, setPointOnScreenEnabled] = useLocalSettingMutable('voicePointOnScreenEnabled');
+    const scope = useAccountSettingsScope(available);
+    const visual = useVoiceVisualPreferences(scope, voice.visual);
     React.useEffect(() => {
         if (readSettledVoiceVisualFeatureAvailability() !== undefined) return;
         let mounted = true;
@@ -53,8 +49,6 @@ export function VoiceVisualSettingsSection({ voice, setVoice, popoverBoundaryRef
         return () => { mounted = false; };
     }, []);
     if (!available) return null;
-
-    const visual = resolveVoiceVisualPreferences({ voiceSummonShare, voiceDefaultAccess }, voice.visual);
 
     return <>
         <ItemGroup title={t('settingsVoice.visual.observationTitle')} description={t('settingsVoice.visual.observationDescription')}>
@@ -71,7 +65,7 @@ export function VoiceVisualSettingsSection({ voice, setVoice, popoverBoundaryRef
                     rowKind="item"
                     popoverBoundaryRef={popoverBoundaryRef}
                     itemTrigger={{ title: t(observationMode.titleKey) }}
-                    items={VOICE_OBSERVATION_MODE_CHOICES.map(id => ({
+                    items={VOICE_EFFECTIVE_OBSERVATION_MODE_CHOICES.map(id => ({
                         id,
                         testID: `settings.voice.visual.observationMode:${id}`,
                         title: t(`settingsVoice.visual.${id}`),
@@ -79,8 +73,8 @@ export function VoiceVisualSettingsSection({ voice, setVoice, popoverBoundaryRef
                     }))}
                     onSelect={id => {
                         setOpen(null);
-                        const next = VOICE_OBSERVATION_MODE_CHOICES.find(option => option === id);
-                        if (next) setVoice({ ...voice, visual: { ...voice.visual, observationMode: next } });
+                        const next = VOICE_EFFECTIVE_OBSERVATION_MODE_CHOICES.find(option => option === id);
+                        if (next) fireAndForget(writeSetting(observationMode, next, { confirmed: true }), { tag: 'settings.voice.visual.observationMode' });
                     }}
                 />
             </SettingAnchor>
@@ -131,8 +125,8 @@ export function VoiceVisualSettingsSection({ voice, setVoice, popoverBoundaryRef
                 rightElement={<Switch
                     testID="settings.voice.visual.pointOnScreen"
                     accessibilityLabel={t(pointOnScreen.titleKey)}
-                    value={pointOnScreenEnabled}
-                    onValueChange={setPointOnScreenEnabled}
+                    value={visual.pointOnScreenEnabled}
+                    onValueChange={next => fireAndForget(writeSetting(pointOnScreen, next), { tag: 'settings.voice.visual.pointOnScreen' })}
                 />}
             /> : null}
         </ItemGroup>

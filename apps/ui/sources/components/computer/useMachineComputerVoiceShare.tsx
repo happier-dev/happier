@@ -13,7 +13,7 @@ import { Modal } from '@/modal';
 import { createComputerControlClient, subscribeToComputerSourceRetirement, type ComputerActionExecute, type ComputerMachinePersonScope } from '@/sync/domains/computer/computerControlClient';
 import { readProductionMachineRpcLocalMachineId } from '@/sync/domains/machines/peer/mediation/rpc/productionRoute';
 import { readServerAccountScopeOwnerLifetime, areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { useLocalSetting } from '@/sync/store/settingsReadHooks';
+import { useVoiceVisualPreferences, VOICE_VISUAL_DEFAULTS } from '@/sync/domains/settings/voiceSettings';
 import { t } from '@/text';
 import { desktopHostKind, desktopHostPlatform } from '@/utils/platform/desktopHost';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -87,8 +87,7 @@ export function useMachineComputerVoiceShare(input: Readonly<{
     const watchStream = active && watchingRegion ? regionWatch?.readStream(active) : null;
     const nativeHere = !!active && desktopHostKind() === 'tauri' && desktopHostPlatform() === 'macos'
         && readProductionMachineRpcLocalMachineId(accountLifetime.scope.serverId) === scope.machineId;
-    // On this Mac the marks reach the window itself only after this device opted in.
-    const pointsOnScreen = useLocalSetting('voicePointOnScreenEnabled') && nativeHere;
+    const { pointOnScreenEnabled: pointsOnScreen } = useVoiceVisualPreferences(nativeHere ? accountLifetime.scope : null, VOICE_VISUAL_DEFAULTS);
     const nativePicture = React.useMemo(() => {
         let current: ComputerScreenPicture | null = null;
         const listeners = new Set<() => void>();

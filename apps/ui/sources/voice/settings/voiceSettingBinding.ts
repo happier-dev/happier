@@ -1,6 +1,6 @@
 import type { Settings } from '@/sync/domains/settings/settings';
 import { SETTING_VALUE_UNAVAILABLE } from '@/components/settings/catalog/settingDeclarations';
-import { resolveVoiceVisualPreferences, voiceSettingsOwner, VOICE_DEFAULT_ACCESS_CHOICES, VOICE_SUMMON_SHARE_CHOICES, VOICE_VISUAL_DEFAULTS } from '@/sync/domains/settings/voiceSettings';
+import { resolveVoiceVisualPreferences, voiceSettingsOwner, VOICE_DEFAULT_ACCESS_CHOICES, VOICE_SUMMON_SHARE_CHOICES, VOICE_VISUAL_DEFAULTS, writeVoiceVisualDeviceChoice } from '@/sync/domains/settings/voiceSettings';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import { captureConversationLanguagePreferenceOwner } from './language/conversationLanguage';
 import { createVoiceSettingBindingsV1 } from '@happier-dev/protocol/voice/settings/voiceSettingBindings';
@@ -45,22 +45,32 @@ export const { voiceConversationsModeBinding, voiceAgentEffortBinding, voiceServ
  resolveDictationNeuralExecution: requestedExecution => resolveLocalNeuralExecutionPolicy({ requestedExecution }).preferredExecution,
  captureLanguageOwner: (providerId, capturedRegistry) => captureConversationLanguagePreferenceOwner(providerId, capturedRegistry as VoiceProviderRegistry),
 });
-/** What sharing starts with belongs to this device; the Account's earlier choice is only read. */
-export function voiceShareDefaultBinding(field: 'summonShare' | 'defaultAccess') {
-    const read: Extract<SettingStorageBinding, { kind: 'localOwner' }>['read'] = async (local, context) =>
-        resolveVoiceVisualPreferences(local, (await context?.readSettings?.())?.voice.visual ?? VOICE_VISUAL_DEFAULTS)[field];
-    const choice = <T extends string>(choices: readonly T[], value: unknown) => choices.find(option => option === value);
+const VOICE_VISUAL_DEVICE_CHOICES = {
+    summonShare: VOICE_SUMMON_SHARE_CHOICES,
+    defaultAccess: VOICE_DEFAULT_ACCESS_CHOICES,
+    pointOnScreenEnabled: [false, true],
+} as const;
+
+/** A sharing choice applies on this device for the admitted Home and Account. */
+export function voiceShareDefaultBinding(field: keyof typeof VOICE_VISUAL_DEVICE_CHOICES) {
+    const allowedValues = VOICE_VISUAL_DEVICE_CHOICES[field];
     return {
-        scope: 'local', kind: 'localOwner', access: 'read_write',
-        allowedValues: field === 'summonShare' ? VOICE_SUMMON_SHARE_CHOICES : VOICE_DEFAULT_ACCESS_CHOICES,
-        resetValue: VOICE_VISUAL_DEFAULTS[field],
-        read,
+        scope: 'local', kind: 'localOwner', access: 'read_write', requiresAccountScope: true,
+        allowedValues,
+        resetValue: field === 'pointOnScreenEnabled' ? false : VOICE_VISUAL_DEFAULTS[field],
+        read: async (_local, context) => {
+            if (!context?.accountScope) return SETTING_VALUE_UNAVAILABLE;
+            const account = await context.readSettings?.();
+            return resolveVoiceVisualPreferences(context.accountScope, account?.voice.visual ?? VOICE_VISUAL_DEFAULTS)[field];
+        },
         parse: value => {
-            const parsed = field === 'summonShare' ? choice(VOICE_SUMMON_SHARE_CHOICES, value) : choice(VOICE_DEFAULT_ACCESS_CHOICES, value);
+            const parsed = allowedValues.find(option => option === value);
             return parsed === undefined ? { success: false } : { success: true, value: parsed };
         },
-        commit: (_local, value, writeLocal) => writeLocal(field === 'summonShare'
-            ? { voiceSummonShare: choice(VOICE_SUMMON_SHARE_CHOICES, value) } : { voiceDefaultAccess: choice(VOICE_DEFAULT_ACCESS_CHOICES, value) }),
+        commit: (_local, value, _writeLocal, context) => {
+            if (!context?.accountScope || context.signal?.aborted || !context.isCurrent()) return SETTING_VALUE_UNAVAILABLE;
+            if (!writeVoiceVisualDeviceChoice(context.accountScope, field, value)) return SETTING_VALUE_UNAVAILABLE;
+        },
     } satisfies SettingStorageBinding;
 }
 export type { LocalConversationPreferencePath } from '@happier-dev/protocol/voice/settings/voiceSettingBindings';

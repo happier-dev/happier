@@ -106,7 +106,8 @@ import { createManualSystemTaskRunner } from '@/dev/testkit/harness/manualSystem
 import { CollectionSpacesV1Schema, createDefaultCollectionSpaceV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
 import { accountSettingsScopeKeySuffix } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { readCollectionSpaceId, selectCollectionSpace } from '@/sync/domains/session/listing/sessionListSpaces';
-import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { getPersistenceStorage, publishPersistenceStorageCleared } from '@/sync/domains/state/persistenceStorage';
 import { publishLocalDaemonStatus, readLocalDaemonSharedState } from '@/components/settings/machines/localControl/localDaemonSharedState';
 import type { LocalDaemonStatusData } from '@/components/settings/machines/localControl/useLocalDaemonControl';
 import { buildSessionListCollapseContextKey, buildSessionListCollapseKey, readSessionListCollapsedGroups } from '@/sync/domains/session/listing/sessionListCollapseState';
@@ -814,7 +815,7 @@ function throughActionExecutor(settingsDeclarationAction: ReturnType<typeof crea
 function createOwner(host: { os: 'web' | 'ios'; desktop: boolean } = { os: 'web', desktop: false }, featuresEnabled = false, runtimeContributions = true, initialAccount = settingsDefaults,
     navigation?: (href: string, signal?: AbortSignal) => Promise<boolean>, rebase?: (settings: Settings) => Settings,
     automationSettings?: Readonly<{ read(): Promise<AutomationV3Settings>; write(settings: AutomationV3Settings): Promise<AutomationV3Settings> }>,
-    lifetime?: Readonly<{ isCurrent(): boolean; onReadAccount?(): void }>,
+    lifetime?: Readonly<{ isCurrent(): boolean; onReadAccount?(): void; accountScope?: ServerAccountScope }>,
     featureSnapshot?: ServerFeaturesSnapshot, atmosphereServices?: SettingsMutationServices) {
     let account = { ...initialAccount };
     let rawAccount: Record<string, unknown> = { ...initialAccount };
@@ -825,9 +826,10 @@ function createOwner(host: { os: 'web' | 'ios'; desktop: boolean } = { os: 'web'
         const captured = await readSummaryCatalogAccount();
         return createScmDiffSummarySettingsCatalogReader(captured)(settings, storedValue);
     };
+    const accountScope = lifetime?.accountScope ?? (atmosphereServices ? { serverId: 'home-a', accountId: 'account-a' } : undefined);
     // These ports substitute only the persisted Account and device storage boundaries.
     const action = createSettingsDeclarationAction({
-        ...(atmosphereServices ? { serverId: 'home-a', accountScope: { serverId: 'home-a', accountId: 'account-a' } } : {}),
+        ...(accountScope ? { serverId: accountScope.serverId, accountScope } : {}),
         host,
         readPageGate: readSettingsPageGate,
         isFeatureEnabled: async (featureId) => featureSnapshot
@@ -2947,34 +2949,41 @@ describe('declared settings owner', () => {
             .toMatchObject({ errorCode: 'invalid_setting_value' });
         expect(owner.local().voiceHoldToTalkEnabled).toBe(true);
     });
-    it('keeps what Voice shares by default on each device, starting from the choice the Account already had', async () => {
+    it('loads sharing choices for the admitted Home and Account after a switch and reload', async () => {
         const { voice: _derivedVoice, ...accountDefaults } = settingsDefaults;
         const account = settingsParse({ ...accountDefaults, voiceSettingsV1: { ...settingsDefaults.voice,
             visual: { ...settingsDefaults.voice.visual, summonShare: 'active_browser_tab', defaultAccess: 'use' } } });
-        const laptop = createOwner(undefined, true, true, account);
-        const desk = createOwner(undefined, true, true, account);
+        const scope = { serverId: 'voice-choices-home', accountId: 'account-a' };
+        const open = (accountScope: ServerAccountScope) => createOwner(undefined, true, true, account,
+            undefined, undefined, undefined, { accountScope, isCurrent: () => true });
+        const first = open(scope);
+        const second = open({ ...scope, accountId: 'account-b' });
+        const otherHome = open({ ...scope, serverId: 'other-voice-choices-home' });
         const summon = 'voiceConversations.summonShare';
         const access = 'voiceConversations.defaultAccess';
-        const read = (owner: typeof laptop, anchor: string) => owner.action({ actionId: 'settings.get', input: { anchor } });
-        for (const owner of [laptop, desk]) {
-            expect(await read(owner, summon)).toEqual({ anchor: summon, value: 'active_browser_tab' });
-            expect(await read(owner, access)).toEqual({ anchor: access, value: 'use' });
-        }
+        const read = async (owner: typeof first) => Promise.all([summon, access].map(anchor =>
+            owner.action({ actionId: 'settings.get', input: { anchor } })));
+        const set = (owner: typeof first, anchor: string, value: string) =>
+            owner.action({ actionId: 'settings.set', input: { anchor, value } });
 
-        expect(await laptop.action({ actionId: 'settings.set', input: { anchor: summon, value: 'whole_display' } }))
-            .toEqual({ anchor: summon, value: 'whole_display' });
-        expect(await desk.action({ actionId: 'settings.set', input: { anchor: access, value: 'see' } }))
-            .toEqual({ anchor: access, value: 'see' });
-        expect([await read(laptop, summon), await read(laptop, access)]).toMatchObject([{ value: 'whole_display' }, { value: 'use' }]);
-        expect([await read(desk, summon), await read(desk, access)]).toMatchObject([{ value: 'active_browser_tab' }, { value: 'see' }]);
-        // Nothing went to the Account, so no other device moves.
-        expect(laptop.account()).toEqual(account);
-        expect(desk.account()).toEqual(account);
+        expect(await read(first)).toMatchObject([{ value: 'active_browser_tab' }, { value: 'use' }]);
+        expect(await set(first, summon, 'whole_display')).toEqual({ anchor: summon, value: 'whole_display' });
+        expect(await set(first, access, 'see')).toEqual({ anchor: access, value: 'see' });
+        expect(await read(second)).toMatchObject([{ value: 'active_browser_tab' }, { value: 'use' }]);
+        expect(await set(second, summon, 'front_window')).toEqual({ anchor: summon, value: 'front_window' });
+        expect(await set(second, access, 'use')).toEqual({ anchor: access, value: 'use' });
+        expect(await read(open(scope))).toMatchObject([{ value: 'whole_display' }, { value: 'see' }]);
+        expect(await read(otherHome)).toMatchObject([{ value: 'active_browser_tab' }, { value: 'use' }]);
+        // Recreate the keyed projections from the durable device bytes.
+        publishPersistenceStorageCleared();
+        expect(await read(open(scope))).toMatchObject([{ value: 'whole_display' }, { value: 'see' }]);
+        expect(await read(open({ ...scope, accountId: 'account-b' }))).toMatchObject([{ value: 'front_window' }, { value: 'use' }]);
+        expect(first.account()).toEqual(account);
+        expect(second.account()).toEqual(account);
 
-        expect(await laptop.action({ actionId: 'settings.reset', input: { anchor: summon } })).toMatchObject({ value: 'none' });
-        expect(await read(laptop, summon)).toMatchObject({ value: 'none' });
-        expect(await laptop.action({ actionId: 'settings.set', input: { anchor: summon, value: 'everything' } }))
-            .toMatchObject({ errorCode: 'invalid_setting_value' });
+        expect(await first.action({ actionId: 'settings.reset', input: { anchor: summon } })).toMatchObject({ value: 'none' });
+        expect(await read(first)).toMatchObject([{ value: 'none' }, { value: 'see' }]);
+        expect(await set(first, summon, 'everything')).toMatchObject({ errorCode: 'invalid_setting_value' });
     });
     it.each([null, 'fixture.unknown/conversation'])('does not advertise or write a reply-language selector for unsupported service %s', async (providerId) => {
         const { voice: _derivedVoice, ...accountDefaults } = settingsDefaults;

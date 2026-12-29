@@ -755,8 +755,20 @@ it.runIf(packagePresent)('watches the held Computer region from live frames and 
         expect(release).toHaveBeenCalledOnce();
         expect(frames).toHaveBeenCalledOnce();
 
-        getStorage().setState({ settingsScope: scope, settings: { ...previous.settings, voice: { ...previous.settings.voice,
-            visual: { ...previous.settings.voice.visual, observationMode: 'live_watch' } } } });
+        const chooseObservation = (observationMode: typeof previous.settings.voice.visual.observationMode) =>
+            getStorage().setState({ settingsScope: scope, settings: { ...previous.settings, voice: { ...previous.settings.voice,
+                visual: { ...previous.settings.voice.visual, observationMode } } } });
+        binding.marks.present(null);
+        binding.marks.present(picture);
+        for (const mode of ['auto', 'turn_snapshot'] as const) {
+            chooseObservation(mode);
+            expect(feature.readSharedObservation('Held picture')).not.toBeNull();
+        }
+        chooseObservation('live_watch');
+        expect(feature.readSharedObservation('Held picture')).toBeNull();
+        expect(frames).toHaveBeenCalledOnce();
+        binding.marks.update(picture, 'person', [{ id: 'box', kind: 'rectangle', color: 'red', size: 'm', rect: { x: 0, y: 0, width: 1, height: 1 } }]);
+        expect(feature.readSharedObservation('Held picture')).not.toBeNull();
         watch.start(binding, frames);
         deliver(pixel(0, 0));
         binding.marks.present(null);

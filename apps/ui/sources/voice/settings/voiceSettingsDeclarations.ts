@@ -88,7 +88,7 @@ export const VOICE_CONVERSATIONS_SETTINGS = defineSettingsPage({
             settings: {
                 summonShare: { storage: voiceShareDefaultBinding('summonShare') },
                 defaultAccess: { storage: voiceShareDefaultBinding('defaultAccess') },
-                pointOnScreen: { host: settingsHosts.macTauriDesktop },
+                pointOnScreen: { storage: voiceShareDefaultBinding('pointOnScreenEnabled'), host: settingsHosts.macTauriDesktop },
             },
         },
         observation: {
