@@ -1,4 +1,3 @@
-import { isHappierCloudHomeOrigin } from '@happier-dev/cli-common/happierCloud';
 import { requiresPrivateBrokerDeploymentCustodyV1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 import { loadAppConfig } from '@/sync/runtime/appConfig';
 import { inspectUiDeploymentBrokerCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
@@ -16,13 +15,12 @@ export function useDeploymentCustody(serverId: string, enabled: boolean) {
   const configuredHomeUrls = [profile?.canonicalServerUrl, profile?.serverUrl,
     ...(activeHome ? [activeServer.serverUrl, activeServer.runtimeOrigin] : []),
   ];
-  // The client identifies Cloud by the configured endpoint, independently of the Home's offer.
-  const cloudHome = configuredHomeUrls.some(url => typeof url === 'string' && isHappierCloudHomeOrigin(url));
-  const custody = useAccountPlan(selectDeploymentCredentialCustody, { enabled: enabled && activeHome && !cloudHome });
   const installedPin = loadAppConfig().happierCloudBrokerPin;
   const installedCustody = inspectUiDeploymentBrokerCustody({ homeId: profile?.serverIdentityId,
     endpointUrl: activeHome ? activeServer.runtimeOrigin ?? activeServer.serverUrl : profile?.serverUrl, configuredHomeUrls }, installedPin);
-  const signedSavedSecrets = installedCustody.kind !== 'none';
+  const cloudHome = installedCustody.kind !== 'none' && installedCustody.cloud;
+  const custody = useAccountPlan(selectDeploymentCredentialCustody, { enabled: enabled && activeHome && !cloudHome });
+  const signedSavedSecrets = installedCustody.kind === 'bound' || (installedCustody.kind === 'unbound' && installedCustody.matchesInstalledPin);
   return { activeHome, cloudHome, custody, signedSavedSecrets,
     legacyBrokerOnly: !signedSavedSecrets && (cloudHome || custody === 'broker') };
 }

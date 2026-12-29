@@ -1947,6 +1947,39 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
         expect(await db.pluginWebhookDelivery.count()).toBe(0);
     });
 
+    it.each(["https://home.example.test", "https://api.happier.dev", "https://api-alpha.happier.dev"])(
+        "settles the generated endpoint credential request at %s", async url => {
+            process.env.HAPPIER_CANONICAL_SERVER_URL = url;
+            const accountId = await seedAccount();
+            const app = createAuthenticatedTestApp();
+            registerPluginWebhookEndpointRoutes(app, undefined, {
+                HAPPIER_FEATURE_PLUGINS__ENABLED: "1",
+                HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1",
+            });
+            try {
+                const response = await app.inject({
+                    method: "POST",
+                    url: PluginWebhookActionHttpPathsV1["plugin.webhook.endpoint.ensure"],
+                    headers: { "x-test-user-id": accountId },
+                    payload: {
+                        webhookContribution: { pluginId: MANIFEST.pluginId, localId: MANIFEST.webhookLocalId },
+                        targetMaterialization: MATERIALIZATION_REF, sourceInstanceId: ROUTING_SOURCE_INSTANCE_ID,
+                        setup: { kind: "accountEndpointV1", credential: "serverGenerated" },
+                        idempotencyKey: "endpoint-credential-fixture",
+                    },
+                });
+                if (url === "https://home.example.test") {
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(await db.pluginWebhookCredential.count()).toBe(1);
+                } else {
+                    expect.soft(response.statusCode, response.body).toBe(503);
+                    expect.soft(response.json()).toMatchObject({ errorCode: "broker_operation_unavailable" });
+                    expect(await db.pluginWebhookCredential.count()).toBe(0);
+                    expect(await db.pluginWebhookEndpoint.count()).toBe(0);
+                }
+            } finally { await app.close(); }
+        });
+
     it("cannot mint an Account endpoint while the same plugin declares shared-installation routing", async () => {
         const accountId = await seedAccount(manifestWithWebhookRouting("providerInstallation"));
 

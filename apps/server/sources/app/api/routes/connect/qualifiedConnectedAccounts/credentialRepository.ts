@@ -1,4 +1,7 @@
 import { type ConnectedAccountDirectExportProjectionV1, ConnectedAccountDirectExportProjectionV1Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { parseConnectedAccountConfigurationRecordContent } from '@happier-dev/cli-common/connectedAccounts';
+import { BrokerConnectedAccountCredentialV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
+import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import { randomBytes } from "node:crypto";
 import { humanizeConnectedServiceIdentity, resolveConnectedAccountPrimaryNameV1 } from '@happier-dev/protocol/connect/connectedServiceProfilePreferences';
 
@@ -87,6 +90,7 @@ import {
 
 export type QualifiedConnectedServiceCredentialMutationResult =
     | AccountScopedWritePolicyChanged
+    | Readonly<{ status: "broker_operation_unavailable" }>
     | Readonly<{
         status: "written";
         credentialRevision: string;
@@ -129,7 +133,8 @@ export type QualifiedConnectedAccountConfigurationMutationResult =
     }>
     | Readonly<{ status: "not_found" }>
     | Readonly<{ status: "revision_required" }>
-    | Readonly<{ status: "storage_mode_mismatch" }>;
+    | Readonly<{ status: "storage_mode_mismatch" }>
+    | Readonly<{ status: "broker_operation_unavailable" }>;
 
 export type QualifiedConnectedServiceCredentialHealthMutationResult =
     | Readonly<{
@@ -1079,12 +1084,29 @@ function prepareQualifiedConnectedAccountCredentialCreate(params: Readonly<{
     };
 }
 
+function isBrokerSafeConfiguration(content: StoredJsonContentEnvelope | undefined): boolean {
+    if (content?.t !== 'plain') return true;
+    try {
+        const { secretValues } = parseConnectedAccountConfigurationRecordContent(content.v, 'incoming');
+        return Object.keys(secretValues ?? {}).length === 0;
+    } catch {
+        return false;
+    }
+}
+
 async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
     tx: Tx,
     params: QualifiedCredentialMutationParams,
     preparedCreate: QualifiedConnectedAccountPreparedCreate | null,
     accountEncryptionTransitionMode?: "plain" | "e2ee",
 ): Promise<QualifiedConnectedServiceCredentialMutationResult> {
+    if (isHappierCloudCredentialDeployment() && (
+        (params.content.t === 'plain' && (params.metadata.secretLocation !== 'broker'
+            || !BrokerConnectedAccountCredentialV1Schema.safeParse(params.content.v).success))
+        || !isBrokerSafeConfiguration(params.initialConfiguration?.replacementContentEnvelope)
+    )) {
+        return { status: 'broker_operation_unavailable' };
+    }
     const recheckAdmission = await acquireAccountCredentialSourceTeamAdmissionInTx(tx, { accountId: params.accountId, intent: 'exclusive' });
     const resealingLegacy = params.expectedLegacyCiphertext !== undefined;
     if (params.expectedCredentialRevision === null && !resealingLegacy) {
@@ -1887,6 +1909,9 @@ async function mutateQualifiedConnectedAccountConfigurationForModeInTx(
         params.replacementContentEnvelope,
     )) {
         return { status: "storage_mode_mismatch" };
+    }
+    if (isHappierCloudCredentialDeployment() && !isBrokerSafeConfiguration(params.replacementContentEnvelope)) {
+        return { status: 'broker_operation_unavailable' };
     }
     if (params.replacementContentEnvelope.t === "encrypted") {
         const writes = [{

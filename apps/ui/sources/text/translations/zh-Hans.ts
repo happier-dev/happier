@@ -5755,6 +5755,7 @@ export const zhHans: TranslationStructure = {
       catalogCancelled: "已取消更改已连接账户。准备好后可重试。",
       catalogDefaultsUnavailable: "Happier 无法加载默认的已连接账户。请刷新已连接账户，然后重试此操作。",
       accountSaveUnavailable: "Happier 无法保存或读取账号状态。请检查 Home 连接，刷新此页面并查看账号后再继续。",
+      signInDeviceUnavailable: "此设备无法完成此 Home 的登录。",
       signInLoadFailed: ({ service }: { service: string }) => `无法加载 ${service} 的登录。请重试。`,
     },
     diagnostics: {

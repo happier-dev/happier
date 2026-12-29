@@ -136,11 +136,12 @@ function savedSecretResourceErrorHttpStatus<MissingResourceStatus extends 400 | 
 function savedSecretResourceErrorHttpStatus<MissingResourceStatus extends 400 | 404>(
     error: SavedSecretResourceServiceError,
     missingResourceStatus: MissingResourceStatus,
-): 400 | 403 | 409 | MissingResourceStatus;
+): 400 | 403 | 409 | 503 | MissingResourceStatus;
 function savedSecretResourceErrorHttpStatus(
     error: SavedSecretResourceServiceError,
     missingResourceStatus: 400 | 404,
-): 400 | 403 | 404 | 409 {
+): 400 | 403 | 404 | 409 | 503 {
+    if (error === 'broker_operation_unavailable') return 503;
     if (error === "forbidden" || error === "recipient_mode_unsupported" || error === 'terms_acceptance_required'
         || error === 'team_authentication_required' || error === 'team_authentication_unavailable') return 403;
     if (error === "resource_not_found") return missingResourceStatus;
@@ -162,6 +163,7 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
             403: SavedSecretResourceActionErrorV1Schema,
             404: SavedSecretResourceActionErrorV1Schema,
             500: SavedSecretResourceActionErrorV1Schema,
+            503: SavedSecretResourceActionErrorV1Schema,
         } },
     }, async (request, reply) => {
         try {
@@ -171,6 +173,7 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
                     ...selection, requesterAccountId: request.userId,
                 }), { singleStatementRead: true });
                 if (pin.ok) return reply.send({ resources: [pin.value] });
+                if (pin.error === 'broker_operation_unavailable') return reply.code(503).send({ error: pin.error });
                 const status = pin.error === 'resource_not_found' ? 404 : pin.error === 'hosted_worker_use_not_allowed' ? 403 : 400;
                 return reply.code(status).send({ error: pin.error });
             }
@@ -315,6 +318,7 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
         schema: {
             body: SharedSavedSecretCreateInputV1Schema,
             response: {
+                503: SavedSecretResourceActionErrorV1Schema,
                 200: SharedSavedSecretMutationOutputV1Schema,
                 400: SavedSecretResourceActionErrorV1Schema,
                 403: z.union([PresentUserRequiredResponseSchema, SavedSecretResourceActionErrorV1Schema]),
@@ -361,6 +365,7 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
         schema: {
             body: z.union([AccountSettingsUpgradeInputV1Schema, SharedSavedSecretPromoteInputV1Schema]),
             response: {
+                503: SavedSecretResourceActionErrorV1Schema,
                 200: z.union([SharedSavedSecretPromoteOutputV1Schema, AccountSettingsUpgradeOutputV1Schema]),
                 400: SavedSecretResourceActionErrorV1Schema,
                 403: z.union([PresentUserRequiredResponseSchema, SavedSecretResourceActionErrorV1Schema]),
@@ -465,7 +470,7 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
                 403: z.union([PresentUserRequiredResponseSchema, SavedSecretResourceActionErrorV1Schema, ActionExecuteFailureSchema]),
                 404: SavedSecretResourceActionErrorV1Schema,
                 409: z.union([SavedSecretResourceActionErrorV1Schema, ActionExecuteFailureSchema]),
-                503: ActionExecuteFailureSchema,
+                503: z.union([SavedSecretResourceActionErrorV1Schema, ActionExecuteFailureSchema]),
             },
         },
     }, async (request, reply) => {

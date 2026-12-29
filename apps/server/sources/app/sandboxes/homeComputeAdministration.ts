@@ -1,6 +1,9 @@
 import { INVALID_COMPUTE_PROVIDER_ENTRY } from '@happier-dev/protocol/home/governance';
 import { randomUUID } from 'node:crypto';
 
+import { brokerUnavailable } from '@/app/deployments/privateBroker/runPrivateBrokerOperation';
+import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
+
 import type { HomeComputeMachinesListResultV1, HomeComputeProvidersSetInputV1, HomeComputeReadV1, HomeGovernanceErrorCodeV1, TeamComputeReadV1, TeamComputeProvidersSetInputV1, TeamComputeMachinesListResultV1 } from '@happier-dev/protocol/home/governance';
 import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1 } from '@happier-dev/protocol/home/governance';
@@ -326,6 +329,7 @@ export async function connectHomeComputeProvider<Scope extends ComputeScope = un
     if (denied) return refuse(denied);
     const target = readTarget(input.provider);
     if (!target?.sizes) return refuse('home_compute_provider_not_found');
+    if (isHappierCloudCredentialDeployment()) return { ok: false as const, status: 503 as const, brokerFailure: brokerUnavailable() };
     const checked = await checkKey(input.provider, input, input);
     if (typeof checked === 'string') return refuse(checked);
     return await saveCompute({ ...input, prepareInTx: async (_tx, slots) => {
@@ -341,6 +345,7 @@ export async function replaceHomeComputeProviderKey<Scope extends ComputeScope =
     if (denied) return refuse(denied);
     const entry = await inReadSnapshot(async tx => (await readSlotsInTx(tx, input)).find(slot => slot.id === input.providerId)?.entry);
     if (!entry) return refuse('home_compute_provider_not_found');
+    if (isHappierCloudCredentialDeployment()) return { ok: false as const, status: 503 as const, brokerFailure: brokerUnavailable() };
     const checked = await checkKey(entry.provider, input, input);
     if (typeof checked === 'string') return refuse(checked);
     // One present computer proves access. Only definitive absences indicate another account's key.

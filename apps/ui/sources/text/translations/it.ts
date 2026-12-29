@@ -6184,6 +6184,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       catalogCancelled: "La modifica dell’account connesso è stata annullata. Riprova quando vuoi.",
       catalogDefaultsUnavailable: "Happier non ha potuto caricare gli account connessi predefiniti. Aggiorna gli account connessi e riprova questa azione.",
       accountSaveUnavailable: "Happier non è riuscito a salvare o leggere lo stato dell’account. Controlla la connessione a Home, aggiorna la pagina e verifica l’account prima di continuare.",
+      signInDeviceUnavailable: "Questo dispositivo non può completare questo accesso per questo Home.",
       signInLoadFailed: ({ service }: { service: string }) => `Impossibile caricare l’accesso a ${service}. Riprova.`,
     },
     diagnostics: {

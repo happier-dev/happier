@@ -5701,6 +5701,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             catalogCancelled: "S’ha cancel·lat el canvi del compte connectat. Torna-ho a provar quan vulguis.",
             catalogDefaultsUnavailable: "Happier no ha pogut carregar els comptes connectats predeterminats. Actualitza els comptes connectats i torna a provar aquesta acció.",
             accountSaveUnavailable: "Happier no ha pogut desar o llegir l’estat del compte. Comprova la connexió amb el Home, actualitza la pàgina i revisa el compte abans de continuar.",
+            signInDeviceUnavailable: "Aquest dispositiu no pot completar aquest inici de sessió per a aquest Home.",
             signInLoadFailed: ({ service }: { service: string }) => `No s’ha pogut carregar l’inici de sessió de ${service}. Torna-ho a provar.`,
         },
         diagnostics: {

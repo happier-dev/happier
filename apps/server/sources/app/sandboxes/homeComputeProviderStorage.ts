@@ -4,6 +4,7 @@ import { decryptString, encryptString } from '@/modules/encrypt';
 import type { Tx } from '@/storage/inTx';
 import { storageSql } from '@/storage/storageSql';
 
+import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import { readHomeComputeProviderKeys, readHomeComputeProviders } from './homeComputeSettings';
 
 export const STANDING_COMPUTE_LEASE_STATUSES = ['reserved', 'running', 'hibernated'] as const;
@@ -74,6 +75,7 @@ export function sealTeamComputeProviderKey(teamId: string, id: string, key: stri
 }
 
 export async function openComputeLeaseKeyInTx(tx: Tx, lease: ProviderLease, readHomeEnv: () => Promise<NodeJS.ProcessEnv>, requireTeam = false): Promise<string | null> {
+    if (isHappierCloudCredentialDeployment()) return null;
     const row = lease.teamId === null ? null : await tx.teamComputeProvider.findFirst({
         where: { id: lease.provider, teamId: lease.teamId }, select: { teamId: true, encryptedSecrets: true },
     });

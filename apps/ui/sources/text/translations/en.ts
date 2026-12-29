@@ -5438,6 +5438,7 @@ const enConnectedServices = {
     catalogDefaultsUnavailable: "Happier couldn’t load the default Connected Accounts. Refresh Connected Accounts, then try this action again.",
     accountSaveUnavailable:
       'Happier could not save or read the account state. Check the Home connection, then refresh this page and review the account before continuing.',
+    signInDeviceUnavailable: "This device can't complete this sign-in for this Home.",
     signInLoadFailed: ({ service }: { service: string }) => `Couldn’t load ${service}’s sign-in. Try again.`,
   },
   diagnostics: {

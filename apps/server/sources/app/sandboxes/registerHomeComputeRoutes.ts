@@ -9,6 +9,7 @@ import { TEAM_COMPUTE_ACTION_IDS_V1 } from '@happier-dev/protocol/teams/actionId
 import { TeamErrorCodeV1Schema, teamErrorHttpStatusV1 } from '@happier-dev/protocol/teams';
 import type { HomeDomainActionIdV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { z } from 'zod/mini';
+import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import type { Fastify } from '@/app/api/types';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
@@ -25,11 +26,11 @@ const errors = { 400: HomeGovernanceErrorV1Schema, 403: HomeGovernanceErrorV1Sch
 function computeRoute(app: Fastify, scope: 'home' | 'team') {
     const config = { rateLimit: resolveApiHotEndpointRateLimit(process.env, 'account.settings') };
     const refusalSchema = scope === 'team' ? TeamComputeErrorV1Schema : HomeGovernanceErrorV1Schema;
-    const responses = Object.fromEntries(Object.keys(errors).map(status => [status, refusalSchema]));
+    const responses = Object.fromEntries(Object.keys(errors).map(status => [status, status === '503' ? z.union([refusalSchema, ActionExecuteFailureSchema]) : refusalSchema]));
     return <Input extends z.ZodMiniType, Output extends z.ZodMiniType>(id: HomeDomainActionIdV1, body: Input, result: Output,
         run: (input: z.infer<Input>, caller: Readonly<{ actorAccountId: string; now: Date; signal: AbortSignal; fetch: typeof fetch;
             readSettings: () => Promise<HomeComputeSettingsRead>; authentication: () => Promise<TeamOperationAuthenticationContext> }>) =>
-            Promise<Readonly<{ ok: true; result: z.infer<Output> }> | Readonly<{ ok: false; error: ComputeAdministrationRefusal }>>) => {
+            Promise<Readonly<{ ok: true; result: z.infer<Output> }> | Readonly<{ ok: false; error: ComputeAdministrationRefusal }> | Readonly<{ ok: false; status: 503; brokerFailure: ActionExecuteFailure }>>) => {
         const schema: { body: z.ZodMiniType; response: Record<number, z.ZodMiniType> } = { body, response: { 200: result, ...responses } };
         app.post(homeDomainActionPathForMethod(id, 'POST'), {
             preHandler: [app.authenticate], attachValidation: true, schema, config,
@@ -39,6 +40,7 @@ function computeRoute(app: Fastify, scope: 'home' | 'team') {
             const outcome = await run(request.body as z.infer<Input>, { actorAccountId: request.userId, now: new Date(), signal: new AbortController().signal,
                 fetch: globalThis.fetch, readSettings, authentication: async () => readTeamOperationAuthenticationFromRequest(request, (await readSettings()).env) });
             if (outcome.ok) return reply.send(outcome.result as never);
+            if ('brokerFailure' in outcome) return reply.code(outcome.status).send(outcome.brokerFailure as never);
             const homeCode = HomeGovernanceErrorCodeV1Schema.safeParse(outcome.error);
             const status = homeCode.success ? homeGovernanceErrorHttpStatusV1(homeCode.data) : teamErrorHttpStatusV1(TeamErrorCodeV1Schema.parse(outcome.error));
             return reply.code(status).send({ error: outcome.error } as never);

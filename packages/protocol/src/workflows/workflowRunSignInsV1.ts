@@ -33,13 +33,13 @@ import { readSessionModelRefProviderConnectionId, readSessionModelSelectionProvi
 
 /** Why a connected account could not be lent, as its export owner says it. */
 const refusalSchema = lazyZodSchema(() => z.enum(['connected_account_not_lendable', 'access_only_expiry_unavailable', 'access_only_expired',
-  'connected_service_credential_reconnect_required', 'hosted_worker_use_not_allowed', CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED]));
+  'connected_service_credential_reconnect_required', 'hosted_worker_use_not_allowed', 'broker_operation_unavailable', CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED]));
 
 /** One key of a named Provider connection, or why the Run goes without it. `label` is the key's own name. */
 export const RunProviderKeyV1Schema = lazyZodSchema(() => z.strictObject({
   ref: z.string().check(z.minLength(1)),
   content: z.union([z.strictObject({ value: z.string().check(z.minLength(1)) }),
-    z.strictObject({ refusal: z.enum(['hosted_worker_use_not_allowed', 'provider_secret_unavailable']), label: z.optional(z.string()) })]),
+    z.strictObject({ refusal: z.enum(['hosted_worker_use_not_allowed', 'provider_secret_unavailable', 'broker_operation_unavailable']), label: z.optional(z.string()) })]),
 }));
 export type RunProviderKeyV1 = z.infer<typeof RunProviderKeyV1Schema>;
 

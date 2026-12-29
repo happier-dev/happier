@@ -721,8 +721,32 @@ describe("Saved Secret material route (SQLite integration)", () => {
         }
     });
 
-    it('lets only the person allow one encrypted key, on a Home that requires encryption too, and keeps the copy sealed until the next save', async () => {
-        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'required_e2ee' });
+    it.each(['https://home.example.test', 'https://api.happier.dev', 'https://api-alpha.happier.dev'])(
+        'admits a Home-managed key only in its supported custody at %s', async url => {
+            harness.resetEnv({ HAPPIER_CANONICAL_SERVER_URL: url });
+            const owner = await db.account.create({ data: { publicKey: `saved-key-${url}`, encryptionMode: 'plain' } });
+            const resourceId = 'resource_plain_custody';
+            const app = createAuthenticatedTestApp();
+            registerSavedSecretResourceRoutes(app);
+            try {
+                const response = await app.inject({ method: 'POST',
+                    url: homeDomainActionPathForMethod('secrets.shared.create', 'POST'),
+                    headers: { 'x-test-user-id': owner.id },
+                    payload: { resourceId, displayName: 'Test key', kind: 'apiKey', encryptionMode: 'plain',
+                        storedContent: { t: 'plain', v: { v: 1, name: 'Test key', kind: 'apiKey', value: 'synthetic-key' } } },
+                });
+                if (url === 'https://home.example.test') expect(response.statusCode, response.body).toBe(200);
+                else {
+                    expect.soft([response.statusCode, response.json()]).toEqual([503, { error: 'broker_operation_unavailable' }]);
+                    expect(await db.savedSecretResource.findUnique({ where: { id: resourceId } })).toBeNull();
+                }
+            } finally { await app.close(); }
+        },
+    );
+
+    it.each(['https://home.example.test', 'https://api.happier.dev', 'https://api-alpha.happier.dev'])(
+        'settles consent for an encrypted key at %s', async url => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'required_e2ee', HAPPIER_CANONICAL_SERVER_URL: url });
         const owner = await createSavedSecretWriteRecipient(124);
         const resourceId = 'resource_home_copy', value = 'home-copy-fixture-sentinel';
         const seal = (allowHomeUse?: boolean) => sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey: SAVED_SECRET_FIXTURE_DATA_KEY,
@@ -752,7 +776,14 @@ describe("Saved Secret material route (SQLite integration)", () => {
                 'x-test-api-token-principal-id': 'principal', 'x-test-api-token-credential-id': 'credential' })).statusCode).toBe(403);
             expect(await readPin()).toMatchObject({ ok: false });
 
+            const before = await readColumn();
             const allowed = await save(1, { storedContent: seal(true) });
+            if (url !== 'https://home.example.test') {
+                expect.soft([allowed.statusCode, allowed.json()]).toEqual([503, { error: 'broker_operation_unavailable' }]);
+                expect(await readColumn()).toBe(before);
+                expect(await readPin()).toMatchObject({ ok: false });
+                return;
+            }
             expect(allowed.statusCode, allowed.body).toBe(200);
             const column = await readColumn();
             for (const text of [value, Buffer.from(value).toString('base64').slice(0, 24), 'homeCopy']) expect(column).not.toContain(text);

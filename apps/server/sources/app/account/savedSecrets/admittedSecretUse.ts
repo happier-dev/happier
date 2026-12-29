@@ -117,13 +117,14 @@ export async function mintHomeCloudModelListSecretUseInTx(tx: Tx, input: Readonl
     ref: QualifiedConnectedAccountRef;
     accountEncryptionMode: 'plain' | 'e2ee';
 }>): Promise<Readonly<{ ok: true; value: AdmittedHomeCloudSecretUse }>
-    | Readonly<{ ok: false; error: 'cloud_credential_missing' }>> {
+    | Readonly<{ ok: false; error: 'cloud_credential_missing' | 'broker_operation_unavailable' }>> {
     const { readOwnedHomeCloudCredentialSelectionInTx } = await import('./savedSecretResourceService');
     const { requesterAccountId, requestId, ref, accountEncryptionMode } = input;
     const selection = await readOwnedHomeCloudCredentialSelectionInTx(tx, {
         ownerAccountId: requesterAccountId, ref, accountEncryptionMode,
     });
     if (!selection) return { ok: false, error: 'cloud_credential_missing' };
+    if ('error' in selection) return { ok: false, error: selection.error };
     return { ok: true, value: Object.freeze({
         [ADMITTED_SECRET_USE_BRAND]: true as const,
         domainOwner: 'home_cloud_session',

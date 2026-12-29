@@ -4,6 +4,7 @@ import type { VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/tea
 import type { AutomationArmingGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { recordHomeAdministrationEventInTx } from '@/app/home/audit/homeAdministrationEvents';
 import { type ManagedResourceDependencyV1, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
+import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import { isAdmittedSecretUse, type AdmittedSecretUse, type AdmittedDeploymentTargetCheckSecretUse, type AdmittedHomeCloudSecretUse } from './admittedSecretUse';
 import { formatSharedSavedSecretRefV1, SHARED_SAVED_SECRET_REF_V1_PREFIX } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { isSessionEncryptionModeAllowedByStoragePolicy } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
@@ -780,6 +781,7 @@ async function upsertSavedSecretResourceKeyEnvelopesInTx(
 
 export type SavedSecretResourceServiceError =
     | "terms_acceptance_required"
+    | "broker_operation_unavailable"
     | "invalid_resource"
     | "resource_not_found"
     | "forbidden"
@@ -1179,11 +1181,12 @@ export async function listHostedCredentialResourcesInTx(tx: Tx, input: Extract<S
 export async function readOwnedHomeCloudCredentialSecretValuesInTx(tx: Tx, input: Readonly<{
     ownerAccountId: string;
     references: readonly string[];
-}>): Promise<ReadonlyMap<string, string>> {
+}>): Promise<ReadonlyMap<string, string> | Readonly<{ error: 'broker_operation_unavailable' }>> {
     const ids = [...new Set(input.references.flatMap(reference => {
         const parsed = parseSavedSecretRefV1(reference);
         return parsed?.kind === 'shared_resource' ? [parsed.resourceId] : [];
     }))];
+    if (ids.length > 0 && isHappierCloudCredentialDeployment()) return { error: 'broker_operation_unavailable' };
     const values = new Map<string, string>();
     for (const resourceIds of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 3 })) {
         const rows = await tx.savedSecretResource.findMany({
@@ -1384,7 +1387,10 @@ export async function readOwnedHomeCloudBrokerCredentialConsentInTx(tx: Tx, inpu
 
 export async function readOwnedHomeCloudCredentialSelectionInTx(tx: Tx, input: OwnedHomeCloudCredentialLookup & Readonly<{
     accountEncryptionMode?: 'plain' | 'e2ee';
-}>) {
+}>): Promise<Omit<NonNullable<Awaited<ReturnType<typeof readOwnedHomeCloudCredentialOptionsInTx>>['selection']>, 'copyRevision'>
+    | { error: 'broker_operation_unavailable' }
+    | null> {
+    if (isHappierCloudCredentialDeployment()) return { error: 'broker_operation_unavailable' };
     const { selection } = await readOwnedHomeCloudCredentialOptionsInTx(tx, input);
     if (!selection) return null;
     const { copyRevision, ...pin } = selection;
@@ -1643,6 +1649,7 @@ export async function admitSavedSecretDisclosureInTx(tx: Tx, input: Readonly<{
 
 type HostedWorkerSavedSecretError =
     | 'invalid_usage_context'
+    | 'broker_operation_unavailable'
     | 'admission_expired'
     | 'binding_not_found'
     | 'resource_not_found'
@@ -1823,7 +1830,7 @@ async function readPlainWakeConnectedAccountInTx(
     });
     // Only an account that is no longer connected is missing; every other failure may pass.
     if (!opened.ok) return { ok: false, error: opened.error === 'secret_requires_home_managed_storage'
-        || opened.error === 'cloud_credential_missing' ? opened.error : 'cloud_credential_unavailable' };
+        || opened.error === 'cloud_credential_missing' || opened.error === 'broker_operation_unavailable' ? opened.error : 'cloud_credential_unavailable' };
     return { ok: true, value: { resourceId, revision, ownerAccountId, kind: 'token', ...opened.value } };
 }
 
@@ -1902,8 +1909,9 @@ export async function admitHostedDeploymentCredentialPinInTx(tx: Tx, requesterAc
     }
     const entryDigest = readBrokerHostedDeploymentEntryDigest(row);
     if (entryDigest) return { custody: 'broker' as const, entryDigest };
-    return readHostedWorkerConsentedValue(row, { service: 'always_on', purpose: 'api_deploy' }).ok
-        ? { custody: 'home' as const } : null;
+    const admitted = readHostedWorkerConsentedValue(row, { service: 'always_on', purpose: 'api_deploy' });
+    if (admitted.ok) return { custody: 'home' as const };
+    return admitted.error === 'broker_operation_unavailable' ? { ok: false as const, error: admitted.error } : null;
 }
 
 type DeploymentTargetCheckSavedSecret =
@@ -2057,6 +2065,7 @@ function readHostedWorkerConsentedContent(
     const [use, otherUse] = uses;
     const isOwnStart = use !== undefined && !otherUse && isHomeCloudSessionConsent(use);
     if (isOwnStart && row.encryptionMode === 'e2ee') {
+        if (isHappierCloudCredentialDeployment()) return { ok: false as const, error: 'broker_operation_unavailable' as const };
         const copy = readHomeCopy(row);
         return copy ? { ok: true as const, value: { v: 1 as const, value: copy.value } }
             : { ok: false as const, error: 'hosted_worker_use_not_allowed' as const };
@@ -2066,6 +2075,7 @@ function readHostedWorkerConsentedContent(
         return { ok: false as const, error: 'secret_requires_home_managed_storage' as const };
     }
     if (stored.v.v !== 1 && stored.v.v !== 3) return { ok: false as const, error: 'external_secret_unsupported' as const };
+    if (refusesHomeReadableSavedSecret(stored)) return { ok: false as const, error: 'broker_operation_unavailable' as const };
     // The Home keeps this key itself already, so its owner's own start uses it as it is.
     if (isOwnStart && stored.v.v === 1) return { ok: true as const, value: stored.v };
     const allowedUses = stored.v.v === 1 ? uses : uses.filter(use => use.purpose !== 'data_view_query');
@@ -2136,6 +2146,10 @@ async function readConsentedHostedWorkerSavedSecretInTx(
         if (!renewed) {
             emitHostedWorkerSecretAudit(use, { outcome: 'cloud_credential_missing' });
             return { ok: false, error: 'cloud_credential_missing' };
+        }
+        if ('error' in renewed) {
+            emitHostedWorkerSecretAudit(use, { outcome: renewed.error });
+            return { ok: false, error: renewed.error };
         }
         if (row?.id !== renewed.resourceId) row = await readRow(renewed.resourceId);
         expectedRevision = renewed.revision;
@@ -2387,6 +2401,12 @@ function hostedWorkerConsents(content: SavedSecretResourceStoredContentV1) {
         ? content.v.hostedWorkerConsents ?? [] : [];
 }
 
+function refusesHomeReadableSavedSecret(content: SavedSecretResourceStoredContentV1, env?: NodeJS.ProcessEnv): boolean {
+    const homeReadable = content.t === 'encrypted' ? Boolean(content.homeCopy)
+        : content.v.v === 1 || (content.v.v === 3 && Boolean(content.v.cloudSessionCredential));
+    return homeReadable && isHappierCloudCredentialDeployment(env);
+}
+
 async function admitHostedWorkerConsentWriteInTx(tx: Tx, input: Readonly<{
     accountId: string;
     resourceId: string;
@@ -2434,6 +2454,7 @@ async function admitHostedWorkerConsentWriteInTx(tx: Tx, input: Readonly<{
         const revision = await readHomeCloudCredentialCopyBasisInTx(tx, { ownerAccountId: input.accountId, ref });
         if (copy.credentialRevision !== revision) return 'resource_changed';
     }
+    if (refusesHomeReadableSavedSecret(next, input.env)) return 'broker_operation_unavailable';
     if (ref && (!previousRef || !sameQualifiedConnectedAccountRef(previousRef, ref))) {
         const { selections } = await readOwnedHomeCloudCredentialOptionsInTx(tx, { ownerAccountId: input.accountId, ref });
         if (selections.some(selection => selection.resourceId !== input.resourceId)) return 'resource_changed';
@@ -3112,6 +3133,9 @@ async function readSavedSecretUpdateInTx(
     if (withdrawalRefusal) return { ok: false as const, error: withdrawalRefusal };
     // The admitted Account migration re-seals the same value in either direction.
     // Public mode conversion or replacement cannot supply this internal transition authority.
+    if (transition && refusesHomeReadableSavedSecret(storedContent)) {
+        return { ok: false as const, error: 'broker_operation_unavailable' as const };
+    }
     if (!transition) {
         const backupRefusal = await readSavedSecretBackupReplacementRefusalInTx(tx, input);
         if (backupRefusal) return backupRefusal;
@@ -3224,7 +3248,7 @@ export async function migrateSavedSecretResourcesForAccountModeInTx(tx: Tx, inpu
     ownerContentPublicKeyFingerprint: string | null;
     targetRecipient?: VerifiedOtherResourceRecipientV1;
     directive: AccountEncryptionMigrateSavedSecretResourcesDirectiveV1 | undefined;
-}>): Promise<Readonly<{ status: "applied" | "migration_incomplete" | "invalid_content" }>> {
+}>): Promise<Readonly<{ status: "applied" | "migration_incomplete" | "invalid_content" | "broker_operation_unavailable" }>> {
     const owned = await tx.savedSecretResource.findMany({
         where: {
             ownerAccountId: input.accountId,
@@ -3275,7 +3299,10 @@ export async function migrateSavedSecretResourcesForAccountModeInTx(tx: Tx, inpu
                 recipientsById,
             },
         });
-        if (!result.ok) return { status: result.error === "resource_changed" ? "migration_incomplete" : "invalid_content" };
+        if (!result.ok) {
+            if (result.error === "broker_operation_unavailable") return { status: result.error };
+            return { status: result.error === "resource_changed" ? "migration_incomplete" : "invalid_content" };
+        }
     }
     await tx.savedSecretResource.updateMany({
         where: { ownerAccountId: input.accountId, encryptionMode: 'e2ee', displayName: { not: '' } },

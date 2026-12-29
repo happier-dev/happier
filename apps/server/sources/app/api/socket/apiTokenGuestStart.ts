@@ -25,6 +25,7 @@ import { readProviderConnectionsRowInTx } from '@/app/account/providers/connecti
 import { admitHeadlessAction } from '@/app/api/routes/actions/headlessActionAdmission';
 import { readAutomationActionIndex } from '@/app/automations/automationSharedWorkflowSummaries';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
+import { brokerUnavailable } from '@/app/deployments/privateBroker/runPrivateBrokerOperation';
 import { openStartConnectedAccountInTx, openStartSavedSecretsInTx } from '@/app/session/secretGrants/apiTokenStartSecrets';
 import { db } from '@/storage/db';
 import { inReadSnapshot } from '@/storage/inTx';
@@ -97,7 +98,9 @@ export async function admitApiTokenGuestStart(input: Readonly<{
         const startSavedSecrets: NonNullable<ApiTokenStartChoices['startSavedSecrets']> = [];
         for (const { name, credential: { resourceId, resourceRevision } } of secrets ?? []) {
             const selected = { resourceId, resourceRevision };
-            if (!await openStartSavedSecretsInTx(tx, principal.accountId, [selected])) return savedSecretUnavailable(name);
+            const opened = await openStartSavedSecretsInTx(tx, principal.accountId, [selected]);
+            if (!opened) return savedSecretUnavailable(name);
+            if ('error' in opened) return { ...brokerUnavailable(), effectAttempted: false };
             if (!startSavedSecrets.some(secret => secret.resourceId === resourceId)) startSavedSecrets.push(selected);
         }
         if (providerId && model) {
@@ -136,7 +139,10 @@ export async function admitApiTokenGuestStart(input: Readonly<{
                 const rows = await tx.savedSecretResource.findMany({ where: { ownerAccountId: principal.accountId, id: { in: [...ids] } },
                     select: { id: true, revision: true } });
                 const named = rows.map(({ id, revision }) => ({ resourceId: id, resourceRevision: revision }));
-                if (named.length !== ids.size || !await openStartSavedSecretsInTx(tx, principal.accountId, named)) return providerSecretUnavailable();
+                if (named.length !== ids.size) return providerSecretUnavailable();
+                const opened = await openStartSavedSecretsInTx(tx, principal.accountId, named);
+                if (!opened) return providerSecretUnavailable();
+                if ('error' in opened) return { ...brokerUnavailable(), effectAttempted: false };
                 startSavedSecrets.push(...named);
             }
         }
@@ -144,6 +150,7 @@ export async function admitApiTokenGuestStart(input: Readonly<{
         for (const { credential: { service, accountId } } of connected) {
             const ref = { service, accountId };
             const selected = await openStartConnectedAccountInTx(tx, { accountId: principal.accountId, machineId, requestId, ref });
+            if (!selected.ok && selected.error === 'broker_operation_unavailable') return { ...brokerUnavailable(), effectAttempted: false };
             if (!selected.ok) return { ok: false as const, errorCode: selected.error, effectAttempted: false,
                 error: selected.error === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED ? CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE : CONNECTED_START_UNAVAILABLE };
             startConnectedAccounts.push({ ref, credentialRevision: selected.credentialRevision });

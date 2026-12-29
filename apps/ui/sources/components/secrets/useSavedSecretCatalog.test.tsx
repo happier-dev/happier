@@ -708,6 +708,82 @@ describe('useSavedSecretCatalog resource authority', () => {
             alert.mockRestore();
         }
     });
+    it.each([
+        { serverUrl: 'https://own.example.test', canAllow: true },
+        { serverUrl: 'https://api.happier.dev', canAllow: false },
+        { serverUrl: 'https://api-alpha.happier.dev', canAllow: false },
+    ])('only sends a readable key when allowing an own Home ($serverUrl)', async ({ serverUrl, canAllow }) => {
+        const sentBodies: string[] = [];
+        home = await createSecretSettingsTestHarness({
+            serverUrl, mode: 'e2ee',
+            settings: settingsParse({ actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
+                approvalWaivedSurfaces: { 'secrets.shared.update': ['ui'] } }) }),
+            handleRequest: async (_path, init) => {
+                if (init?.body != null) sentBodies.push(String(init.body));
+                return null;
+            },
+        });
+        const resourceId = 'resource-a';
+        await home.addOwnerResource('e2ee', resourceId);
+        const { changeHomeKeyUse } = await import('./homeKeyUse');
+        const result = await changeHomeKeyUse(home.scope, resourceId, 'allow');
+        expect.soft(result).toBe(canAllow);
+        if (canAllow) {
+            expect(home.updates[0]?.storedContent).toMatchObject({ t: 'encrypted', homeCopy: { value: 'shared-value' } });
+            expect(sentBodies.join('\n')).toContain('shared-value');
+        } else {
+            expect(sentBodies.join('\n')).not.toContain('shared-value');
+            expect(home.updates).toHaveLength(0);
+        }
+    });
+    it.each([
+        { serverUrl: 'https://own.example.test', canAllow: true },
+        { serverUrl: 'https://api.happier.dev', canAllow: false },
+        { serverUrl: 'https://api-alpha.happier.dev', canAllow: false },
+    ])('only sends a readable connected key when allowing an own Home ($serverUrl)', async ({ serverUrl, canAllow }) => {
+        const { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceActionsV1');
+        const { QualifiedConnectedAccountCredentialSnapshotV4Schema } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountsV4');
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
+        const { useHomeCloudConsent } = await import('@/components/settings/connectedServices/account/useHomeCloudConsent');
+        const ref = { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId: 'picked-cloud-account' };
+        const value = 'connected-key-only-this-device-can-open';
+        let snapshot: unknown;
+        const bodies: string[] = [];
+        home = await createSecretSettingsTestHarness({
+            serverUrl, mode: 'e2ee',
+            handleRequest: async (path, init) => {
+                if (init?.body != null) bodies.push(String(init.body));
+                if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.hostedCredentials.list']) {
+                    return Response.json({ resources: [] });
+                }
+                if (path.split('?')[0] === '/v4/connect/qualified/credential') return Response.json(snapshot);
+                return null;
+            },
+        });
+        const scope = home.scope;
+        const context = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+        try {
+            snapshot = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+                ref, content: await createUiConnectedAccountContent(context).seal('credential', 'e2ee', { v: 1, values: { apiKey: value } }),
+                authenticationModeId: 'api-key', revisionSemantics: 'revisioned', credentialRevision: 'csr_test_cloud_key_revision',
+                configurationRevision: null, metadata: { kind: 'token' },
+            });
+        } finally {
+            context.dispose();
+        }
+        const hook = await renderHook(() => useHomeCloudConsent(scope, ref, 'start'));
+        await vi.waitFor(() => expect(hook.getCurrent().canGrant).toBe(true));
+        await act(async () => { await hook.getCurrent().change('grant'); });
+        if (canAllow) {
+            expect(home.creations).toHaveLength(1);
+            expect(bodies.some(body => body.includes(value))).toBe(true);
+        } else {
+            expect.soft(bodies.some(body => body.includes(value))).toBe(false);
+            expect(home.creations).toHaveLength(0);
+        }
+    });
+
     it('keeps private resource selection and personal Actions available while Teams sharing is disabled', async () => {
         home = await createSecretSettingsTestHarness({ sharedEnabled: false, settings: settingsParse({ secrets: [] }) });
         const { entry } = await home.addOwnerResource();

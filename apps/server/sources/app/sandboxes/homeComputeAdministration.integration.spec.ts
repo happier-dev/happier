@@ -540,6 +540,23 @@ it('shows Access when the Home only has base limits, and keeps its values when p
     expect(await home.read()).toMatchObject({ plansDecide: true, access: { machinesAtOncePerPerson: 1 } });
 }, 60_000);
 
+it.each(['https://api.happier.dev', 'https://api-alpha.happier.dev'])(
+    'reports unavailable provider custody at %s without changing compute settings', async url => {
+        const home = await openHome();
+        expect((await home.connect()).status).toBe(200);
+        const before = await home.read();
+        const providerId = before.providers[0]!.entry.id;
+        vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', url);
+        const replace = await home.owner.post('/v1/home/compute/providers/key/replace', {
+            providerId, key: 'next_e2b_key', expectedRevision: before.revision,
+        });
+        expect.soft(replace).toMatchObject({ status: 503, body: { errorCode: 'broker_operation_unavailable' } });
+        expect.soft(await home.connect()).toMatchObject({ status: 503, body: { errorCode: 'broker_operation_unavailable' } });
+        const after = await home.read();
+        expect(after.revision).toBe(before.revision);
+        expect(after.providers.map(slot => slot.entry.id)).toEqual([providerId]);
+    }, 60_000);
+
 it('connects a provider with a key the provider accepts, and never shows the key again', async () => {
     const home = await openHome();
     expect((await home.read()).choices).toContainEqual({ provider: e2b, name: 'E2B', service: { pluginId: e2b.pluginId, localId: 'e2b-account' } });

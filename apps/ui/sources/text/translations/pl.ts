@@ -5833,6 +5833,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       catalogCancelled: "Zmiana połączonego konta została anulowana. Spróbuj ponownie, gdy będziesz gotowy.",
       catalogDefaultsUnavailable: "Happier nie mógł wczytać domyślnych połączonych kont. Odśwież połączone konta, a następnie ponów tę czynność.",
       accountSaveUnavailable: "Happier nie mógł zapisać ani odczytać stanu konta. Sprawdź połączenie z Home, odśwież stronę i przejrzyj konto, zanim przejdziesz dalej.",
+      signInDeviceUnavailable: "To urządzenie nie może dokończyć logowania dla tego Home.",
       signInLoadFailed: ({ service }: { service: string }) => `Nie udało się wczytać logowania do ${service}. Spróbuj ponownie.`,
     },
     diagnostics: {

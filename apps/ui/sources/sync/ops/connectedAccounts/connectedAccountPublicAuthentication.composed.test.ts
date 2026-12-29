@@ -1122,9 +1122,29 @@ it.each([
 const manualProviderInventory = new Map(await Promise.all(manualProviders.map(async provider =>
     [provider, await prepareManualProviderInventory(provider)] as const)));
 
+const cloudAuthenticationHomes = ['https://api.happier.dev', 'https://api-alpha.happier.dev'].flatMap(url =>
+    [false, true].map(pinned => ({ url, pinned })));
+type CloudAuthenticationHome = (typeof cloudAuthenticationHomes)[number];
+
+async function installCloudAuthenticationPin(homeId: string, cloud: CloudAuthenticationHome) {
+    const appConfig = await import('@/sync/runtime/appConfig');
+    const config = appConfig.loadAppConfig();
+    const pin = cloud.pinned ? {
+        v: 1 as const, homeId, homeOrigin: cloud.url, brokerId: 'fixture-broker',
+        callbackUrl: 'https://broker.test/v1/broker/oauth/callback',
+        appCallbackUrl: 'https://app.test/oauth/connected-account/callback',
+        proofLifetimeMs: 55_000,
+        wrappingKey: { keyId: 'fixture-key', publicKey: encodeBase64(
+            (await (await import('@happier-dev/protocol/crypto/xWingDraft11'))
+                .createXWingDraft11Recipient(new Uint8Array(32).fill(42))).publicKey, 'base64url') },
+    } : undefined;
+    vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ ...config, happierCloudBrokerPin: pin });
+}
+
 async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConfiguration = false,
     provider: 'example' | 'vercel' | 'claude' | 'claude-oauth' | ManualProvider = 'example', discoverVercel = false,
-    remove?: 'unused' | 'unreadable-presets', browserAnthropic = false) {
+    remove?: 'unused' | 'unreadable-presets',
+    { browserAnthropic = false, cloud }: { browserAnthropic?: boolean; cloud?: CloudAuthenticationHome } = {}) {
     const actualProvider = provider in manualProviderFixtures ? manualProviderFixtures[provider as ManualProvider] : null;
     const probe = actualProvider && 'probe' in actualProvider ? actualProvider.probe : null;
     const storesOnConnection = actualProvider && 'custody' in actualProvider;
@@ -1156,8 +1176,9 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
     const recoverySecret = new Uint8Array(32).fill(37);
     const credentials = { token: createAccountTokenForTests(accountId),
         ...(mode === 'e2ee' ? { secret: encodeBase64(recoverySecret, 'base64url') } : {}) };
-    const url = `https://${accountId}.test`;
+    const url = cloud?.url ?? `https://${accountId}.test`;
     const homeId = remove ? 'srv_public_auth_vercel_remove' : `srv_${accountId.replaceAll('-', '_')}`;
+    if (cloud) await installCloudAuthenticationPin(homeId, cloud);
     const { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusResponseV1Schema } =
         await import('@happier-dev/protocol/crypto/privateLabelRecipientCensusV1');
     const recipient = mode === 'e2ee'
@@ -1562,8 +1583,11 @@ async function runPublicManualJourney(mode: 'plain' | 'e2ee', requireAccountConf
 it.each(manualProviders)('connects %s through its packaged validator with no Machine', async provider =>
     runPublicManualJourney('plain', false, provider));
 
+it.each(cloudAuthenticationHomes)('connects an encrypted OpenAI API key on $url (Broker pinned: $pinned)',
+    async cloud => runPublicManualJourney('e2ee', false, 'OpenAI', false, undefined, { cloud }));
+
 it('returns the typed native or Machine requirement for Anthropic on web before staging a key', async () =>
-    runPublicManualJourney('plain', false, 'Anthropic', false, undefined, true));
+    runPublicManualJourney('plain', false, 'Anthropic', false, undefined, { browserAnthropic: true }));
 
 it.each(['plain', 'e2ee'] as const)('activates the public author example and promotes its manual secret through fresh no-Machine Actions (%s)',
     async mode => runPublicManualJourney(mode));
@@ -1587,12 +1611,13 @@ it.each(['plain', 'e2ee'] as const)('refuses actual Claude browser OAuth without
     async mode => runPublicManualJourney(mode, false, 'claude-oauth'));
 
 it.each([
-    { mode: 'plain', surface: 'ui', askEachPoll: false },
-    { mode: 'e2ee', surface: 'ui', askEachPoll: false },
-    { mode: 'e2ee', surface: 'agent', askEachPoll: false },
-    { mode: 'plain', surface: 'agent', askEachPoll: true },
+    { mode: 'plain', surface: 'ui', askEachPoll: false, cloud: null },
+    { mode: 'e2ee', surface: 'ui', askEachPoll: false, cloud: null },
+    { mode: 'e2ee', surface: 'agent', askEachPoll: false, cloud: null },
+    { mode: 'plain', surface: 'agent', askEachPoll: true, cloud: null },
+    ...cloudAuthenticationHomes.map(cloud => ({ mode: 'e2ee' as const, surface: 'ui' as const, askEachPoll: false, cloud })),
 ] as const)(
-    'restores the device Account registration and refreshes quota with its stored credential ($mode, $surface, Ask chosen for each check: $askEachPoll)', async ({ mode, surface, askEachPoll }) => {
+    'restores the device Account registration and refreshes quota with its stored credential ($mode, $surface, Ask chosen for each check: $askEachPoll, Cloud: $cloud)', async ({ mode, surface, askEachPoll, cloud }) => {
     const service = inventories.device;
     const { DEVICE_AUTHENTICATION_VENDOR_ORIGIN } = await import('@/dev/testkit/fixtures/connectedAccountDeviceAuthentication');
     const { QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema,
@@ -1608,8 +1633,9 @@ it.each([
     const recoverySecret = new Uint8Array(32).fill(41);
     const credentials = { token: createAccountTokenForTests(accountId),
         ...(mode === 'e2ee' ? { secret: encodeBase64(recoverySecret, 'base64url') } : {}) };
-    const url = `https://generic-device-${mode}.test`;
+    const url = cloud?.url ?? `https://generic-device-${mode}.test`;
     const homeId = `srv_generic_device_${mode}`;
+    if (cloud) await installCloudAuthenticationPin(homeId, cloud);
     const serverId = await homes.addHome({ name: 'Generic device', serverUrl: url, serverIdentityId: homeId,
         accountId, credentials, accountEncryptionMode: mode });
     const { createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');

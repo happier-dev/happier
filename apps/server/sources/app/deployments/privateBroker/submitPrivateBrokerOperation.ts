@@ -25,6 +25,7 @@ import { PRIVATE_WEBHOOK_CREDENTIAL_PATH_V1, PRIVATE_WEBHOOK_VERIFICATION_PATH_V
     from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { PRIVATE_BROKER_GSC_EFFECT_PATH } from '@happier-dev/protocol/growth/privateGscOAuth';
 import { PRIVATE_BROKER_GSC_RUN_PATH } from '@/app/growth/privateGscScheduledContract';
+import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import type { DeploymentCredentialCustodyV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
@@ -36,7 +37,9 @@ export function readPrivateDeploymentBrokerOrigin(env: NodeJS.ProcessEnv = proce
 }
 
 export function readDeploymentCredentialCustody(): DeploymentCredentialCustodyV1 {
-    return readServerConfig(process.env, SERVER_CONFIG.HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY);
+    return isHappierCloudCredentialDeployment()
+        ? 'broker'
+        : readServerConfig(process.env, SERVER_CONFIG.HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY);
 }
 
 const unavailable = { ok: false, errorCode: 'broker_operation_unavailable', error: 'broker_operation_unavailable' } as const;

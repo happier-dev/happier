@@ -3111,9 +3111,13 @@ describe('hosted deployment admission', () => {
         });
     });
 
-    it('retains legacy Home inspection and link reads while refusing a provider mutation on a Broker Home', async () => {
-        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.invalid');
-        vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', 'broker');
+    it.each([
+        { url: 'https://own.example.test', configured: true },
+        { url: 'https://api.happier.dev', configured: false },
+        { url: 'https://api-alpha.happier.dev', configured: false },
+    ])('settles a hosted deployment request on $url', async ({ url, configured }) => {
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', configured ? 'https://private-broker.invalid' : undefined);
+        vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', configured ? 'broker' : undefined);
         await withHostedDeploymentFixture(async ({ source, credential, provider, post, prepare }) => {
             vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url, init) => {
                 const path = new URL(String(url)).pathname;
@@ -3135,13 +3139,39 @@ describe('hosted deployment admission', () => {
             const again = await post(DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, { ...request, environmentId: input.environmentId });
             expect(again.statusCode, again.body).toBe(200);
             expect(again.json()).toMatchObject({ kind: 'alreadyLinked', association: { targetLinkId: input.targetLinkId } });
+            vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', url);
             const submitted = await post(`${path}/deploy`, input);
             expect(submitted.statusCode, submitted.body).toBe(503);
             expect(submitted.json()).toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
+            expect(await db.deployment.count({ where: { environmentId: input.environmentId } })).toBe(0);
             expect(provider).not.toHaveBeenCalled();
             expect(await db.machine.count()).toBe(0);
         });
     });
+
+    it.each(['https://home.example.test', 'https://api.happier.dev', 'https://api-alpha.happier.dev'])(
+        'admits a deployment link to a retained Home key according to custody at %s', async url => {
+            await withHostedDeploymentFixture(async ({ account, credential, linkTarget }) => {
+                vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', url);
+                const { env, linked } = await linkTarget({ pluginId, sourceMethod: 'gitIntegration', prepared: {
+                    sourceMethod: 'gitIntegration',
+                    credentialPrincipal: { kind: 'account', accountId: account.id,
+                        purpose: { consumer: { pluginId, localId: 'targets-inspect-v1' }, purpose: 'deploy.manage' },
+                        target: { kind: 'hosted', hostedCredential: credential } },
+                    providerIdentity: { providerAccountId: 'team_exact', providerResourceId: 'prj_exact', providerEnvironment: 'production' },
+                    providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+                    repositoryAccess: { status: 'ready', repository: gitRepository },
+                    preparedNative: { projectName: 'fixture', gitSource: { type: 'github', repoId: '123' } },
+                } });
+                if (url === 'https://home.example.test') {
+                    expect(linked.statusCode, linked.body).toBe(200);
+                } else {
+                    expect(linked.statusCode, linked.body).toBe(503);
+                    expect(linked.json()).toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
+                    expect(await db.deploymentTargetLink.count({ where: { environmentId: env.environmentId } })).toBe(0);
+                }
+            });
+        });
 
     it('requires installed proof for a broker-backed deploy and rollback even when Home owns the target link', async () => {
         vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.invalid');

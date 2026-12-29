@@ -3960,6 +3960,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             catalogCancelled: "已取消變更已連接帳戶。準備好後可重試。",
             catalogDefaultsUnavailable: "Happier 無法載入預設的已連接帳戶。請重新整理已連接帳戶，然後重試此操作。",
             accountSaveUnavailable: "Happier 無法儲存或讀取帳號狀態。請檢查 Home 連線，重新整理此頁面並查看帳號後再繼續。",
+            signInDeviceUnavailable: "這部裝置無法完成此 Home 的登入。",
             signInLoadFailed: ({ service }: { service: string }) => `無法載入 ${service} 的登入。請再試一次。`,
         },
         diagnostics: {

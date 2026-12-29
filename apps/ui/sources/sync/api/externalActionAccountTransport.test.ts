@@ -361,7 +361,10 @@ it('uses current Broker consent before dispatching Cloud Start, Send and Models 
         revisionSemantics: 'revisioned', credentialRevision: brokerCredentialRevision, configurationRevision: null,
         metadata: { kind: 'oauth', secretLocation: 'broker' }, content: await persistence.content.seal('credential', undefined, kept),
     } });
-    expect(await bindUiBrokerAccount(captured, undefined, pin)?.persistence.readBrokerCredential(ref)).toMatchObject({ entryDigest });
+    const custody = bindUiBrokerAccount(captured, undefined, pin);
+    expect(custody.kind).toBe('bound');
+    if (custody.kind !== 'bound') throw new Error('Expected the installed Broker pin to bind');
+    expect(await custody.broker.persistence.readBrokerCredential(ref)).toMatchObject({ entryDigest });
     const selection = {
         agentTarget: { kind: 'agent' as const, identity: { pluginId: ref.service.pluginId, localId: 'cursor' } },
         connectedServices: { v: 2 as const, bindingsByServiceId: {

@@ -140,7 +140,8 @@ async function ready(source: { accountId: string; machineId: string; installatio
     expect(ack).toHaveBeenLastCalledWith({ ok: true });
 }
 
-it('uses the offline threshold and starts one repair across replicas; an authenticated same-boot return settles a silent service recovery', async () => {
+it.each(['https://home.example.test', 'https://api.happier.dev', 'https://api-alpha.happier.dev'])(
+    'settles reviewed repair setup and monitors the admitted machine at %s', async url => {
     vi.useFakeTimers({ toFake: ['Date'], now: startAt });
     const actionId = MACHINE_SETUP_APPLY_ACTION_ID_V1;
     const f = await createSignedDiscussionHttpFixture(actionId, [], false, undefined, { machineReads: true });
@@ -177,9 +178,15 @@ it('uses the offline threshold and starts one repair across replicas; an authent
         expect((await send(prepare)).statusCode).toBeGreaterThanOrEqual(400);
         expect((await send({ ...prepare, repair: { ...repair, port: 2223 } }, reviewedChild)).statusCode).toBeGreaterThanOrEqual(400);
         ssh.command.mockResolvedValue(successfulSsh);
+        vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', url);
         const prepared = await send(prepare, reviewedChild);
         expect(prepared.statusCode).toBe(200);
         const result = MachineRepairPrepareResponseV1Schema.parse(prepared.json());
+        if (url !== 'https://home.example.test') {
+            expect.soft(result).toEqual({ ok: false, error: 'broker_unavailable' });
+            expect(await db.machineRepairCredential.count({ where: { machineId } })).toBe(0);
+            return;
+        }
         if (!result.ok) throw new Error(result.error);
         const body = { ...result.setup, hostKey: result.setup.publicKey };
         const proof = signMachineInstallationProof({ privateKey: f.keyPair.secretKey,

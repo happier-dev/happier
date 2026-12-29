@@ -1388,6 +1388,13 @@ type PreparedSavedSecretResourceUpdate = Readonly<{
  */
 export async function prepareSavedSecretResourceUpdateInContext(context: ProfileAccountContext,
     params: SavedSecretResourceUpdateDraft, allowBrokerEffects = false): Promise<PreparedSavedSecretResourceUpdate | Exclude<SavedSecretResourceUpdateResult, Readonly<{ ok: true }>>> {
+    if (params.allowHomeUse) {
+        const { inspectUiDeploymentBrokerCustody } = await import('../connectedAccounts/connectedAccountBroker');
+        const profile = getServerProfileById(context.serverId);
+        const custody = inspectUiDeploymentBrokerCustody({ homeId: context.serverIdentityId, endpointUrl: context.endpointUrl,
+            configuredHomeUrls: [profile?.canonicalServerUrl, profile?.serverUrl] });
+        if (custody.kind !== 'none' && custody.cloud) return deploymentSavedSecretBrokerFailure('broker_operation_unavailable');
+    }
     const scope = { serverId: context.serverId, accountId: context.accountId };
     const decryptDataKeyEnvelope = params.decryptDataKeyEnvelope ?? (async (encryptedDataKey: string) => {
         const { encryption } = await context.resolveAccountEncryption();

@@ -4,6 +4,7 @@ import { createGeneratedPluginWebhookCredentialMaterialV1 } from "./credentialMa
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
+import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import {
     decryptPluginWebhookCredentialSecretV1,
     encryptPluginWebhookCredentialSecretV1,
@@ -234,6 +235,7 @@ export async function readPluginWebhookVerificationCredentialsV1(_params: Readon
     routeId: string;
     now?: Date;
 }>): Promise<ReadonlyArray<Readonly<{ credentialVersionId: string; secret: string }>>> {
+    if (isHappierCloudCredentialDeployment()) return [];
     const now = _params.now ?? new Date();
     const read = (tx: Tx) => tx.pluginWebhookRoute.findFirst({
         where: {
@@ -346,7 +348,7 @@ export async function readPluginWebhookVerificationCredentialsBatchV1(params: Re
     now?: Date;
 }>): Promise<ReadonlyMap<string, ReadonlyArray<Readonly<{ credentialVersionId: string; secret: string }>>>> {
     const uniqueRouteIds = [...new Set(params.routeIds)];
-    if (uniqueRouteIds.length === 0) return new Map();
+    if (uniqueRouteIds.length === 0 || isHappierCloudCredentialDeployment()) return new Map();
     const now = params.now ?? new Date();
     const routes = await inReadSnapshot(async (tx) => {
         const collected: Array<{

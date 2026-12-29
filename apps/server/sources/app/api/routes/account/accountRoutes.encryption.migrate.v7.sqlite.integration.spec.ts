@@ -53,6 +53,9 @@ import { PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1, DEFAULT_PROVIDER_CONNECTIONS_CA
     ProviderConnectionsCatalogV1Schema, openProviderConnectionsContentV1, sealProviderConnectionsContentV1,
     type ProviderConnectionsMigrationContentV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentSchemaV1';
+import { computeBrokerEntryDigestV1 } from '@happier-dev/protocol/broker/brokerEntryV1';
 import { NotificationChannelCatalogRecordV1Schema } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { buildProfilePhysicalKey, PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY, PROFILE_TRANSFER_ACCOUNT_KV_KEY } from '@/app/kv/accountScopedKv';
 
@@ -64,6 +67,9 @@ import {
     deriveAccountEncryptionMigrationKeyFingerprints,
 } from "@/app/encryption/accountEncryptionTransition";
 import { db } from "@/storage/db";
+import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
+import { mutateConnectedServiceCredential } from '@/app/api/routes/connect/credentials/mutation';
+import { mutateQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { resolveOAuthRuntimeById } from "@/app/auth/providers/identityProviderCatalog";
 import { inTx } from "@/storage/inTx";
 import {
@@ -548,6 +554,113 @@ describe("account encryption migration .7 SQLite matrix", () => {
         return { ...request, keyProof: { ...request.keyProof, proofSuite: 'ml-dsa-65', challengeId: challenge.challengeId,
             signature: privacyKit.encodeBase64(await signInitialAccountMlDsa65Proof(input, owner.recoverySecret, owner.randomBytes)) } };
     }
+
+    it.each(['Saved Secret', 'legacy Connected Account', 'qualified Connected Account', 'Connected Account configuration'] as const)(
+        'preserves the Cloud Broker refusal and rolls back a Plain migration with a %s', async (resource) => {
+            const migrationEnv = { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1' };
+            harness.resetEnv({ ...migrationEnv, HAPPIER_CANONICAL_SERVER_URL: 'https://api.happier.dev' });
+            const { id: accountId } = await db.account.create({ data: {
+                ...createSignedAccountContentBinding(), encryptionMode: 'e2ee', settings: 'sealed-settings', settingsVersion: 1,
+            } });
+            let connectedServices: AccountEncryptionMigrateUnsignedRequest['connectedServices'] = { action: 'assert_empty' };
+            let savedSecretResources: AccountEncryptionMigrateUnsignedRequest['savedSecretResources'];
+            if (resource === 'Saved Secret') {
+                const resourceId = randomUUID();
+                const content = { v: 1, name: 'Migration secret', kind: 'token', value: 'fixture-secret' } as const;
+                const sealed = sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', content,
+                    resourceDataKey: new Uint8Array(32).fill(1), randomBytes: (length) => new Uint8Array(length).fill(2) });
+                await db.savedSecretResource.create({ data: {
+                    id: resourceId, ownerAccountId: accountId, encryptionMode: 'e2ee', kind: content.kind, displayName: '',
+                    storedContent: encodeSensitiveContentForAtRestStorage({ contentMode: 'e2ee',
+                        keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'], content: sealed,
+                        contentSchema: SavedSecretResourceStoredContentV1Schema }),
+                } });
+                savedSecretResources = { items: [{ resourceId, expectedRevision: 1, storedContent: { t: 'plain', v: content } }] };
+            } else if (resource === 'legacy Connected Account') {
+                const serviceId = 'anthropic';
+                const profileId = 'migration';
+                const providerAccountId = 'provider-account';
+                const credential = await mutateConnectedServiceCredential({ accountId, serviceId, profileId,
+                    token: new TextEncoder().encode('fixture-ciphertext'), metadata: { v: 2, format: 'account_scoped_v1', kind: 'token', providerAccountId },
+                    expiresAt: null, storageMode: 'sealed', allowProviderIdentityChange: false, expectedCredentialRevision: null });
+                if (credential.status !== 'written') throw new Error(`Could not seed legacy credential: ${credential.status}`);
+                connectedServices = { action: 'migrate', qualifiedCredentials: [], credentials: [{ serviceId, profileId,
+                    expectedCredentialRevision: credential.credentialRevision, kind: 'plain', record: {
+                        v: 1, serviceId, profileId, createdAt: 1, updatedAt: 2, expiresAt: null, kind: 'token', oauth: null,
+                        token: { token: 'fixture-secret', providerAccountId, providerEmail: null, raw: null },
+                    },
+                }] };
+            } else {
+                const ref = { service: { pluginId: 'example.connected-accounts', localId: 'migration' }, accountId: 'provider-account' };
+                const authenticationModeId = 'api-key';
+                const hasConfiguration = resource === 'Connected Account configuration';
+                const credential = await mutateQualifiedConnectedServiceCredential({ accountId, ref, authenticationModeId,
+                    content: { t: 'encrypted', c: 'fixture-ciphertext' }, metadata: { scopes: [] }, expectedCredentialRevision: null,
+                    ...(hasConfiguration ? { initialConfiguration: { expectedConfigurationRevision: null,
+                        replacementContentEnvelope: { t: 'encrypted', c: 'fixture-configuration-ciphertext' } } } : {}),
+                });
+                if (credential.status !== 'written') throw new Error(`Could not seed qualified credential: ${credential.status}`);
+                const digest = encodeBase64(new Uint8Array(32), 'base64url');
+                const entry = { v: 1, brokerId: 'broker-migration', homeId: 'home-migration', accountId, entryId: randomUUID(),
+                    entryVersion: 1, ref, authenticationModeId, destination: null, settings: {}, ownerSigningPublicKey: digest,
+                    sealedSecretDigest: digest, completion: { stateDigest: digest, callbackUrl: 'https://api.happier.dev/callback' } } as const;
+                connectedServices = { action: 'migrate', credentials: [], qualifiedCredentials: [{ ref, authenticationModeId,
+                    expectedCredentialRevision: credential.credentialRevision, expectedConfigurationRevision: credential.configurationRevision,
+                    metadata: { scopes: [], ...(hasConfiguration ? { secretLocation: 'broker' } : {}) },
+                    replacementCredentialContentEnvelope: { t: 'plain', v: hasConfiguration ? {
+                        v: 1, signedEntry: { entry, signature: digest }, entryDigest: computeBrokerEntryDigestV1(entry),
+                        completion: { accountId: ref.accountId, displayName: null },
+                    } : { token: 'fixture-secret' } },
+                    ...(hasConfiguration ? { replacementConfigurationContentEnvelope: { t: 'plain',
+                        v: { values: {}, secretRefs: {}, secretValues: { apiKey: 'fixture-secret' } } } } : {}),
+                }] };
+            }
+
+            const readState = () => Promise.all([
+                db.account.findUniqueOrThrow({ where: { id: accountId } }),
+                db.savedSecretResource.findMany({ where: { ownerAccountId: accountId } }),
+                db.serviceAccountToken.findMany({ where: { accountId } }),
+            ]);
+            const before = await readState();
+            const [account] = before;
+            const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(account);
+            const request = { toMode: 'plain', expectedAccountVersion: account.seq, expectedSettingsVersion: account.settingsVersion,
+                expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint,
+                expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint,
+                settingsContent: { t: 'plain', v: { schemaVersion: 2 } }, connectedServices, savedSecretResources,
+                automations: { action: 'assert_empty' }, machines: { action: 'assert_empty' }, todos: { action: 'assert_empty' },
+                artifacts: { action: 'assert_empty' }, sessions: { action: 'assert_empty' }, ...EMPTY_AMENDMENT9_DIRECTIVES,
+            } satisfies AccountEncryptionMigrateUnsignedRequest;
+            const app = createTestApp();
+            const migrate = (payload: AccountEncryptionMigrateUnsignedRequest) => app.inject({
+                method: 'POST', url: '/v1/account/encryption/migrate',
+                headers: { ...currentCompatibilityHeaders(), 'x-test-user-id': accountId }, payload,
+            });
+            try {
+                const response = await migrate(request);
+                expect.soft(response.statusCode, response.body).toBe(400);
+                expect.soft(response.json()).toEqual({ error: 'invalid-params', reason: 'broker_operation_unavailable' });
+                expect(await readState()).toEqual(before);
+
+                // Prove the same source revisions can still convert after the refusal.
+                let allowedRequest: AccountEncryptionMigrateUnsignedRequest = request;
+                if (resource === 'Connected Account configuration' && connectedServices.action === 'migrate') {
+                    allowedRequest = { ...request, connectedServices: { ...connectedServices,
+                        qualifiedCredentials: connectedServices.qualifiedCredentials.map(credential => ({ ...credential,
+                            replacementConfigurationContentEnvelope: { t: 'plain', v: { values: {}, secretRefs: {} } },
+                        })),
+                    } };
+                } else {
+                    harness.resetEnv({ ...migrationEnv, HAPPIER_CANONICAL_SERVER_URL: 'https://migration.example.test' });
+                }
+                const allowed = await migrate(allowedRequest);
+                expect(allowed.statusCode, allowed.body).toBe(200);
+                expect((await readState())[0].encryptionMode).toBe('plain');
+            } finally {
+                await app.close();
+            }
+        },
+    );
 
     it('converts retained Discussions atomically in both directions and rejoins exact replay without changing grants or history', async () => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',

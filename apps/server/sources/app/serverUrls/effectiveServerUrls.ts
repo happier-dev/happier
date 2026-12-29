@@ -1,4 +1,4 @@
-import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
+import { isHappierCloudHomeOrigin, isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { buildConfigureServerLinks } from '@happier-dev/cli-common/links';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { readServerConfig, type ServerConfigEnv } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
@@ -56,6 +56,10 @@ export function resolveDeploymentCanonicalServerUrl(env: ServerConfigEnv): strin
 
 export function resolveConfiguredCanonicalServerUrl(env: ServerConfigEnv): string | undefined {
     return resolveDeploymentCanonicalServerUrl(env) ?? readFixedHomeSignInAddress(env);
+}
+
+export function isHappierCloudCredentialDeployment(env: ServerConfigEnv = process.env): boolean {
+    return isHappierCloudHomeOrigin(resolveDeploymentCanonicalServerUrl(env) ?? '');
 }
 
 export function isHappierCloudDeployment(env: NodeJS.ProcessEnv): boolean {

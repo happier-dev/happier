@@ -82,6 +82,9 @@ export async function prepareAdmittedHomeCloudRuntime(params: Readonly<{
         const credentialSelection = params.brokerStartOperationId ? undefined : await inReadSnapshot(tx => readOwnedHomeCloudCredentialSelectionInTx(tx, {
             ownerAccountId, ref, accountEncryptionMode: params.accountEncryptionMode,
         }), { transactionClass: 'home-cloud-session-selection', singleStatementRead: params.accountEncryptionMode !== 'e2ee' });
+        if (credentialSelection && 'error' in credentialSelection) {
+            throw new PluginError({ code: credentialSelection.error, effectAttempted: false });
+        }
         // A fresh Start or Open needs the current Allow. Work already admitted can continue.
         const allowed = params.brokerStartOperationId
             ? params.continuingAdmittedBrokerWork || await inReadSnapshot(tx => readOwnedHomeCloudBrokerCredentialConsentInTx(tx, {

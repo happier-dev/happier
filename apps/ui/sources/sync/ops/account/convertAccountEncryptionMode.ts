@@ -99,6 +99,10 @@ import type { AuthContextType } from '@/auth/context/AuthContext';
 import { fetchAccountSecurity } from '@/sync/api/auth/accountSecurity';
 import { readSavedSecretCatalog } from '@/sync/api/account/apiSavedSecretCatalog';
 import { isOwnedSavedSecretInSourceMode } from '@/sync/ops/account/buildAccountEncryptionSavedSecretResourcesDirective';
+import { qualifiedConnectedAccountLegacyProjectionKeys } from '@/sync/ops/account/resealQualifiedConnectedAccountMigrationCredentials';
+import { materializeSavedSecretResources } from '@/sync/engine/settings/materializeSavedSecretResources';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { inspectUiDeploymentBrokerCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
 import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
 import { readSavedSecretResourceRecipientReadiness } from '@/sync/ops/settings/savedSecretResourceOperations';
@@ -377,6 +381,56 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             }
         }
 
+        const readSavedSecretResources = async () => {
+            const catalog = await readSavedSecretCatalog(homeScope, params.signal);
+            requireCurrentScope();
+            if (!catalog.ok && catalog.failure.kind !== 'unsupported') throw savedSecretMigrationReadError(catalog.failure);
+            return catalog.ok ? catalog.resources : undefined;
+        };
+        let savedSecretResourcesRead: ReturnType<typeof readSavedSecretResources> | undefined;
+        if (currentness.mode === 'e2ee' && nextMode === 'plain') {
+            const home = getServerProfileById(target.serverId);
+            const custody = inspectUiDeploymentBrokerCustody({
+                homeId: home?.serverIdentityId,
+                endpointUrl: capturedRequest.endpointUrl,
+                configuredHomeUrls: [home?.canonicalServerUrl, home?.serverUrl],
+            });
+            if ('cloud' in custody && custody.cloud) {
+                const refuseReadableCredentials = () => {
+                    throw new HappyError(t('settingsAccount.encryptionUpdateFailed'), false, { code: 'broker_operation_unavailable' });
+                };
+                const legacyProjections = qualifiedConnectedAccountLegacyProjectionKeys(profile.connectedAccountsV4);
+                if (profile.connectedAccountsV4.some(account => account.secretLocation !== 'broker')
+                    || profile.connectedServicesV2.some(({ serviceId, profiles }) => profiles.some(({ profileId }) =>
+                        !legacyProjections.has(JSON.stringify([serviceId, profileId]))))) {
+                    refuseReadableCredentials();
+                }
+
+                // Reuse the migration's existing catalog read before asking for confirmation.
+                const resources = await (savedSecretResourcesRead = readSavedSecretResources());
+                const owned = resources?.filter(row => isOwnedSavedSecretInSourceMode(row, 'e2ee')
+                    && row.storedContent && row.recipientEnvelope && row.entry.revision !== null) ?? [];
+                if (owned.some(({ entry }) => entry.storage?.kind === 'value')) refuseReadableCredentials();
+
+                // Older rows omit the descriptor. A Connected Account reference can also carry a copied credential.
+                const needsOpen = owned.filter(({ entry }) => !entry.storage || entry.storage.kind === 'connectedAccount');
+                if (needsOpen.length > 0 && sourceEncryption) {
+                    const { contents } = await materializeSavedSecretResources({
+                        resources: needsOpen,
+                        isCurrent: capturedRequest.isCurrent,
+                        readOwnerKeys: includeHistory => sourceEncryption.readSavedSecretOwnerKeys(params.signal, includeHistory),
+                        decryptDataKeyEnvelope: (encryptedDataKey, dataKeyPurpose) => sourceEncryption.decryptEncryptionKey(encryptedDataKey, {
+                            ...homeScope, dataKeyPurpose, workClass: 'interactive', signal: params.signal,
+                        }),
+                    });
+                    requireCurrentScope();
+                    if ([...contents.values()].some(content => content.v === 1 || (content.v === 3 && content.cloudSessionCredential))) {
+                        refuseReadableCredentials();
+                    }
+                }
+            }
+        }
+
         if (nextMode === 'e2ee') refuseEncryptionWithoutAccountKey({ credentials, currentness });
         const expectedAudience = nextMode === 'e2ee'
             ? resolveHomeKeyChallengeExpectedAudience({ kind: 'saved_profile', profileRef: target.serverId })
@@ -389,7 +443,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         });
         const readSharingInventory = async () => {
             let artifactShares: ItemSharesV1 | undefined;
-            const [todoRows, artifactRows, discussionsInventory, pluginDataInventory, machinePresetShares, savedSecretCatalog] = await Promise.all([
+            const [todoRows, artifactRows, discussionsInventory, pluginDataInventory, machinePresetShares, savedSecretResources] = await Promise.all([
                 fetchAccountEncryptionMigrationKvInventory({ namespace: 'todo', credentials, request: homeRequest, scope: migrationScope }),
                 fetchAccountEncryptionMigrationArtifactInventory({ credentials, request: homeRequest, scope: migrationScope,
                     encryptionMode: currentness.mode, onShares: shares => { artifactShares = shares; } }),
@@ -398,13 +452,9 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 nextMode === 'e2ee' && expectedAudience ? readMachinePresetShares({
                     scope: homeScope, homeId: expectedAudience.serverIdentityId, request: homeRequest, readOwnedMachines, signal: params.signal,
                 }) : undefined,
-                readSavedSecretCatalog(homeScope, params.signal),
+                savedSecretResourcesRead ?? readSavedSecretResources(),
             ]);
             requireCurrentScope();
-            if (!savedSecretCatalog.ok && savedSecretCatalog.failure.kind !== 'unsupported') {
-                throw savedSecretMigrationReadError(savedSecretCatalog.failure);
-            }
-            const savedSecretResources = savedSecretCatalog.ok ? savedSecretCatalog.resources : undefined;
             const sharedSecrets = nextMode === 'e2ee' ? savedSecretResources?.flatMap(row => {
                 if (!isOwnedSavedSecretInSourceMode(row, currentness.mode) || !row.entry.audience) return [];
                 const { accounts, teams, groups } = row.entry.audience;

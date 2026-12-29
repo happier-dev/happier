@@ -1,7 +1,7 @@
 import { formatWithCachedDateTimeFormatter, LOCAL_DATE_TIME_FIELDS } from '@/utils/datetime/cachedIntlFormatters';
 import { t } from '@/text';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
-import { ActionFailureCauseV1Schema, isActionTurnedOffErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionFailureCauseV1Schema, isActionExecuteFailure, isActionTurnedOffErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { PluginDiagnosticDataV1Schema, PluginDiagnosticRemediationV1Schema } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
 import { resolvePluginDiagnosticRemediationMessage } from '@/components/settings/plugins/diagnostics/pluginDiagnosticRemediation';
@@ -70,6 +70,7 @@ export function readConnectedServiceSettingsErrorCode(error: unknown): string | 
     if (typeof errorLike.code === 'string' && errorLike.code.trim().length > 0) {
         return errorLike.code;
     }
+    if (isActionExecuteFailure(error)) return error.errorCode;
     const rpcCode = readRpcErrorCode(error);
     if (rpcCode) return rpcCode;
     if (typeof errorLike.message === 'string' && (/^connect[_a-z0-9]+$/i.test(errorLike.message)
@@ -161,6 +162,8 @@ export function resolveConnectedServiceSettingsErrorMessage(error: unknown, cont
     if (cause) return cause;
 
     switch (code) {
+        case 'broker_signer_unavailable':
+            return t('connectedServices.errors.signInDeviceUnavailable');
         case 'share_record_unavailable':
             return t('teams.credentials.share.notSaved');
         case 'connected_account_machine_required':

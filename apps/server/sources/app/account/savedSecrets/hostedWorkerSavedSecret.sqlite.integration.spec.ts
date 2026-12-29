@@ -292,7 +292,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
         expect(await readColumn()).toBe(before);
     });
 
-    it('records a specific Cloud assent before a hosted worker can receive a new secret', async () => {
+    it('refuses to create a Home-readable deployment key on Cloud even with assent', async () => {
         const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' }, select: { id: true } });
         const resourceId = `cloud-secret-${randomUUID().slice(0, 8)}`;
         const app = createAuthenticatedTestApp();
@@ -307,17 +307,12 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
                         hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }] } },
                     ...(termsAcceptance ? { termsAcceptance } : {}) },
             });
-            const missing = await create();
-            expect(missing.statusCode).toBe(403);
-            expect(missing.json()).toEqual({ error: 'terms_acceptance_required' });
+            for (const terms of [undefined, { version: '2026-12-06' }] as const) {
+                const response = await create(terms);
+                expect([response.statusCode, response.json()]).toEqual([503, { error: 'broker_operation_unavailable' }]);
+            }
             expect(await db.savedSecretResource.count({ where: { id: resourceId } })).toBe(0);
-
-            const accepted = await create({ version: '2026-12-06' });
-            expect(accepted.statusCode, accepted.body).toBe(200);
-            expect(await db.accountLegalAcceptance.findMany({ where: { accountId: owner.id } })).toEqual([
-                expect.objectContaining({ accountId: owner.id, termsVersion: '2026-12-06',
-                    acceptedAt: expect.any(Date), context: 'provider_key_attachment' }),
-            ]);
+            expect(await db.accountLegalAcceptance.count({ where: { accountId: owner.id } })).toBe(0);
         } finally {
             vi.unstubAllEnvs();
             await app.close();
@@ -350,7 +345,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
         }
     });
 
-    it('enforces the Cloud consent at the saved-secret write owner', async () => {
+    it('refuses a Home-readable write at the Saved Secret owner on Cloud', async () => {
         const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' }, select: { id: true } });
         const resourceId = `cloud-service-secret-${randomUUID().slice(0, 8)}`;
         const input = { accountId: owner.id, resourceId, displayName: 'Cloud token', kind: 'token' as const,
@@ -358,11 +353,11 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
                 t: 'plain', v: { v: 1, name: 'Cloud token', kind: 'token', value: 'secret',
                     hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }] },
             }), env: { ...process.env, HAPPIER_CANONICAL_SERVER_URL: 'https://api.happier.dev' } };
-        expect(await inTx(tx => createSavedSecretResourceInTx(tx, input))).toEqual({ ok: false, error: 'terms_acceptance_required' });
+        expect(await inTx(tx => createSavedSecretResourceInTx(tx, input))).toEqual({ ok: false, error: 'broker_operation_unavailable' });
         expect(await db.savedSecretResource.count({ where: { id: resourceId } })).toBe(0);
     });
 
-    it('requires assent when an existing key first gains a hosted-worker grant', async () => {
+    it('refuses to update a retained Home-readable deployment key on Cloud even with assent', async () => {
         const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' }, select: { id: true } });
         const resourceId = `cloud-update-secret-${randomUUID().slice(0, 8)}`;
         await db.savedSecretResource.create({ data: { id: resourceId, ownerAccountId: owner.id,
@@ -379,10 +374,11 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
                     storedContent: { t: 'plain', v: { v: 1, name: 'Cloud token', kind: 'token', value: 'secret',
                         hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }] } },
                     ...(termsAcceptance ? { termsAcceptance } : {}) } });
-            expect((await update()).statusCode).toBe(403);
+            for (const terms of [undefined, { version: '2026-12-06' }] as const) {
+                const response = await update(terms);
+                expect([response.statusCode, response.json()]).toEqual([503, { error: 'broker_operation_unavailable' }]);
+            }
             expect((await db.savedSecretResource.findUniqueOrThrow({ where: { id: resourceId } })).revision).toBe(1);
-            expect((await update({ version: '2026-12-06' })).statusCode).toBe(200);
-            expect((await db.savedSecretResource.findUniqueOrThrow({ where: { id: resourceId } })).revision).toBe(2);
         } finally { vi.unstubAllEnvs(); await app.close(); }
     });
 
@@ -582,7 +578,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
         const ref = { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId: 'competing-grants' };
         const app = createAuthenticatedTestApp();
         registerSavedSecretResourceRoutes(app);
-        vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://api.happier.dev');
+        vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://home.example.test');
         try {
             const headers = { 'x-test-user-id': owner.id };
             const grant = (resourceId: string) => app.inject({
@@ -624,7 +620,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
             const selected = await inReadSnapshot(tx => readOwnedHomeCloudCredentialSelectionInTx(tx, {
                 ownerAccountId: owner.id, ref,
             }));
-            expect(selected?.resourceId).toBe(first.json().resourceId);
+            expect(selected).toMatchObject({ resourceId: first.json().resourceId });
             const list = () => app.inject({
                 method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.hostedCredentials.list', 'POST'), headers,
                 payload: { purpose: 'cloud_session', ref },
@@ -794,8 +790,8 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
         const app = createAuthenticatedTestApp(verifyCopyResponses ? { loggerInstance: logModule.logger } : {});
         registerSavedSecretResourceRoutes(app);
         const fields = { resourceId, displayName: base.name, kind: base.kind };
-        vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://api.happier.dev');
-        // Cloud Sessions are plain, so their Home allows plain storage. The default Home requires encryption.
+        vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://home.example.test');
+        // This own Home accepts legacy Allow copies and permits plain Account storage.
         vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
         const create = (credentialRevision: string, extraHeaders?: Record<string, string>) => app.inject({
             method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.create', 'POST'),
@@ -947,7 +943,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
             if (written.status !== 'written') throw new Error(`Fixture could not write credential: ${written.status}`);
             const app = createAuthenticatedTestApp();
             registerSavedSecretResourceRoutes(app);
-            vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://api.happier.dev');
+            vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://home.example.test');
             vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
             const post = (actionId: 'secrets.shared.create' | 'secrets.shared.update', payload: Record<string, unknown>) => app.inject({
                 method: 'POST', url: homeDomainActionPathForMethod(actionId, 'POST'), headers: { 'x-test-user-id': owner.id }, payload,

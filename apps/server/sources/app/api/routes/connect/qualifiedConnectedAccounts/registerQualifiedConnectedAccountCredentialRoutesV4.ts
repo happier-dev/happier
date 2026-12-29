@@ -251,6 +251,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                 }),
                 403: PresentUserRequiredResponseSchema,
                 409: z.union([QualifiedConnectedAccountCredentialErrorV4Schema, AccountScopedWritePolicyChangedResponseSchema]),
+                503: z.strictObject({ error: z.literal('broker_operation_unavailable') }),
             },
         },
     }, async (request, reply) => {
@@ -272,6 +273,9 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
             ...write,
             ...(savedSecretResourceUpdates ? { savedSecretResourceUpdates: savedSecretResourceUpdates.filter(update => update !== null) } : {}),
         });
+        if (result.status === 'broker_operation_unavailable') {
+            return reply.code(503).send({ error: result.status });
+        }
         if (result.status === 'account_scoped_write_policy_changed') {
             return reply.code(409).send({ error: result.status, currentness: result.currentness });
         }
@@ -413,6 +417,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                     error: z.literal("connect_credential_not_found"),
                 }),
                 409: QualifiedConnectedAccountCredentialErrorV4Schema,
+                503: z.strictObject({ error: z.literal('broker_operation_unavailable') }),
             },
         },
     }, async (request, reply) => {
@@ -428,6 +433,9 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                     request.body.replacementContentEnvelope,
                 ...(request.body.scopeChange ? { scopeChange: request.body.scopeChange } : {}),
             });
+        if (result.status === 'broker_operation_unavailable') {
+            return reply.code(503).send({ error: result.status });
+        }
         if (
             result.status === "storage_mode_mismatch"
             || result.status === "revision_required"

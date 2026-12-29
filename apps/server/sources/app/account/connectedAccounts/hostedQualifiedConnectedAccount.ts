@@ -1,15 +1,16 @@
 import { randomBytes } from 'node:crypto';
+import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import { db } from '@/storage/db';
-import type { Tx } from '@/storage/inTx';
+import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { warn } from '@/utils/logging/log';
-import { readQualifiedConnectedAccountConfiguration, readQualifiedConnectedServiceCredential,
+import { readQualifiedConnectedAccountConfiguration, readQualifiedConnectedAccountCredentialCustodyInTx, readQualifiedConnectedServiceCredential,
     acquireQualifiedConnectedServiceRefreshLease, mutateQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredentialHealth,
 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { HOSTED_QUALIFIED_CREDENTIAL_REFRESH_LEASE_MS, prepareQualifiedConnectedAccountCredentialPayload, refreshQualifiedConnectedAccountAtOwner,
     parseConnectedAccountConfigurationRecordContent } from '@happier-dev/cli-common/connectedAccounts';
 import type { ConnectedAccountCredentialStore } from '@happier-dev/cli-common/connectedAccounts/authenticationTypes';
 import { createFetchPluginHttpRuntime, createPluginHttpService } from '@happier-dev/cli-common/plugins/http';
-import { isPluginError, type PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { ConnectedAccountRuntime, ConnectedAccountRuntimeConfiguration } from '@happier-dev/plugin-sdk/connected-accounts';
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { openQualifiedConnectedAccountContentEnvelope, QualifiedConnectedAccountCredentialSecretUnavailableError,
@@ -33,7 +34,7 @@ export type HostedQualifiedCredentialInvocation = Readonly<{
 
 export type HostedQualifiedCredentialResult<Material> = Readonly<{ ok: true; value: Material; credentialRevision: ConnectedServiceCredentialRevisionV1 }>
     | Readonly<{ ok: false; error: 'cloud_credential_missing' | 'reauth_required'
-        | 'secret_requires_home_managed_storage' | 'cloud_credential_unavailable' }>
+        | 'secret_requires_home_managed_storage' | 'cloud_credential_unavailable' | 'broker_operation_unavailable' }>
     | Readonly<{ ok: false; error: string; pluginError: PluginError }>;
 
 /** Acquire and refresh the exact qualified Connected Account for an admitted hosted effect. */
@@ -47,7 +48,7 @@ export async function acquireHostedQualifiedCredential<Material>(input: Readonly
     tx?: Tx;
     /** Supplied only by the Home Cloud Saved Secret reader after exact owner/purpose admission. */
     cloudSessionCredential?: HomeCloudSessionCredentialCopyV1;
-    readReferencedSecrets?(references: readonly string[]): Promise<ReadonlyMap<string, string>>;
+    readReferencedSecrets?(references: readonly string[]): Promise<ReadonlyMap<string, string> | Readonly<{ error: 'broker_operation_unavailable' }>>;
     materialize(input: HostedQualifiedCredentialInvocation): Promise<Material | null>;
     refresh(input: HostedQualifiedCredentialInvocation & Readonly<{ stagedCredentials: ConnectedAccountCredentialStore }>):
         ReturnType<ConnectedAccountRuntime['refresh']>;
@@ -60,6 +61,13 @@ export async function acquireHostedQualifiedCredential<Material>(input: Readonly
     const encryptedAccount = owner.encryptionMode === 'e2ee';
     const copy = encryptedAccount ? input.cloudSessionCredential : undefined;
     if (owner.encryptionMode !== 'plain' && !copy) return { ok: false, error: 'secret_requires_home_managed_storage' };
+    if (isHappierCloudCredentialDeployment()) {
+        const readCustody = (tx: Tx) => readQualifiedConnectedAccountCredentialCustodyInTx(tx, { accountId: ownerAccountId, ref });
+        const custody = input.tx ? await readCustody(input.tx) : await inReadSnapshot(readCustody);
+        if (!custody) return { ok: false, error: 'cloud_credential_missing' };
+        if (custody.secretLocation === 'broker') return { ok: false, error: 'secret_requires_home_managed_storage' };
+        return { ok: false, error: 'broker_operation_unavailable' };
+    }
     const account = await readQualifiedConnectedServiceCredential({ accountId: ownerAccountId, ref, tx: input.tx });
     if (account.status === 'storage_mode_mismatch') return { ok: false, error: 'secret_requires_home_managed_storage' };
     if (account.status === 'not_found') return { ok: false, error: 'cloud_credential_missing' };
@@ -106,6 +114,7 @@ export async function acquireHostedQualifiedCredential<Material>(input: Readonly
         if (!references.length) return payload.values;
         if (!input.readReferencedSecrets) throw new QualifiedConnectedAccountCredentialSecretUnavailableError();
         const secrets = await input.readReferencedSecrets(references);
+        if ('error' in secrets) throw new PluginError({ code: secrets.error, effectAttempted: false });
         return (await resolveQualifiedConnectedAccountCredentialValuesV1(payload,
             async reference => secrets.get(reference) ?? null)).values;
     }
@@ -142,6 +151,7 @@ export async function acquireHostedQualifiedCredential<Material>(input: Readonly
     try {
         credentialValues = await readValues(credential);
     } catch (error) {
+        if (isPluginError(error)) return { ok: false, error: error.code, pluginError: error };
         return { ok: false, error: error instanceof QualifiedConnectedAccountCredentialSecretUnavailableError
             ? 'secret_requires_home_managed_storage' : 'cloud_credential_unavailable' };
     }

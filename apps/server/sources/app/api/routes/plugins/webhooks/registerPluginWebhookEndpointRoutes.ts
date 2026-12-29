@@ -1,3 +1,4 @@
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { evaluateApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { PluginWebhookActionHttpPathsV1, PluginWebhookDeliveryMovePendingInputV1Schema, PluginWebhookDeliveryMovePendingResultV1Schema, PluginWebhookEndpointEnsureInputV1Schema, PluginWebhookEndpointEnsureResultV1Schema, PluginWebhookEndpointCredentialConfigureInputV1Schema, PluginWebhookEndpointCredentialConfigureResultV1Schema, PluginWebhookEndpointCredentialFinishRotationInputV1Schema, PluginWebhookEndpointCredentialFinishRotationResultV1Schema, PluginWebhookEndpointCredentialRotateInputV1Schema, PluginWebhookEndpointCredentialRotateResultV1Schema, PluginWebhookEndpointReadInputV1Schema, PluginWebhookEndpointReadResultV1Schema, PluginWebhookEndpointRetargetInputV1Schema, PluginWebhookEndpointRetargetResultV1Schema, PluginWebhookEndpointRoutingPolicyUpdateInputV1Schema, PluginWebhookEndpointRoutingPolicyUpdateResultV1Schema, PluginWebhookEndpointRevokeInputV1Schema, PluginWebhookEndpointRevokeResultV1Schema, PLUGIN_WEBHOOK_DELIVERY_DISCARD_HTTP_PATH_V1, PLUGIN_WEBHOOK_DELIVERY_REPLAY_HTTP_PATH_V1, PluginWebhookDeliveryDiscardInputV1Schema, PluginWebhookDeliveryDiscardResultV1Schema, PluginWebhookDeliveryReplayInputV1Schema, PluginWebhookDeliveryReplayResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1 } from "@happier-dev/protocol/plugins/webhooks/endpointActionIdsV1";
@@ -99,6 +100,8 @@ export function registerPluginWebhookEndpointRoutes(
         try {
             return await reply.send(await resolvedActions.ensure({ accountId: request.userId, input: request.body }));
         } catch (error) {
+            const failure = parseActionExecuteFailure(error);
+            if (failure?.errorCode === 'broker_operation_unavailable') return reply.code(503).send(failure);
             if (error instanceof PluginWebhookEndpointStoreError) {
                 sendEndpointError(reply, error);
                 return reply;
@@ -208,6 +211,8 @@ export function registerPluginWebhookEndpointRoutes(
                 input: request.body,
             }));
         } catch (error) {
+            const failure = parseActionExecuteFailure(error);
+            if (failure?.errorCode === 'broker_operation_unavailable') return reply.code(503).send(failure);
             if (error instanceof PluginWebhookEndpointStoreError) {
                 sendEndpointError(reply, error);
                 return reply;
@@ -230,6 +235,8 @@ export function registerPluginWebhookEndpointRoutes(
                 input: request.body,
             }));
         } catch (error) {
+            const failure = parseActionExecuteFailure(error);
+            if (failure?.errorCode === 'broker_operation_unavailable') return reply.code(503).send(failure);
             if (error instanceof PluginWebhookEndpointStoreError) {
                 sendEndpointError(reply, error);
                 return reply;

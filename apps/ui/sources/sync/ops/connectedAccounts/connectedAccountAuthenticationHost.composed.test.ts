@@ -249,7 +249,14 @@ it.each([{ mode: 'plain', surface: 'ui' }, { mode: 'e2ee', surface: 'agent' }] a
     } finally { fresh.dispose(); }
 });
 
-it('completes a pasted Codex OAuth callback on a fresh encrypted Account lifetime without a Machine', async () => {
+const cloudOrigins = ['https://api.happier.dev', 'https://api-alpha.happier.dev'] as const;
+
+it.each([
+    { mode: 'e2ee', url: 'https://codex-callback-e2ee.test', pinned: false },
+    ...cloudOrigins.flatMap(url => [false, true].map(pinned => ({ mode: 'e2ee' as const, url, pinned }))),
+    ...cloudOrigins.map(url => ({ mode: 'plain' as const, url, pinned: false })),
+    { mode: 'plain', url: 'https://api.happier.dev', pinned: true },
+] as const)('checks Codex OAuth custody on $url ($mode, Broker pinned: $pinned)', async ({ mode, url, pinned }) => {
     const { service, descriptor } = codexInventory;
     const { OPENAI_CODEX_OAUTH_PROFILE } = await import('@happier-dev/protocol/agents/codex/oauth-profile');
     const { createHash } = await import('node:crypto');
@@ -270,11 +277,22 @@ it('completes a pasted Codex OAuth callback on a fresh encrypted Account lifetim
     if (oauthMode?.kind !== 'oauthAuthorizationCode') throw new Error('Actual Codex OAuth declaration is missing');
     const accountId = 'codex-callback-e2ee';
     const credentials = { token: createAccountTokenForTests(accountId),
-        secret: encodeBase64(new Uint8Array(32).fill(53), 'base64url') };
-    const url = 'https://codex-callback-e2ee.test';
-    const serverIdentityId = 'srv_codex_callback_e2ee';
-    const serverId = await homes.addHome({ name: 'Codex callback', serverUrl: url, serverIdentityId, accountId, credentials, accountEncryptionMode: 'e2ee' });
-    homes.answer(serverId, '/v1/account/encryption/currentness', {
+        ...(mode === 'e2ee' ? { secret: encodeBase64(new Uint8Array(32).fill(53), 'base64url') } : {}) };
+    const serverIdentityId = 'srv_codex_callback_home';
+    const appConfig = await import('@/sync/runtime/appConfig');
+    const config = appConfig.loadAppConfig();
+    const pin = pinned ? {
+        v: 1 as const, homeId: serverIdentityId, homeOrigin: url, brokerId: 'fixture-broker',
+        callbackUrl: 'https://broker.test/v1/broker/oauth/callback',
+        appCallbackUrl: 'https://app.test/oauth/connected-account/callback',
+        proofLifetimeMs: 55_000,
+        wrappingKey: { keyId: 'fixture-key', publicKey: encodeBase64(
+            (await (await import('@happier-dev/protocol/crypto/xWingDraft11'))
+                .createXWingDraft11Recipient(new Uint8Array(32).fill(42))).publicKey, 'base64url') },
+    } : undefined;
+    vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ ...config, happierCloudBrokerPin: pin });
+    const serverId = await homes.addHome({ name: 'Codex callback', serverUrl: url, serverIdentityId, accountId, credentials, accountEncryptionMode: mode });
+    if (mode === 'e2ee') homes.answer(serverId, '/v1/account/encryption/currentness', {
         body: await sealingCurrentness(serverIdentityId, accountId, new Uint8Array(32).fill(53)),
     });
     const sentinel = 'codex-callback-fixture-sensitive-token';
@@ -375,6 +393,13 @@ it('completes a pasted Codex OAuth callback on a fresh encrypted Account lifetim
     runtimeHost.current = 'native';
     const originalLifetime = await restore();
     const begin = await action({ operation: 'beginConnect', service, modeId: 'oauth' });
+    if (mode === 'plain') {
+        expect(begin).toMatchObject({ status: 'unavailable', code: 'broker_signer_unavailable' });
+        expect(transactionRequests.filter(request => request.method === 'POST')).toEqual([]);
+        expect(exchanges).toBe(0);
+        expect(writes).toBe(0);
+        return;
+    }
     expect({ status: begin.status, ...('code' in begin ? { code: begin.code } : {}) }).toEqual({ status: 'awaitingOAuth' });
     if (typeof begin.attemptId !== 'string') throw new Error('Missing begun Codex OAuth attempt');
     const attemptId = begin.attemptId;

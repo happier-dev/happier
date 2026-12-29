@@ -31,7 +31,8 @@ export type ConnectedServiceCredentialMutationResult =
     | Readonly<{ status: "revision_required" }>
     | Readonly<{ status: "storage_mode_mismatch" }>
     /** The credential is held by Saved Secret resources; a released writer must not replace it with raw bytes. */
-    | Readonly<{ status: "unsupported_format" }>;
+    | Readonly<{ status: "unsupported_format" }>
+    | Readonly<{ status: "broker_operation_unavailable" }>;
 
 export type ConnectedServiceCredentialHealthMutationResult =
     | Readonly<{ status: "written"; credentialRevision: string }>
@@ -229,7 +230,7 @@ async function mutateConnectedServiceCredentialForModeInTx(
         };
     }
     if (result.status === "account_scoped_write_policy_changed" || result.status === "revision_required") return result;
-    if (result.status === "provider_identity_mismatch") return result;
+    if (result.status === "provider_identity_mismatch" || result.status === "broker_operation_unavailable") return result;
     if (result.status === "saved_secret_held") return { status: "unsupported_format" };
     if (result.status === "saved_secret_reference_invalid") return { status: "unsupported_format" };
     if (result.status === "storage_mode_mismatch"

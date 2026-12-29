@@ -5705,6 +5705,7 @@ export const ru: TranslationStructure = {
       catalogCancelled: "Изменение подключённого аккаунта отменено. Повторите попытку, когда будете готовы.",
       catalogDefaultsUnavailable: "Happier не удалось загрузить подключённые аккаунты по умолчанию. Обновите подключённые аккаунты и повторите это действие.",
       accountSaveUnavailable: "Happier не смог сохранить или прочитать состояние аккаунта. Проверьте подключение к Home, обновите страницу и проверьте аккаунт, прежде чем продолжать.",
+      signInDeviceUnavailable: "Это устройство не может завершить вход для этого Home.",
       signInLoadFailed: ({ service }: { service: string }) => `Не удалось загрузить вход в ${service}. Попробуйте ещё раз.`,
     },
     diagnostics: {

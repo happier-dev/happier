@@ -104,22 +104,30 @@ it.each([
     ['happier.agent.devin', 'devin-cloud-account', 'token', 'token', { token: 'devin-fixture', organizationId: 'fixture-org' }],
     ['happier.agent.droid', 'factory-cloud', 'token', 'token', { token: 'droid-fixture' }],
     ['happier.agent.cursor', 'cursor-account', 'subscription', 'oauth', { accessToken: 'access-fixture', refreshToken: 'refresh-fixture' }],
-] as const)('opens only the exact static Cloud consent credential across App account transport (%s/%s %s)', async (
-    pluginId, localId, authenticationModeId, kind, values,
+    ['happier.agent.cursor', 'cursor-account', 'api-key', 'token', { apiKey: 'cursor-fixture' }, 'https://api.happier.dev'],
+    ['happier.agent.cursor', 'cursor-account', 'api-key', 'token', { apiKey: 'cursor-fixture' }, 'https://api-alpha.happier.dev'],
+] as const)('opens a static consent credential only for an own Home (%s/%s %s %s %j %s)', async (
+    pluginId, localId, authenticationModeId, kind, values, cloudUrl,
 ) => {
     const accountId = 'cloud-consent-credential';
     const credentials = { token: createAccountTokenForTests(accountId), secret: encodeBase64(new Uint8Array(32).fill(41), 'base64url') };
-    const url = 'https://cloud-consent-credential.test';
+    const url = cloudUrl ?? 'https://cloud-consent-credential.test';
     const serverId = await homes.addHome({ name: 'Cloud consent', serverUrl: url, accountId, credentials, accountEncryptionMode: 'e2ee' });
     const { createAccountEncryptionCurrentnessFixtureForCredentials } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
     homes.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
     let response: unknown;
+    let credentialReads = 0;
+    const sentBodies: string[] = [];
     connection = await restoreServerAccountForTest({ serverUrl: url, accountId, credentials,
         configureSocket: configureConnectedServerSocketBoundary,
         request: async (input, init) => {
             const incoming = new URL(String(input));
             if (incoming.pathname.startsWith('/v1/machines')) return Response.json([]);
-            if (incoming.pathname === '/v4/connect/qualified/credential') return Response.json(response);
+            if (init?.body != null) sentBodies.push(String(init.body));
+            if (incoming.pathname === '/v4/connect/qualified/credential') {
+                credentialReads++;
+                return Response.json(response);
+            }
             return homes.request(input, init);
         },
     });
@@ -137,8 +145,15 @@ it.each([
             authenticationModeId, revisionSemantics: 'revisioned', credentialRevision, configurationRevision: null, metadata: { kind },
         });
         const result = await prepareHomeCloudConsentCredentialCopy({ scope, ref });
-        expect(result).toEqual(kind === 'token' ? { ok: true, credentialCopy: { credentialRevision, values } }
-            : { ok: false, code: 'secret_requires_home_managed_storage' });
+        if (cloudUrl) {
+            expect.soft(result).toEqual({ ok: false, code: 'broker_operation_unavailable' });
+            expect(credentialReads).toBe(0);
+            expect(sentBodies.join('\n')).not.toContain('cursor-fixture');
+        } else {
+            expect(result).toEqual(kind === 'token' ? { ok: true, credentialCopy: { credentialRevision, values } }
+                : { ok: false, code: 'secret_requires_home_managed_storage' });
+            expect(credentialReads).toBe(1);
+        }
     } finally { account.dispose(); }
 });
 

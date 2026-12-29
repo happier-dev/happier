@@ -481,6 +481,8 @@ export type DeploymentMachineUnavailableV1 = z.infer<typeof DeploymentMachineUna
 export const DeploymentActionFailureV1Schema = lazyZodSchema(() => z.union([
   z.extend(ArtifactQuotaExceededV1Schema, { ok: z.literal(false) }),
   DeploymentInvalidV1Schema,
+  z.strictObject({ ...ActionExecuteFailureSchema.shape,
+    errorCode: z.literal('broker_operation_unavailable'), error: z.literal('broker_operation_unavailable') }),
   z.strictObject({ ok: z.literal(false), error: z.literal('deployment_conflict'),
     errorCode: z.literal('deployment_conflict'), details: z.strictObject({
       branch: ScmBranchSourceRefSchema, checkedBranch: z.optional(ScmBranchSourceRefSchema),
@@ -842,8 +844,7 @@ export const DeploymentReceiptResultV1Schema = lazyZodSchema(() => z.union([
     limit: z.int().check(z.minimum(0)), current: z.int().check(z.minimum(0)) }),
   z.strictObject({ ok: z.literal(false), error: z.literal('plan_config_unavailable') }),
   z.strictObject({ ...ActionExecuteFailureSchema.shape,
-    errorCode: z.enum(['broker_signer_unavailable', 'broker_operation_unavailable']),
-    error: z.enum(['broker_signer_unavailable', 'broker_operation_unavailable']) }),
+    errorCode: z.literal('broker_signer_unavailable'), error: z.literal('broker_signer_unavailable') }),
   DeploymentActionFailureV1Schema,
 ]));
 export const DeploymentCancelResultV1Schema = lazyZodSchema(() => z.union([

@@ -22,7 +22,7 @@ import { captureSavedSecretReferenceRevisionsInContext, readSavedSecretReference
 import { randomUUID } from '@/platform/randomUUID';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
-import { createUiConnectedAccountBroker } from './connectedAccountBroker';
+import { bindUiBrokerAccount, connectedAccountBrokerFailure, createBoundUiConnectedAccountBroker } from './connectedAccountBroker';
 import { createUiConnectedAccountAttemptTransactions } from './connectedAccountAttemptTransactions';
 import { createUiConnectedAccountCredentialPersistence } from './connectedAccountCredentialPersistence';
 import { createUiConnectedAccountEstablishedMaterializer } from './connectedAccountEstablishedRuntime';
@@ -61,7 +61,8 @@ export async function createUiConnectedAccountAuthenticationRuntime(input: Reado
     const account = await captureLazyActionAccountContext(lifetime.scope.serverId, registration.lifecycle.signal);
     if (account.accountId !== lifetime.scope.accountId) { account.dispose(); throw new Error('action_account_scope_changed'); }
     const persistence = createUiConnectedAccountCredentialPersistence(account, registration.lifecycle.signal);
-    const broker = createUiConnectedAccountBroker(account, registration.lifecycle.signal);
+    const binding = bindUiBrokerAccount(account, registration.lifecycle.signal);
+    const broker = binding.kind === 'bound' ? createBoundUiConnectedAccountBroker(binding.broker) : null;
     const { transactions } = createUiConnectedAccountAttemptTransactions(account, registration.lifecycle.signal);
     const attemptConfigurations = createConnectedAccountAttemptConfigurationStore({
         createRevision: randomUUID, transactions,
@@ -187,7 +188,13 @@ export async function createUiConnectedAccountAuthenticationRuntime(input: Reado
         configuration, runtime: {
             async admit(request) {
                 const descriptor = mode(request.modeId);
-                if (!descriptor || !input.selected.runtime.authentication.modes[request.modeId]) throw new ConnectedAccountAuthenticationModeUnavailableError();
+                const runtimeMode = input.selected.runtime.authentication.modes[request.modeId];
+                if (!descriptor || !runtimeMode) throw new ConnectedAccountAuthenticationModeUnavailableError();
+                if (binding.kind !== 'none' && binding.cloud && (!broker
+                    || runtimeMode.kind !== 'oauthAuthorizationCode' || !runtimeMode.hostedAuthorizationOrigin)
+                    && (await persistence.content.resolveAccountMode()) === 'plain') {
+                    return connectedAccountBrokerFailure('broker_signer_unavailable');
+                }
                 return { service: input.declaration.service, descriptor,
                     serviceName: resolvePluginLocalizedStringV2Text(input.declaration.descriptor.title),
                     authenticationModeCardinality: input.declaration.descriptor.authentication.modes.length === 1 ? 'single' : 'multiple',

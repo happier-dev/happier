@@ -5599,6 +5599,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             catalogCancelled: "Die Änderung des verbundenen Kontos wurde abgebrochen. Versuche es erneut, wenn du bereit bist.",
             catalogDefaultsUnavailable: "Happier konnte die Standardkonten nicht laden. Aktualisiere die verbundenen Konten und versuche diese Aktion erneut.",
             accountSaveUnavailable: "Happier konnte die Kontodaten nicht speichern oder lesen. Prüfe die Verbindung zum Home, lade dann die Seite neu und sieh dir das Konto an, bevor du weitermachst.",
+            signInDeviceUnavailable: "Dieses Gerät kann die Anmeldung für dieses Home nicht abschließen.",
             signInLoadFailed: ({ service }: { service: string }) => `Die Anmeldung für ${service} konnte nicht geladen werden. Versuche es noch einmal.`,
         },
         diagnostics: {

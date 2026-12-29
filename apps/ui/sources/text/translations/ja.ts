@@ -6325,6 +6325,7 @@ localTailscale: {
       catalogCancelled: "接続済みアカウントの変更はキャンセルされました。準備ができたら再試行してください。",
       catalogDefaultsUnavailable: "デフォルトの接続済みアカウントを読み込めませんでした。接続済みアカウントを更新してから、この操作を再試行してください。",
       accountSaveUnavailable: "アカウントの状態を保存または読み取れませんでした。Home への接続を確認し、このページを更新してアカウントを確認してから続けてください。",
+      signInDeviceUnavailable: "このデバイスでは、この Home へのサインインを完了できません。",
       signInLoadFailed: ({ service }: { service: string }) => `${service} のサインインを読み込めませんでした。もう一度お試しください。`,
     },
     diagnostics: {

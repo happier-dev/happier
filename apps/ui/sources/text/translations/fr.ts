@@ -5813,6 +5813,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       catalogCancelled: "La modification du compte connecté a été annulée. Réessaie quand tu le souhaites.",
       catalogDefaultsUnavailable: "Happier n’a pas pu charger les comptes connectés par défaut. Actualise les comptes connectés, puis réessaie cette action.",
       accountSaveUnavailable: "Happier n’a pas pu enregistrer ou lire l’état du compte. Vérifie la connexion au Home, puis actualise cette page et contrôle le compte avant de continuer.",
+      signInDeviceUnavailable: "Cet appareil ne peut pas terminer cette connexion pour ce Home.",
       signInLoadFailed: ({ service }: { service: string }) => `Impossible de charger la connexion à ${service}. Réessayez.`,
     },
     diagnostics: {

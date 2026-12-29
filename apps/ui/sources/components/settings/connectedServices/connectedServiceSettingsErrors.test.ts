@@ -29,6 +29,10 @@ describe('connected-service settings errors', () => {
     expect(resolveConnectedServiceSettingsErrorMessage({ code: 'scope_switch_requires_reconnect',
       details: { diagnostic: { code: 'scope_switch_requires_reconnect', severity: 'error', message } } })).toBe(message);
   });
+  it('presents the connected-account signer refusal with the sign-in explanation', () => {
+    const failure = { ok: false, errorCode: 'broker_signer_unavailable', error: 'broker_signer_unavailable' };
+    expect(resolveConnectedServiceSettingsErrorMessage(failure)).toBe(t('connectedServices.errors.signInDeviceUnavailable'));
+  });
   it('names app-side artifact failure without blaming the selected Machine', () => {
     expect(resolveConnectedServiceSettingsErrorMessage({ code: 'connected_account_app_service_unavailable' }))
       .toBe(t('connectedServices.errors.accountAppServiceUnavailable'));

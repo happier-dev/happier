@@ -9,8 +9,10 @@ import {
 import { captureSavedSecretReferenceRevisionsInContext, readSavedSecretReferenceInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { getConnectedAccountAuthentication, getConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { isActionAccountScopeChangedError } from '@/sync/domains/scope/actionAccountScopeError';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { inspectUiDeploymentBrokerCustody } from './connectedAccountBroker';
 import { createUiConnectedAccountCredentialPersistence } from './connectedAccountCredentialPersistence';
 
 /** Open the consenting person's own static key from this App, for this opt-in only. */
@@ -19,10 +21,14 @@ export async function prepareHomeCloudConsentCredentialCopy(input: Readonly<{
     ref: QualifiedConnectedAccountRef;
     signal?: AbortSignal;
 }>): Promise<Readonly<{ ok: true; credentialCopy: HomeCloudSessionCredentialCopyV1 }>
-    | Readonly<{ ok: false; code: 'cloud_credential_missing' | 'secret_requires_home_managed_storage' }>> {
+    | Readonly<{ ok: false; code: 'cloud_credential_missing' | 'secret_requires_home_managed_storage' | 'broker_operation_unavailable' }>> {
     const { scope, ref, signal } = input;
     const context = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
     try {
+        const profile = getServerProfileById(context.serverId);
+        const custody = inspectUiDeploymentBrokerCustody({ homeId: context.serverIdentityId, endpointUrl: context.endpointUrl,
+            configuredHomeUrls: [profile?.canonicalServerUrl, profile?.serverUrl] });
+        if (custody.kind !== 'none' && custody.cloud) return { ok: false, code: 'broker_operation_unavailable' };
         if (await context.resolveAccountMode() !== 'e2ee') return { ok: false, code: 'cloud_credential_missing' };
         const persistence = createUiConnectedAccountCredentialPersistence(context, signal);
         const held = await readQualifiedConnectedAccountCredentialMaterial({

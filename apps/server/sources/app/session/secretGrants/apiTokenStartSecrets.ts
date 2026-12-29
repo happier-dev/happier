@@ -25,6 +25,7 @@ export async function openStartSavedSecretsInTx(tx: Tx, accountId: string, named
     if (!await areSavedSecretRevisionsCurrentInTx(tx, named.map(secret => ({ ...secret, ownerAccountId: accountId })))) return null;
     const refs = named.map(({ resourceId }) => formatSharedSavedSecretRefV1(resourceId));
     const values = await readOwnedHomeCloudCredentialSecretValuesInTx(tx, { ownerAccountId: accountId, references: refs });
+    if ('error' in values) return values;
     const opened = named.flatMap((secret, index) => {
         const value = values.get(refs[index]!);
         return value === undefined ? [] : [{ credential: { kind: 'savedSecret' as const, ...secret }, value }];
@@ -68,7 +69,7 @@ export async function openStartConnectedAccountInTx(tx: Tx, input: Readonly<{
     });
     if (result.ok) return result;
     return { ok: false as const, error: result.error === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED
-        || result.error === 'secret_requires_home_managed_storage' ? result.error : unavailable };
+        || result.error === 'secret_requires_home_managed_storage' || result.error === 'broker_operation_unavailable' ? result.error : unavailable };
 }
 
 /** Seal only the picks Home admitted, on the started computer's first request for its Session grants. */
@@ -87,7 +88,7 @@ export async function publishApiTokenStartSecretsInTx(tx: Tx, input: Readonly<{
     const recipient = await readMachineInstallationRecipientInTx(tx, { machineId });
     if (recipient.status !== 'available' || recipient.recipient.installationId !== installationId || recipient.recipient.homeId !== homeId) return;
     const opened = saved.length ? await openStartSavedSecretsInTx(tx, accountId, startSavedSecrets) : [];
-    if (!opened) return;
+    if (!opened || 'error' in opened) return;
 
     const grants: MachineSessionSecretGrantV1[] = [];
     const seal = (credential: MachineSessionSecretGrantV1['credential'], content: Parameters<typeof sealMachineSessionSecretGrantV1>[0]['content']) =>

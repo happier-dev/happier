@@ -299,7 +299,7 @@ async function withCurrentAccount(run: (fixture: Readonly<{
 }>, recoveryBackup?: string) => Promise<void>,
     signIn: 'recovery' | 'reopened-recovery' | 'unenrolled-recovery' | 'rotated' | 'rotated-linked-device' | 'data-key' | 'linked-device' | 'plain-created' = 'recovery',
     beforeRotation?: (fixture: CurrentAccount) => Promise<void | { email: string; password: string }>,
-    secret = nacl.randomBytes(32)) {
+    secret = nacl.randomBytes(32), accountHomeUrl = homeUrl) {
     browser.activate();
     setRuntimeFetch(homeFetch);
     migrations.length = 0;
@@ -323,14 +323,14 @@ async function withCurrentAccount(run: (fixture: Readonly<{
     let credentials: AuthCredentials = signIn === 'plain-created'
         ? { token, secret: encodeBase64(secret, 'base64url'), custody: 'historical' }
         : { token, secret: encodeBase64(secret, 'base64url') };
-    const restore = (credentials: AuthCredentials) => restoreServerAccountForTest({ serverUrl: homeUrl, serverIdentityId: homeId,
+    const restore = (credentials: AuthCredentials) => restoreServerAccountForTest({ serverUrl: accountHomeUrl, serverIdentityId: homeId,
         accountId, credentials, request: homeFetch, configureSocket: configureConnectedServerSocketBoundaryWithoutInitialCurrentness });
     let account = await restore(credentials);
-    const requestFor = (credentials: AuthCredentials) => createServerFetchAtEndpoint({ endpointUrl: homeUrl, serverId: account.serverId, credentials });
+    const requestFor = (credentials: AuthCredentials) => createServerFetchAtEndpoint({ endpointUrl: accountHomeUrl, serverId: account.serverId, credentials });
     try {
         storage.setState({ isDataReady: true });
         if (signIn !== 'plain-created' && signIn !== 'unenrolled-recovery') {
-            expect(await enrollCreatedAccountPq({ endpointUrl: homeUrl, canonicalServerUrl: homeUrl,
+            expect(await enrollCreatedAccountPq({ endpointUrl: accountHomeUrl, canonicalServerUrl: accountHomeUrl,
                 serverId: account.serverId, serverIdentityId: homeId }, token)).toBe(true);
         }
         if (signIn === 'reopened-recovery') {
@@ -356,10 +356,10 @@ async function withCurrentAccount(run: (fixture: Readonly<{
                 scope: { serverId: account.serverId, accountId }, credentials, request,
             });
             const prepare = (currentBackup: string, password: Parameters<typeof prepareAccountRecoveryKeyRotation>[0]['password']) =>
-                prepareAccountRecoveryKeyRotation({ request, accountId, homeId, homeOrigin: homeUrl, currentBackup, password });
+                prepareAccountRecoveryKeyRotation({ request, accountId, homeId, homeOrigin: accountHomeUrl, currentBackup, password });
             const prepared = passwordSignIn
                 ? await withPasswordRecoveryEnvelope({
-                    ...passwordSignIn, request, readAddress: () => ({ serverUrl: homeUrl, runtimeOrigin: homeUrl, serverIdentityId: homeId }),
+                    ...passwordSignIn, request, readAddress: () => ({ serverUrl: accountHomeUrl, runtimeOrigin: accountHomeUrl, serverIdentityId: homeId }),
                 }, unlocked => prepare(formatRecoveryKey(unlocked.secret, unlocked.locator), unlocked))
                 : await prepare(formatRecoveryKey(secret), null);
             expect(await prepared.commit()).toBe(true);
@@ -368,7 +368,7 @@ async function withCurrentAccount(run: (fixture: Readonly<{
             if (!recovery.ok || !recovery.locator) throw new Error('Expected tagged recovery key');
             const { bytes, locator } = recovery;
             try {
-                const bearer = await authGetTokenAtEndpoint({ endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId,
+                const bearer = await authGetTokenAtEndpoint({ endpointUrl: accountHomeUrl, serverId: homeId, serverIdentityId: homeId,
                     secret: bytes, locator, expectedAccountId: accountId, requireExistingAccount: true });
                 if (signIn === 'rotated-linked-device') {
                     const contentRoot = deriveAccountContentRootV2(bytes);
@@ -1689,6 +1689,46 @@ async function createPreRotationCredential({ credentials, request, scope }: Curr
         return { ref, payload, revision: stored.credentialRevision };
     } finally { context.dispose(); }
 }
+
+it.each(['Saved Secret', 'Connected Account'] as const)(
+    'refuses to turn encryption off on Happier Cloud before review for a %s', async item => {
+        const cloudHome = 'https://api.happier.dev';
+        browser.activate();
+        const { getServerProfileById, removeServerProfile } = await import('@/sync/domains/server/serverProfiles');
+        // This fixture reuses the Home identity across cases, while the App binds it to one saved address.
+        const previousProfile = getServerProfileById(homeId);
+        if (previousProfile && previousProfile.serverUrl !== cloudHome) await removeServerProfile(previousProfile.id);
+        try {
+            // Provision through the fixture's normal signup, then attach the App to the Cloud address.
+            // The existing HTTP boundary serves that address with the same Home and authenticated Account.
+            await withCurrentAccount(async fixture => {
+                const { credentials, request, scope } = fixture;
+                await withEncryptionSettings(fixture, async (toggle, alert) => {
+                    // The same Cloud Account can review the switch before it has any affected items.
+                    await toggle(false, { approve: false });
+                    if (item === 'Saved Secret') {
+                        const created = await createSavedSecretResource({
+                            scope, name: 'Cloud test token', kind: 'token', value: 'synthetic-cloud-test-token',
+                            accountGrants: [], teamGrants: [], groupGrants: [],
+                        });
+                        expect(created.ok).toBe(true);
+                    } else {
+                        const { ref } = await createPreRotationCredential(fixture);
+                        await fetchAndApplyProfile({ credentials, request, applyProfile: storage.getState().applyProfile });
+                        expect(storage.getState().profile.connectedAccountsV4).toContainEqual(expect.objectContaining({ ref }));
+                    }
+                    await toggle(false, { refusesFirst: true, approve: false });
+                    expect(alert).toHaveBeenLastCalledWith(t('settingsAccount.encryptionSwitchBlockedTitle'), expect.any(String));
+                    expect(migrations).toEqual([]);
+                    await expect(fetchAccountEncryptionCurrentness(credentials, { request })).resolves.toMatchObject({ mode: 'e2ee' });
+                });
+            }, 'recovery', undefined, undefined, cloudHome);
+        } finally {
+            const cloudProfile = getServerProfileById(homeId);
+            if (cloudProfile?.serverUrl === cloudHome) await removeServerProfile(cloudProfile.id);
+        }
+    },
+);
 
 it.each(['Automation', 'Connected Account', 'both'] as const)('preserves catalogs, Sessions, and retained content when switching a rotated Account to Plain (%s)', async retained => {
     let predecessor: Awaited<ReturnType<typeof createLayoutOneSession>> | undefined;
