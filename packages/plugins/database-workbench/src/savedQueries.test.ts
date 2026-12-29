@@ -419,10 +419,16 @@ describe('saved database query read Action', () => {
         const { collection } = createWorkbenchAccountCollectionFixture({
             definition: savedDatabaseQueries, pluginId: workbenchPlugin.manifest.id,
         });
+        let renameElsewhere: (() => Promise<unknown>) | undefined;
+        const client: QueryCollection = { ...collection, query: async (query, options) => {
+            const page = await collection.query(query, options);
+            await renameElsewhere?.();
+            return page;
+        } };
         const account: PluginAccountStorageScope = {
             get kv(): never { throw new Error('Saved queries must not read account KV'); },
             collection<TDefinition extends PluginAccountCollectionDefinition>(declared: TDefinition) {
-                return resolveWorkbenchAccountCollectionFixture(declared, savedDatabaseQueries, collection);
+                return resolveWorkbenchAccountCollectionFixture(declared, savedDatabaseQueries, client);
             },
         };
         const kit = await createPluginTestkit({ manifest: workbenchPlugin.manifest, module: workbenchPlugin,
@@ -442,6 +448,16 @@ describe('saved database query read Action', () => {
                 requesterAccount: { accountId: 'viewer' },
             })).rejects.toMatchObject({ code: 'database_saved_query_revision_unavailable' });
             await expect(collection.get(second.rowId)).resolves.not.toBeNull();
+
+            // Another tab renames the newest revision between the read and the delete: nothing goes, and the same press works again.
+            renameElsewhere = async () => {
+                renameElsewhere = undefined;
+                const row = (await collection.get(second.rowId))!;
+                await collection.put({ ...row.value, body: { ...row.value.body, label: 'Sales 2026' } }, { expectedRevision: row.revision });
+            };
+            await expect(kit.invokeAction(SAVED_DATABASE_QUERY_DELETE_ACTION_LOCAL_ID_V1, refOf(first), owner))
+                .rejects.toMatchObject({ code: 'plugin_collection_conflict' });
+            await expect(collection.get(first.rowId)).resolves.not.toBeNull();
 
             // The Console may still hold an earlier revision; the query goes as a whole.
             await expect(kit.invokeAction(SAVED_DATABASE_QUERY_DELETE_ACTION_LOCAL_ID_V1, refOf(first), owner)).resolves.toEqual({ ok: true });

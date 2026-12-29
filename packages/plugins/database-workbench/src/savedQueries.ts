@@ -459,15 +459,22 @@ export const deleteSavedDatabaseQueryAction = {
     async run(input: JsonValue, context: AccountDataContext) {
         const { collection, accountId } = queryAccount(context);
         const { signal } = context;
-        const { revision: { value: { queryId } } } = await ownedRevision(collection, accountId, input as SavedDatabaseQueryRefV1, signal);
+        const { row: opened, revision: { value: { queryId } } } = await ownedRevision(collection, accountId, input as SavedDatabaseQueryRefV1, signal);
         const revisions: QueryRow[] = [];
         let cursor: string | undefined;
         do {
-            const page = await collection.query({ index: rowIndex, order: 'asc', cursor }, { signal });
+            const page = await collection.query({ ...queryRevisionRange(queryId), cursor }, { signal });
             revisions.push(...page.rows.filter(row => row.value.body.queryId === queryId));
             cursor = page.nextCursor;
         } while (cursor);
-        for (const row of revisions) await collection.delete(row.rowId, { expectedRevision: row.revision, signal });
+        const { maxBatchRows } = await collection.limits({ signal });
+        // The open revision goes with the last batch, so pressing Delete again still finds a query that changed meanwhile.
+        const ordered = [...revisions.filter(row => row.rowId !== opened.rowId), ...revisions.filter(row => row.rowId === opened.rowId)];
+        for (let start = 0; start < ordered.length; start += maxBatchRows) {
+            const result = await collection.batch(ordered.slice(start, start + maxBatchRows)
+                .map(row => ({ kind: 'delete', rowId: row.rowId, expectedRevision: row.revision })), { signal });
+            if (result.status === 'conflict') throw new PluginError({ code: 'plugin_collection_conflict', details: result });
+        }
         return { ok: true as const };
     },
 } satisfies PluginActionDefinition;
