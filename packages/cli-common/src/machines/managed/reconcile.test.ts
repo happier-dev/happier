@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { JsonValue } from '@happier-dev/protocol';
 import { ManagedMachineFullV1Schema, type ManagedMachineFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { MachineProvisionerContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
@@ -654,6 +654,28 @@ describe('portable managed reconciliation', () => {
         } });
         expect(run.read().enrolledMachineId).toBe('guest');
         expect(run.read().observation).not.toHaveProperty('reason');
+    });
+
+    it('logs a closed diagnostic when foreground setup retains an unexpected bootstrap failure', async () => {
+        const run = boundary({ ...machine, allocation: 'bound', resource });
+        const failure = new TypeError('private request contents', {
+            cause: Object.assign(new Error('private command contents'), { code: 'ETIMEDOUT' }),
+        });
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            await reconcileManagedMachine({ ...run.input,
+                bootstrap: { ...run.input.bootstrap, enroll: async () => { throw failure; } },
+                settleBootstrapFailure: retained => retained,
+            });
+
+            expect(run.read().observation).toMatchObject({ availability: 'unavailable', reason: 'bootstrap.failed' });
+            expect(warn).toHaveBeenCalledWith('[managed] Guest bootstrap failed', expect.objectContaining({
+                managedId: machine.id, errorClass: 'TypeError', errorCode: 'ETIMEDOUT', httpStatus: null,
+            }));
+            expect(JSON.stringify(warn.mock.calls)).not.toContain('private');
+        } finally {
+            warn.mockRestore();
+        }
     });
 
     it.each([false, true])('acknowledges a foreground bootstrap failure only after Home retains it (report fails: %s)', async reportFails => {

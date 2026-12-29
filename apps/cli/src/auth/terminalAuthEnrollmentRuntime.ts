@@ -204,8 +204,11 @@ export async function acquireTerminalAuthEnrollmentRuntime(
 
   const refuseDeclaredOrigin = ({ error, featuresFailure }: HomeApplicationObservationFailure): AcquiredTerminalAuthEnrollmentRuntime => {
     const code = error && typeof error === 'object' && 'code' in error ? error.code : 'unknown';
+    const httpsFailureReason = featuresFailure?.reason === 'timeout' ? 'transport_timeout'
+      : featuresFailure?.reason === 'network' && !featuresFailure.transportCategory ? 'home_unreachable'
+      : undefined;
     const carrierFailure = readHomeEnrollmentCarrierFailure({
-      attemptedCarrier: 'https', reason: code,
+      attemptedCarrier: 'https', reason: code === 'unavailable' ? httpsFailureReason ?? code : code,
       ...(irohFailureReason ? { irohAttempt: { outcome: 'unavailable', reason: irohFailureReason } } : {}),
     }) ?? { attemptedCarrier: 'https', reason: 'unknown' };
     return {

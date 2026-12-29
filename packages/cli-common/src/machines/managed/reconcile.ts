@@ -14,7 +14,7 @@ import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contribut
 import { readSshCommandFailure } from '@happier-dev/protocol/ssh/commandFailure';
 import { normalizeRemoteFirstPartyHomeDir } from '../../systemTasks/ssh/remoteFirstPartyInstallPath.js';
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
-import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readUnexpectedActionErrorDiagnosticV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SystemTaskExecutionError } from '../../systemTasks/runSystemTask.js';
 import type { ManagedNativeBootstrapIO } from '../../systemTasks/kinds/managedMachineEnrollment.js';
 import { createManagedNativeBootstrapIO } from './nativeBootstrap.js';
@@ -484,6 +484,18 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
         const policyRefusal = failure instanceof ManagedEnrollmentPolicyRefusal;
         const error = policyRefusal ? failure.refusal : failure;
         const code = error instanceof ManagedMachineControllerError || error instanceof SystemTaskExecutionError ? error.code : 'failed';
+        if (code === 'failed') {
+            try {
+                const diagnostic = readUnexpectedActionErrorDiagnosticV1(error);
+                const cause = readUnexpectedActionErrorDiagnosticV1(error instanceof Error ? error.cause : undefined);
+                console.warn('[managed] Guest bootstrap failed', {
+                    managedId: machine.id,
+                    errorClass: diagnostic.errorClass,
+                    errorCode: diagnostic.errorCode ?? cause.errorCode,
+                    httpStatus: diagnostic.httpStatus ?? cause.httpStatus,
+                });
+            } catch { /* Diagnostics cannot replace the retained bootstrap failure. */ }
+        }
         let nativeCause = (error instanceof ManagedMachineControllerError || error instanceof SystemTaskExecutionError)
             && error.details?.kind === 'managedNative'
             ? error.details.nativeCause : undefined;

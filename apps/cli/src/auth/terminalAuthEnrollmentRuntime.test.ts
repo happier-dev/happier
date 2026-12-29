@@ -246,6 +246,31 @@ describe('acquireTerminalAuthEnrollmentRuntime', () => {
     },
   );
 
+  it.each([
+    ['network', 'home_unreachable'],
+    ['timeout', 'transport_timeout'],
+  ] as const)('retains the declared HTTPS failure after a %s outcome', async (outcome, reason) => {
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      if (outcome === 'timeout') throw new DOMException('private request contents', 'AbortError');
+      throw new TypeError('private request contents', { cause: Object.assign(new Error(), { code: 'ECONNRESET' }) });
+    }));
+    const origin = 'https://unavailable.example.test';
+    const descriptor = HomeConnectionDescriptorV1Schema.parse({
+      ...DESCRIPTOR, canonicalServerUrl: origin,
+      endpoints: DESCRIPTOR.endpoints.map(endpoint => endpoint.kind === 'https' ? { ...endpoint, url: origin } : endpoint),
+    });
+    const native = nativeEnrollmentBoundary(new IrohError('transport_closed', 'private native details'));
+    const acquired = await acquireTerminalAuthEnrollmentRuntime(descriptor, {
+      createSession: async input => await createNodeIrohHomeTunnelSession({ ...input, native }),
+      classifyFailure: classifyIrohHomeCarrierFailure,
+    });
+
+    expect(acquired).toMatchObject({ ok: false, reason: 'unavailable', carrierFailure: {
+      attemptedCarrier: 'https', reason, irohAttempt: { outcome: 'unavailable', reason: 'transport_closed' },
+    } });
+    if (!acquired.ok) expect(JSON.stringify(acquired.carrierFailure)).not.toContain('private');
+  });
+
   it('configures the finite Account endpoint with the declared Home relay before dialing', async () => {
     serveHomeFeatures(null);
     const native = nativeEnrollmentBoundary();
