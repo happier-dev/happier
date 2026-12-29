@@ -486,10 +486,11 @@ it('keeps the crew readable, says it is offline, and takes edits again when the 
     }));
     onTestFinished(() => storage.getState().resetEndpointConnectivity());
 
-    // The Home's own first check reports later than the page opens, and would overwrite this.
-    await vi.waitFor(() => expect(storage.getState().endpointStatus).toBe('online'));
-    await connect('offline');
-    await vi.waitFor(() => expect(f.find('crew.offline')).toBeTruthy());
+    // The Home's own late checks still report `online` while the page settles, so the outage is reported until it shows.
+    await vi.waitFor(async () => {
+        await connect('offline');
+        expect(f.find('crew.offline')).toBeTruthy();
+    });
     expect(f.find('crew.row.build')).toBeTruthy();
     expect(f.find('crew.name')).toBeFalsy();
     expect(f.find('crew.row.build.setup.trigger')).toBeFalsy();
