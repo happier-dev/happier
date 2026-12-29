@@ -183,6 +183,8 @@ describe('VoiceHistoryScreen', () => {
     // renderer boundary is adapted; the actual dialog and Radix SDK remain live.
     vi.spyOn(reactDom, 'createPortal').mockImplementation(children =>
       React.createElement(React.Fragment, null, children) as unknown as React.ReactPortal);
+    const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+    await prepareSessionDraftPersistenceStorage();
     clearMountedSessionRealtimeTranscriptConsumers();
     legendListMock.state.reset();
     renderHistoryCell.mockClear();
@@ -961,6 +963,7 @@ describe('VoiceHistoryScreen', () => {
       expect(screen.findHostByTestId('web-modal-confirm')).not.toBeNull();
       await screen.pressByTestIdAsync('web-modal-confirm');
       await vi.waitFor(() => expect([...deleted].sort(), screen.getTextContent()).toEqual(['new-history', 'readable-history', 'second-history']));
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('settingsVoice.history.clearSucceeded')));
       await vi.waitFor(() => expect(screen.findHostByTestId('web-modal-confirm')).toBeNull());
     } else {
       await vi.waitFor(() => expect(saveExportArtifact, screen.getTextContent()).toHaveBeenCalledTimes(1));
