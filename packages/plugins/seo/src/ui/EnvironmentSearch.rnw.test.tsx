@@ -7,7 +7,7 @@ import type { PluginUiTestkitHostHandlers } from '@happier-dev/plugin-sdk/testin
 import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import { SEO_ACTION_IDS } from '../seoActionIds.js';
 import type { Site } from '../sites.js';
-import { FATHOM, AUDIT, REPORT } from './fixtures.testSupport.js';
+import { FATHOM, AUDIT, CRAWLS, REPORT } from './fixtures.testSupport.js';
 import { mountSeoSurface, type MountedSeo } from './mount.test-support.js';
 import { renderSurface } from './SeoSurface.js';
 import { SEO_HISTORY_RESOURCE } from './historyReads.js';
@@ -40,7 +40,8 @@ describe('Search on the Environment Overview', () => {
   });
 
   async function open(source: ReturnType<typeof inventory>, serverId = target.serverId, report: () => JsonValue | Promise<JsonValue> = () => JSON.parse(JSON.stringify(REPORT)), surface = renderSurface,
-    placedHistory?: { readResource: PluginUiTestkitHostHandlers['readResource']; watchResource: PluginUiTestkitHostHandlers['watchResource'] }) {
+    placedHistory?: { readResource: PluginUiTestkitHostHandlers['readResource']; watchResource: PluginUiTestkitHostHandlers['watchResource'] },
+    crawlReads = { audit: () => AUDIT, crawls: () => ({ items: CRAWLS, searchSyncedAt: null as number | null }) }) {
     const openSurface = vi.fn();
     const openNewSession = vi.fn();
     const executeAction = vi.fn(async ({ action }: { action: unknown }): Promise<JsonValue> => {
@@ -48,7 +49,8 @@ describe('Search on the Environment Overview', () => {
       if (localId === SEO_ACTION_IDS.sitePlacement) return { placement: { revision: 1,
         placement: placedHistory ? { kind: 'machine', machineId: FATHOM.homeMachineId } : { kind: 'cloud' } } };
       if (localId === SEO_ACTION_IDS.gscReport) return report();
-      if (localId === SEO_ACTION_IDS.audit) return JSON.parse(JSON.stringify(AUDIT));
+      if (localId === SEO_ACTION_IDS.audit) return JSON.parse(JSON.stringify(crawlReads.audit()));
+      if (localId === SEO_ACTION_IDS.crawlsList) return JSON.parse(JSON.stringify(crawlReads.crawls()));
       throw new PluginError({ code: 'unexpected_action' });
     });
     screen = await mountSeoSurface(surface, {
@@ -154,6 +156,51 @@ describe('Search on the Environment Overview', () => {
     const reads = host.executeAction.mock.calls.map(([{ action }]) => (action as { localId: string }).localId);
     expect(reads.filter(localId => localId === SEO_ACTION_IDS.gscReport)).toHaveLength(2);
     expect(reads.filter(localId => localId === SEO_ACTION_IDS.audit)).toHaveLength(1);
+  });
+
+  it.each(['cloud', 'machine'] as const)('updates the Agent task after a new successful %s crawl', async placement => {
+    let publishHistoryChange: (() => void) | undefined;
+    const surface: typeof renderSurface = context => {
+      const entry = renderSurface(context);
+      if (!entry) throw new Error('Expected the SEO entry provider');
+      return cloneElement(entry as unknown as ReactElement<{ dataClient?: unknown }>, { dataClient: {
+        async watchAccountData(selection: { kind: string; key?: string }, notify: () => void) {
+          if (selection.kind === 'kv' && selection.key === FATHOM.id) publishHistoryChange = notify;
+          return { dispose() {} };
+        },
+      } }) as typeof entry;
+    };
+    let audit = AUDIT;
+    const crawls = () => ({ items: [audit.crawl!, ...CRAWLS.slice(1)], searchSyncedAt: null });
+    const history = () => {
+      const bytes = new TextEncoder().encode(JSON.stringify(crawls()));
+      return { bytes, contentType: 'application/json', digest: computePluginUiArtifactSha256DigestV1(bytes) };
+    };
+    const source = inventory([FATHOM]);
+    const host = await open(source, target.serverId, undefined, surface, placement === 'machine' ? {
+      readResource: async () => history(),
+      watchResource: ({ resource }) => typeof resource === 'object' && 'localId' in resource && resource.localId === SEO_SITES_RESOURCE.localId
+        ? { digest: source.digest() } : { digest: history().digest },
+    } : undefined, { audit: () => audit, crawls });
+    const publish = async () => act(async () => {
+      if (placement === 'machine') await screen!.kit.invalidateResource(SEO_HISTORY_RESOURCE, history().digest);
+      else publishHistoryChange!();
+    });
+
+    await vi.waitFor(() => expect(screen?.text()).toContain('Fix with agent'));
+    await screen!.pressByName('Fix with agent');
+    expect(host.openNewSession).toHaveBeenLastCalledWith(expect.objectContaining({
+      request: expect.objectContaining({ prompt: expect.stringContaining('/pricing') }),
+    }));
+
+    audit = { ...AUDIT, crawl: { ...CRAWLS[0]!, crawlId: 'clean-deploy' }, findings: [], extensions: [] };
+    await publish();
+    await vi.waitFor(() => expect(screen?.text()).not.toContain('Fix with agent'));
+    expect(screen?.text()).toContain('Open in SEO');
+
+    audit = { ...AUDIT, crawl: { ...CRAWLS[0]!, crawlId: 'next-deploy' } };
+    await publish();
+    await vi.waitFor(() => expect(screen?.text()).toContain('Fix with agent'));
   });
 
   it('leaves the replacement Account empty on the same Home and Environment', async () => {

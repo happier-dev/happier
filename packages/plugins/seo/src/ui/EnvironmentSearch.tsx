@@ -1,10 +1,11 @@
+import { useMemo } from 'react';
 import { Button, Row, usePluginHostApi, useSurfaceContext } from '@happier-dev/plugin-ui';
 import { growthPlacementHasCloudHistory } from '@happier-dev/plugin-sdk/protocol';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import type { Site } from '../sites.js';
 import { auditIssues, fixCriticalIntent, projectSearchCardHistory, type SeoAgentIntent, type SeoAuditRead, type SeoReport } from './model.js';
 import { SearchSummary } from './Overview.js';
-import { parseSeoHistory, useSeoHistory, useSeoHomeRevision } from './historyReads.js';
+import { latestSuccessfulSeoCrawl, parseSeoHistory, useSeoHistory, useSeoHomeCrawls, useSeoHomeRevision } from './historyReads.js';
 import { useSeoSitePlacement } from './SiteMove.js';
 import { useSeoSites } from './siteReads.js';
 import { useSeoRead } from './useSeoRead.js';
@@ -42,16 +43,24 @@ function LinkedSearchCard({ site }: Readonly<{ site: Site }>) {
   const cloud = placement.kind === 'ready' && growthPlacementHasCloudHistory(placement.value.placement);
   const { resource: history, machineUnavailable } = useSeoHistory(site.id, !placed || cloud, undefined);
   const readFromHome = cloud || machineUnavailable;
-  const searchRevision = readFromHome ? homeRevision : parseSeoHistory(history.value)?.searchSyncedAt ?? null;
+  const machineCrawls = useMemo(() => parseSeoHistory(history.value), [history.value]);
+  const homeCrawls = useSeoHomeCrawls(placed && readFromHome ? site.id : undefined, homeRevision);
+  const latestCrawlId = latestSuccessfulSeoCrawl(readFromHome
+    ? homeCrawls.kind === 'ready' ? homeCrawls.value : null
+    : machineCrawls)?.crawlId;
+  const searchRevision = readFromHome ? homeRevision : machineCrawls?.searchSyncedAt ?? null;
   const canRead = placed && (readFromHome || history.value !== undefined);
   const [report, retryReport] = useSeoRead(canRead ? signal => host.executeAction(
     { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.gscReport }, { siteId: site.id }, { signal },
   ) as Promise<SeoReport> : null, [host, site.id, readFromHome, searchRevision]);
-  const [audit] = useSeoRead(signal => host.executeAction(
-    { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.audit }, { siteId: site.id }, { signal },
-  ) as Promise<SeoAuditRead>, [host, site.id]);
+  const canReadAudit = canRead && (!readFromHome || homeCrawls.kind !== 'loading');
+  const [audit] = useSeoRead(canReadAudit ? signal => host.executeAction(
+    { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.audit },
+    { siteId: site.id, ...(latestCrawlId === undefined ? {} : { crawlId: latestCrawlId }) }, { signal },
+  ) as Promise<SeoAuditRead> : null, [host, site.id, readFromHome, latestCrawlId], true);
 
-  const critical = audit.kind === 'ready' ? auditIssues(audit.value, words).filter(issue => issue.severity === 'Critical') : [];
+  const critical = canReadAudit && audit.kind === 'ready'
+    ? auditIssues(audit.value, words).filter(issue => issue.severity === 'Critical') : [];
 
   function fixWithAgent() {
     const intent = fixCriticalIntent({ name: site.displayName }, critical, words);

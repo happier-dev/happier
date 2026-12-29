@@ -58,7 +58,6 @@ import {
   shortSha,
   type SeoAgentIntent,
   type SeoAuditRead,
-  type SeoCrawlList,
   type SeoCrawledPage,
   type SeoDiff,
   type SeoGrowthFilters,
@@ -75,7 +74,7 @@ import {
 } from './Overview.js';
 import { SeoAudit, type SeoAuditMode } from './Audit.js';
 import { SeoGrowthTab, type SeoGrowthSubtab, type SeoPlaybooksProps } from './Growth.js';
-import { mergeCrawlDiff, parseSeoHistory, useSeoHistory, useSeoHomeRevision, useSeoPrivateDeployLabels, type SeoSpeedDemand } from './historyReads.js';
+import { latestSuccessfulSeoCrawl, mergeCrawlDiff, parseSeoHistory, useSeoHistory, useSeoHomeCrawls, useSeoHomeRevision, useSeoPrivateDeployLabels, type SeoSpeedDemand } from './historyReads.js';
 import { useSeoSites } from './siteReads.js';
 import { SeoSiteForm, siteSettings } from './SiteForm.js';
 import { useSeoPlaybooks } from './useSeoPlaybooks.js';
@@ -276,10 +275,7 @@ export function SeoSiteSurface(
   );
   const machineHistory = React.useMemo(() => parseSeoHistory(historyResource.value), [historyResource.value]);
   const readsFromHome = cloud || machineUnavailable;
-  const [homeCrawls] = useSeoRead(
-    site && readsFromHome ? signal => exec<SeoCrawlList>(SEO_ACTION_IDS.crawlsList, { siteId }, signal) : null,
-    [exec, site?.id, homeRevision],
-  );
+  const homeCrawls = useSeoHomeCrawls(site && readsFromHome ? siteId : undefined, homeRevision);
   const crawlsFromHome = readsFromHome && homeCrawls.kind === 'ready' ? homeCrawls.value : null;
   const deployLabels = useSeoPrivateDeployLabels(site?.serverId,
     cloud && accountEncryptionMode === 'e2ee' ? crawlsFromHome?.items : undefined);
@@ -317,7 +313,7 @@ export function SeoSiteSurface(
     const crawls = cloud ? crawlsFromHome : crawlsFromHome ?? machineHistory;
     return {
       crawls,
-      latest: crawls?.items.find((item) => item.state === 'succeeded') ?? null,
+      latest: latestSuccessfulSeoCrawl(crawls),
       // The Search report includes deployment attempts regardless of crawl outcome.
       deploymentCrawlIds: JSON.stringify(crawls?.items.filter((item) => item.deploymentId !== null)
         .map((item) => item.crawlId) ?? []),

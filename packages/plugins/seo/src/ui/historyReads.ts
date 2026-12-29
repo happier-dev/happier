@@ -21,6 +21,18 @@ export function parseSeoHistory(content: Readonly<{ bytes: Uint8Array }> | undef
   }
 }
 
+export function latestSuccessfulSeoCrawl(crawls: SeoCrawlList | null | undefined) {
+  return crawls?.items.find(crawl => crawl.state === 'succeeded') ?? null;
+}
+
+export function useSeoHomeCrawls(siteId: string | undefined, revision: number) {
+  const host = usePluginHostApi();
+  const [read] = useSeoRead(siteId ? signal => host.executeAction(
+    { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.crawlsList }, { siteId }, { signal },
+  ) as Promise<SeoCrawlList> : null, [host, siteId, revision]);
+  return read;
+}
+
 type AccountDataSelection = Parameters<NonNullable<ReturnType<typeof usePluginUiDataClientOrNull>>['watchAccountData']>[0];
 
 export function useSeoAccountDataChanges(selection: AccountDataSelection | null, onChange: () => void) {
