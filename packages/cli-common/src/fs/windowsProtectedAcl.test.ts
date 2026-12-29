@@ -101,6 +101,59 @@ describe('Windows protected ACL boundary', () => {
     }
   });
 
+  it.each(['sync', 'async'] as const)('protects and verifies a Windows folder through one native %s call', async (mode) => {
+    vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }));
+    vi.stubEnv('SystemRoot', 'C:\\WINDOWS');
+    const helper = 'C:\\staged\\tools\\unpacked\\happier-process-custody.exe';
+    childProcessMocks.resolveCustody.mockReturnValue(helper);
+    const input = { path: 'C:\\private', kind: 'directory' } as const;
+    const userSid = 'S-1-5-21-123';
+    const acl = {
+      userSid, ownerSid: userSid, protected: true, reparsePoint: false,
+      rules: [userSid, 'S-1-5-18'].map(sid => ({
+        sid, type: 'Allow', inherited: false, rights: 'FullControl',
+        appliesTo: 'ContainerInherit, ObjectInherit/None',
+      })),
+    };
+    const calls: string[] = [];
+    let nativeExit = 0;
+    const respond = (command: string, args: readonly string[]) => {
+      calls.push(command);
+      if (command.endsWith('whoami.exe')) return { exitCode: 0, stdout: userSid };
+      if (command === helper) {
+        expect(args).toEqual(['windows-protect-acl', '\\\\?\\' + input.path, input.kind]);
+        if (nativeExit) return { exitCode: nativeExit, stdout: '' };
+      }
+      return { exitCode: 0, stdout: JSON.stringify(acl) };
+    };
+    childProcessMocks.spawnSync.mockImplementation((command: string, args: readonly string[]) => {
+      const result = respond(command, args);
+      return { status: result.exitCode, stdout: result.stdout };
+    });
+    childProcessMocks.execFile.mockImplementation((
+      command: string, args: readonly string[], _options: unknown,
+      callback: (error: { code: number } | null, stdout: string, stderr: string) => void,
+    ) => {
+      const result = respond(command, args);
+      callback(result.exitCode ? { code: result.exitCode } : null, result.stdout, '');
+    });
+    const protect = async () => mode === 'sync'
+      ? createWindowsProtectedAclBoundarySync().applyAndVerify(input)
+      : createWindowsProtectedAclBoundary().applyAndVerify(input);
+    await protect();
+    expect(calls.splice(0)).toEqual([helper]);
+
+    nativeExit = 2;
+    await protect();
+    expect(calls.splice(0).map(command => command.split('\\').at(-1))).toEqual([
+      'happier-process-custody.exe', 'whoami.exe', 'icacls.exe', 'powershell.exe',
+    ]);
+
+    nativeExit = 5;
+    await expect(protect()).rejects.toThrow('exit 5');
+    expect(calls).toEqual([helper]);
+  });
+
   it('pins native tools and isolates PowerShell modules through the asynchronous boundary', async () => {
     vi.stubEnv('SystemRoot', 'C:\\WINDOWS');
     vi.stubEnv('PATH', 'C:\\Program Files\\Git\\usr\\bin;C:\\WINDOWS\\System32');

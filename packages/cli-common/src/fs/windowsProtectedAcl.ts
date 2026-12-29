@@ -41,6 +41,7 @@ export type WindowsProtectedAclBoundarySync = Readonly<{
 
 type WindowsAclSnapshot = Readonly<{
   ownerSid: string;
+  userSid?: unknown;
   protected: boolean;
   reparsePoint: boolean;
   rules: readonly Readonly<{
@@ -278,7 +279,7 @@ function inspectionArgs({ path, kind }: WindowsProtectedPath): string[] {
   return ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_ACL_INSPECTION_SCRIPT, toolPath(path), kind];
 }
 
-function resolveWindowsAclInspectionHelper(): string | null {
+function resolveWindowsAclHelper(): string | null {
   if (process.platform !== 'win32') return null;
   const helper = resolveProcessCustodySupportExecutable('win32');
   if (helper) return helper;
@@ -289,9 +290,8 @@ function resolveWindowsAclInspectionHelper(): string | null {
     : null;
 }
 
-function readNativeInspectionResult(command: string, result: WindowsProtectedAclCommandResult): WindowsProtectedAclCommandResult | null {
-  // Process custody uses exit 2 for unknown commands. ACL inspection itself
-  // returns 5 for every error, so a supported helper's failures stay closed.
+function readNativeAclResult(command: string, result: WindowsProtectedAclCommandResult): WindowsProtectedAclCommandResult | null {
+  // Process custody uses exit 2 for unknown commands and exit 5 for ACL errors.
   if (result.exitCode === 2) return null;
   if (result.exitCode !== 0) throw commandFailure(command, result);
   return result;
@@ -299,9 +299,22 @@ function readNativeInspectionResult(command: string, result: WindowsProtectedAcl
 
 /** Refuses the path, or says whether what is made inside gets its rules. */
 function verifyInspectionResult(input: WindowsProtectedPath, sid: string, result: WindowsProtectedAclCommandResult): boolean {
-  const snapshot = parseWindowsAclSnapshot(result);
+  return verifyAclRules(input, sid, parseWindowsAclSnapshot(result));
+}
+
+function verifyAclRules(input: WindowsProtectedPath, sid: string, snapshot: WindowsAclSnapshot): boolean {
   verifyWindowsAclSnapshot(snapshot, sid, input);
   return input.kind === 'file' || snapshot.rules.every(rule => rule.appliesTo === WINDOWS_ACL_FOLDER_AND_CONTENTS);
+}
+
+function verifyNativeProtectionResult(input: WindowsProtectedPath, result: WindowsProtectedAclCommandResult): void {
+  const snapshot = parseWindowsAclSnapshot(result);
+  if (typeof snapshot.userSid !== 'string' || !WINDOWS_SID_PATTERN.test(snapshot.userSid)) {
+    throw new Error('Unable to resolve the current Windows user SID');
+  }
+  if (!verifyAclRules(input, snapshot.userSid, snapshot)) {
+    throw new Error(`Windows protected folder does not pass on its ACL entries (path=${JSON.stringify(input.path)})`);
+  }
 }
 
 export function createWindowsProtectedAclBoundary(params: Readonly<{
@@ -318,9 +331,9 @@ export function createWindowsProtectedAclBoundary(params: Readonly<{
     .then((result) => parseCurrentUserSid(result.stdout));
   const folders = createProtectedFolders();
   const inspect = async (input: WindowsProtectedPath) => {
-    const helper = params.runCommand === undefined ? resolveWindowsAclInspectionHelper() : null;
+    const helper = params.runCommand === undefined ? resolveWindowsAclHelper() : null;
     if (helper) {
-      const result = readNativeInspectionResult(helper, await runCommand(helper, ['windows-protected-acl', toolPath(input.path)]));
+      const result = readNativeAclResult(helper, await runCommand(helper, ['windows-protected-acl', toolPath(input.path)]));
       if (result) return result;
     }
     return runChecked('powershell.exe', inspectionArgs(input));
@@ -333,6 +346,15 @@ export function createWindowsProtectedAclBoundary(params: Readonly<{
   return Object.freeze({
     async applyAndVerify(input) {
       if (input.kind === 'directory' && folders.has(input.path)) return;
+      const helper = params.runCommand === undefined ? resolveWindowsAclHelper() : null;
+      if (helper) {
+        const result = readNativeAclResult(helper, await runCommand(helper, ['windows-protect-acl', toolPath(input.path), input.kind]));
+        if (result) {
+          verifyNativeProtectionResult(input, result);
+          if (input.kind === 'directory') folders.add(input.path);
+          return;
+        }
+      }
       const sid = await resolveSid();
       await runChecked('icacls.exe', [toolPath(input.path), '/setowner', `*${sid}`]);
       await apply(input, sid);
@@ -362,9 +384,9 @@ export function createWindowsProtectedAclBoundarySync(params: Readonly<{
   );
   const folders = createProtectedFolders();
   const inspect = (input: WindowsProtectedPath) => {
-    const helper = params.runCommand === undefined ? resolveWindowsAclInspectionHelper() : null;
+    const helper = params.runCommand === undefined ? resolveWindowsAclHelper() : null;
     if (helper) {
-      const result = readNativeInspectionResult(helper, runCommand(helper, ['windows-protected-acl', toolPath(input.path)]));
+      const result = readNativeAclResult(helper, runCommand(helper, ['windows-protected-acl', toolPath(input.path)]));
       if (result) return result;
     }
     return runChecked('powershell.exe', inspectionArgs(input));
@@ -377,6 +399,15 @@ export function createWindowsProtectedAclBoundarySync(params: Readonly<{
   return Object.freeze({
     applyAndVerify(input) {
       if (input.kind === 'directory' && folders.has(input.path)) return;
+      const helper = params.runCommand === undefined ? resolveWindowsAclHelper() : null;
+      if (helper) {
+        const result = readNativeAclResult(helper, runCommand(helper, ['windows-protect-acl', toolPath(input.path), input.kind]));
+        if (result) {
+          verifyNativeProtectionResult(input, result);
+          if (input.kind === 'directory') folders.add(input.path);
+          return;
+        }
+      }
       const sid = resolveSid();
       runChecked('icacls.exe', [toolPath(input.path), '/setowner', `*${sid}`]);
       apply(input, sid);

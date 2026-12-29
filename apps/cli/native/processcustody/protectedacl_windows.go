@@ -11,11 +11,26 @@ func windowsProtectedACLCommand(args []string) error {
 	if len(args) != 1 {
 		return fmt.Errorf("windows-protected-acl requires one path")
 	}
-	path, err := windows.UTF16PtrFromString(args[0])
+	return inspectOrProtectWindowsACL(args[0], "")
+}
+
+func windowsProtectACLCommand(args []string) error {
+	if len(args) != 2 || (args[1] != "directory" && args[1] != "file") {
+		return fmt.Errorf("windows-protect-acl requires a path and kind (directory or file)")
+	}
+	return inspectOrProtectWindowsACL(args[0], args[1])
+}
+
+func inspectOrProtectWindowsACL(filePath, protectKind string) error {
+	path, err := windows.UTF16PtrFromString(filePath)
 	if err != nil {
 		return err
 	}
-	handle, err := windows.CreateFile(path, windows.READ_CONTROL,
+	access := uint32(windows.READ_CONTROL)
+	if protectKind != "" {
+		access |= windows.WRITE_OWNER | windows.WRITE_DAC
+	}
+	handle, err := windows.CreateFile(path, access,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
 		nil, windows.OPEN_EXISTING,
 		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
@@ -27,6 +42,25 @@ func windowsProtectedACLCommand(args []string) error {
 	var info windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(handle, &info); err != nil {
 		return err
+	}
+	reparsePoint := info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0
+	var userSID string
+	if protectKind != "" {
+		if reparsePoint {
+			return fmt.Errorf("cannot protect a reparse point")
+		}
+		isDirectory := info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0
+		if isDirectory != (protectKind == "directory") {
+			return fmt.Errorf("protected path does not match the requested kind")
+		}
+		tokenUser, err := windows.GetCurrentProcessToken().GetTokenUser()
+		if err != nil {
+			return err
+		}
+		userSID = tokenUser.User.Sid.String()
+		if err := protectWindowsACL(handle, tokenUser.User.Sid, isDirectory); err != nil {
+			return err
+		}
 	}
 	descriptor, err := windows.GetSecurityInfo(handle, windows.SE_FILE_OBJECT,
 		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
@@ -90,8 +124,31 @@ func windowsProtectedACLCommand(args []string) error {
 			"rights":    rights, "appliesTo": appliesTo,
 		})
 	}
-	return emit(map[string]any{
+	snapshot := map[string]any{
 		"ownerSid": owner.String(), "protected": control&windows.SE_DACL_PROTECTED != 0,
-		"reparsePoint": info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0, "rules": rules,
-	})
+		"reparsePoint": reparsePoint, "rules": rules,
+	}
+	if userSID != "" {
+		snapshot["userSid"] = userSID
+	}
+	return emit(snapshot)
+}
+
+func protectWindowsACL(handle windows.Handle, user *windows.SID, isDirectory bool) error {
+	inheritance := ""
+	if isDirectory {
+		inheritance = "OICI"
+	}
+	sddl := fmt.Sprintf("D:P(A;%s;FA;;;%s)(A;%s;FA;;;S-1-5-18)", inheritance, user.String(), inheritance)
+	descriptor, err := windows.SecurityDescriptorFromString(sddl)
+	if err != nil {
+		return err
+	}
+	dacl, _, err := descriptor.DACL()
+	if err != nil {
+		return err
+	}
+	return windows.SetSecurityInfo(handle, windows.SE_FILE_OBJECT,
+		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+		user, nil, dacl, nil)
 }
