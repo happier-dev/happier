@@ -629,6 +629,7 @@ describe('own-server target at the Action host boundary', () => {
             environment.environment.createdByAccountId = 'c12345678901234567890';
         }
         const accountId = environment.environment.createdByAccountId;
+        if (!accountId) throw new Error('The deployment fixture needs its creator');
         const sourceContext = { authority: scenario === 'adopted_other_environment' ? 'account_automation' as const : 'present_user' as const,
             machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId, machineId: 'machine-a',
                 installationId: 'installation-a', role: 'use' as const, encryptionMode: 'plain' as const },

@@ -1516,7 +1516,6 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 || resolved.buildMachineId !== undefined && resolved.buildMachineId !== host.machineId)) return failure('target_mismatch');
             const folder = definition ? await previewDeploymentFolderOnHost({
                 kind: 'folder', workspaceId: definition.workspaceId, includeEnvFiles: definition.includeEnvFiles, compose: definition.compose,
-                copiesPerComputer: definition.copiesPerComputer,
             }, context, { ...host, assertAuthority: () => assertCurrent(context) }, copy.review, authored.intendedPlatform?.pluginId) : undefined;
             if (reviewedCommitment !== undefined && (reviewedCommitment !== plan.definitionCommitment
                 || !sameStrictJsonValue(creationReview?.creationDefaultsBasis ?? null, defaults.reviewBasis ?? null)))
@@ -2639,7 +2638,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                             }
                         }));
                     },
-                    readRecordedBackups: createDeploymentBackupRecordedHealthForHost(host),
+                    readRecordedBackups: createDeploymentBackupRecordedHealthForHost({ machineId: host.machineId, readBackupOperations }),
                 })(input, context);
             } catch (error) {
                 const code = context.signal?.aborted ? 'cancelled' : errorCode(error);

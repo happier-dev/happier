@@ -19,7 +19,7 @@ function deploymentAuthorizationSubreasons() {
         ...ExternalActionAuthorizationRefusalPhaseSchema.options.map(phase => `home_signed_authorization_rejected:${phase}` as const),
         ...REQUESTER_CURRENTNESS_REFUSAL_BRANCHES.map(branch => `home_request_headers_refused:${branch}` as const),
         'home_secret_launch_headers_refused', 'home_secret_launch_http_forbidden', 'home_project_source_read_forbidden',
-        'child_dispatch_context_missing', 'local_account_subject_missing',
+        'child_dispatch_context_missing', 'local_account_subject_missing', 'service_copies_settings_admission',
     ] as const;
 }
 export type DeploymentAuthorizationSubreason = ReturnType<typeof deploymentAuthorizationSubreasons>[number];

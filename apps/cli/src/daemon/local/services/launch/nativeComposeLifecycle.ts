@@ -1955,6 +1955,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                         current: target, removalInventory: () => readRemovalInventory(target, model, proof),
                         composeArgs, launch, prefix: tuple.prefix, generation: proof, release: async () => { await launch.release(); },
                         async retire() { return candidateRefusal('native_mysql_restore_target_retained'); },
+                        copiesUnavailable: () => undefined,
                         async releaseObsoleteNetworks() {},
                     });
                     const id = row.Id;

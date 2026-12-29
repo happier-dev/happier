@@ -226,7 +226,7 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
         // The template's variables as they are now. What only the preview has stays, and so does the connection to its own database.
         const pendingConnections = resumeHosted && pending.success ? pending.data.set.filter(binding => binding.purpose === 'variable'
             && PREVIEW_CONNECTION_VARIABLES.includes(binding.name) && binding.source.kind === 'secret') : [];
-        const changed = [...pendingConnections, ...policy.bindingBlueprints.filter(next => !existing.dataVariables?.includes(next.name)
+        const changed = [...pendingConnections, ...policy.bindingBlueprints.filter(next => !(next.purpose === 'variable' && existing.dataVariables?.includes(next.name))
             && !pendingConnections.some(binding => binding.name === next.name)
             && (existing.bindings ?? []).every(now => environmentSecretBindingIdentityV1(now) !== environmentSecretBindingIdentityV1(next)
                 || now.purpose === 'variable' && !sameStrictJsonValue(now.source, next.source)

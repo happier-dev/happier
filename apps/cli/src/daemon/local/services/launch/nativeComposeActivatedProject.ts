@@ -1,7 +1,7 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { HostAuthorizedPluginExecLaunch } from '@/plugins/runtime/invocation/services/exec';
 import type { createNativeComposeGenerationProof } from './nativeComposeGeneration';
-import type { NativeComposeActivatedProject, NativeComposeProjectRender } from './nativeComposeLifecycle';
+import type { NativeComposeActivatedProject, NativeComposeActivatedServiceFacts, NativeComposeProjectRender } from './nativeComposeLifecycle';
 
 type Generation = Awaited<ReturnType<ReturnType<typeof createNativeComposeGenerationProof>['inspect']>>;
 const unavailable = (): never => { throw new PluginError({ code: 'native_failed', message: 'Native Compose generation is unavailable',

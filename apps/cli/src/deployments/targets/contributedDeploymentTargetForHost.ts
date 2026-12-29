@@ -655,7 +655,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             return await withRole<HostReviewedChildrenPreparationV1>({ environmentId: request.input.environmentId,
                 targetLinkId: receipt.deployment.targetLinkId, context: request.context }, environment, 'observe', async scope => {
                 // The provider read follows the retained Receipt. The live Link revision is a separate settlement operand.
-                const previewCleanup = 'teardown' in content && content.teardown.reason === 'previewClosed'
+                const previewCleanup = 'teardown' in content && content.teardown?.reason === 'previewClosed'
                     ? readDeploymentManagedHostedPreviewCleanupV1(environment.environment, row.targetLink, row.content) : undefined;
                 const input = DeploymentTargetRoleInputSchemasV1.observe.parse({ ...scope.common,
                     ...(previewCleanup ? { previewCleanup } : {}),
@@ -788,7 +788,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 const priorProviderDeploymentId = previous?.content.platform?.observation.providerDeploymentId;
                 if ((role === 'rollback' || role === 'promote') && (!previous || !priorProviderDeploymentId)) return failure('deployment_conflict');
                 const { repositoryAccess: _currentRepositoryAccess, preparedNative: _currentPreparedNative, ...common } = scope.common;
-                const previewCleanup = (role === 'teardown' || role === 'observe') && 'teardown' in content && content.teardown.reason === 'previewClosed'
+                const previewCleanup = (role === 'teardown' || role === 'observe') && 'teardown' in content && content.teardown?.reason === 'previewClosed'
                     ? readDeploymentManagedHostedPreviewCleanupV1(environment.environment, targetLinkResult.value.targetLink, targetLinkResult.value.content) : undefined;
                 const input = DeploymentTargetRoleInputSchemasV1[role].parse(bindPlatformDeploymentReceipt({ ...common,
                     ...(previewCleanup ? { previewCleanup } : {}),
