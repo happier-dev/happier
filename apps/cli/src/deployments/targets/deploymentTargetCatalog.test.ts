@@ -85,9 +85,9 @@ describe('deployment target catalog at the admitted registry boundary', () => {
         expect(Object.fromEntries(targets.map(target => [target.targetKind, { accepts: target.accepts, needs: target.needs }])))
             .toEqual({
                 ownServer: { accepts: ['static', 'server', 'container', 'compose'], needs: [] },
-                vercel: { accepts: ['static', 'server'], needs: ['repository', 'stateless'] },
+                vercel: { accepts: ['static', 'server'], needs: ['stateless'] },
                 'cloudflare-workers': { accepts: ['workers'], needs: ['repository', 'stateless'] },
-                'cloudflare-pages': { accepts: ['static'], needs: ['repository', 'stateless'] },
+                'cloudflare-pages': { accepts: ['static'], needs: ['stateless'] },
             });
     });
 

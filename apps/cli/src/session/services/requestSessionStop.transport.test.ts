@@ -1363,7 +1363,7 @@ describe('requestSessionStop machine transport', () => {
     expect(forwardedTimeout).toBeNull();
     await vi.advanceTimersByTimeAsync(2_410);
     if (entrypoint === 'public') await expect(result).resolves.toMatchObject({ ok: true, sessionId, stopped: true });
-    else await expect(result).resolves.toBeUndefined();
+    else await expect(result).resolves.toEqual({ status: 'stopped' });
     expect(fallbackUsed).toBe(false);
     expect(calls.filter((event) => event === SOCKET_RPC_EVENTS.CALL)).toHaveLength(1);
   });

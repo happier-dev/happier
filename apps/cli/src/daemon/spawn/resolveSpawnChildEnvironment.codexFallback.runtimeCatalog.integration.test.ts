@@ -313,6 +313,7 @@ describe('resolveSpawnChildEnvironment (codex backend mode)', () => {
       resolvedPath: profileClaudePath,
       command: profileClaudePath,
       args: [],
+      selectedByLaunchEnvironment: true,
       providerExitOwnership: 'direct',
     });
   });

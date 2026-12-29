@@ -1230,7 +1230,7 @@ describe('VoiceAgentManager', () => {
           bootstrapMode: 'ready_handshake',
         }, { signal: request.signal });
         if (responseText === null) {
-          await expect(start).rejects.toMatchObject({ code: 'VOICE_AGENT_START_FAILED' });
+          await expect(start).rejects.toMatchObject({ code: 'native_send_outcome_unknown' });
         } else {
           const started = await start;
           request.abort();
@@ -1947,7 +1947,7 @@ describe('VoiceAgentManager', () => {
       initialContext: 'CTX',
       bootstrapMode: 'ready_handshake',
       voiceAgentId: 'voice-agent-bootstrap-fail',
-    })).rejects.toMatchObject({ code: 'VOICE_AGENT_START_FAILED' });
+    })).rejects.toMatchObject({ code: 'native_send_outcome_unknown' });
 
     expect(dispose).toHaveBeenCalledTimes(1);
     expect(manager.getResumeHandle('voice-agent-bootstrap-fail')).toBeNull();

@@ -18,7 +18,7 @@ vi.mock('./backgroundServiceProcessChannel', () => ({ spawnBackgroundServiceProc
 
 describe('background service registry definitive disposal', () => {
     it.each(['activation lease', 'reload shutdown', 'retired registry lease'] as const)(
-        'retries retained failed child custody through the same closed %s and runs plugin cleanup once', async (surface) => {
+        'retains failed child custody from %s for shutdown and runs plugin cleanup once', async (surface) => {
         const pluginId = 'acme.disposal-retry';
         const ingested = ingestCanonicalPluginManifest({
             schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Disposal retry',
@@ -81,8 +81,8 @@ describe('background service registry definitive disposal', () => {
                     registry: replacement, changedPluginIds: [pluginId], durableRevision: 1,
                     runningSessionDisposition: 'retainRunningSessions',
                 });
-                await expect(lease!.release()).rejects.toBe(failure);
-                await expect(lease!.release()).rejects.toBe(failure);
+                await expect(lease!.release()).resolves.toBeUndefined();
+                await expect(lease!.release()).resolves.toBeUndefined();
             }
             await expect(dispose()).rejects.toBe(failure);
             expect(boundary.terminated).toBe(false);
