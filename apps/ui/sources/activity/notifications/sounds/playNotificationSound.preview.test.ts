@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 vi.mock('./notificationSoundAudio', () => vi.importActual('./notificationSoundAudio.web'));
 vi.mock('./notificationSoundRecords', () => vi.importActual('./notificationSoundRecords.web'));
 
+import { playNotificationAudio } from './notificationSoundAudio.web';
 import { notificationSoundRecords } from './notificationSoundRecords';
 import { playNotificationSound } from './playNotificationSound';
 
@@ -46,4 +47,14 @@ it('replaces an active preview and keeps ordinary delivery from interrupting it'
     BrowserAudio.started[1]?.onended?.();
     await expect(latest).resolves.toBe(true);
     expect(revoke.mock.calls).toEqual([['blob:first'], ['blob:second']]);
+});
+
+it('plays the URL Metro returns for a bundled WAV', async () => {
+    vi.stubGlobal('Audio', BrowserAudio);
+    const uri = '/assets/sounds/happier_chime.wav?platform=web';
+    const playing = playNotificationAudio(uri, 0.4, new AbortController().signal);
+    const audio = BrowserAudio.started[0];
+    audio?.onended?.();
+    await expect(playing).resolves.toBeUndefined();
+    expect(audio).toMatchObject({ src: uri, volume: 0.4 });
 });

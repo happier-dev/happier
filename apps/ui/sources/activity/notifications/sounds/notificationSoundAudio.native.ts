@@ -13,13 +13,20 @@ export async function decodeNotificationSound(bytes: ArrayBuffer) {
     }
 }
 
-export async function playNotificationAudio(source: number | ArrayBuffer, volume: number, signal: AbortSignal): Promise<void> {
+export async function playNotificationAudio(source: number | string | ArrayBuffer, volume: number, signal: AbortSignal): Promise<void> {
     const { createAudioPlayer } = await import('expo-audio');
     if (signal.aborted || hasActiveNativeVoiceAudioMode()) return;
-    const file = typeof source === 'number' ? null : new File(Paths.cache, `notification-sound-${randomUUID()}.wav`);
+    let file: File | undefined;
     try {
-        if (file && source instanceof ArrayBuffer) file.writeSync(new Uint8Array(source));
-        const player = createAudioPlayer(file?.uri ?? source as number, { keepAudioSessionActive: true });
+        let asset: number | string;
+        if (source instanceof ArrayBuffer) {
+            file = new File(Paths.cache, `notification-sound-${randomUUID()}.wav`);
+            file.writeSync(new Uint8Array(source));
+            asset = file.uri;
+        } else {
+            asset = source;
+        }
+        const player = createAudioPlayer(asset, { keepAudioSessionActive: true });
         let stop: (() => void) | undefined;
         try {
             player.volume = volume;
