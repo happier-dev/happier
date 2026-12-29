@@ -994,7 +994,7 @@ describe('Saved Secret operations through their real Account and Action owners',
                 const input = SharedSavedSecretCreateInputV1Schema.parse(body);
                 allows.push(input);
                 if (!input.termsAcceptance) return Response.json({ error: 'terms_acceptance_required' }, { status: 403 });
-                eligible = { resourceId: input.resourceId, revision: 1, displayName: input.displayName,
+                eligible = { resourceId: input.resourceId, revision: 1, displayName: input.displayName ?? '',
                     source: 'qualified_connected_account' };
                 account.materialRow(input.resourceId, 'plain', input.storedContent, 1);
                 return Response.json({ resourceId: input.resourceId, revision: 1 });
