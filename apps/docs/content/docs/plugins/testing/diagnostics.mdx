@@ -94,7 +94,9 @@ by the same guard; do not depend on an internal transport-error class.
    already-installed plugin whose files may have been moved, replaced, or
    removed on disk, run `hdev plugins doctor --installed [<pluginId>]`
    instead: it inspects the committed immutable generation and reports
-   structural and loadability facts with repair guidance.
+   structural and loadability facts with repair guidance. The generation
+   remains available to Doctor after **Forget Trust**. Running the plugin
+   requires trust again.
 4. Use `hdev plugins dev` or `hdev plugins reload` for the
    daemon-owned candidate result. A rejected candidate leaves the last accepted
    process-local occurrence serving for this daemon lifetime. It does not

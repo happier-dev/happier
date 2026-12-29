@@ -13,6 +13,7 @@ import type { PluginRegistryCommitRecord } from './commitRecord';
 import {
   persistInstallationStateRevision,
   prepareImmutablePluginGeneration,
+  readCurrentCommittedPluginGenerations,
   type PluginInstallationStateRevision,
 } from './generationStore';
 import { diagnoseInstalledPluginGenerations } from './installedGenerationDiagnosis';
@@ -29,7 +30,14 @@ const MANIFEST_TEXT = JSON.stringify({
   contributes: {},
 });
 
-function stateRevision(generationId: string): PluginInstallationStateRevision {
+function stateRevision(trustState: 'trusted' | 'forgotten' | 'mismatched'): PluginInstallationStateRevision {
+  const trust = {
+    pluginId: PLUGIN_ID,
+    distribution: { kind: 'localPath', canonicalPath: '/tmp/acme-plugin' },
+    state: 'trusted',
+    approvedAtMs: 1,
+  } as const;
+  const enabled = trustState !== 'forgotten';
   return {
     t: 'happier_plugin_installations_v1',
     schemaVersion: 1,
@@ -37,23 +45,41 @@ function stateRevision(generationId: string): PluginInstallationStateRevision {
     createdAtMs: 1,
     plugins: {
       [PLUGIN_ID]: {
-        enabled: true,
-        trust: {
-          pluginId: PLUGIN_ID,
-          distribution: { kind: 'localPath', canonicalPath: '/tmp/acme-plugin' },
-          state: 'trusted',
-          approvedAtMs: 1,
-        },
+        enabled,
+        ...(enabled ? { trust } : {}),
         source: { distribution: { kind: 'localPath', canonicalPath: '/tmp/acme-plugin' } },
         updatePolicy: 'allowed',
         optionalAccess: [],
       },
     },
     rollbackRetention: [],
+    ...(trustState === 'mismatched' ? {
+      runtimeCatalog: {
+        t: 'happier_plugin_state_v1',
+        schemaVersion: 1,
+        plugins: {
+          [PLUGIN_ID]: {
+            source: {
+              kind: 'path', locator: '/tmp/acme-plugin', trustPolicy: 'local_trusted',
+              installPolicy: 'link', resolvedPath: '/tmp/acme-plugin',
+              manifestPath: '/tmp/acme-plugin/.happier-plugin/plugin.json',
+            },
+            compatibility: { status: 'compatible', diagnostics: [] },
+            install: {
+              mode: 'link', manifestVersion: '1.0.0', updatePolicy: 'allowed',
+              trust: { ...trust, approvedAtMs: 2 },
+            },
+            state: { enabled },
+          },
+        },
+      },
+    } : {}),
   };
 }
 
-async function seedInstalledGeneration(): Promise<Readonly<{
+async function seedInstalledGeneration(
+  trustState: Parameters<typeof stateRevision>[0] = 'trusted',
+): Promise<Readonly<{
   paths: ReturnType<typeof resolvePluginStorePaths>;
   generationRootPath: string;
   happyHomeDir: string;
@@ -86,7 +112,7 @@ async function seedInstalledGeneration(): Promise<Readonly<{
   });
   const installationState = await persistInstallationStateRevision({
     paths,
-    state: stateRevision('generation-a'),
+    state: stateRevision(trustState),
   });
   const commit: PluginRegistryCommitRecord = {
     t: 'happier_plugin_registry_commit_v1',
@@ -118,6 +144,41 @@ describe('installed plugin generation diagnosis', () => {
       expect(plugin.diagnostics).toEqual([]);
       expect(plugin.repair).toBeUndefined();
       expect(report.ok).toBe(true);
+    } finally {
+      await rm(seeded.happyHomeDir, { recursive: true, force: true });
+      await rm(seeded.sourceRootPath, { recursive: true, force: true });
+    }
+  });
+
+  it('reports a committed generation after its execution trust is forgotten', async () => {
+    const seeded = await seedInstalledGeneration('forgotten');
+    try {
+      const execution = await readCurrentCommittedPluginGenerations(seeded.paths);
+      expect(execution?.generations.has(PLUGIN_ID)).toBe(false);
+      expect(await execution?.readCurrentExecutionSelection?.(PLUGIN_ID)).toBeNull();
+      expect(await diagnoseInstalledPluginGenerations({ paths: seeded.paths, pluginId: PLUGIN_ID }))
+        .toMatchObject({ ok: true, plugins: [{ pluginId: PLUGIN_ID, immutableGenerationId: 'generation-a', diagnostics: [] }] });
+    } finally {
+      await rm(seeded.happyHomeDir, { recursive: true, force: true });
+      await rm(seeded.sourceRootPath, { recursive: true, force: true });
+    }
+  });
+
+  it('reports a committed generation refused because its catalog trust differs', async () => {
+    const seeded = await seedInstalledGeneration('mismatched');
+    try {
+      await expect(readCurrentCommittedPluginGenerations(seeded.paths))
+        .rejects.toThrow('catalog trust identity mismatch');
+      expect(await diagnoseInstalledPluginGenerations({ paths: seeded.paths, pluginId: PLUGIN_ID }))
+        .toMatchObject({
+          ok: false,
+          plugins: [{
+            pluginId: PLUGIN_ID,
+            immutableGenerationId: 'generation-a',
+            diagnostics: [{ code: 'plugin_installed_generation_unavailable', message: expect.stringContaining('catalog trust identity mismatch') }],
+            repair: 'reinstall',
+          }],
+        });
     } finally {
       await rm(seeded.happyHomeDir, { recursive: true, force: true });
       await rm(seeded.sourceRootPath, { recursive: true, force: true });
