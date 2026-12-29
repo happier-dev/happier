@@ -2011,6 +2011,52 @@ it.each(['unreachable', 'not_found'] as const)('settles a Browse all apps detail
   expect(closeChooser).not.toHaveBeenCalled();
 });
 
+it('carries a checked mapping from Browse all apps through App preparation and creation', async () => {
+  const fixture = await createFixture([], { mappingReview: true });
+  onTestFinished(fixture.dispose);
+  const { screen, chooser, show, closeChooser, closeNewApp } = await browseAppFromNewApp(fixture.sourceId);
+  const correction = { document: JSON.stringify(fixture.app) };
+  await waitForHomeGovernance(() => expect(chooser.findHostByTestId('store.app.mapping.document')).toBeTruthy());
+  await act(async () => { changeTextTestInstance(chooser.findHostByTestId('store.app.mapping.document')!, correction.document); });
+  await chooser.pressByTestIdAsync('store.app.mapping.review');
+  await waitForHomeGovernance(() => expect(chooser.findByTestId('store.app.listing.review')).toBeNull());
+  await chooser.pressByTestIdAsync('newApp.chooseApp:primary');
+  expect(closeChooser).toHaveBeenCalledOnce();
+  await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.continue')?.props.disabled).toBe(false));
+  await screen.pressByTestIdAsync('newApp.continue');
+  await waitForHomeGovernance(() => expect(show).toHaveBeenCalledTimes(2));
+  const openPreparation = async (onClose: () => void) => {
+    const config = show.mock.calls.at(-1)![0];
+    const Review = config.component;
+    const review = await renderScreen(<Review {...config.props} onClose={onClose} />);
+    await waitForHomeGovernance(() => expect(hasProjectChoice(review, 'storefront')).toBe(true));
+    return review;
+  };
+  const cancel = vi.fn();
+  const cancelledReview = await openPreparation(cancel);
+  try {
+    await cancelledReview.pressByTestIdAsync('store.app.prepare.cancel');
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(closeNewApp).not.toHaveBeenCalled();
+  } finally { await cancelledReview.unmount(); }
+  await screen.pressByTestIdAsync('newApp.continue');
+  await waitForHomeGovernance(() => expect(show).toHaveBeenCalledTimes(3));
+  const review = await openPreparation(() => {});
+  onTestFinished(() => review.unmount());
+  await chooseMachine(review, 'target');
+  await chooseProject(review, 'storefront');
+  await nameIt(review);
+  await review.pressByTestIdAsync('store.app.prepare.review');
+  await waitForHomeGovernance(() => expect(review.findHostByTestId('store.app.prepare.confirm')).toBeTruthy());
+  await review.pressByTestIdAsync('store.app.prepare.confirm');
+  await waitForHomeGovernance(() => expect(fixture.creations).toHaveLength(1));
+  expect(fixture.preparations[0]).toMatchObject({ appMappingCorrection: correction });
+  expect(fixture.creations[0]).toMatchObject({
+    templateRef: fixture.preparations[0].templateRef, appMappingCorrection: correction,
+  });
+  await waitForHomeGovernance(() => expect(closeNewApp).toHaveBeenCalledOnce());
+});
+
 it.each(['shared', 'own'] as const)('opens the catalog and the starters from New app with only a(n) %s computer online', async holder => {
   const { Modal } = await import('@/modal');
   const { NewAppScreen } = await import('@/components/projects/starters/NewAppScreen');

@@ -92,6 +92,7 @@ import { StoreItemMark } from '@/components/store/catalog/StoreItemMark';
 import type { DeploymentDraftFrame } from '@/components/projects/deployments/DeploymentEnvironmentDraft';
 import { useGithubRepositories } from '@/components/projects/sources/useGithubRepositories';
 import { NewAppCodeSources } from './NewAppCodeSources';
+import type { StoreAppChoice } from '@/components/store/StoreAppChooseModal';
 import type { NewAppDeploySource } from './NewAppDeploySteps';
 import type { TransientQuestionAnswerState } from '@/components/appShell/plugins/TransientQuestionForm';
 import { useNewAppAutoSuggestions, type NewAppAutoChosen } from './auto/useNewAppAutoSuggestions';
@@ -418,7 +419,11 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     { presented: step === 'start' && scope !== null && addressedRepository !== '' },
   );
   // Keep the selected version if the catalog refreshes or the draft is reopened.
-  const [chosenCatalogApp, setChosenCatalogApp] = React.useState<RegistryCatalogItemSummary | null>(props.catalogApp ?? initialSessionDraft?.catalogApp ?? null);
+  const [catalogChoice, setCatalogChoice] = React.useState<StoreAppChoice | null>(() => {
+    const item = props.catalogApp ?? initialSessionDraft?.catalogApp;
+    return item ? { item } : null;
+  });
+  const chosenCatalogApp = catalogChoice?.item;
   React.useEffect(() => {
     if (!draftScopeKey || restoredDraftScopeRef.current !== null || userInteractedRef.current) return;
     restoredDraftScopeRef.current = draftScopeKey;
@@ -429,7 +434,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     setSettledQuery(saved.query.trim());
     setCodeSource(saved.codeSource);
     setDoor(saved.door);
-    setChosenCatalogApp(saved.catalogApp ?? null);
+    setCatalogChoice(saved.catalogApp ? { item: saved.catalogApp } : null);
   }, [draftScopeKey]);
   // Back from the chooser the chosen tile is brought into view: on a phone the catalog sits below the fold.
   const [revealChosenApp, setRevealChosenApp] = React.useState(0);
@@ -603,7 +608,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
 
   // Already built and a catalog app continue in this flow's deploy steps, whose draft asks for the Project (journey-deploy
   // imgCfg, catWhere); a catalog app picked here takes the same source as a suggested one. Browse steps aside first.
-  const continueThroughDoor = (chosen: Door) => {
+  const continueThroughDoor = async (chosen: Door) => {
     if (!scope) return;
     if (chosen === 'describe') {
       setStep('auto');
@@ -625,6 +630,20 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     }
     const item = catalogApps.find((candidate) => catalogDoor(candidate) === chosen);
     if (!item) return;
+    if (catalogChoice?.item === item && catalogChoice.corrected) {
+      const { ready, lifetime } = catalogChoice.corrected;
+      const { showStoreAppPreparation } = await import('@/components/store/StoreAppPreparation');
+      if (!lifetime.isCurrent()) return;
+      showStoreAppPreparation({
+        ready, lifetime, name: item.title, initialMachine: storeMachine,
+        initialProjectSourceId: props.projectSourceId ?? undefined,
+        onCreated: () => {
+          latestSessionDraftRef.current.skipSave = true;
+          stepAside();
+        },
+      });
+      return;
+    }
     startDeploy(catalogDeploySource(item));
   };
   // The Store reads the person's sources through this one: the form's own proposal counts only when they hold it.
@@ -639,9 +658,9 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       machine: storeMachine,
       scope,
       lifetime,
-      onChoose: (item) => {
-        setChosenCatalogApp(item);
-        chooseDoor(catalogDoor(item));
+      onChoose: (choice) => {
+        setCatalogChoice(choice);
+        chooseDoor(catalogDoor(choice.item));
         setRevealChosenApp((count) => count + 1);
       },
     });
@@ -916,8 +935,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
               return;
             }
             if (door !== null) {
-              continueThroughDoor(door);
-              return;
+              return continueThroughDoor(door);
             }
             if (projectCheckoutSelected && scopedCheckout) {
               startDeploy({
@@ -1147,7 +1165,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
                     accessibilityLabel={t('newApp.fromCatalog')}
                     value={door}
                     onChange={(next) => {
-                      setChosenCatalogApp(catalogApps.find((item) => catalogDoor(item) === next) ?? null);
+                      const item = catalogApps.find((candidate) => catalogDoor(candidate) === next);
+                      if (item !== catalogChoice?.item) setCatalogChoice(item ? { item } : null);
                       chooseDoor(next);
                     }}
                     options={catalogOptions}
@@ -1547,7 +1566,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     setProjectCheckoutSelected(false);
     setCodeSource(null);
     setDoor(null);
-    setChosenCatalogApp(null);
+    setCatalogChoice(null);
     setPastedRepository(null);
     setPickedStarter(null);
     setAppliedSuggestion(null);

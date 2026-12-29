@@ -58,6 +58,8 @@ type ReviewProps = Readonly<{
   ready: Ready;
   lifetime: ServerAccountScopeLifetime;
   projectSourceId?: string;
+  initialProjectSourceId?: string;
+  onCreated?: () => void;
   /** The listing's name for the App; the template's own title when omitted. */
   name?: string;
   /** Explicit Store route choice, captured before the review opens. */
@@ -124,7 +126,7 @@ export function StoreAppPreparationReview(
   props: ReviewProps & Partial<Pick<CustomModalInjectedProps, 'setChrome'>>,
 ) {
   const { theme } = useUnistyles();
-  const { ready, lifetime, onClose } = props;
+  const { ready, lifetime, onClose, onCreated } = props;
   const { serverId, accountId } = lifetime.scope;
   const name =
     props.name ?? catalogText(ready.app.title) ?? ready.item.summary.title;
@@ -134,7 +136,9 @@ export function StoreAppPreparationReview(
     () => (allMachines ?? []).filter((machine) => Boolean(machine.installationId)),
     [allMachines],
   );
-  const projectChoice = useDeploymentProjectChoice({ lifetime, fixedProjectSourceId: props.projectSourceId });
+  const projectChoice = useDeploymentProjectChoice({
+    lifetime, fixedProjectSourceId: props.projectSourceId, initialProjectSourceId: props.initialProjectSourceId,
+  });
   const sources = projectChoice.sources;
   const [reviewState] = React.useState(() => props.reviewState ?? createReviewState(props));
   const { machineId, controllerId, pending, prepared, refusal, environmentName, domainHostnames, production, creating, templateChoices } = useStore(reviewState);
@@ -228,12 +232,13 @@ export function StoreAppPreparationReview(
     reviewState.setState({ creating: false });
     if ('environmentId' in outcome) {
       onClose();
+      onCreated?.();
       const href = ready.environmentHref(outcome);
       router.push(href as never);
       return;
     }
     reviewState.setState({ refusal: { code: outcome.errorCode, step: 'create', failure: outcome } });
-  }, [onClose, ready, reviewState, router]);
+  }, [onClose, onCreated, ready, reviewState, router]);
 
   const create = React.useCallback(async () => {
     if (!prepared || reviewState.getState().creating) return;
