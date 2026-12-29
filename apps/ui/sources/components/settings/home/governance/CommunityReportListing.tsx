@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { View } from 'react-native';
 import type { RegistryItemV1 } from '@happier-dev/protocol/registries';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -8,6 +9,8 @@ import {
 } from '@/components/store/catalog/storePayloadPreview';
 import { StorePayloadPreview } from '@/components/store/catalog/StorePayloadPreviewView';
 import { showStoreAssetPackComparison } from '@/components/store/StoreAssetPackComparison';
+import { StoreListingDetails } from '@/components/store/StoreListingDetails';
+import { StoreListingMediaGallery } from '@/components/store/StoreListingGallery';
 import { StoreListingVersionRow } from '@/components/store/community/StoreListingVersionRow';
 import { showTextComparison } from '@/components/ui/code/diff/TextComparisonModal';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -155,10 +158,19 @@ export function CommunityReportListing({ lifetime, reportId, result, retry }: Re
   const status = listing.status === 'restricted' || listing.status === 'withdrawn' || listing.status === 'live'
     ? t(`capabilities.store.community.mine.status.${listing.status}`) : undefined;
   const currentVersion = listing.preview?.summary.version;
+  const details = listing.preview?.listingDetails;
   const now = Date.now();
   return <>
     <ItemGroup title={t('common.preview')} description={status}>
       <ListingPreview item={listing.preview} lifetime={lifetime} />
+      {listing.gallery?.length || details && (details.markdownDescription.trim() || details.tags.length > 0) ? (
+        <Item title={null} showChevron={false} mode="info" accessoryLayout="stacked" rightElement={
+          <View>
+            {listing.gallery ? <StoreListingMediaGallery media={listing.gallery} /> : null}
+            <StoreListingDetails details={details} />
+          </View>
+        } />
+      ) : null}
     </ItemGroup>
     {listing.versions.length > 0 ? (
       <ItemGroup testID="home-community-report-versions" title={t('capabilities.store.community.mine.versionsTitle')}>

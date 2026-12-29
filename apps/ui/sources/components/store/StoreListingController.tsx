@@ -22,8 +22,6 @@ import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
-import { MarkdownView } from '@/components/markdown/MarkdownView';
-import { StatusPill } from '@/components/ui/status/StatusPill';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import { t } from '@/text';
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
@@ -51,6 +49,7 @@ import { StoreStarterListing, type StoreStarterListingState } from './StoreStart
 import { StorePayloadPreview } from './catalog/StorePayloadPreviewView';
 import { isStoreArtifactPayload, isStoreExactDocumentPayload, isStorePreviewPayload, openStoreCrewCopy } from './catalog/storePayloadPreview';
 import { StoreListingFacts, type StoreListingFactRow } from './StoreListingFacts';
+import { StoreListingDetails } from './StoreListingDetails';
 import { StoreListingGallery } from './StoreListingGallery';
 import { storeReportMenuAction } from './community/showStoreReportSheet';
 import { useCommunityReportTarget } from './community/useCommunityReportScope';
@@ -160,8 +159,6 @@ const styles = StyleSheet.create(theme => ({
     consequence: { color: theme.colors.text.secondary },
     content: { marginTop: theme.space.s24 },
     gallery: { marginVertical: theme.space.s24 },
-    listingDetails: { marginTop: theme.space.s24, gap: theme.space.s8 },
-    tags: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 },
 }));
 
 type StoreArtifactListingContent = Readonly<{
@@ -250,15 +247,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content, p
                     exactLabel={publicContents ? undefined : t('tools.agentTeamView.content')} /></View> : null}
             {galleryLeads ? null : gallery}
             <StoreListingFacts facts={storeListingFactRows(item, sourceTitle)} testID={`store.${kind}.facts`} />
-            {item.listingDetails?.markdownDescription.trim() ? <View style={styles.listingDetails}>
-                <Text variant="meta">{t('capabilities.store.community.publish.descriptionLabel')}</Text>
-                <MarkdownView markdown={item.listingDetails.markdownDescription} profile="document" />
-            </View> : null}
-            {item.listingDetails && item.listingDetails.tags.length > 0 ? <View style={styles.listingDetails}>
-                <Text variant="meta">{t('capabilities.store.community.publish.tagsLabel')}</Text>
-                <View style={styles.tags}>{item.listingDetails.tags.map((tag, index) =>
-                    <StatusPill key={`${tag}-${index}`} variant="neutral" hideDot label={tag} />)}</View>
-            </View> : null}
+            <StoreListingDetails details={item.listingDetails} />
         </>;
         },
         ...(recipient && !packAdded ? { detailFooter: (item: RegistryItemV1) => {

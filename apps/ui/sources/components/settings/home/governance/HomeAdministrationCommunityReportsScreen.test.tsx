@@ -571,6 +571,21 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     });
   });
 
+  it('shows the pictures and the long description of a restricted listing as they are now', async () => {
+    const home = await addHome();
+    const { listing } = reportedListingFixture();
+    const picture = (letter: string, contentBase64: string) => ({ key: letter.repeat(64), mediaType: 'image/png', contentBase64 });
+    const gallery = [picture('b', 'QkJC'), picture('a', 'QUFB')];
+    harness.answer(home, `GET ${REPORT_LISTING_PATH}`, { body: { reports: [], listing: { ...listing, gallery,
+      preview: { ...listing.preview, listingDetails: { markdownDescription: 'Icons redrawn by hand.', tags: ['pricing'],
+        galleryKeys: gallery.map(({ key }) => key) } } } } });
+    const screen = await openReportedListing(home);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.gallery')).not.toBeNull());
+    const pictures = screen.findAll(node => node.props.testID === 'store.listing.gallery.image' && typeof node.props.uri === 'string');
+    expect(pictures.map(node => node.props.uri)).toEqual(['data:image/png;base64,QkJC', 'data:image/png;base64,QUFB']);
+    expect(textUnder(screen.root)).toContain('Icons redrawn by hand.');
+  });
+
   it('shows two sticker versions as named pictures by what was added, removed and changed, never as encoded data', async () => {
     const home = await addHome();
     const { listing, olderVersion } = reportedListingFixture();

@@ -180,6 +180,8 @@ export const CommunityIndexReportedListingV1Schema = lazyZodSchema(() => z.stric
   id: z.string(),
   status: z.enum(['live', 'restricted', 'withdrawn', 'erased', 'purged']),
   preview: z.nullable(RegistryItemV1Schema),
+  /** The listing's pictures as they are now, with their bytes: a restricted listing's have no public address. */
+  gallery: z.optional(z.array(CommunityIndexGalleryMediaV1Schema)),
   comparison: z.nullable(RegistryItemV1Schema),
   versions: z.array(CommunityIndexVersionSummaryV1Schema),
   history: HomeAuditListResultV1Schema,

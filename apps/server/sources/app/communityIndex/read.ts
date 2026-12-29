@@ -17,7 +17,7 @@ import { publicProfileServerDependencies } from '@/app/account/profile/publicPro
 import { readPublicProfileForAccount } from '@/app/account/profile/publicProfileRead';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { readCommunityIndexCatalogTagInTx, writeCommunityIndexCatalogRevisionInTx } from './catalogRevision';
-import { listingGallerySelectionFields, readListingGallerySelection } from './listingGallerySelection';
+import { listingGallerySelectionFields, readListingGalleryMediaInTx, readListingGallerySelection } from './listingGallerySelection';
 import {
     listingFields, publishedVersionWhere, readLiveListingSummaries, readSelectedThemeMetadata, summaryForVersion, themeMetadataForPayload, versionOrder, versionSummaryFields,
 } from './listingSummaries';
@@ -200,7 +200,7 @@ export async function readReportedListingInTx(tx: Tx, listingId: string, compare
     const listing = await tx.communityIndexListing.findUniqueOrThrow({
         where: { id: listingId },
         select: {
-            ...listingFields, status: true,
+            ...listingFields, status: true, markdownDescription: true, tags: true, ...listingGallerySelectionFields,
             versions: { where: publishedVersionWhere, select: versionFields, orderBy: versionOrder },
         },
     });
@@ -217,8 +217,14 @@ export async function readReportedListingInTx(tx: Tx, listingId: string, compare
         const payloadBytes = stored.get(version.id);
         return payloadBytes ? projectStoredVersion(summaryForVersion(listing, version), { ...version, payloadBytes }) : null;
     };
+    const { galleryKeys } = readListingGallerySelection(listing);
+    const preview = project(latest);
     return {
-        id: listingId, status: listing.status, preview: project(latest), comparison: project(earlier),
+        id: listingId, status: listing.status, comparison: project(earlier),
+        preview: preview && { ...preview, listingDetails: CommunityIndexListingDetailsV1Schema.parse({
+            markdownDescription: listing.markdownDescription, tags: listing.tags, galleryKeys }) },
+        // Comparing two versions leaves the listing's pictures as the first read showed them.
+        ...(compareVersion === undefined ? { gallery: await readListingGalleryMediaInTx(tx, listingId, galleryKeys) } : {}),
         versions: listing.versions.map(({ version, changelog, createdAt }) => ({ version, changelog, createdAt: createdAt.getTime() })),
     };
 }

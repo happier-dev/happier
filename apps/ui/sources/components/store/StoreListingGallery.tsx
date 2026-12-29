@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Platform, ScrollView, View, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import type { CommunityIndexGalleryMediaV1 } from '@happier-dev/protocol/registries';
 import { HAPPIER_FOCUS_RING_V1, HappierPressable, isHappierFocusVisible, type HappierFocusable } from '@happier-dev/plugin-ui/presentation';
 
 import { StoredImagePicture } from '@/components/ui/media/StoredImagePicture';
@@ -9,6 +10,9 @@ import { useHorizontalScrollEdgeMask } from '@/components/ui/scroll/useHorizonta
 import { storeListingGalleryImageUrl } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
 import { t } from '@/text';
 
+import { storeGalleryImageUri } from './publish/storeListingGallery';
+
+type Address = Readonly<{ key: string; uri: string | null | undefined }>;
 type Picture = Readonly<{ key: string; uri: string; title: string; originRef: React.RefObject<HappierFocusable | null> }>;
 
 /** The Index states no picture sizes, so every frame is the publisher's own 3:2 tile and nothing moves while they load. */
@@ -19,24 +23,39 @@ const TILE_GAP_PX = 12;
 /** The row scrolls, so it clips: it reaches out by the keyboard ring's extent and pads its pictures back in place. */
 const RING_ROOM_PX = HAPPIER_FOCUS_RING_V1.widthPx + HAPPIER_FOCUS_RING_V1.gapPx;
 
-/**
- * The publisher's pictures on a Store listing, in the publisher's order: one row that settles on a picture's start,
- * or the one picture large. A press opens all of them in the Media stage. A picture that can't load takes no room.
- */
+/** The publisher's pictures on a live Store listing, from their public addresses. */
 export const StoreListingGallery = React.memo(function StoreListingGallery(props: Readonly<{
     index: Parameters<typeof storeListingGalleryImageUrl>[0];
     slug: string;
     galleryKeys: readonly string[];
     style?: StyleProp<ViewStyle>;
 }>) {
-    const { index: listingIndex, slug, galleryKeys } = props;
+    const { index, slug, galleryKeys } = props;
+    const addresses = React.useMemo(() => galleryKeys.map(key => ({ key, uri: storeListingGalleryImageUrl(index, slug, key) })),
+        [index, slug, galleryKeys]);
+    return <ListingPictures addresses={addresses} style={props.style} />;
+});
+
+/** The same pictures from an admitted read that carries their bytes: a restricted listing's have no public address. */
+export const StoreListingMediaGallery = React.memo(function StoreListingMediaGallery({ media }: Readonly<{
+    media: readonly CommunityIndexGalleryMediaV1[];
+}>) {
+    const addresses = React.useMemo(() => media.map(upload => ({ key: upload.key, uri: storeGalleryImageUri({ key: upload.key, upload }) })), [media]);
+    return <ListingPictures addresses={addresses} />;
+});
+
+/**
+ * In the publisher's order: one row that settles on a picture's start, or the one picture large. A press opens all of
+ * them in the Media stage. A picture that can't load takes no room.
+ */
+function ListingPictures(props: Readonly<{ addresses: readonly Address[]; style?: StyleProp<ViewStyle> }>) {
+    const { addresses } = props;
     const stage = useMediaStage();
     const [failed, setFailed] = React.useState<ReadonlySet<string>>(() => new Set());
-    const pictures = React.useMemo(() => galleryKeys.flatMap((key, index): Picture[] => {
-        const uri = storeListingGalleryImageUrl(listingIndex, slug, key);
+    const pictures = React.useMemo(() => addresses.flatMap(({ key, uri }, index): Picture[] => {
         return uri ? [{ key, uri, title: t('capabilities.store.community.publish.galleryImageTitle', { index: index + 1 }),
             originRef: React.createRef<HappierFocusable>() }] : [];
-    }), [listingIndex, slug, galleryKeys]);
+    }), [addresses]);
     const shown = pictures.filter(picture => !failed.has(picture.key));
     if (shown.length === 0) return null;
 
@@ -47,7 +66,7 @@ export const StoreListingGallery = React.memo(function StoreListingGallery(props
     return <View style={props.style} testID="store.listing.gallery">
         {shown.length === 1 ? tiles : <GalleryRow>{tiles}</GalleryRow>}
     </View>;
-});
+}
 
 function GalleryRow(props: Readonly<{ children: React.ReactNode }>) {
     const mask = useHorizontalScrollEdgeMask({ style: styles.row });

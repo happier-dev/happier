@@ -140,13 +140,52 @@ describe('exact pack assets through the server API', () => {
             expectUnavailable(await app.inject(asset(second.key)));
             expect((await app.inject(asset(third.key))).rawPayload.equals(blue)).toBe(true);
 
+            const report = await app.inject({ method: 'POST', url: `${listing}/report`, payload: { kind: 'abuse', details: 'Copied picture' } });
+            expect(report.statusCode, report.body).toBe(201);
+            const operatorHeaders = bearer(await createToken(operator.id));
             const moderation = `${COMMUNITY_INDEX_HTTP_PATH_V1}/operator/listings/${slug}/restrict`;
-            const restricted = await app.inject({ method: 'POST', url: moderation, headers: bearer(await createToken(operator.id)),
+            const restricted = await app.inject({ method: 'POST', url: moderation, headers: operatorHeaders,
                 payload: { reason: 'safety review' } });
             expect(restricted.statusCode, restricted.body).toBe(200);
             expectUnavailable(await app.inject({ url: asset(first.key), headers: warmHeaders }));
+
+            // The publisher changes the restricted listing; its report shows the operator what Restore would make public.
+            const changed = await app.inject({ method: 'PATCH', url: listing, headers: publisherHeaders, payload: {
+                expectedGalleryKeys: [first.key, third.key], galleryKeys: [third.key, second.key], cover: second.key, galleryMedia: [second],
+                markdownDescription: 'Redrawn while restricted.', tags: ['redrawn'] } });
+            expect(changed.statusCode, changed.body).toBe(200);
+            const reports = `${COMMUNITY_INDEX_HTTP_PATH_V1}/operator/reports`;
+            const detailUrl = `${reports}?reportId=${encodeURIComponent(report.json().id)}`;
+            const readReported = async () => {
+                const detail = await app.inject({ url: detailUrl, headers: operatorHeaders });
+                expect(detail.statusCode, detail.body).toBe(200);
+                return CommunityIndexReportsV1Schema.parse(detail.json()).listing;
+            };
+            const reported = await readReported();
+            expect(reported).toMatchObject({ status: 'restricted', gallery: [third, second], preview: {
+                payload: publication.payload, listingDetails: { markdownDescription: 'Redrawn while restricted.', tags: ['redrawn'],
+                    galleryKeys: [third.key, second.key] } } });
+            // Only the report's own read carries it: not the queue, another Account, or any public read.
+            const queue = await app.inject({ url: reports, headers: operatorHeaders });
+            expect(queue.statusCode, queue.body).toBe(200);
+            const secrets = ['Redrawn while restricted.', second.contentBase64];
+            for (const secret of secrets) expect(queue.body).not.toContain(secret);
+            for (const headers of [outsiderHeaders, publisherHeaders]) {
+                const refused = await app.inject({ url: detailUrl, headers });
+                expect(refused.statusCode, refused.body).toBe(403);
+                for (const secret of secrets) expect(refused.body).not.toContain(secret);
+            }
+            for (const url of [asset(second.key), asset(third.key)]) expectUnavailable(await app.inject({ url, headers: outsiderHeaders }));
+            for (const url of [listing, `${listing}?listingDetails=1`, `${listing}/versions/${version}?listingDetails=1`, `${COMMUNITY_INDEX_HTTP_PATH_V1}/catalog.json`]) {
+                const open = await app.inject({ url, headers: outsiderHeaders });
+                for (const secret of secrets) expect(open.body).not.toContain(secret);
+            }
+
             await expect(deleteAccountForErasure({ accountId: publisher.id })).resolves.toMatchObject({ status: 'deleted' });
             expect(await db.communityIndexListingMedia.count({ where: { listing: { slug } } })).toBe(0);
+            const erased = await readReported();
+            expect(erased).toMatchObject({ gallery: [], preview: { listingDetails: { markdownDescription: '', tags: [], galleryKeys: [] } } });
+            expect(erased?.preview?.summary.publisher).toBeUndefined();
         }, { authentication: 'real' });
     });
 

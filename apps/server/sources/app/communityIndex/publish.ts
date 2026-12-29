@@ -1,5 +1,4 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { encodeBase64 } from 'privacy-kit';
 import { decodePublishedDesignContentV1 } from '@happier-dev/plugins-design/published-content';
 import { freezeWave2StoreArtifactContentV1, isStorePublishAllowedRegistryKindV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
@@ -28,7 +27,7 @@ import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { removeCommunityIndexListingsInTx } from './erase';
 import { writeCommunityIndexCatalogRevisionInTx } from './catalogRevision';
-import { listingGallerySelectionFields, readListingGallerySelection } from './listingGallerySelection';
+import { listingGallerySelectionFields, readListingGalleryMediaInTx, readListingGallerySelection } from './listingGallerySelection';
 import { publishedVersionWhere, versionOrder } from './listingSummaries';
 
 const notFound = { status: 404, body: { error: 'not_found' } } as const;
@@ -380,12 +379,7 @@ export async function readOwnedCommunityIndexListings(accountId: string, slug?: 
         // A selected owner can edit the restricted listing. Load its selected bytes inside the same ownership snapshot.
         const selected = slug !== undefined && includeGallery ? rows[0] : undefined;
         if (!selected || selected.status !== 'restricted') return CommunityIndexMineV1Schema.parse({ listings: rows });
-        const gallery = selected.galleryKeys.length === 0 ? [] : await tx.communityIndexListingMedia.findMany({
-            where: { listingId: selected.id, key: { in: selected.galleryKeys } },
-            select: { key: true, mediaType: true, contentBytes: true },
-        });
-        return CommunityIndexMineV1Schema.parse({ listings: [{ ...selected, restrictedGallery: gallery.map(media => ({
-            key: media.key, mediaType: media.mediaType, contentBase64: encodeBase64(media.contentBytes),
-        })) }] });
+        const restrictedGallery = await readListingGalleryMediaInTx(tx, selected.id, selected.galleryKeys);
+        return CommunityIndexMineV1Schema.parse({ listings: [{ ...selected, restrictedGallery }] });
     });
 }
