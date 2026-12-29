@@ -177,6 +177,17 @@ describe('ExecutionRunRow', () => {
         standardCleanup();
     });
 
+    it('announces a failed Run cause on the open button', async () => {
+        const screen = await renderScreen(<ExecutionRunRow run={{ ...run, status: 'failed',
+            error: { code: 'provider_authorization_changed' } }} onPress={() => {}} />);
+        const row = screen.tree.root.findAll(node => typeof node.type === 'string'
+            && (node.props.role ?? node.props.accessibilityRole) === 'button'
+            && node.props.accessibilityHint === 'runs.openRun')[0]!;
+        expect(row.props.accessibilityLabel).toContain('Reviewer A');
+        expect(row.props.accessibilityLabel).toContain('settingsProviders.errors.accessChangedTitle');
+        standardCleanup();
+    });
+
     it('announces an actionable row as a button with its own title and an open hint', async () => {
         const screen = await renderRow(vi.fn());
 
