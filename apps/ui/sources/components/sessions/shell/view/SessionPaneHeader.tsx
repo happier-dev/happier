@@ -33,7 +33,7 @@ import { useSetting } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 
 import { SessionHeaderOptionalEntriesFoldedContext, SessionHeaderTitleAccessoryCompactContext, shouldFoldSessionHeaderIconActions } from './sessionHeaderTitleCompact';
-import { SessionHeaderTaskLinks, SessionHeaderTaskLinksProvider, type SessionHeaderTaskSession } from './SessionHeaderTaskLinks';
+import { SessionHeaderTaskLinks, SessionHeaderTaskLinksProvider, useSessionHeaderTaskLinks, type SessionHeaderTaskSession } from './SessionHeaderTaskLinks';
 
 export type SessionPaneHeaderProps = Readonly<{
     title: string;
@@ -131,9 +131,13 @@ const SessionPaneHeaderBand = React.memo(function SessionPaneHeaderBand(props: S
     // The header's fold is judged on its own measured row: the title column's width (the title row spans it),
     // which also says whether the place fits beside its state, and the Task chips' whole width, each committed only when a layout changes it.
     const [columnPx, setColumnPx] = React.useState<number | null>(null);
-    const [taskChipsPx, setTaskChipsPx] = React.useState<number | null>(null);
+    const taskLinks = useSessionHeaderTaskLinks();
+    const taskChipsKey = React.useMemo(() => JSON.stringify(taskLinks.map(({ key, title }) => [key, title])), [taskLinks]);
+    const [taskMeasurement, setTaskMeasurement] = React.useState<Readonly<{ key: string; width: number }> | null>(null);
     const reportColumn = React.useCallback((width: number) => setColumnPx((current) => current === width ? current : width), []);
-    const reportTaskChips = React.useCallback((width: number) => setTaskChipsPx((current) => current === width ? current : width), []);
+    const reportTaskChips = React.useCallback((width: number) => setTaskMeasurement((current) =>
+        current?.key === taskChipsKey && current.width === width ? current : { key: taskChipsKey, width }), [taskChipsKey]);
+    const taskChipsPx = taskMeasurement?.key === taskChipsKey ? taskMeasurement.width : null;
     const tasksFolded = props.taskSession !== undefined && shouldFoldSessionHeaderIconActions({ roomPx: columnPx, needPx: taskChipsPx });
     const actions = React.useMemo(() => props.rightElement ? (
         <SessionHeaderOptionalEntriesFoldedContext.Provider value={tasksFolded}>{props.rightElement}</SessionHeaderOptionalEntriesFoldedContext.Provider>
