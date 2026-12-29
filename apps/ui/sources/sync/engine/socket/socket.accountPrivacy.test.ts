@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 
 import type { Settings } from '@/sync/domains/settings/settings';
+import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
 const sentry = vi.hoisted(() => ({
     captureException: vi.fn(),
@@ -40,6 +41,8 @@ it('honors the next telemetry events after a contiguous Account settings push', 
     const { storage } = await import('@/sync/domains/state/storageStore');
     const { tracking } = await import('@/track');
     const { captureExceptionIfEnabled, resetCrashReportsOnLogout } = await import('@/utils/system/sentry');
+    const { savePendingAccountSettings } = await import('@/sync/domains/state/pendingAccountSettingsPersistence');
+    const { setClientEncryptionRequirement } = await import('@/sync/ops/settings/setClientEncryptionRequirement');
     const { handleSocketUpdate } = await import('./socket');
     const { hasPushedSelfContainedAccountSettingsCursor } = await import('./kvUpdateDispatcher');
     const { applySettingsLocalDelta } = await import('../settings/syncSettings');
@@ -112,30 +115,49 @@ it('honors the next telemetry events after a contiguous Account settings push', 
         await report('after another tab saved the opt-out');
         expect({ events, crashes: sentry.captureException.mock.calls }).toEqual({ events: [], crashes: [] });
 
-        // Another tab already saved a newer choice when this App receives an older push late.
-        saveAccountSettings(active, settingsParse({ analyticsOptOut: true, crashReportsOptOut: true }), 15);
-        await push(14, 14, false);
-        expect(loadAccountSettings(active).version).toBe(15);
-        await report('after a late push behind the saved opt-out');
-        expect({ events, crashes: sentry.captureException.mock.calls }).toEqual({ events: [], crashes: [] });
-        await push(15, 15, true);
-
-        // The same newer choice also survives a change made in this App before its push arrives.
-        await push(16, 16, false);
-        saveAccountSettings(active, settingsParse({ analyticsOptOut: true, crashReportsOptOut: true }), 18);
-        changeHere({ preferredLanguage: 'fr' });
-        expect(loadAccountSettings(active)).toMatchObject({
-            version: 18, settings: { analyticsOptOut: true, crashReportsOptOut: true, preferredLanguage: 'fr' },
-        });
-        await push(17, 17, false);
-        expect(storage.getState().settings.preferredLanguage).toBe('fr');
-        await report('after a change here behind the saved opt-out');
-        expect({ events, crashes: sentry.captureException.mock.calls }).toEqual({ events: [], crashes: [] });
+        // Another tab saves an opt-out, this App changes another setting, an older push arrives late: in every order
+        // the saved version never goes down, and nothing is reported once this App touched its settings afterwards.
+        const steps = ['save', 'change', 'late push'] as const;
+        const orders = steps.flatMap(first => steps.filter(step => step !== first)
+            .map(second => [first, second, steps.find(step => step !== first && step !== second)!]));
+        let version = 13;
+        for (const order of orders) {
+            const base = version + 1;
+            version = base + 2;
+            const language = storage.getState().settings.preferredLanguage === 'fr' ? 'de' : 'fr';
+            pending = {};
+            await push(base, base, false);
+            await report('allowed again');
+            events.length = 0;
+            sentry.captureException.mockClear();
+            let savedVersion = base;
+            for (const step of order) {
+                if (step === 'save') {
+                    saveAccountSettings(active, settingsParse({ analyticsOptOut: true, crashReportsOptOut: true }), version);
+                } else if (step === 'change') changeHere({ preferredLanguage: language });
+                else await push(base + 1, base + 1, false);
+                const saved = loadAccountSettings(active);
+                expect(saved.version, `${order.join(', ')}: ${step}`).toBeGreaterThanOrEqual(savedVersion);
+                savedVersion = saved.version!;
+                if (savedVersion < version || step === 'save') {
+                    await tracking?.flush();
+                    events.length = 0;
+                    continue;
+                }
+                await report(`${order.join(', ')}: ${step}`);
+                expect({ order, events, crashes: sentry.captureException.mock.calls }).toEqual({ order, events: [], crashes: [] });
+            }
+            await push(version, version, true);
+            expect(loadAccountSettings(active).version).toBe(version);
+            expect(storage.getState().settings).toMatchObject({ analyticsOptOut: true, crashReportsOptOut: true });
+            expect(pending).toEqual({ preferredLanguage: language });
+            await report(`${order.join(', ')}: own push`);
+            expect({ order, events, crashes: sentry.captureException.mock.calls }).toEqual({ order, events: [], crashes: [] });
+        }
         pending = {};
-        await push(18, 18, true);
 
-        saveAccountSettings(active, settingsParse({}), 20);
-        await push(19, 19, true);
+        saveAccountSettings(active, settingsParse({}), version + 2);
+        await push(version + 1, version + 1, true);
         await report('after a late push behind the saved opt-in');
         expect(events.splice(0)).toEqual(['$screen', 'message_sent']);
         expect(sentry.captureException).toHaveBeenCalledTimes(1);
@@ -143,14 +165,26 @@ it('honors the next telemetry events after a contiguous Account settings push', 
 
         changeHere({ analyticsOptOut: true, crashReportsOptOut: true });
         expect(pending).toMatchObject({ analyticsOptOut: true, crashReportsOptOut: true });
-        await push(21, 21, false);
+        await push(version + 3, version + 3, false);
         await report('while local opt-out is pending');
         expect({ events, crashes: sentry.captureException.mock.calls }).toEqual({ events: [], crashes: [] });
 
-        saveAccountSettings(active, settingsParse({}), 23);
-        changeHere({ preferredLanguage: 'de' });
-        await push(22, 22, false);
+        saveAccountSettings(active, settingsParse({}), version + 5);
+        changeHere({ showLineNumbers: !storage.getState().settings.showLineNumbers });
+        await push(version + 4, version + 4, false);
         await report('while local opt-out is pending behind another tab');
+        expect({ events, crashes: sentry.captureException.mock.calls }).toEqual({ events: [], crashes: [] });
+
+        // The Client encryption switch is the other local writer; it keeps the unsaved opt-out too.
+        savePendingAccountSettings(active, pending);
+        saveAccountSettings(active, settingsParse({}), version + 6);
+        await setClientEncryptionRequirement({
+            accountLifetime: { scope: active } as LazyActionAccountContext['accountLifetime'],
+            assertCurrent: () => {}, resolveAccountMode: async () => 'e2ee',
+            mutateRawSettings: (async () => {}) as unknown as LazyActionAccountContext['mutateRawSettings'],
+        }, true);
+        expect(loadAccountSettings(active).version).toBe(version + 6);
+        await report('while local opt-out is pending behind the encryption switch');
         expect({ events, crashes: sentry.captureException.mock.calls }).toEqual({ events: [], crashes: [] });
     } finally {
         storage.getState().clearSettingsScope();

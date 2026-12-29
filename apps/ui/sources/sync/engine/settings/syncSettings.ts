@@ -733,7 +733,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         if (!isSettingsScopeActive()) return;
         const held = normalizeSettingsForLocalStorage({ raw: raw ?? {}, mode: accountMode });
         storage.getState().applySettingsLocal(Object.fromEntries(Object.keys(pendingServerSettings)
-            .filter(key => !(key in remaining)).map(key => [key, held[key as keyof Settings]])) as Partial<Settings>);
+            .filter(key => !(key in remaining)).map(key => [key, held[key as keyof Settings]])) as Partial<Settings>, false, remaining);
     }
 
     function shouldStripMigratedSessionOrganizationSettings(): boolean {

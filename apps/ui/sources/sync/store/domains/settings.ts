@@ -345,24 +345,20 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
                 }
                 return projectSettings(state, reconciledSettings, settingsVersion, state.settingsScope);
             }),
-        applySettings: (nextSettings, nextVersion, remoteAlertPolicyStatus) =>
+        applySettings: (nextSettings, nextVersion, remoteAlertPolicyStatus) => {
+            const { settingsScope, applySettingsForScope } = get();
+            if (settingsScope) return applySettingsForScope(settingsScope, nextSettings, nextVersion, remoteAlertPolicyStatus);
             set((state) => {
                 if (state.settingsVersion === nextVersion && remoteAlertPolicyStatus !== undefined) {
-                    return projectSettings(state, state.settings, nextVersion, state.settingsScope, remoteAlertPolicyStatus);
-                }
-                if (state.settingsScope) {
-                    if (state.settingsVersion == null || state.settingsVersion < nextVersion) {
-                        cacheAccountSettings(state.settingsScope, nextSettings, nextVersion);
-                        return projectSettings(state, nextSettings, nextVersion, state.settingsScope, remoteAlertPolicyStatus);
-                    }
-                    return state;
+                    return projectSettings(state, state.settings, nextVersion, null, remoteAlertPolicyStatus);
                 }
                 if (state.settingsVersion == null || state.settingsVersion < nextVersion) {
                     cacheAcceptedSettings(nextSettings, nextVersion);
                     return projectSettings(state, nextSettings, nextVersion, null, remoteAlertPolicyStatus);
                 }
                 return state;
-            }),
+            });
+        },
         activateSettingsScope: async (scope, legacyScopes = []) => {
             await prepareAccountSettingsScopeForActivation(scope, legacyScopes);
             prepareAccountProfileScopeForActivation(scope, legacyScopes);
