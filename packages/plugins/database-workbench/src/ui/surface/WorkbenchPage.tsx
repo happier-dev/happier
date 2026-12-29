@@ -163,12 +163,14 @@ export function WorkbenchMain(props: Readonly<{
   // database: the navigation bar shows its header's title, and the rail leaves the name to it.
   if (props.root && layout?.mode !== 'split') return <PageHeader title={label} />;
   if (mode === 'console') {
-    const databaseActions = props.queryOnly ? <>
-      {layout?.mode === 'stacked' ? <AccessWord descriptor={descriptor} queryOnly /> : null}
-      {props.onForgot ? <ConnectionSection target={descriptor.target} machineId={descriptor.placement.machineId}
-        onForgot={props.onForgot} inline /> : null}
-    </> : undefined;
-    return <DatabaseConsole targetKey={props.targetKey} oneTimeOrigin={props.oneTimeOrigin} databaseActions={databaseActions} />;
+    const databaseActions = props.queryOnly && props.onForgot ? (
+      <ConnectionSection target={descriptor.target} machineId={descriptor.placement.machineId}
+        onForgot={props.onForgot} inline />
+    ) : undefined;
+    return (
+      <DatabaseConsole targetKey={props.targetKey} oneTimeOrigin={props.oneTimeOrigin} databaseActions={databaseActions}
+        accessStatus={props.queryOnly && layout?.mode === 'stacked' ? <AccessWord descriptor={descriptor} queryOnly /> : undefined} />
+    );
   }
   if (mode === 'insights')
     return <InsightsPane targetKey={props.targetKey} />;

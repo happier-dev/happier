@@ -429,8 +429,8 @@ type SavedQueryFlow = Readonly<{
 }>;
 
 /** SQL against this database: read by default, write only by choice, Explain beside Run. */
-export function DatabaseConsole({ targetKey, oneTimeOrigin, databaseActions }: Readonly<{
-  targetKey: string; oneTimeOrigin?: WorktreeScope; databaseActions?: React.ReactNode;
+export function DatabaseConsole({ targetKey, oneTimeOrigin, databaseActions, accessStatus }: Readonly<{
+  targetKey: string; oneTimeOrigin?: WorktreeScope; databaseActions?: React.ReactNode; accessStatus?: React.ReactNode;
 }>) {
   const [flow, setFlow] = React.useState<SavedQueryFlow | null>(null);
   const close = React.useCallback(() => setFlow(null), []);
@@ -449,7 +449,7 @@ export function DatabaseConsole({ targetKey, oneTimeOrigin, databaseActions }: R
     return <ShareSavedQuery query={saved} team={flow.retryTeam} step={flow.retryTeam !== undefined} onDone={close} onCancel={close} />;
   }
   return <DatabaseConsoleBody targetKey={targetKey} savedQuery={savedQuery} oneTimeOrigin={oneTimeOrigin} databaseActions={databaseActions}
-    onFlow={(kind, query = saved ?? undefined) => setFlow({ kind, targetKey, queryKey: query ? savedQueryRowKey(query) : null })} />;
+    accessStatus={accessStatus} onFlow={(kind, query = saved ?? undefined) => setFlow({ kind, targetKey, queryKey: query ? savedQueryRowKey(query) : null })} />;
 }
 
 function SaveOneTimeConnection({ scope, name }: Readonly<{ scope: WorktreeScope; name: string }>) {
@@ -467,6 +467,7 @@ function DatabaseConsoleBody(props: Readonly<{
   savedQuery: ReturnType<typeof useDatabaseSavedQuery>;
   oneTimeOrigin?: WorktreeScope;
   databaseActions?: React.ReactNode;
+  accessStatus?: React.ReactNode;
   onFlow(flow: 'save' | 'share', query?: SavedQuery): void;
 }>) {
   const translate = usePluginTranslation();
@@ -678,7 +679,14 @@ function DatabaseConsoleBody(props: Readonly<{
           />
         </ContentInset>
       ) : null}
-      {stacked || folded ? <ContentInset>{stacked ? modeControl : null}{folded ? <>{stacked ? null : history}{savedQueryMenu.body}</> : null}</ContentInset> : null}
+      {stacked || folded ? (
+        <ContentInset>
+          {stacked ? (props.accessStatus ? (
+            <Row gap="small" align="center" wrap>{modeControl}{props.accessStatus}</Row>
+          ) : modeControl) : null}
+          {folded ? <>{stacked ? null : history}{savedQueryMenu.body}</> : null}
+        </ContentInset>
+      ) : null}
       {/* A blur can publish pending SQL during a Run press. Keep parameter changes inside the editor pane so they cannot move the toolbar under the pointer. */}
       <Stack gap="medium" style={EDITOR_PANE_STYLE}>
         <DatabaseConsoleEditor targetKey={props.targetKey} error={sql.error} />

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { createServer } from 'node:net';
+import { createRoot } from 'react-dom/client';
 import { act, cloneElement, isValidElement, Profiler, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { DatabaseOperationResultV1Schema, DatabaseTargetsListInputV1Schema, type DatabaseFilterV1 } from '@happier-dev/plugin-sdk/database';
 import { describe, expect, it, vi } from 'vitest';
@@ -347,6 +348,7 @@ it('says an empty schema has no tables instead of leaving its name bare', async 
 it.each([
   { engine: 'clickhouse', viewport: 1100, oldTableLink: true },
   { engine: 'bigquery', viewport: 390, oldTableLink: false },
+  { engine: 'clickhouse', viewport: 390, oldTableLink: false },
 ] as const)('opens a saved $engine database in Console at $viewport px', async ({ engine, viewport, oldTableLink }) => {
   const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(viewport);
   const target = { kind: 'connection', ownerAccountId: 'owner', connectionId: 'query-only' } as const;
@@ -362,9 +364,23 @@ it.each([
     ok: true, operation: 'statement.run', results: [],
   } }));
   const control = createPluginUiActionControlTestHost(run);
+  const phone = viewport === 390 && engine === 'clickhouse';
+  let navigationActions: ReactNode;
+  const chrome = {
+    showsTitle: true,
+    renderNavigationActions: (actions: ReactNode) => {
+      navigationActions = actions;
+      return null;
+    },
+  };
+  const menu = document.createElement('div');
+  document.body.append(menu);
+  const menuRoot = createRoot(menu);
   const page = await createPluginUiTestkit({
     identity: { instanceId: 'query-only', mountNonce: 'query-only' },
-    authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+    authorPlugin: { id: 'happier.database', version: '0.0.0' },
+    surface: context => phone ? <HappierPageChromeProvider chrome={chrome}>{renderPage(context)}</HappierPageChromeProvider>
+      : renderPage(context),
     subPath: oldTableLink ? encodeWorkbenchSubPath({ mode: 'data', relation: invoices }, target) : encodeWorkbenchRootSubPath(target),
     surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database',
       localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
@@ -383,6 +399,13 @@ it.each([
     expect(document.querySelector('textarea[aria-label="Code"]')).toBeNull();
     await act(async () => { admitted.resolve(); });
     await vi.waitFor(() => expect(control.presentation('Run')?.disabled).toBe(false));
+    if (phone) {
+      // The App mounts the menu in its header, outside the database page's React tree.
+      await act(async () => menuRoot.render(navigationActions));
+      expect(menu.textContent).toContain('Save query');
+      expect(menu.textContent).not.toContain('Read only');
+      expect(await page.queryByRole('button', { name: 'Read only' })).toBeTruthy();
+    }
     await act(async () => control.press('Run'));
     expect(run).toHaveBeenCalledWith(expect.objectContaining({
       action: databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1),
@@ -395,6 +418,8 @@ it.each([
       .toEqual([]);
   } finally {
     admitted.resolve();
+    await act(async () => menuRoot.unmount());
+    menu.remove();
     await page.dispose();
     width.mockRestore();
   }
