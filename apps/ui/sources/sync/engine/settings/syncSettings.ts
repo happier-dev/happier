@@ -565,6 +565,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         return {
             api: data.currentContent !== undefined ? 'v2' : 'v1',
             version: newer?.version ?? data.currentVersion,
+            remoteAlertPolicyStatus: newer ? undefined : data.remoteAlertPolicyStatus,
             raw: migrated.raw,
             serverIdentityKeysChanged: migrated.changed,
         };

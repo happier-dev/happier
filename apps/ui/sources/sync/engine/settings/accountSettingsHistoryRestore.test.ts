@@ -1,3 +1,4 @@
+import { ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_STATUS_HTTP_HEADER } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { sealProfileTransferContentV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
@@ -937,12 +938,14 @@ describe('classification-aware account settings history restore', () => {
                 });
             }
             if (path === '/v2/account/settings' && init?.method === 'POST') {
-                return jsonResponse({
+                const response = jsonResponse({
                     success: false,
                     error: 'version-mismatch',
                     currentVersion: 9,
                     currentContent: { t: 'plain', v: LATEST_BASELINE },
                 });
+                response.headers.set(ACCOUNT_SETTINGS_REMOTE_ALERT_POLICY_STATUS_HTTP_HEADER, 'current');
+                return response;
             }
             throw new Error(`Unexpected settings request: ${path} ${String(init?.method)}`);
         });
@@ -957,6 +960,7 @@ describe('classification-aware account settings history restore', () => {
 
         expect(mocks.serverFetch.mock.calls.filter(([, init]) => init?.method === 'POST'))
             .toHaveLength(1);
+        expect(mocks.storageState.applySettingsForScope.mock.lastCall?.slice(2, 4)).toEqual([9, 'current']);
     });
 
     it('reseals a plain-recorded snapshot to the current E2EE mode when custody is historical', async () => {
