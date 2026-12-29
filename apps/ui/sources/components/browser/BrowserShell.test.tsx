@@ -14,7 +14,7 @@ import type {
 import type {
   DaemonLocalServicePreviewOpenOrCreateResponseV1,
 } from '@happier-dev/protocol/local/services/preview/v1';
-import { Platform, View } from 'react-native';
+import { Animated, Platform, View } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -514,6 +514,36 @@ describe('BrowserShell', () => {
       expect(focus).toHaveBeenCalledTimes(2);
     } finally {
       await screen.unmount();
+    }
+  });
+
+  it.each([false, true])('hands the page over from the launchpad to the page opened in its place (reduced motion: %s)', async (reducedMotion) => {
+    const { BrowserShell } = await import('./BrowserShell');
+    const { createBrowserControlState } = await import('@/sync/domains/browser/control/reducer');
+    const { setReducedMotionPreferenceOverride } = await import('@/hooks/ui/useReducedMotionPreference');
+    const page = await createShellState();
+    const render = (state: typeof page) => <BrowserShell browserSessionId="browser_session_1" platform="web" state={state}
+      onCommand={vi.fn()} testID="browser-shell" />;
+    setReducedMotionPreferenceOverride(reducedMotion);
+    // The platform animation runs for its own length; the test one would land in the same tick.
+    const timing = vi.spyOn(Animated, 'timing').mockImplementation(() => ({ start: () => {}, stop: () => {}, reset: () => {} }) as unknown as Animated.CompositeAnimation);
+    try {
+      const screen = await renderScreen(render(createBrowserControlState()));
+      expect(screen.findByTestId('browser-shell-launchpad')).toBeTruthy();
+      await screen.update(render(page));
+      expect(screen.findByTestId('browser-shell-view')).toBeTruthy();
+      const leaving = screen.findByTestId('browser-shell-launchpad-layer');
+      if (reducedMotion) {
+        expect(leaving).toBeNull();
+        return;
+      }
+      // Over the page for the length of its fade, and out of reach meanwhile.
+      expect(leaving?.props).toMatchObject({ pointerEvents: 'none', 'aria-hidden': true });
+      await waitForTestEvent(notify => screen.tree.subscribe(notify),
+        () => expect(screen.findByTestId('browser-shell-launchpad')).toBeNull());
+    } finally {
+      timing.mockRestore();
+      setReducedMotionPreferenceOverride(null);
     }
   });
 

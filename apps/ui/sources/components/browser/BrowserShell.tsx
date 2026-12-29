@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, View } from 'react-native';
+import { Animated, Platform, View, type GestureResponderEvent } from 'react-native';
 import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type {
@@ -21,6 +21,9 @@ import type { BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v
 import { isProjectServiceDeclarationTargetIdV1 } from '@happier-dev/protocol/local/services/actions/v1';
 
 import { BrowserLaunchpad } from '@/components/browser/launchpad';
+import { motionTokens } from '@/components/ui/motion/motionTokens';
+import { usePaneAnimatedPresence } from '@/components/ui/panels/motion/usePaneAnimatedPresence';
+import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useMountedDetailsTabCloser } from '@/components/appShell/panes/details/workspace/detailsTabLifetime';
 import { useClaimedStackHeaderActions, useLentHeaderMenuRows } from '@/components/navigation/stackHeaderActions';
 import { resolveAgentBrowserPrerequisite } from '@/components/browser/launchpad/BrowserLaunchpad';
@@ -209,6 +212,17 @@ const stylesheet = StyleSheet.create((theme) => ({
         flex: 1,
         minHeight: 0,
         overflow: 'hidden',
+    },
+    launchpad: {
+        flex: 1,
+        minHeight: 0,
+    },
+    launchpadLeaving: {
+        position: 'absolute',
+        top: 0,
+        right: 0,
+        bottom: 0,
+        left: 0,
     },
     // Phone (lab `browser` Qp): the host capsule alone at the top, no rule under it — the page begins
     // where the capsule's breathing room ends.
@@ -975,6 +989,55 @@ export function BrowserShell(props: Readonly<{
         </BrowserToolbar>
     );
 
+    // Opening a row in place hands this page over: the launchpad fades from above the opening page while the
+    // load line starts under the pressed row. Reduced motion swaps the two at once.
+    const launchpadOpen = showLaunchpad && !firstUseConnecting;
+    const reducedMotion = useReducedMotionPreference();
+    const pageRegionRef = React.useRef<View>(null);
+    const launchpadPressRef = React.useRef<number | null>(null);
+    const rememberLaunchpadPress = (event: GestureResponderEvent) => {
+        const { pageX } = event.nativeEvent;
+        pageRegionRef.current?.measureInWindow?.((x, _y, width) => {
+            launchpadPressRef.current = width > 0 ? Math.min(1, Math.max(0, (pageX - x) / width)) : null;
+        });
+        // Only listening: the press belongs to the row under it.
+        return false;
+    };
+    const launchpadPresence = usePaneAnimatedPresence({
+        targetOpen: launchpadOpen,
+        node: launchpadOpen ? (
+            <BrowserLaunchpad
+                previewAccountLifetime={previewController.accountLifetime}
+                previewCredentialKey={previewController.credentialKey}
+                testID={`${testID}-launchpad`}
+                rows={launchpadRows}
+                platform={props.platform}
+                browserProfile={props.browserProfile?.profile ?? null}
+                browserFeatureDecision={props.browserFeatureDecision}
+                desktopWebViewAvailability={props.desktopWebViewAvailability}
+                allowExternalUrlBrowsing={props.allowExternalUrlBrowsing}
+                refreshStatus={props.launchpadRefreshStatus ?? 'idle'}
+                refreshError={props.launchpadRefreshError}
+                onRefresh={props.onRefreshLaunchpad}
+                localServicePreviewServerId={props.localServicePreviewServerId}
+                agentBrowser={resolveAgentBrowserPrerequisite(streamedChrome, props.agent ?? null,
+                    props.onAllowBrowserSandbox)}
+                onOpenTarget={props.onOpenTarget}
+                onNavigateInPlace={navigateInPlace}
+                machineReachability={machineReachability}
+                machine={props.machine}
+                // The wide chrome's address bar is this page's one address field; a phone page
+                // and the Session viewer draw no chrome, so the launchpad brings its own.
+                urlEntry={phone || inViewer}
+                // The phone launchpad has no bottom bar: its address row carries the Browser's one `⋯`.
+                urlEntryTrailing={phoneChrome ? <>{lentControls}{menuItems.length > 0 ? overflowMenu : null}</> : undefined}
+            />
+        ) : null,
+        durationMs: motionTokens.overlay.modal.exitMs,
+        useNativeDriver: Platform.OS !== 'web',
+    });
+    const launchpad = launchpadOpen || !reducedMotion ? launchpadPresence.node : null;
+
     // The retained Browser body mounts outside the details workspace, so it takes its state step here:
     // the page's states (Ended, Can't reach, Start failed) read at the pane's measure, as the lab draws them.
     // The page is arbitrary pixels under the chrome, so the popovers and menus it opens take the live-picture coat.
@@ -1022,11 +1085,12 @@ export function BrowserShell(props: Readonly<{
             {/* The shell's own menus still keep off the bars; the page and its panels stand above them already. */}
             <SessionCockpitBottomChromeProvider value={clearsBottomChrome ? CLEARED_SESSION_COCKPIT_BOTTOM_CHROME : bottomChrome}>
             <View style={stylesheet.viewHost}>
-                <View testID={`${testID}-page-region`} style={stylesheet.pageContent}>
+                <View ref={pageRegionRef} testID={`${testID}-page-region`} style={stylesheet.pageContent}>
                 <BrowserLoadProgressBar
                     testID={`${testID}-load-progress`}
                     progress={activeView?.loadingProgress ?? null}
                     loadingState={activeView?.loadingState ?? 'idle'}
+                    originRef={launchpadPressRef}
                 />
                 {showLaunchpad && firstUseConnecting ? (
                     <BrowserFirstUseConnecting
@@ -1035,34 +1099,7 @@ export function BrowserShell(props: Readonly<{
                         machineName={streamedChrome?.machineName ?? null}
                         agent={props.agent ?? null}
                     />
-                ) : showLaunchpad ? (
-                    <BrowserLaunchpad
-                        previewAccountLifetime={previewController.accountLifetime}
-                        previewCredentialKey={previewController.credentialKey}
-                        testID={`${testID}-launchpad`}
-                        rows={launchpadRows}
-                        platform={props.platform}
-                        browserProfile={props.browserProfile?.profile ?? null}
-                        browserFeatureDecision={props.browserFeatureDecision}
-                        desktopWebViewAvailability={props.desktopWebViewAvailability}
-                        allowExternalUrlBrowsing={props.allowExternalUrlBrowsing}
-                        refreshStatus={props.launchpadRefreshStatus ?? 'idle'}
-                        refreshError={props.launchpadRefreshError}
-                        onRefresh={props.onRefreshLaunchpad}
-                        localServicePreviewServerId={props.localServicePreviewServerId}
-                        agentBrowser={resolveAgentBrowserPrerequisite(streamedChrome, props.agent ?? null,
-                            props.onAllowBrowserSandbox)}
-                        onOpenTarget={props.onOpenTarget}
-                        onNavigateInPlace={navigateInPlace}
-                        machineReachability={machineReachability}
-                        machine={props.machine}
-                        // The wide chrome's address bar is this page's one address field; a phone page
-                        // and the Session viewer draw no chrome, so the launchpad brings its own.
-                        urlEntry={phone || inViewer}
-                        // The phone launchpad has no bottom bar: its address row carries the Browser's one `⋯`.
-                        urlEntryTrailing={phoneChrome ? <>{lentControls}{menuItems.length > 0 ? overflowMenu : null}</> : undefined}
-                    />
-                ) : (
+                ) : showLaunchpad ? null : (
                     <BrowserViewHost
                         onOpenInSystemBrowser={openInYourBrowser ?? undefined}
                         testID={`${testID}-view`}
@@ -1091,6 +1128,21 @@ export function BrowserShell(props: Readonly<{
                         nowMs={props.nowMs}
                     />
                 )}
+                {launchpad ? (
+                    <Animated.View
+                        key="launchpad"
+                        testID={`${testID}-launchpad-layer`}
+                        onStartShouldSetResponderCapture={rememberLaunchpadPress}
+                        pointerEvents={launchpadOpen ? 'auto' : 'none'}
+                        aria-hidden={!launchpadOpen}
+                        accessibilityElementsHidden={!launchpadOpen}
+                        importantForAccessibility={launchpadOpen ? 'auto' : 'no-hide-descendants'}
+                        style={launchpadOpen ? stylesheet.launchpad
+                            : [stylesheet.launchpadLeaving, { opacity: launchpadPresence.progress }]}
+                    >
+                        {launchpad}
+                    </Animated.View>
+                ) : null}
                 {annotating ? (
                     <BrowserAnnotatorStage annotator={annotator} session={annotatorSession} phone={phone} control={annotatorControl} />
                 ) : null}
