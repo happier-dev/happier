@@ -1,4 +1,4 @@
-import { readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { readForeignRetainedSessionTranscriptTargetV1, readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { randomUUID } from "node:crypto";
 import { ActionExecuteFailureSchema, ClientActionRpcFailureCodeV1Schema, ActionFailureCauseV1Schema, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ExternalActionPreOpenFailureCodeSchema, type ExternalActionPreOpenFailureCode } from '@happier-dev/protocol/actions/externalActionHttpError';
@@ -546,6 +546,10 @@ async function isAccountActionTransportCiphertextAllowed(
         if (fence.status !== 'ready') return false;
         const { currentness: { encryptionMode: mode } } = fence.account;
         if (mode !== 'e2ee') return false;
+        // A retained guest transcript uses the Session's invocation frame.
+        if (!requesterAccountContext && !invocationTransportKey && readForeignRetainedSessionTranscriptTargetV1(binding)) {
+            return isExternalActionInvocationTransportFrameV2(ciphertext);
+        }
         // The validated saved Describe carries the invocation key in its single installation codec.
         if (authorization.providerDescribeCodec || usesRecipientSealedExternalActionTransportV2({
             foreignCustodian: foreignRequester, accountEncryptionMode: mode })) {
