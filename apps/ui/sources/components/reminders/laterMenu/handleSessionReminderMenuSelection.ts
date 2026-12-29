@@ -14,45 +14,44 @@ export function isSessionReminderMenuItemId(itemId: string): boolean {
     return itemId.startsWith(`${SESSION_ATTENTION_REMINDER_MENU_ID}:`);
 }
 
-/**
- * The one handler for the "Remind me" submenu (built by `buildSessionReminderMenuItem`), shared by
- * the session row menu and the Inbox row menu. The caller supplies the writer; the presets, the
- * custom date modal and the preset manager stay here so both menus behave identically.
- */
+export type LaterWriter = Readonly<{
+    schedule: (remindAt: number, signal?: AbortSignal) => Promise<ActionExecuteResult>;
+    clear: (signal?: AbortSignal) => Promise<ActionExecuteResult>;
+}>;
+
 export async function handleSessionReminderMenuSelection(params: Readonly<{
     itemId: string;
     canSchedule: boolean;
     canClear: boolean;
     presets: readonly SessionReminderPresetV1[];
     applyPresetIntent: (intent: SessionReminderPresetIntent) => Promise<void>;
-    schedule: (remindAt: number, signal?: AbortSignal) => Promise<ActionExecuteResult>;
-    clear: () => Promise<ActionExecuteResult>;
-}>): Promise<void> {
+    writer: LaterWriter;
+    signal?: AbortSignal;
+}>): Promise<boolean> {
     const nowMs = Date.now();
     const selection = resolveSessionAttentionReminderSelection(params.itemId, nowMs);
-    if (selection?.kind === 'current') return;
+    if (params.signal?.aborted || selection?.kind === 'current') return false;
     if (selection?.kind === 'remove') {
-        if (!params.canClear) return;
-        const result = await params.clear();
-        if (!result.ok) alertActionExecutionFailure(result);
-        return;
+        if (!params.canClear) return false;
+        const result = await params.writer.clear(params.signal);
+        if (!result.ok && !params.signal?.aborted) alertActionExecutionFailure(result);
+        return result.ok && !params.signal?.aborted;
     }
-    if (!params.canSchedule) return;
+    if (!params.canSchedule) return false;
     if (selection?.kind === 'custom') {
         // The modal owns the draft until the one canonical save succeeds, so a failed save
         // keeps the chosen instant and the Add-to-presets switch for a retry.
-        await showSessionReminderDateTimeModal(
+        return (await showSessionReminderDateTimeModal(
             nowMs,
-            (value, signal) => params.schedule(value.remindAt, signal),
+            (value, signal) => params.writer.schedule(value.remindAt, signal),
             async (preset) => await params.applyPresetIntent({ kind: 'upsert', preset }),
-        );
-        return;
+        )) !== null;
     }
     if (selection?.kind === 'manage_presets') {
         await showSessionReminderPresetManagerModal(params.presets, async (presets) => {
             await params.applyPresetIntent({ kind: 'replace', presets, expectedPresets: params.presets });
         });
-        return;
+        return false;
     }
     let remindAt = selection?.kind === 'timestamp' ? selection.remindAt : null;
     if (selection?.kind === 'preset') {
@@ -60,7 +59,9 @@ export async function handleSessionReminderMenuSelection(params: Readonly<{
         remindAt = preset ? resolveSessionReminderPresetRule(preset.rule, nowMs) : null;
     }
     if (remindAt !== null) {
-        const result = await params.schedule(remindAt);
-        if (!result.ok) alertActionExecutionFailure(result);
+        const result = await params.writer.schedule(remindAt, params.signal);
+        if (!result.ok && !params.signal?.aborted) alertActionExecutionFailure(result);
+        return result.ok && !params.signal?.aborted;
     }
+    return false;
 }

@@ -19185,6 +19185,14 @@ const sessionReminderTranslations: Pick<Record<
     SessionReminderTranslations
 >, "ru"> = { ru: {
         due: 'Время напоминания',
+        later: 'Позже',
+        bringBackNow: 'Вернуть сейчас',
+        quiet: 'Сообщить, если нет активности',
+        quietOneHour: '1 час',
+        quietThreeHours: '3 часа',
+        quietTomorrowMorning: 'До завтрашнего утра',
+        quietNextWeek: 'До следующей недели',
+        stopQuiet: 'Не сообщать',
         title: 'Напомнить', inOneHour: 'Через 1 час', inThreeHours: 'Через 3 часа',
         tomorrowMorning: 'Завтра утром', nextWeek: 'На следующей неделе', custom: 'Выбрать дату и время…',
         customTitle: 'Выбрать дату и время',

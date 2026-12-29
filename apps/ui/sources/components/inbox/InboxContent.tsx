@@ -60,6 +60,7 @@ import { actionOperationPresentationCoordinator, openActionOperation } from './a
 import { InboxSection } from './InboxSection';
 import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
 import { countInboxUpdates, hasInboxNeedsYouRows } from './inboxCounts';
+import { InboxSessionRowMenu } from './workGroups/InboxSessionRowMenu';
 import { InboxWorkItemRow, presentInboxSessionStatus } from './workGroups/InboxWorkItemRow';
 import { buildInboxSessionContextLine } from './workGroups/inboxSessionContextLine';
 import { createInboxItemRoute, isFocusedInboxWorkItem, resolveInboxNoticeOwnPageRoute } from './inboxItemFocus';
@@ -98,6 +99,7 @@ const BoundReadyRow = React.memo(function BoundReadyRow(props: Readonly<{
     focus: InboxItemFocus; selected: boolean; onSelectItem?: (focus: InboxItemFocus) => void;
     timestamp: number; narrow: boolean;
     navigate: (route: string) => void; markRead: InboxModel['markRead'];
+    setReminder?: InboxModel['setReminder'];
     pluginSessionRows?: readonly InboxPluginSessionRow[]; invokePluginSessionControl?: InboxModel['invokePluginSessionControl'];
     showDivider?: boolean;
 }>) {
@@ -115,6 +117,8 @@ const BoundReadyRow = React.memo(function BoundReadyRow(props: Readonly<{
         timestamp={props.timestamp} narrow={props.narrow} selected={props.selected}
         title={props.title} subtitle={props.subtitle} statusWord={status.word} statusTone={status.tone} pending={props.pending}
         readUnavailableReason={props.readUnavailableReason} onOpen={open} href={route} onMarkRead={mark}
+        rowMenu={props.setReminder ? <InboxSessionRowMenu session={props.session} presentationSource={props.presentationSource}
+            setReminder={props.setReminder} /> : undefined}
         pluginSessionRows={props.pluginSessionRows} invokePluginSessionControl={props.invokePluginSessionControl} showDivider={props.showDivider} />;
 });
 
@@ -205,7 +209,7 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
         trailingAccessory={item.producer === 'notice' ? (
             <InboxDismissRowMenu testID={`inbox.item.${item.key}.dismiss`} onDismiss={dismiss}
                 reminder={noticeEntry ? { entry: noticeEntry,
-                    onSetReminder: remindAt => props.setNoticeReminder(noticeEntry, remindAt) } : undefined} />
+                    onSetReminder: (remindAt, signal) => props.setNoticeReminder(noticeEntry, remindAt, signal) } : undefined} />
         ) : props.decideBelow ? undefined : signIn}
         belowAccessory={signInFailure || (props.decideBelow && signIn) ? <>{signInFailure}{props.decideBelow ? signIn : null}</>
             : item.pluginSessionRows?.length ? (
@@ -402,6 +406,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
                     onSelectItem={props.onSelectItem}
                     navigate={navigate}
                     markRead={model.markRead}
+                    setReminder={page ? model.setReminder : undefined}
                     pluginSessionRows={item.pluginSessionRows}
                     invokePluginSessionControl={model.invokePluginSessionControl}
                     showDivider={showDivider}

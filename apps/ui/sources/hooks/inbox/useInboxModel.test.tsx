@@ -2676,7 +2676,8 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('snoozes a highlighted notice through the catalog input form and preserves cancellation', async () => {
+    it('snoozes a highlighted notice from Later and preserves cancellation', async () => {
+        const { HappierRadioChoiceList } = await import('@happier-dev/plugin-ui/presentation');
         listRuns.mockResolvedValue(page([]));
         const artifact = createAccountNoticeArtifactFixture({ header: { type: 'decision' } });
         seedArtifacts({ [artifact.id]: artifact });
@@ -2687,22 +2688,19 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             const action = createInboxItemTriageActions(row, model!).snooze;
             expect(action).toBeTypeOf('function');
             let pending!: Promise<boolean>;
-            const shownCount = show.mock.calls.length;
             await act(async () => { pending = action!(row); });
-            await vi.waitFor(() => expect(show.mock.calls.length).toBeGreaterThan(shownCount));
-            const shown = show.mock.calls.at(-1)?.[0];
-            const form = shown?.props?.form as import('@/components/plugins/actions/actionInputForm').ActionInputForm;
-            expect(form).toBeDefined();
-            form.cancel();
+            await act(async () => {
+                const shown = show.mock.calls.at(-1)?.[0] as { onRequestClose?: () => void };
+                shown.onRequestClose?.();
+                Modal.hide(show.mock.results.at(-1)?.value);
+            });
             await expect(pending).resolves.toBe(false);
+            expect(model!.items.find(item => item.source.id === artifact.id)?.remindAt).toBeUndefined();
             await act(async () => { pending = action!(row); });
-            await vi.waitFor(() => expect(show.mock.calls.length).toBeGreaterThan(shownCount + 1));
-            const nextForm = show.mock.calls.at(-1)?.[0].props?.form as import('@/components/plugins/actions/actionInputForm').ActionInputForm;
-            const remindAt = Date.now() + 3_600_000;
-            nextForm.replaceInput({ ...nextForm.getInput(), remindAt });
-            await act(async () => { await nextForm.submit(); });
+            const choices = screen.findAllByType(HappierRadioChoiceList).filter(node => node.props.testIDPrefix === 'later-choices').at(-1)!;
+            await act(async () => { await choices.props.onChange(choices.props.options[0].id); });
             await expect(pending).resolves.toBe(true);
-            expect(model!.items.find(item => item.source.id === artifact.id)).toMatchObject({ remindAt, view: 'updates' });
+            await vi.waitFor(() => expect(model!.items.find(item => item.source.id === artifact.id)).toMatchObject({ remindAt: expect.any(Number), view: 'updates' }));
         } finally { show.mockRestore(); await screen.unmount(); }
     });
 
@@ -3622,6 +3620,104 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         details!.onPress?.();
         expect(alert.mock.calls.at(-1)?.[1]).toContain('session_attention_changed');
         alert.mockRestore();
+    });
+
+    it('offers the same Later choices from H and the question row, then brings the question back through the Inbox writer', async () => {
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { InboxRowMenu } = await import('@/components/inbox/InboxRowMenu');
+        const { HappierRadioChoiceList } = await import('@happier-dev/plugin-ui/presentation');
+        const { useKeyboardCommand } = await import('@/keyboard/KeyboardShortcutProvider');
+        const { presentActionExecutionFailure } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+        listRuns.mockResolvedValue(page([]));
+        const serverId = appliedSnapshot().serverId;
+        const now = Date.now();
+        const session = createSessionFixture({ id: 'later-question', serverId, active: true, agentStateVersion: 7,
+            pendingUserActionRequestCount: 1, pendingRequestObservedAt: now,
+            agentState: { requests: { question: { tool: 'AskUserQuestion', kind: 'user_action',
+                arguments: { questions: [{ question: 'Continue?' }] }, createdAt: now,
+                questionV1: SessionQuestionContextV1Schema.parse({ mode: 'continue', assumption: 'Keep working', lasting: false, type: 'blocked' }),
+            } } } });
+        storage.setState({ sessions: { [session.id]: session }, ordinarySessionListMembershipByServerId: { [serverId]: [session.id] },
+            sessionListRowsByServerId: { [serverId]: { [session.id]: createSessionListRenderableSessionFixture({
+                ...session, hasPendingUserActionRequests: true,
+            }) } } });
+        let runCommand: ReturnType<typeof useKeyboardCommand>;
+        const focus: InboxItemFocus = { kind: 'session', id: session.id, serverId };
+        const noop = () => {};
+        function FocusedQuestion() {
+            const inbox = useInboxModel();
+            runCommand = useKeyboardCommand();
+            const row = inbox.items.find(item => item.source.id === session.id);
+            useInboxItemNavigation({
+                enabled: true, items: inbox.items, view: 'needs_you', focus, select: noop, close: noop, open: noop,
+                markOpened: inbox.markItemOpened, triageActions: createInboxItemTriageActions(row, inbox),
+            });
+            return null;
+        }
+        const screen = await renderModel(<AppPaneProvider><KeyboardShortcutProvider handlers={{}}>
+            <FocusedQuestion /><MountedInboxContent view="needs_you" /><MountedInboxContent view="updates" /><ModalProvider />
+        </KeyboardShortcutProvider></AppPaneProvider>);
+        const show = vi.spyOn(Modal, 'show');
+        const alert = vi.spyOn(Modal, 'alert');
+        try {
+            const rowMenu = () => screen.findAllByType(InboxRowMenu).find(node => node.props.testID === `inbox.row_menu.${session.id}`)!;
+            const later = () => rowMenu().props.items.find((item: { id: string }) => item.id === 'attention-reminder');
+            await vi.waitFor(() => expect(model!.items.find(item => item.source.id === session.id)).toMatchObject({ type: 'blocked', view: 'needs_you' }));
+            await act(async () => { rowMenu().props.onOpenChange(true); });
+            expect(later()?.title).toBe(t('sessionsList.reminders.later'));
+            const menuChoices = later().submenu.items;
+            await act(async () => { rowMenu().props.onOpenChange(false); });
+            await act(async () => { expect(runCommand('inbox.item.snooze')).toBe(true); });
+            const picker = show.mock.calls.at(-1)?.[0] as { chrome?: { title?: string }; onRequestClose?: () => void } | undefined;
+            expect(picker?.chrome?.title).toBe(t('sessionsList.reminders.later'));
+            const card = () => screen.findAllByType(HappierRadioChoiceList).find(node => node.props.testIDPrefix === 'later-choices')!;
+            expect(card().props.options).toEqual(menuChoices);
+            await act(async () => { picker?.onRequestClose?.(); Modal.hide(show.mock.results.at(-1)?.value); });
+            expect(executed).toEqual([]);
+            await act(async () => { rowMenu().props.onOpenChange(true); });
+
+            attentionConflict = true;
+            await act(async () => { rowMenu().props.onSelect(menuChoices[0].id); });
+            await vi.waitFor(() => expect(alert.mock.calls.at(-1)?.[1]).toContain(presentActionExecutionFailure({
+                ok: false, errorCode: 'session_attention_changed', error: 'session_attention_changed',
+            }).reason));
+            expect(later()?.title).toBe(t('sessionsList.reminders.later'));
+            expect(model!.items.find(item => item.source.id === session.id)?.type).toBe('blocked');
+            attentionConflict = false;
+            await act(async () => { rowMenu().props.onOpenChange(false); });
+            await act(async () => { rowMenu().props.onOpenChange(true); });
+            await act(async () => { rowMenu().props.onSelect(menuChoices[0].id); });
+            await vi.waitFor(() => expect(executed).toHaveLength(2));
+            expect(executed.at(-1)).toMatchObject({ actionId: 'session.attention.set', input: {
+                sessionId: session.id, remindAt: expect.any(Number), expectedAgentStateVersion: 7,
+            } });
+            await vi.waitFor(() => expect(model!.workGroups.flatMap(group => group.items)).toContainEqual(
+                expect.objectContaining({ kind: 'snoozed', session: expect.objectContaining({ id: session.id }) })));
+            expect(model!.items.find(item => item.source.id === session.id)?.view).toBe('updates');
+            expect(screen.findByTestId(`inbox.snoozed.${session.id}`)).not.toBeNull();
+            await act(async () => { rowMenu().props.onOpenChange(true); });
+            expect(later()?.title).toMatch(/^Later · /);
+            const clear = later().submenu.items.at(-1);
+            expect(clear.title).toBe(t('sessionsList.reminders.bringBackNow'));
+            await act(async () => { rowMenu().props.onSelect(clear.id); });
+            await vi.waitFor(() => expect(model!.items.find(item => item.source.id === session.id)).toMatchObject({ type: 'blocked', view: 'needs_you' }));
+            expect(executed.at(-1)).toEqual({ actionId: 'session.attention.set', input: { sessionId: session.id, remindAt: null } });
+
+            vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+            try {
+                await act(async () => { await model!.setReminder(session, Date.now() + 1_000); });
+                expect(screen.findByTestId(`inbox.snoozed.${session.id}`)).not.toBeNull();
+                await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+                expect(model!.items.find(item => item.source.id === session.id)).toMatchObject({ type: 'blocked', view: 'needs_you' });
+                await act(async () => { rowMenu().props.onOpenChange(true); });
+                expect(later()?.title).toMatch(/^Later · /);
+                expect(later().submenu.items.some((choice: { checked?: boolean }) => choice.checked)).toBe(true);
+            } finally { vi.useRealTimers(); }
+        } finally {
+            show.mockRestore();
+            alert.mockRestore();
+            await screen.unmount();
+        }
     });
 
     it.each(['row', 'keyboard'] as const)('settles through the one attention Action and the read-state Action, in that order (%s)', async surface => {

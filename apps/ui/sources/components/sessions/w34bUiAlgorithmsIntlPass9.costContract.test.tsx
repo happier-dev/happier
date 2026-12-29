@@ -156,7 +156,7 @@ const { StoreMyListingsScreen } = await import('@/components/store/community/Sto
 const { StoreUpdatesScreen } = await import('@/components/store/updates/StoreUpdatesScreen');
 const { readWorkflowOriginRunMembership } = await import('@/components/sessions/transcript/turnGrouping/workflowTranscriptTurns');
 const { buildMachineDestinationModel } = await import('@/components/sessions/new/components/machineSelection/buildMachineDestinationModel');
-const { formatSessionAttentionReminderDateTime } = await import('@/components/sessions/shell/row/actionMenu/sessionAttentionReminderAction');
+const { formatSessionAttentionReminderDateTime } = await import('@/components/reminders/laterMenu/sessionAttentionReminderAction');
 const { storage } = await import('@/sync/domains/state/storage');
 
 afterEach(async () => {

@@ -120,7 +120,7 @@ export type InboxModel = Readonly<{
         retryNoticeClassification?: () => Promise<void>;
     }>;
     dismissAccountNotice: (entry: AccountNoticeArtifact) => Promise<void>;
-    setAccountNoticeReminder: (entry: AccountNoticeArtifact, remindAt: number | null) => Promise<void>;
+    setAccountNoticeReminder: (entry: AccountNoticeArtifact, remindAt: number | null, signal?: AbortSignal) => Promise<void>;
     items: readonly InboxItem[];
     /** Current canonical Activity facts, including Sessions that no longer need an answer. */
     sessionCandidates: readonly SessionActivityAttention[];
@@ -559,13 +559,13 @@ function useCreateInboxModel(
     }, [profileScope]);
     const dismissUsageNotice = React.useCallback((entry: AccountNoticeArtifact) => updateNotice(entry, 'dismiss'), [updateNotice]);
     const dismissAccountNotice = React.useCallback((entry: AccountNoticeArtifact) => updateNotice(entry, 'dismiss'), [updateNotice]);
-    const setAccountNoticeReminder = React.useCallback(async (entry: AccountNoticeArtifact, remindAt: number | null) => {
+    const setAccountNoticeReminder = React.useCallback(async (entry: AccountNoticeArtifact, remindAt: number | null, signal?: AbortSignal) => {
         const result = await executeInboxAction('inbox.notice.reminder.set', {
             artifactId: entry.artifact.id,
             expectedRevision: { headerVersion: entry.artifact.headerVersion, bodyVersion: entry.artifact.bodyVersion },
             remindAt,
         }, { surface: 'ui', authority: 'present_user', serverId: profileScope?.serverId,
-            expectedAccountId: profileScope?.accountId });
+            expectedAccountId: profileScope?.accountId, signal });
         if (!result.ok) throw createActionExecuteFailureError(result);
     }, [profileScope]);
     const noticeInvestigation = useAccountNoticeInvestigation();

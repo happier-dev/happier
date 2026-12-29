@@ -19089,6 +19089,14 @@ const sessionReminderTranslations: Pick<Record<
     SessionReminderTranslations
 >, "ja"> = { ja: {
         due: 'リマインダーの時間です',
+        later: 'あとで',
+        bringBackNow: '今すぐ戻す',
+        quiet: '動きがなければ通知',
+        quietOneHour: '1時間',
+        quietThreeHours: '3時間',
+        quietTomorrowMorning: '明日の朝まで',
+        quietNextWeek: '来週まで',
+        stopQuiet: '通知しない',
         title: 'リマインド', inOneHour: '1時間後', inThreeHours: '3時間後',
         tomorrowMorning: '明日の朝', nextWeek: '来週', custom: '日時を選択…',
         customTitle: '日時を選択',

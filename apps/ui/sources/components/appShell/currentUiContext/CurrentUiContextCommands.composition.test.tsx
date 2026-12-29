@@ -632,18 +632,30 @@ describe('mounted current-context descendant commands', () => {
     });
     it('opens the highlighted occurrence and keeps the selected Sessions available for triage', async () => {
         home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://list-open.test', accountId: 'account-a', currentAccount: true }],
-            route: () => undefined });
+            route: request => {
+                if (request.path !== '/v2/session-organization/batch') return undefined;
+                const body = request.body as { sessionIds: string[]; op: { request: { remindAt: number } } };
+                const sessionId = body.sessionIds[0]!;
+                return Response.json({ results: [sessionId === 'highlighted'
+                    ? { sessionId, ok: false, error: 'session_attention_changed' }
+                    : { sessionId, ok: true, result: { standing: {
+                        sessionId, standing: false, updatedAt: 1, remindAt: body.op.request.remindAt,
+                    } } }] });
+            } });
         const serverId = home.homes.a!.id;
         const { useSessionListActionCommands } = await import('@/components/sessions/shell/selection/useSessionListActionCommands');
         const { readFocusedSessionActionCommandSource } = await import('@/components/sessions/actions/focusedSessionActionTargets');
-        const { HAPPIER_LIST_MULTI_SELECTION_INERT_SNAPSHOT } = await import('@happier-dev/plugin-ui/presentation');
+        const { CustomModal } = await import('@/modal/components/CustomModal');
+        const { HAPPIER_LIST_MULTI_SELECTION_INERT_SNAPSHOT, HappierRadioChoiceList } = await import('@happier-dev/plugin-ui/presentation');
         const { buildVisibleSessionNavigationEntries } = await import('@/sync/domains/session/navigation/sessionNavigationOrder');
         const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
         const { SideChatContext } = await import('@/components/sessions/sideChat/SideChatProvider');
         const { registerSideChatActionOwner } = await import('@/components/sessions/sideChat/sideChatActionOwner');
         const { createSideChatPresentation } = await import('@/components/sessions/sideChat/sideChatPresentation');
         publishAppliedActiveServerSnapshot({ serverId, serverUrl: home.homes.a!.serverUrl, generation: 0 });
-        const sessions = ['first', 'highlighted'].map(id => createSessionFixture({ id, serverId, encryptionMode: 'plain' }));
+        const sessions = ['first', 'highlighted'].map((id, index) => createSessionFixture({
+            id, serverId, encryptionMode: 'plain', agentStateVersion: 7 + index,
+        }));
         getStorage().setState({
             sessions: Object.fromEntries(sessions.map(session => [session.id, session])),
             sessionListRowsByServerId: {
@@ -663,7 +675,7 @@ describe('mounted current-context descendant commands', () => {
                 currentKey: entries[1]!.occurrenceKey ?? null, currentUserId: 'account-a', hideInactiveSessions: false,
             });
         }
-        const tree = (present: boolean) => <SideChatContext.Provider value={sideChat}><List present={present} /></SideChatContext.Provider>;
+        const tree = (present: boolean) => <SideChatContext.Provider value={sideChat}><ModalProvider><List present={present} /></ModalProvider></SideChatContext.Provider>;
         const screen = await renderScreen(tree(true));
         const presentation = createSideChatPresentation(serverId, true);
         const open = vi.fn(async (_target: { serverId: string; sessionId: string }) => ({ status: 'applied' as const }));
@@ -671,6 +683,7 @@ describe('mounted current-context descendant commands', () => {
             lifetime: { scope: { serverId, accountId: 'account-a' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
             presentation, isWindowPresented: () => true, open, close: presentation.close,
         });
+        const alert = vi.spyOn(Modal, 'alert');
         try {
             const source = () => readFocusedSessionActionCommandSource()!;
             expect(source().read().map(target => target.sessionId)).toEqual(['first', 'highlighted']);
@@ -681,6 +694,24 @@ describe('mounted current-context descendant commands', () => {
                 await vi.waitFor(() => expect(open.mock.calls.map(([target]) => target)).toEqual([{ serverId, sessionId: 'highlighted' }]));
             });
 
+            await act(async () => { void source().keyboardCommands?.['sessions.triage.snooze']?.(); });
+            const cards = () => screen.findAllByType(HappierRadioChoiceList).filter(node => node.props.testIDPrefix === 'later-choices');
+            await vi.waitFor(() => expect(cards()).toHaveLength(1));
+            const chosen = cards()[0]!.props.options[0].id;
+            await act(async () => { await cards()[0]!.props.onChange(chosen); });
+            const writes = home.requests.filter(request => request.path === '/v2/session-organization/batch');
+            expect(writes.map(request => request.body)).toEqual([
+                { sessionIds: ['first'], op: { kind: 'attentionStanding', request: { remindAt: expect.any(Number), expectedAgentStateVersion: 7 } } },
+                { sessionIds: ['highlighted'], op: { kind: 'attentionStanding', request: { remindAt: expect.any(Number), expectedAgentStateVersion: 8 } } },
+            ]);
+            expect(screen.findAllByType(CustomModal).filter(node => node.props.visible
+                && node.props.config.chrome?.testID === 'later-choices-modal')).toHaveLength(0);
+            const details = alert.mock.calls.at(-1)?.[2]?.find(button => button.text === t('approvals.technicalDetails'));
+            expect(details).toBeDefined();
+            await act(async () => { details?.onPress?.(); });
+            expect(alert.mock.calls.at(-1)?.[1]).toContain('session_attention_changed');
+            await act(async () => { Modal.hideAll(); });
+
             await screen.update(tree(false));
             navigate.mockClear();
             source().keyboardCommands?.['sessions.triage.open']?.();
@@ -688,6 +719,7 @@ describe('mounted current-context descendant commands', () => {
             expect(source().keyboardCommands?.['sessions.triage.openInSideChat']).toBeUndefined();
             expect(source().read().map(target => target.sessionId)).toEqual(['first', 'highlighted']);
         } finally {
+            alert.mockRestore();
             release();
             await screen.unmount();
         }

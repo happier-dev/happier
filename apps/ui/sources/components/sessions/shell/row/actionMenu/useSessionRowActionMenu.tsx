@@ -65,7 +65,6 @@ import type { SessionRowGoToProject, SessionRowSectionMove, SessionRowSpaceMembe
 import { Icon } from '@/components/ui/icons/Icon';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
-import { SESSION_ATTENTION_REMINDER_MENU_ID } from './sessionAttentionReminderAction';
 
 const executeRowAction = createFrontDoorActionExecute();
 const SETTLE_MENU_ID = 'row-settle';
@@ -77,8 +76,9 @@ import {
     SESSION_ROW_ACTION_SELECT_ID,
     type SessionRowActionMenuState,
 } from './sessionRowActionMenuTypes';
-import { isSessionReminderMenuItemId } from './handleSessionReminderMenuSelection';
-import { runSessionMenuTriage, useSessionReminderMenu } from './useSessionReminderMenu';
+import { isSessionReminderMenuItemId } from '@/components/reminders/laterMenu/handleSessionReminderMenuSelection';
+import { bindSessionMenuReminder, runSessionMenuTriage } from '@/components/sessions/actions/sessionTriage';
+import { useLaterMenu } from '@/components/reminders/laterMenu/useLaterMenu';
 import { useSessionRowPluginActions } from './useSessionRowPluginActions';
 
 function findMenuItem(items: readonly DropdownMenuItem[], itemId: string): DropdownMenuItem | null {
@@ -190,7 +190,12 @@ export function useSessionRowActionMenu(params: Readonly<{
     const pluginActions = useSessionRowPluginActions({ serverId: target.serverId, sessionId: target.sessionId,
         open: params.menuOpen === true, closeMenus: params.closeMenus });
     const archiveOperationPending = useSessionArchivePending(normalizeSessionAddress(target.serverId, target.sessionId));
-    const { presets: reminderPresets, select: selectReminder } = useSessionReminderMenu();
+    const { item: reminderMenu, available: canRemind, select: selectReminder } = useLaterMenu({
+        wording: 'remind', open: params.menuOpen === true, iconColor: params.iconColor,
+        current: params.reminder ?? null, canSchedule: target.reminderAction.canSchedule,
+        canClear: Boolean(params.reminder) && target.reminderAction.canClear,
+        bind: () => bindSessionMenuReminder(target),
+    });
     const applyTagToggle = React.useCallback((tagId: string) => {
         params.onSetTags?.([tagId], params.activeTags.includes(tagId) ? 'remove' : 'add');
     }, [params.activeTags, params.onSetTags]);
@@ -320,7 +325,7 @@ export function useSessionRowActionMenu(params: Readonly<{
         if (params.surface === 'botsRoster') {
             return [...pluginActions.items, ...settleItems,
                 ...buildSessionRowMoreMenuItems({ target, iconColor: params.iconColor, surface: 'botsRoster', archivePending,
-                    sideChatAvailable, reminderPresets, reminder: params.reminder })];
+                    sideChatAvailable, reminderMenu })];
         }
         return buildSessionRowMoreMenuItems({
             target,
@@ -340,9 +345,7 @@ export function useSessionRowActionMenu(params: Readonly<{
             sectionMoveItems: params.menuOpen ? params.sectionMove?.readMenuItems(params.iconColor) ?? null : null,
             spaceMembershipMenu,
             canGoToProject: params.menuOpen === true && params.goToProject?.isAvailable() === true,
-            reminderPresets,
-            reminder: params.reminder,
-            reminderNowMs: Date.now(),
+            reminderMenu,
             appearance: appearanceMenu,
         });
     }, [
@@ -364,8 +367,7 @@ export function useSessionRowActionMenu(params: Readonly<{
         params.selectionModeActive,
         params.selectionModeAvailable,
         params.surface,
-        reminderPresets,
-        params.reminder,
+        reminderMenu,
         sideChatAvailable,
         sideChatShortcut,
         target,
@@ -415,7 +417,7 @@ export function useSessionRowActionMenu(params: Readonly<{
             return;
         }
         if (isSessionReminderMenuItemId(itemId)) {
-            await selectReminder(itemId, reminderTarget);
+            await selectReminder(itemId);
             return;
         }
         if (itemId === 'ui.session.follow') {
@@ -608,7 +610,8 @@ export function useSessionRowActionMenu(params: Readonly<{
 
     return {
         settle: canSettle ? settle : undefined,
-        reminderMenu: moreMenuItems.find(item => item.id === SESSION_ATTENTION_REMINDER_MENU_ID),
+        reminderMenu,
+        canRemind,
 
         tagMenuItems,
         handleTagMenuSelect,

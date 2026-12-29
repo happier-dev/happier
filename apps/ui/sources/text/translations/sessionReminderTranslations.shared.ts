@@ -6,6 +6,14 @@ export type SessionReminderTranslations = typeof en;
 
 export const en = {
     due: 'Reminder due',
+    later: 'Later',
+    bringBackNow: 'Bring back now',
+    quiet: 'Tell me if quiet for',
+    quietOneHour: '1 hour',
+    quietThreeHours: '3 hours',
+    quietTomorrowMorning: 'Until tomorrow morning',
+    quietNextWeek: 'Until next week',
+    stopQuiet: 'Don’t tell me',
     title: 'Remind me',
     inOneHour: 'In 1 hour',
     inThreeHours: 'In 3 hours',

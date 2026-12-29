@@ -129,7 +129,7 @@ export const MachineVitalsNoticeInboxRow = React.memo(
       notice: MachineVitalsNotificationV1;
       navigate: (route: string) => void;
       onDismiss: (entry: AccountNoticeArtifact) => Promise<void>;
-      onSetReminder: (entry: AccountNoticeArtifact, remindAt: number | null) => Promise<void>;
+      onSetReminder: (entry: AccountNoticeArtifact, remindAt: number | null, signal?: AbortSignal) => Promise<void>;
       /** A phone row gives the title the row's width (see `InboxWorkRow`). */
       narrow?: boolean;
     }>,
@@ -196,7 +196,7 @@ export const MachineVitalsNoticeInboxRow = React.memo(
           <InboxDismissRowMenu
             testID={`inbox.machine-notice.dismiss.${entry.artifact.id}`}
             onDismiss={dismiss}
-            reminder={{ entry, onSetReminder: (remindAt) => props.onSetReminder(entry, remindAt) }}
+            reminder={{ entry, onSetReminder: (remindAt, signal) => props.onSetReminder(entry, remindAt, signal) }}
           />
         }
       />

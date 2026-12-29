@@ -19175,6 +19175,14 @@ const sessionReminderTranslations: Pick<Record<
     SessionReminderTranslations
 >, "pl"> = { pl: {
         due: 'Czas na przypomnienie',
+        later: 'Później',
+        bringBackNow: 'Przywróć teraz',
+        quiet: 'Powiadom mnie, jeśli nic się nie dzieje przez',
+        quietOneHour: '1 godzinę',
+        quietThreeHours: '3 godziny',
+        quietTomorrowMorning: 'Do jutra rano',
+        quietNextWeek: 'Do przyszłego tygodnia',
+        stopQuiet: 'Nie powiadamiaj',
         title: 'Przypomnij mi', inOneHour: 'Za 1 godzinę', inThreeHours: 'Za 3 godziny',
         tomorrowMorning: 'Jutro rano', nextWeek: 'W przyszłym tygodniu', custom: 'Wybierz datę i godzinę…',
         customTitle: 'Wybierz datę i godzinę',

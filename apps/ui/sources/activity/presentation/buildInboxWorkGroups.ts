@@ -164,9 +164,9 @@ export function buildInboxWorkGroups(input: InboxWorkGroupsInput, previous?: rea
     const other: InboxWorkItem[] = [];
     const listedRunIds = new Set(input.workflowRuns.map((row) => row.id));
     const stepsByRunId = new Map<string, InboxWorkItem[]>();
-    // One row per session: a session already listed for what it needs is not listed again as
-    // stalled, landing or snoozed.
+    // One row per Session. A reminder puts its live attention aside until it comes back.
     const listedSessionKeys = new Set<string>();
+    const snoozedSessionKeys = new Set(input.snoozed.map(({ session }) => qualifiedSessionKey(session.id, session.serverId)));
     const sessionCache = new Map<string, SessionPresentationRecord | null>();
     const workRootCache = new Map<string, string | null>();
 
@@ -246,7 +246,9 @@ export function buildInboxWorkGroups(input: InboxWorkGroupsInput, previous?: rea
 
     for (const entry of input.sessionEntries) {
         const serverId = entry.candidate.address?.serverId ?? entry.candidate.serverId;
-        listedSessionKeys.add(qualifiedSessionKey(entry.candidate.sessionId, serverId));
+        const sessionKey = qualifiedSessionKey(entry.candidate.sessionId, serverId);
+        if (snoozedSessionKeys.has(sessionKey)) continue;
+        listedSessionKeys.add(sessionKey);
         const originRunId = normalizeId(input.resolveOriginRunId(entry));
         const key = `session:${entry.candidate.address?.serverId ?? entry.candidate.serverId ?? ''}:${entry.candidate.sessionId}`;
         if (originRunId && listedRunIds.has(originRunId) && input.workflowServerId
@@ -306,14 +308,14 @@ export function buildInboxWorkGroups(input: InboxWorkGroupsInput, previous?: rea
         listedSessionKeys.add(key);
         placeSession(session.id, session.serverId, item);
     };
+    for (const snoozed of input.snoozed) {
+        placeOnce(snoozed.session, { kind: 'snoozed', key: `snoozed:${qualifiedSessionKey(snoozed.session.id, snoozed.session.serverId)}`, ...snoozed });
+    }
     for (const session of input.stalledSessions) {
         placeOnce(session, { kind: 'stalled', key: `stalled:${qualifiedSessionKey(session.id, session.serverId)}`, session });
     }
     for (const landing of input.landings) {
         placeOnce(landing.session, { kind: 'landing', key: `landing:${qualifiedSessionKey(landing.session.id, landing.session.serverId)}`, ...landing });
-    }
-    for (const snoozed of input.snoozed) {
-        placeOnce(snoozed.session, { kind: 'snoozed', key: `snoozed:${qualifiedSessionKey(snoozed.session.id, snoozed.session.serverId)}`, ...snoozed });
     }
 
     const ordered: InboxWorkGroup[] = [];

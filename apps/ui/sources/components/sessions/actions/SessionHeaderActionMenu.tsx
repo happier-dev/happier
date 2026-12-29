@@ -14,9 +14,9 @@ import { useSessionActionNavigation } from '@/hooks/session/useSessionActionNavi
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { confirmSessionDelete } from './confirmSessionDelete';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
-import { buildSessionReminderMenuItem } from '@/components/sessions/shell/row/actionMenu/buildSessionRowActionMenuItems';
-import { isSessionReminderMenuItemId } from '@/components/sessions/shell/row/actionMenu/handleSessionReminderMenuSelection';
-import { useSessionReminderMenu } from '@/components/sessions/shell/row/actionMenu/useSessionReminderMenu';
+import { isSessionReminderMenuItemId } from '@/components/reminders/laterMenu/handleSessionReminderMenuSelection';
+import { useLaterMenu } from '@/components/reminders/laterMenu/useLaterMenu';
+import { bindSessionMenuReminder } from './sessionTriage';
 import { resolveSessionReminderPresentation } from '@/sync/domains/session/organization/attentionStanding';
 import { useSessionArchivePending } from '@/hooks/session/useSessionArchivePending';
 import { confirmSessionArchive } from '@/components/sessions/actions/confirmSessionArchive';
@@ -719,9 +719,15 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     readSessionActionSnapshot,
     sessionActionSelection,
   ]);
-  const reminderMenu = useSessionReminderMenu();
   const reminderRecord = sessionAttentionStandingKey
     ? organizationListViewState.attentionStandingOverridesBySessionKey[sessionAttentionStandingKey] : undefined;
+  const currentReminder = open ? resolveSessionReminderPresentation(reminderRecord, Date.now()) : null;
+  const { item: reminderItem, select: selectReminder } = useLaterMenu({
+    wording: 'remind', open, iconColor: theme.colors.chrome.header.foreground, current: currentReminder,
+    canSchedule: sessionActionTarget.reminderAction.canSchedule,
+    canClear: Boolean(currentReminder) && sessionActionTarget.reminderAction.canClear,
+    bind: () => bindSessionMenuReminder(sessionActionTarget),
+  });
   const organizationActions = useMountedActionExecution(sessionServerId ?? null);
   const organizationEditors = useSessionOrganizationEditors({ target: sessionActionTarget,
     sourceLabel: getSessionName(session), projection: organizationProjection,
@@ -967,12 +973,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
       if (item && actionId === SESSION_ACTION_TOOL_CALLS_MENU_ID) pushDensity();
     }
     if (!densityPushed) pushDensity();
-    const { reminderAction } = sessionActionTarget;
-    if (reminderAction.canSchedule || (reminderRecord && reminderAction.canClear)) {
-      const nowMs = Date.now();
-      push('session', buildSessionReminderMenuItem(iconColor, reminderMenu.presets,
-        resolveSessionReminderPresentation(reminderRecord, nowMs), nowMs, reminderAction.canSchedule));
-    }
+    if (reminderItem) push('session', reminderItem);
 
     if (projectPickerLifetime) {
       push('session', { id: SESSION_CHANGE_PROJECT_MENU_ID, title: t('session.actionMenu.changeProject'),
@@ -1104,8 +1105,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     sessionServerId,
     reachableMachineId,
     sessionActionTarget,
-    reminderMenu.presets,
-    reminderRecord,
+    reminderItem,
     accountToolCalls,
     followPreset,
     transcriptDensityChoice.preference,
@@ -1170,7 +1170,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     if (workspaceOpen.select(actionId)) { setOpen(false); return; }
     if (isSessionReminderMenuItemId(actionId)) {
       setOpen(false);
-      return reminderMenu.select(actionId, sessionActionTarget).catch(handleActionError);
+      return selectReminder(actionId).catch(handleActionError);
     }
     if (actionId === SESSION_ACTION_SET_APPEARANCE_COLOR_ID || actionId.startsWith(`${SESSION_ACTION_SET_APPEARANCE_COLOR_ID}:`)) {
       // Custom color… keeps the menu open while the picker loads; the choice closes it when ready.

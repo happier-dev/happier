@@ -1365,7 +1365,6 @@
     "sources/components/sessions/shell/commit/applyFolderAssignmentChange.ts",
     "sources/components/sessions/shell/commit/orderMapUpdate.ts",
     "sources/components/sessions/shell/dropPreview/sessionListDropPresentation.ts",
-    "sources/components/sessions/shell/row/actionMenu/sessionAttentionReminderAction.ts",
     "sources/components/sessions/shell/row/resolveSessionRowInteractionPolicy.ts",
     "sources/components/sessions/shell/search/SessionSpaceTabDropZone.tsx",
     "sources/components/sessions/shell/search/sessionSpaceIconSuggestion.ts",

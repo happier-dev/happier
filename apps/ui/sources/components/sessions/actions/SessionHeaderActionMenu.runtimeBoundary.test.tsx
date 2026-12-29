@@ -73,7 +73,6 @@ import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentat
 import { CurrentUiContextActionHost } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
 import { CommandPaletteProvider } from '@/components/appShell/commandPalette/CommandPaletteProvider';
 import { useUniversalSearchRuntime, type UniversalSearchRuntime } from '@/components/appShell/search/UniversalSearchRuntimeContext';
-import { executeSessionTriage, requestSessionSnooze } from './sessionTriage';
 import { readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { sessionDisplayActions } from '@/sync/ops/sessions/sessionDisplayActions';
 import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
@@ -282,38 +281,6 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         organizationEditorsEnabled = false;
         sessionSharingEnabled = false;
         sessionPluginUiEnabled = false;
-    });
-
-    it('uses the existing Action reminder form once and dispatches only its submitted choice to every row', async () => {
-        const targets = [{ sessionId: 'one', serverId: homes.homes.projection!.id, agentStateVersion: 7 },
-            { sessionId: 'two', serverId: homes.homes.focused!.id, agentStateVersion: 9 }];
-        const execute = vi.fn(async () => ({ ok: true as const, result: {} }));
-        const chooseAndSchedule = async () => {
-            const remindAt = await requestSessionSnooze(targets[0]);
-            return remindAt === undefined ? [] : executeSessionTriage({ verb: 'snooze', remindAt, targets, execute });
-        };
-        const pending = chooseAndSchedule();
-        await vi.waitFor(() => expect(modalShow).toHaveBeenCalledTimes(1));
-        const shown = modalShow.mock.calls[0]![0] as { props: {
-            form: import('@/components/plugins/actions/actionInputForm').ActionInputForm;
-        }; onRequestClose(): void };
-        const form = shown.props.form;
-        expect(form.getFields().map(field => field.path)).toEqual(['remindAt']);
-        expect(execute).not.toHaveBeenCalled();
-        form.replaceInput({ ...form.getInput(), remindAt: 2_000_000_000_000 });
-        await form.submit();
-        expect((await pending).map(row => row.result.ok)).toEqual([true, true]);
-        expect(execute.mock.calls).toEqual([
-            ['session.attention.set', { sessionIds: ['one'], remindAt: 2_000_000_000_000, expectedAgentStateVersion: 7 }, targets[0]],
-            ['session.attention.set', { sessionIds: ['two'], remindAt: 2_000_000_000_000, expectedAgentStateVersion: 9 }, targets[1]],
-        ]);
-        execute.mockClear();
-        modalShow.mockClear();
-        const canceled = chooseAndSchedule();
-        await vi.waitFor(() => expect(modalShow).toHaveBeenCalledTimes(1));
-        (modalShow.mock.calls[0]![0] as { onRequestClose(): void }).onRequestClose();
-        expect(await canceled).toEqual([]);
-        expect(execute).not.toHaveBeenCalled();
     });
 
     it('waits for the current selected Session rename dialog before opening the next row dialog', async () => {

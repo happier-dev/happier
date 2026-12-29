@@ -40,7 +40,7 @@ export const triageKeyboardCommands: readonly KeyboardCommand[] = [
     })),
     ...([
         ['settle', 'inbox.work.rows.settle', 'e'],
-        ['snooze', 'sessionsList.reminders.title', 'h'],
+        ['snooze', 'sessionsList.reminders.later', 'h'],
         ['read.toggle', 'inbox.work.rows.toggleRead', 'u'],
         ['archive', 'sessionInfo.archiveSession', '#'],
     ] as const).map(([verb, settingsTitleKey, binding]): KeyboardCommand => ({

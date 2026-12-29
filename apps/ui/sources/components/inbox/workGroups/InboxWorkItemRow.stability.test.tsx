@@ -53,7 +53,7 @@ describe('Inbox Work row stability', () => {
         const { createActionExecuteFailureError } = await import('@happier-dev/protocol/actions/actionExecutionResult');
         const { InboxSessionRowMenu } = await import('./InboxSessionRowMenu');
         const { InboxRowMenu } = await import('../InboxRowMenu');
-        const { SessionReminderDateTimeModal } = await import('@/components/sessions/shell/row/actionMenu/SessionReminderDateTimeModal');
+        const { SessionReminderDateTimeModal } = await import('@/components/reminders/laterMenu/SessionReminderDateTimeModal');
         const { Modal } = await import('@/modal');
         const refusal = {
             ok: false as const, errorCode: 'session_attention_changed', error: 'session_attention_changed',
@@ -63,6 +63,10 @@ describe('Inbox Work row stability', () => {
         const screen = await renderScreen(<InboxSessionRowMenu session={createSessionFixture({ id: 'later', serverId: 'home' })}
             settle={async () => {}} setReminder={async () => { throw createActionExecuteFailureError(refusal); }} />);
         try {
+            await act(async () => screen.findAllByType(InboxRowMenu)[0]?.props.onOpenChange(true));
+            expect(screen.findAllByType(InboxRowMenu)[0]?.props.items.find(
+                (item: { id: string }) => item.id === 'attention-reminder',
+            )?.title).toBe('sessionsList.reminders.later');
             await act(async () => screen.findAllByType(InboxRowMenu)[0]?.props.onSelect('attention-reminder:custom'));
             const modal = show.mock.calls[0]?.[0];
             const form = modal?.props as React.ComponentProps<typeof SessionReminderDateTimeModal>;

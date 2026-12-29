@@ -19143,6 +19143,14 @@ const sessionReminderTranslations: Pick<Record<
     SessionReminderTranslations
 >, "ca"> = { ca: {
         due: 'Recordatori pendent',
+        later: 'Més tard',
+        bringBackNow: 'Recupera-ho ara',
+        quiet: 'Avisa’m si no hi ha activitat durant',
+        quietOneHour: '1 hora',
+        quietThreeHours: '3 hores',
+        quietTomorrowMorning: 'Fins demà al matí',
+        quietNextWeek: 'Fins la setmana que ve',
+        stopQuiet: 'No m’avisis',
         title: 'Recorda-m’ho', inOneHour: 'D’aquí a 1 hora', inThreeHours: 'D’aquí a 3 hores',
         tomorrowMorning: 'Demà al matí', nextWeek: 'La setmana vinent', custom: 'Tria data i hora…',
         customTitle: 'Tria data i hora',

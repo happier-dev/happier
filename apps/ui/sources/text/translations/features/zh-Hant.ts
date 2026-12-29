@@ -19049,6 +19049,14 @@ const sessionReminderTranslations: Pick<Record<
     SessionReminderTranslations
 >, "zh-Hant"> = { 'zh-Hant': {
         due: '提醒時間已到',
+        later: '稍後',
+        bringBackNow: '立即恢復',
+        quiet: '沒有活動時通知我',
+        quietOneHour: '1 小時',
+        quietThreeHours: '3 小時',
+        quietTomorrowMorning: '到明天早上',
+        quietNextWeek: '到下週',
+        stopQuiet: '不通知我',
         title: '提醒我', inOneHour: '1 小時後', inThreeHours: '3 小時後',
         tomorrowMorning: '明天早上', nextWeek: '下週', custom: '選擇日期和時間…',
         customTitle: '選擇日期和時間',

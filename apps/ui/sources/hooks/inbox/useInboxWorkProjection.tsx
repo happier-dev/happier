@@ -4,6 +4,7 @@ import { useStore } from 'zustand';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import type { SessionAttentionStanding } from '@happier-dev/protocol/sessions/organization/standings';
 import { useActivityOverview } from '@/activity/source/useActivityOverview';
+import { useActivityBoundaryRefresh } from '@/activity/source/useActivityBoundaryRefresh';
 import { useActivityFollowCandidatesDemand } from '@/activity/source/activityPersonalSessionMembership';
 import { useActivityAttentionSource } from '@/activity/source/useActivityAttentionSource';
 import { readActivitySourceAttentionMessages } from '@/activity/source/buildActivityOverviewFromSource';
@@ -269,11 +270,16 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
         return next;
     }, [sessionsById]);
     const previousSnoozed = React.useRef<readonly Readonly<{ session: Session; remindAt: number }>[]>(EMPTY_SNOOZED);
+    const [snoozeClock, refreshSnoozed] = React.useReducer((revision: number) => revision + 1, 0);
     const snoozed = React.useMemo(() => {
         const next = deriveInboxSnoozedSessions(sessionsById, attentionStandings, Date.now(), previousSnoozed.current);
         previousSnoozed.current = next;
         return next;
-    }, [attentionStandings, sessionsById]);
+    }, [attentionStandings, sessionsById, snoozeClock]);
+    const nextSnoozeBoundary = React.useMemo(() => snoozed.reduce<number | null>(
+        (earliest, { remindAt }) => earliest === null ? remindAt : Math.min(earliest, remindAt), null,
+    ), [snoozed]);
+    useActivityBoundaryRefresh(nextSnoozeBoundary, refreshSnoozed);
     const previousWorkGroups = React.useRef<readonly InboxWorkGroup[]>([]);
     const workGroups = React.useMemo(() => {
         const next = buildInboxWorkGroups({

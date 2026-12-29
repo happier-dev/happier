@@ -139,7 +139,7 @@ import { useOptionalSessionListJumpActive, useOptionalSessionListSelectionRow } 
 import { resolveSessionListSelectionPointerAction } from './selection/sessionListSelectionPointer';
 import { useSessionRowActionMenu } from './row/actionMenu/useSessionRowActionMenu';
 import type { SessionRowGoToProject, SessionRowSectionMove, SessionRowSpaceMembership } from './useSessionListRowMoveActionHandlers';
-import { formatSessionAttentionReminderDateTime } from './row/actionMenu/sessionAttentionReminderAction';
+import { formatSessionAttentionReminderDateTime } from '@/components/reminders/laterMenu/sessionAttentionReminderAction';
 import {
     buildSessionDebugInformationForSession,
 } from '@/components/sessions/debug/sessionDebugInformation';
@@ -1181,7 +1181,7 @@ const SessionItemContent = React.memo(
         });
         const appearanceStripeColor = resolveSessionAppearanceColor(appearanceColor, theme);
         const {
-            settle, reminderMenu,
+            settle, reminderMenu, canRemind,
             tagMenuItems,
             handleTagMenuSelect,
             handleTagMenuCreate,
@@ -1273,7 +1273,7 @@ const SessionItemContent = React.memo(
         }, [deleteDraft, onMoveDown, onMoveToFolder, onMoveToWorkspaceRoot, onMoveUp]);
 
         const canSettle = Boolean(rowLayout && settle);
-        const canSnooze = Boolean(rowLayout && reminderMenu?.submenu);
+        const canSnooze = Boolean(rowLayout && canRemind);
         const {
             swipeEnabled,
             showDragGrip,

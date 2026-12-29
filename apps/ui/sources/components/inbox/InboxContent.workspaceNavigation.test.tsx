@@ -83,7 +83,7 @@ it('opens Usage in the Inbox workspace and dismisses a notice without opening an
     const screen = await renderHostedInbox(model, 'updates');
     // The same reminder every other notice row offers.
     await chooseDropdownMenuItem(screen, `inbox.usage-notice.dismiss.${artifact.id}`, 'attention-reminder:3600000');
-    expect(model.setAccountNoticeReminder).toHaveBeenCalledWith(model.openUsageNotices[0], expect.any(Number));
+    expect(model.setAccountNoticeReminder).toHaveBeenCalledWith(model.openUsageNotices[0], expect.any(Number), undefined);
     await chooseDropdownMenuItem(screen, `inbox.usage-notice.dismiss.${artifact.id}`, 'inbox.dismiss');
     expect(dismiss.mock.calls[0]?.[0]).toEqual(model.openUsageNotices[0]);
     expect(screen.findByTestId(`inbox.usage-notice.${artifact.id}`)).not.toBeNull();
@@ -120,7 +120,7 @@ it('files a machine alert under Machines, opens the tab its push would, and dism
     const screen = await renderHostedInbox(model, 'updates');
     // A reminder already set can be taken back from the row.
     await chooseDropdownMenuItem(screen, 'inbox.machine-notice.dismiss.notice-machine', 'attention-reminder:remove');
-    expect(model.setAccountNoticeReminder).toHaveBeenCalledWith(model.openUsageNotices[0], null);
+    expect(model.setAccountNoticeReminder).toHaveBeenCalledWith(model.openUsageNotices[0], null, undefined);
     expect(screen.findByTestId('inbox.section.machines')).not.toBeNull();
     expect(screen.findByTestId('inbox.section.usage')).toBeNull();
     expect(screen.getTextContent()).toContain('edge-1 is short on memory');

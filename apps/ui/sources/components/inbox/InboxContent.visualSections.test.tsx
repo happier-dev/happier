@@ -165,8 +165,8 @@ function createModel(options: Readonly<{
     const attention = createInboxAttentionFixture(serverId);
     const sessionEntries = needsYou ? [
         // A worker permission prompt and a stopped session's pending request (A17: "Resume").
-        { candidate: candidate(worker, ['permission_required'], serverId), pendingPermissions: [{ id: 'p-worker' }], pendingUserActions: [] },
-        { candidate: candidate(stopped, ['permission_required'], serverId), pendingPermissions: [{ id: 'p-stopped' }], pendingUserActions: [] },
+        { candidate: candidate(worker, ['permission_required'], serverId), pendingPermissions: [{ id: 'p-worker', kind: 'permission', tool: 'Read', arguments: {}, createdAt: NOW - 120_000 }], pendingUserActions: [] },
+        { candidate: candidate(stopped, ['permission_required'], serverId), pendingPermissions: [{ id: 'p-stopped', kind: 'permission', tool: 'Read', arguments: {}, createdAt: NOW - 60_000 }], pendingUserActions: [] },
         { candidate: candidate(failed, ['failed'], serverId), pendingPermissions: [], pendingUserActions: [] },
     ] : [];
     const readyIds = options.readySessionIds ?? ['ready'];
@@ -344,14 +344,27 @@ describe('InboxContent rows, attention sources and popover (ORC R-10, lab inbox-
         try {
             const notice = items.find(item => item.focus.id === artifact.id)!;
             await chooseDropdownMenuItem(screen, `inbox.item.${notice.key}.dismiss`, 'attention-reminder:3600000');
-            expect(setAccountNoticeReminder).toHaveBeenCalledWith(entry, NOW + 3_600_000);
+            expect(setAccountNoticeReminder).toHaveBeenCalledWith(entry, NOW + 3_600_000, undefined);
             const scheduledArtifact = createNotice({ header: { type, remindAt: NOW + 3_600_000 } });
             const scheduled = { artifact: scheduledArtifact, header: AccountNoticeArtifactHeaderV1Schema.parse(scheduledArtifact.header) };
             const scheduledItems = buildInboxItems({ workGroups: [], sessionPresentation: createModel().sessionPresentation,
                 workflowServerId: 'server-a', accountServerId: 'server-a', notices: [scheduled] });
             await screen.update(<InboxContent model={{ ...model, items: scheduledItems, accountNotices: [scheduled], openAccountNotices: [scheduled] }} view="updates" />);
             await chooseDropdownMenuItem(screen, `inbox.item.${notice.key}.dismiss`, 'attention-reminder:remove');
-            expect(setAccountNoticeReminder).toHaveBeenLastCalledWith(scheduled, null);
+            expect(setAccountNoticeReminder).toHaveBeenLastCalledWith(scheduled, null, undefined);
+        } finally { await screen.unmount(); }
+    });
+
+    it('omits Later for a resolved notice', async () => {
+        const { InboxDismissRowMenu, InboxRowMenu } = await import('./InboxRowMenu');
+        const artifact = createAccountNoticeArtifactFixture({ header: { type: 'update', resolved: true } });
+        const entry = { artifact, header: AccountNoticeArtifactHeaderV1Schema.parse(artifact.header) };
+        const screen = await renderScreen(<InboxDismissRowMenu testID="resolved-notice-menu" onDismiss={() => {}}
+            reminder={{ entry, onSetReminder: async () => {} }} />);
+        try {
+            const readMenu = () => screen.findAllByType(InboxRowMenu)[0]!;
+            await act(async () => readMenu().props.onOpenChange(true));
+            expect(readMenu().props.items.map((item: { id: string }) => item.id)).toEqual(['inbox.dismiss']);
         } finally { await screen.unmount(); }
     });
 
@@ -661,7 +674,7 @@ describe('InboxContent rows, attention sources and popover (ORC R-10, lab inbox-
 
         const approvals = tree.root.findByProps({ testID: 'inbox.type.approval' });
         const stoppedCard = scopedByType(tree, approvals, InboxSessionAttentionGroupCard).find((card) => card.props.session.id === 'stopped');
-        expect(stoppedCard?.props.permissionRequests).toEqual([{ id: 'p-stopped' }]);
+        expect(stoppedCard?.props.permissionRequests.map(({ id }: { id: string }) => id)).toEqual(['p-stopped']);
         // Answer controls exist once per request: nowhere else in the Inbox.
         expect(tree.findAllByType(InboxSessionAttentionGroupCard)).toHaveLength(2);
     });
@@ -1073,7 +1086,7 @@ describe('InboxContent renders the canonical item model in three views (C1 L10, 
         const base = createModel({ serverId, heldStep: { invocationId: 'inv-order', label: 'Review result' } });
         const decision = base.items.find(item => item.type === 'decision')!;
         const approvals = base.items.filter(item => item.type === 'approval');
-        const model = { ...base, items: [decision, ...base.items.filter(item => item !== decision)], markItemOpened: async () => {} };
+        const model = { ...base, markItemOpened: async () => {} };
         const render = (value: InboxModel) => <KeyboardShortcutProvider handlers={{}}>
             <NavigableInbox model={value} view="needs_you" content={InboxContent} />
         </KeyboardShortcutProvider>;
@@ -1121,18 +1134,17 @@ describe('InboxContent renders the canonical item model in three views (C1 L10, 
         vi.stubGlobal('window', new EventTarget());
         vi.stubGlobal('navigator', { platform: 'Linux' });
         storage.setState({ settings: { ...storage.getState().settings, keyboardSingleKeyShortcutsEnabled: true } });
-        const rows = [mentionItem('older'), mentionItem('newer'), mentionItem('middle')].map((item, index) => ({
+        const rows = [mentionItem('newer'), mentionItem('middle'), mentionItem('older')].map((item, index) => ({
             ...item, type: view === 'updates' ? 'update' as const : 'mention' as const, view,
-            createdAt: NOW - [90_000_000, 1_000, 60_000][index]!,
+            createdAt: NOW - [1_000, 60_000, 90_000_000][index]!,
         }));
         const model = { ...createModel({ needsYou: false }), items: rows, markItemOpened: async () => {} };
         const screen = await renderScreen(<KeyboardShortcutProvider handlers={{}}>
             <NavigableInbox model={model} view={view} content={InboxContent} />
         </KeyboardShortcutProvider>, { wrapper: PagePresentation });
-        const expected = [rows[1]!, rows[2]!, rows[0]!];
         expect(screen.tree.findAllByType(InboxWorkRow).map(node => node.props.testID))
-            .toEqual(expected.map(item => `inbox.item.${item.key}`));
-        for (const item of expected) {
+            .toEqual(rows.map(item => `inbox.item.${item.key}`));
+        for (const item of rows) {
             await act(async () => pressInboxKey('j'));
             expect(screen.findByTestId('inbox.selected')?.props.children).toBe(JSON.stringify(item.focus));
         }

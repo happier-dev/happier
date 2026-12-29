@@ -8,6 +8,7 @@ import {
     SESSION_ACTION_SET_ATTENTION_STANDING_ID,
 } from '@/components/sessions/actions/sessionActionIds';
 import {
+    act,
     createSessionAccessFixture,
     createSessionListRenderableSessionFixture,
     createSessionViewerFixture,
@@ -54,6 +55,7 @@ function renderRowMenu(params: Readonly<{
         knownTags: [],
         tagsEnabled: false,
         touchPrimaryPointer: false,
+        menuOpen: true,
         setContextMenuOpen: () => undefined,
         openTagsMenuFromContext: () => undefined,
         reminder: params.reminder,
@@ -169,7 +171,7 @@ describe('session row action menu attention standing', () => {
         const { Modal } = await import('@/modal');
         const { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } =
             await import('@/sync/domains/scope/activeServerAccountScope');
-        const { SessionReminderDateTimeModal } = await import('./SessionReminderDateTimeModal');
+        const { SessionReminderDateTimeModal } = await import('@/components/reminders/laterMenu/SessionReminderDateTimeModal');
         const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
         publishAppliedActiveServerSnapshot({ serverId, serverUrl: 'https://row-menu-standing.test', generation: 1 });
         storage.setState({ profileScope: { serverId, accountId: 'user_1' } });
@@ -198,7 +200,7 @@ describe('session row action menu attention standing', () => {
 
     it('keeps the typed refusal when new Agent work invalidates a Custom snooze', async () => {
         const { Modal } = await import('@/modal');
-        const { SessionReminderDateTimeModal } = await import('./SessionReminderDateTimeModal');
+        const { SessionReminderDateTimeModal } = await import('@/components/reminders/laterMenu/SessionReminderDateTimeModal');
         const { SESSION_ATTENTION_CHANGED } = await import('@happier-dev/protocol/sessions/organization/standings');
         home.answer(serverId, route, { body: { results: [{ sessionId: SESSION_ID, ok: false, error: SESSION_ATTENTION_CHANGED }] } });
         // The list draws its row without the document versions; the stored row keeps them.
@@ -214,6 +216,9 @@ describe('session row action menu attention standing', () => {
             const pending = menu.getCurrent().handleMoreMenuSelect('attention-reminder:custom');
             await vi.waitFor(() => expect(show).toHaveBeenCalled());
             const opened = show.mock.calls[0]?.[0];
+            await act(async () => storage.setState({ sessionListRowsByServerId: { [serverId]: { [SESSION_ID]:
+                createSessionListRenderableSessionFixture({ id: SESSION_ID, active: false, owner: 'user_1', metadata: null, agentStateVersion: 8 }),
+            } } }));
             const remindAt = Date.now() + 60_000;
             const form = opened?.props as React.ComponentProps<typeof SessionReminderDateTimeModal>;
             expect(await form.onSubmit({ remindAt })).toMatchObject({
