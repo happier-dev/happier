@@ -376,7 +376,7 @@ it('checks only the selected Project and keeps the last Home count in the badge'
             kind: 'app', key: environmentId, upstream: environmentId === 'alpha' ? { state: 'current' }
                 : unrelatedFailures ? unreachable : upstream,
             ...(environmentId === 'beta' && unrelatedFailures ? { sourceTitle: 'Beta App source' } : {}),
-        })) : unrelatedFailures && !input.keys
+        })) : unrelatedFailures && !('keys' in input && input.keys)
             ? [{ kind: 'mcpServer', key: 'unrelated-mcp', upstream: unreachable, sourceTitle: 'Other MCP source' }] : [];
         return { body: { v: 1, actionId: 'registries.updates.check', requestId: envelope.requestId,
             execution: { ok: true, result: { checkedAt: 10, results } } } };
@@ -510,7 +510,7 @@ it('checks only the selected Project and keeps the last Home count in the badge'
         completeCensus.resolve();
         await pick(null);
         disposeFetch();
-        clearPluginAccountAvailabilityProjection(context.accountLifetime.scope);
+        clearPluginAccountAvailabilityProjection();
     }
 });
 

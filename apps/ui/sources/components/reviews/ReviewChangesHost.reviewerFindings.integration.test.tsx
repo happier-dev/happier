@@ -87,7 +87,9 @@ async function saveCapturedRound(cwd: string, baseOid: string, headOid: string) 
     }, {
         reviewRecords: records, comparisonTarget: { kind: 'machine', machineId: 'm1' }, sourceKind: 'direct', startedAt: 2,
         captureComparison: async input => {
-            const { comparison } = await withCaptureScope(() => captureScmComparison(input));
+            const { source: requestedSource } = input;
+            if (!requestedSource) throw new Error('Expected the review comparison source');
+            const { comparison } = await withCaptureScope(() => captureScmComparison({ ...input, source: requestedSource }));
             captures.push({ cwd, comparisonId: comparison.id });
             return comparison;
         },
@@ -370,7 +372,7 @@ it.each([
                 );
                 try {
                     const filesTab = 'scm-comparison-view:files';
-                    await expect.poll(() => panel.findByTestId(filesTab) !== null, 'the saved round exposes Files').toBe(true);
+                    await expect.poll(() => panel.findByTestId(filesTab) !== null, { message: 'the saved round exposes Files' }).toBe(true);
                     await panel.pressByTestIdAsync(filesTab);
                     const body = panel.findByType(WorkspaceScmReviewBody);
                     const viewport = body.findAll(node => typeof node.props.onLayout === 'function')[0];
@@ -379,14 +381,14 @@ it.each([
                     await expect.poll(() => ({
                         files: panel.findByTestId('captured-comparison-files') !== null,
                         reads: view.requests.map(request => request.method),
-                    }), 'Files renders the saved capture').toMatchObject({
+                    }), { message: 'Files renders the saved capture' }).toMatchObject({
                         files: true,
                         reads: expect.arrayContaining([RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE]),
                     });
                     await expect.poll(() => ({
                         requested: view.requests.some(request => request.method === RPC_METHODS.SCM_DIFF_FILE),
                         result: capturedFile,
-                    }), 'the mounted Changes pane receives saved B from the daemon').toMatchObject({
+                    }), { message: 'the mounted Changes pane receives saved B from the daemon' }).toMatchObject({
                         requested: true, result: { success: true, diff: expect.stringContaining('+  return prices.reduce((sum, price) => sum - price, 0);') },
                     });
                     if (testCommentRecovery) {
@@ -410,7 +412,7 @@ it.each([
                         testCommentRecovery = false;
                     }
                     await expect.poll(() => panel.findByTestId('review-finding-anchor:saved-claude') !== null,
-                        'the finding is visible in the captured gutter').toBe(true);
+                        { message: 'the finding is visible in the captured gutter' }).toBe(true);
                 } finally {
                     await panel.unmount();
                 }

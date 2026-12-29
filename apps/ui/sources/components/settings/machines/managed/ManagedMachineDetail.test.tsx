@@ -701,7 +701,7 @@ describe('managed Machine detail', () => {
         const recoverySecret = new Uint8Array(32).fill(59);
         const { verified } = await makeSignedAccountResourceRecipient({ homeId, accountId, recoverySecret });
         const sealed = await transitionManagedMachinePresetContentEncryptionModeV1({
-            presetId, fromMode: 'plain', toMode: 'e2ee', accountId, targetAccountRecipient: verified,
+            presetId, fromMode: 'plain', toMode: 'e2ee', accountId, targetContentPublicKey: null, targetAccountRecipient: verified,
             randomBytes: length => new Uint8Array(length).fill(19),
             source: { recipientEnvelope: null, content: { t: 'plain', v: {
                 v: 1, name, funding: { kind: 'home', size: 'small' },
@@ -5967,7 +5967,7 @@ describe('managed Machine detail', () => {
             expect(screen.getTextContent().includes(t('managedCleanup.consoleHelp'))).toBe(saysProvider);
         } finally { await screen.unmount(); }
     });
-    it.each([['stop'], ['start'], ['stop', 'refused']] as const)('reviews power on the same stopped resource with desired %s in the saved Home before native dispatch (%s)', async (desired, refused) => {
+    it.each([['stop'], ['start'], ['stop', 'refused']] as const)('reviews power on the same stopped resource with desired %s in the saved Home before native dispatch (%s)', async (desired, refused?: 'refused') => {
         const intent = desired === 'start' ? 'stop' : 'start';
         const realExecute = createFrontDoorActionExecute(createDefaultActionExecutor());
         const actionCompleted = createDeferred<Awaited<ReturnType<typeof realExecute>>>();

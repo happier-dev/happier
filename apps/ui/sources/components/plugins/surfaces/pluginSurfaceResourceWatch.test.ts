@@ -4,6 +4,8 @@ import { createServer } from 'node:net';
 import { createPluginTestkit, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
 import type { PluginDynamicResourceRuntime } from '@happier-dev/plugin-sdk/resources';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
+import { DaemonPluginStructuredMessageActionExecuteResponseSchema, PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { readPluginActionError } from '@happier-dev/protocol/plugins/actions/invocation';
 import { contributedActionFailureResult } from '../../../../../cli/src/plugins/runtime/invocation/actions/contributedActionFailure';
 import { plugin as databasePlugin } from '../../../../../../packages/plugins/database-workbench/src/manifest';
@@ -252,7 +254,7 @@ it.each([
     const placement = { ...scope, ...chosenMachine };
     const { id, version, displayName } = databasePlugin.manifest;
     onTestFinished(installBundledPluginUiDeclarationsForTests([{
-        pluginId: id, pluginVersion: version, displayName, packageName: '@happier-dev/plugins-database-workbench',
+        pluginId: id, pluginVersion: version, displayName: resolvePluginLocalizedStringV2Text(displayName), packageName: '@happier-dev/plugins-database-workbench',
         entriesById: {}, normalizedManifest: PluginPortableReleaseManifestV1Schema.parse({
             schemaVersion: 2, id, version, displayName, runtime: { apiVersion: 1 }, contributes: {},
         }),
@@ -292,6 +294,12 @@ it.each([
     } });
     const describe = parseQualifiedPluginActionId(DATABASE_DESCRIBE_ACTION_ID_V1)!;
     const declaration = databasePlugin.manifest.contributes.actions!.find(action => action.id === describe.localId)!;
+    const projectedAction = PluginProjectedActionV2Schema.parse({
+        id: declaration.id, pluginId: DATABASE_PLUGIN_ID_V1, occurrenceId: 'database-occurrence',
+        title: declaration.title, description: declaration.description, scopes: declaration.scopes,
+        surfaces: declaration.surfaces, execution: declaration.execution, dangerLevel: declaration.dangerLevel,
+        readOnly: declaration.readOnly, confirmation: declaration.confirmation, available: true,
+    });
     const surface = createPluginSurfaceContextFixture({ mount: { kind: 'destination', container: 'appPage',
         destination: { pluginId: DATABASE_PLUGIN_ID_V1, localId: 'database-workbench' } }, target: { kind: 'app' } });
     let ready = admission === 'ready' || admission === 'projecting';
@@ -310,7 +318,7 @@ it.each([
             readActionInputFacts: () => ({ daemonOccurrenceId: bound ? 'database-occurrence' : undefined, daemonReachable: ready }),
             resourceContext: context, resourceCapability: { readable: false, dynamic: false },
             resolveContributedAction: identity => identity.localId === describe.localId
-                ? { ...declaration, pluginId: identity.pluginId, occurrenceId: 'database-occurrence', available: true } : undefined },
+                ? projectedAction : null },
         binding: {
             watchResource: { async follow(_machine, request) {
                 reachedDaemon++;
@@ -319,7 +327,7 @@ it.each([
                 if (reference.hostRead !== 'database.connection') throw new Error('Expected the signed database Resource');
                 const registration = daemon.registration('resources', DATABASE_CONNECTION_RESOURCE_ID_V1)!;
                 const invocation = createTestResourceInvocationContext({ ...person, secrets, signal: request.signal,
-                    context: { ...context, launchInput: reference.input.input } });
+                    context: { ...context, launchInput: reference.input.input ?? null } });
                 const producer = await registration.createProducer!(invocation);
                 subscriptions.set(request.subscriptionId, producer);
                 try {
@@ -341,7 +349,7 @@ it.each([
                 const signal = request.signal ?? new AbortController().signal;
                 try {
                     const result = await daemon.invokeAction(describe.localId, request.input ?? null, { ...person, signal });
-                    return { supported: true, result: { ok: true, result } };
+                    return { supported: true, result: DaemonPluginStructuredMessageActionExecuteResponseSchema.parse({ ok: true, result }) };
                 } catch (error) {
                     const failure = readPluginActionError(error);
                     const result = contributedActionFailureResult.project(failure

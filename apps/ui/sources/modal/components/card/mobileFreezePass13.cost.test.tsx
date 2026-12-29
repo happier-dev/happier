@@ -106,7 +106,7 @@ vi.mock('@/components/voice/presence/VoiceMarkCanvas', () => ({
 }));
 
 vi.mock('@/components/ui/media/useFilePreviewSource', () => ({
-    useFilePreviewSource: () => ({ status: 'loaded', uri: 'file:///preview.png' }),
+    useFilePreviewSource: () => ({ status: 'loaded', uri: 'file:///preview.png', error: null }),
 }));
 
 vi.mock('@/components/ui/media/MediaPicture', () => ({
@@ -274,12 +274,12 @@ describe('mobile freeze & rerender pass 13 cost contracts', () => {
     });
 
     it('keeps Gesture.Pinch stable across inline onOpenStage rerenders in ImageWell', async () => {
-        const source = { enabled: true, kind: 'uri' as const, uri: 'file:///preview.png' };
+        const source = { enabled: true, source: { kind: 'uri' as const, uri: 'file:///preview.png' } };
         const screen = await renderScreen(
             <ImageWell
-                kind="raster"
+                kind="image"
                 title="Preview"
-                source={source as never}
+                source={source}
                 alphaCapable={false}
                 layout="inline"
                 onOpenStage={() => {}}
@@ -288,9 +288,9 @@ describe('mobile freeze & rerender pass 13 cost contracts', () => {
         for (let i = 0; i < 4; i += 1) {
             await screen.update(
                 <ImageWell
-                    kind="raster"
+                    kind="image"
                     title="Preview"
-                    source={source as never}
+                    source={source}
                     alphaCapable={false}
                     layout="inline"
                     onOpenStage={() => {}}
@@ -310,7 +310,6 @@ describe('mobile freeze & rerender pass 13 cost contracts', () => {
                     shown
                     rampHeight={48}
                     progress={sharedProgress}
-                    axes="edge"
                     strength="soft"
                     picture={null}
                     reach={{ right: 0, bottom: 0 }}

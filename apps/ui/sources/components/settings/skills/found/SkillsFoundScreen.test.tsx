@@ -182,7 +182,7 @@ it('names machines with nothing to show once each as a count, keeping the sectio
     const props: React.ComponentProps<typeof SkillsFoundPage> = {
         machines: Object.keys(scans).map(id => machine(id)), scanOf: m => scans[m.machineId]!,
         canCheckAgain: true, checking: false, onCheckAgain() {}, libraryIdByName: new Map(), libraryPending: false,
-        agentNames: ids => ids, onScan: async () => {}, adopt: async () => null, retryRules: async receipt => receipt, readBoth: async () => null,
+        agentNames: ids => ids, onScan: async () => {}, adopt: async () => ({ ok: true, skillIds: [], rulesMissing: [], incomplete: [] }), retryRules: async receipt => receipt, readBoth: async () => null,
     };
     const screen = await renderScreen(<SkillsFoundPage {...props} />);
     try {

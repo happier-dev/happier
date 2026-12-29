@@ -105,7 +105,7 @@ function trigger(id: string, hour = 9) {
 function storedTrigger(automationId: string, id: string, revision: number, value: AutomationTriggerDefinitionInput,
     previous?: AutomationDefinitionDetail['triggers'][number]) {
     if (value.kind === 'sessionLifecycle') return createWorkflowAutomationTriggerDetailFixture(automationId,
-        { triggerId: id, trigger: value }, revision);
+        { triggerId: AutomationTriggerIdSchema.parse(id), trigger: value }, revision);
     if (value.kind === 'runLifecycle') return AutomationTriggerDetailSchema.parse({ ...value, id, revision,
         createdAt: 1, updatedAt: 1, triggerDefinitionEnvelope: null,
         remainingOccurrences: 1, status: { state: 'waiting', runId: null } });
@@ -2975,7 +2975,7 @@ describe('Account Workflow Library and settings', () => {
         expect(writes()[0]?.triggers).toMatchObject([{ trigger: { schedule: { scheduleExpr: '30 10 * * 1' } } }]);
         const recipe = saved.executionRecipe;
         if (recipe?.v !== 2 || recipe.workflow.t !== 'plain') throw new Error('Expected a canonical plain recipe');
-        expect(recipe.workflow.v.inlineDefinition).toEqual(target.definition);
+        expect(AutomationStoredWorkflowDefinitionV2Schema.parse(recipe.workflow.v).inlineDefinition).toEqual(target.definition);
         expect(rows[0]?.executionRecipe).toEqual(recipe);
         await screen.unmount();
     });

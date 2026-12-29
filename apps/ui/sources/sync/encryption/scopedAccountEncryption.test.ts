@@ -461,7 +461,7 @@ describe('Home Account encryption material lifetime', () => {
                 const ready = [currentSelf.id, currentOther.id, retained.id, inline.id];
                 const list = (sessionListBackgroundHydrationMaxRows = 0) => fetchAndApplySessions({
                     serverId, credentials, encryption: listEncryption, accountCurrentness, request,
-                    source: { kind: 'query', allowV1Fallback: false, body: { v: 1, storage: 'active', includeInactive: true,
+                    source: { kind: 'query', allowV1Fallback: false, body: { v: 1, storage: 'active', includeInactive: true, scope: 'all_accessible', attention: 'any',
                         audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] } } },
                     sessionDataKeys: new Map(), sessionDataKeyEnvelopes: new Map(),
                     sessionListBackgroundHydrationMaxRows,

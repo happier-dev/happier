@@ -2491,6 +2491,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         voiceSessionBindingStore.getState().bind({
             adapterId: 'local_conversation', controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
             conversationSessionId: sessionId, conversationSessionAddress: { serverId: draft.scope.serverId, sessionId },
+            targetSessionAddress: null,
             transcriptMode: 'synthetic', updatedAt: 1,
         });
         const local = beginLocalVoiceSpokenDecisionLedger();

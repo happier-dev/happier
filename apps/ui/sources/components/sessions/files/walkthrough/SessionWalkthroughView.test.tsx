@@ -786,7 +786,7 @@ describe('SessionWalkthroughView retained offline reading through real Account m
             return { success: false, errorCode: 'DIFF_UNAVAILABLE', error: 'Captured patch unavailable' };
         };
         const { screen } = await mount({ kind: 'workingTree' }, boundary.savedSessionId, null, undefined, true, undefined,
-            props => <KeyboardShortcutProvider><PluginSurfaceFocusEligibilityProvider active>
+            props => <KeyboardShortcutProvider handlers={{}}><PluginSurfaceFocusEligibilityProvider active>
                 <SessionWalkthroughView {...props} />
             </PluginSurfaceFocusEligibilityProvider></KeyboardShortcutProvider>);
         try {
@@ -863,7 +863,7 @@ describe('SessionWalkthroughView retained offline reading through real Account m
                 }
             };
             const { screen } = await mount({ kind: 'workingTree' }, boundary.savedSessionId, null, undefined, true, undefined,
-                props => <KeyboardShortcutProvider><PluginSurfaceFocusEligibilityProvider active>
+                props => <KeyboardShortcutProvider handlers={{}}><PluginSurfaceFocusEligibilityProvider active>
                     <SessionWalkthroughView {...props} />
                 </PluginSurfaceFocusEligibilityProvider></KeyboardShortcutProvider>);
             const query = 'missing search phrase';

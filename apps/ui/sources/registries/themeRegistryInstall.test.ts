@@ -133,7 +133,8 @@ describe('Store theme lifecycle through the MODEL library', () => {
                     } },
                 }));
                 return {
-                    item: { ...acquired.item, summary: { ...acquired.item.summary, ...listing },
+                    ...acquired,
+                    item: { ...acquired.item, summary: { ...acquired.item.summary, ...listing, version: listing.version ?? acquired.item.summary.version },
                         payload: { ...acquired.item.payload, themes: faces } },
                     provenance: { ...acquired.provenance, sourceId: listing.sourceId, itemId: listing.itemId },
                 };

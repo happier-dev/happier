@@ -2810,7 +2810,7 @@ it('does not turn encryption on for a person who left the page before the cloud 
 
 it('deletes no cloud computer for a person who left the page before the Home answered the switch', async () => {
     await withHomeComputer(async ({ press, screen, row, mode }) => {
-        const held = Promise.withResolvers<void>();
+        const held = createDeferred<void>();
         let asked = false;
         setRuntimeFetch(async (input, init) => {
             const response = await homeFetch(input, init);
@@ -3493,8 +3493,7 @@ async function createReleasedSessionSchedule(fixture: CurrentAccount, mode: 'pla
     const startNextRun = async () => {
         const run = await runAutomationNow({ accountId, automationId: automation.id });
         if (!run) throw new Error('The schedule did not start a Run');
-        const claimed = await claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000, scope: 'workflow',
-            recipeFeaturePolicy: { workflowsEnabled: true } });
+        const claimed = await claimAutomationRun({ accountId, machineId, leaseDurationMs: 30_000, scope: 'workflow' });
         const { state, errorCode } = await db.automationRun.findUniqueOrThrow({ where: { id: run.id } });
         if (claimed.run) await db.automationRun.update({ where: { id: claimed.run.id }, data: { state: 'succeeded', finishedAt: new Date() } });
         return { started: claimed.run?.id === run.id, state, errorCode };

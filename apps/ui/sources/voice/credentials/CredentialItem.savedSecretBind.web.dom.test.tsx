@@ -629,7 +629,7 @@ describe('Voice credential row → Connect → account-settings write', () => {
         expect(account!.settingsWrites).toHaveLength(1);
         expect(credentialDetail()).toContain(t('settingsVoice.local.voiceCredential.setOnAccount'));
 
-        const resource = account!.resources.find(({ entry }) => entry.ref === importedSecretRef(SECRETS[1]!.id));
+        const resource = account!.resources.find(({ entry }) => 'ref' in entry && entry.ref === importedSecretRef(SECRETS[1]!.id));
         expect(resource).toBeDefined();
         const row = requireNode('voice-credential');
         const trigger = row.querySelector<HTMLElement>('[tabindex="0"],[role="button"],button') ?? row;

@@ -36,12 +36,12 @@ afterEach(async () => {
 });
 
 async function setup() {
-    const artifact: Extract<DecryptedArtifact, { isDecrypted: true }> = {
+    const artifact = {
         id: 'same-artifact', title: 'Source Home document', isDecrypted: true,
         header: { title: 'Source Home document' }, body: 'Source Home body',
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
         ownerAccountId: 'source-owner', access: 'owner', storageMode: 'plain', publicAudience: 'none',
-    };
+    } satisfies Extract<DecryptedArtifact, { isDecrypted: true }>;
     const source = createArtifactStoreBoundary({ ownerAccountId: () => 'source-owner', encryptionMode: 'plain' });
     source.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'source-owner'));
     const focused = createArtifactStoreBoundary({ ownerAccountId: () => 'focused-owner', encryptionMode: 'plain' });
