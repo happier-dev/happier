@@ -375,7 +375,7 @@ export const TeamCredentialResourceReadInputV1Schema = lazyZodSchema(() => z.str
   executionMachineId: z.optional(z.string().check(z.minLength(1))),
   /** Agent/Provider application whose current models are requested. */
   application: z.optional(TeamCredentialProviderApplicationQueryV1Schema),
-  /** Current policy offer for a selected brokered model. No other model is disclosed by the check. */
+  /** Current policy offer for a selected Direct or Brokered model. No other model is disclosed by the check. */
   brokerModelId: z.optional(ProviderModelIdSchema),
   /** The Session whose recorded Team model this reads. A computer that runs it with the person's signed start may read only that one. */
   sessionId: z.optional(z.string().check(z.minLength(1))),
@@ -407,7 +407,7 @@ export const TeamCredentialResourceDiscoverInputV1Schema = lazyZodSchema(() => z
   application: z.optional(TeamCredentialProviderApplicationQueryV1Schema),
   /** Each application receives its own projection of the same admitted candidate window. */
   applications: z.optional(z.array(TeamCredentialProviderApplicationQueryV1Schema).check(z.minLength(1))),
-  /** Current offer for the selected brokered model on one of the named resources. */
+  /** Current offer for the selected Direct or Brokered model on one of the named resources. */
   brokerModel: z.optional(z.strictObject({ resourceId: z.string().check(z.minLength(1)), modelId: ProviderModelIdSchema })),
   cursor: z.optional(TeamCredentialResourcesCursorSchema),
   limit: z._default(z.number().check(z.int(), z.minimum(1), z.maximum(100)), 50),
@@ -779,10 +779,17 @@ export const TeamCredentialResourceDiscoveryPageV1Schema = lazyZodSchema(() => z
   /** In request application order. All pages share the same candidate cursor. */
   applicationPages: z.optional(z.array(TeamCredentialResourceEntitledPageV1Schema)),
   nextCursor: z.nullable(TeamCredentialResourcesCursorSchema),
-  failures: z.array(z.strictObject({
-    teamId: z.string().check(z.minLength(1)),
-    error: TeamCredentialErrorCodeV1Schema,
-  })),
+  failures: z.array(z.union([
+    z.strictObject({
+      teamId: z.string().check(z.minLength(1)),
+      error: TeamCredentialErrorCodeV1Schema,
+    }),
+    z.strictObject({
+      teamId: z.null(),
+      resourceId: z.string().check(z.minLength(1)),
+      error: z.literal('model_not_allowed'),
+    }),
+  ])),
 }));
 export type TeamCredentialResourceDiscoveryPageV1 = z.infer<typeof TeamCredentialResourceDiscoveryPageV1Schema>;
 

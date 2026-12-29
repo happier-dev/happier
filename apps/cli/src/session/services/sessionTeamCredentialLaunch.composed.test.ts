@@ -44,7 +44,7 @@ import { TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceDisco
 import { SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
-import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
+import { projectSessionRunnerLaunchAdmissionFailure, type SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { normalizeSessionTeamCredentialLaunch, readSessionTeamCredentialResourceCatalog, SessionTeamCredentialLaunchUnavailableError } from './sessionTeamCredentialLaunch';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
@@ -273,6 +273,76 @@ describe('Session Team launch composition', () => {
       expect(result).toMatchObject({ code: 'session_team_credential_binding_rejected', reason: 'model_not_allowed' });
       expect(projectCliActionFailure({ errorCode: result.code, details: result }).message)
         .toBe('The selected model is not allowed by this Team share. Choose another model.');
+    } finally { http.mockRestore(); }
+  });
+
+  it.each([
+    { modelId: 'excluded-model', expectedCode: 'model_not_allowed', expectedMessage: 'The selected model is not allowed by this Team share. Choose another model.' },
+    { modelId: 'absent-model', expectedCode: 'provider_model_not_found', expectedMessage: describeProviderRefusalV1(createProviderErrorV1('provider_model_not_found')) },
+  ])('preserves the Direct model refusal $expectedCode through a new Session Action', async ({ modelId, expectedCode, expectedMessage }) => {
+    const offered = resource.providerModels[0]!;
+    const direct = TeamCredentialResourceCatalogEntryV1Schema.parse({ ...resource,
+      mayBroker: false, mayReceiveDirect: true, directMaterialState: 'current', connectedServiceSelections: [],
+      providerModels: [{ ...offered, selection: { ...offered.selection, deliveryMode: 'direct' },
+        direct: { sourceMemberKey: 'source-member', sourceVersion: offered.sourceRevision } }],
+    });
+    const http = vi.spyOn(axios, 'request').mockImplementation(async ({ data }) => {
+      const selection = TeamCredentialResourceReadInputV1Schema.parse(data);
+      if (selection.resourceId === direct.id && selection.brokerModelId === 'excluded-model') {
+        return { status: 403, data: { error: 'model_not_allowed' } };
+      }
+      return { status: 200, data: { resources: [direct], nextCursor: null } };
+    });
+    try {
+      const home = createAccountServerActionDeps({ token: 'synthetic-recipient-token',
+        serverId: 'home', serverHttpBaseUrl: 'https://home.test' }).homeDomainAction;
+      if (!home) throw new Error('Expected Home action transport');
+      const normalize = (pickedModel: string) => normalizeSessionTeamCredentialLaunch({
+        options: { directory: options.directory, modelSelection: { v: 2, updatedAt: 1, ref: {
+          source: 'team_resource', agentTargetKey: target, modelId: pickedModel, teamId: direct.teamId,
+          resourceId: direct.id, expectedResourceRevision: direct.resourceRevision, deliveryMode: 'direct',
+        } } },
+        agentId: 'codex', agentTargetKey: target, contributions: readCurrentContributionRegistry(), applications,
+        readCatalog: scope => readSessionTeamCredentialResourceCatalog({ ...scope, homeDomainAction: home }),
+      });
+      await expect(normalize(offered.selection.modelId)).resolves.toMatchObject({ teamModelRow: direct.providerModels[0] });
+      const error: unknown = await normalize(modelId).catch(failure => failure);
+      if (expectedCode === 'model_not_allowed') {
+        const result = projectSessionSpawnFailure({
+          errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorMessage: error instanceof Error ? error.message : error,
+          errorDetail: readSessionCreationTerminalSpawnErrorDetail(error),
+        });
+        expect(result).toMatchObject({ code: 'session_team_credential_binding_rejected', reason: expectedCode });
+        expect(projectCliActionFailure({ errorCode: result.code, details: result }).message).toBe(expectedMessage);
+      } else {
+        expect(error).toBeInstanceOf(SessionTeamCredentialLaunchUnavailableError);
+        if (!(error instanceof SessionTeamCredentialLaunchUnavailableError)) throw error;
+        const failure = projectSessionRunnerLaunchAdmissionFailure({
+          kind: 'launch_error', code: error.code, message: error.message, failureCause: error.failureCause,
+        })!;
+        expect(projectSessionSpawnFailure(failure)).toMatchObject({ launchError: { code: expectedCode, message: expectedMessage } });
+      }
+    } finally { http.mockRestore(); }
+  });
+
+  it('carries the selected model refusal when the Home also returns another requested resource', async () => {
+    const http = vi.spyOn(axios, 'request').mockImplementation(async ({ data }) => {
+      const selection = TeamCredentialResourceDiscoverInputV1Schema.parse(data);
+      expect(selection.brokerModel).toEqual({ resourceId: resource.id, modelId: 'excluded-model' });
+      return { status: 200, data: { resources: [{ ...resource, id: 'other-resource' }], nextCursor: null,
+        failures: [{ teamId: resource.teamId, error: 'model_not_allowed' }] } };
+    });
+    try {
+      const home = createAccountServerActionDeps({ token: 'synthetic-recipient-token',
+        serverId: 'home', serverHttpBaseUrl: 'https://home.test' }).homeDomainAction;
+      if (!home) throw new Error('Expected Home action transport');
+      const error: unknown = await readSessionTeamCredentialResourceCatalog({
+        homeDomainAction: home, resourceIds: [resource.id, 'other-resource'], applications: [applications[0]!],
+        brokerModel: { resourceId: resource.id, modelId: 'excluded-model' },
+      }).catch(failure => failure);
+      expect(readSessionCreationTerminalSpawnErrorDetail(error)).toMatchObject({
+        kind: 'session_creation_team_credential_refused', reason: 'model_not_allowed',
+      });
     } finally { http.mockRestore(); }
   });
 

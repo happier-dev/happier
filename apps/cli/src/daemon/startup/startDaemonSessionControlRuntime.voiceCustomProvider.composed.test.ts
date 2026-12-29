@@ -12,8 +12,86 @@ import { getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } fr
 import { readAccountSettingsSecretReadCustody } from '@/settings/secrets/settingsSecretsKey';
 import { createRunnerExecutionRunSnapshotResolver } from '@/agent/runtime/session/process/runnerExecutionRunSnapshot';
 import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
+import type { ExecutionRunTranscriptPublisher } from '@/agent/runtime/bridges/executionRun/executionRunTranscriptPublisher';
+import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
+import { createExecutionRunRpcActionDeps } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { createDaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import { createAttachedManagedRunFixture } from './startDaemonSessionControlRuntime.accountManagedRun.testkit';
+
+it('carries Provider launch refusals from the daemon to Run Get and the Session transcript', { timeout: 60_000 }, async () => {
+  const connectionId = ProviderConnectionIdSchema.parse('run-gateway');
+  const modelId = 'example';
+  const attached = await createAttachedManagedRunFixture({
+    supportsReasoningEffort: true,
+    browserStartup: { resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+      features: { providers: { enabled: true } },
+    }) }) },
+    providerConnectionsCatalog: ({ providerSettings }) => ({
+      status: 'ready', revision: 2, catalog: splitProviderSettingsV1({ ...providerSettings,
+        manualModelsByConnectionId: { [connectionId]: [{ id: modelId, addedAt: 1, reasoningEffortLevels: ['low', 'medium', 'high'] }] },
+      }).catalog,
+    }),
+  });
+  const sessionId = 'parent-session';
+  const { fixture } = attached;
+  try {
+    const authority = await createSessionDaemonAuthorityFixture({ sessionId, retainedAgent: attached.context.retainedAgent,
+      execute: async () => { throw new Error('Unexpected parent Action'); },
+      dispatchService: request => attached.dispatchRequest(request),
+    });
+    try {
+      const published: Parameters<ExecutionRunTranscriptPublisher>[1][] = [];
+      const readSettings = () => getActiveAccountSettingsSnapshot()?.settings ?? null;
+      const manager = new ExecutionRunHostBridge({
+        parentProvider: 'codex', cwd: fixture.happyHomeDir, happyHomeDir: fixture.happyHomeDir,
+        machineId: fixture.machineId, runtimeAccountId: 'account', resolveAccountSettings: readSettings,
+        resolveProvidersFeatureEnabled: () => true,
+        resolveRunReportPolicy: async () => ({ preset: 'important' }),
+        resolveAccountSettingsSnapshot: async () => attached.snapshot,
+        sendAcp: async (_provider, body) => { published.push(body); },
+        resolveExecutionRunProfileCatalog: createRunnerExecutionRunSnapshotResolver({ sessionId, machineId: fixture.machineId }),
+      });
+      const executor = createActionExecutor({
+        ...createExecutionRunRpcActionDeps({ manager, context: { sessionId, cwd: fixture.happyHomeDir, runtimeAccountId: 'account', resolveAccountSettings: readSettings },
+          policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+          isExecutionRunsEnabled: () => true }),
+        readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'execution.run.start': ['cli'] } }),
+      });
+      try {
+        const backendTarget = { kind: 'agent' as const, identity: { pluginId: 'acme.managed-run', localId: 'agent' } };
+        const context = { surface: 'cli' as const, authority: 'present_user' as const, runtimeAccountId: 'account', defaultSessionId: sessionId,
+          executionRunLaunchOrigin: { kind: 'session' as const, sessionId } };
+        for (const [pickedConnection, reasoningEffort, code] of [
+          [connectionId, 'xhigh', 'provider_model_config_option_unsupported'],
+          ['missing-provider', 'high', 'provider_connection_not_found'],
+        ] as const) {
+          const started = await executor.execute('execution.run.start', {
+            sessionId, intent: 'agent', backendTarget, instructions: 'Inspect the project.', permissionMode: 'read_only',
+            retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+            modelSelection: { agentTargetKey: buildBackendTargetKeyV2(backendTarget), providerConnectionId: pickedConnection, modelId },
+            configOptions: { reasoning_effort: reasoningEffort },
+          }, context);
+          expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result: { runId: expect.any(String) } });
+          if (!started.ok) throw new Error('Expected an admitted Run');
+          const { runId, callId } = started.result as { runId: string; callId: string };
+          await manager.waitForTerminal(runId);
+          const read = await executor.execute('execution.run.get', { sessionId, runId, includeStructured: true }, context);
+          const message = describeProviderRefusalV1(createProviderErrorV1(code));
+          expect.soft(read).toMatchObject({ ok: true, result: { run: { status: 'failed', error: { code, message } },
+            latestToolResult: { summary: message } } });
+          expect.soft(published).toContainEqual(expect.objectContaining({ type: 'tool-result', callId, isError: true,
+            output: expect.objectContaining({ summary: message }) }));
+        }
+      } finally { await manager.dispose(); }
+    } finally { await authority.close(); }
+  } finally { await attached.cleanup(); }
+});
 
 it.each([
   { task: 'voice', issuedRequester: false, custodianSelection: false },
@@ -111,6 +189,7 @@ it.each([
             await expect(provider.generateBackgroundTaskText!('Summarize harbor.txt', signal)).resolves.toBe(suggestion);
             await expect(provider.generateBackgroundTaskText!('Try another suggestion', signal)).rejects.toMatchObject({
               executionRunErrorCode: 'provider_endpoint_rate_limited',
+              message: describeProviderRefusalV1(createProviderErrorV1('provider_endpoint_rate_limited')),
               details: { providerError: { code: 'provider_endpoint_rate_limited' } },
             });
           } finally { await provider.cleanupOnExit?.(); }

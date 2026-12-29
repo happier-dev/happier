@@ -70,7 +70,9 @@ function readSelectedResourceDiscoveryRefusal(
     return discovery.failures.find(({ teamId }) => teamId === knownTeamResource.teamId)?.error;
   }
   // With one resource and no requested Teams, the Home only qualifies that resource's Team.
-  return discovery.resourceIds.length === 1 && discovery.failures.length === 1 ? discovery.failures[0]?.error : undefined;
+  const [failure] = discovery.failures;
+  return discovery.resourceIds.length === 1 && discovery.failures.length === 1 && failure?.teamId != null
+    ? failure.error : undefined;
 }
 
 export function readSessionSetupConnectedResourceIdsV1(

@@ -32,6 +32,7 @@ it.each([
   { surface: 'detached Run', requester: 'guest', audience: 'custodian', admitted: false },
   { surface: 'detached Run', requester: 'guest', audience: 'custodian', admitted: false, teamHidden: true },
   { surface: 'detached Run', requester: 'guest', audience: 'guest', admitted: false, noModels: true },
+  { surface: 'detached Run', requester: 'guest', audience: 'guest', admitted: false, modelDenied: true },
   { surface: 'Session', requester: 'guest', audience: 'guest', admitted: true },
   // On another person's Machine only the key their own device opened counts; without it nothing else is asked.
   { surface: 'Session', requester: 'guest', audience: 'guest', admitted: true, lentKey: 'held' },
@@ -39,8 +40,8 @@ it.each([
   // The admitted guest's key and selected model suffice even without their sign-in or a model list.
   { surface: 'Session', requester: 'custodian', audience: 'guest', admitted: true, lentKey: 'held', signedStart: true },
   { surface: 'detached Run', requester: 'guest', audience: 'outsider', admitted: false },
-])('opens a $surface as $requester against the $audience-only Team offer ($admitted/$teamHidden/$noModels/$lentKey)', async ({
-  surface, requester, audience, admitted, teamHidden, noModels, lentKey, signedStart,
+])('opens a $surface as $requester against the $audience-only Team offer ($admitted/$teamHidden/$noModels/$modelDenied/$lentKey)', async ({
+  surface, requester, audience, admitted, teamHidden, noModels, modelDenied, lentKey, signedStart,
 }) => {
   const controller = createPluginReloadController();
   const fixture = await createManagedRunLaunchFixture({ controller, catalogModels: [{
@@ -88,7 +89,11 @@ it.each([
       expect(config.data).toMatchObject({ resourceIds: [selection.resourceId], executionMachineId: machineId });
       const applications = (config.data as { applications: Parameters<typeof matchesTeamCredentialProviderApplicationV1>[0][] }).applications;
       if (config.headers?.Authorization === recipientBearer) {
-        const data = noModels ? TeamCredentialResourceEntitledPageV1Schema.parse({ resources: [{ ...offered.resources[0],
+        if (modelDenied && config.data.brokerModel?.resourceId === selection.resourceId
+          && config.data.brokerModel.modelId === selection.modelId) {
+          return { status: 403, data: { error: 'model_not_allowed' } };
+        }
+        const data = noModels || modelDenied ? TeamCredentialResourceEntitledPageV1Schema.parse({ resources: [{ ...offered.resources[0],
           sourcePresentation: { kind: 'connected_service', service: { pluginId: 'acme.managed-run', localId: 'accounts' } },
           providerModels: [],
         }] }) : offered;
@@ -189,7 +194,8 @@ it.each([
     if (!admitted) {
       await expect(result.then(async launch => { await launch.cleanupOnExit?.(); })).rejects.toMatchObject(noModels
         ? { code: 'team_credential_provider_selection_not_current' }
-        : { code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
+        : { code: 'session_team_credential_binding_rejected', reason: modelDenied ? 'model_not_allowed' : 'access_removed' });
+      if (modelDenied) expect(home).toHaveBeenCalledTimes(1);
       expect(material).not.toHaveBeenCalled();
       expect(encryption).not.toHaveBeenCalled();
       return;

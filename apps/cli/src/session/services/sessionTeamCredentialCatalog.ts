@@ -207,10 +207,11 @@ async function readDiscoveredSessionTeamCredentialResources(
         || parsed.data.applicationPages.some(page => page.nextCursor !== parsed.data.nextCursor)))) {
       throw new SessionTeamCredentialLaunchUnavailableError('provider_rpc_response_invalid', 'resource_catalog');
     }
-    const refusal = parsed.data.failures[0];
+    const refusal = parsed.data.failures.find(failure => failure.error === 'model_not_allowed') ?? parsed.data.failures[0];
     if (input.onDiscoveryFailures) {
       input.onDiscoveryFailures(parsed.data.failures);
     } else if (refusal) {
+      if (refusal.error === 'model_not_allowed') throw new SessionTeamCredentialBindingRejectedError(refusal.error);
       if (refusal.error === 'not_found_or_not_visible') throw new SessionTeamCredentialBindingRejectedError('access_removed');
       const phase = 'resource_catalog';
       const code = readTeamCredentialLaunchFailureCode(refusal.error) ?? 'provider_catalog_unavailable';

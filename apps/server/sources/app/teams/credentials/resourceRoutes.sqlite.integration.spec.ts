@@ -3470,47 +3470,49 @@ describe("Team credential resource routes (SQLite integration)", () => {
             directSourceVersionsJson: JSON.stringify({ [sourceMemberKey]: sourceVersion }),
             memberGrants: { create: { teamMembershipId: recipientMembership.id, deliveryMode: "direct" } },
         } });
-        await db.teamCredentialRecipientMaterial.create({ data: {
-            resourceId: directResource.id,
-            recipientAccountId: recipient.id,
-            sourceMemberKey,
-            sourceVersion,
-            recipientMode: "plain",
-            recipientContentPublicKeyFingerprint: null,
-            storedMaterial: Buffer.from(JSON.stringify(createTeamCredentialDirectMaterialStoredV1({
+        const deliverDirectMaterial = (resource: { id: string; teamId: string | null; revision: number }) =>
+            db.teamCredentialRecipientMaterial.create({ data: {
+                resourceId: resource.id,
+                recipientAccountId: recipient.id,
+                sourceMemberKey,
+                sourceVersion,
                 recipientMode: "plain",
-                payload: {
-                    v: 1,
-                    domain: "happier.team-credential-direct-material",
-                    homeServerIdentityId: "home",
-                    teamId: team.id,
-                    resourceId: directResource.id,
-                    resourceRevision: directResource.revision,
-                    recipientAccountId: recipient.id,
-                    sourceMember,
-                    sourceVersion,
-                    material: {
-                        kind: "provider_api_key",
-                        value: "direct-secret",
-                        runtimeBinding: {
-                            provider: { identity: application.implementationIdentity, definitionRevision: 1 },
-                            endpoints: [{
-                                endpointTemplateId: "responses",
-                                normalizedUrl: "https://api.example.test/v1",
-                                protocol: "openai-responses",
-                                publicHeaders: {},
-                                credentialTransport: {
-                                    id: "api-key",
-                                    protocols: ["openai-responses"],
-                                    uses: ["runtime"],
-                                    destination: { kind: "httpHeader", name: "Authorization", format: "bearer" },
-                                },
-                            }],
+                recipientContentPublicKeyFingerprint: null,
+                storedMaterial: Buffer.from(JSON.stringify(createTeamCredentialDirectMaterialStoredV1({
+                    recipientMode: "plain",
+                    payload: {
+                        v: 1,
+                        domain: "happier.team-credential-direct-material",
+                        homeServerIdentityId: "home",
+                        teamId: resource.teamId,
+                        resourceId: resource.id,
+                        resourceRevision: resource.revision,
+                        recipientAccountId: recipient.id,
+                        sourceMember,
+                        sourceVersion,
+                        material: {
+                            kind: "provider_api_key",
+                            value: "direct-secret",
+                            runtimeBinding: {
+                                provider: { identity: application.implementationIdentity, definitionRevision: 1 },
+                                endpoints: [{
+                                    endpointTemplateId: "responses",
+                                    normalizedUrl: "https://api.example.test/v1",
+                                    protocol: "openai-responses",
+                                    publicHeaders: {},
+                                    credentialTransport: {
+                                        id: "api-key",
+                                        protocols: ["openai-responses"],
+                                        uses: ["runtime"],
+                                        destination: { kind: "httpHeader", name: "Authorization", format: "bearer" },
+                                    },
+                                }],
+                            },
                         },
                     },
-                },
-            }))),
-        } });
+                }))),
+            } });
+        await deliverDirectMaterial(directResource);
         const broker = await db.machine.create({ data: {
             id: `combined-broker-${custodian.id}`,
             accountId: custodian.id,
@@ -3735,6 +3737,71 @@ describe("Team credential resource routes (SQLite integration)", () => {
                 includeDirectMaterialization: true,
             }),
         }));
+
+        await db.teamCredentialResource.update({ where: { id: directResource.id }, data: {
+            requestPolicyJson: JSON.stringify({ allowedModelIds: ['absent-model'], allowedProtocolKinds: null, reasoningEffort: null }),
+        } });
+        const directModelRead = { teamId: team.id, resourceId: directResource.id, application };
+        const absentDirect = await post('/v1/teams/credential-resources/entitled/list', recipient.id,
+            { ...directModelRead, brokerModelId: 'absent-model' });
+        expect(absentDirect.statusCode, absentDirect.body).toBe(200);
+        expect(absentDirect.json().resources).toMatchObject([{ id: directResource.id, providerModels: [] }]);
+        const refusedDirect = await post('/v1/teams/credential-resources/entitled/list', recipient.id,
+            { ...directModelRead, brokerModelId: 'gpt-5' });
+        expect.soft(refusedDirect.statusCode, refusedDirect.body).toBe(403);
+        expect.soft(refusedDirect.json()).toEqual({ error: 'model_not_allowed' });
+        const refusedDirectDiscovery = await post(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, recipient.id, {
+            teamIds: [team.id], resourceIds: [directResource.id], applications: [application],
+            brokerModel: { resourceId: directResource.id, modelId: 'gpt-5' },
+        });
+        expect.soft(refusedDirectDiscovery.statusCode, refusedDirectDiscovery.body).toBe(403);
+        expect.soft(refusedDirectDiscovery.json()).toEqual({ error: 'model_not_allowed' });
+
+        const batchDirect = await post(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, recipient.id, {
+            teamIds: [team.id], resourceIds: [directResource.id, combinedResource.id], applications: [application],
+            brokerModel: { resourceId: directResource.id, modelId: 'gpt-5' },
+        });
+        expect(batchDirect.statusCode, batchDirect.body).toBe(200);
+        expect(batchDirect.json()).toMatchObject({
+            resources: expect.arrayContaining([expect.objectContaining({ id: combinedResource.id })]),
+            failures: [{ teamId: team.id, error: 'model_not_allowed' }],
+        });
+
+        const personalResource = await db.teamCredentialResource.create({ data: {
+            teamId: null,
+            custodianAccountId: custodian.id,
+            displayName: "Personal Direct provider",
+            disclosureCeiling: "direct_allowed",
+            sessionUsePolicy: "personal_allowed",
+            sourceBindingJson: JSON.stringify(source),
+            directSourceVersionsJson: JSON.stringify({ [sourceMemberKey]: sourceVersion }),
+            accountGrants: { create: { accountId: recipient.id, deliveryMode: "direct" } },
+        } });
+        await deliverDirectMaterial(personalResource);
+        const personalBatch = {
+            teamIds: [team.id], includeAccountShares: true,
+            resourceIds: [personalResource.id, combinedResource.id], applications: [application],
+            brokerModel: { resourceId: personalResource.id, modelId: 'gpt-5' },
+        };
+        const beforeDenial = await post(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, recipient.id, personalBatch);
+        expect(beforeDenial.statusCode, beforeDenial.body).toBe(200);
+        const availableModel = (resourceId: string) => expect.objectContaining({
+            id: resourceId,
+            providerModels: expect.arrayContaining([expect.objectContaining({
+                selection: expect.objectContaining({ modelId: 'gpt-5', deliveryMode: 'direct' }),
+                availability: 'available',
+            })]),
+        });
+        expect(TeamCredentialResourceDiscoveryPageV1Schema.parse(beforeDenial.json()).applicationPages?.[0]?.resources)
+            .toContainEqual(availableModel(personalResource.id));
+        await db.teamCredentialResource.update({ where: { id: personalResource.id }, data: {
+            requestPolicyJson: JSON.stringify({ allowedModelIds: ['absent-model'], allowedProtocolKinds: null, reasoningEffort: null }),
+        } });
+        const afterDenial = await post(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, recipient.id, personalBatch);
+        expect(afterDenial.statusCode, afterDenial.body).toBe(200);
+        const page = TeamCredentialResourceDiscoveryPageV1Schema.parse(afterDenial.json());
+        expect(page.failures).toEqual([{ teamId: null, resourceId: personalResource.id, error: 'model_not_allowed' }]);
+        expect(page.applicationPages?.[0]?.resources).toContainEqual(availableModel(combinedResource.id));
 
         for (const [result, reason] of [
             [{ status: "success", agentTargetKey: application.agentTargetKey, groups: [] }, "catalog_empty"],

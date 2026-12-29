@@ -168,14 +168,15 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
     )) ? [selection.resourceId] : []
   )));
   for (const { selection } of managedSources) modelSourceResources.add(selection.resourceId);
-  const brokerModelResourceId = explicitModelBinding
-    ? explicitModelBinding.resourceId !== null && explicitModelBinding.deliveryMode === 'brokered' ? explicitModelBinding.resourceId : null
+  const selectedModelResourceId = explicitModelBinding
+    ? explicitModelBinding.resourceId !== null && (explicitModelBinding.deliveryMode === 'brokered' || explicitModelBinding.deliveryMode === 'direct')
+      ? explicitModelBinding.resourceId : null
     : fresh && modelSourceResources.size === 1 ? modelSourceResources.values().next().value : undefined;
   const resources = await input.readCatalog({
     ...(exactResource.resourceId ? exactResource : { resourceIds }),
     applications: catalogApplications,
-    ...(brokerModelResourceId && model && model.providerConnectionId == null
-      ? { brokerModel: { resourceId: brokerModelResourceId, modelId: model.modelId } } : {}),
+    ...(selectedModelResourceId && model && model.providerConnectionId == null
+      ? { brokerModel: { resourceId: selectedModelResourceId, modelId: model.modelId } } : {}),
   }).catch(error => {
     if (error instanceof SessionTeamCredentialBindingRejectedError) throw error;
     throw projectTeamCredentialLaunchFailure(error, 'resource_catalog', 'provider_catalog_unavailable');

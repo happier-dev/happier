@@ -22,6 +22,7 @@ import type { AgentRuntimeDaemonServiceRequestV1, AgentRuntimeDaemonServiceRespo
 import type { RunnerExecutionRunSnapshotV1 } from './executionRunSnapshotProtocol';
 import { ExecutionRunScmCommitMessageScopeV1Schema } from '@happier-dev/protocol/execution/runs/startRequest';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { bindBackgroundTaskBrokerRequest, bindBackgroundTaskGeneration } from '@/providers/broker/backgroundTaskRequest';
 import { createExecutionRunCodedError } from '@/agent/runtime/bridges/executionRun/errors';
@@ -203,7 +204,8 @@ export function createRunnerExecutionRunSnapshotResolver(input: Readonly<{ sessi
         dispatch: dispatchSnapshot });
       const providerRefusal = (refusal: Readonly<{ providerError: ProviderErrorV1; childChoiceRequired: boolean }>): never => {
         const code = refusal.childChoiceRequired ? 'execution_run_child_choice_required' : refusal.providerError.code;
-        throw Object.assign(createExecutionRunCodedError(code, code), { code, details: { providerError: refusal.providerError } });
+        throw Object.assign(createExecutionRunCodedError(code, describeProviderRefusalV1(refusal.providerError)),
+          { code, details: { providerError: refusal.providerError } });
       };
       const providerLaunch: ExecutionRunProviderLaunchServices = {
         async prepareLaunch(request, signal) {
@@ -257,7 +259,7 @@ export function createRunnerExecutionRunSnapshotResolver(input: Readonly<{ sessi
               if (generated.kind !== 'execution_run.provider.background_task_result') return unavailable();
               if (!generated.result.ok) {
                 const { code, providerError } = generated.result;
-                throw Object.assign(createExecutionRunCodedError(code, code),
+                throw Object.assign(createExecutionRunCodedError(code, providerError ? describeProviderRefusalV1(providerError) : code),
                   providerError ? { details: { providerError } } : {});
               }
               return generated.result.text;

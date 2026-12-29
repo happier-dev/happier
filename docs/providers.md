@@ -4133,6 +4133,11 @@ custodian. The execution Machine qualifies the chosen endpoint against its Agent
 adapter and opens that entry of the Direct material. An incompatible application reaches
 Session launch as `provider_incompatible_with_agent`.
 
+In 0.3 development, fresh Direct Session and Run opens send the chosen model
+with the existing Home catalog read. Home returns `model_not_allowed` when the
+share policy excludes it. A batched discovery keeps other offers and identifies
+a personal share's refusal by resource ID. Replay uses the existing Direct grant.
+
 At Session start and on a model change, Home accepts the selected Direct
 application when one is named. Otherwise the execution Machine matches the
 sealed endpoints to the Agent within the protocols the share allows. When the
