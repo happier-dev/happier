@@ -41,6 +41,7 @@ function decodeConfig(value: string): unknown {
 function mcpServerInstallLinkRefusal(server: McpServerCatalogEntryV1) {
     if (server.remote?.auth && server.transport !== 'http') return 'invalid-install-auth';
     if (server.remote?.urlTemplate) return 'invalid-install-url-template';
+    if (server.stdio?.cwd) return 'invalid-install-working-directory';
     return null;
 }
 

@@ -9610,7 +9610,9 @@ preserve it into the saved row, whose existing Sign in Action owns consent.
 Omission preserves public/no-auth behavior. Invalid or credential-bearing auth,
 or auth on stdio/SSE imports, is refused rather than discarded. Export never
 includes tokens, issuer registrations or a previous grant. Install links require
-a fixed remote address because the link format carries no URL variables.
+a fixed remote address because the link format carries no URL variables. A local
+server with a configured working folder also needs its own definition because the
+link format cannot carry the working-folder setting.
 
 In 0.3 development, a plugin can declare `auth: { kind: 'oauth' }` on a
 static HTTP MCP transport. The declaration supplies the resource URL. The

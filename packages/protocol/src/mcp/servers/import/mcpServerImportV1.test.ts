@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { McpServerCatalogEntryV1Schema } from '../settingsV1.js';
-import { encodeMcpServerInstallLinkV1, parseMcpServerImportV1 } from './parseMcpServerImportV1.js';
+import { canEncodeMcpServerInstallLinkV1, encodeMcpServerInstallLinkV1, parseMcpServerImportV1 } from './parseMcpServerImportV1.js';
 import { materializeMcpServerImportV1, prepareMcpServerImportV1, prepareDetectedMcpServerImportV1,
     McpImportPreviewV1Schema, McpImportCommitV1Schema, McpImportValueChoiceV1Schema } from './mcpServerImportV1.js';
 
@@ -41,6 +41,18 @@ describe('MCP import preparation', () => {
                     tenant: { t: 'literal', v: 'example' }, key: { t: 'savedSecret', secretId: 'key-ref' },
                 } } }, env: {}, createdAt: 0, updatedAt: 0 });
         expect(() => encodeMcpServerInstallLinkV1(server, 'https://web.example.test')).toThrow();
+    });
+
+    it.each([
+        { t: 'path', path: '/checkout/orders' },
+        { t: 'session' },
+    ])('refuses an install link that would lose a $t working folder', cwd => {
+        const server = McpServerCatalogEntryV1Schema.parse({ id: 'source', name: 'one', transport: 'stdio',
+            stdio: { command: './tool', args: ['serve'], cwd },
+            env: {}, createdAt: 0, updatedAt: 0 });
+        expect(canEncodeMcpServerInstallLinkV1(server)).toBe(false);
+        expect(() => encodeMcpServerInstallLinkV1(server, 'https://web.example.test')).toThrow();
+        expect(canEncodeMcpServerInstallLinkV1({ ...server, stdio: { command: 'tool', args: ['serve'] } })).toBe(true);
     });
 
     it('exposes the inferred transport in the strict preview and commits a revised explicit choice', async () => {
