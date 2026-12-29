@@ -59,17 +59,17 @@ describe('Account marketplace sources and exact install seam', () => {
   });
   afterEach(async () => { vi.unstubAllGlobals();vi.mocked(undici.fetch).mockReset(); resetActiveAccountSettingsSnapshotForTests();
     await Promise.all(homes.splice(0).map(removeTempDir)); });
-  it('keeps Community on the build Account Service and reports a disabled Index', async () => {
+  it('keeps Community on the build Account Service, shows it as empty where it is not offered and names an outage', async () => {
     accountSources([]);
     const activeHome = 'https://self-hosted.example.test';
     const catalogUrl = new URL('/v1/community-index/catalog.json',
       configuration.buildDefaultProfile.accountService?.url ?? HAPPIER_CLOUD_ORIGIN).href;
-    let enabled = true;
+    let refusal: number | null = null;
     vi.mocked(undici.fetch).mockImplementation(async url => {
       expect(String(url)).toBe(catalogUrl);
-      return enabled
+      return refusal === null
         ? new undici.Response(JSON.stringify({ v: 1, kind: 'happier-catalog', items: [] }))
-        : new undici.Response(null, { status: 404 });
+        : new undici.Response(null, { status: refusal });
     });
     await runWithServerHttpBaseUrl(activeHome, async () => {
       const read = () => createCliRegistryHostV1().execute('registries.items.list', {
@@ -78,7 +78,11 @@ describe('Account marketplace sources and exact install seam', () => {
       await expect(read()).resolves.toMatchObject({ pages: [{
         sourceId: HAPPIER_COMMUNITY_SOURCE_ID, status: { state: 'ok' },
       }] });
-      enabled = false;
+      refusal = 404;
+      await expect(read()).resolves.toMatchObject({ pages: [{
+        sourceId: HAPPIER_COMMUNITY_SOURCE_ID, status: { state: 'ok' }, items: [],
+      }] });
+      refusal = 503;
       await expect(read()).resolves.toMatchObject({ pages: [{
         sourceId: HAPPIER_COMMUNITY_SOURCE_ID, status: { state: 'unreachable' },
       }] });
