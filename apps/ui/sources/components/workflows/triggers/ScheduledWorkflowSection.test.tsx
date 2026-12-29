@@ -76,6 +76,25 @@ describe('Scheduled Work rows', () => {
         expect(screen.getTextContent().split('workflows.triggers.row.heldShort').length - 1).toBe(1);
     });
 
+    it('lists only the past one-time schedule that still has a scheduler cursor', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        const now = 60_000;
+        vi.setSystemTime(now);
+        const set = WorkflowTriggerSetV1Schema.parse({
+            automationId: 'habit', revision: 1, enabled: true, health: 'available',
+            destinations: { targetSessionIds: ['session-one'], usesOriginSession: false, unresolvedWorkflowRefs: [], leaves: [] },
+            triggers: [null, now - 1].map((nextRunAt, index) => ({
+                id: index === 0 ? 'expired' : 'due', revision: 1, enabled: true,
+                kind: 'schedule', schedule: { kind: 'once', scheduledAt: now - 1 },
+                nextRunAt, remainingOccurrences: 1, createdAt: 1, updatedAt: 1, triggerDefinitionEnvelope: null,
+            })),
+        });
+        const screen = await renderScreen(<ScheduledWorkflowSectionView
+            rows={projectScheduledWorkflowRows([set], 'session-one')} onOpen={() => {}} sessionId="session-one" />);
+        expect(screen.findByTestId('scheduled-workflow:habit:due')).not.toBeNull();
+        expect(screen.findByTestId('scheduled-workflow:habit:expired')).toBeNull();
+    });
+
     it('opens the scheduled workflow from Writes here, retaining authored step context', async () => {
         const set = WorkflowTriggerSetV1Schema.parse({ automationId: 'habit', revision: 1, enabled: true, health: 'available',
             target: { kind: 'inline', definition: { version: 1, inputs: [], blocks: [{ kind: 'step', id: 'review', name: 'Release review',
