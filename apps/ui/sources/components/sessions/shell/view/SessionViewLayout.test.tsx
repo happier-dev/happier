@@ -93,6 +93,21 @@ describe('SessionViewLayout', () => {
         safeAreaState.bottom = 11;
     });
 
+    it('names the landscape Back button and runs Back when pressed', async () => {
+        const { SessionViewLayout } = await import('./SessionViewLayout');
+        platformState.os = 'android';
+        const onBackPress = vi.fn();
+        const screen = await renderScreen(
+            <SessionViewLayout content={null} input={null} placeholder={null} isLandscape deviceType="phone" onBackPress={onBackPress} />,
+        );
+        const testId = 'session-view-landscape-back-button';
+        expect(screen.findHostByTestId(testId)?.props).toMatchObject({
+            accessibilityLabel: 'common.back', accessibilityRole: 'button',
+        });
+        await screen.pressByTestIdAsync(testId);
+        expect(onBackPress).toHaveBeenCalledOnce();
+    });
+
     it('withdraws the landscape Back control with the covered pane body, so focus and assistive tech cannot reach it', async () => {
         const { SessionViewLayout } = await import('./SessionViewLayout');
         const { PaneMainBodyPresentationContext } = await import('@/components/ui/panels/paneMainComposerAnchor');
