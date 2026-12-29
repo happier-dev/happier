@@ -31,7 +31,7 @@ import type { RuntimeActiveTurnPermissionWitness } from '@happier-dev/agent-sess
 import {
     createMcpActionSettingsProvider,
 } from '@/mcp/server/createMcpActionEnablement';
-import { readCurrentPluginToolCatalog, readMcpToolExecutionSignal, resolveSessionMcpRequiredDirectActionIds } from './sessionMcpToolContext';
+import { readMcpToolExecutionSignal, resolveSessionMcpRequiredDirectActionIds } from './sessionMcpToolContext';
 import type { RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { SessionClientServerBinding } from '@/api/session/client/transport/sessionClientTransport';
@@ -198,7 +198,7 @@ export async function startHappyServer(
     const startupSignal = bridgeSignal;
     let initialPluginToolCatalog: readonly ProjectedPluginToolCatalogEntry[];
     try {
-        initialPluginToolCatalog = opts?.managedNativeOnly ? [] : await readCurrentPluginToolCatalog(client, readToolInventory, startupSignal)
+        initialPluginToolCatalog = opts?.managedNativeOnly ? [] : await readToolInventory.readPluginToolCatalog(startupSignal)
             .catch(async (error: unknown) => {
                 startupSignal?.throwIfAborted();
                 if (!(error instanceof DaemonPluginToolCatalogUnavailableError) || !client.enqueueSessionEventCommitted) throw error;
@@ -324,7 +324,7 @@ export async function startHappyServer(
     const createRelayRequestServer = async (request: Readonly<{ kind: ForwardingMcpUpstreamKind; watchSession: McpWatchSession }>) => {
         // Same per-request binding as an HTTP POST: tool calls inherit turn cancellation.
         const toolExecutionSignal = request.kind === 'call' ? readMcpToolExecutionSignal(client, bridgeSignal) : bridgeSignal;
-        const pluginToolCatalog = await readCurrentPluginToolCatalog(client, readToolInventory, toolExecutionSignal)
+        const pluginToolCatalog = await readToolInventory.readPluginToolCatalog(toolExecutionSignal)
             .catch(() => { throw new DaemonPluginToolCatalogUnavailableError(); });
         return createRequestServer({
             watchSession: request.watchSession,
@@ -413,7 +413,7 @@ export async function startHappyServer(
             // POST requests still bind the current executable catalog.
             pluginToolCatalog = req.method === 'GET'
                 ? initialPluginToolCatalog
-                : await readCurrentPluginToolCatalog(client, readToolInventory, toolExecutionSignal);
+                : await readToolInventory.readPluginToolCatalog(toolExecutionSignal);
         } catch (error) {
             stopKeepAlive();
             const cancelled = toolExecutionSignal?.aborted === true;
@@ -624,7 +624,7 @@ export async function startHappyServer(
             if (opts?.managedNativeOnly) return [];
             const operationSignal = signal ? AbortSignal.any([bridgeSignal, signal]) : bridgeSignal;
             operationSignal?.throwIfAborted();
-            const catalog = await readCurrentPluginToolCatalog(client, readToolInventory, operationSignal);
+            const catalog = await readToolInventory.readPluginToolCatalog(operationSignal);
             operationSignal?.throwIfAborted();
             return happierToolsEnabled ? listHappierMcpToolNames(readToolInventory(catalog).tools.map(tool => tool.name)) : [];
         },

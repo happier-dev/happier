@@ -229,6 +229,9 @@ it.each(['local-http', 'agent-relay'] as const)('publishes added and removed too
     // the inventory must consume its publisher without another raw subscription.
     Object.assign(session, { readDaemonPluginToolCatalog: reader.read });
     const projection = { runtimeId: 'offline-daemon', contributionRegistryProjectionRevision: 1 };
+    Object.assign(session, { getActiveAgentCompositionToolSelection: () => ({
+        managedPluginIds: ['acme.hidden'], selectedTools: [], selectedToolBindings: [],
+    }) });
     const tool = { toolId: 'acme.example/echo', actionId: 'acme.example/actions/echo', name: 'acme_echo',
         title: 'Echo', description: 'Echo', inputSchema: { type: 'object', properties: {} },
         surfaces: ['mcp', 'agent'] as const,
@@ -313,6 +316,25 @@ it.each(['local-http', 'agent-relay'] as const)('publishes added and removed too
         await client.listTools();
         expect(daemonCatalogBoundary.read.mock.calls.length - before).toBe(4);
         expect(subscribeRawCatalog).toHaveBeenCalledTimes(1);
+
+        phase = 'exclude an upstream plugin from the active turn';
+        const hintsBeforeTurn = notifications.length;
+        const excluded = { ...tool, toolId: 'acme.hidden/echo', actionId: 'acme.hidden/actions/echo', name: 'hidden_echo' };
+        tools = [...tools, excluded];
+        projection.contributionRegistryProjectionRevision += 1;
+        await session.rpcHandlerManager.invokeLocal('session.pluginCatalog.invalidate.v1', projection);
+        expect((await client.listTools()).tools.map(entry => entry.name)).not.toContain('hidden_echo');
+
+        phase = 'notify only for a tool visible to the active turn';
+        const visible = { ...tool, toolId: 'acme.example/search', actionId: 'acme.example/actions/search', name: 'acme_search' };
+        tools = [...tools, visible];
+        projection.contributionRegistryProjectionRevision += 1;
+        await session.rpcHandlerManager.invokeLocal('session.pluginCatalog.invalidate.v1', projection);
+        await vi.waitFor(() => expect(notifications.slice(hintsBeforeTurn)).toEqual(['notifications/tools/list_changed']));
+        const finalNames = (await client.listTools()).tools.map(entry => entry.name);
+        expect(finalNames).toContain('acme_search');
+        expect(finalNames).not.toContain('hidden_echo');
+        expect(notifications).toHaveLength(hintsBeforeTurn + 1);
     } finally {
         phase = `cleanup after ${phase}`;
         await client.close();

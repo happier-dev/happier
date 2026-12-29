@@ -222,6 +222,7 @@ it.each(['local-http', 'agent-relay'] as const)('refreshes upstream custom tool 
     command: process.execPath, args: ['-e', `
       const lines = require('node:readline').createInterface({ input: process.stdin });
       const names = new Set(['change_catalog', 'alpha']);
+      let failNextList = false;
       const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
       lines.on('line', line => {
         const request = JSON.parse(line);
@@ -235,9 +236,15 @@ it.each(['local-http', 'agent-relay'] as const)('refreshes upstream custom tool 
           result = { protocolVersion: request.params.protocolVersion, capabilities: { tools: { listChanged: true } },
             serverInfo: { name: 'changing', version: '1' } };
         } else if (request.method === 'tools/list') {
+          if (failNextList) {
+            failNextList = false;
+            send({ id: request.id, error: { code: -32603, message: 'Temporary catalog failure' } });
+            return;
+          }
           result = { tools: [...names].map(name => ({ name, inputSchema: { type: 'object' } })) };
         } else if (request.method === 'tools/call') {
-          const { add, remove } = request.params.arguments;
+          const { add, remove, failList } = request.params.arguments;
+          if (failList) failNextList = true;
           if (add) names.add(add);
           if (remove) names.delete(remove);
           send({ method: 'notifications/tools/list_changed' });
@@ -303,6 +310,24 @@ it.each(['local-http', 'agent-relay'] as const)('refreshes upstream custom tool 
     await upstream.client.callTool({ name: 'change_catalog', arguments: { add: 'beta' } });
     expect(await listSelectedNames()).toEqual(['beta', 'change_catalog']);
     expect(notifications).toHaveLength(2);
+    phase = 'upstream catalog refresh fails';
+    const failedRefresh = Promise.withResolvers<void>();
+    const listTools = upstream.client.listTools.bind(upstream.client);
+    const observeRefresh = vi.spyOn(upstream.client, 'listTools').mockImplementation(async (...args) => {
+      try { return await listTools(...args); }
+      catch (error) { failedRefresh.resolve(); throw error; }
+    });
+    try {
+      await upstream.client.callTool({ name: 'change_catalog', arguments: { add: 'gamma', failList: true } });
+      await failedRefresh.promise;
+      expect(notifications).toHaveLength(2);
+    } finally { observeRefresh.mockRestore(); }
+
+    phase = 'next notification on the same connection refreshes the last good catalog';
+    await upstream.client.callTool({ name: 'change_catalog', arguments: { add: 'delta' } });
+    await expect.poll(() => notifications.length).toBe(3);
+    expect(await listSelectedNames()).toEqual(['beta', 'change_catalog', 'delta', 'gamma']);
+    expect(notifications).toHaveLength(3);
     phase = 'close upstream and rediscover replacement';
     await upstream.client.close();
     expect(await listSelectedNames()).toEqual(['alpha', 'change_catalog']);

@@ -139,11 +139,10 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
   const unsubscribeTools = input.pool.subscribeToolsChanged(async (serverId, connection) => {
     const pending = probes.get(connection);
     if (!pending) return;
-    probes.delete(connection);
     const previous = await pending;
     const server = await findServer(previous.source, input.pool.signal);
     if (server?.id !== serverId) return;
-    const next = await probe(server, connection, input.pool.signal);
+    const next = await probe(server, connection, input.pool.signal, pending);
     if (!isDeepStrictEqual(previous.tools, next.tools)) {
       await Promise.all([...toolChanges].map(notify => notify(server.source)));
     }
@@ -161,8 +160,9 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
     });
   }
   const open = (server: SessionCustomMcpServer) => input.pool.get(server.id, server.connection);
-  function probe(server: SessionCustomMcpServer, connection: Connection, signal: AbortSignal): Promise<ProbedTools> {
-    let pending = probes.get(connection);
+  function probe(server: SessionCustomMcpServer, connection: Connection, signal: AbortSignal,
+    previous?: Promise<ProbedTools>): Promise<ProbedTools> {
+    let pending = previous ? undefined : probes.get(connection);
     if (!pending) {
       const poolSignal = input.pool.signal;
       pending = (async () => {
@@ -189,7 +189,11 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
         return { source: server.source, tools, byName };
       })();
       probes.set(connection, pending);
-      void pending.catch(() => { if (probes.get(connection) === pending) probes.delete(connection); });
+      void pending.catch(() => {
+        if (probes.get(connection) !== pending) return;
+        if (previous) probes.set(connection, previous);
+        else probes.delete(connection);
+      });
     }
     return raceSignal(pending, signal);
   }
