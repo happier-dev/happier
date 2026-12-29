@@ -33,6 +33,18 @@ it('lets a declared read retry a lost Machine reply while preserving its typed c
     expect(project(false)).not.toHaveProperty('retryable');
 });
 
+it('lets a declared read retry when the Home did not answer, and keeps a write unsettled', () => {
+    const failureCause = { phase: 'external_action.http.execute', errorClass: 'TypeError', errorCode: null, httpStatus: null } as const;
+    const invocation = { status: 'failed', code: 'outcome_unknown', message: 'outcome_unknown', data: { failureCause } } as const;
+    const project = (readOnly: boolean) => projectPluginActionRejectionV1(
+        createPluginSurfaceActionFailureError(projectClientActionInvocationFailure(invocation, { readOnly }, {})),
+        (key, fallback) => fallback ?? key,
+    );
+
+    expect(project(true)).toMatchObject({ status: 'error', code: 'plugin_ui_action_read_failed', retryable: true, failureCause });
+    expect(project(false)).toMatchObject({ status: 'outcomeUnknown', code: invocation.code, failureCause });
+});
+
 it.each([
     { status: 'unavailable', code: 'plugin_action_current_intent_unavailable' },
     { status: 'failed', code: 'plugin_action_current_intent_unavailable' },

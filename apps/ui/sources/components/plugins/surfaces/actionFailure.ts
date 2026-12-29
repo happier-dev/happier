@@ -1,7 +1,7 @@
 import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { isPluginError, PluginError, readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
 import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
-import { parseActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteResult, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteResult, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
     PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE,
     PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE,
@@ -154,7 +154,7 @@ export function actionOutcomeUnknownFailure(
     input: unknown,
     author?: FailureMetadata,
 ): Failure | null {
-    if (code !== PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE) return null;
+    if (!isActionOutcomeUnknownErrorCodeV1(code)) return null;
     const readOnly = typeof declaration === 'boolean' ? declaration
         : pluginActionDeclarationIsReadOnlyForInput(declaration.accountActionDeclaration ?? declaration, input);
     if (readOnly) {
@@ -167,7 +167,7 @@ export function actionOutcomeUnknownFailure(
             automationNotices: author?.automationNotices,
         });
     }
-    if (author?.failureCause) return null;
+    if (author?.failureCause || code !== PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE) return null;
     return createPluginSurfaceActionFailure('timeout', 'plugin_ui_action_outcome_unknown',
         { ...author, layer: 'transport', phase: 'settlement', retryable: false });
 }
