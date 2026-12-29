@@ -885,6 +885,7 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
             }
             return { ...provenance, kind, diagnostics: unique(diagnostics, item => JSON.stringify([item.path, item.range, item.severity, item.code, item.message])), hasMore: false };
         }
+        const closedReferenceTexts = kind === 'references' ? new Map<string, string>() : undefined;
         const locations: Array<{
             serverId: string;
             path: string;
@@ -902,12 +903,17 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
                 if (typeof uri !== 'string')
                     throw new Error('Invalid language-server location URI');
                 const target = workspaceUriToPath(uriContext, uri), range = readLspRange(location.range ?? location.targetSelectionRange ?? location.targetRange);
-                if (kind === 'references' && target.outsideWorkspace)
-                    continue;
                 let lineText = '';
-                if (kind === 'references') {
-                    const absolute = resolveWorkspacePath({ rootPath: root.path, platform }, target.path), held = session.document(relative(session.workspaceRoot, absolute).replaceAll('\\', '/'));
-                    lineText = readDocumentLine(held?.text ?? (await currentWorkspaceSource().readFile(absolute)).toString('utf8'), range.start.line);
+                if (closedReferenceTexts) {
+                    if (target.outsideWorkspace) continue;
+                    const absolute = resolveWorkspacePath({ rootPath: root.path, platform }, target.path);
+                    const held = session.document(relative(session.workspaceRoot, absolute).replaceAll('\\', '/'));
+                    let text = held?.text ?? closedReferenceTexts.get(absolute);
+                    if (text === undefined) {
+                        text = (await currentWorkspaceSource().readFile(absolute)).toString('utf8');
+                        closedReferenceTexts.set(absolute, text);
+                    }
+                    lineText = readDocumentLine(text, range.start.line);
                 }
                 locations.push({ serverId: session.definition.id, ...target, range, lineText });
             }

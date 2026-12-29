@@ -1437,6 +1437,40 @@ describe('language intelligence composed host', () => {
             } finally { await f.host.dispose(); }
         });
     });
+    it.each([2, 40])('reads one closed file for %i references returned by each of two servers', async count => {
+        await withTempDir('happier-lsp-closed-references-', async rootPath => {
+            const closedPath = join(rootPath, 'closed.ts');
+            const editorPath = join(rootPath, 'a.ts');
+            const outsidePath = join(rootPath, '..', 'outside.ts');
+            const lines = Array.from({ length: count }, (_, line) => `const value${line} = ${line};`);
+            const rangeAt = (line: number) => ({ start: { line, character: 0 }, end: { line, character: 1 } });
+            await writeFile(closedPath, lines.join('\n'));
+            await writeFile(editorPath, 'on disk');
+            const referenceLocations = [
+                ...lines.map((_, line) => ({ uri: pathToFileURL(closedPath).href, range: rangeAt(line) })),
+                { uri: pathToFileURL(editorPath).href, range: rangeAt(0) },
+                { uri: pathToFileURL(outsidePath).href, range: rangeAt(0) },
+            ];
+            const f = await fixture(rootPath, 2, { referenceLocations });
+            try {
+                expect(await f.open('a.ts', 'in the editor', 1, true)).toMatchObject({ status: 'ok' });
+                const openCalls = vi.mocked(fsPromises.open).mock.calls;
+                const start = openCalls.length;
+                const result = DaemonLspQueryResponseSchema.parse(await f.query('references', 'a.ts', { position: { line: 0, character: 0 } }));
+                expect(result).toMatchObject({ status: 'ok', kind: 'references', hasMore: false });
+                if (result.status !== 'ok' || result.kind !== 'references') throw new Error('Expected references');
+                expect(result.locations).toEqual([
+                    ...lines.map((lineText, line) => ({ serverId: 'fixture/server0', path: 'closed.ts', range: rangeAt(line), lineText })),
+                    { serverId: 'fixture/server0', path: 'a.ts', range: rangeAt(0), lineText: 'in the editor' },
+                ]);
+                expect((await f.messages()).filter(message => message.method === 'textDocument/references')).toHaveLength(2);
+                const referenceFileOpens = openCalls.slice(start).map(([path]) => path)
+                    .filter(path => path === closedPath || path === editorPath || path === outsidePath);
+                expect(referenceFileOpens).toHaveLength(1);
+                expect(referenceFileOpens[0]).toBe(closedPath);
+            } finally { await f.host.dispose(); }
+        });
+    });
     it('retains complete stdio reference responses beyond the unrelated tunnel budget', async () => {
         await withTempDir('happier-lsp-large-references-', async rootPath => {
             const text = 'x\n'.repeat(3500);
