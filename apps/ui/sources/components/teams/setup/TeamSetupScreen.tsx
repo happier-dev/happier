@@ -6,6 +6,7 @@ import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure } f
 
 import type { ProjectSourceOnboardingTaskSelectionV1 } from '@happier-dev/protocol/projects/sources/projectSourceOnboardingTaskV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { projectOpenRefusalPresentation } from '@/components/projects/activation/projectOpenRefusalPresentation';
 import { buildProjectRouteHref } from '@/components/projects/detail/projectRouteState';
 import { PROJECT_USE_SHARED_SETUP_PARAM } from '@/components/projects/projectSetup/sharedSetupRoute';
 import { useMachinePresetUpdates } from '@/components/machines/setup/useMachinePresetUpdates';
@@ -1183,6 +1184,16 @@ const TeamSetupRepositoryRow = React.memo(function TeamSetupRepositoryRow(
   const bindingTitle = t('projects.scripts.environment.title');
   const nameWithOwner =
     props.source.repository?.repository.nameWithOwner ?? props.source.name;
+  const refusal = phase === 'failed' ? progress?.openRefusal : null;
+  const reason = refusal ? projectOpenRefusalPresentation(
+    refusal.code, props.source.defaultRef ?? null, refusal.remediation, nameWithOwner,
+    refusal.failureCause, props.source.subdir, undefined, refusal.message,
+  ) : null;
+  const destination = existingPath
+    ? t('teams.join.setupPage.repositoryExisting', { path: existingPath })
+    : props.destination && !cloneChoice
+      ? t('teams.join.setupPage.repositoryInto', { path: props.destination })
+      : undefined;
   useCurrentUiContextLocalCommands(openBindings && props.navigationContextKey ? [{
     key: `team-setup-bindings:${props.source.id}`,
     title: bindingTitle,
@@ -1195,13 +1206,7 @@ const TeamSetupRepositoryRow = React.memo(function TeamSetupRepositoryRow(
       testID={`team-setup-repository:${props.source.id}`}
       icon={<Icon name="git-branch" size={20} color={props.iconColor} />}
       title={nameWithOwner}
-      subtitle={
-        existingPath
-          ? t('teams.join.setupPage.repositoryExisting', { path: existingPath })
-          : props.destination && !cloneChoice
-            ? t('teams.join.setupPage.repositoryInto', { path: props.destination })
-            : undefined
-      }
+      subtitle={reason ? [destination, reason.title, reason.description].filter(Boolean).join('\n') : destination}
       onPress={setupOperation && !opened ? () => openActionOperationDetail({
         serverId: setupOperation.serverId, operationId: setupOperation.snapshot.operationId,
       }) : undefined}
