@@ -12,6 +12,8 @@ import {
 } from '@/keyboard/KeyboardShortcutProvider';
 import type { TranscriptRowShellItem } from '@/components/sessions/transcript/measurement/transcriptRowShellSignature';
 
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+
 import { TranscriptMessageCursorHost } from './TranscriptMessageCursorHost';
 import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 import { SessionTranscriptSourceProvider } from '../source/SessionTranscriptSourceContext';
@@ -280,6 +282,39 @@ describe('TranscriptMessageCursorHost', () => {
     await act(async () => { window.dispatchEvent(enter); });
     expect(enter.preventDefault).toHaveBeenCalled();
     expect(readTranscriptMessageCursor()?.messageId).toBe('m5');
+    await screen.unmount();
+  });
+
+  it('lets the foreground route take Escape while the transcript stays parked', async () => {
+    const leaveForeground = vi.fn(() => true);
+    function ForegroundEscape() {
+      useEscapeLayer({ priority: ESCAPE_LAYER_PRIORITIES.focusSessionSurface, onEscape: leaveForeground });
+      return null;
+    }
+    const jumpToTarget = vi.fn(async () => ({ status: 'scrolled' }) as never);
+    function surface(presented: boolean) {
+      return (
+        <KeyboardShortcutProvider handlers={{}}>
+          <ForegroundEscape />
+          <PluginSurfaceFocusEligibilityProvider active={presented}>
+            <InSource>
+              <TranscriptMessageCursorHost address={address} items={items} jumpToTarget={jumpToTarget} />
+            </InSource>
+          </PluginSurfaceFocusEligibilityProvider>
+        </KeyboardShortcutProvider>
+      );
+    }
+    const screen = await renderScreen(surface(true));
+    await act(async () => { window.dispatchEvent(key({ key: 'ArrowUp', code: 'ArrowUp', metaKey: true }, textarea)); });
+    expect(readTranscriptMessageCursor()?.messageId).toBe('m5');
+    await screen.update(surface(false));
+    await act(async () => { window.dispatchEvent(key({ key: 'Escape', code: 'Escape' })); });
+    expect(leaveForeground).toHaveBeenCalledTimes(1);
+    expect(readTranscriptMessageCursor()?.messageId).toBe('m5');
+    await screen.update(surface(true));
+    await act(async () => { window.dispatchEvent(key({ key: 'Escape', code: 'Escape' })); });
+    expect(readTranscriptMessageCursor()).toBeNull();
+    expect(leaveForeground).toHaveBeenCalledTimes(1);
     await screen.unmount();
   });
 

@@ -189,8 +189,7 @@ export const TranscriptMessageCursorHost = React.memo(
     useKeyboardShortcutHandlers(focusLastHandlers, presentation);
     useKeyboardShortcutHandlers(cursorHandlers, cursorSignal);
     // The web Escape stack runs ahead of shortcuts, and the Session's own layer leaves it for Home.
-    const cursorActive = React.useSyncExternalStore(subscribeTranscriptMessageCursor,
-      () => isTranscriptMessageCursorActiveFor(props.address), () => false);
+    const cursorActive = React.useSyncExternalStore(cursorSignal.subscribe, cursorSignal.get, () => false);
     useEscapeLayer({
       enabled: cursorActive,
       priority: ESCAPE_LAYER_PRIORITIES.messageCursor,
