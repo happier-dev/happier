@@ -4,9 +4,10 @@ import { View } from 'react-native';
 import { Redirect, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import type { ArtifactOwnerGroupFacts } from '@happier-dev/plugin-ui';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingsCollectionLayout } from '@/components/settings/shell/SettingsCollectionLayout';
-import { groupArtifactsByOwner, type ArtifactOwnerGroup } from '@/components/artifacts/owner/groupArtifactsByOwner';
+import { groupArtifactsByOwner, readArtifactRowOwnerCaption, type ArtifactOwnerGroup } from '@/components/artifacts/owner/groupArtifactsByOwner';
 import { useArtifactOwnerFilter } from '@/components/artifacts/owner/useArtifactOwnerFilter';
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
@@ -51,6 +52,7 @@ import {
 import { CollectionDraftRow, CollectionList, CollectionListGroupLabel, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
 import {
+    joinHappierFacts,
     useHappierCollectionIndexView,
     useHappierCollectionLayout,
 } from '@happier-dev/plugin-ui/presentation';
@@ -104,7 +106,7 @@ function collectionCopy(kind: PromptCollectionKind) {
 }
 
 const EMPTY_ARTIFACT_KINDS: readonly string[] = Object.freeze([]);
-type FiledPrompt = Readonly<{ row: PromptCollectionRow; folder: Readonly<{ id: string | null; title: string | null }> }>;
+type FiledPrompt = Readonly<{ row: PromptCollectionRow; folder: Readonly<{ id: string | null; title: string | null }>; owner: ArtifactOwnerGroupFacts }>;
 const EMPTY_OWNERS: readonly ArtifactOwnerGroup<FiledPrompt>[] = Object.freeze([]);
 
 /** The items of one prompt collection, filtered by `query`, grouped by folder where that says something. */
@@ -132,12 +134,14 @@ export function usePromptCollection(kind: PromptCollectionKind, query: string): 
     const ownerGroups = React.useMemo(() => {
         if (!allDocuments) return EMPTY_OWNERS;
         const byId = new Map(artifacts.map(artifact => [artifact.id, artifact]));
-        return groupArtifactsByOwner(allDocuments.groups.flatMap(group => group.rows.map(row => ({ row, folder: group }))),
-            ({ row }) => {
-                const artifact = byId.get(row.id);
-                return { teamId: artifact?.owner?.kind === 'team' ? artifact.owner.teamId : null,
-                    teamName: artifact?.ownerDisplayName, yours: readArtifactAccessCapabilities(artifact).isOwner };
-            });
+        return groupArtifactsByOwner(allDocuments.groups.flatMap(group => group.rows.map((row): FiledPrompt => {
+            const artifact = byId.get(row.id);
+            return { row, folder: group, owner: { teamId: artifact?.owner?.kind === 'team' ? artifact.owner.teamId : null,
+                teamName: artifact?.ownerDisplayName, yours: readArtifactAccessCapabilities(artifact).isOwner } };
+        })), ({ owner }) => owner).map(group => ({ ...group, items: group.items.map(item => {
+            const caption = readArtifactRowOwnerCaption(item.owner, item.owner.teamName, group.key);
+            return caption ? { ...item, row: { ...item.row, subtitle: joinHappierFacts(caption, item.row.subtitle) } } : item;
+        }) }));
     }, [allDocuments, artifacts]);
     const retry = React.useCallback(async () => {
         if (scope) await invalidatePromptLibraryCatalogProjection(scope);

@@ -214,6 +214,29 @@ describe('PromptCollectionIndex', () => {
         }
     });
 
+    it('names the person who shared a prompt on its row, and nobody on own or Team rows', async () => {
+        const { PromptCollectionIndex, PromptCollectionRail } = await import('./PromptCollectionList');
+        const base = { isDecrypted: true as const, body: '', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+        const doc = (id: string) => ({ ...base, id, title: id, header: { kind: 'prompt_doc.v2', title: id } });
+        storage.getState().applyArtifacts([
+            { ...doc('own-doc'), access: 'owner', ownerDisplayName: 'Leeroy' },
+            { ...doc('shared-doc'), access: 'view', owner: { kind: 'account', accountId: 'maya' }, ownerDisplayName: 'Maya Rowan' },
+            { ...doc('team-doc'), access: 'view', owner: { kind: 'team', teamId: 'release-team' }, ownerDisplayName: 'Release' },
+        ]);
+        pathnameState.value = '/settings/prompts/docs';
+        for (const screen of [
+            await renderInCollectionLayout(<PromptCollectionRail kind="doc" />, 'split'),
+            await renderInCollectionLayout(<PromptCollectionIndex kind="doc" />, 'stacked'),
+        ]) {
+            const subtitle = (id: string) => screen.find(node => node.props?.testID === `promptLibrary.collection.doc.row.${id}`
+                && node.props.title === id).props.subtitle;
+            expect(subtitle('shared-doc')).toBe('Maya Rowan');
+            expect(subtitle('own-doc')).toBeUndefined();
+            expect(subtitle('team-doc')).toBeUndefined();
+            await screen.unmount();
+        }
+    });
+
     it('does not report an empty authored collection before its artifact read completes', async () => {
         storage.setState({ artifactsLoaded: false, artifactBrowserLoaded: false,
             artifactInventoryKindsLoaded: [], artifactInventoryKindsPartial: [] });

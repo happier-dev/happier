@@ -341,7 +341,8 @@ export function createUiPromptLibraryArtifactStore(
           items: rows.map(artifact => ({ artifactId: artifact.id,
             header: artifact.isDecrypted ? artifact.rawHeader ?? {} : {},
             provenance: artifact.provenance, headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion,
-            createdAt: artifact.createdAt, updatedAt: artifact.updatedAt, access: artifact.access })),
+            createdAt: artifact.createdAt, updatedAt: artifact.updatedAt, access: artifact.access,
+            owner: artifact.owner, ownerDisplayName: artifact.ownerDisplayName })),
           options,
           encodeCursor: item => account.encodeArtifactListCursor(item),
         });
@@ -349,7 +350,7 @@ export function createUiPromptLibraryArtifactStore(
         return { items: page.items.map(item => ({ id: item.artifactId, header: item.header,
           ...(item.bodyVersion === undefined ? {} : { revision: { headerVersion: item.headerVersion, bodyVersion: item.bodyVersion } }),
           ...(item.provenance ? { provenance: item.provenance } : {}),
-          updatedAtMs: item.updatedAt, owned: item.access === 'owner' })), coverage: 'complete',
+          updatedAtMs: item.updatedAt, owned: item.access === 'owner', owner: item.owner, ownerDisplayName: item.ownerDisplayName })), coverage: 'complete',
           ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) };
       }
       const page = account ? await listArtifactHeadersV1({

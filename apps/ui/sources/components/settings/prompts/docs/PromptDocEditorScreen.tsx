@@ -102,7 +102,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
   }, []);
   const entryActions = usePromptLibraryEntryActions(editingScope, { expectedRevision: revisionRef.current ?? undefined,
     assertCurrent: assertEditingAccountCurrent });
-  const meta = usePromptLibraryEntryMeta(props.artifactId, { header: documentRef.current?.artifact.header ?? null });
+  const meta = usePromptLibraryEntryMeta(props.artifactId, { artifact: documentRef.current?.artifact });
   const [isLoading, setIsLoading] = React.useState<boolean>(Boolean(props.artifactId));
   // A Demo refusal keeps its typed code so the card presents the shared copy.
   const [loadFailure, setLoadFailure] = React.useState<Readonly<{ code: string | null; locked?: LockedArtifact }> | null>(null);

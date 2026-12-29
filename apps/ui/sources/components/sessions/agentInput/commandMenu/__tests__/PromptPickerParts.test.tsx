@@ -103,6 +103,19 @@ describe('picker coverage and preview read admission', () => {
         expect(other).toContain('time.minutesAgoShort');
     });
 
+    it('names the person who shared a prompt where an own prompt says Library', async () => {
+        const document = { title: 'Run tests', tags: ['debug'], folderId: null, favorite: false, updatedAtMs: 1 };
+        const [own, shared] = buildPromptPickerRows({ documents: [{ ...document, artifactId: 'own' },
+            { ...document, artifactId: 'shared', ownerDisplayName: 'Maya Rowan' }],
+            invocations: [], builtIns: [], history: [], sessionId: null, query: '' });
+        const text = async (row: PromptPickerRow) => (await renderScreen(<PromptPickerRowContent row={row} query="" nowMs={0}
+            folderNames={new Map()} sessionNames={new Map()} onToggleFavorite={() => {}} />)).getTextContent();
+        expect(await text(shared!)).toContain('Maya Rowan');
+        expect(await text(shared!)).toContain('debug');
+        expect(await text(own!)).toContain('agentInput.promptPicker.library');
+        expect(await text(own!)).not.toContain('Maya Rowan');
+    });
+
     it('previews a skill-style prompt from its body, not its front matter header', async () => {
         const builtIns = [{ token: '/diagnose', title: 'Diagnose', allowArgs: true,
             body: '---\nname: diagnose\nmetadata: {"homepage":"x"}\n---\n\n# Diagnose\n\nFind the cause of $ARGUMENTS.' }];

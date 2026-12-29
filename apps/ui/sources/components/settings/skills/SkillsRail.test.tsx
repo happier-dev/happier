@@ -304,6 +304,19 @@ it('draws the standalone page as Settings sections and keeps the rail\'s light g
     } finally { await standardCleanup(); await home.dispose(); }
 });
 
+it.each(['rail', 'page'] as const)('names the person who shared a skill on its %s row, and nobody on an own one', async variant => {
+    const home = await createSkillsSurfaceHarness('https://skills-shared-owner.test');
+    const items = [skill('own', { owner: { kind: 'account', accountId: home.scope.accountId }, ownerDisplayName: 'Leeroy' }),
+        skill('shared', { owner: { kind: 'account', accountId: 'maya' }, ownerDisplayName: 'Maya Rowan' })];
+    try {
+        const screen = await renderScreen(<SkillsList variant={variant} library={library(items, { scope: home.scope })} />);
+        await vi.waitFor(() => expect(screen.findByTestId('skills.rail.row.shared')).not.toBeNull());
+        const text = screen.getTextContent();
+        expect(text).toContain('Maya Rowan');
+        expect(text).not.toContain('Leeroy');
+    } finally { await standardCleanup(); await home.dispose(); }
+});
+
 it.each(['rail', 'page'] as const)('keeps an unknown route Machine as a removable condition instead of widening the %s collection', async variant => {
     const home = await createSkillsSurfaceHarness('https://skills-unknown-machine-filter.test');
     const items = [skill('on'), skill('off', { rules: [] })];

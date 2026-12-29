@@ -57,7 +57,8 @@ function describeRow(row: PromptPickerRow, labels: RowLabels): readonly MetaPart
     const tokens = row.tokens.map((text): MetaPart => ({ text, token: true }));
     if (row.kind === 'builtIn') return [{ text: t('agentInput.promptPicker.builtIn') }, ...tokens];
     const place = row.document.folderId ? labels.folderNames.get(row.document.folderId) : row.document.tags[0];
-    return [{ text: t('agentInput.promptPicker.library') }, ...tokens, ...(place ? [{ text: place }] : [])];
+    // Where a row comes from leads its line: the person or Team who shared it, else the person's own Library.
+    return [{ text: row.document.ownerDisplayName ?? t('agentInput.promptPicker.library') }, ...tokens, ...(place ? [{ text: place }] : [])];
 }
 
 const squash = (text: string) => text.replace(/\s+/g, ' ').replace(/(?:…|\.{3})$/, '').trim().toLowerCase();

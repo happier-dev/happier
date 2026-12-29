@@ -632,6 +632,8 @@ export async function setPromptDocFavorite(params: Readonly<{
 
 export type PromptLibraryListItem = Readonly<{
   artifactId: string; title: string; folderId: string | null; tags: readonly string[]; favorite: boolean; updatedAtMs: number;
+  /** Who owns a prompt shared with the reader; absent on the reader's own. */
+  ownerDisplayName?: string;
 }>;
 
 export async function listPromptLibrary(params: Readonly<{
@@ -676,7 +678,8 @@ export async function listPromptLibrary(params: Readonly<{
       } catch { coverage = 'partial'; continue; }
       if (query && ![header.title, ...(organization.tags ?? [])].some((value) => value.toLocaleLowerCase().includes(query))) continue;
       items.push({ artifactId: artifact.id, title: header.title, folderId: organization.folderId ?? null,
-        tags: organization.tags ?? [], favorite: header.favorite ?? false, updatedAtMs: artifact.updatedAtMs });
+        tags: organization.tags ?? [], favorite: header.favorite ?? false, updatedAtMs: artifact.updatedAtMs,
+        ...(artifact.owned === false && artifact.ownerDisplayName ? { ownerDisplayName: artifact.ownerDisplayName } : {}) });
     }
     cursor = inventory.nextCursor;
   } while (cursor);

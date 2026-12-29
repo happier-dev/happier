@@ -140,6 +140,24 @@ describe('active prompt picker Account library', () => {
         await expect(hook.getCurrent().read(artifactId)).rejects.toThrow('prompt_picker_closed');
     });
 
+    it('lists who shared a prompt and leaves own prompts without an owner name', async () => {
+        const { serverId, artifactId } = await seed(false);
+        const own = harness.artifacts(serverId).read(artifactId)!;
+        const items = [{ ...own, ownerDisplayName: 'Leeroy' },
+            { ...own, id: 'shared-doc', ownerAccountId: 'maya', ownerDisplayName: 'Maya Rowan', access: 'view' }];
+        harness.answer(serverId, '/v1/artifacts?limit=500', { body: items });
+        harness.answer(serverId, `/v1/artifacts?${new URLSearchParams({ limit: '500', kinds: '["prompt_doc.v2"]' })}`, {
+            body: { items: items.map(item => ({ ...item, kindHint: 'prompt_doc.v2' })), hasUnclassified: false,
+                coverage: { status: 'complete', unclassifiedCount: 0 } } });
+        const hook = await renderHook(() => usePromptPickerLibrary(serverId));
+        try {
+            await vi.waitFor(async () => { await flushHookEffects(); expect(hook.getCurrent().documents).toHaveLength(2); });
+            const names = new Map(hook.getCurrent().documents.map(item => [item.artifactId, item.ownerDisplayName]));
+            expect(names.get('shared-doc')).toBe('Maya Rowan');
+            expect(names.get(artifactId)).toBeUndefined();
+        } finally { await hook.unmount(); }
+    });
+
     it('rejects a late read after the picker closes or the Account changes', async () => {
         const { serverId, artifactId } = await seed();
         const hook = await renderHook(() => usePromptPickerLibrary(serverId));
