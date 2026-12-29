@@ -117,6 +117,7 @@ afterEach(() => {
 
 async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean; autostartInitiallyDisabled?: boolean; trusted?: boolean; boundRequester?: boolean; hostToolchain?: boolean;
   projectSecret?: 'saved' | 'missing' | 'stale' | 'overlay' | 'profile'; publishUnrelatedPreference?: boolean;
+  profileCatalogState?: 'deleted' | 'unavailable';
   machineAccess?: NonNullable<Parameters<typeof createProjectSessionRuntimeFixture>[0]>['machineAccess'];
   accountSettings?: NonNullable<Parameters<typeof createProjectSessionRuntimeFixture>[0]>['accountSettings'] }> = {}) {
   const refs = { project: formatSharedSavedSecretRefV1('native-project-secret'), invocation: formatSharedSavedSecretRefV1('native-invocation-secret') };
@@ -163,9 +164,14 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
         if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(String(args[0]), []) };
         if (path === '/v1/account/entity-rows/profiles/reference-guard') return { status: 200, data: { status: 'ready', revision: 1 } };
         if (path === '/v1/account/entity-rows/profiles/transfer') return { status: 200, data: { status: 'absent' } };
-        if (path === '/v1/account/entity-rows/profiles') return { status: 200, data: { status: 'listed',
-          rows: [{ id: profile.id, revision: 1, content: sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record: profile }) }],
-          nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: { status: 'absent' } } };
+        if (path === '/v1/account/entity-rows/profiles') {
+          if (options.profileCatalogState === 'unavailable') throw new Error('Home profile rows unavailable');
+          const deleted = options.profileCatalogState === 'deleted';
+          return { status: 200, data: { status: 'listed',
+            rows: [{ id: profile.id, revision: deleted ? 2 : 1, content: deleted ? null
+              : sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record: profile }) }],
+            nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: { status: 'absent' } } };
+        }
         if (path === '/v1/account/authoring-memory/lastUsedProfile') return { status: 200, data: { status: 'absent' } };
       }
       return path === '/v1/account/saved-secrets/resources/materials'
@@ -207,7 +213,7 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
       return { status: 200, data: ProjectAccountRowReadResponseV1Schema.parse(present
         ? { status: 'present', row: { key, revision: 1, content: { t: 'plain', v: { key,
           value: { environmentBindings: { v: 1, bindings: {
-            TOKEN: { ref: refs.project, revision: options.projectSecret === 'saved' ? 1 : 2 },
+            TOKEN: { ref: refs.project, revision: options.projectSecret === 'saved' || options.profileCatalogState === 'deleted' ? 1 : 2 },
             REMOVED: { ref: formatSharedSavedSecretRefV1('removed-secret'), revision: 1 },
           } } } } } } } : { status: 'absent' }) };
     }
@@ -271,7 +277,8 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
   if (!runtime) throw new Error('Missing installed Session Project runtime');
   const reviewed = await prepareProjectAgentLaunch({ cwd, machineId: 'machine', serverId: 'session-home', serverHttpBaseUrl: 'https://session-home.test',
     ...(options.projectSecret ? { environmentBindings: { v: 1, bindings: { TOKEN: {
-      ref: options.projectSecret === 'overlay' || options.projectSecret === 'profile' ? refs.invocation : refs.project, revision: 1 } } },
+      ref: options.projectSecret === 'overlay' || options.projectSecret === 'profile' && options.profileCatalogState !== 'deleted'
+        ? refs.invocation : refs.project, revision: 1 } } },
       secretEnvironment: { accountSettings: {}, settingsSecretsReadKeys: [], savedSecretMaterializer: createSavedSecretMaterializerV1({
         accountSettings: {}, settingsSecretsReadKeys: [], resources, resourceCatalogState: 'ready' }) } } : {}),
     account: projectRuntimeAccountRowsInput(runtime), nativeIo: runtime.nativeIo, successHomeDir: runtime.successHomeDir,
@@ -990,6 +997,21 @@ it.each(['saved', 'overlay', 'profile'] as const)('launches with the %s Project 
     expect(h.nativeEffects()).toBe(1);
     expect(h.publishedUnrelatedPreference()).toBe(true);
   } finally { await launch.release(); }
+});
+
+it('reopens the native Agent after Preset deletion with the Project’s own Saved Secret', async () => {
+  const h = await harness({ projectSecret: 'profile', profileCatalogState: 'deleted', hostToolchain: true });
+  const launch = await h.launch();
+  try {
+    expect(launch.env.TOKEN).toBe('private-project-value');
+  } finally { await launch.release(); }
+});
+
+it('reports a retryable launch failure when the Preset catalog cannot be read', async () => {
+  const h = await harness({ projectSecret: 'profile', profileCatalogState: 'unavailable', hostToolchain: true });
+  await expect(h.launch()).rejects.toMatchObject({
+    code: 'profile_catalog_unavailable', retryable: true, execLaunch: 'notStarted',
+  });
 });
 
 it.each(['missing', 'stale'] as const)('refuses a %s required Project secret before native effects', async projectSecret => {

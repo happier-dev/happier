@@ -8,6 +8,7 @@ import { readProjectEffectiveDefinition } from './projectEffectiveDefinition';
 import { resolveProjectRequesterSecretBindings, selectProjectRequesterSecretBindings } from './projectSetupRequesterInputs';
 import type { ProjectSecretReferenceEnvironmentInput } from '@/settings/secrets/secretReferenceOverlay';
 import { SavedSecretOperationAdmissionError } from '@/settings/secrets/savedSecretCatalogRead';
+import { ProfileCatalogUnavailableError } from '@/settings/profiles/readProfilesFromAccountSettings';
 import { performance } from 'node:perf_hooks';
 import { logger } from '@/utils/logger';
 
@@ -45,7 +46,7 @@ export type ProjectAgentLaunchPreparationInput = Readonly<{
 }>;
 
 export type ProjectAgentLaunchPreparation = Readonly<{ kind: 'notAssociated' }>
-    | Readonly<{ kind: 'refused'; code: string }>
+    | Readonly<{ kind: 'refused'; code: string; retryable?: true }>
     | Readonly<{ kind: 'prepared'; preparation: ProjectSetupPreparationInput;
         outcome: Exclude<ProjectSetupPreparationOutcome, { kind: 'refused' }> }>;
 
@@ -127,8 +128,9 @@ export async function prepareProjectAgentLaunch(input: ProjectAgentLaunchPrepara
         };
         return await (input.withProjectWorkspaceSource?.(association.workspace, prepare) ?? prepare());
     } catch (error) {
-        return { kind: 'refused', code: input.signal?.aborted ? 'cancelled'
-            : error instanceof SavedSecretOperationAdmissionError ? 'project_environment_binding_unavailable'
+        if (input.signal?.aborted) return { kind: 'refused', code: 'cancelled' };
+        if (error instanceof ProfileCatalogUnavailableError) return { kind: 'refused', code: error.code, retryable: true };
+        return { kind: 'refused', code: error instanceof SavedSecretOperationAdmissionError ? 'project_environment_binding_unavailable'
             : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'project_workspace_unavailable' };
     }
 }

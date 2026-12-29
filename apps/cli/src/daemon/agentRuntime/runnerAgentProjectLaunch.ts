@@ -284,10 +284,12 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
                             signal, snapshot.profileCatalog, operationContext);
                         await assertCurrent();
                         const profile = profiles.visibleProfiles.find(profile => profile.id === selected.profileId && profile.enabled !== false);
-                        if (!profile) return unavailable('profile_catalog_unavailable');
-                        inheritedBindings = resolveEffectiveLaunchProfileSecretBindings({ profile,
-                            accountSettings: readProfileSettingsFromAccountSnapshot(operationContext.readSnapshot() ?? snapshot) ?? {},
-                            ...(selected.secretReferenceOverlay ? { secretReferenceOverlay: selected.secretReferenceOverlay } : {}) });
+                        // A ready catalog can omit the retained Session's Preset. It then contributes no Project defaults.
+                        if (profile) {
+                            inheritedBindings = resolveEffectiveLaunchProfileSecretBindings({ profile,
+                                accountSettings: readProfileSettingsFromAccountSnapshot(operationContext.readSnapshot() ?? snapshot) ?? {},
+                                ...(selected.secretReferenceOverlay ? { secretReferenceOverlay: selected.secretReferenceOverlay } : {}) });
+                        }
                     }
                     const bindings = selectProjectRequesterSecretBindings({ v: 1,
                         bindings: mergeProjectLaunchLayers(projectBindings?.bindings, inheritedBindings),
