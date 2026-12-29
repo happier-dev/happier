@@ -125,7 +125,7 @@ export function CrewEditor(props: CrewEditorProps) {
         ? findCrewRosterIssuesV1(crew.members, crew.lead?.rowId).filter(issue => issue.path[1] === 'parentRowId')
         : [], [creating, crew.members, crew.lead?.rowId]);
     // Without the Home nothing can be saved, so the page stays readable and says so once.
-    const { offline, since: offlineSince } = useMemoryOffline(props.scope?.serverId ?? '');
+    const { offline, since: offlineSince, notice: offlineNotice } = useMemoryOffline(props.scope?.serverId ?? '');
     const viewOnly = !creating && !hasResourceAccessLevelV1(saved.access, 'edit');
     const editable = !offline && !viewOnly;
     const [selectedOwner, setOwner] = React.useState(props.initialOwner);
@@ -402,8 +402,8 @@ export function CrewEditor(props: CrewEditorProps) {
             actions={share} start={start} menu={menu} onClose={props.onClose} owner={owner} />}
         {creating && props.scope && !props.initial.storeCopy && !defaultSubagents ? <ArtifactCreateOwnerField testID="crew.owner"
             serverId={props.scope.serverId} owner={owner} onChange={setOwner} disabled={!editable || Boolean(savedDestination) || (props.readSavedDestination !== undefined && model.pending === 'identity')} /> : null}
-        {offline ? <SurfaceFreshnessLine testID="crew.offline" glyph="cloud-slash" asOf={offlineSince}
-            reason={t('memoryContext.memory.offlineHeld')} /> : null}
+        {offlineNotice ? <SurfaceFreshnessLine testID="crew.offline" glyph="cloud-slash" asOf={offlineSince}
+            reason={t(offlineNotice)} /> : null}
         <View style={styles.notice}>
             <CrewSaveNotice model={model} location="identity" testID="crew.identity.failure" />
             <CrewSaveNotice model={model} location="lead" testID="crew.lead.failure" />

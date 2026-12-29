@@ -476,13 +476,16 @@ it('chooses a row\u2019s setup in the shared picker: search, a chip for each kin
     expect(f.find('crew.row.build.setup.custom')).toBeTruthy();
 });
 
-it('keeps the crew readable, says it is offline, and takes edits again when the Home is back', async () => {
+it.each([
+    [null, 'memoryContext.memory.offlineHeld'],
+    ['server_restarting', 'homeGovernance.runtime.waitingForHome'],
+] as const)('keeps the crew readable during a Home interruption (%s) and takes edits again when the Home is back', async (reason, noticeKey) => {
     const f = await openCrew();
     await f.openRow('build');
     await f.type('crew.name', 'Delivery team');
     // The realtime store's own connectivity write, as the endpoint supervisor reports it.
-    const connect = (status: 'offline' | 'online') => act(async () => storage.getState().setEndpointConnectivity({
-        status, reason: null, attempt: 1, nextRetryAt: null, lastConnectedAt: 1_000, lastDisconnectedAt: 2_000, lastErrorMessage: null,
+    const connect = (status: 'offline' | 'connecting' | 'online') => act(async () => storage.getState().setEndpointConnectivity({
+        status, reason: status === 'online' ? null : reason, attempt: 1, nextRetryAt: null, lastConnectedAt: 1_000, lastDisconnectedAt: 2_000, lastErrorMessage: null,
     }));
     onTestFinished(() => storage.getState().resetEndpointConnectivity());
 
@@ -491,11 +494,18 @@ it('keeps the crew readable, says it is offline, and takes edits again when the 
         await connect('offline');
         expect(f.find('crew.offline')).toBeTruthy();
     });
+    expect(f.text()).toContain(t(noticeKey));
     expect(f.find('crew.row.build')).toBeTruthy();
     expect(f.find('crew.name')).toBeFalsy();
     expect(f.find('crew.row.build.setup.trigger')).toBeFalsy();
     expect(f.find('crew.start')?.props.disabled).toBe(true);
     expect(f.crewWrites()).toBe(0);
+
+    if (reason === 'server_restarting') {
+        await connect('connecting');
+        expect(f.text()).toContain(t(noticeKey));
+        expect(f.find('crew.name')).toBeFalsy();
+    }
 
     await connect('online');
     await vi.waitFor(() => expect(f.find('crew.name')?.props.value).toBe('Delivery team'));

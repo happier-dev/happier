@@ -763,7 +763,7 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
         );
   const leading = (
     <>
-      <MemoryDocumentNotices testID={testID} offline={connection.offline} since={connection.since}
+      <MemoryDocumentNotices testID={testID} connection={connection}
         source={source} notice={notice}
         onReviewConflict={conflictTarget ? () => showArtifactHistorySheet({
           commandBridge,

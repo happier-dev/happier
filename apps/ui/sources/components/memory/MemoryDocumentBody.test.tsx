@@ -1022,7 +1022,10 @@ it('keeps an honest error with Retry when the chosen Memory Machine fails to ans
   await screen.unmount();
 });
 
-it('says it is offline once and keeps the retained facts, instead of an error with Retry on the counts', async () => {
+it.each([
+  [null, 'memoryContext.memory.offlineHeld'],
+  ['server_restarting', 'homeGovernance.runtime.waitingForHome'],
+] as const)('shows the Home interruption (%s) once and keeps the retained facts', async (reason, noticeKey) => {
   const ref = await seedDocument({
     v: 1,
     index: [fact('one', 'One')],
@@ -1035,7 +1038,7 @@ it('says it is offline once and keeps the retained facts, instead of an error wi
   await act(async () =>
     storage.getState().setEndpointConnectivity({
       status: 'offline',
-      reason: null,
+      reason,
       attempt: 1,
       nextRetryAt: null,
       lastConnectedAt: Date.UTC(2026, 9, 28, 10, 40),
@@ -1046,7 +1049,7 @@ it('says it is offline once and keeps the retained facts, instead of an error wi
   await settled(() =>
     expect(screen.findByTestId('memory.offline')).toBeTruthy(),
   );
-  expect(screen.getTextContent()).toContain('memoryContext.memory.offlineHeld');
+  expect(screen.getTextContent()).toContain(noticeKey);
   expect(screen.getTextContent()).toContain('One');
   // Retained rows keep full strength: the one offline line carries the state (SurfaceFreshnessLine: rows never dim).
   const slot = factSlot(screen, 'one');
