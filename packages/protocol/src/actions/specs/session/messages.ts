@@ -191,7 +191,9 @@ export const SessionSendMessageInputSchema = lazyZodSchema(() => z.union([
   SessionSendSubagentCommandInputSchema,
 ]));
 const sessionSendMessageToolInputSchema = lazyZodSchema(() => z.union([
-  z.omit(SessionSendUserTextInputFieldsSchema, { messageMeta: true, homePictureUploadIds: true }).check(z.superRefine(requireSessionInputContent), z.superRefine(validateSessionSendProviderSelection)),
+  z.omit(SessionSendUserTextInputFieldsSchema, {
+    messageMeta: true, homePictureUploadIds: true, attachments: true,
+  }).check(z.superRefine(requireSessionInputContent), z.superRefine(validateSessionSendProviderSelection)),
   SessionSendSubagentLaunchPluginInputV1Schema,
   SessionSendSubagentCommandInputSchema,
 ]));

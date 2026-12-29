@@ -1,9 +1,11 @@
 import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SUPPORTER_GITHUB_LINK_ACTION_ID_V1 } from './actionIds.js';
 import { isAppInvocationOnlyActionId } from './pluginActionSurface.js';
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
+import Ajv from 'ajv';
 import Ajv2020 from 'ajv/dist/2020.js';
 import { SessionSpawnNewInputV2Schema as preObservationSpawnInput } from '../sessions/creation/testFixtures/sessionSpawnInputBeforeCommitObservation.js';
 import { z } from 'zod/mini';
+import { buildComposerExpressionAttachmentV1 } from '../runtime/input/composerAttachmentV1.js';
 
 import * as protocol from '../index.js';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '../rpc/index.js';
@@ -53,6 +55,22 @@ import {
   type ActionId,
   type RuntimeActionIdV1,
 } from './actionIds.js';
+
+it('advertises only the attachment form an in-Session caller can send', () => {
+  const id = SESSION_MESSAGE_SEND_ACTION_ID_V1;
+  const definition = getActionDefinitionForCatalogSurface({ id, surface: 'agent' });
+  if (!definition?.inputSchema) throw new Error('Missing in-Session send tool');
+  const accepts = new Ajv({ strict: false }).compile(definition.inputSchema);
+  const send = { sessionId: 'target-session', message: 'Look at this' };
+  const expression = buildComposerExpressionAttachmentV1({
+    kind: 'pack_asset', packId: 'face-pack', assetId: 'wave', version: '1', label: 'Wave',
+  }, 'wave-1', 'Custom emoji', 'emoji');
+  expect(accepts({ ...send, structuredInput: { v: 1, composerAttachments: [expression] } })).toBe(true);
+  expect(accepts({ ...send, attachments: [{
+    attachmentLocalId: 'entry',
+    value: { key: 'entry:42', value: { entryId: '42' }, presentation: { label: 'Entry 42' } },
+  }] })).toBe(false);
+});
 
 describe('inline Voice tool schema', () => {
   const point = { x: 120, y: 430 };
