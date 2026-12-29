@@ -515,19 +515,15 @@ export async function startPluginDevelopmentSourceObserver(input: Readonly<{
         }
       }
       await reconcileWatches(observation);
-      if (observation.ok && observation.request.changedPaths?.length === 0) {
-        return;
-      }
       // A refresh already in flight when the handle is stopped must not deliver:
       // the caller has released the observer and no longer owns the consequences
       // of a change request raised on its behalf.
       if (stopped) return;
       delivery = input.onObservation(observation);
       const deliveryResult = await delivery;
-      if (observation.ok && nextObservedFileSignatures && nextDependencyInputSignatures) {
-        attemptedFileSignatures = nextObservedFileSignatures;
-        attemptedDependencySignatures = nextDependencyInputSignatures;
-      }
+      // Invalid source clears the attempted baseline so a revert can settle the failure.
+      attemptedFileSignatures = nextObservedFileSignatures;
+      attemptedDependencySignatures = nextDependencyInputSignatures;
       if (
         observation.ok
         && deliveryResult === 'adopted'

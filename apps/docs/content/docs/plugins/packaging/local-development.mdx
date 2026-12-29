@@ -117,7 +117,9 @@ JSON output: `observing`, `preparing_dependencies`, `compiling`, `validating`,
 `active`, `retained_incumbent`, or `unavailable`. `active` means the slot has a
 current process-local occurrence; it does not claim that a client mounted and
 rendered a surface. `retained_incumbent` means the newest candidate failed or
-became stale while the prior in-process occurrence remains usable.
+became stale while the prior in-process occurrence remains usable. Reverting a
+failed edit to the last active source triggers validation and clears that error
+when validation succeeds.
 
 In unreleased 0.3 development source, reload follows the same startup activation
 rules as cold start. Demand-only Agents stay dormant, and their runtimes are

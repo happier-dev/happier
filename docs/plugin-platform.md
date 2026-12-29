@@ -15853,6 +15853,8 @@ and remembers the last attempted input signatures separately from the adopted
 baseline. A retained or failed candidate therefore waits for a real input edit
 or an explicit reload, while its unadopted dependency changes remain part of the
 next candidate. Preparation output events cannot replay an unchanged candidate.
+Reverting a failed edit to the adopted bytes submits a recovery observation
+with no changed paths, so the daemon can settle the error.
 
 The in-development GitHub local-workflow path declares installed act through
 the existing system-tools service. Safe inspection uses the admitted executable

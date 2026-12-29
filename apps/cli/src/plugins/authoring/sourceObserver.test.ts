@@ -559,6 +559,65 @@ describe('plugin development source observation', () => {
     }
   });
 
+  it.each(['invalid manifest', 'retained candidate'] as const)('observes a revert after %s', async (failure) => {
+    vi.useFakeTimers();
+    const projectRoot = await mkdtemp(join(tmpdir(), 'happier-plugin-source-revert-'));
+    let handle: Awaited<ReturnType<typeof startPluginDevelopmentSourceObserver>> | undefined;
+    try {
+      await writeProject(projectRoot);
+      const root = await realpath(projectRoot);
+      const manifestPath = join(root, '.happier-plugin', 'plugin.json');
+      await rename(join(root, 'src', 'index.ts'), join(root, 'src', 'plugin.ts'));
+      const original = (await readFile(manifestPath, 'utf8')).replace('./src/index.ts', './src/plugin.ts');
+      await writeFile(manifestPath, original);
+      let notify!: (changedPath: string) => void;
+      let reconciliations = 0;
+      const outcomes: string[] = [];
+      handle = await startPluginDevelopmentSourceObserver({
+        projectRoot,
+        debounceMs: 10,
+        startWatchingDirectory(directory, onChange) {
+          if (directory === root) notify = onChange;
+          return {
+            get ready() {
+              if (directory === root) reconciliations += 1;
+              return Promise.resolve();
+            },
+            stop() {},
+          };
+        },
+        onObservation(observation) {
+          const outcome = !observation.ok ? 'invalid manifest'
+            : observation.request.changedPaths?.length ? 'retained candidate' : 'active';
+          outcomes.push(outcome);
+          return outcome === 'active' ? 'adopted' : 'retained';
+        },
+      });
+      const save = async (contents: string) => {
+        await writeFile(manifestPath, contents);
+        notify(manifestPath);
+        await vi.advanceTimersByTimeAsync(10);
+      };
+
+      expect(outcomes).toEqual(['active']);
+      await save(failure === 'invalid manifest' ? '{' : original + '\n');
+      await vi.waitFor(() => expect(outcomes).toEqual(['active', failure]));
+
+      const beforeRevert = reconciliations;
+      await save(original);
+      await vi.waitFor(() => expect(reconciliations).toBeGreaterThan(beforeRevert));
+      expect(outcomes).toEqual(['active', failure, 'active']);
+
+      const beforeIdenticalSave = reconciliations;
+      await save(original);
+      await vi.waitFor(() => expect(reconciliations).toBeGreaterThan(beforeIdenticalSave));
+      expect(outcomes).toEqual(['active', failure, 'active']);
+    } finally {
+      await handle?.stop();
+      await rm(projectRoot, { recursive: true, force: true });
+    }
+  });
+
   it.each(['adopted', 'retained'] as const)('does not resubmit unchanged inputs after preparation writes (%s)', async (delivery) => {
     const projectRoot = await mkdtemp(join(tmpdir(), 'happier-plugin-preparation-feedback-'));
     let releasePreparation!: () => void;
