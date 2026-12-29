@@ -1,3 +1,4 @@
+import { startOfNextLocalDayMs } from '@/utils/time/localDay';
 import * as React from 'react';
 import { useCollapsedGroupKeys } from '@/sync/domains/state/disclosureUiState';
 import { buildSessionListCollapseKey, readSessionListCollapsedGroups } from '@/sync/domains/session/listing/sessionListCollapseState';
@@ -222,6 +223,8 @@ type RetainedVisibleSessionListProjection = Readonly<{
     inputs: VisibleSessionListProjectionInputs;
     collapseContextKey: string | undefined;
     validUntilMs: number | null;
+    rowAndReminderDeadlineMs: number | null;
+    dateHeadingDeadlineMs: number | null;
     hasHiddenInactiveSessions: boolean;
     filterResult: EntityListFilterResultV1;
     conditionValueCounts?: VisibleSessionListProjection['conditionValueCounts'];
@@ -1270,14 +1273,14 @@ export function useVisibleSessionListViewState(
                 cachedProjection?.filterMatchedEntityIds);
             const filterAttentionSupplementEntityIds = retainEntityIds(projection?.attentionSupplementEntityIds ?? EMPTY_FILTER_ENTITY_IDS,
                 cachedProjection?.filterAttentionSupplementEntityIds);
-            let nextAtMs = visibleSessionListIndex
+            let rowAndReminderDeadlineMs = visibleSessionListIndex
                 ? resolveNextSessionAttentionReminderWakeAtMs(sessionAttentionStandingPolicy, runtimeNowMs) : null;
             if (
                 rowChange
                 && visibleSessionListIndex === previousIndex
                 && visibleSessionListIndex
                 && cachedProjection
-                && cachedProjection.validUntilMs === null
+                && cachedProjection.rowAndReminderDeadlineMs === null
                 && cachedProjection.inputs.sessionAttentionStandingPolicy === sessionAttentionStandingPolicy
             ) {
                 const bySessionId = readSessionItemsBySessionId(visibleSessionListIndex);
@@ -1289,7 +1292,8 @@ export function useVisibleSessionListViewState(
                         const row = readSessionListRowForServerId(sessionRowStateByServerId, item.serverId, item.sessionId, resolveScopeId);
                         if (!row) continue;
                         const expiresAtMs = readSessionListRowNextFreshnessAtMs(row, runtimeNowMs);
-                        if (expiresAtMs !== null) nextAtMs = nextAtMs === null ? expiresAtMs : Math.min(nextAtMs, expiresAtMs);
+                        if (expiresAtMs !== null) rowAndReminderDeadlineMs = rowAndReminderDeadlineMs === null
+                            ? expiresAtMs : Math.min(rowAndReminderDeadlineMs, expiresAtMs);
                     }
                 }
             } else {
@@ -1298,9 +1302,22 @@ export function useVisibleSessionListViewState(
                     const row = readSessionListRowForServerId(sessionRowStateByServerId, item.serverId, item.sessionId, resolveScopeId);
                     if (!row) continue;
                     const expiresAtMs = readSessionListRowNextFreshnessAtMs(row, runtimeNowMs);
-                    if (expiresAtMs !== null) nextAtMs = nextAtMs === null ? expiresAtMs : Math.min(nextAtMs, expiresAtMs);
+                    if (expiresAtMs !== null) rowAndReminderDeadlineMs = rowAndReminderDeadlineMs === null
+                        ? expiresAtMs : Math.min(rowAndReminderDeadlineMs, expiresAtMs);
                 }
             }
+            let dateHeadingDeadlineMs: number | null = null;
+            if (sessionListLayoutChoice === 'recent_activity') {
+                const reuseDateDeadline = cachedValid && cachedProjection && visibleSessionListIndex === previousIndex
+                    && cachedProjection.inputs.sessionListLayoutChoice === sessionListLayoutChoice;
+                dateHeadingDeadlineMs = reuseDateDeadline
+                    ? cachedProjection.dateHeadingDeadlineMs
+                    : visibleSessionListIndex?.some(item => item.type === 'header' && item.headerKind === 'date')
+                        ? startOfNextLocalDayMs(runtimeNowMs) : null;
+            }
+            const nextAtMs = rowAndReminderDeadlineMs === null ? dateHeadingDeadlineMs
+                : dateHeadingDeadlineMs === null ? rowAndReminderDeadlineMs
+                    : Math.min(rowAndReminderDeadlineMs, dateHeadingDeadlineMs);
             let hasHiddenInactiveSessions = false;
             if (source && hideInactiveSessions && countSessionItems(visibleSessionListIndex) === 0) {
                 // A strict query can omit rows before local filters run. Restore only rows
@@ -1330,6 +1347,8 @@ export function useVisibleSessionListViewState(
                     inputs,
                     collapseContextKey: options.collapseContextKey,
                     validUntilMs: nextAtMs,
+                    rowAndReminderDeadlineMs,
+                    dateHeadingDeadlineMs,
                     hasHiddenInactiveSessions,
                     filterResult,
                     conditionValueCounts: projection.conditionValueCounts,

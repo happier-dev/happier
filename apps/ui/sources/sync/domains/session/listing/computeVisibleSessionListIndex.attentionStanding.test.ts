@@ -35,7 +35,11 @@ function makeInactiveReadRow(id: string): SessionListRenderableSession {
     };
 }
 
-function computeWithStanding(standingPolicy: SessionAttentionStandingPolicy): ReadonlyArray<SessionListIndexItem> | null {
+function computeWithStanding(
+    standingPolicy: SessionAttentionStandingPolicy,
+    previousPresentedIndex?: ReadonlyArray<SessionListIndexItem> | null,
+    attentionInteractionHeld = false,
+): ReadonlyArray<SessionListIndexItem> | null {
     const source: SessionListIndexItem[] = [
         { type: 'header', headerKind: 'project', title: 'Repo', serverId: 'server-a', groupKey: GROUP_KEY },
         { type: 'session', sessionId: 'kept', serverId: 'server-a', section: 'inactive', groupKey: GROUP_KEY, groupKind: 'project' },
@@ -47,6 +51,8 @@ function computeWithStanding(standingPolicy: SessionAttentionStandingPolicy): Re
         pinnedSessionKeysV1: [],
         sessionListGroupOrderV1: {},
         attentionPlacement: { mode: 'global', standingPolicy },
+        previousPresentedIndex,
+        attentionInteractionHeld,
         presentation: { enabled: false, presentation: 'grouped' },
         nowMs: NOW_MS,
     });
@@ -105,6 +111,17 @@ describe('computeVisibleSessionListIndex attention standing under hide-inactive'
 
         expect(result?.map((item) => (item.type === 'session' ? `s:${item.sessionId}` : item.type === 'header' ? `h:${item.headerKind}` : `r:${item.runId}`)))
             .toEqual(['h:attention', 's:kept']);
+    });
+
+    it('drops the hold exemption on release while keeping explicitly kept rows visible', () => {
+        const keptKey = buildSessionOrganizationSessionKey('server-a', 'kept');
+        const explicitlyKept = { defaultStanding: true, overridesBySessionKey: { [keptKey]: true } };
+        const accountDefault = { defaultStanding: true, overridesBySessionKey: {} };
+        const previous = computeWithStanding(explicitlyKept);
+        const held = computeWithStanding(accountDefault, previous, true);
+        expect(held?.some((item) => item.type === 'session')).toBe(true);
+        expect(computeWithStanding(accountDefault, held)).toEqual(computeWithStanding(accountDefault));
+        expect(computeWithStanding(explicitlyKept, held)).toEqual(previous);
     });
 
     it('hides an inactive session that stands only by the account default', () => {

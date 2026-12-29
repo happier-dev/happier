@@ -1847,14 +1847,15 @@ function admitSupplementalAttention(params: ComputeVisibleSessionListIndexParams
         else if (membership.followedLeads?.has(pairKey)) ordinaryKeys.add(key);
     }
     const supplementalKeys = new Set<string>();
-    for (const key of params.supplementalNeedsYouSessionKeys ?? []) {
-        if (sourceKeys.has(key) && !ordinaryKeys.has(key)) supplementalKeys.add(key);
-    }
-    if (params.attentionInteractionHeld) {
-        for (const item of params.previousPresentedIndex ?? []) {
+    if (params.sessionListAttentionPlacementV1 === 'inPlace' && params.attentionInteractionHeld && params.previousPresentedIndex) {
+        for (const item of params.previousPresentedIndex) {
             if (item.type !== 'session' || item.supplementalAttention !== true) continue;
             const key = normalizeSessionListKeyParts(item.serverId, item.sessionId, item.keyParts).sessionKey;
             if (key && sourceKeys.has(key)) supplementalKeys.add(key);
+        }
+    } else {
+        for (const key of params.supplementalNeedsYouSessionKeys ?? []) {
+            if (sourceKeys.has(key) && !ordinaryKeys.has(key)) supplementalKeys.add(key);
         }
     }
     // Filter before nesting: an outside shortcut cannot bring quiet relatives or
@@ -2016,7 +2017,8 @@ function readVisibleSessionListRowFacts(
         status, isSessionAwarenessContentReadableV1(facts.awareness.encryption ?? 'unknown'),
         ...readSessionListRowPlacementFacts({ session: row,
             sessionKey: normalizeSessionListKeyParts(item.serverId, item.sessionId, item.keyParts).sessionKey ?? '',
-            standingPolicy: params.attentionPlacement?.standingPolicy, nowMs }),
+            standingPolicy: params.attentionPlacement?.standingPolicy, nowMs,
+            backgroundWorkAttentionMode: params.backgroundWorkAttentionMode }),
         ordering.updated.bucket, ordering.updated.createdAtSecondary, ordering.createdAt, readSessionListMeaningfulActivityAt(row),
         row.active === true, row.keepVisibleWhenInactive === true, row.archivedAt != null, row.archiving === true,
         row.metadata == null, row.origin?.kind ?? null, row.origin?.kind === 'run_step' ? row.origin.runId ?? null : null,

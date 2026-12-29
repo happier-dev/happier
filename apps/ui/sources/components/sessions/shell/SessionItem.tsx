@@ -60,7 +60,10 @@ import { SessionBotRowHoverCard, type SessionBotRowHoverFacts } from '@/componen
 import { useEntityComposerMention } from '@/components/ui/treeDragDrop/useEntityComposerMention';
 import { useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { t } from '@/text';
-import { hasSessionListUnreadAttention } from '@/sync/domains/session/listing/sessionListBackgroundWorkAttention';
+import {
+    hasSessionListUnreadAttention,
+    resolveSessionListBackgroundWorkAttention,
+} from '@/sync/domains/session/listing/sessionListBackgroundWorkAttention';
 import { Session } from '@/sync/domains/state/storageTypes';
 import { isSessionContentUnsettled } from '@/sync/domains/session/encryptedContentAvailability';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
@@ -1406,6 +1409,15 @@ const SessionItemContent = React.memo(
                 ? createCollectionSessionRequestRef({ serverId, sessionId: resolvedSession.id }, workFacts.currentRequestRef)
                 : null,
         });
+        const backgroundWorkAttentionMode = useSetting('sessionListBackgroundWorkAttentionModeV1');
+        const backgroundWorkAttention = actionMenuSurface === 'rowMenu' && workStatus.state === 'background_active'
+            ? resolveSessionListBackgroundWorkAttention({
+                backgroundActive: rowHasBackgroundWork,
+                hasUnreadMessages: rowHasUnreadAttention,
+                mode: backgroundWorkAttentionMode,
+            })
+            : null;
+        const showBackgroundUnreadStatus = backgroundWorkAttention?.attentionState === 'unread';
         const rowAttentionState = workStatus.state;
         const attentionIndicatorAnimationEnabled = rowAttentionAnimationEnabled && sessionStatus.isPulsing === true;
         const standingExplanation = attentionStanding === true && workStatus.state === 'waiting' && !workStatus.quietManualStanding
@@ -1503,7 +1515,8 @@ const SessionItemContent = React.memo(
         };
         const actionableStatus = hasRequestControl || isWorkStatusNeedsYou(workStatus);
         const { visible: statusVisible, showWord: showTrailingStatusWord, showMark: showTrailingMark } =
-            projectSessionRowStatus(rowLayout, workStatus, (statusWords ?? rowContext?.statusWords) === true, actionableStatus);
+            projectSessionRowStatus(rowLayout, workStatus,
+                showBackgroundUnreadStatus || (statusWords ?? rowContext?.statusWords) === true, actionableStatus);
         const showTrailingAttentionIndicator = (showTrailingMark && rowStatusMark !== 'none')
             || ((statusVisible || actionableStatus) && showTrailingStatusWord);
         // One status slot (calm ruling 2026-11-01): the row's mark, or its age when the row is calm.
@@ -1514,7 +1527,7 @@ const SessionItemContent = React.memo(
                     testID={`session-list-status-word-${occurrenceTestId}`} variant="meta" numberOfLines={1}
                     style={[styles.trailingStatusWord, workStatusWord ?? styles.statusTextQuiet,
                         themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'session-row', part: 'status', state: rowSurfaceState } : undefined)]}>
-                    {word}
+                    {showBackgroundUnreadStatus ? t('status.unread') : word}
                 </Text>
             )}</WorkStatusRowWord>
         ) : null;

@@ -157,10 +157,11 @@ describe('visible Session list index cost per row write at a thousand Sessions',
         storage.setState({ sessionListRowsByServerId: { ...seeded.sessionListRowsByServerId, [serverId]: countLookups(Object.fromEntries(
             Object.entries(seeded.sessionListRowsByServerId[serverId]!).map(([id, row]) => [id, countRow(row)]))) } });
 
-        const hook = await renderHook(() => useVisibleSessionListViewState('all'));
+        const hook = await renderHook(() => useVisibleSessionListViewState('all', { layout: 'recent_activity' }));
         await flushHookEffects();
         const first = hook.getCurrent().visibleSessionListIndex;
         expect(sessionIds(first)).toHaveLength(SESSIONS);
+        expect(first?.some(item => item.type === 'header' && item.headerKind === 'date')).toBe(true);
 
         const reset = () => { rowLookups = 0; derived.clear(); };
         // The canonical row writer's publication for one changed row whose list placement is unchanged
@@ -189,6 +190,7 @@ describe('visible Session list index cost per row write at a thousand Sessions',
             // A listed row's content changes (a new seq), its placement does not.
             await writeRowInPlace({ ...storage.getState().sessions['scale-500']!, seq: 2 });
             expect([...derived]).toEqual(['scale-500']);
+            expect(rowLookups).toBeLessThan(10);
             expect(hook.getCurrent().visibleSessionListIndex).toBe(first);
 
             // A listed row moves to the top: the canonical writer rebuilds the store index.

@@ -151,6 +151,7 @@ async function renderRow(input: Readonly<{
     id: string;
     density: 'default' | 'minimal';
     secondaryLineMode: 'status' | 'path';
+    statusWords?: boolean;
 }>) {
     const { getSessionStatus } = await import('@/utils/sessions/sessionUtils');
     const session = createRowSession({ ...input.testCase.session,
@@ -174,6 +175,7 @@ async function renderRow(input: Readonly<{
         <SessionItem
             session={session}
             rowViewModel={rowViewModel}
+            statusWords={input.statusWords}
             compact={input.density === 'minimal'}
             compactMinimal={input.density === 'minimal'}
         />,
@@ -498,8 +500,14 @@ describe('SessionItem outer row accessible semantics', () => {
                     runtimeActivityState: 'active', runtimeActivityActiveCount: 1,
                     runtimeActivityObservedAt: NOW_MS, runtimeActivityRevision: 1,
                 }, hasUnreadMessages: true, spoken: null },
-                id, density, secondaryLineMode: 'status',
+                id, density, secondaryLineMode: 'status', statusWords: true,
             });
+            const word = screen.findByTestId(`session-list-status-word-${id}`)?.props.children;
+            if (mode === 'keepWorking') {
+                expect(typeof word).toBe('string');
+                expect(word).not.toBe('Unread');
+            }
+            else expect(word).toBe('Unread');
             const row = readOuterRow(screen, id);
             expect(String(row.props.accessibilityLabel)).toContain('Unread');
             expect(String(row.props.accessibilityLabel)).toMatch(/background/i);
@@ -508,6 +516,26 @@ describe('SessionItem outer row accessible semantics', () => {
             const suffix = 'trailing';
             expect(screen.findByTestId(`session-row-attention-indicator-spinner-${id}-${suffix}`)).toBeTruthy();
             expect(screen.findByTestId(`session-row-unread-indicator-${id}-${suffix}`)).toBeNull();
+            standardCleanup();
+        }
+    });
+
+    it('shows Unread in Working when status words are off and the person chose unread status', async () => {
+        for (const mode of ['keepWorking', 'keepWorkingUnread'] as const) {
+            rowPreferences.backgroundWorkAttentionMode = mode;
+            const id = `background-unread-default-${mode}`;
+            const { screen } = await renderRow({
+                testCase: { label: 'background unread', session: {
+                    latestTurnStatus: 'completed', latestTurnStatusObservedAt: NOW_MS,
+                    runtimeActivityState: 'active', runtimeActivityActiveCount: 1,
+                    runtimeActivityObservedAt: NOW_MS, runtimeActivityRevision: 1,
+                }, hasUnreadMessages: true, spoken: null },
+                id, density: 'default', secondaryLineMode: 'status',
+            });
+            const word = screen.findByTestId(`session-list-status-word-${id}`);
+            if (mode === 'keepWorking') expect(word).toBeNull();
+            else expect(word?.props.children).toBe(en.status.unread);
+            expect(readOuterRow(screen, id).props.accessibilityState.busy).toBe(true);
             standardCleanup();
         }
     });

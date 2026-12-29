@@ -382,6 +382,9 @@ describe('canonical Needs-you admission', () => {
             latestTurnStatus: 'completed',
             latestTurnStatusObservedAt: nowMs - 10_000,
             latestReadyEventAt: nowMs - 10_000,
+            viewer: createSessionViewerFixture({
+                attention: { needsAttention: true, reasons: ['ready_after_read'], primary: 'ready_after_read', presentation: 'full' },
+            }),
             seq: 9,
             lastViewedSessionSeq: 4,
             meaningfulActivityAt: nowMs - 10_500,
@@ -394,11 +397,12 @@ describe('canonical Needs-you admission', () => {
         for (const backgroundWorkAttentionMode of ['keepWorking', 'keepWorkingUnread', 'showUnread'] as const) {
             const params = { source, options: { mode: 'global' as const }, nowMs, resolveSessionRow: () => row, backgroundWorkAttentionMode };
             const attention = buildSessionListAttentionPlacement(params);
-            expect(attention).toBeNull();
-            expect(buildSessionListWorkingPlacement(params)?.promotedCount ?? 0).toBe(1);
+            const movesUnread = backgroundWorkAttentionMode === 'showUnread';
+            expect(attention?.promotedCount ?? 0).toBe(movesUnread ? 1 : 0);
+            expect(buildSessionListWorkingPlacement(params)?.promotedCount ?? 0).toBe(movesUnread ? 0 : 1);
         }
 
-        const read = { ...row, lastViewedSessionSeq: 9 };
+        const read = { ...row, lastViewedSessionSeq: 9, viewer: createSessionViewerFixture() };
         expect(buildSessionListAttentionPlacement({
             source, options: { mode: 'global' }, nowMs, resolveSessionRow: () => read,
         })).toBeNull();
@@ -444,8 +448,9 @@ describe('canonical Needs-you admission', () => {
         for (const backgroundWorkAttentionMode of ['keepWorking', 'keepWorkingUnread', 'showUnread'] as const) {
             const params = { source, options: { mode: 'global' as const }, nowMs, resolveSessionRow: () => row(true), backgroundWorkAttentionMode };
             const attention = buildSessionListAttentionPlacement(params);
-            expect(attention).toBeNull();
-            expect(buildSessionListWorkingPlacement(params)?.promotedCount ?? 0).toBe(1);
+            const movesUnread = backgroundWorkAttentionMode === 'showUnread';
+            expect(attention?.promotedCount ?? 0).toBe(movesUnread ? 1 : 0);
+            expect(buildSessionListWorkingPlacement(params)?.promotedCount ?? 0).toBe(movesUnread ? 0 : 1);
         }
         expect(buildSessionListAttentionPlacement({
             source, options: { mode: 'global' }, nowMs, resolveSessionRow: () => row(false),
