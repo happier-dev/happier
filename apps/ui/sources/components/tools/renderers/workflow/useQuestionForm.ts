@@ -36,6 +36,7 @@ type PresentedCopy = Readonly<{ identity: object; presentation: QuestionPresenta
 
 function createQuestionForm() {
     let state = emptyForm;
+    let retainers = 0;
     const editors: Partial<Record<QuestionFormPurpose, PresentedCopy>> = {};
     const copies = new Set<PresentedCopy>();
     const listeners = new Set<() => void>();
@@ -51,7 +52,14 @@ function createQuestionForm() {
         if (editor !== previous) notify();
     };
     return {
-        hasReaders: () => copies.size > 0,
+        hasReaders: () => copies.size > 0 || retainers > 0,
+        retain(onEmpty: () => void) {
+            retainers += 1;
+            return () => {
+                retainers -= 1;
+                if (retainers === 0) onEmpty();
+            };
+        },
         getState: () => state,
         getEditor: (purpose: QuestionFormPurpose) => editors[purpose],
         isHeld: () => state.busy || (!state.outcome && (state.selections.size + state.freeformAnswers.size + state.notes.size > 0)),
@@ -107,6 +115,32 @@ subscribeHomeCredentialMutations(event => {
 
 export type QuestionFormRequest = Readonly<{ id: string; turnId?: string; createdAt: number | null }>;
 
+function acquireQuestionForm(scope: ServerAccountScope, sessionId: string, request: QuestionFormRequest) {
+    const { serverId } = scope;
+    const family = serverAccountScopedResourceKey(scope, sessionId, request.id);
+    const key = questionFormVersion(request);
+    const questionScope = questionScopes.get(family) ?? { serverId, forms: new Map<string, Form>() };
+    questionScopes.set(family, questionScope);
+    const form = questionScope.forms.get(key) ?? createQuestionForm();
+    questionScope.forms.set(key, form);
+    function release() {
+        if (form.hasReaders() || form.isHeld() || form.holdsTellLeadDraft()) return;
+        if (questionScope.forms.get(key) === form) questionScope.forms.delete(key);
+        if (questionScope.forms.size === 0 && questionScopes.get(family) === questionScope) questionScopes.delete(family);
+    }
+    return { form, forms: questionScope.forms, release };
+}
+
+function questionFormVersion(request: QuestionFormRequest): string {
+    return JSON.stringify([request.turnId, request.createdAt]);
+}
+
+export function retainQuestionForm(scope: ServerAccountScope, sessionId: string, request: QuestionFormRequest) {
+    const { form, release } = acquireQuestionForm(scope, sessionId, request);
+    return { getState: form.getState, subscribe: form.subscribe, update: form.update,
+        dispose: form.retain(release) };
+}
+
 function tellLeadDispositionKey(family: string, key: string): string {
     return `question-form/tell-lead/${encodeURIComponent(JSON.stringify([family, key]))}`;
 }
@@ -130,35 +164,34 @@ export function useQuestionForm(
     purpose: QuestionFormPurpose = 'answer',
 ) {
     const family = scope && sessionId && request ? serverAccountScopedResourceKey(scope, sessionId, request.id) : null;
-    const key = request ? JSON.stringify([request.turnId, request.createdAt]) : null;
+    const key = request ? questionFormVersion(request) : null;
     const [localForm] = React.useState(createQuestionForm);
     const [copy] = React.useState(() => ({}));
     const [sharedForm, setSharedForm] = React.useState<{ family: string; key: string; form: Form; previous?: Form }>();
     const presented = useLayoutPresentationActive();
     const serverId = scope?.serverId;
+    const accountId = scope?.accountId;
+    const requestId = request?.id;
+    const turnId = request?.turnId;
+    const createdAt = request?.createdAt;
     React.useLayoutEffect(() => {
-        if (!family || !key || !serverId || !eligible || !presented) return;
-        const questionScope = questionScopes.get(family) ?? { serverId, forms: new Map<string, Form>() };
-        questionScopes.set(family, questionScope);
-        const form = questionScope.forms.get(key) ?? createQuestionForm();
+        if (!family || !key || !serverId || !accountId || !sessionId || !requestId || !eligible || !presented) return;
+        const { form, forms, release } = acquireQuestionForm({ serverId, accountId }, sessionId,
+            { id: requestId, turnId, createdAt: createdAt ?? null });
         let previous: Form | undefined;
         if (purpose === 'tellLead') {
             if (!form.getState().tellLead && getPersistenceStorage().getBoolean(tellLeadDispositionKey(family, key))) {
                 form.update(state => ({ ...state, tellLead: { status: 'closed' } }));
             }
         } else {
-            for (const older of questionScope.forms.values()) {
+            for (const older of forms.values()) {
                 if (older === form) break;
                 if (older.isHeld()) previous = older;
             }
         }
-        questionScope.forms.set(key, form);
         setSharedForm({ family, key, form, previous });
-        return form.present({ identity: copy, presentation, purpose }, () => {
-            if (!form.hasReaders() && !form.isHeld() && !form.holdsTellLeadDraft()) questionScope.forms.delete(key);
-            if (questionScope.forms.size === 0 && questionScopes.get(family) === questionScope) questionScopes.delete(family);
-        });
-    }, [copy, eligible, family, key, presentation, presented, purpose, serverId]);
+        return form.present({ identity: copy, presentation, purpose }, release);
+    }, [accountId, copy, createdAt, eligible, family, key, presentation, presented, purpose, requestId, serverId, sessionId, turnId]);
 
     const currentShared = sharedForm?.family === family && sharedForm?.key === key ? sharedForm : undefined;
     const form = currentShared?.form ?? localForm;

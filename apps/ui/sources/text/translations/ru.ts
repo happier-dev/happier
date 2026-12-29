@@ -12798,7 +12798,6 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       otherDescription: "Введите свой ответ",
       otherPlaceholder: "Введите ваш ответ...",
       notePlaceholder: 'Добавьте заметку (необязательно)',
-      notBlocking: 'Не блокирует',
       handledBy: ({ name }: { name: string }) => `${name} занимается этим`,
       handlerOffline: ({ name }: { name: string }) => `${name} не в сети · ждёт вас`,
       handlerStopped: ({ name }: { name: string }) => `${name} остановлен · ждёт вас`,

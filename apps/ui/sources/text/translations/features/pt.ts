@@ -11752,6 +11752,14 @@ const pt: typeof en = {
         updates: ({ count }) => (count === 1 ? '1 novidade' : `${count} novidades`),
     },
     types: { approval: "Aprovações", decision: "Decisões", blocked: "Bloqueadas", alert: "Alertas" },
+    showFirst: { title: 'Mostrar primeiro', holdingUpWork: 'O que está parando o trabalho', oldest: 'Mais antigos', oldestSection: 'Mais antigos primeiro' },
+    question: {
+        continuing: ({ assumption }: { assumption: string }) => `Continuando com ${assumption}`,
+        sent: 'Enviada', waitingForComputer: 'Aguardando o computador', replaced: 'Substituída', notConfirmed: 'Não confirmada', failed: 'Falhou', check: 'Verificar',
+        answer: 'Responder',
+        answerWith: ({ label }: { label: string }) => `Responder: ${label}`,
+        more: ({ count }: { count: number }) => `Mais ${count} na sua caixa de entrada`,
+    },
     days: { today: "Hoje", earlier: "Antes" },
     mentionsEmpty: {
         title: "Nenhuma menção",

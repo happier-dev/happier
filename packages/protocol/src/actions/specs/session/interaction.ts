@@ -554,7 +554,7 @@ function createSessionInteractionActionSpecs() {
   {
     id: 'session.needs_you.raise', approval: { result: 'optional', flow: 'deferred' },
     title: 'Ask the user',
-    description: 'Ask one structured question request in the current session, or withdraw a request you raised.',
+    description: 'Ask one structured question request in the current session, or withdraw a request you raised. For continue mode, give a few words that finish “Continuing with …”, for example “server totals”.',
     sideEffectClass: 'write', changesAccount: false,
     executionPlacement: 'session', agentMachineReach: 'outside',
     safety: 'safe',
@@ -562,7 +562,7 @@ function createSessionInteractionActionSpecs() {
     toolExposure: { agent: 'direct', mcp: 'direct' },
     bindings: { voiceClientToolName: 'raiseNeedsYou', mcpToolName: 'session_needs_you_raise', rpcMethod: 'session.needs_you.raise' },
     surfaces: { ui: false, voice: true, agent: true, mcp: true, cli: true, rpc: true },
-    inputHints: { description: 'Raise a question in the current Session or withdraw a question you raised.', fields: [
+    inputHints: { description: 'Raise a question in the current Session or withdraw a question you raised. For continue mode, give a few words that finish “Continuing with …”, for example “server totals”.', fields: [
       { path: 'sessionId', title: 'Session', widget: 'text' },
       { path: 'mode', title: 'Wait or continue', widget: 'select', options: [
         { value: 'wait', label: 'Wait' }, { value: 'continue', label: 'Continue' },
@@ -572,7 +572,9 @@ function createSessionInteractionActionSpecs() {
       ] },
       { path: 'title', title: 'Title', widget: 'text' },
       { path: 'questions', title: 'Questions', widget: 'json' },
-      { path: 'assumption', title: 'Continue-mode assumption', widget: 'text' },
+      { path: 'assumption', title: 'Continue-mode assumption', widget: 'text', prompt: 'A few words that finish “Continuing with …”, for example “server totals”.' },
+      { path: 'recommendation', title: 'Recommendation', widget: 'text' },
+      { path: 'reason', title: 'Reason', widget: 'text' },
       { path: 'lasting', title: 'Lasting decision', widget: 'boolean' },
       { path: 'requestId', title: 'Request to withdraw', widget: 'text' },
       { path: 'withdraw', title: 'Withdrawal reason', widget: 'text' },

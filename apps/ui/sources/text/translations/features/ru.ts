@@ -11802,6 +11802,14 @@ const ru: typeof en = {
         updates: ({ count }) => `Нового: ${count}`,
     },
     types: { approval: "Подтверждения", decision: "Решения", blocked: "Заблокировано", alert: "Оповещения" },
+    showFirst: { title: 'Показывать сначала', holdingUpWork: 'То, что держит работу', oldest: 'Самые старые', oldestSection: 'Сначала старые' },
+    question: {
+        continuing: ({ assumption }: { assumption: string }) => `Продолжает так: ${assumption}`,
+        sent: 'Отправлено', waitingForComputer: 'Ждём компьютер', replaced: 'Заменено', notConfirmed: 'Не подтверждено', failed: 'Не удалось', check: 'Проверить',
+        answer: 'Ответить',
+        answerWith: ({ label }: { label: string }) => `Ответить: ${label}`,
+        more: ({ count }: { count: number }) => `Ещё ${count} во входящих`,
+    },
     days: { today: "Сегодня", earlier: "Ранее" },
     mentionsEmpty: {
         title: "Нет упоминаний",

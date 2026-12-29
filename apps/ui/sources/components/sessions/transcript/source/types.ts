@@ -7,7 +7,7 @@ import type { ReviewFollowUpEntry } from '@/sync/store/reviewFollowUps';
 import type { MessagesByRefsSelectorOptions } from '@/sync/store/messageSelection';
 import type { ReducerState } from '@happier-dev/session-core/reducer';
 import type { AgentState, Metadata } from '@happier-dev/session-core/state';
-import type { SessionPendingRequestLists } from '@happier-dev/session-core/pending';
+import type { PendingRequestOccurrenceFacts, SessionPendingRequestLists } from '@happier-dev/session-core/pending';
 import type { SessionAwarenessProjectionV1} from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import type { SessionPermissionRespondRpcParamsV1, SessionUserActionResponseRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
@@ -40,7 +40,7 @@ export type SessionTranscriptActions = Readonly<{
     /** 'waiting': the Home keeps the answer until the computer is back; `useWaitingAnswer` shows it. */
     respondToPermission(params: Omit<SessionPermissionRespondRpcParamsV1, 'answers'>): Promise<void | 'waiting'>;
     answerUserAction(params: Pick<SessionUserActionResponseRpcParamsV1, 'id' | 'turnId' | 'requestCreatedAt'> & (
-        | (Pick<SessionUserActionResponseRpcParamsV1, 'answerDetails'> & Required<Pick<SessionUserActionResponseRpcParamsV1, 'answers'>> & { decision?: never })
+        | (Pick<SessionUserActionResponseRpcParamsV1, 'answerDetails'> & Required<Pick<SessionUserActionResponseRpcParamsV1, 'answers'>> & { decision?: never; liveQuestionAnswer?: true })
         | { decision: 'reject'; answers?: never }
     )): Promise<void | 'waiting'>;
     abort(): Promise<void>;
@@ -50,7 +50,7 @@ export type SessionTranscriptActions = Readonly<{
      * Rejects when the read fails, cannot tell, or the Account it was bound to is no longer current; absent where the
      * source has no authority to read.
      */
-    readRequestOutcome?(requestId: string): Promise<SessionRequestReadOutcome>;
+    readRequestOutcome?(requestId: string, occurrence?: PendingRequestOccurrenceFacts): Promise<SessionRequestReadOutcome>;
     submitMessage(text: string, options?: SessionTranscriptSubmitOptions): Promise<void>;
 }>;
 
@@ -96,7 +96,7 @@ export type SessionTranscriptSource = Readonly<{
     /** Narrow subscription for one pending user-action request; returns null when absent or not requested. */
     usePendingUserActionRequest?(requestId: string | null): SessionPendingRequestLists['userActionRequests'][number] | null;
     /** The answer the Home keeps for one waiting request until the Session's computer is back; null when there is none. */
-    useWaitingAnswer?(request: Readonly<{ id: string; turnId?: string }> | null): PendingNativeAnswerContent | null;
+    useWaitingAnswer?(request: Readonly<{ id: string; turnId?: string; createdAt?: number | null }> | null): PendingNativeAnswerContent | null;
     /** The same fact for a list of waiting requests: the ids the Home keeps an answer for, by a stable reference. */
     useWaitingAnswerIds?(requests: readonly Readonly<{ id: string; turnId?: string }>[]): readonly string[];
     /** The Session's computer while it sleeps, for a request that waits for an answer; null when it doesn't or `enabled` is false. */

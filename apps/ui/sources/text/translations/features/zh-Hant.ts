@@ -11674,6 +11674,14 @@ const zhHant: typeof en = {
         updates: ({ count }) => `${count} 則動態`,
     },
     types: { approval: "審批", decision: "決定", blocked: "受阻", alert: "警示" },
+    showFirst: { title: '優先顯示', holdingUpWork: '卡住工作的事項', oldest: '最早的', oldestSection: '最早的在前' },
+    question: {
+        continuing: ({ assumption }: { assumption: string }) => `先按「${assumption}」繼續`,
+        sent: '已傳送', waitingForComputer: '正在等待電腦', replaced: '已被取代', notConfirmed: '未確認', failed: '失敗', check: '檢查',
+        answer: '回答',
+        answerWith: ({ label }: { label: string }) => `回答：${label}`,
+        more: ({ count }: { count: number }) => `收件匣中還有 ${count} 項`,
+    },
     days: { today: "今天", earlier: "更早" },
     mentionsEmpty: {
         title: "沒有提及",

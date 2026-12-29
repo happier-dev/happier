@@ -11758,6 +11758,14 @@ const ca: typeof en = {
         updates: ({ count }) => (count === 1 ? '1 novetat' : `${count} novetats`),
     },
     types: { approval: "Aprovacions", decision: "Decisions", blocked: "Bloquejades", alert: "Alertes" },
+    showFirst: { title: 'Mostra primer', holdingUpWork: 'El que atura la feina', oldest: 'El més antic', oldestSection: 'Primer el més antic' },
+    question: {
+        continuing: ({ assumption }: { assumption: string }) => `Continua amb ${assumption}`,
+        sent: 'Enviada', waitingForComputer: 'Esperant l’ordinador', replaced: 'Substituïda', notConfirmed: 'Sense confirmar', failed: 'Ha fallat', check: 'Comprova',
+        answer: 'Respon',
+        answerWith: ({ label }: { label: string }) => `Respon: ${label}`,
+        more: ({ count }: { count: number }) => `${count} més a la teva safata`,
+    },
     days: { today: "Avui", earlier: "Abans" },
     mentionsEmpty: {
         title: "Cap menció",

@@ -21,6 +21,8 @@ import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 import { isInboxSessionStatusOnly, readInboxSessionTitle } from './inboxSessionPrivacy';
 import { createActivitySurfaceSessionRoute } from '@/activity/actions/activitySurfaceTargets';
 import { InboxSessionAttentionHeader } from './InboxSessionAttentionHeader';
+import { readQuickQuestion } from '@/activity/presentation/questionSummary';
+import { InboxQuickQuestion } from '@/components/inbox/questions/InboxQuickQuestion';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
@@ -178,7 +180,12 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
                     />
                 ))}
 
-                {(statusOnly || stoppedWithPendingRequests ? [] : props.userActionRequests).map((request) => (
+                {(statusOnly || stoppedWithPendingRequests ? [] : props.userActionRequests).map((request) => pageSection && transcriptInteraction.canApprovePermissions
+                    && request.currentHandler?.kind !== 'session' && readQuickQuestion(request) ? (
+                    <View key={request.id} style={styles.quickQuestion}>
+                        <InboxQuickQuestion request={request} sessionId={session.id} serverId={props.serverId} />
+                    </View>
+                ) : (
                     <UserActionPromptCard
                         session={session}
                         key={request.id}
@@ -191,6 +198,7 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
                         disabledReason={transcriptInteraction.permissionDisabledReason}
                         // In a page sheet the request is part of its row (lab `phone-P4`), not a card inside a card.
                         chrome={pageSection ? 'inline' : undefined}
+                        inRow={pageSection !== null}
                     />
                 ))}
             </View>
@@ -219,6 +227,8 @@ const styles = StyleSheet.create((theme) => ({
         // The inline prompt closes with its own inset; a second one would leave a band under the decision.
         paddingBottom: 0,
     },
+    // On the row's text column, as an inline prompt's own words are.
+    quickQuestion: { paddingLeft: theme.space.s12, paddingRight: theme.space.s12, paddingBottom: theme.space.s16 },
     stoppedRow: { gap: theme.space.s8, minHeight: 44 },
     stoppedText: { color: theme.colors.text.secondary, ...Typography.variant('label', 'regular') },
     resumeButton: { alignSelf: 'flex-start' },

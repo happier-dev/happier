@@ -1,6 +1,9 @@
 import * as React from 'react';
 
-import { InboxContent } from '@/components/inbox/InboxContent';
+import { buildInboxSessionPresentation } from '@/activity/presentation/buildInboxSessionPresentation';
+import { buildInboxWorkGroups } from '@/activity/presentation/buildInboxWorkGroups';
+import { buildActivityOverviewFromSource } from '@/activity/source/buildActivityOverviewFromSource';
+import { InboxContent, InboxContentList } from '@/components/inbox/InboxContent';
 import { buildInboxItems, type InboxItem } from '@/components/inbox/inboxItems';
 import { createAccountNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
 import { resolveInboxItemPageRoute } from '@/components/inbox/inboxItemFocus';
@@ -9,6 +12,7 @@ import type { InboxModel } from '@/hooks/inbox/useInboxModel';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
+import { createQuestionAttentionFixture } from './questionAttentionFixtures';
 
 /**
  * Dev-only specimen of the Inbox's Mentions view (coordination lab V3 P4-Mp) drawn by the real `InboxContent`:
@@ -16,7 +20,7 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
  * the same rows while a followed Run could not be read (`?scene=failed`: the stale line with its one Retry).
  * Fixture facts only; nothing is read, opened or retried.
  */
-export type InboxStatesSpecimenScene = 'mentions' | 'failed' | 'signIn' | 'signInBusy' | 'signInFailed' | 'managedComputer';
+export type InboxStatesSpecimenScene = 'mentions' | 'failed' | 'signIn' | 'signInBusy' | 'signInFailed' | 'managedComputer' | 'questions' | 'questionsOldest';
 const SIGN_IN_SCENES: readonly InboxStatesSpecimenScene[] = ['signIn', 'signInBusy', 'signInFailed'];
 
 const SERVER = 'specimen-home';
@@ -133,9 +137,24 @@ function buildModel(scene: InboxStatesSpecimenScene): InboxModel {
   ];
   const attention = createInboxAttentionFixture(SERVER);
   const signIn = SIGN_IN_SCENES.includes(scene);
-  const sessionPresentation = {
+  const questions = scene === 'questions' || scene === 'questionsOldest';
+  const order = scene === 'questionsOldest' ? 'oldest' : undefined;
+  const source = questions ? createQuestionAttentionFixture(now) : undefined;
+  const overview = source ? buildActivityOverviewFromSource({ source, nowMs: now }) : undefined;
+  const sessionPresentation = overview ? buildInboxSessionPresentation({ overview, order }) : {
     sessionsNeedingAttention: [], readySessions: [], markAllReadTargets: [], pendingRequestHydrationTargets: [],
   };
+  const workGroups = source ? buildInboxWorkGroups({
+    order, sessionEntries: sessionPresentation.sessionsNeedingAttention, workflowRuns: [], automationRuns: [],
+    automationServerId: null, openApprovals: [], stalledSessions: [], landings: [], snoozed: [],
+    resolveSession: id => source.sessionsById[id], resolveOriginRunId: () => null,
+  }) : [];
+  if (source) {
+    items.splice(0, items.length, ...buildInboxItems({
+      order, workGroups, sessionPresentation, workflowServerId: null,
+      accountServerId: SERVER, notices: [], sessionsById: source.sessionsById,
+    }));
+  }
   if (scene === 'managedComputer') {
     const artifact = createAccountNoticeArtifactFixture({ sourceServerId: SERVER, createdAt: now - 14 * MINUTE, header: {
       title: 'A computer didn’t come back after a restart', page: undefined,
@@ -172,6 +191,7 @@ function buildModel(scene: InboxStatesSpecimenScene): InboxModel {
   // A dev specimen: the screen reads only these fields for the Mentions view, so the rest of the model is omitted.
   return {
     ...attention,
+    ...(source ? { source, sessionCandidates: overview?.candidates, order } : {}),
     items: signIn ? signInItems(now) : items,
     confirmMachineSignIn: confirmFor(scene),
     executionRunAttention: {
@@ -190,9 +210,9 @@ function buildModel(scene: InboxStatesSpecimenScene): InboxModel {
     markAllReadUnavailableReason: null,
     markAllPending: false,
     isLoading: false,
-    hasPrimaryAttention: false,
+    hasPrimaryAttention: questions && items.length > 0,
     showCaughtUp: false,
-    workGroups: [],
+    workGroups,
     spansHomes: false,
     markRead: async () => new Map(),
     resolveActionOperation: () => {},
@@ -205,5 +225,10 @@ export function InboxStatesSpecimen(
   props: Readonly<{ scene: InboxStatesSpecimenScene }>,
 ) {
   const model = React.useMemo(() => buildModel(props.scene), [props.scene]);
-  return <InboxContent model={model} view={props.scene === 'managedComputer' ? 'updates' : SIGN_IN_SCENES.includes(props.scene) ? 'needs_you' : 'mentions'} />;
+  const needsYou = props.scene === 'questions' || props.scene === 'questionsOldest' || SIGN_IN_SCENES.includes(props.scene);
+  // The question scenes are read as the Inbox page draws them: its rows in the page's own sheets.
+  if (props.scene === 'questions' || props.scene === 'questionsOldest') {
+    return <InboxContentList testID="inbox-states.list" pageColumn="wide" model={model} presentation="screen" view="needs_you" header={null} />;
+  }
+  return <InboxContent model={model} view={props.scene === 'managedComputer' ? 'updates' : needsYou ? 'needs_you' : 'mentions'} />;
 }

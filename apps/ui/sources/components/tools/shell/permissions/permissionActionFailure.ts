@@ -100,8 +100,11 @@ export function permissionAnswerRequestKey(identity: Readonly<{
     serverId?: string | null;
     permissionId: string;
     turnId?: string;
+    accountId?: string;
+    requestCreatedAt?: number | null;
 }>): string {
-    return [identity.originId, identity.serverId ?? '', identity.permissionId, identity.turnId ?? ''].join('\u0000');
+    return [identity.originId, identity.serverId ?? '', identity.permissionId, identity.turnId ?? '',
+        identity.accountId ?? '', identity.requestCreatedAt ?? ''].join('\u0000');
 }
 const unconfirmedListeners = new Set<() => void>();
 

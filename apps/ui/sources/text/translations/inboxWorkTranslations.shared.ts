@@ -47,6 +47,14 @@ export const en = {
         updates: ({ count }: { count: number }) => (count === 1 ? '1 update' : `${count} updates`),
     },
     types: { approval: "Approvals", decision: "Decisions", blocked: "Blocked", alert: "Alerts" },
+    showFirst: { title: 'Show first', holdingUpWork: 'What holds up work', oldest: 'Oldest', oldestSection: 'Oldest first' },
+    question: {
+        continuing: ({ assumption }: { assumption: string }) => `Continuing with ${assumption}`,
+        sent: 'Sent', waitingForComputer: 'Waiting for the computer', replaced: 'Replaced', notConfirmed: 'Not confirmed', failed: 'Failed', check: 'Check',
+        answer: 'Answer',
+        answerWith: ({ label }: { label: string }) => `Answer: ${label}`,
+        more: ({ count }: { count: number }) => `${count} more in your Inbox`,
+    },
     days: { today: "Today", earlier: "Earlier" },
     mentionsEmpty: {
         title: "No mentions",

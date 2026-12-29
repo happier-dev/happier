@@ -21,6 +21,7 @@ import { useWorkflowRunRows, useSessionOrganizationProjections, useMachineDispla
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { buildSessionOrganizationLabelKey, buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
+import { readSessionSnooze } from '@/sync/domains/session/organization/readSessionSnooze';
 import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { buildSessionOrganizationListViewState } from '@/sync/domains/session/organization/viewState';
 import { projectSessionWorkspaceColors } from '@/sync/domains/session/organization/projectWorkspaceColors';
@@ -108,9 +109,9 @@ export function deriveInboxSnoozedSessions(
         if (!Object.prototype.hasOwnProperty.call(sessionsById, id)) continue;
         const session = sessionsById[id];
         if (!session) continue;
-        const standing = attentionStandings[buildSessionOrganizationSessionKey(session.serverId ?? '', session.id)];
-        if (typeof standing?.remindAt === 'number' && standing.remindAt > nowMs) {
-            const entry = { session, remindAt: standing.remindAt };
+        const remindAt = readSessionSnooze(attentionStandings, { serverId: session.serverId ?? '', sessionId: session.id }, nowMs);
+        if (remindAt !== null) {
+            const entry = { session, remindAt };
             if (snoozed === null) snoozed = [entry];
             else snoozed.push(entry);
         }

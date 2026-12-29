@@ -588,7 +588,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
                 <InboxSection
                     key={segment.key}
                     testID={segment.first ? `inbox.type.${section.type}` : `inbox.type.${section.type}:${segment.start}`}
-                    title={segment.first && section.type !== 'oldest' ? t(`inbox.work.types.${section.type}`) : undefined}
+                    title={!segment.first ? undefined : section.type === 'oldest' ? t('inbox.work.showFirst.oldestSection') : t(`inbox.work.types.${section.type}`)}
                     surface={sectionSurface}
                     spacingBefore={segment.first && sectionIndex > 0 ? 'separated' : undefined}
                     leading={page && segment.first && section.icon ? (

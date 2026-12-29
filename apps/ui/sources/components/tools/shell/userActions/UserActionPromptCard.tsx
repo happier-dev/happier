@@ -36,6 +36,8 @@ type UserActionPromptCardProps = PromptResponseOrigin & Readonly<{
     questionPresentation?: QuestionPresentation;
     /** The composer tray's line under the title: who asks and that an answer is awaited (lab R6 A1). */
     waits?: Readonly<{ askerName: string | null }>;
+    /** Part of an Inbox row, which already names the asker and says that this is a question. */
+    inRow?: boolean;
 }>;
 
 const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptCard(props: UserActionPromptCardProps) {
@@ -73,7 +75,12 @@ const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptC
 
     return (
         <View testID="user-action-prompt-card" style={[styles.container, chrome === 'inline' ? styles.containerInline : null]}>
-            <View style={styles.header}>
+            {props.inRow && headerText.normalizedToolName === 'AskUserQuestion' ? (
+                // The question itself says what it continues with; that an answer is awaited is said here.
+                props.request.questionV1?.mode === 'wait' && props.request.currentHandler?.kind !== 'session' && !answerWaits ? (
+                    <Text testID="user-action-prompt-card.waits.phrase" style={styles.rowState}>{t('tools.askUserQuestion.trayWaits')}</Text>
+                ) : null
+            ) : <View style={styles.header}>
                 <View style={styles.icon}>
                     {/* A waiting question needs the person: its one mark of state is the attention ink. */}
                     <Icon name="chat-circle-dots" size={16} color={answerWaits ? theme.colors.text.secondary : theme.colors.state.attention.foreground} />
@@ -111,7 +118,7 @@ const GenericUserActionPromptCard = React.memo(function GenericUserActionPromptC
                         <Icon name="arrow-square-out" size={16} color={theme.colors.text.secondary} />
                     </Pressable>
                 ) : null}
-            </View>
+            </View>}
 
             <View style={styles.preview}>
                 <PresentedQuestionRequest.Provider value={presentedQuestion}>
@@ -169,6 +176,12 @@ const styles = StyleSheet.create((theme) => ({
         borderWidth: 0,
         borderColor: 'transparent',
         backgroundColor: 'transparent',
+    },
+    rowState: {
+        ...Typography.variant('meta', 'semiBold'),
+        color: theme.colors.state.attention.foreground,
+        paddingHorizontal: theme.space.s12,
+        paddingBottom: theme.space.s4,
     },
     header: {
         flexDirection: 'row',

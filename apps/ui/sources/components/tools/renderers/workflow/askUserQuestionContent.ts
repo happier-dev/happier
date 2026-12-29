@@ -246,3 +246,26 @@ export function resolveRecordedAskUserQuestionSubtitle(tool: ToolViewProps['tool
     const answers = describeRecordedAnswers(input.questions, recorded);
     return input.questions.map(question => answers?.[question.answerKey]).filter(Boolean).join('; ') || null;
 }
+
+export type AskUserQuestionRecommendation =
+  | Readonly<{ kind: 'choice'; questionIndex: number; optionIndex: number }>
+  | Readonly<{ kind: 'note'; text: string }>;
+
+/**
+ * Where the agent's recommendation shows: beside the one choice it names (by label or id), or, when it names no single
+ * choice, as its own words on one quiet line. It marks a choice; it never chooses for the person.
+ */
+export function resolveAskUserQuestionRecommendation(
+  input: Readonly<{
+    recommendation: string | undefined;
+    questions: ReadonlyArray<Readonly<{ options: ReadonlyArray<Readonly<{ label: string; answerValue: string }>> }>>;
+  }>,
+): AskUserQuestionRecommendation | null {
+  const text = input.recommendation?.trim();
+  if (!text) return null;
+  const wanted = text.toLocaleLowerCase();
+  const matches = input.questions.flatMap((question, questionIndex) => question.options.flatMap((option, optionIndex) => (
+    option.label.trim().toLocaleLowerCase() === wanted || option.answerValue.trim().toLocaleLowerCase() === wanted
+      ? [{ questionIndex, optionIndex }] : [])));
+  return matches.length === 1 ? { kind: 'choice', ...matches[0]! } : { kind: 'note', text };
+}

@@ -4,7 +4,7 @@ import type { InboxPluginSessionRow } from '@/components/inbox/inboxItemProjecti
 import { InboxPluginSessionLines } from '@/components/inbox/InboxPluginSessionLines';
 import type { InboxPluginSessionControlInvoker } from '@/hooks/inbox/useInboxPluginSessionControls';
 
-import type { InboxSessionAttentionEntry } from '@/activity/presentation/buildInboxSessionPresentation';
+import { readInboxSessionTopRequest, type InboxSessionAttentionEntry } from '@/activity/presentation/buildInboxSessionPresentation';
 import type { InboxWorkItem } from '@/activity/presentation/buildInboxWorkGroups';
 import { createActivitySurfaceSessionRoute } from '@/activity/actions/activitySurfaceTargets';
 import { InboxSessionAttentionGroupCard } from '@/components/inbox/sessionAttention/InboxSessionAttentionGroupCard';
@@ -243,7 +243,9 @@ export const InboxWorkItemRow = React.memo(function InboxWorkItemRow(props: RowP
             const source = candidate.presentationSource;
             const connected = getSessionStatus(candidate.session, nowMs, { presentationSource: source }).isConnected;
             const status = presentInboxSessionStatus(candidate.session, nowMs, source);
-            const time = <InboxRelativeTime timestamp={candidate.meaningfulActivityAt ?? resolveSessionListRenderableMeaningfulActivityAt(candidate.session)} />;
+            // A row that asks shows how long its request has waited, not when its Session last did something.
+            const askedAt = requiresInboxPromptCard(entry) ? readInboxSessionTopRequest(entry)?.createdAt : null;
+            const time = <InboxRelativeTime timestamp={askedAt ?? candidate.meaningfulActivityAt ?? resolveSessionListRenderableMeaningfulActivityAt(candidate.session)} />;
             const menu = page ? <InboxSessionRowMenu session={candidate.session} presentationSource={source} settle={props.settle} setReminder={props.setReminder} /> : undefined;
             if (requiresInboxPromptCard(entry)) {
                 return (

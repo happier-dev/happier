@@ -5,6 +5,7 @@ import { act } from 'react-test-renderer';
 import type { ToolCall } from "@happier-dev/session-core/messages";
 import { buildSessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { toStructuredQuestionPermissionInput } from '@happier-dev/protocol/plugins/interactions/transientV1';
+import { DEFAULT_SESSION_CAPABILITIES } from '@happier-dev/protocol/features/payload/capabilities/sessionCapabilities';
 import { listPendingRequestListsFromSession } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { createSessionFixture, makeToolCall, makeToolViewProps } from '@/dev/testkit';
 import {
@@ -44,6 +45,7 @@ const sessionAllowWithAnswers = vi.fn();
 type QuestionRpcFailure = Readonly<{ name: 'PluginError'; code: string; message: string; retryable: boolean }>
     | Readonly<{ ok: false; errorCode: string; requestId: string }>;
 let questionRpcFailure: QuestionRpcFailure | null = null;
+let retainQuestionAnswer = false;
 const questionRpcRequests: unknown[] = [];
 const readRequestOutcome = vi.fn<(requestId: string) => Promise<'pending' | 'settled'>>();
 const pluginSettingsRecords = new Map<string, { revision: number; values: Record<string, unknown> }>();
@@ -169,9 +171,15 @@ vi.mock('react-native', async () => {
     // RN Web observes empty-string View children before React's host renderer drops them.
     return (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({ View });
 });
-vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('react-native-unistyles', async () => {
+    const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+    const { DEFAULT_THEME_STYLE_SCALES } = await import('@/theme/themeStyleScales');
+    return createUnistylesMock({ theme: { radius: DEFAULT_THEME_STYLE_SCALES.borderRadius } });
+});
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: (key) => key }));
 // The app owns errors and modal lifetime beneath Radix's DOM boundary.
+vi.mock('@/components/ui/popover/Popover', async original =>
+    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(original));
 vi.mock('@/utils/web/radixCjs', async () =>
     (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
@@ -191,6 +199,9 @@ installDisconnectedServerSocketBoundary((socket) => {
         const method = raw.method.slice(raw.method.indexOf(':') + 1);
         if (method === RPC_METHODS.SESSION_USER_ACTION_ANSWER) {
             questionRpcRequests.push(raw.params);
+            if (retainQuestionAnswer && 'pendingAnswerLocalId' in raw && typeof raw.pendingAnswerLocalId === 'string') {
+                return { ok: true, pendingAnswerLocalId: raw.pendingAnswerLocalId };
+            }
             return { ok: true, result: questionRpcFailure };
         }
         if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
@@ -529,6 +540,7 @@ describe('AskUserQuestionView', () => {
         sendMessage.mockReset();
         sessionAllowWithAnswers.mockReset();
         questionRpcFailure = null;
+        retainQuestionAnswer = false;
         questionRpcRequests.length = 0;
         readRequestOutcome.mockReset();
         daemonSessionAttachSupported = true;
@@ -676,6 +688,215 @@ describe('AskUserQuestionView', () => {
             requestCreatedAt: 1, approved: true, answers: { 'Which file should I inspect?': ['Keep this draft'] } })]);
         expect(screen.findByProps({ testID: 'ask-user-question.freeform:0' }).props.value).toBe('Keep this draft');
         expect(screen.findAllHostsByTestId('ask-user-question.answer-unconfirmed')).toHaveLength(0);
+    });
+
+    it.each(['sent', 'waitingForComputer', 'replaced', 'notConfirmed', 'failed'] as const)(
+        'sends the page row occurrence and displays %s',
+        async (outcome) => {
+            const { InboxSessionAttentionGroupCard } = await import('@/components/inbox/sessionAttention/InboxSessionAttentionGroupCard');
+            const { ItemGroup } = await import('@/components/ui/lists/ItemGroup');
+            const { ListPresentationProvider } = await import('@/components/ui/lists/listPresentation');
+            const { PENDING_INPUT_PROTOCOL_VERSION_V6 } = await import('@happier-dev/protocol/clientCompatibility/primitives');
+            const request = {
+                id: 'tax-request', kind: 'user_action' as const, tool: 'AskUserQuestion',
+                turnId: 'checkout-turn', createdAt: Date.now() - 3_000,
+                questionV1: { mode: 'wait' as const, lasting: false },
+                arguments: { questions: [{ id: 'tax', selection: 'single', required: true,
+                    question: 'Where should tax run?', options: [{ id: 'server', label: 'Server', description: 'Shows the same total.' }] }] },
+            };
+            const session = { ...readSessionFixture(), agentStateVersion: 4,
+                agentState: { requests: { [request.id]: request } } };
+            storage.getState().applySessions([session]);
+            const answerPath = 'GET /v2/sessions/s1';
+            const servePending = () => homes.answer(account.serverId, answerPath, { body: createPlainSessionByIdResponseFixture(session) });
+            servePending();
+            if (outcome === 'waitingForComputer') {
+                const features = createRootLayoutFeaturesResponse({ capabilities: { session: {
+                    ...DEFAULT_SESSION_CAPABILITIES, pendingInput: { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V6 },
+                } } });
+                homes.answer(account.serverId, '/v1/features', { body: features });
+                homes.answer(account.serverId, '/v1/features/authenticated', { body: features });
+                const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+                resetServerFeaturesClientForTests();
+                retainQuestionAnswer = true;
+            }
+            if (outcome === 'replaced') questionRpcFailure = { ok: false, errorCode: 'permission_request_not_found', requestId: request.id };
+            if (outcome === 'notConfirmed') questionRpcFailure = { name: 'PluginError',
+                code: 'STRUCTURED_QUESTION_SUBMISSION_UNCONFIRMED', message: 'Provider acknowledgment pending', retryable: true };
+            if (outcome === 'failed') homes.answer(account.serverId, answerPath, { status: 503, body: { error: 'service_unavailable' } });
+
+            const screen = await renderScreen(React.createElement(ListPresentationProvider, { value: 'page',
+                children: React.createElement(ItemGroup, { title: 'Needs you' },
+                    React.createElement(InboxSessionAttentionGroupCard, {
+                        session, requestSession: session, serverId: account.serverId, identityDisplay: 'auto',
+                        connected: true, permissionRequests: [], userActionRequests: listPendingUserActionRequests(session, []),
+                    })) }));
+            const base = `inbox.question.${request.id}`;
+            const press = async (control: string) => {
+                await pressTestInstanceAsync(screen.findByProps({ testID: `${base}.${control}` }), control);
+            };
+            const expectOutcome = (phase: string) => vi.waitFor(() => {
+                expect(screen.findByProps({ testID: `${base}.outcome` }).props.children).toBe(`inbox.work.question.${phase}`);
+            });
+
+            await press('choice:0');
+            await expectOutcome(outcome);
+            const exactAnswer = expect.objectContaining({ id: request.id, turnId: request.turnId,
+                requestCreatedAt: request.createdAt, answers: { tax: ['server'] } });
+            expect(questionRpcRequests).toEqual(outcome === 'failed' ? [] : [exactAnswer]);
+            if (outcome === 'failed') {
+                servePending();
+                await press('retry');
+                await expectOutcome('sent');
+                expect(questionRpcRequests).toEqual([exactAnswer]);
+            }
+            if (outcome === 'notConfirmed') {
+                const readsBeforeCheck = homes.requestsFor('/v2/sessions/s1').length;
+                await press('check');
+                await vi.waitFor(() => expect(homes.requestsFor('/v2/sessions/s1')).toHaveLength(readsBeforeCheck + 1));
+                await expectOutcome('notConfirmed');
+                expect(questionRpcRequests).toEqual([exactAnswer]);
+            }
+        },
+    );
+
+    it.each(['lead', 'viewer', 'long'] as const)('leaves the %s request in the full page form', async (kind) => {
+        const { InboxSessionAttentionGroupCard } = await import('@/components/inbox/sessionAttention/InboxSessionAttentionGroupCard');
+        const { UserActionPromptCard } = await import('@/components/tools/shell/userActions/UserActionPromptCard');
+        const { ItemGroup } = await import('@/components/ui/lists/ItemGroup');
+        const { ListPresentationProvider } = await import('@/components/ui/lists/listPresentation');
+        const { createSessionAccessFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const request = {
+            kind: 'user_action' as const, tool: 'AskUserQuestion', createdAt: Date.now(),
+            ...(kind === 'lead' ? { currentHandler: { kind: 'session' as const, sessionId: 'lead' } } : {}),
+            arguments: { questions: [{ question: 'Where should tax run?', header: 'Tax',
+                options: ['Server', 'Browser', 'Both'].slice(0, kind === 'long' ? 3 : 2)
+                    .map(label => ({ label, description: `Run on ${label}` })) }] },
+        };
+        const session = { ...readSessionFixture(), agentState: { requests: { fallback: request } },
+            ...(kind === 'viewer' ? { access: createSessionAccessFixture('view') } : {}) };
+        const screen = await renderScreen(React.createElement(ListPresentationProvider, { value: 'page',
+            children: React.createElement(ItemGroup, { title: 'Needs you' },
+                React.createElement(InboxSessionAttentionGroupCard, {
+                    session, requestSession: session, serverId: account.serverId, identityDisplay: 'auto',
+                    connected: true, permissionRequests: [], userActionRequests: listPendingUserActionRequests(session, []),
+                })) }));
+        expect(screen.findAllByType(UserActionPromptCard)).toHaveLength(1);
+        expect(screen.findByTestId('inbox.question.fallback')).toBeNull();
+    });
+
+    it('saves Show first through the Account settings writer', async () => {
+        const { InboxShowFirstMenu } = await import('@/components/inbox/InboxShowFirstMenu');
+        const { renderScreen: renderMenu } = await import('@/dev/testkit');
+        const screen = await renderMenu(React.createElement(InboxShowFirstMenu, { phone: false }));
+        await screen.pressByTestIdAsync('inbox.view-menu');
+        await screen.pressByTestIdAsync('inbox.view-menu:oldest');
+        await vi.waitFor(() => {
+            expect(storage.getState().settings.inboxShowFirst).toBe('oldest');
+            expect(homes.requestsFor('/v2/account/settings').some(request => request.method === 'POST')).toBe(true);
+        });
+    });
+
+    it('holds the exact Home question through local and remote answers without reading on idle renders', async () => {
+        const { useHomeAttention } = await import('@/hooks/inbox/useHomeAttention');
+        const { InboxSummaryProvider } = await import('@/hooks/inbox/useInboxSummary');
+        const { renderScreen: renderProbe } = await import('@/dev/testkit');
+        const now = Date.now();
+        const question = (id: string, createdAt: number) => ({
+            kind: 'user_action' as const, tool: 'AskUserQuestion', turnId: `turn-${id}`, createdAt,
+            questionV1: { mode: 'wait' as const, lasting: false },
+            arguments: { questions: [{ id: 'tax', selection: 'single', required: true, question: 'Where should tax run?',
+                options: [{ id: 'server', label: 'Server', description: 'Shows the same total.' }] }] },
+        });
+        const first = question('first', now - 30);
+        const continuing = { mode: 'continue' as const, assumption: 'server totals', lasting: false };
+        const sibling = { ...question('sibling', now - 50), questionV1: continuing };
+        const last = { ...question('last', now - 10), questionV1: continuing };
+        const b = { ...readSessionFixture(), activeAt: now, updatedAt: now, agentStateVersion: 4,
+            pendingUserActionRequestCount: 1, pendingRequestObservedAt: now,
+            agentState: { requests: { first } } };
+        const a = { ...b, id: 'other-session', pendingUserActionRequestCount: 2, agentState: { requests: { sibling, last } } };
+        await act(async () => {
+            storage.getState().applySessions([b, a]);
+            const home = storage.getState().sessions.s1.serverId!;
+            storage.setState({ isDataReady: true,
+                ordinarySessionListMembershipByServerId: { [home]: [b.id, a.id] },
+            });
+        });
+        homes.answer(account.serverId, 'GET /v2/sessions/s1', { body: createPlainSessionByIdResponseFixture(b) });
+        homes.answer(account.serverId, 'GET /v2/sessions/other-session', { body: createPlainSessionByIdResponseFixture(a) });
+
+        let visible: ReturnType<typeof useHomeAttention> | undefined;
+        function Probe({ presented, revision }: { presented: boolean; revision: number }) {
+            visible = useHomeAttention(presented);
+            return React.createElement('Text', null, revision);
+        }
+        const frame = (presented: boolean, revision = 0) => React.createElement(InboxSummaryProvider, {
+            children: React.createElement(Probe, { presented, revision }),
+        });
+        const screen = await renderProbe(frame(true));
+        const currentQuestion = () => visible?.question;
+        await vi.waitFor(() => expect(currentQuestion()?.request.id).toBe('first'));
+        await vi.waitFor(() => expect(visible?.otherCount).toBe(1));
+        await act(async () => { storage.getState().applySettingsLocal({ inboxShowFirst: 'oldest' }); });
+        expect(currentQuestion()?.request.id).toBe('sibling');
+        await act(async () => { storage.getState().applySettingsLocal({ inboxShowFirst: 'holding_up_work' }); });
+        expect(currentQuestion()?.request.id).toBe('first');
+        const detailReads = () => homes.requests.filter(entry => entry.path.includes('/v2/sessions/')).length;
+        const readsBeforeIdle = detailReads();
+        await screen.update(frame(true, 1));
+        await screen.update(frame(true, 2));
+        expect(detailReads()).toBe(readsBeforeIdle);
+        await act(async () => { await currentQuestion()?.answer(0); });
+        expect(questionRpcRequests).toEqual([expect.objectContaining({ id: 'first', turnId: first.turnId,
+            requestCreatedAt: first.createdAt, answers: { tax: ['server'] } })]);
+        await act(async () => { storage.getState().applySettingsLocal({ inboxShowFirst: 'oldest' }); });
+        expect(currentQuestion()).toMatchObject({ request: { id: 'first' }, phase: 'sent' });
+        await act(async () => { storage.getState().applySettingsLocal({ inboxShowFirst: 'holding_up_work' }); });
+        const completed = (request: typeof first | typeof sibling) => ({ ...request,
+            status: 'approved' as const, completedAt: now + 1, reason: null });
+        await act(async () => { storage.getState().applySessions([{ ...b, agentStateVersion: 5, seq: b.seq + 1, pendingUserActionRequestCount: 0,
+            agentState: { requests: {}, completedRequests: { first: completed(first) } } }]); });
+        expect(currentQuestion()).toMatchObject({ request: { id: 'first' }, phase: 'sent', answeredElsewhere: false });
+        await screen.update(frame(false));
+        await screen.update(frame(true));
+        expect(currentQuestion()?.request.id).toBe('sibling');
+        await act(async () => { storage.getState().applySessions([{ ...a, agentStateVersion: 5, seq: a.seq + 1, pendingUserActionRequestCount: 1,
+            agentState: { requests: { last }, completedRequests: { sibling: completed(sibling) } } }]); });
+        expect(currentQuestion()).toMatchObject({ request: { id: 'sibling' }, phase: 'sent', answeredElsewhere: true });
+        expect(visible?.otherCount).toBe(1);
+        await screen.update(frame(false));
+        await screen.update(frame(true));
+        expect(currentQuestion()?.request.id).toBe('last');
+        expect(questionRpcRequests).toHaveLength(1);
+
+        const repeated = { ...last, turnId: 'another-turn', createdAt: now + 2 };
+        const reaskedSession = { ...a, agentStateVersion: 6, seq: a.seq + 2, pendingUserActionRequestCount: 1,
+            agentState: { requests: { last: repeated }, completedRequests: { sibling: completed(sibling) } } };
+        await act(async () => { storage.getState().applySessions([reaskedSession]); });
+        expect(currentQuestion()).toMatchObject({ request: { turnId: last.turnId }, phase: 'replaced' });
+        await screen.update(frame(false));
+        await screen.update(frame(true));
+        expect(currentQuestion()).toMatchObject({ request: { id: 'last', turnId: repeated.turnId }, phase: 'idle' });
+
+        const { PENDING_INPUT_PROTOCOL_VERSION_V6 } = await import('@happier-dev/protocol/clientCompatibility/primitives');
+        const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const features = createRootLayoutFeaturesResponse({ capabilities: { session: {
+            ...DEFAULT_SESSION_CAPABILITIES, pendingInput: { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V6 },
+        } } });
+        homes.answer(account.serverId, '/v1/features', { body: features });
+        homes.answer(account.serverId, '/v1/features/authenticated', { body: features });
+        resetServerFeaturesClientForTests();
+        homes.answer(account.serverId, 'GET /v2/sessions/other-session', { body: createPlainSessionByIdResponseFixture(reaskedSession) });
+        retainQuestionAnswer = true;
+        await act(async () => { await currentQuestion()?.answer(0); });
+        expect(currentQuestion()).toMatchObject({ phase: 'waiting_for_computer', answeredElsewhere: false });
+        await act(async () => {
+            storage.getState().applyPendingSnapshot(a.id, { messages: [], discarded: [] });
+            storage.getState().applySessions([{ ...reaskedSession, agentStateVersion: 7, seq: a.seq + 3, pendingUserActionRequestCount: 0,
+                agentState: { requests: {}, completedRequests: { last: completed(repeated) } } }]);
+        });
+        expect(currentQuestion()).toMatchObject({ phase: 'sent', answeredElsewhere: false });
     });
 
     it.each([

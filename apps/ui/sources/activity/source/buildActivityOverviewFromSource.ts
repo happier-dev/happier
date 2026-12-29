@@ -157,7 +157,7 @@ export type ActivitySourceSessionEntry = Readonly<{
  * consumer that re-spells it can end up asking a question about a verdict the
  * projection reached from different inputs.
  */
-function readHydratedSourceSession(
+export function readHydratedSourceSession(
     source: ActivityAttentionSource,
     address: SessionAddress,
 ): Session | null {

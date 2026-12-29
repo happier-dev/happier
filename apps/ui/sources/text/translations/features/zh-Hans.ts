@@ -11653,6 +11653,14 @@ const zhHans: typeof en = {
         updates: ({ count }) => `${count} 条动态`,
     },
     types: { approval: "审批", decision: "决定", blocked: "受阻", alert: "告警" },
+    showFirst: { title: '优先显示', holdingUpWork: '卡住工作的事项', oldest: '最早的', oldestSection: '最早的在前' },
+    question: {
+        continuing: ({ assumption }: { assumption: string }) => `先按“${assumption}”继续`,
+        sent: '已发送', waitingForComputer: '正在等待电脑', replaced: '已被替换', notConfirmed: '未确认', failed: '失败', check: '检查',
+        answer: '回答',
+        answerWith: ({ label }: { label: string }) => `回答：${label}`,
+        more: ({ count }: { count: number }) => `收件箱中还有 ${count} 项`,
+    },
     days: { today: "今天", earlier: "更早" },
     mentionsEmpty: {
         title: "没有提及",

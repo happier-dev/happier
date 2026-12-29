@@ -11713,6 +11713,14 @@ const ja: typeof en = {
         updates: ({ count }) => `更新 ${count} 件`,
     },
     types: { approval: "承認", decision: "判断", blocked: "ブロック中", alert: "アラート" },
+    showFirst: { title: '先に表示', holdingUpWork: '作業を止めているもの', oldest: '古いもの', oldestSection: '古い順' },
+    question: {
+        continuing: ({ assumption }: { assumption: string }) => `${assumption}で続行中`,
+        sent: '送信済み', waitingForComputer: 'コンピューターを待っています', replaced: '差し替え済み', notConfirmed: '未確認', failed: '失敗', check: '確認',
+        answer: '回答',
+        answerWith: ({ label }: { label: string }) => `回答: ${label}`,
+        more: ({ count }: { count: number }) => `受信トレイにあと${count}件`,
+    },
     days: { today: "今日", earlier: "それ以前" },
     mentionsEmpty: {
         title: "メンションはありません",

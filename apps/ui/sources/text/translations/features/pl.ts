@@ -11793,6 +11793,14 @@ const pl: typeof en = {
         updates: ({ count }) => `Nowości: ${count}`,
     },
     types: { approval: "Zatwierdzenia", decision: "Decyzje", blocked: "Zablokowane", alert: "Alerty" },
+    showFirst: { title: 'Pokaż najpierw', holdingUpWork: 'To, co wstrzymuje pracę', oldest: 'Najstarsze', oldestSection: 'Najpierw najstarsze' },
+    question: {
+        continuing: ({ assumption }: { assumption: string }) => `Kontynuuje z: ${assumption}`,
+        sent: 'Wysłano', waitingForComputer: 'Czeka na komputer', replaced: 'Zastąpione', notConfirmed: 'Niepotwierdzone', failed: 'Nie udało się', check: 'Sprawdź',
+        answer: 'Odpowiedz',
+        answerWith: ({ label }: { label: string }) => `Odpowiedz: ${label}`,
+        more: ({ count }: { count: number }) => `Jeszcze ${count} w skrzynce`,
+    },
     days: { today: "Dzisiaj", earlier: "Wcześniej" },
     mentionsEmpty: {
         title: "Brak wzmianek",

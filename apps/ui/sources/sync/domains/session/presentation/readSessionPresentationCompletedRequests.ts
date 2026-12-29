@@ -1,4 +1,8 @@
-import { readSharedMetadataPresentationCompletedRequests } from '@happier-dev/session-core/pending';
+import {
+    matchesPendingRequestOccurrence,
+    readSharedMetadataPresentationCompletedRequests,
+    type PendingRequestOccurrence,
+} from '@happier-dev/session-core/pending';
 
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
@@ -26,4 +30,19 @@ export function readSessionPresentationCompletedRequests(
         session.metadata,
         session.metadataLayoutVersion,
     );
+}
+
+export function readSessionPresentationRequestCompletion(
+    session: PresentationSession,
+    occurrence: PendingRequestOccurrence,
+): 'approved' | 'denied' | 'canceled' | null {
+    const completion = readSessionPresentationCompletedRequests(session)?.[occurrence.requestId];
+    if (!completion || typeof completion !== 'object') return null;
+    const { turnId, createdAt, status } = completion as Record<string, unknown>;
+    if (!matchesPendingRequestOccurrence(occurrence, {
+        ...occurrence,
+        turnId: typeof turnId === 'string' ? turnId : undefined,
+        requestCreatedAt: typeof createdAt === 'number' ? createdAt : null,
+    })) return null;
+    return status === 'approved' || status === 'denied' || status === 'canceled' ? status : null;
 }

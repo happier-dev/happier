@@ -11653,6 +11653,14 @@ const es: typeof en = {
         updates: ({ count }) => (count === 1 ? '1 novedad' : `${count} novedades`),
     },
     types: { approval: "Aprobaciones", decision: "Decisiones", blocked: "Bloqueadas", alert: "Alertas" },
+    showFirst: { title: 'Mostrar primero', holdingUpWork: 'Lo que detiene el trabajo', oldest: 'Lo más antiguo', oldestSection: 'Lo más antiguo primero' },
+    question: {
+        continuing: ({ assumption }: { assumption: string }) => `Sigue con ${assumption}`,
+        sent: 'Enviada', waitingForComputer: 'Esperando al ordenador', replaced: 'Sustituida', notConfirmed: 'Sin confirmar', failed: 'Ha fallado', check: 'Comprobar',
+        answer: 'Responder',
+        answerWith: ({ label }: { label: string }) => `Responder: ${label}`,
+        more: ({ count }: { count: number }) => `${count} más en tu bandeja`,
+    },
     days: { today: "Hoy", earlier: "Antes" },
     mentionsEmpty: {
         title: "Sin menciones",

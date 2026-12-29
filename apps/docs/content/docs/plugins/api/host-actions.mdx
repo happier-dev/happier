@@ -25060,7 +25060,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `session.needs_you.raise`
 
-**Ask the user** — Ask one structured question request in the current session, or withdraw a request you raised.
+**Ask the user** — Ask one structured question request in the current session, or withdraw a request you raised. For continue mode, give a few words that finish “Continuing with …”, for example “server totals”.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `optional` result; `deferred` flow.
@@ -25076,11 +25076,11 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `title` (text): Title
 - `questions` (json): Questions
 - `assumption` (text): Continue-mode assumption
+- `recommendation` (text): Recommendation
+- `reason` (text): Reason
 - `lasting` (boolean): Lasting decision
 - `requestId` (text): Request to withdraw
 - `withdraw` (text): Withdrawal reason
-- `recommendation` (json): Recommendation
-- `reason` (json): Reason
 
 ## `session.notes.set`
 

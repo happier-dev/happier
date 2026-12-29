@@ -1,16 +1,23 @@
 import type { PendingRequestOccurrence, SessionPendingRequest } from '@happier-dev/session-core/pending';
 import { comparePendingOccurrences, type PendingOccurrenceKind, type PendingOccurrenceOrder } from '../presentation/rankPendingOccurrences';
 import { areSessionAddressesEqual, sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
-import type { SessionPresentationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
+import { createSessionListPresentationSource, type SessionListPresentationSource, type SessionPresentationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { readSessionPersonalAttentionExpirationsForViewer, resolveSessionPersonalAttentionForViewer } from '@/sync/domains/session/readState/sessionViewerAttention';
 import { isTranscriptPendingRequestAnswerable as isPendingNavigationRequestAnswerable } from '@/utils/sessions/deriveTranscriptInteraction';
 import { isSessionContentReadable, readSessionContentAvailability } from '@/sync/domains/session/encryptedContentAvailability';
 import type { ActivityAttentionSource } from './activityAttentionSourceTypes';
-import { collectSourceSessions } from './buildActivityOverviewFromSource';
+import { collectSourceSessions, readHydratedSourceSession } from './buildActivityOverviewFromSource';
 
 /** What the session waits on, from the same viewer attention that admits it (a permission wins over input). */
 export type PendingNavigationWaitsFor = 'permission' | 'input';
-export type PendingNavigationCandidate = Readonly<{ address: SessionAddress; session: SessionPresentationRecord; waitsFor: PendingNavigationWaitsFor }>;
+export type PendingNavigationCandidate = Readonly<{
+    address: SessionAddress;
+    session: SessionPresentationRecord;
+    waitsFor: PendingNavigationWaitsFor;
+    hasPendingInput: boolean;
+    presentationSource?: SessionListPresentationSource;
+}>;
+
 export type PendingNavigationTarget = Readonly<{
     address: SessionAddress;
     requestId: string;
@@ -61,8 +68,12 @@ export function classifyPendingNavigationCandidates(source: ActivityAttentionSou
                 nextAttentionBoundaryMs = expiresAtMs;
             }
         }
+        const held = input && presentationSource && !presentationSource.baseSession ? readHydratedSourceSession(source, address) : null;
+        const requestSource = held && presentationSource ? createSessionListPresentationSource(presentationSource.row, {
+            serverId: address.serverId, baseSession: held,
+        }) : presentationSource;
         entries.set(sessionAddressKey(address), {
-            candidate: { address, session, waitsFor: permission ? 'permission' : 'input' },
+            candidate: { address, session, waitsFor: permission ? 'permission' : 'input', hasPendingInput: input, presentationSource: requestSource },
             nextAttentionBoundaryMs,
         });
     }

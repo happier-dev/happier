@@ -1,0 +1,71 @@
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
+
+import type { SessionTranscriptActions } from '@/components/sessions/transcript/source/types';
+import {
+    describeAnswerAwaitingApproval,
+    markPermissionAnswerUnconfirmed,
+    permissionAnswerRequestKey,
+    readPermissionActionDisposition,
+} from '@/components/tools/shell/permissions/permissionActionFailure';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { t } from '@/text';
+import type { buildQuestionFormAnswers } from './questionAnswers';
+import type { GroupedQuestionResult } from './QuestionSendGroup';
+import type { QuestionFormRequest } from './useQuestionForm';
+
+export function describeQuestionResponseFailure(error: unknown): string {
+    return readPermissionActionDisposition(error) === 'awaitingApproval' ? describeAnswerAwaitingApproval() : resolveActionExecutionErrorMessage(error, t('errors.failedToSendMessage'), {
+        retryIntent: 'send-question-answer',
+    });
+}
+
+export function readQuestionSendFailure(
+    error: unknown,
+    requestKey: string,
+    reportFailure?: (error: unknown) => void,
+): GroupedQuestionResult {
+    if (readPermissionActionDisposition(error) === 'outcomeUnknown') {
+        markPermissionAnswerUnconfirmed(requestKey, error);
+        return 'unconfirmed';
+    }
+    reportFailure?.(error);
+    if (readActionErrorCodeV1(error) === 'permission_request_not_found') return 'replaced';
+    return { failure: describeQuestionResponseFailure(error) };
+}
+
+export function sessionQuestionAnswerKey(address: SessionAddress, accountId: string, request: QuestionFormRequest): string {
+    return permissionAnswerRequestKey({
+        originId: `session:${address.sessionId}`,
+        serverId: address.serverId,
+        accountId,
+        permissionId: request.id,
+        turnId: request.turnId,
+        requestCreatedAt: request.createdAt,
+    });
+}
+
+export async function sendQuestionAnswer(input: Readonly<{
+    answer: SessionTranscriptActions['answerUserAction'];
+    request: QuestionFormRequest;
+    payload: ReturnType<typeof buildQuestionFormAnswers>;
+    requestKey: string;
+    onAccepted: () => void;
+    reportFailure?: (error: unknown) => void;
+}>): Promise<GroupedQuestionResult> {
+    const { request, payload } = input;
+    let outcome: Awaited<ReturnType<SessionTranscriptActions['answerUserAction']>>;
+    try {
+        outcome = await input.answer({
+            id: request.id,
+            answers: payload.answers,
+            ...(request.turnId ? { turnId: request.turnId } : {}),
+            ...(request.createdAt === null ? {} : { requestCreatedAt: request.createdAt }),
+            ...(Object.keys(payload.answerDetails).length > 0 ? { answerDetails: payload.answerDetails } : {}),
+        });
+    } catch (error) {
+        return readQuestionSendFailure(error, input.requestKey, input.reportFailure);
+    }
+    input.onAccepted();
+    return outcome === 'waiting' ? 'waiting' : 'sent';
+}

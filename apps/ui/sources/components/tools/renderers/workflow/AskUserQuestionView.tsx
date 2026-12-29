@@ -11,8 +11,6 @@ import { useSessionTranscriptSource } from '@/components/sessions/transcript/sou
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { Text, TextInput } from '@/components/ui/text/Text';
-import { isStructuredQuestionSelectionCountValid,
-    type StructuredQuestionAnswerDetailsV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import {
     useOpenAttachedSessionTerminal,
@@ -30,6 +28,8 @@ import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/
 import { matchesQuestionFormRequest, PresentedQuestionRequest, useQuestionForm, type QuestionFormState } from './useQuestionForm';
 import { ReadyQuestionEntry, useQuestionSendGroup, WaitingQuestionEntry, type GroupedQuestionResult } from './QuestionSendGroup';
 import { watchQuestionWithdrawal } from './watchQuestionWithdrawal';
+import { areAllQuestionsAnswered, buildQuestionFormAnswers, editFreeformAnswer, resolveFreeformAnswer } from './questionAnswers';
+import { describeQuestionResponseFailure, readQuestionSendFailure, sendQuestionAnswer } from './sendQuestionAnswer';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { getMachineContributionRegistryProjectionRevision } from '@/sync/ops/machineContributionRegistryProjection';
@@ -38,7 +38,6 @@ import {
     persistDeclaredAskUserQuestionSetting,
     type DeclaredAskUserQuestionSettingMutation,
 } from '@/sync/domains/plugins/settings/askUserQuestionSettings';
-import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import { resolvePermissionDisabledMessage } from '@/components/tools/shell/permissions/permissionDisabledMessage';
@@ -49,7 +48,6 @@ import { PermissionAnswerWaitingNotice } from '@/components/tools/shell/permissi
 import { SleepingComputerNotice } from '@/components/tools/shell/permissions/SleepingComputerNotice';
 import {
     clearPermissionAnswerUnconfirmed,
-    describeAnswerAwaitingApproval,
     markPermissionAnswerUnconfirmed,
     permissionAnswerRequestKey,
     readPermissionActionDisposition,
@@ -76,7 +74,6 @@ import {
     readRecordedChoiceValues,
     type AskUserQuestionInput,
     type Question,
-    type QuestionOption,
 } from './askUserQuestionContent';
 
 const EMPTY_QUESTIONS: readonly Question[] = [];
@@ -238,53 +235,6 @@ function resolveDeclaredAskUserQuestionSettingMutation(input: Readonly<{
     };
 }
 
-function resolveFreeformAnswer(
-    question: Question,
-    questionIndex: number,
-    freeformAnswers: ReadonlyMap<number, string>,
-): { value: string; present: boolean } {
-    const hasEditedValue = freeformAnswers.has(questionIndex);
-    const rawValue = hasEditedValue
-        ? (freeformAnswers.get(questionIndex) ?? '')
-        : (question.freeform?.initialValue ?? '');
-    return {
-        value: question.freeform?.whitespace === 'preserve' ? rawValue : rawValue.trim(),
-        present: hasEditedValue || question.freeform?.initialValue !== undefined,
-    };
-}
-
-function editFreeformAnswer(form: QuestionFormState, question: Question, index: number, text: string): QuestionFormState {
-    const selections = new Map(form.selections);
-    const freeformAnswers = new Map(form.freeformAnswers).set(index, text);
-    if (question.options.length > 0 && !question.multiSelect && resolveFreeformAnswer(question, index, freeformAnswers).value.length > 0) {
-        selections.delete(index);
-    }
-    return { ...form, selections, freeformAnswers };
-}
-
-function areAllQuestionsAnswered(questions: readonly Question[], { selections, freeformAnswers }: QuestionFormState) {
-    return questions.every((question, index) => {
-        const selectionCount = selections.get(index)?.size ?? 0;
-        const freeform = resolveFreeformAnswer(question, index, freeformAnswers);
-        if (question.selection === 'multiple') {
-            if (!question.required && selectionCount === 0 && freeform.value.length === 0) return true;
-            if (!isStructuredQuestionSelectionCountValid(question, selectionCount)) return false;
-            if (question.minSelections === 0) return true;
-        }
-        if (!question.required) return true;
-        const hasTyped = freeform.value.length > 0 || Boolean(question.freeform?.allowEmpty);
-        if (question.options.length === 0) return hasTyped;
-        return selectionCount > 0 || Boolean(question.freeform && hasTyped);
-    });
-}
-
-/** Why an answer did not go out, in words: the failure's own code belongs to Technical details. */
-function describeQuestionResponseFailure(error: unknown): string {
-    return readPermissionActionDisposition(error) === 'awaitingApproval' ? describeAnswerAwaitingApproval() : resolveActionExecutionErrorMessage(error, t('errors.failedToSendMessage'), {
-        retryIntent: 'send-question-answer',
-    });
-}
-
 function reportQuestionResponseFailure(error: unknown, requestKey: string): void {
     const disposition = readPermissionActionDisposition(error);
     if (disposition === 'outcomeUnknown') {
@@ -349,8 +299,7 @@ function AskUserQuestionLeadLine(props: Readonly<{ lead: AskUserQuestionLead }>)
     if (lead.kind === 'not_blocking') {
         return (
             <Text testID="ask-user-question.lead" style={styles.leadText}>
-                <Text style={styles.leadEmphasis}>{t('tools.askUserQuestion.notBlocking')}</Text>
-                {` · ${lead.assumption}`}
+                {t('inbox.work.question.continuing', { assumption: lead.assumption })}
             </Text>
         );
     }
@@ -806,44 +755,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         if (!areAllQuestionsAnswered(questions, answerForm)) return 'replaced';
         const { selections, freeformAnswers, notes } = answerForm;
 
-        const answers: Record<string, readonly string[]> = {};
-        const answerDetails: Record<string, StructuredQuestionAnswerDetailsV1[string]> = {};
-        questions.forEach((q, qIndex) => {
-            const options = Array.isArray(q.options) ? q.options : [];
-            const freeform = resolveFreeformAnswer(q, qIndex, freeformAnswers);
-            const includeEmptyTextAnswer = q.selection === 'text' && q.required && q.freeform?.allowEmpty === true;
-            if (options.length === 0) {
-                if (freeform.value.length > 0 || freeform.present || includeEmptyTextAnswer) {
-                    answers[q.answerKey] = [freeform.value];
-                }
-                return;
-            }
-
-            const selectedAnswerValues = Array.from(selections.get(qIndex) ?? [])
-                .map(optIndex => options[optIndex])
-                .filter((option): option is QuestionOption => Boolean(option))
-                .map(option => option.answerValue);
-            if (q.selection === 'multiple') {
-                const exactValues = freeform.value.length > 0 && !q.canonical
-                    ? [...selectedAnswerValues, freeform.value]
-                    : selectedAnswerValues;
-                if (exactValues.length > 0 || freeform.value.length > 0 || (q.required && q.minSelections === 0)) {
-                    answers[q.answerKey] = exactValues;
-                }
-                if (q.canonical && freeform.value.length > 0) answerDetails[q.answerKey] = { freeText: freeform.value };
-                return;
-            }
-            if (freeform.value.length > 0) {
-                answers[q.answerKey] = q.canonical ? [] : [freeform.value];
-                if (q.canonical) answerDetails[q.answerKey] = { freeText: freeform.value };
-            } else if (selectedAnswerValues.length > 0) {
-                answers[q.answerKey] = selectedAnswerValues;
-            }
-        });
-        questions.forEach((q, qIndex) => {
-            const note = q.canonical && q.allowNote ? (notes.get(qIndex) ?? '').trim() : '';
-            if (note.length > 0) answerDetails[q.answerKey] = { ...answerDetails[q.answerKey], note };
-        });
+        const { answers, answerDetails } = buildQuestionFormAnswers(questions, answerForm);
 
         try {
             if (!toolCallId) {
@@ -893,14 +805,17 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                 : null;
             updateForm(current => ({ ...current, busy: true }));
 
-            const outcome = await actions.answerUserAction({ id: toolCallId, answers,
-                ...(request.turnId ? { turnId: request.turnId } : {}),
-                ...(request.createdAt === null ? {} : { requestCreatedAt: request.createdAt }),
-                ...(Object.keys(answerDetails).length > 0 ? { answerDetails } : {}) });
-            // A set's answer holds its move: the set moves on once, when its one Send has settled.
-            markTranscriptPromptAnswered(source, toolCallId, {
-                ...pendingRequestOccurrenceFacts(request), accountId: requestAccountId, ...(grouped ? { moveOn: false } : {}),
+            const outcome = await sendQuestionAnswer({
+                answer: actions.answerUserAction,
+                request,
+                payload: { answers, answerDetails },
+                requestKey: answerRequestKey,
+                reportFailure: grouped ? undefined : error => reportQuestionResponseFailure(error, answerRequestKey),
+                onAccepted: () => markTranscriptPromptAnswered(source, toolCallId, {
+                    ...pendingRequestOccurrenceFacts(request), accountId: requestAccountId, ...(grouped ? { moveOn: false } : {}),
+                }),
             });
+            if (outcome !== 'sent' && outcome !== 'waiting') return outcome;
             // The requester has accepted this answer, so the interaction is
             // terminal here. Remembering the choice is a SEPARATE outcome: a
             // failed preference write must be reported as such and must never
@@ -947,15 +862,10 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                     );
                 }
             }
-            return outcome === 'waiting' ? 'waiting' : 'sent';
+            return outcome;
         } catch (error) {
-            if (readPermissionActionDisposition(error) === 'outcomeUnknown') {
-                markPermissionAnswerUnconfirmed(answerRequestKey, error);
-                return 'unconfirmed';
-            }
-            if (!grouped) reportQuestionResponseFailure(error, answerRequestKey);
-            if (isRecord(error) && error.code === 'permission_request_not_found') return 'replaced';
-            return { failure: describeQuestionResponseFailure(error) };
+            return readQuestionSendFailure(error, answerRequestKey,
+                grouped ? undefined : failure => reportQuestionResponseFailure(failure, answerRequestKey));
         } finally {
             updateForm(current => ({ ...current, busy: false }));
         }

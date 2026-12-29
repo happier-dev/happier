@@ -76,34 +76,8 @@ export function resolveAskUserQuestionLead(
   return null;
 }
 
-export type AskUserQuestionRecommendation =
-  | Readonly<{ kind: 'choice'; questionIndex: number; optionIndex: number }>
-  | Readonly<{ kind: 'note'; text: string }>;
+export { resolveAskUserQuestionRecommendation, type AskUserQuestionRecommendation } from './askUserQuestionContent';
 
-/**
- * Where the agent's recommendation shows: beside the one choice it names (by label or id), or, when it names no single
- * choice, as its own words on one quiet line. It marks a choice; it never chooses for the person.
- */
-export function resolveAskUserQuestionRecommendation(
-  input: Readonly<{
-    recommendation: string | undefined;
-    questions: ReadonlyArray<Readonly<{ options: ReadonlyArray<Readonly<{ label: string; answerValue: string }>> }>>;
-  }>,
-): AskUserQuestionRecommendation | null {
-  const text = input.recommendation?.trim();
-  if (!text) return null;
-  const wanted = text.toLocaleLowerCase();
-  const matches = input.questions.flatMap((question, questionIndex) => question.options.flatMap((option, optionIndex) => (
-    option.label.trim().toLocaleLowerCase() === wanted || option.answerValue.trim().toLocaleLowerCase() === wanted
-      ? [{ questionIndex, optionIndex }] : [])));
-  return matches.length === 1 ? { kind: 'choice', ...matches[0]! } : { kind: 'note', text };
-}
-
-/**
- * Whether the composer tray hosts a pending request: a structured agent question that waits for its answer. One asked
- * without waiting (`mode: 'continue'`) keeps working on its stated assumption, so it stays a live form where it was
- * asked (lab session-orchestration A4); a blocking ask has the tray to itself.
- */
 export function isComposerTrayQuestion(request: Readonly<{ tool: string; kind?: unknown; questionV1?: unknown }>): boolean {
   if (!isStructuredAgentQuestion({ toolName: request.tool, requestKind: request.kind, questionV1: request.questionV1 })) return false;
   const context = request.questionV1;

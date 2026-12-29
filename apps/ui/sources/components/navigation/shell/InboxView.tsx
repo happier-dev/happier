@@ -27,6 +27,7 @@ import { t } from '@/text';
 import { useIsTablet } from '@/utils/platform/responsive';
 import { useInboxItemNavigation } from '@/hooks/inbox/useInboxItemNavigation';
 import { InboxKeyHints } from '@/components/inbox/InboxKeyHints';
+import { InboxShowFirstMenu } from '@/components/inbox/InboxShowFirstMenu';
 import { selectInboxItemsForView, type InboxItem } from '@/components/inbox/inboxItems';
 import { createInboxItemTriageActions } from '@/components/inbox/inboxItemTriage';
 import { useDestinationFocus, useDestinationVisibility } from '@/components/appShell/workspace/DestinationInstanceHost';
@@ -36,7 +37,12 @@ const styles = StyleSheet.create((theme) => ({
         flex: 1,
         backgroundColor: theme.colors.surface.base,
     },
+    tabs: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+    phoneTabsControl: { flex: 1, minWidth: 0 },
     phoneTabs: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s8,
         paddingHorizontal: theme.space.s16,
         paddingTop: theme.space.s8,
         paddingBottom: theme.space.s4,
@@ -141,16 +147,18 @@ const InboxViewContent = React.memo(function InboxViewContent(props: Readonly<{
     const renderList = (onSelectItem: ((focus: InboxItemFocus) => void) | undefined) => {
         // Beside an open item the list is a narrow column and the header puts the control under the title.
         const tabs = renderTabs(phone || (onSelectItem !== undefined && focusedItem !== null));
+        // Only Needs you has an order to choose; Updates and Mentions read newest first.
+        const showFirst = view === 'needs_you' ? <InboxShowFirstMenu phone={phone} /> : null;
         const header = (
             <>
                 <NavigationLargeTitleProvider largeTitle={phone}>
                     <PageHeader
                         title={t('tabs.inbox')}
                         description={phone ? undefined : view === 'needs_you' && needsYouSummary ? needsYouSummary : t('inbox.work.pageDescription')}
-                        actions={phone ? undefined : tabs}
+                        actions={phone ? undefined : <View style={styles.tabs}>{tabs}{showFirst}</View>}
                     />
                 </NavigationLargeTitleProvider>
-                {phone ? <View style={styles.phoneTabs}>{tabs}</View> : null}
+                {phone ? <View style={styles.phoneTabs}><View style={styles.phoneTabsControl}>{tabs}</View>{showFirst}</View> : null}
             </>
         );
         return (

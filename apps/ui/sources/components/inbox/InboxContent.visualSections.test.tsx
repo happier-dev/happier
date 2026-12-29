@@ -680,6 +680,32 @@ describe('InboxContent rows, attention sources and popover (ORC R-10, lab inbox-
         expect(card?.findAll((node) => typeof node.props.timestamp === 'number').length).toBeGreaterThan(0);
     });
 
+    it('takes the age from the ranked occurrence when a Session has several requests', async () => {
+        const { InboxRelativeTime } = await import('./InboxRelativeTime');
+        const { sortSessionPendingRequests } = await import('@/activity/presentation/rankPendingOccurrences');
+        const model = createModel();
+        const work = model.workGroups.flatMap(group => group.items)
+            .find(item => item.kind === 'session' && item.entry.candidate.session.id === 'worker');
+        if (work?.kind !== 'session') throw new Error('Missing Session in Inbox test fixture');
+        const approval = { id: 'action-approval', tool: 'Host action', createdAt: NOW - 240_000,
+            kind: 'user_action' as const, source: 'happier_action', arguments: {} };
+        const question = { id: 'question', tool: 'AskUserQuestion', createdAt: NOW - 300_000,
+            kind: 'user_action' as const, arguments: {}, questionV1: { mode: 'wait' as const, lasting: false } };
+        const recentQuestion = { ...question, id: 'recent-question', createdAt: NOW - 60_000 };
+        const permission = { id: 'permission', tool: 'Bash', createdAt: NOW - 120_000,
+            kind: 'permission' as const, arguments: {} };
+        const row = (entry: typeof work.entry) => <InboxWorkItemRow item={{ ...work, entry }} identityDisplay="auto"
+            spansHomes={false} workflowServerId={null} settle={model.settle} setReminder={model.setReminder}
+            presentation="screen" navigate={() => {}} />;
+        const twoQuestions = await renderScreen(row({ ...work.entry, pendingPermissions: [],
+            pendingUserActions: sortSessionPendingRequests([recentQuestion, question]) }), { wrapper: PagePresentation });
+        expect(twoQuestions.findByType(InboxRelativeTime).props.timestamp).toBe(question.createdAt);
+
+        const withPermission = await renderScreen(row({ ...work.entry, pendingPermissions: [permission],
+            pendingUserActions: [approval, question] }), { wrapper: PagePresentation });
+        expect(withPermission.findByType(InboxRelativeTime).props.timestamp).toBe(approval.createdAt);
+    });
+
     it('shows a snoozed session quietly in Updates with its time and the row menu', async () => {
         const { InboxContent } = await import('./InboxContent');
         const { tree } = await renderScreen(<InboxContent model={createModel()} view="updates" />);
