@@ -37,6 +37,7 @@ import type { Message } from '@happier-dev/session-core/messages';
 import { normalizeRawMessage, type NormalizedMessage } from '@happier-dev/session-core/raw';
 import { ChangeDeliveryMuteRequestV1Schema, DELIVERY_MUTE_HTTP_PATHS_V1, type FollowDeliveryMuteScopeV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { executeSessionFollowAction } from '@/sync/api/session/sessionFollowApi';
+import type { PrimaryTurnStatusV1, SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { composeExecutionRunWorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { ComputerSelectedTargetResponseV1 } from '@happier-dev/protocol/computer/v1';
 import type { MachineLiveStreamRelayEnvelopeV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
@@ -848,40 +849,100 @@ describe('a Session watched by speaking', () => {
     });
 
     it('says once by itself that a turn failed there, and why, when nobody watches it', async () => {
+        const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
+        await environment.configureVoice({
+            ...voice,
+            privacy: { ...voice.privacy, shareSessionSummary: true },
+            ui: { ...voice.ui, updates: { ...voice.ui.updates, otherSessions: 'summaries' } },
+        });
+
         await withCall(async call => {
             const { sync } = await import('@/sync/syncEngine');
+            const { socketApplyFrame } = await import('@/sync/engine/sessions/socketApplyFrame');
             const { handleUpdate } = sync as unknown as { handleUpdate(update: unknown): Promise<void> };
-            let pushes = 0;
-            /** The Home pushes the state of the turn to the App's own Sync. */
-            const pushTurn = async (latestTurnStatus: string, facts: Readonly<Record<string, unknown>> = {}) => {
-                pushes += 1;
-                await handleUpdate({ id: `turn-${pushes}`, seq: 1 + pushes, createdAt: 1 + pushes,
-                    body: { t: 'update-session', id: sessionId, latestTurnStatus, ...facts } });
-                await settled();
+            let cursor = 1;
+            const startedAt = Date.now();
+            const projection = (latestTurnId: string, latestTurnStatus: PrimaryTurnStatusV1, latestTurnStatusObservedAt: number,
+                lastRuntimeIssue: SessionRuntimeIssueV1 | null = null) =>
+                ({ latestTurnId, latestTurnStatus, latestTurnStatusObservedAt, lastRuntimeIssue });
+            const record = (turn: ReturnType<typeof projection>) => ({
+                ...createPlainSessionCurrentProjectionRecordFixture({
+                    id: sessionId, active: true, activeAt: startedAt, metadata,
+                    updatedAt: turn.latestTurnStatusObservedAt,
+                }),
+                ...turn,
+            });
+            const pushTurn = async (turn: ReturnType<typeof projection>) => {
+                status = turn.latestTurnStatus;
+                environment.sessionHttp.replaceSession(sessionId, record(turn));
+                cursor += 1;
+                await handleUpdate({ id: `turn-${cursor}`, seq: cursor, createdAt: Date.now(),
+                    body: { t: 'update-session', id: sessionId, ...turn } });
             };
+            await pushTurn(projection('blue-turn', 'in_progress', startedAt));
             await call.askFor('Which Sessions are there?', 'listSessions', {});
             call.beginReply('listed');
             call.endReply('listed');
-            const failed = { lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit', occurredAt: 2 } };
-            // A turn the person stopped is no failure.
-            await pushTurn('cancelled');
+            await pushTurn(projection('blue-turn', 'cancelled', startedAt + 1));
+            socketApplyFrame.flushNow();
+            await settled();
             expect(call.spokenTexts()).toEqual([]);
 
-            await pushTurn('in_progress');
-            await pushTurn('failed', failed);
+            const working = projection('failing-turn', 'in_progress', startedAt + 2);
+            await pushTurn(working);
+            const failedAt = startedAt + 3;
+            const issue = {
+                v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit', occurredAt: failedAt,
+            } satisfies SessionRuntimeIssueV1;
+            const failed = projection(working.latestTurnId, 'failed', failedAt, issue);
+            // A detail read that started before the failure can still finish after its push.
+            const readStarted = createDeferred<void>();
+            const readResult = createDeferred<void>();
+            const answer = voiceRequest.getMockImplementation()!;
+            voiceRequest.mockImplementation(async (path, init) => {
+                if (path === `/v2/sessions/${sessionId}` && (init?.method ?? 'GET') === 'GET') {
+                    readStarted.resolve();
+                    await readResult.promise;
+                    return Response.json({ session: record(working) });
+                }
+                return answer(path, init);
+            });
+            const read = sync.ensureSessionVisibleForMessageRoute(sessionId, { forceRefresh: true, hydrateMessages: false });
+            try {
+                await Promise.race([
+                    readStarted.promise,
+                    read.then(() => { throw new Error('Expected the Home detail read'); }),
+                ]);
+                await pushTurn(failed);
+            } finally {
+                readResult.resolve();
+                voiceRequest.mockImplementation(answer);
+            }
+            expect(await read).toMatchObject({ kind: 'available' });
+            expect(storage.getState().sessions[sessionId]).toMatchObject({
+                latestTurnId: working.latestTurnId, latestTurnStatus: 'failed', latestTurnStatusObservedAt: failedAt,
+            });
             await vi.waitFor(() => expect(call.spokenTexts()).toEqual([expect.stringMatching(/usage_limit/)]));
             expect(call.spokenTexts()[0]).toContain(t('voicePresence.sessionWatch.failed', { name: 'Blue notes' }));
             call.beginReply('report');
             call.endReply('report');
-            // The Home says the same again, for instance with a later change of the Session.
-            await pushTurn('failed', failed);
+            await settled();
+            await pushTurn(failed);
+            socketApplyFrame.flushNow();
+            await settled();
             expect(call.spokenTexts()).toHaveLength(1);
 
-            const { settings } = storage.getState();
-            storage.setState({ settings: { ...settings, voice: { ...settings.voice, ui: { ...settings.voice.ui,
-                updates: { ...settings.voice.ui.updates, activeSession: 'none', otherSessions: 'none' } } } } });
-            await pushTurn('in_progress');
-            await pushTurn('failed', failed);
+            const currentVoice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
+            await environment.configureVoice({
+                ...currentVoice,
+                ui: { ...currentVoice.ui, updates: { ...currentVoice.ui.updates, activeSession: 'none', otherSessions: 'none' } },
+            });
+            await pushTurn(projection('muted-turn', 'in_progress', failedAt + 1));
+            await pushTurn(projection('muted-turn', 'failed', failedAt + 2, {
+                ...issue, occurredAt: failedAt + 2,
+            }));
+            socketApplyFrame.flushNow();
+            await settled();
             expect(call.spokenTexts()).toHaveLength(1);
         });
     });
