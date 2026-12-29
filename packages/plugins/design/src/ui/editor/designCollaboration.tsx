@@ -586,7 +586,7 @@ function readFeedbackDraft(stored: Record<string, unknown> | undefined, linkThre
         else if (stored?.audience == null) audience = linkThread ? 'comment' : undefined;
         else audience = 'agent';
     }
-    const localId = audience === 'comment' && typeof stored?.localId === 'string' ? stored.localId : undefined;
+    const localId = audience && typeof stored?.localId === 'string' ? stored.localId : undefined;
     const commentTarget = localId && !linkThread
         ? CanvasDiscussionNoteV1Schema.shape.target.safeParse(stored?.commentTarget).data : undefined;
     return { text, expressions, linkReplyTo, audience, localId, commentTarget };
@@ -710,10 +710,10 @@ export function DesignCommentPopover(props: {
         setValue(next);
         if (!next.text && !next.expressions?.length) setItemEncryptionMode(props.itemEncryptionMode);
     }
-    function writeDraft(next: FeedbackDraft) {
+    function writeDraft(next: FeedbackDraft, key = draftKey) {
         const hasContent = Boolean(next.text || next.expressions?.length);
-        if (!draftDevice || !draftKey) return;
-        return draftDevice({ operation: 'update', scope: 'plugin', key: draftKey, initial: emptyDraft,
+        if (!draftDevice || !key) return;
+        return draftDevice({ operation: 'update', scope: 'plugin', key, initial: emptyDraft,
             set: { text: next.text, expressions: draftParts(next), audience: next.audience ?? null,
                 localId: next.localId ?? null, commentTarget: next.commentTarget ?? null,
                 ...(!props.thread ? { itemEncryptionMode: hasContent ? itemEncryptionMode ?? null : null } : {}),
@@ -724,11 +724,11 @@ export function DesignCommentPopover(props: {
     function updateDraft(change: DesignCommentDraft, destination: DesignFeedbackTarget = target) {
         const previous = latestDraft.current;
         const audience = change.text || change.expressions?.length ? destination : undefined;
-        const unchanged = previous.text === change.text && previous.linkReplyTo === change.linkReplyTo
-            && previous.audience === audience && pluginJsonValuesEqual(previous.expressions ?? [], change.expressions ?? []);
+        const sameComment = previous.text === change.text && previous.linkReplyTo === change.linkReplyTo
+            && pluginJsonValuesEqual(previous.expressions ?? [], change.expressions ?? []);
         const next: FeedbackDraft = { ...change, audience,
-            localId: unchanged ? previous.localId : undefined,
-            commentTarget: unchanged ? previous.commentTarget : undefined,
+            localId: sameComment ? previous.localId : undefined,
+            commentTarget: sameComment ? previous.commentTarget : undefined,
         };
         retrySettlement.current = undefined;
         showDraft(next);
@@ -864,10 +864,8 @@ export function DesignCommentPopover(props: {
                     if (!same) return true;
                     if (standalone && !threadId && created && props.onThreadCreated
                         && draftDevice && props.draftDevice && (submitted.text || submitted.expressions?.length)) {
-                        const written = await draftDevice({ operation: 'update', scope: 'plugin', key: props.draftDevice.keyForThread(created),
-                            initial: emptyDraft, set: { text: submitted.text, expressions: draftParts(submitted), audience: target },
-                        });
-                        if (written.status !== 'ready') return false;
+                        const written = await writeDraft(submitted, props.draftDevice.keyForThread(created));
+                        if (written?.status !== 'ready') return false;
                     }
                     if (!standalone || (!threadId && created && props.onThreadCreated)) {
                         const cleared = await writeDraft(emptyDraft);
