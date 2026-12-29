@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
+import {
+    projectPluginCompatibilityDiagnostics,
+    readPluginDiagnosticDisplayMessage,
+} from '@/plugins/projection/introspection/project';
 import { hasBlockingPluginReloadDiagnostic } from '@/plugins/runtime/reload/controller';
 import type {
     ResolvedExecutablePluginRuntimeRegistry,
@@ -50,6 +54,39 @@ describe('external-session configured source refusal diagnostics', () => {
         }]);
         expect(diagnostics['acme.flaky']![0]!.message)
             .toContain('provider_source_invalid');
+    });
+
+    it('preserves the provider reason and retryability in plugin inspection diagnostics', () => {
+        const diagnostics = projectExternalSessionSourceRefusalDiagnostics(
+            [agent('example', 'acme.example')],
+            [
+                {
+                    ...refusal('example', 'provider_source_invalid', 'Provider refused the configured source'),
+                    providerCode: 'source_invalid',
+                },
+                {
+                    ...refusal('example', 'provider_source_invalid', 'Provider refused the configured source'),
+                    providerCode: 'source_unreachable',
+                    retryable: true,
+                },
+            ],
+        );
+        const publicDiagnostics = projectPluginCompatibilityDiagnostics({
+            diagnostics: diagnostics['acme.example'] ?? [],
+            plugin: { id: 'acme.example', version: '1.0.0', source: 'localPath' },
+            defaultStage: 'runtime',
+            host: 'daemon',
+            platform: process.platform,
+            occurredAtMs: 0,
+        });
+
+        expect(publicDiagnostics.map(({ data }) => data.details)).toEqual([
+            { providerCode: 'source_invalid' },
+            { providerCode: 'source_unreachable', retryable: true },
+        ]);
+        const messages = publicDiagnostics.map(readPluginDiagnosticDisplayMessage);
+        expect(messages[0]).toMatch(/\bsource_invalid\b/u);
+        expect(messages[1]).toMatch(/\bsource_unreachable\b/u);
     });
 
     it('never blocks reload adoption or the readiness candidate for the refused plugin', () => {
