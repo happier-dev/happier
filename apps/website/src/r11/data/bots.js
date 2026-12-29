@@ -17,7 +17,10 @@ import * as day from '../scenes/bots/day.js';
 import * as gate from '../scenes/bots/gate.js';
 import * as keep from '../scenes/bots/keep.js';
 import * as leash from '../scenes/bots/leash.js';
+import * as knows from '../scenes/bots/knows.js';
 import * as line from '../scenes/bots/line.js';
+import * as make from '../scenes/bots/make.js';
+import * as menu from '../scenes/bots/menu.js';
 import * as month from '../scenes/bots/month.js';
 import * as once from '../scenes/bots/once.js';
 import * as plates from '../scenes/bots/plates.js';
@@ -97,6 +100,16 @@ export default {
   sections: [
     {
       type: 'custom',
+      id: 'make',
+      title: 'Write one sentence.<br>Then ask it something&nbsp;real.',
+      lede: 'Tell Happier what the Bot should take care of. It answers a real question right away, and you keep it only if you like what it says. No&nbsp;code.',
+      html: make.html,
+      mount: make.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
       id: 'identity',
       title: 'Give it a name, a face and a&nbsp;job.',
       lede: 'A Bot is a Session with a personality and its own instructions, so you can tell Release captain from CI fixer at a glance. Pick a body or ask the Bot to draw its own.',
@@ -142,6 +155,16 @@ export default {
       lede: 'Let a Bot watch a pull request, and decide how far it goes when CI fails: Notify, Analyse, Address or <span class="nb">Auto-fix</span>.',
       html: leash.html,
       mount: leash.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'knows',
+      title: 'It shows you what it knows.<br>And what it&nbsp;doesn’t.',
+      lede: 'Your Bot goes through your last forty questions and lays them out for you: I know this, I need you here, I’ll ask you. Then you decide what may go out without&nbsp;you.',
+      html: knows.html,
+      mount: knows.mount,
       bleed: true,
     },
 
@@ -271,7 +294,7 @@ export default {
       lede: 'Happier comes with Bots for reviews, CI, releases, support and standups, and the Store has more. Or turn one you have taught into a template for the&nbsp;team.',
       html: box.html([
         { id: 'ready', label: 'Ready-made Bots',
-          facts: [['Read it before you make it', 'Each one says what it does first, how it talks, which skills it comes with and which accounts it will ask for. Then press Make my own.'], ['Schedules start off', 'Anything it would do by itself waits until you turn it on.'], ['Or start from nothing', 'Begin with a blank Bot, or describe the job and Happier drafts it with you.']] },
+          facts: [['Read it before you make it', 'Each one says what it does first, how it talks, which skills it comes with and which accounts it will ask for. Then press Make my own.'], ['Schedules start off', 'Anything it would do by itself waits until you turn it on.'], ['Or start from nothing', 'Begin with a blank Bot, or <a href="#make">write one sentence</a> and Happier drafts it with you.']] },
         { id: 'store', label: 'From the Store',
           facts: [['Find more Bots in the Store', 'Templates sit beside pets, themes, skills, MCP servers and plugins.'], ['No surprises', 'Skills, triggers, connections and its face are listed before you start. Triggers start off until you turn them on.'], ['Open to everybody', 'Store templates work with every Happier Account, including unencrypted ones.']] },
         { id: 'make', label: 'Make my own',
@@ -282,6 +305,16 @@ export default {
           facts: [['Line by line', 'When the author ships a new version, you read their note and each changed line: Keep mine, Take theirs or Both, per change.'], ['What it learned stays', 'An update never touches your Bot’s memory.'], ['New things are listed first', 'New skills and newly required accounts, before you update.'], ['Or don’t', 'Skip a version, or stop following updates and keep an independent copy.']] },
       ]),
       mount: box.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'ask-happier',
+      title: 'Not sure where to start?<br>Ask&nbsp;Happier.',
+      lede: 'One Bot already knows the whole menu: Happier itself. It sets things up with you, shows you what else there is, and tells you what an update changed for&nbsp;you.',
+      html: menu.html,
+      mount: menu.mount,
       bleed: true,
     },
 
@@ -344,6 +377,7 @@ export default {
       lede: 'Pick one to jump to how it works.',
       items: [
         // Delegate
+        { icon: 'file', href: '#make', title: 'Make one from a sentence', text: 'See it answer a real question before you keep it. For customers, mornings, a shop or a pile of notes.' },
         { icon: 'agent', href: '#how-it-works', title: 'Give a Bot a standing job', text: 'Any session becomes a Bot with its own instructions, memory, skills, Machine and agent.' },
         { icon: 'palette', href: '#identity', title: 'A name and a face you recognise', text: 'Pick a body, let it draw its own, and choose how lively it is.' },
         { icon: 'subagents', href: '#workers', title: 'Lead parallel workers', text: 'One Bot splits a goal across worker sessions and Machines.' },
@@ -356,11 +390,13 @@ export default {
         { icon: 'bookmark', href: '#memory-receipts', title: 'Memory you can read and correct', text: 'Save an answer as a decision, settle duplicates, and Undo a forget.' },
         { icon: 'file', href: '#memory', title: 'Instructions it proposes, you approve', text: 'Standing rules from your Prompt Library, private to you.' },
         { icon: 'check', href: '#memory', title: 'Skills it writes for itself', text: 'New skills stay on for that Bot until you widen them.' },
+        { icon: 'gauge', href: '#knows', title: 'See what it knows and where it needs you', text: 'Your questions in groups. Let one kind go out without asking, and take it back in one press.' },
         // Reach
         { icon: 'channels', href: '#chat-control', title: 'Slack, Discord, Telegram, email and GitHub', text: 'Link a thread to a Bot; replies come back to it.' },
         { icon: 'lock', href: '#chat-control', title: 'Approve and answer from the chat', text: '<code>/allow</code>, <code>/answer</code> and <code>/stop</code>, under a per-room permission ceiling.' },
         { icon: 'chat', href: '#chat-control', title: 'Daily briefs into a thread', text: 'A schedule posts the summary where your team reads it.' },
         { icon: 'team', href: '#more-t-discussions', title: 'Discussions with reply policies', text: 'Answers when addressed, reads only, drafts for approval, or watches.' },
+        { icon: 'chat', href: '#ask-happier', title: 'A guide that knows Happier', text: 'Ask Happier sets things up with you and explains what an update changed. It asks before it changes anything.' },
         // Share
         { icon: 'bot', href: '#templates', title: 'Ready-made Bots and shareable templates', text: 'Start from a ready-made Bot or the Store, or give a teammate a copy of yours. Everyone connects their own accounts and Machine.' },
         { icon: 'review', href: '#templates-t-updates', title: 'Updates you review line by line', text: 'Keep mine, take theirs or both; learned memory stays.' },
@@ -387,6 +423,7 @@ export default {
         { icon: 'pulse', href: '/features/workflows', title: 'Memory upkeep you control', text: 'A Bot tidies what it remembers once a week. See when it runs and on which model, switch it off for one Bot, or approve each note yourself.' },
         { icon: 'gauge', title: 'You hold the brakes', text: 'Choose what a Bot may start on its own and see who pays for it. Hold one job, pause the Bot, or switch off a single trigger.' },
         { icon: 'bell', title: 'Suggestions, not surprises', text: 'Ask a Bot to keep an eye on something. It brings you what it found and why it matters; you start it, snooze it or let it go. Quiet hours stay quiet.' },
+        { icon: 'bell', href: '/features/tell-me-when', title: 'Tell me when…', text: 'Say which number or list matters to you, and a Bot can look into it when something happens.' },
         { icon: 'search', href: '/features/search', title: 'Memory search across past work', text: 'Find a decision across memory documents and past sessions.' },
         { icon: 'bell', href: '/features/agents#orchestrate', title: 'Worker results arrive as tidy cards', text: 'Results arrive as cards, and nothing says finished while workers still run.' },
         { icon: 'issue', href: '/features/software-factory', title: 'Tasks a Bot can take and hand back', text: 'Claimable work with the result linked back.' },
@@ -547,6 +584,9 @@ export default {
       title: 'Questions about Bots',
       items: [
         ['How is a Bot different from a normal agent session or a custom GPT?', 'A Bot is a persistent coding agent on a machine you control. It keeps your instructions, memory and skills, wakes on schedules, pull requests and chat messages, and works with your real repos and tools.'],
+        ['Do I need to know how to code to make a Bot?', 'No. Write what it should take care of, for example answering customers, a morning summary, keeping an eye on your shop or tidying your notes. It answers one real question as an example, and you keep it only if you like the answer.'],
+        ['What is Ask Happier?', 'A guide inside the app that knows Happier. It helps you set things up, suggests what fits what you want to do, looks into problems and explains what an update changed. It is an ordinary Bot whose instructions you can read and change, and by default it asks before each change. It never asks for a password in the conversation.'],
+        ['Can I let a Bot send some answers without asking me?', 'Yes, one kind at a time. Say “Answers about delivery can go out without asking” and press Allow it. The Bot decides which answers count as delivery, everything else still asks, and Ask me first takes the permission back at once.'],
         ['Which coding agents can power a Bot?', 'Claude Code, Codex, Antigravity, OpenCode, Cursor, GitHub Copilot and the other agents Happier supports, plus any ACP agent. Each Bot can use a different agent, model and account, and its memory stays when you switch.'],
         ['Can a Bot work while I’m away without doing anything risky?', 'Yes. Routine checks and tests run on their own; deploys, tags and outside messages wait for your tap on your phone. You can pause one Bot, disable one trigger, or hold a job independently: running work finishes and skipped runs are never replayed.'],
         ['Can a Bot fix a failing pull request by itself?', 'Yes, if you let it. A watched pull request wakes the Bot on a CI failure or a comment. Choose Notify, Analyse, Address (it fixes, you approve the push) or Auto-fix (it fixes, pushes and replies), with a limit on fix attempts.'],

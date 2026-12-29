@@ -9,26 +9,26 @@ const page = () => { document.body.innerHTML = renderEditorialHtml('decisions', 
 it('has every chapter a jump link or a saved link points to', () => {
     page();
     const jumps = [...document.querySelectorAll<HTMLAnchorElement>('a[href^="#"]')].map((a) => a.getAttribute('href')!.slice(1));
-    for (const id of [...jumps, 'how-it-works', 'answer', 'spotlights', 'retry', 'delegate', 'history', 'more', 'faq']) expect(document.getElementById(id), id).not.toBeNull();
+    for (const id of [...jumps, 'how-it-works', 'by-doing', 'answer', 'spotlights', 'retry', 'delegate', 'history', 'more', 'faq']) expect(document.getElementById(id), id).not.toBeNull();
     const ids = [...document.querySelectorAll('[id]')].map((n) => n.id);
     expect(new Set(ids).size).toBe(ids.length);
 });
 
 it('reads completely before a script runs', () => {
     page();
-    for (const text of ['What happens to a saved cart when someone signs out on a shared device?', 'QA 3 went ahead at 08:20', 'May I delete the old carts?', 'Round refunds half-up', 'Corrected by you']) expect(document.body.textContent).toContain(text);
+    for (const text of ['What happens to a saved cart when someone signs out on a shared device?', 'QA 3 went ahead at 08:20', 'May I delete the old carts?', 'Round refunds half-up', 'Corrected by you', 'How much milk? Say when!', 'Like a conker.', 'Tea and scone']) expect(document.body.textContent).toContain(text);
     expect(document.querySelectorAll('h1')).toHaveLength(1);
 });
 
 /** A scene in its settled state, as somebody who asked for less motion sees it. */
-async function settled(name: 'cement' | 'lanes' | 'painters' | 'sister') {
+async function settled(name: 'cement' | 'lanes' | 'painters' | 'sister' | 'tea') {
     vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: () => {}, addListener: () => {} }));
     vi.stubGlobal('IntersectionObserver', class { observe() {} });
     Object.defineProperty(document, 'fonts', { configurable: true, value: { ready: new Promise(() => {}) } });
     vi.resetModules();
-    const { mount } = await { cement: () => import('./cement.js'), lanes: () => import('./lanes.js'), painters: () => import('./painters.js'), sister: () => import('./sister.js') }[name]();
+    const { mount } = await { cement: () => import('./cement.js'), lanes: () => import('./lanes.js'), painters: () => import('./painters.js'), sister: () => import('./sister.js'), tea: () => import('./tea.js') }[name]();
     page();
-    const section = document.getElementById({ cement: 'history', lanes: 'answer', painters: 'went-ahead', sister: 'delegate' }[name])!;
+    const section = document.getElementById({ cement: 'history', lanes: 'answer', painters: 'went-ahead', sister: 'delegate', tea: 'by-doing' }[name])!;
     mount(section);
     return section;
 }
@@ -66,4 +66,28 @@ it('can be taken back, and decided again', async () => {
     expect(section.querySelector('.dc-t span')!.textContent).toContain('asks you again');
     button(section, 'Decide it again').click();
     expect(button(section, 'Take it back')).toBeDefined();
+});
+
+it('puts what your hand did into words, and sends it only when you press Send', async () => {
+    const section = await settled('tea'), says = () => section.querySelector('.sw__a b > span')!.textContent, send = section.querySelector<HTMLButtonElement>('.sw__a button')!, milk = section.querySelector<HTMLInputElement>('input[type="range"]')!;
+    milk.value = '10';
+    milk.dispatchEvent(new Event('input'));
+    expect(says()).toBe('Just milk, then.');
+    expect(send.disabled).toBe(false);
+    send.click();
+    expect(send.disabled).toBe(true);
+    // Changing your mind makes it a draft again.
+    milk.value = '0';
+    milk.dispatchEvent(new Event('input'));
+    expect(says()).toBe('None. Black.');
+    expect(send.disabled).toBe(false);
+
+    button(section, 'What first').click();
+    expect(says()).toBe('Milk first, then the tea bag, then the hot water.');
+    section.querySelector('[data-o="0"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', cancelable: true }));
+    expect(says()).toBe('Tea bag first, then the milk, then the hot water.');
+
+    button(section, 'Which one').click();
+    section.querySelector<HTMLButtonElement>('[data-l="1"]')!.click();
+    expect(says()).toBe('The right one, where the second cup is free.');
 });

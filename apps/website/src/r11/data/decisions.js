@@ -1,6 +1,6 @@
 // Decisions inbox (/features/decisions): come back to several working agents, see what each open question holds up, answer several at once, and
 // find later what was decided, why and by whom. A live scene opens each chapter (../scenes/decisions): a cow on the road, house painters who
-// didn't wait, a bowling alley, a big sister, and handprints in wet cement. Bots tells how a Bot learns an answer, Discussions how several people
+// didn't wait, a cup of tea, a bowling alley, a big sister, and handprints in wet cement. Bots tells how a Bot learns an answer, Discussions how several people
 // decide; this page links to them.
 // What the page may say: the approved walkthrough (.happier/design-lab/goal-directed-work-1220/decisions, one Checkout redesign crew on a Monday
 // morning; the names, questions and pictures are its) and, for decisions that are kept, packages/protocol memory.decision.save, memory.update and
@@ -11,6 +11,7 @@ import * as cow from '../scenes/decisions/cow.js';
 import * as lanes from '../scenes/decisions/lanes.js';
 import * as painters from '../scenes/decisions/painters.js';
 import * as sister from '../scenes/decisions/sister.js';
+import * as tea from '../scenes/decisions/tea.js';
 
 const FULL = [2880, 1800];
 /** The Inbox beside the open question, without the app's sidebar. */
@@ -91,6 +92,16 @@ export default {
         ['Or change it', 'Only the affected checks run again. Everything that didn’t rest on it stays as it is.'],
         ['Kept apart in the list', 'Who stopped to ask, and who went ahead on a suggestion: start with the ones that hold up work.'],
       ]),
+    },
+
+    {
+      type: 'custom',
+      id: 'by-doing',
+      title: 'Easier to show<br>than to&nbsp;say.',
+      lede: 'Some questions need a hand, not a sentence. An agent can give you something to pull, sort, point at or compare. You see your answer in words, and you send&nbsp;it.',
+      html: tea.html,
+      mount: tea.mount,
+      bleed: true,
     },
 
     {
@@ -203,6 +214,7 @@ export default {
       items: [
         ['Which questions show up here?', 'Everything that waits for you in the sessions you can open: questions from agents, permission and Action approvals, reviews, and work that is stuck because a computer or an account is unavailable. It is the same Inbox on desktop, web and phone.'],
         ['Does an agent always stop when it asks?', 'No. An agent can stop, or carry on with the answer it suggests and tell you what depends on it. The list keeps the two apart, so you can start with the ones that hold up work.'],
+        ['Do I always have to type my answer?', 'No. An agent can ask with something you use: a slider, pictures to put in order, a place to point at, or two versions side by side. What you do appears as your answer in words, and it goes out when you press Send.'],
         ['Can I answer several questions with one sentence?', 'Yes. Select them and type or say a direction. Happier proposes an answer for each question, marks where it came from, and leaves out what doesn’t fit. You edit any of them before you send.'],
         ['What does a second opinion get to read?', 'Only what you include. You see the context and who will answer before it starts, and the advice comes back as a draft that you use, change or throw away.'],
         ['Can agents approve things for me here?', 'Answering a question and approving a tool are separate. You can let a lead or a Workflow answer some kinds of question; approvals follow <a href="/features/actions">your approval settings</a>.'],

@@ -191,3 +191,52 @@
   .ed--decisions .si__s { height: 372px; } .ed--decisions .si__w { top: 48px; transform: scale(.74); transform-origin: 0 0; } .ed--decisions .si__y { left: 34px; top: 172px; scale: .84; transform-origin: 0 100%; } .ed--decisions .si__l { left: -86px; } .ed--decisions .si__k { margin-left: -4px; } .ed--decisions .si__w > p { font-size: 20px; } .ed--decisions .si__q { max-width: 140px !important; right: 78px; } .ed--decisions .si__u { left: 60px; bottom: 336px; } .ed--decisions .si__a { left: -60px; bottom: 262px; } .ed--decisions .si__l > p { font-size: 18px; }
   .ed--decisions .ce__s { height: 420px; }
 }
+
+/* ── Say when: a table from edge to edge, the agent behind it, and four things to do on it ── */
+.ed--decisions .sw :is(p, ol, li) { margin: 0; padding: 0; list-style: none; max-width: none; } .ed--decisions .sw i { font-style: normal; } .ed--decisions .sw b { font-weight: 500; }
+.ed--decisions .sw :is(button, input):focus-visible { outline: 2px solid var(--azure); outline-offset: 3px; }
+.ed--decisions .sw { --top: #c98f5c; --edge: #a86f40; --lip: #dda672; }
+:root[data-theme="dark"] .ed--decisions .sw { --top: #7c5232; --edge: #573720; --lip: #946543; }
+.ed--decisions #by-doing .ed-head { margin-bottom: 8px; }
+.ed--decisions .sw__s { position: relative; height: 484px; overflow: hidden; }
+.ed--decisions .sw__table { position: absolute; inset: 214px 0 0; z-index: 2; background: linear-gradient(var(--lip) 0 5px, transparent 5px calc(100% - 30px), var(--edge) calc(100% - 30px)), repeating-linear-gradient(90deg, #0000000f 0 2px, transparent 2px 190px), var(--top); }
+.ed--decisions .sw__r { position: absolute; left: 0; top: 78px; z-index: 1; width: 124px; will-change: transform; }
+.ed--decisions .sw__b { position: absolute; left: 0; top: 14px; z-index: 6; width: max-content; max-width: 320px; padding: 10px 18px 12px !important; border-radius: 17px; font-size: 18px; line-height: 1.3; font-weight: 500; color: #22191b; background: #fff; box-shadow: 0 0 0 1px rgba(0, 0, 0, .08), 0 16px 28px -20px rgba(0, 0, 0, .5); }
+.ed--decisions .sw__b::after { content: ""; position: absolute; top: calc(100% - 1px); left: calc(50% + var(--tail, 0px)); margin-left: -8px; border: 8px solid; border-color: #fff transparent transparent; }
+.ed--decisions .sw__p { position: absolute; inset: 0; z-index: 3; opacity: 0; visibility: hidden; }
+.ed--decisions .sw[data-step="0"] .sw__p--0, .ed--decisions .sw[data-step="1"] .sw__p--1, .ed--decisions .sw[data-step="2"] .sw__p--2, .ed--decisions .sw[data-step="3"] .sw__p--3 { opacity: 1; visibility: visible; transition: opacity .3s; }
+.ed--decisions .sw__p--0 li { position: absolute; left: 0; bottom: 64px; width: 120px; transform-origin: 50% 100%; will-change: transform; }
+.ed--decisions .sw__p--0 li svg, .ed--decisions .sw__cup svg { display: block; width: 100%; }
+.ed--decisions .sw input { position: absolute; left: 0; top: 214px; z-index: 12; width: 100%; height: 226px; margin: 0; opacity: 0; cursor: ew-resize; touch-action: pan-y; }
+.ed--decisions .sw__p--0:has(input:focus-visible) { outline: 2px solid var(--azure); outline-offset: -4px; }
+.ed--decisions .sw__o { position: absolute; left: 50%; bottom: 66px; display: grid; justify-items: center; gap: 4px; width: 126px; padding: 6px; border-radius: 16px; cursor: grab; touch-action: pan-y; }
+.ed--decisions .sw__o svg { display: block; width: 104px; transition: transform .2s var(--ease-out); } .ed--decisions .sw__o b { font-size: 16.5px; color: #fff; }
+.ed--decisions .sw__o[data-up] { z-index: 3; cursor: grabbing; } .ed--decisions .sw__o[data-up] svg { transform: translateY(-14px) rotate(-4deg); } .ed--decisions .sw__o[data-picked] svg { transform: translateY(-14px); }
+.ed--decisions .sw__n { position: absolute; left: calc(50% + var(--n) * min(230px, 31vw)); bottom: 36px; display: grid; place-items: center; width: 26px; height: 26px; margin-left: -13px; border-radius: 50%; font-size: 14px; font-weight: 500; color: #3a2210; background: #ffffffc7; }
+.ed--decisions .sw__desk { position: absolute; left: 0; top: 214px; z-index: 5; width: 100%; height: 226px; cursor: crosshair; touch-action: pan-y; }
+.ed--decisions .sw__d { position: absolute; bottom: 100px; translate: -50% 0; } .ed--decisions .sw__d svg { display: block; width: 100%; overflow: visible; }
+.ed--decisions .sw__d--plant { left: 8%; width: 104px; } .ed--decisions .sw__d--papers { left: 25%; width: 176px; bottom: 74px; } .ed--decisions .sw__d--laptop { left: 51%; width: 236px; bottom: 82px; } .ed--decisions .sw__d--cat { left: 80%; width: 176px; bottom: 84px; }
+.ed--decisions .sw-paw { transform-box: view-box; transform-origin: 78px 120px; transform: rotate(calc(var(--paw, 0) * 62deg)); transition: transform .16s; }
+.ed--decisions .sw-tail { transform-box: view-box; transform-origin: 150px 164px; animation: sw-tail 3.4s infinite ease-in-out; } .ed--decisions .sw-eye { transform-box: fill-box; transform-origin: 50% 50%; animation: sw-blink 4.6s infinite; }
+@keyframes sw-tail { 0%, 55%, 100% { transform: none; } 70% { transform: rotate(9deg); } 85% { transform: rotate(-7deg); } }
+@keyframes sw-blink { 0%, 95%, 100% { transform: none; } 97% { transform: scaleY(.1); } }
+.ed--decisions .sw__cup { position: absolute; left: 0; top: 214px; z-index: 4; width: 120px; pointer-events: none; will-change: transform; }
+.ed--decisions .sw__p--3 { display: flex; justify-content: center; align-items: flex-end; gap: 34px; padding-bottom: 54px; }
+.ed--decisions .sw__l { display: grid; gap: 7px; width: min(258px, 44vw); padding: 18px 20px 20px; border-radius: 4px; text-align: left; font-size: 16px; color: #2b2018; background: #fffaf0; box-shadow: 0 20px 24px -18px rgba(0, 0, 0, .6); transition: transform .3s var(--ease-out), box-shadow .2s; }
+.ed--decisions .sw__l b { margin-bottom: 5px; font-size: 19px; letter-spacing: -.02em; text-align: center; } .ed--decisions .sw__l :is(span, mark) { display: flex; justify-content: space-between; gap: 8px; } .ed--decisions .sw__l i { font-variant-numeric: tabular-nums; }
+.ed--decisions .sw__l mark { margin: 0 -8px; padding: 3px 8px 4px; border-radius: 6px; color: inherit; background: #ffd76a; }
+.ed--decisions .sw__l[aria-pressed="true"] { transform: translateY(-16px); box-shadow: 0 0 0 3px #2f5bd8, 0 34px 30px -22px rgba(0, 0, 0, .6); }
+.ed--decisions .sw__arm { position: absolute; inset: 0; z-index: 6; width: 100%; height: 100%; pointer-events: none; }
+.ed--decisions .sw__j { position: absolute; left: 0; top: 0; z-index: 7; width: 74px; transform-origin: 50% 50%; pointer-events: none; transition: opacity .2s; }
+.ed--decisions .sw__j svg { display: block; width: 100%; }
+.ed--decisions .sw__hand { position: absolute; left: 0; top: 0; z-index: 14; opacity: 0; pointer-events: none; transition: opacity .25s; } .ed--decisions .sw__hand svg { display: block; width: 30px; height: 33px; }
+.ed--decisions .sw__a { position: relative; z-index: 8; display: flex; align-items: center; justify-content: space-between; gap: 18px; box-sizing: border-box; width: min(620px, 100% - 2 * var(--gutter)); margin: -30px auto 0; padding: 16px 18px 17px 24px; border-radius: 20px; background: var(--card); box-shadow: 0 0 0 1px var(--cardline), 0 30px 50px -30px rgba(0, 0, 0, .5); }
+.ed--decisions .sw__a small { display: flex; align-items: center; gap: 8px; margin-bottom: 3px; font-size: 14px; color: var(--fg-3); } .ed--decisions .sw__a small .mk { width: 16px; height: 16px; }
+.ed--decisions .sw__a b { align-items: center; font-size: 18px; line-height: 1.32; letter-spacing: -.01em; color: var(--fg); }
+.ed--decisions .sw__a button { flex: none; justify-items: center; align-items: center; min-height: 46px; padding: 0 24px; border-radius: 13px; font-size: 16px; font-weight: 500; transition: opacity .2s; } .ed--decisions .sw__a button:disabled { opacity: .55; }
+@media (max-width: 819px) {
+  .ed--decisions .sw__o { width: 100px; } .ed--decisions .sw__o svg { width: 82px; } .ed--decisions .sw__b { font-size: 16.5px; max-width: 270px; }
+  .ed--decisions .sw__d--plant { width: 58px; } .ed--decisions .sw__d--papers { width: 84px; bottom: 96px; } .ed--decisions .sw__d--laptop { width: 124px; bottom: 100px; } .ed--decisions .sw__d--cat { width: 104px; bottom: 96px; }
+  .ed--decisions .sw__cup { scale: .62; } .ed--decisions .sw__p--3 { gap: 12px; } .ed--decisions .sw__l { padding: 14px 12px 15px; font-size: 14.5px; } .ed--decisions .sw__l b { font-size: 17px; }
+  .ed--decisions .sw__a { gap: 12px; padding: 14px 14px 15px 18px; } .ed--decisions .sw__a b { font-size: 16.5px; } .ed--decisions .sw__a button { padding: 0 18px; }
+}
