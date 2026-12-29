@@ -1140,11 +1140,7 @@ describe('useTranscriptItemRenderer identity stability', () => {
         },
     );
 
-    it('leaves focus on the surviving shared card when Check Again only removes its own action', async () => {
-        // The card-local action hook already knows how to advance focus to Dismiss when the
-        // same SharedCard survives. The row/viewport owner is only for whole-card retirement
-        // or SharedCard -> ImportProgressCard hydration; stealing focus here would discard the
-        // nearer surviving control.
+    it('returns focus after successful Check Again removes its action from the surviving card', async () => {
         const returnFocusToTranscriptViewport = vi.fn();
         const sharedItem: ExternalSessionOperationItem = {
             kind: 'external-session-operation' as const,
@@ -1160,8 +1156,9 @@ describe('useTranscriptItemRenderer identity stability', () => {
             progress: null,
             createdAt: 0,
         };
+        const checkAgain = vi.fn(async () => true);
         const beforeCheckAgain = createRendererProps({
-            onCheckAgainExternalSessionOperation: vi.fn(async () => false),
+            onCheckAgainExternalSessionOperation: checkAgain,
         });
         const afterCheckAgain = {
             ...beforeCheckAgain,
@@ -1171,16 +1168,15 @@ describe('useTranscriptItemRenderer identity stability', () => {
             ...createRendererDeps(beforeCheckAgain),
             returnFocusToTranscriptViewport,
         } as TranscriptItemRendererDeps;
+        const listData = [sharedItem] as const;
         const hook = await renderHook((params: Readonly<{
-            listData: readonly typeof sharedItem[];
             props: TranscriptItemRendererDeps['props'];
         }>) => useTranscriptItemRenderer({
             ...baseDeps,
-            listData: params.listData,
+            listData,
             props: params.props,
         }), {
             initialProps: {
-                listData: [sharedItem],
                 props: beforeCheckAgain,
             },
         });
@@ -1194,12 +1190,19 @@ describe('useTranscriptItemRenderer identity stability', () => {
 
         await act(async () => {
             armTransition('check_again');
+            await (card.props.onCheckAgain as () => Promise<void>)();
         });
         await hook.rerender({
-            listData: [sharedItem],
             props: afterCheckAgain,
         });
-        expect(returnFocusToTranscriptViewport).not.toHaveBeenCalled();
+        const retainedRow = hook.getCurrent().renderItem({ item: sharedItem, index: 0 }) as {
+            props: { children: { props: { children: { props: Record<string, unknown> } } } };
+        };
+        const retainedCard = retainedRow.props.children.props.children;
+
+        expect(checkAgain).toHaveBeenCalledOnce();
+        expect(retainedCard.props.onCheckAgain).toBeUndefined();
+        expect(returnFocusToTranscriptViewport).toHaveBeenCalledOnce();
         await hook.unmount();
     });
 
@@ -1255,5 +1258,124 @@ describe('useTranscriptItemRenderer identity stability', () => {
         await hook.rerender({ listData: [hydratedItem] });
         expect(returnFocusToTranscriptViewport).not.toHaveBeenCalled();
         await hook.unmount();
+    });
+
+    it('returns focus after an asynchronous successful Check Again hydrates the operation card', async () => {
+        const returnFocusToTranscriptViewport = vi.fn();
+        const sharedItem: ExternalSessionOperationItem = {
+            kind: 'external-session-operation' as const,
+            id: 'external-session-operation:operation-check-success',
+            presentation: {
+                v: 1 as const,
+                operationId: 'operation-check-success',
+                revision: 1,
+                kind: 'materialize' as const,
+                status: 'completed' as const,
+                phase: 'publishing' as const,
+            },
+            progress: null,
+            createdAt: 0,
+        };
+        const hydratedItem: ExternalSessionOperationItem = {
+            ...sharedItem,
+            progress: createExternalSessionOperationProgress({
+                operationId: 'operation-check-success',
+                status: 'completed',
+                phase: 'publishing',
+            }),
+        };
+        let settleCheckAgain!: (replaced: boolean) => void;
+        const checkAgain = vi.fn(() => new Promise<boolean>((resolve) => {
+            settleCheckAgain = resolve;
+        }));
+        const baseDeps = {
+            ...createRendererDeps(createRendererProps({
+                onCheckAgainExternalSessionOperation: checkAgain,
+            })),
+            returnFocusToTranscriptViewport,
+        } as unknown as TranscriptItemRendererDeps;
+        const hook = await renderHook(
+            ({ listData }: { listData: readonly ExternalSessionOperationItem[] }) => useTranscriptItemRenderer({
+                ...baseDeps,
+                listData,
+            }),
+            { initialProps: { listData: [sharedItem] } },
+        );
+        const row = hook.getCurrent().renderItem({ item: sharedItem, index: 0 }) as {
+            props: { children: { props: { children: { props: Record<string, unknown> } } } };
+        };
+        const card = row.props.children.props.children;
+        const armTransition = card.props.onTranscriptOperationActionTransition as (kind: 'check_again') => void;
+        const invokeCheckAgain = card.props.onCheckAgain as () => Promise<void>;
+
+        await act(async () => {
+            armTransition('check_again');
+            const pending = invokeCheckAgain();
+            settleCheckAgain(true);
+            await pending;
+        });
+        await hook.rerender({ listData: [hydratedItem] });
+
+        expect(checkAgain).toHaveBeenCalledOnce();
+        expect(returnFocusToTranscriptViewport).toHaveBeenCalledOnce();
+        await hook.unmount();
+    });
+
+    it('preserves focus the reader moved to the composer when Check Again hydrates its card', async () => {
+        const returnFocusToTranscriptViewport = vi.fn();
+        const sharedItem: ExternalSessionOperationItem = {
+            kind: 'external-session-operation' as const,
+            id: 'external-session-operation:operation-check-composer-focus',
+            presentation: {
+                v: 1 as const,
+                operationId: 'operation-check-composer-focus',
+                revision: 1,
+                kind: 'materialize' as const,
+                status: 'completed' as const,
+                phase: 'publishing' as const,
+            },
+            progress: null,
+            createdAt: 0,
+        };
+        const hydratedItem: ExternalSessionOperationItem = {
+            ...sharedItem,
+            progress: createExternalSessionOperationProgress({
+                operationId: 'operation-check-composer-focus',
+                status: 'completed',
+                phase: 'publishing',
+            }),
+        };
+        const baseDeps = {
+            ...createRendererDeps(createRendererProps({
+                onCheckAgainExternalSessionOperation: vi.fn(async () => true),
+            })),
+            returnFocusToTranscriptViewport,
+        } as unknown as TranscriptItemRendererDeps;
+        const hook = await renderHook(
+            ({ listData }: { listData: readonly ExternalSessionOperationItem[] }) => useTranscriptItemRenderer({
+                ...baseDeps,
+                listData,
+            }),
+            { initialProps: { listData: [sharedItem] } },
+        );
+        const row = hook.getCurrent().renderItem({ item: sharedItem, index: 0 }) as {
+            props: { children: { props: { children: { props: Record<string, unknown> } } } };
+        };
+        const card = row.props.children.props.children;
+        const armTransition = card.props.onTranscriptOperationActionTransition as (kind: 'check_again') => void;
+        const composer = { focus: vi.fn(), isConnected: true };
+
+        vi.stubGlobal('document', { activeElement: composer, body: {}, documentElement: {} });
+        try {
+            await act(async () => {
+                // The original Check Again control is gone by this replacement commit.
+                armTransition('check_again');
+            });
+            await hook.rerender({ listData: [hydratedItem] });
+            expect(returnFocusToTranscriptViewport).not.toHaveBeenCalled();
+        } finally {
+            vi.unstubAllGlobals();
+            await hook.unmount();
+        }
     });
 });

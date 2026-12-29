@@ -9,6 +9,7 @@ import {
 } from '@happier-dev/protocol/sessions/external/operationV1';
 
 import { renderScreen } from '@/dev/testkit';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -633,6 +634,50 @@ describe('ExternalImportProgressCard', () => {
         const resumeNode = itemFocusNodes.get('external-session-operation-action-resume');
         expect(cancelNode?.focus).toHaveBeenCalledTimes(1);
         expect(resumeNode?.focus).not.toHaveBeenCalled();
+    });
+
+    it('preserves focus the reader moved to the composer when the invoked action is replaced', async () => {
+        itemFocusNodes.clear();
+        const browser = await installBrowserRuntimeForTests({ url: 'https://external-operation-focus.test/' });
+        const onResume = vi.fn(async () => undefined);
+        const onCancel = vi.fn(async () => undefined);
+        const props = {
+            observationContext: 'hydrated' as const,
+            originAvailability: 'online' as const,
+            onDismiss: vi.fn(),
+            onResume,
+            onCancel,
+        };
+        const composer = browser.document.createElement('button');
+        browser.document.body.append(composer);
+        const screen = await renderScreen(React.createElement(ExternalImportProgressCard, {
+            sessionId: 'source',
+            ...props,
+            progress: createProgress({
+                status: 'awaiting_user_resume',
+                retryTargetPhase: 'importing',
+            }),
+        }));
+
+        await screen.pressByTestIdAsync('external-session-operation-action-resume');
+        composer.focus();
+        try {
+            await screen.update(React.createElement(ExternalImportProgressCard, {
+                sessionId: 'source',
+                ...props,
+                progress: createProgress({
+                    revision: 10,
+                    status: 'running',
+                    phase: 'importing',
+                }),
+            }));
+
+            expect(screen.findByTestId('external-session-operation-action-resume')).toBeNull();
+            expect(itemFocusNodes.get('external-session-operation-action-cancel')?.focus).not.toHaveBeenCalled();
+        } finally {
+            await screen.unmount();
+            browser.restore();
+        }
     });
 
     it('leaves focus alone when the invoked action survives its own result', async () => {

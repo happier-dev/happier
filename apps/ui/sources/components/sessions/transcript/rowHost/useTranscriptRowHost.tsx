@@ -3,6 +3,7 @@ import { ShowTurnStepsContext } from '../messageActions/useCommittedMessageActio
 import { Platform } from 'react-native';
 import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
+import { readDocumentFocusReturnTarget } from '@/keyboard/focusReturn';
 import { TranscriptOriginSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import type { ExternalSessionOperationSharedPresentationV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 
@@ -236,17 +237,18 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
         }
         const currentItem = listData.find((item) => item.id === transition.itemId) ?? null;
         const cardRetired = currentItem === null || currentItem.kind !== 'external-session-operation';
-        const cardReplaced = transition.kind !== 'dismiss'
+        const cardTransitioned = transition.kind !== 'dismiss'
             && currentItem?.kind === 'external-session-operation'
             && (
                 transition.kind === 'check_again'
-                    ? currentItem.progress !== null
+                    ? currentItem.progress !== null || onCheckAgainExternalSessionOperation === null
                     : currentItem.progress === null
             );
-        if (!cardRetired && !cardReplaced) return;
+        if (!cardRetired && !cardTransitioned) return;
         pendingExternalSessionOperationFocusTransitionRef.current = null;
+        if (typeof document !== 'undefined' && readDocumentFocusReturnTarget(document) !== null) return;
         returnFocusToTranscriptViewport();
-    }, [listData, returnFocusToTranscriptViewport, sessionId]);
+    }, [listData, onCheckAgainExternalSessionOperation, returnFocusToTranscriptViewport, sessionId]);
     const operationMachineId =
         externalSessionOperationOwnerTarget?.machineId ?? null;
     const operationServerId =
@@ -286,15 +288,16 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
         checkAgain: () => Promise<boolean>,
     ) => {
         // The row host owns the armed focus transition for this activation: the
-        // card only reports the press. A settled attempt that neither retired
-        // nor replaced the control must disarm, or a later unrelated revision
-        // would move focus the reader's action never caused. A successful read
-        // keeps the arm: the layout effect above fires it on the exact card
-        // replacement before this finally runs.
+        // card only reports the press. A settled attempt that leaves its
+        // control in place must disarm, or a later unrelated revision would
+        // move focus the reader's action never caused. A successful read keeps
+        // the arm for the layout effect above to consume when the card hydrates
+        // or its Check Again control disappears.
+        let checkAgainSucceeded = false;
         try {
-            await checkAgain();
+            checkAgainSucceeded = await checkAgain();
         } finally {
-            clearExternalSessionOperationFocusTransition(itemId, 'check_again');
+            if (!checkAgainSucceeded) clearExternalSessionOperationFocusTransition(itemId, 'check_again');
         }
     }, [clearExternalSessionOperationFocusTransition]);
     const invokeExternalSessionOperationAction = React.useCallback(async (
