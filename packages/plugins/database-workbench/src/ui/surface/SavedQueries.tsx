@@ -307,6 +307,9 @@ export function SaveQueryFlow(
       ...(value ? { defaultValue: value } : {}),
     };
   });
+  // Contributed dialects can have saved definitions even when the editor has no slots for them.
+  const parameters = slots.length === 0 && saved && statement === savedSql
+    ? saved.parameters : slotParameters;
   const team = Array.isArray(teams)
     ? teams.find((candidate) => candidate.id === audience)
     : undefined;
@@ -314,7 +317,7 @@ export function SaveQueryFlow(
     label: label.trim(),
     connectionRef,
     sql: statement,
-    parameters: slotParameters,
+    parameters,
     ...(saved && own ? { previous: savedQueryRef(saved) } : {}),
     ...(team ? { audience: { kind: 'team', teamId: team.id } } : {}),
   });
@@ -382,7 +385,7 @@ export function SaveQueryFlow(
       ) : null}
       <SaveQueryAudience
         retainedRowId={saved && own && saved.contentDigest === computeSavedDatabaseQueryContentDigestV1({
-          connectionRef, sql: statement, parameters: slotParameters,
+          connectionRef, sql: statement, parameters,
         }) ? saved.rowId : undefined}
         teams={teams}
         value={audience}

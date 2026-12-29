@@ -15,7 +15,7 @@ import {
   PluginError,
   type JsonValue,
 } from '@happier-dev/plugin-sdk';
-import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DatabaseCapabilityV1Schema, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import { databaseActionLocalIdV1, type ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
@@ -57,6 +57,8 @@ import {
   resolveWorkbenchAccountCollectionFixture,
 } from '../../accountCollections.testkit.js';
 import { createMemoryDaemonStorageFixture } from '../../daemonStorage.testkit.js';
+import { PLUGIN_MANIFEST as bigQueryManifest } from '../../../../database-bigquery/src/manifest.js';
+import { describeDatabaseConnection } from '../../connection.js';
 import { databaseConnections } from '../../databaseConnections.js';
 import {
   SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1,
@@ -914,6 +916,44 @@ describe('saved queries in the Console', () => {
     expect(edited?.value.body).toMatchObject({
       revision: expectedRevision, connectionRef: newerConnection, sql: newerSql, label: operation === 'rename' ? 'Renamed report' : latest.label,
       parameters: [{ name: 'period', defaultValue: { type: 'text', value: operation === 'rename' ? 'monthly' : 'quarterly' } }],
+    });
+  });
+
+  it.each([
+    ['positional', 'SELECT ? AS start_value, ? AS end_value'],
+    ['named', 'SELECT @from AS start_value, @to AS end_value'],
+  ])('renames a verified BigQuery query with %s parameters in place', async (_mode, sql) => {
+    const { engine, capabilities } = describeDatabaseConnection('bigquery://fixture', {
+      ...computerOwnerEngines,
+      list: () => (bigQueryManifest.contributes.databaseEngines ?? []).map(declaration => ({
+        ...declaration, capabilities: declaration.capabilities.map(capability => DatabaseCapabilityV1Schema.parse(capability)),
+      })),
+    });
+    const descriptor = { ...connectionDescriptor(), engine, capabilities: [...capabilities] };
+    const { page, control, remote, instance, targetKey } = await mountConsole({ sql, descriptor });
+    const read = SavedDatabaseQueryReadResultV1Schema;
+    const ref = ({ ownerAccountId, rowId, revision }: ReturnType<typeof read.parse>) => ({ ownerAccountId, rowId, revision });
+    const parameters = ['from', 'to'].map((name, index) => ({
+      name, defaultValue: { type: 'integer', value: String(index + 1) },
+    }));
+    const first = read.parse(await remote.invoke(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
+      label: 'Report range', connectionRef, sql, parameters,
+    }));
+    const verified = read.parse(await remote.invoke(SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1, ref(first)));
+    expect(verified).toMatchObject({ status: 'verified', parameters });
+    const console = instance.console(targetKey);
+    await act(async () => { await console.openSaved({ ...verified, sql }); });
+    await settle();
+
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    await page.press(await page.getByRole('button', { name: 'Edit parameter defaults' }));
+    await act(async () => typeInto('Name', 'Renamed report'));
+    await act(async () => control.press('Save query'));
+    await settle();
+
+    const saved = read.parse(console.saved.get('saved'));
+    expect(await remote.invoke(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, ref(saved))).toMatchObject({
+      ...ref(verified), label: 'Renamed report', status: 'verified', sql, parameters,
     });
   });
 
