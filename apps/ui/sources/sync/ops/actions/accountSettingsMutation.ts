@@ -11,6 +11,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { lendAccountEncryptionObservation } from '@/sync/http/accountEncryptionObservationBinding';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
 import { syncReliabilityTelemetry } from '@/sync/runtime/syncReliabilityTelemetry';
+import type { SettingsAnalyticsSource } from '@/track/settingsAnalytics/types';
 
 
 export type RawSettingsMutationOptions = Readonly<{
@@ -22,6 +23,7 @@ export type RawSettingsMutationOptions = Readonly<{
     observeOutcome?: boolean;
     /** Existing Action invocation identity, used in local diagnostics. */
     actionRequestId?: string;
+    analyticsSource?: SettingsAnalyticsSource;
     capture?: (transition: AccountSettingsMutationCapture) => unknown;
 }>;
 
@@ -88,6 +90,7 @@ export function createAccountSettingsMutation(params: Readonly<{
                 pendingSettings: {}, clearPendingSettings: () => {},
                 oneShotServerSettingsMutation: { expectedSettingsVersion: options?.expectedSettingsVersion ?? baseline.version,
                     rebaseOnConflict: options?.rebaseOnConflict ?? true,
+                    analyticsSource: options?.analyticsSource,
                     repairRemoteAlertPolicy: options?.repairRemoteAlertPolicy,
                     ...(actionRequestId ? { capture: (transition: AccountSettingsMutationCapture) => {
                         preparation = { beforeVersion: transition.beforeVersion, capturedAtMs: Date.now() };

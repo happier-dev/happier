@@ -238,6 +238,8 @@ export type SyncSettingsParams<TOneShotMutationValue = never> = {
         expectedProfileTransferRevision?: number | 'absent';
         /** Replay a deterministic field-level intent against the latest CAS winner. */
         rebaseOnConflict?: boolean;
+        /** The person's own direct edit, reportable only after the Home accepts it. */
+        analyticsSource?: SettingsAnalyticsSource;
         /** The explicit Refresh intent and the observed policy version for Homes without status headers. */
         repairRemoteAlertPolicy?: Readonly<{ observedStaleVersion: number }>;
         /** Runs before issuance, after canonical normalization, at each CAS candidate. */
@@ -741,13 +743,14 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
     }
 
     /** The Home has the submitted changes. They stop waiting once this device has stored its answer. */
-    function applyCommittedSettings(projection: AcceptedSettingsProjection, legacySessionOrganizationImported: boolean): void {
+    function applyCommittedSettings(projection: AcceptedSettingsProjection, legacySessionOrganizationImported: boolean): Settings {
         const options = { preserveMigratedSessionOrganizationSettings: Object.keys(pendingLegacySessionOrganizationSettings).length > 0
             && !legacySessionOrganizationImported };
-        const { stored } = applyRawSettingsProjection({ ...projection,
+        const { settings, stored } = applyRawSettingsProjection({ ...projection,
             remainingPendingSettings: readPendingSettingsWithout(pendingServerSettings, options) });
         clearCommittedPendingSettings(stored ? pendingServerSettings : readReleasablePendingSettings(), options);
         if (settingsScope) confirmedVersionByScope.set(accountSettingsScopeKeySuffix(settingsScope), stored ? null : projection.version);
+        return settings;
     }
 
     /**
@@ -1154,13 +1157,21 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                     expectedVersion: version,
                     responseVersion: data.version,
                 });
-                applyCommittedSettings({
+                const nextSettings = applyCommittedSettings({
                     raw: sealedRaw,
                     version: data.version,
                     remoteAlertPolicyStatus: data.remoteAlertPolicyStatus,
                     remoteAlertPolicyWriteSupported: baseline.remoteAlertPolicyWriteSupported,
                 }, pendingLegacySessionOrganizationImported);
                 migratedThemes?.complete();
+                const analyticsSource = params.oneShotServerSettingsMutation?.analyticsSource;
+                if (analyticsSource && serverMutationChanged && isSettingsScopeActive()) {
+                    emitAccountSettingChangedEvents({
+                        previousSettings: normalizeSettingsForLocalStorage({ raw: baseline.raw, mode: accountMode }),
+                        nextSettings,
+                        source: analyticsSource,
+                    });
+                }
                 return oneShotMutation
                     ? Object.freeze({
                         status: 'applied',
@@ -1452,14 +1463,11 @@ export function applySettingsLocalDelta(params: {
     const trySave = params.trySavePendingSettings;
     if (nextPending && trySave && !trySave(nextPending)) return false;
     storage.getState().applySettingsLocal(delta, Boolean(nextPending && trySave), nextPending ?? getPendingSettings());
-    // A settings change is reportable only if analytics was allowed before and after the edit.
-    if (!currentSettings.analyticsOptOut) {
-        emitAccountSettingChangedEvents({
-            previousSettings: currentSettings,
-            nextSettings,
-            source: params.source,
-        });
-    }
+    emitAccountSettingChangedEvents({
+        previousSettings: currentSettings,
+        nextSettings,
+        source: params.source,
+    });
 
     if (!nextPending) {
         dbgSettings('applySettings: local-only delta (no pending sync)', {

@@ -79,7 +79,7 @@ type SettingsDeclarationOwner = Readonly<{
         change: (change: ApprovalProfileArtifactChangeV1, signal?: AbortSignal) => ReturnType<typeof executeApprovalProfileArtifactChangeV1>;
     }>;
     setClientEncryptionRequirement?: (enabled: boolean) => Promise<'updated' | 'needs_e2ee'>;
-    writeAccountSettings: (delta: SettingsWriteDelta, actionRequestId?: string) => Promise<void>;
+    writeAccountSettings: (delta: SettingsWriteDelta, options?: RawSettingsMutationOptions) => Promise<void>;
     mutateAccountSettings: (mutate: (raw: Readonly<Record<string, unknown>>) => Record<string, unknown>, options?: RawSettingsMutationOptions)
         => Promise<void | OneShotAccountSettingsMutationResult<void>>;
     /** Keeps the person's own change on this device until the Home has it; false when it must go to the Home directly. */
@@ -697,6 +697,8 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
         if (actionId === 'settings.set') {
             if (!access.writable) return refuse('setting_read_only');
             const requested = SettingsDeclarationActionInputSchemasV1['settings.set'].parse(input);
+            const ownPress = isOwnPress(context);
+            const analyticsSource = ownPress ? 'ui' as const : undefined;
             if (readBuiltInSettingDeclarationV1(ref.anchor)?.storage?.prerequisite === 'ui_account_encryption_requirement') {
                 if (typeof requested.value !== 'boolean') return refuse('invalid_setting_value');
                 if (resetExpected !== undefined || requested.reversal || requested.expectedSettingsVersion !== undefined) return refuse('setting_conditional_mutation_unsupported');
@@ -754,7 +756,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
                         const settings = settingsParse(next.raw);
                         projected = 'key' in binding ? binding.invertBoolean ? !settings[binding.key] : settings[binding.key] : binding.read(settings);
                         return { ...next.raw };
-                    }, { observeOutcome: true, signal: context?.signal,
+                    }, { observeOutcome: true, signal: context?.signal, analyticsSource,
                         ...(requested.expectedSettingsVersion === undefined ? {} : { expectedSettingsVersion: requested.expectedSettingsVersion, rebaseOnConflict: false }),
                         ...(reversal?.kind === 'capture' ? { capture: transition => {
                             const captured = captureSettingMutationV1(transition.before, mutationFor(transition.before), transition.applied);
@@ -788,7 +790,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
                 });
                 return receipt.success ? { ...response, reversal: receipt.data } : response;
             }
-            const mayWait = isOwnPress(context) && isAccountSettingAllowedToWait(ref.anchor);
+            const mayWait = ownPress && isAccountSettingAllowedToWait(ref.anchor);
             // Scalar choice descriptors remain useful even when a local domain owner also
             // accepts a strict compound intent (for example theme mode plus profile selection).
             const structuredLocalIntent = 'kind' in binding && binding.kind === 'localOwner'
@@ -849,7 +851,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
                         throwIfAborted(context?.signal);
                         const settings = settingsParse(raw);
                         return { ...raw, ...normalizeVoiceSettingsLocalDelta(reduce(settings, raw), settings) };
-                    });
+                    }, { analyticsSource });
                     if (!result || result.status === 'applied') clearAutomaticVoiceMachine(parsedValue.value);
                 } catch (error) {
                     if (error instanceof SessionReminderPresetConflictError) return refuse('account_settings_mutation_conflict');
@@ -866,7 +868,9 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             if (binding.scope === 'account') {
                 // The key and scalar value were admitted by the typed declaration and its exact canonical schema.
                 const delta = { [binding.key]: scalarValue } as SettingsWriteDelta;
-                if (!mayWait || !owner.applyOwnAccountSetting?.(() => delta)) await owner.writeAccountSettings(delta, context?.actionRequestId ?? undefined);
+                if (!mayWait || !owner.applyOwnAccountSetting?.(() => delta)) {
+                    await owner.writeAccountSettings(delta, { actionRequestId: context?.actionRequestId ?? undefined, analyticsSource });
+                }
             } else {
                 owner.writeLocalSettings({ [binding.key]: scalarValue } as Partial<LocalSettings>);
             }
