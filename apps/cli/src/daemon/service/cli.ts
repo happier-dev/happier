@@ -40,6 +40,7 @@ import {
   parseDaemonServiceAutostartMode,
   type DaemonServiceAutostartMode,
   resolveDaemonServiceLaunchdLabel,
+  resolveDaemonServiceSystemdUnitLabel,
   planDaemonServiceInstall,
   planDaemonServiceLifecycle,
   planDaemonServiceUninstall,
@@ -1347,23 +1348,15 @@ function mapDaemonServiceListEntriesToInventory(
     return resolveDaemonServiceLaunchdLabel(entry.serverId, entry.releaseChannel, entry.targetMode);
   };
 
-  const isEntryCurrentActiveOwner = (entry: DaemonServiceListEntry): boolean => {
-    if (activeServiceLabel.length === 0) {
-      return false;
-    }
-    return resolveDaemonServiceOwnerLabels(entry).includes(activeServiceLabel);
-  };
+  const ownerCandidates = activeServiceLabel
+    ? entries.filter((entry) => entry.installed && resolveDaemonServiceOwnerLabels(entry).includes(activeServiceLabel))
+    : [];
+  const activeOwnerEntry = ownerCandidates.length === 1 ? ownerCandidates[0] : undefined;
 
-  const windowsTaskNames = new Map<DaemonServiceListEntry, string>();
-  for (const entry of entries) {
-    if (entry.platform !== 'win32' || !entry.installed || isEntryCurrentActiveOwner(entry)) continue;
-    windowsTaskNames.set(entry, resolveWindowsDaemonTaskName({
-      instanceId: entry.serverId,
-      channel: entry.releaseChannel,
-      targetMode: entry.targetMode,
-    }));
-  }
-  const windowsTaskStatuses = readWindowsScheduledTaskStatuses([...windowsTaskNames.values()], { deadlineMs: options.deadlineMs });
+  const windowsTaskNames = entries
+    .filter((entry) => entry.platform === 'win32' && entry.installed && entry !== activeOwnerEntry)
+    .map((entry) => entry.label);
+  const windowsTaskStatuses = readWindowsScheduledTaskStatuses(windowsTaskNames, { deadlineMs: options.deadlineMs });
 
   const resolveConfiguredCliVersionForEntry = (entry: DaemonServiceListEntry): string | null => {
     const installedPath = String(entry.path ?? '').trim();
@@ -1423,7 +1416,7 @@ function mapDaemonServiceListEntriesToInventory(
   };
 
   const resolveRunningStateForEntry = (entry: DaemonServiceListEntry): boolean => {
-    if (isEntryCurrentActiveOwner(entry)) {
+    if (entry === activeOwnerEntry) {
       return true;
     }
 
@@ -1431,8 +1424,7 @@ function mapDaemonServiceListEntriesToInventory(
       return false;
     }
     if (entry.platform === 'win32') {
-      const taskName = windowsTaskNames.get(entry);
-      const result = taskName === undefined ? undefined : windowsTaskStatuses.get(taskName);
+      const result = windowsTaskStatuses.get(entry.label);
       return result !== undefined && 'status' in result && result.status.active;
     }
 
@@ -1514,24 +1506,22 @@ function mapDaemonServiceListEntriesToInventory(
     verification: entry.verification,
     running: resolveRunningStateForEntry(entry),
     configuredCliVersion: resolveConfiguredCliVersionForEntry(entry),
-    runningCliVersion: (() => {
-      if (!activeOwnerCliVersion || activeServiceLabel.length === 0) {
-        return null;
-      }
-      if (isEntryCurrentActiveOwner(entry)) {
-        return activeOwnerCliVersion;
-      }
-      return null;
-    })(),
+    runningCliVersion: entry === activeOwnerEntry ? activeOwnerCliVersion : null,
   }));
 }
 
-export function resolveDaemonServiceOwnerLabels(entry: Pick<DaemonServiceListEntry, 'label' | 'serverId' | 'releaseChannel' | 'targetMode'>): readonly string[] {
-  const labels = new Set<string>();
-  const explicitLabel = String(entry.label ?? '').trim();
-  if (explicitLabel) labels.add(explicitLabel);
-  labels.add(resolveDaemonServiceLaunchdLabel(entry.serverId, entry.releaseChannel, entry.targetMode));
-  return [...labels];
+export function resolveDaemonServiceOwnerLabels(entry: Pick<DaemonServiceListEntry, 'platform' | 'label' | 'serverId' | 'releaseChannel' | 'targetMode'>): readonly string[] {
+  const { platform, label, serverId, releaseChannel, targetMode } = entry;
+  if (platform === 'darwin') return [label];
+
+  // systemd and Task Scheduler publish a launchd-style daemon label. Only the
+  // corresponding native service may claim it, even when legacy services share its scope.
+  const canonicalLabel = platform === 'win32'
+    ? resolveWindowsDaemonTaskName({ instanceId: serverId, channel: releaseChannel, targetMode })
+    : resolveDaemonServiceSystemdUnitLabel(serverId, releaseChannel, targetMode);
+  return label === canonicalLabel
+    ? [label, resolveDaemonServiceLaunchdLabel(serverId, releaseChannel, targetMode)]
+    : [label];
 }
 
 export async function resolveDaemonServiceInventoryEntries(params: Readonly<{
