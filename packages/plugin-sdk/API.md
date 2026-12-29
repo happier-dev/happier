@@ -2430,6 +2430,11 @@
 | `./events` | `EventContribution` | type | any |
 | `./events` | `EventSubscriptionTarget` | type | any |
 | `./events` | `EventsService` | type | any |
+| `./events` | `FOLDER_FILE_ARRIVED_EVENT_REF_V1` | value | any |
+| `./events` | `FOLDER_PENDING_READ_ACTION_REF_V1` | value | any |
+| `./events` | `FOLDER_PENDING_RESOURCE_REF_V1` | value | any |
+| `./events` | `FolderPendingReadResultV1` | type | any |
+| `./events` | `FolderPendingReadResultV1ProtocolSchema` | value | any |
 | `./events` | `GITHUB_EVENT_SETUP_ACTIONS_V1` | value | any |
 | `./events` | `GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1` | value | any |
 | `./events` | `GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1` | value | any |
@@ -2492,6 +2497,7 @@
 | `./events` | `createPluginEventAutomationSetupResultV1JsonSchema` | value | any |
 | `./events` | `deploymentInProgressStates` | value | any |
 | `./events` | `isAutomationEventSourcesListPageProgressingV1` | value | any |
+| `./events` | `isFolderFileArrivedEventRefV1` | value | any |
 | `./events` | `machineOutcomeSummaryAddress` | value | any |
 | `./events` | `projectAutomationDatabaseFindingSubjectV1` | value | any |
 | `./events` | `projectAutomationDatabaseSubjectV1` | value | any |

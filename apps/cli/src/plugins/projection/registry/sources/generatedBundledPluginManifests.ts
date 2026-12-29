@@ -2517,6 +2517,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
       "targets",
       "deploy",
       "rollback",
+      "services",
       "restart",
       "backups",
       "cancel",

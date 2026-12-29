@@ -270,6 +270,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "deployments.promote",
   "deployments.restart",
   "deployments.rollback",
+  "deployments.services.copies",
   "deployments.targets.link",
   "deployments.targets.unlink",
   "deployments.teardown",
@@ -2015,6 +2016,9 @@ export type GeneratedActions = Readonly<{
     }> ;
     readonly restart: (input: PublicActionInputById["deployments.restart"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployments.restart">>;
     readonly rollback: (input: PublicActionInputById["deployments.rollback"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployments.rollback">>;
+    readonly services: Readonly<{
+      readonly copies: (input: PublicActionInputById["deployments.services.copies"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployments.services.copies">>;
+    }> ;
     readonly suggestions: Readonly<{
       readonly catalog: (input: PublicActionInputById["deployments.suggestions.catalog"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployments.suggestions.catalog">>;
       readonly check: (input: PublicActionInputById["deployments.suggestions.check"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployments.suggestions.check">>;
@@ -5702,6 +5706,9 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         },
         restart: (input: PublicActionInputById["deployments.restart"], options?: ActionExecutionOptions) => execute("deployments.restart", input, options),
         rollback: (input: PublicActionInputById["deployments.rollback"], options?: ActionExecutionOptions) => execute("deployments.rollback", input, options),
+        services: {
+          copies: (input: PublicActionInputById["deployments.services.copies"], options?: ActionExecutionOptions) => execute("deployments.services.copies", input, options),
+        },
         suggestions: {
           catalog: (input: PublicActionInputById["deployments.suggestions.catalog"], options?: ActionExecutionOptions) => execute("deployments.suggestions.catalog", input, options),
           check: (input: PublicActionInputById["deployments.suggestions.check"], options?: ActionExecutionOptions) => execute("deployments.suggestions.check", input, options),

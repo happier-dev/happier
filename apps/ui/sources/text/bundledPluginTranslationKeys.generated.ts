@@ -3695,6 +3695,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.commentByOn'
     | 'plugins.design.ui.commentModeChanged'
     | 'plugins.design.ui.commentOnDesign'
+    | 'plugins.design.ui.commentPostingNotConfirmed'
     | 'plugins.design.ui.commentShort'
     | 'plugins.design.ui.commentThread'
     | 'plugins.design.ui.comments'
@@ -15613,6 +15614,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.commentByOn",
   "plugins.design.ui.commentModeChanged",
   "plugins.design.ui.commentOnDesign",
+  "plugins.design.ui.commentPostingNotConfirmed",
   "plugins.design.ui.commentShort",
   "plugins.design.ui.commentThread",
   "plugins.design.ui.comments",

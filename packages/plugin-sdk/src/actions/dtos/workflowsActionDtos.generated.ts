@@ -213,11 +213,11 @@ export type WorkflowsActionInputById = {
         cursor?: string | undefined;
         limit?: number | undefined;
         starter?: 'current_account' | undefined;
-        sourceArtifactId?: string | undefined;
         originSessionId?: string | undefined;
-        states?: ('cancelled' | 'claimed' | 'dispatch_failed' | 'expired' | 'failed' | 'interrupted' | 'missed' | 'outcome_uncertain' | 'pause_requested' | 'paused' | 'queued' | 'running' | 'skipped' | 'succeeded' | 'waiting_for_review')[] | undefined;
+        sourceArtifactId?: string | undefined;
         runIds?: string[] | undefined;
         sourceArtifactIds?: string[] | undefined;
+        states?: ('cancelled' | 'claimed' | 'dispatch_failed' | 'expired' | 'failed' | 'interrupted' | 'missed' | 'outcome_uncertain' | 'pause_requested' | 'paused' | 'queued' | 'running' | 'skipped' | 'succeeded' | 'waiting_for_review')[] | undefined;
         includeTriggerDispositions?: true | undefined;
         includeRunDisplay?: boolean | undefined;
     };
