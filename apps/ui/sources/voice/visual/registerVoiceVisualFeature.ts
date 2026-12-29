@@ -683,7 +683,7 @@ export async function registerVoiceVisualFeature(
         }
         const reports = browserReports.signal;
         const message = resolveVoiceBrowserWatchMessage(state);
-        const isWanted = () => !reports.aborted && selection?.signal.aborted === false;
+        const isWanted = () => !reports.aborted && (state.status === 'unavailable' || selection?.signal.aborted === false);
         browserWatchSpoken = state.kind === 'browser' && state.status === 'changed' && browserReportSignal && message
             ? voiceHooks.onWatchReport(Object.assign(() => ({ text: message, continuesPersonTurn: false }), {
                 exact: { signal: browserReportSignal },

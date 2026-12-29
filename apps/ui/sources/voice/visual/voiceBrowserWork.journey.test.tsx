@@ -844,7 +844,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
                 await card.unmount();
             }
         } else if (end === 'share ends') {
-            draft.stopSharing();
+            await draft.feature.controlSharedWork('stop_sharing');
         } else if (end === 'call ends') {
             draft.disconnectVoice();
         }
@@ -854,6 +854,38 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect(draft.announcements).toHaveLength(mode === 'continuous' ? 2 : 1);
         expect(draft.heard).toEqual([]);
     }, 20_000);
+
+    it.each(['spoken approval', 'sharing again'] as const)('reports the end of a Browser watch after %s', async (change) => {
+        allowSpokenApproval(true);
+        storage.setState({ settingsScope: storage.getState().profileScope });
+        expect(draft.shareAgain('see')).toBe(true);
+        const selection = draft.feature.readVoiceVisualSelection(getVoiceSessionAttemptId())!;
+        document.body.insertAdjacentHTML('beforeend', '<output id="boxes">12</output>');
+        await draft.personSpeaks();
+        const started = await draft.tool('startVoiceWatch', { target: { kind: 'browser', locator: '#boxes', mode: 'continuous' } });
+        expect(started.output).toMatchObject({ status: 'completed' });
+        expect(draft.feature.browserWatch.read(selection)).toMatchObject({ status: 'watching' });
+        expect(draft.heard).toEqual([]);
+
+        if (change === 'spoken approval') {
+            await draft.personSpeaks();
+            const asked = await draft.tool('action_execute', { actionId: 'browser.automation.setValue',
+                input: { payload: { locator: '#to', value: 'nora@example.test' } } });
+            expect(asked).toMatchObject({ status: 'success', output: { result: { kind: 'approval_request_created' } } });
+            draft.readOut();
+            await draft.personSpeaks();
+            const approved = await draft.tool('approval_request_decide', { artifactId: asked.output.result.artifactId, decision: 'approve' });
+            expect(approved).toMatchObject({ status: 'success' });
+        } else {
+            expect(draft.shareAgain('use')).toBe(true);
+        }
+
+        expect(draft.feature.readVoiceVisualSelection(getVoiceSessionAttemptId())?.access).toBe('use');
+        expect(draft.feature.browserWatch.read(selection)).toMatchObject({ status: 'unavailable', code: 'target_unavailable' });
+        await vi.waitFor(() => expect(draft.heard).toEqual([
+            { text: expect.stringContaining('The watch has ended.'), continues: false },
+        ]));
+    });
 
     it('ends a Browser Watch when the tab commits another document', async () => {
         storage.setState({ settingsScope: storage.getState().profileScope });
