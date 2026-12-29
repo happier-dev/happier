@@ -212,7 +212,7 @@ describe('SecretsSettingsScreen shared feature decision', () => {
         await act(async () => { page().onMakeSharedHomeManaged?.(page().sharedEntries[0]); });
         await vi.waitFor(() => expect(account.updates).toHaveLength(1));
         expect(account.updates[0]).toEqual(expect.objectContaining({ resourceId: 'resource-a', expectedRevision: 3, toMode: 'plain',
-            storedContent: { t: 'plain', v: { v: 1, name: 'Shared token', kind: 'token', value: 'shared-value' }, storage: { kind: 'value' } } }));
+            storedContent: { t: 'plain', v: { v: 1, name: 'Shared token', kind: 'token', value: 'shared-value' }, ownerProof: expect.stringMatching(/^[A-Za-z0-9_-]+$/), storage: { kind: 'value' } } }));
         await vi.waitFor(() => expect(page().sharedEntries[0].encryptionMode).toBe('plain'));
         await act(async () => { page().onEncryptShared?.(page().sharedEntries[0]); });
         await vi.waitFor(() => expect(account.updates).toHaveLength(2));

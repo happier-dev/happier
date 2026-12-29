@@ -2,6 +2,11 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryListResponseV1Schema } from '@happier-dev/protocol/account/authoringMemory';
+import {
+    ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, ACCOUNT_ERASURE_SHARED_ENVIRONMENTS_DETAIL_V1,
+    ACCOUNT_ERASURE_TEAM_COMPUTER_LOSS_DETAIL_V1, ACCOUNT_ERASURE_TEAM_CONTENT_LOSS_DETAIL_V1,
+    ACCOUNT_ERASURE_TEAM_CONTENT_ITEMS_DETAIL_V1,
+} from '@happier-dev/protocol/auth/accountErasureReview';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
@@ -138,6 +143,13 @@ describe('Account erasure original confirmation target', () => {
     });
 });
 
+const erasurePreviewPath = `${ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1}?${new URLSearchParams({
+    detail: ACCOUNT_ERASURE_SHARED_ENVIRONMENTS_DETAIL_V1,
+    teamComputerLoss: ACCOUNT_ERASURE_TEAM_COMPUTER_LOSS_DETAIL_V1,
+    teamContentLoss: ACCOUNT_ERASURE_TEAM_CONTENT_LOSS_DETAIL_V1,
+    teamContentItems: ACCOUNT_ERASURE_TEAM_CONTENT_ITEMS_DETAIL_V1,
+})}`;
+
 const cleanupRequired = 'account_erasure_deployment_cleanup_required';
 // #209's account-managed.log identifies the 409 and reason. The exact IDs are
 // in erasure-peer/worker-{env,link-confirm}.json; the route adds the target kind.
@@ -194,7 +206,8 @@ async function mountErasureRefusal(blocker: AccountErasureDeploymentBlockerV1 | 
             headerVersion: row.contentHeaderVersion, bodyVersion: row.contentBodyVersion, seq: 1, createdAt: 1, updatedAt: 1,
         }, accountId));
     }
-    homeHttp.answer(homeId, 'GET /v1/auth/account/delete/preview', { body: {
+    homeHttp.answer(homeId, `GET ${erasurePreviewPath}`, { body: {
+        sharedEnvironmentsUnavailable: false,
         sharedEnvironments: shared ? sharedEnvironments.map(({ name: _name, ...row }) => row) : [],
     } });
     homeHttp.answer(homeId, 'POST /v1/auth/account/delete', { status: 409,
@@ -233,43 +246,27 @@ async function mountErasureRefusal(blocker: AccountErasureDeploymentBlockerV1 | 
         <ModalProvider><AccountScreen /></ModalProvider>
     </AuthProvider>);
     return { screen, homeId, push, installed, erasures: () => homeHttp.requestsFor('/v1/auth/account/delete'),
-        preflights: () => homeHttp.requestsFor('/v1/auth/account/delete/preview') };
+        preflights: () => homeHttp.requestsFor(erasurePreviewPath) };
 }
 
 describe('Delete account deployment recovery dialog', () => {
-    it('keeps deletion unavailable until retry reads the shared Environments', async () => {
+    it('warns when the shared Environment preview is unavailable and still requires typed confirmation', async () => {
         const { screen, homeId, erasures, preflights } = await mountErasureRefusal(null, true);
-        const preview = 'GET /v1/auth/account/delete/preview';
-        const retry = 'actions.confirmation-review.retry-review';
         const confirm = 'actions.confirmation-review.decision-approve';
+        const { t } = await import('@/text');
         try {
-            homeHttp.answer(homeId, preview, { status: 404, body: { error: 'not_found' } });
+            homeHttp.answer(homeId, `GET ${erasurePreviewPath}`, { status: 404, body: { error: 'not_found' } });
             await act(async () => { screen.pressByTestId('settings-account-delete'); });
-            await vi.waitFor(() => expect(screen.findByTestId(retry), screen.getTextContent()).not.toBeNull());
-            expect(screen.getTextContent()).toContain('Could not check what will be deleted');
-            expect(screen.getTextContent()).toContain('Could not check which shared Environments would be deleted');
-            expect(screen.findByTestId(confirmationInput)).toBeNull();
-            expect(screen.findByTestId(confirm)).toBeNull();
-            expect(erasures()).toHaveLength(0);
-
-            await act(async () => { screen.pressByTestId(retry); });
-            await vi.waitFor(() => expect(preflights()).toHaveLength(2));
-            expect(screen.findByTestId(confirm)).toBeNull();
-            expect(erasures()).toHaveLength(0);
-
-            homeHttp.answer(homeId, preview, {
-                body: { sharedEnvironments: sharedEnvironments.map(({ name: _name, ...row }) => row) },
-            });
-            await act(async () => { screen.pressByTestId(retry); });
             await vi.waitFor(() => expect(screen.findByTestId(confirmationInput), screen.getTextContent()).not.toBeNull());
-            expect(screen.findByTestId(retry)).toBeNull();
-            expect(screen.getTextContent()).toContain('Shared Staging');
-            expect(screen.getTextContent()).toContain('3 other members will lose access');
-            expect(preflights()).toHaveLength(3);
+            expect(screen.getTextContent()).toContain(t('homeGovernance.erasureSharedDetailsUnavailable'));
+            expect(screen.getTextContent()).toContain(t('homeGovernance.erasureTeamOwnershipConsequence'));
+            for (const environment of sharedEnvironments) {
+                expect(screen.getTextContent()).not.toContain(environment.name);
+            }
+            expect(preflights()).toMatchObject([{ method: 'GET' }]);
+            await act(async () => { screen.pressByTestId(confirm); });
             expect(erasures()).toHaveLength(0);
-            await act(async () => {
-                screen.changeTextByTestId(confirmationInput, 'DELETE');
-            });
+            await act(async () => { screen.changeTextByTestId(confirmationInput, 'DELETE'); });
             await act(async () => { screen.pressByTestId(confirm); });
             await vi.waitFor(() => expect(erasures()).toHaveLength(1));
         } finally { await screen.unmount(); }

@@ -588,7 +588,7 @@ describe('Account encryption historical material custody', () => {
             try {
                 await act(async () => { pending = modeSwitch().props.onValueChange(false); });
                 await vi.waitFor(() => expect(Modal.alertAsync).toHaveBeenCalledWith(
-                    'common.error', 'actionConfirmations.turnedOffUnnamedMessage',
+                    'common.error', expect.stringMatching(/^actionConfirmations\.turnedOffUnnamedMessage\n\nbrowserDiagnostics\.host\.devtools\.fields\.requestId: [\da-f-]+$/),
                 ));
                 disabledWhileAlertOpen = modeSwitch().props.disabled;
             } finally {
