@@ -123,8 +123,8 @@ it('keeps New profile reachable and scrolls to a lower saved profile in the shor
         await waitForHomeGovernance(() => expect(homes.requestsFor('/v1/actions/browser.profile.list')).toHaveLength(1));
         const layout = await measureWebLayout(document.body, { viewport, settle: replay => act(replay) });
         const firstMoreId = 'privacy-status-profile-more-profile-0';
-        // The tenth row's centre was already below the captured 577px viewport.
-        const lowerMoreId = 'privacy-status-profile-more-profile-9';
+        const lastProfile = profiles.at(-1)!;
+        const lowerMoreId = `privacy-status-profile-more-${lastProfile.profileId}`;
         const createId = 'privacy-status-profile-create';
         const panel = layout.rect('privacy-panel');
         for (const testId of [firstMoreId, createId]) {
@@ -134,6 +134,7 @@ it('keeps New profile reachable and scrolls to a lower saved profile in the shor
             expect(action.bottom, testId).toBeLessThanOrEqual(Math.min(viewport.height, panel.bottom));
             expect(action.receivesPointer, testId).toBe(true);
         }
+        expect(layout.rect(lowerMoreId).receivesPointer).toBe(false);
         // Native browser focus scrolls the real rendered list; no synthetic row geometry or internal list mock.
         const scrolled = await measureWebLayout(document.body, { viewport, focusedTestId: lowerMoreId });
         const lowerAction = scrolled.rect(lowerMoreId);
