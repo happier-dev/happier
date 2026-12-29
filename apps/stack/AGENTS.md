@@ -58,7 +58,7 @@ identity; `apps/stack/scripts/build/source_revision.mjs` owns what a revision
 (+ overlay) means. A reload selects `--rev=<sha|HEAD>`; by default it takes the
 latest revision this controller's producer built, so it adopts without building, or the
 nearest version that has its generated files when that one lacks them. For a commit you name,
-a start, an App Seat and `hstack-exec --base` only say so in one line.
+a start and an App Seat only say so in one line.
 `--overlay=<paths>` (or the Stack env `HAPPIER_STACK_SOURCE_OVERLAY`) layers this
 Stack's declared files on HEAD (or on `--rev`); that build is keyed by revision
 plus overlay digest and never becomes the latest built revision. The rolling
