@@ -481,6 +481,10 @@ export type DeploymentMachineUnavailableV1 = z.infer<typeof DeploymentMachineUna
 export const DeploymentActionFailureV1Schema = lazyZodSchema(() => z.union([
   z.extend(ArtifactQuotaExceededV1Schema, { ok: z.literal(false) }),
   DeploymentInvalidV1Schema,
+  z.strictObject({ ok: z.literal(false), error: z.literal('deployment_conflict'),
+    errorCode: z.literal('deployment_conflict'), details: z.strictObject({
+      branch: ScmBranchSourceRefSchema, checkedBranch: z.optional(ScmBranchSourceRefSchema),
+    }) }),
   z.strictObject({ ok: z.literal(false), error: z.literal('broker_credential_owner_required'),
     errorCode: z.literal('broker_credential_owner_required') }),
   z.strictObject({ ...ActionExecuteFailureSchema.shape,
@@ -749,8 +753,11 @@ function isValidHostedTargetProjectSelection(input: Readonly<{
 }
 const hostedTargetProjectSelection = () => z.refine<Parameters<typeof isValidHostedTargetProjectSelection>[0]>(isValidHostedTargetProjectSelection,
   { message: 'Select an existing Project or a reviewed new repository Project without an Environment.' });
+const hostedTargetCheckFields = lazyZodSchema(() => z.extend(deploymentTargetHostedCheckBaseFields, {
+  branch: z.optional(ScmBranchSourceRefSchema),
+}));
 export const DeploymentTargetHostedCheckInputV1Schema = lazyZodSchema(() =>
-  deploymentTargetHostedCheckBaseFields.check(hostedTargetProjectSelection()));
+  hostedTargetCheckFields.check(hostedTargetProjectSelection()));
 export type DeploymentTargetHostedCheckInputV1 = z.infer<typeof DeploymentTargetHostedCheckInputV1Schema>;
 const hostedTargetOptionsFields = lazyZodSchema(() => z.extend(deploymentTargetHostedCheckBaseFields, {
   fieldPath: DeploymentIdentifierV1Schema,
@@ -761,11 +768,11 @@ export const DeploymentTargetHostedOptionsInputV1Schema = lazyZodSchema(() =>
   hostedTargetOptionsFields.check(hostedTargetProjectSelection()));
 export type DeploymentTargetHostedOptionsInputV1 = z.infer<typeof DeploymentTargetHostedOptionsInputV1Schema>;
 export const DeploymentHostedTargetReadV1Schema = lazyZodSchema(() => z.union([
-  z.extend(deploymentTargetHostedCheckBaseFields, { brokerJob: z.optional(BrokerJobV1Schema) }).check(hostedTargetProjectSelection()),
+  z.extend(hostedTargetCheckFields, { brokerJob: z.optional(BrokerJobV1Schema) }).check(hostedTargetProjectSelection()),
   z.extend(hostedTargetOptionsFields, { brokerJob: z.optional(BrokerJobV1Schema) }).check(hostedTargetProjectSelection()),
 ]));
 export type DeploymentHostedTargetReadV1 = z.infer<typeof DeploymentHostedTargetReadV1Schema>;
-const appHostedTargetCheck = lazyZodSchema(() => z.extend(deploymentTargetHostedCheckBaseFields, {
+const appHostedTargetCheck = lazyZodSchema(() => z.extend(hostedTargetCheckFields, {
   brokerReview: z.optional(z.strictObject({
     repository: ScmHostingRepositoryIdentityV1Schema,
     environmentRevision: z.optional(DeploymentRevisionV1Schema),

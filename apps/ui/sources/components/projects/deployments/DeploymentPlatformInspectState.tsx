@@ -6,19 +6,8 @@ import { t } from '@/text';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { type DeploymentFailureRecoveryDestinationV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { readDeploymentRefusalRecovery } from './deploymentPresentation';
-import { readDeploymentActionError } from './deploymentActionOutcome';
 
 import type { PlatformInspectOutcome } from './platformTargetLink';
-
-export function DeploymentPlatformEnrollmentRefusal({ project, error, retry, busy }: Readonly<{
-  project: string; error: unknown; retry: () => void; busy: boolean;
-}>) {
-  const refusal = readDeploymentActionError(error);
-  return <SurfaceStateCard testID="project-deployments.platform.enrollmentRefused" size="line" kind="error"
-    title={t('projects.deployments.platformLink.brokerPilot.grantEnrollmentRefused', { project })}
-    diagnosticCode={refusal.kind === 'refused' ? refusal.code : undefined}
-    action={{ label: t('common.retry'), onPress: retry, disabled: busy, busy }} />;
-}
 
 /** The sheet presents the plugin's settled inspection; it never decides prerequisites. */
 export function DeploymentPlatformInspectState({ platform, outcome, refusal, onOpenRecovery, saved, checkAgain }: Readonly<{

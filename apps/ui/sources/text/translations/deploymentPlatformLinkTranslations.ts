@@ -132,8 +132,7 @@ export type DeploymentPlatformLinkCopy = Readonly<{
     withdrawBody: string;
     invalidPackage: string;
     nativeOnly: string;
-    grantConsent?: string;
-    grantEnrollmentRefused: (params: { project: string }) => string;
+    savedSecretConsent: string;
     branchDiffers: (params: { branch: string; checkedBranch: string }) => string;
     grantPinUnavailable?: string;
     signerUnavailable: string;
@@ -184,8 +183,7 @@ export const deploymentPlatformLinkTranslations = {
       withdrawBody: "The broker will stop accepting new checks with this token.",
       invalidPackage: "This enrollment package does not match this project and account.",
       nativeOnly: "Link this Vercel project from the Happier app on your phone or tablet. This browser can’t sign for the private Vercel enrollment.",
-      grantConsent: "This link lets permitted people and agents deploy the reviewed branch from this Environment. The private broker stores the token.",
-      grantEnrollmentRefused: ({ project }) => `${project} is linked. Access setup is incomplete.`,
+      savedSecretConsent: "Saving adds this token to Saved Secrets. Only the private broker can use it for deployments.",
       branchDiffers: ({ branch, checkedBranch }) => `Vercel deploys ${checkedBranch}, but this Environment uses ${branch}. Choose the same branch in both, then check again.`,
       grantPinUnavailable: "This app is missing the private broker key for this Home.",
       signerUnavailable: "This device cannot sign for this enrollment. Check the account, project source, and package with your operator.",

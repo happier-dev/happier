@@ -1,6 +1,5 @@
 import { seedInputByFieldHints } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import { resolveDeploymentCreateSourceMethod } from '@happier-dev/deployment-protocol/v1';
-import type { InstalledVercelGrant } from '@/sync/api/deployments/installedVercelGrant';
 import { readDeploymentTargetInspectionV1 } from '@happier-dev/deployments';
 import type { DeploymentRuntimeTargetV1, DeploymentSourceMethodV1 } from '@happier-dev/deployments/contracts/v1';
 import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
@@ -302,7 +301,7 @@ export function buildPlatformTargetDraft(
  * or a reviewed create intent with its own retry key. The draft links it once Create has made the Environment.
  */
 export type PreparedPlatformTargetLink =
-  | Readonly<{ kind: 'existing'; provider: DeploymentTargetLinkProviderContentV1; reviewNotice: string | null; grant?: InstalledVercelGrant }>
+  | Readonly<{ kind: 'existing'; provider: DeploymentTargetLinkProviderContentV1; reviewNotice: string | null }>
   | Readonly<{ kind: 'create'; requestKey: string; providerCreate: PlatformTargetProviderCreate; reviewNotice: string | null;
       reviewRuntime?: PlatformTargetReviewRuntime & Readonly<{ machineName: string }> }>;
 

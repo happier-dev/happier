@@ -118,7 +118,6 @@ export function useInputFieldOptions(params: Readonly<{
     machineId?: string | null;
     /** Explicit selection for plugin field reads on the Home. Requires its Account lifetime. */
     hostedDeploymentTarget?: Omit<HostedDeploymentTargetOptionsInput, 'serverId' | 'fields' | 'fieldPath' | 'query' | 'cursor'>;
-    readHostedDeploymentOptions?: InputOptionsRead['readHostedDeploymentOptions'];
     sessionId?: string | null;
     serverId?: string | null;
     /** Admitted type producers; a union has no single machine to lend to every field. */
@@ -278,7 +277,7 @@ export function useInputFieldOptions(params: Readonly<{
             const key = JSON.stringify([input, context, params.accountLifetime?.revision, producer, hostedDeploymentTarget]);
             reads.set(key, { key, input, context, initialCallerContext: params.initialCallerContext,
                 ...(params.accountLifetime === undefined ? {} : { accountLifetime: params.accountLifetime }),
-                ...(hostedDeploymentTarget ? { hostedDeploymentTarget, readHostedDeploymentOptions: params.readHostedDeploymentOptions } : {}),
+                ...(hostedDeploymentTarget ? { hostedDeploymentTarget } : {}),
                 ...(hostedTarget && (!hostedDeploymentTarget || !params.accountLifetime)
                     ? { unavailableReasonCode: 'action_account_scope_changed' }
                     : producer?.unavailableReasonCode ? { unavailableReasonCode: producer.unavailableReasonCode } : {}),
@@ -306,7 +305,7 @@ export function useInputFieldOptions(params: Readonly<{
             fieldTargets,
             unlistedFields,
         };
-    }, [signature, params.accountLifetime, params.retentionOwner, params.refreshKey, params.initialCallerContext, params.declaredInputTypes, params.readHostedDeploymentOptions]);
+    }, [signature, params.accountLifetime, params.retentionOwner, params.refreshKey, params.initialCallerContext, params.declaredInputTypes]);
     const accountReads = useInputOptionsReadGroup(accountReadsList, params.refreshKey, params.accountLifetime, params.retentionOwner);
     const machineReads = useInputOptionsReadGroup(machineReadsList, params.refreshKey, params.accountLifetime, params.retentionOwner);
     const snapshot = React.useMemo(() => {

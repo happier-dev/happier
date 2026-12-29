@@ -550,6 +550,174 @@ describe('hosted deployment admission', () => {
         },
     );
 
+    it('saves and checks a Vercel key in the installed sheet, then links the checked target', async () => {
+        await withHostedDeploymentFixture(async ({ account, source, app, person, agent, post, createEnvironment }) => {
+            const environment = await createEnvironment();
+            const brokerOrigin = 'https://private-broker.invalid';
+            const homeOrigin = 'https://deployment-home.test';
+            const brokerId = 'installed-vercel-broker';
+            const proofLifetimeMs = 60_000;
+            const keyId = 'installed-vercel-key';
+            const submitToken = randomBytes(32).toString('base64url');
+            const fixtureKey = 'synthetic-installed-vercel-token';
+            const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(randomBytes(32));
+            vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', brokerOrigin);
+            vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', submitToken);
+            const storage = await createBrokerTestDatabase();
+            onTestFinished(() => storage.close());
+            const broker = await (await import('./privateBroker/privateDeploymentBroker')).createPrivateDeploymentBroker({
+                databaseUrl: storage.url, brokerId, proofLifetimeMs, key: { keyId, publicKey, privateKey },
+                submissionTokens: [{ homeId: serverId, token: submitToken }],
+                resolveProviderAddresses: async () => ['93.184.215.14'],
+                fetchProvider: async (url, init) => {
+                    const { origin, pathname } = new URL(String(url));
+                    expect(origin).toBe(apiTargets[0].origin);
+                    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer ' + fixtureKey);
+                    if (pathname === '/v10/projects') return Response.json({
+                        projects: [{ id: 'prj_exact', name: 'backend', accountId: 'team_exact' }], pagination: { count: 1, next: null },
+                    });
+                    if (pathname.endsWith('/custom-environments')) return Response.json({ environments: [] });
+                    return Response.json(apiTargets[0].respond(pathname));
+                },
+            });
+            onTestFinished(async () => { await broker.close(); privateKey.fill(0); });
+            const transport: string[] = [];
+            vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+                const address = new URL(url);
+                expect(address.origin).toBe(brokerOrigin);
+                expect(String(init?.body)).not.toContain(fixtureKey);
+                const reply = await broker.app.inject({ method: 'POST', url: address.pathname + address.search,
+                    headers: Object.fromEntries(new Headers(init?.headers)), payload: String(init?.body) });
+                expect(reply.body).not.toContain(fixtureKey);
+                transport.push('Broker ' + address.pathname + ' ' + reply.statusCode + ' ' + (reply.json().errorCode ?? reply.json().error ?? ''));
+                return new Response(reply.body, { status: reply.statusCode });
+            });
+            const homes = createHomeGovernanceHarness();
+            installHomeGovernanceBoundaries(homes);
+            const credentials = { token: await createAccountTokenForTests(account.id,
+                { kind: 'account', authority: 'present_user', signIn: 'new' }) };
+            const profileId = await homes.addHome({ name: 'Deployment Home', serverUrl: homeOrigin, serverIdentityId: serverId,
+                accountId: account.id, credentials, accountEncryptionMode: 'plain' });
+            homes.answer(profileId, 'GET /v1/projects/sources/' + source.source.id, { body: { ...source, canManage: true } });
+            const homeWrites: Array<{ path: string; input: unknown }> = [];
+            const connection = await restoreServerAccountForTest({
+                serverUrl: homeOrigin, serverIdentityId: serverId, accountId: account.id, credentials,
+                configureSocket: configureConnectedServerSocketBoundary,
+                request: async (url, init) => {
+                    const address = new URL(String(url));
+                    if (!['/v1/deployments/', '/v1/account/saved-secrets/', '/v1/broker/'].some(prefix => address.pathname.startsWith(prefix))) {
+                        return homes.request(url, init);
+                    }
+                    const body = init?.body == null ? undefined : String(init.body);
+                    expect(body ?? '').not.toContain(fixtureKey);
+                    if (init?.method === 'POST') homeWrites.push({ path: address.pathname, input: JSON.parse(body ?? '{}') });
+                    const reply = await app.inject({ method: (init?.method ?? 'GET') as 'GET' | 'POST',
+                        url: address.pathname + address.search, headers: Object.fromEntries(new Headers(init?.headers)), payload: body });
+                    expect(reply.body).not.toContain(fixtureKey);
+                    transport.push('Home ' + address.pathname + ' ' + reply.statusCode + ' ' + (reply.json().errorCode ?? reply.json().error ?? ''));
+                    return new Response(reply.body, { status: reply.statusCode });
+                },
+            });
+            onTestFinished(() => connection.dispose());
+            const [
+                React, { renderScreen, act }, { DeploymentPlatformTargetEditor }, { createDeploymentActions },
+                { ActionInputFields },
+                { captureLazyActionAccountContext }, config, { installPortableAccountPluginReleaseForTest }, vercelPlugin,
+            ] = await Promise.all([
+                import('react'), import('../../../../ui/sources/dev/testkit'),
+                import('../../../../ui/sources/components/projects/deployments/DeploymentPlatformTargetSheet'),
+                import('../../../../ui/sources/components/projects/deployments/deploymentActions'),
+                import('../../../../ui/sources/components/sessions/actions/ActionInputFields'),
+                import('../../../../ui/sources/sync/ops/actions/actionAccountContext'),
+                import('../../../../ui/sources/sync/runtime/appConfig'),
+                import('../../../../ui/sources/dev/testkit/harness/portableAccountPlugin'),
+                import('../../../../../packages/plugins/deploy-vercel/src/index'),
+            ]);
+            const pin = vi.spyOn(config, 'loadAppConfig').mockReturnValue({ happierCloudBrokerPin: {
+                v: 1, homeOrigin, homeId: serverId, brokerId, proofLifetimeMs,
+                wrappingKey: { keyId, publicKey: encodeBase64(publicKey, 'base64url') },
+                callbackUrl: brokerOrigin + '/v1/broker/oauth/callback', appCallbackUrl: homeOrigin + '/oauth/connected-account/callback',
+            } });
+            onTestFinished(() => { pin.mockRestore(); });
+            const appAccount = await captureLazyActionAccountContext(connection.serverId);
+            onTestFinished(() => appAccount.dispose());
+            const lifetime = appAccount.accountLifetime;
+            const installed = await installPortableAccountPluginReleaseForTest({
+                manifest: vercelPlugin.manifest, activate: vercelPlugin.activateAccount, accountLifetime: lifetime, publishProjection: true,
+            });
+            onTestFinished(() => installed.dispose());
+            const onClose = vi.fn();
+            const actions = createDeploymentActions(lifetime, source.source.id);
+            const editor = (repositoryBranch: string) => React.createElement(DeploymentPlatformTargetEditor, {
+                lifetime, name: 'Production', environment: { id: environment.environmentId, revision: environment.revision,
+                    projectSourceId: source.source.id, definition: { kind: 'repository' }, controllerMachineId: null, repositoryBranch },
+                ownerAccountId: account.id, actions, onClose, onApproval: () => {},
+                initialTargetKey: pluginId + '/runtime', sourceMethod: 'gitIntegration',
+            });
+            const screen = await renderScreen(editor('release'));
+            try {
+                const waitFor = (assertion: () => void) => vi.waitFor(assertion, { timeout: 5000 });
+                const diagnostic = () => transport.join(' | ') + ' ' + screen.getTextContent();
+                const selectOption = async (path: string, value: unknown) => {
+                    const field = () => screen.root.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === path);
+                    await waitFor(() => {
+                        expect(field()?.props.resolveFieldOptions(field()?.props.fields[0]), diagnostic())
+                            .toEqual(expect.arrayContaining([expect.objectContaining({ value })]));
+                    });
+                    await act(async () => field()?.props.onPatch({ [path]: value }));
+                };
+                const value = 'project-deployments.platform.homeToken.value';
+                const check = 'project-deployments.platform.check';
+                const link = 'project-deployments.platform.link';
+                const waitForButton = (id: string) => waitFor(() => {
+                    expect(screen.findByTestId(id)?.props.disabled, diagnostic()).toBe(false);
+                });
+                await waitFor(() => expect(screen.findByTestId(value), screen.getTextContent()).not.toBeNull());
+                await act(async () => screen.changeTextByTestId(value, fixtureKey));
+                await screen.pressByTestIdAsync('project-deployments.platform.homeToken.save');
+                const saveFailure = 'project-deployments.platform.homeToken.saveFailed';
+                await waitFor(() => expect(Boolean(screen.findByTestId(saveFailure))
+                    || screen.findByTestId('project-deployments.platform.homeToken') !== null, diagnostic()).toBe(true));
+                expect(screen.findByTestId(saveFailure), diagnostic()).toBeNull();
+                await selectOption('providerEnvironment', normalEnvironment);
+                await waitForButton(check);
+                await screen.pressByTestIdAsync(check);
+                await waitFor(() => expect(screen.getTextContent(), diagnostic()).toContain('release'));
+                expect(screen.getTextContent()).toContain('main');
+                expect(screen.findByTestId(value)?.props.value).toBe(fixtureKey);
+                expect(screen.findByTestId(link)).toBeNull();
+                await screen.update(editor('main'));
+                await waitForButton(check);
+                await screen.pressByTestIdAsync(check);
+                await waitForButton(link);
+                await screen.pressByTestIdAsync(link);
+                await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+                const linked = await db.deploymentTargetLink.findFirstOrThrow({ where: { environmentId: environment.environmentId } });
+                expect(linked.targetKind).toBe('vercel');
+                const stored = homeWrites.find(write => write.path === '/v1/account/saved-secrets/resources');
+                expect(stored?.input).toMatchObject({ storedContent: { broker: { entryDigest: expect.any(String) } } });
+                if (!stored?.input || typeof stored.input !== 'object' || !('resourceId' in stored.input)
+                    || typeof stored.input.resourceId !== 'string') throw new Error('Expected the saved resource ID');
+                const { resourceId } = stored.input;
+                const row = await db.savedSecretResource.findUniqueOrThrow({ where: { id: resourceId } });
+                expect(JSON.stringify(row)).not.toContain(fixtureKey);
+                const unsignedCheck = {
+                    serverId, projectSourceId: source.source.id, environmentId: environment.environmentId, controllerMachineId: null,
+                    ...vercel, hostedCredential: { resourceId, resourceRevision: 1 },
+                };
+                const relayCount = transport.length;
+                const ownerRefusal = await post(DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, unsignedCheck, credentials.token);
+                expect(ownerRefusal.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
+                // A2 currently denies automation at admission before it reaches the signer check.
+                const agentRefusal = await post(DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, unsignedCheck, agent, 'account_automation');
+                expect(agentRefusal.json()).toMatchObject({ ok: false, errorCode: 'deployment_access_denied' });
+                expect(transport).toHaveLength(relayCount);
+            } finally {
+                await screen.unmount();
+            }
+        });
+    });
+
     it.each(['plain', 'e2ee'] as const)('uses the owner’s broker consent through deployment in a %s Account', async mode => {
         const recoverySecret = randomBytes(32);
         await withHostedDeploymentFixture(async ({ source, account, stranger, other, person, app, post, linkTarget, provider }) => {
@@ -601,6 +769,9 @@ describe('hosted deployment admission', () => {
                             expect(init?.method).toBe('GET');
                             expect(new Headers(init?.headers).get('authorization')).toBe('Bearer provider-fixture-token');
                             return Response.json({ environments: [] });
+                        }
+                        if (pathname === '/v9/projects/prj_unlinked') {
+                            return Response.json({ ...apiTargets[0].respond('/v9/projects/prj_exact'), id: 'prj_unlinked' });
                         }
                         if (pathname.startsWith('/v1/integrations') || pathname === '/v9/projects/prj_exact' && init?.method === 'GET') {
                             expect(new Headers(init?.headers).get('authorization')).toBe('Bearer provider-fixture-token');
@@ -798,9 +969,9 @@ describe('hosted deployment admission', () => {
                     const unsignedRead = await post(DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, checkInput);
                     expect(unsignedRead.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
                     const check = appActions.createUiDeploymentActionDeps(appAccount).deploymentTargetCheck!;
-                    const checkSelected = (environmentRevision: number) => check({
-                        ...checkInput, serverId: connection.serverId,
-                        fields: { ...checkInput.fields, providerEnvironment: normalEnvironment },
+                    const checkSelected = (environmentRevision: number, branch?: string, projectId = checkInput.fields.projectId) => check({
+                        ...checkInput, serverId: connection.serverId, ...(branch === undefined ? {} : { branch }),
+                        fields: { ...checkInput.fields, projectId, providerEnvironment: normalEnvironment },
                         brokerReview: { repository: { ...gitRepository, kind: 'github' }, environmentRevision,
                             inspectActionId: claim.credentialPrincipal.purpose.consumer.localId, purpose: claim.credentialPrincipal.purpose.purpose },
                     }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } }, vi.fn());
@@ -809,8 +980,14 @@ describe('hosted deployment admission', () => {
                         ok: false, errorCode: 'deployment_conflict',
                     });
                     expect(relay.mock.calls).toHaveLength(relayed);
-                    await expect(checkSelected(environment.revision)).resolves.toMatchObject({
+                    await expect(checkSelected(environment.revision, 'release')).resolves.toMatchObject({
                         kind: 'alreadyLinked', association: { targetLinkId },
+                    });
+                    await expect(checkSelected(environment.revision, 'release', 'prj_unlinked')).resolves.toMatchObject({
+                        ok: false, errorCode: 'deployment_conflict', details: { branch: 'release', checkedBranch: 'main' },
+                    });
+                    await expect(checkSelected(environment.revision, 'main', 'prj_unlinked')).resolves.toMatchObject({
+                        kind: 'ready', provider: { preparedNative: { gitBranch: 'main' } },
                     });
                     const options = await appActions.readHostedDeploymentTargetOptions({
                         ...checkInput, serverId: connection.serverId, fieldPath: 'providerEnvironment',
@@ -820,8 +997,8 @@ describe('hosted deployment admission', () => {
                         { value: { kind: 'native', selection: { kind: 'preview' } } },
                     ] });
                     const reads = relay.mock.calls.filter(([url]) => new URL(String(url)).pathname === BROKER_JOBS_PATH_V1);
-                    expect(reads).toHaveLength(2);
-                    const signedOption = jobs.BrokerJobV1Schema.parse(JSON.parse(String(reads[1]![1]?.body)));
+                    expect(reads).toHaveLength(4);
+                    const signedOption = jobs.BrokerJobV1Schema.parse(JSON.parse(String(reads[3]![1]?.body)));
                     const optionsSelection = { ...checkInput, fieldPath: 'providerEnvironment' };
                     expect((await post(DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, {
                         ...optionsSelection, brokerJob: signedOption,
@@ -862,7 +1039,7 @@ describe('hosted deployment admission', () => {
                     expect((await post(DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, {
                         ...optionsSelection, fieldPath: 'projectId', brokerJob: signedOption,
                     })).json()).toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
-                    expect(relay.mock.calls.filter(([url]) => new URL(String(url)).pathname === BROKER_JOBS_PATH_V1)).toHaveLength(2);
+                    expect(relay.mock.calls.filter(([url]) => new URL(String(url)).pathname === BROKER_JOBS_PATH_V1)).toHaveLength(4);
                     relay.mockClear();
                     const readEnvironment = appActions.createUiDeploymentActionDeps(appAccount, () => {}).deploymentAction!;
                     const readDetail = () => readEnvironment(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, {

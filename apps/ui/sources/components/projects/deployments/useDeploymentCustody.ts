@@ -23,10 +23,7 @@ export function useDeploymentCustody(serverId: string, enabled: boolean) {
   const installedCustody = inspectUiDeploymentBrokerCustody({ homeId: profile?.serverIdentityId,
     endpointUrl: activeHome ? activeServer.runtimeOrigin ?? activeServer.serverUrl : profile?.serverUrl, configuredHomeUrls }, installedPin);
   const signedSavedSecrets = installedCustody.kind !== 'none';
-  const grantPin = installedCustody.kind === 'bound' ? installedCustody.pin
-    : installedPin && !('proofLifetimeMs' in installedPin) && cloudHome && configuredHomeUrls.some(url => url && isHappierCloudHomeOrigin(url)
-      && new URL(url).origin === installedPin.homeOrigin) ? installedPin : null;
-  return { activeHome, cloudHome, custody, grantPin, signedSavedSecrets,
+  return { activeHome, cloudHome, custody, signedSavedSecrets,
     legacyBrokerOnly: !signedSavedSecrets && (cloudHome || custody === 'broker') };
 }
 

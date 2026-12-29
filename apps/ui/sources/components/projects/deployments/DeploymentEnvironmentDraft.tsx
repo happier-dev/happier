@@ -147,8 +147,7 @@ import { useActionOperation } from '@/sync/domains/actionOperations/useActionOpe
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { DeploymentPlatformEnrollmentRefusal, DeploymentPlatformInspectState } from './DeploymentPlatformInspectState';
-import type { InstalledVercelEnrollmentRefusal } from '@/sync/api/deployments/installedVercelGrant';
+import { DeploymentPlatformInspectState } from './DeploymentPlatformInspectState';
 import { DeploymentPlatformTargetEditor, showDeploymentPlatformTargetSheet, useDeploymentPlatformTargets } from './DeploymentPlatformTargetSheet';
 import { deploymentNeedsMachine, useDeploymentCustody } from './useDeploymentCustody';
 import { DeploymentWhereFooter, DeploymentAccountPlanCost, DeploymentOwnMachineCost, DeploymentTargetPlans, DeploymentTargetPlansForAccount } from './DeploymentTargetPlans';
@@ -207,7 +206,7 @@ type RegistrySignInRetry = Readonly<{
   selection: SharedSavedSecretReferenceSelectionV1;
 }>;
 type DraftOutcome = DeploymentActionOutcome & Readonly<{
-  retryLink?: PlatformLinkRetry; discard?: SavedDiscard; enrollment?: InstalledVercelEnrollmentRefusal;
+  retryLink?: PlatformLinkRetry; discard?: SavedDiscard;
   registryWriteFailure?: Extract<DeploymentActionOutcome, { kind: 'refused' }>;
 }>;
 
@@ -784,7 +783,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const dataAdoption = partial?.dataAdoption;
     // A refused Discard is about an Environment that is known to exist, whatever its answer: never an unconfirmed Create.
     const refusedDiscard = refusal?.kind === 'refused' ? refusal.discard ?? null : null;
-    const createOutcomeUnknown = refusal?.kind === 'refused' && !refusal.enrollment && refusedDiscard === null && partial?.phase !== 'repository'
+    const createOutcomeUnknown = refusal?.kind === 'refused' && refusedDiscard === null && partial?.phase !== 'repository'
       && !dataLinkRecovery && !dataAdoption && isActionOutcomeUnknownErrorCodeV1(refusal.code);
     // A retained dialog that steps aside for another destination comes back on Back or on its entry with the person's
     // writing (docs/app-shell-panes.md), never with an unconfirmed Create: that attempt and its spent invocation go,
@@ -1393,18 +1392,7 @@ export const DeploymentEnvironmentDraft = React.memo(
             return;
           }
           attemptedLink = linkInput;
-          const linked = platformProvider.kind === 'existing' && platformProvider.grant
-            ? await platformProvider.grant.link((requestKey, signal) => actions.link({ ...linkInput, requestKey }, { confirmed: true, signal }),
-              platformProvider.provider, wizardAbort.signal)
-            : await actions.link(linkInput, { confirmed: true });
-          if ('receipt' in linked) {
-            const { targetLinkId, targetLinkRevision, revision } = linked.receipt;
-            const saved = { ...createdEnvironment, revision };
-            keepSavedDraft(saved, { id: targetLinkId, provider: platformProvider, revision: targetLinkRevision });
-            const outcome = readDeploymentActionError(linked.error);
-            if (outcome.kind === 'refused') setRefusal({ ...refusedPlatformLink(outcome, saved), enrollment: linked });
-            return;
-          }
+          const linked = await actions.link(linkInput, { confirmed: true });
           if (!linked.ok) {
             const incomplete = linked.error === 'deployment_link_incomplete' ? linked : null;
             const outcome = readDeploymentActionResult(incomplete?.failure
@@ -1791,7 +1779,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       && savedDraft.authored.definition?.from === 'repository' && savedDraft.authored.definition.compose
       ? readMissingComposeFileText(savedDraft.authored.definition.compose.path, refusal.code, refusal.failure?.details, refusal.failure?.failureCause)
       : null;
-    const reviseSaved = savedDraft !== null && failedSavedDeploy && !refusal?.enrollment ? (
+    const reviseSaved = savedDraft !== null && failedSavedDeploy ? (
       automatic = missingCompose !== null && composePath.trim() === DEFAULT_COMPOSE_PATH) => {
       if (automatic) setRepositoryBuild('railpack');
       if (draftStep === 'deploying') setSavedDraft({ ...savedDraft, attempted: true });
@@ -2014,7 +2002,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     });
     const savedNote = revisingSetup ? t('projects.deployments.deployEnvironmentSaved', { name: name.trim() }) : null;
     const canGoBack = draftStep === 'deploying' ? reviseSaved !== null
-      : revisingSetup === null && !refusal?.enrollment && !(handedOffRefused && linkRecovery);
+      : revisingSetup === null && !(handedOffRefused && linkRecovery);
     const handoffRoute = runsOnTitle ? routeResource ? t('newApp.deploy.setupTitle', { name: routeResource, target: runsOnTitle })
       : runsOnTitle : null;
     const frame = React.useMemo((): DeploymentDraftFrame => ({
@@ -2056,20 +2044,6 @@ export const DeploymentEnvironmentDraft = React.memo(
     const stepsHost = React.useRef(props.steps);
     stepsHost.current = props.steps;
     React.useEffect(() => { stepsHost.current?.onFrame(frame); }, [frame]);
-
-    const retryEnrollment = useEventCallback(async () => {
-      if (!refusal?.enrollment || saving) return;
-      setSaving(true);
-      try {
-        const signal = wizardAbortRef.current?.signal;
-        const result = await refusal.enrollment.retry(signal);
-        if (signal?.aborted) return;
-        if ('receipt' in result) setRefusal({ ...refusal, enrollment: result });
-        else if (result.ok) openSavedEnvironment(result.environmentId, partial?.projectSourceId);
-      } finally {
-        setSaving(false);
-      }
-    });
 
     if (copyRestore && props.copyFrom && props.lifetime) {
       const source = props.copyFrom;
@@ -2230,10 +2204,6 @@ export const DeploymentEnvironmentDraft = React.memo(
                 description={t('projects.deployments.createApprovalBody')}
               />
             )
-          ) : refusal?.enrollment ? (
-            <DeploymentPlatformEnrollmentRefusal
-              project={readPreparedPlatformResourceName(platformProvider, platformTarget?.title ?? name) ?? name}
-              error={refusal.enrollment.error} retry={() => { void retryEnrollment(); }} busy={saving} />
           ) : platformRefusal?.code === 'needsGitAccess' ? (
             <DeploymentPlatformInspectState platform={platformTarget?.title ?? ''} outcome={null} refusal={{ code: platformRefusal.code, details: platformRefusal.failure?.details }}
               saved={savedEnvironment}

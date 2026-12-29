@@ -89,7 +89,15 @@ export async function readHostedDeploymentTarget({ brokerJob, ...input }: Deploy
     const inspection = brokerJob
         ? DeploymentTargetCheckResultV1Schema.safeParse(output).data ?? failure('provider_response_invalid')
         : readDeploymentTargetInspectionV1(output);
-    return projectHostedTargetAssociation(inspection, input, target.targetKind, prepared.owner, requesterAccountId, authentication);
+    const result = await projectHostedTargetAssociation(inspection, input, target.targetKind, prepared.owner, requesterAccountId, authentication);
+    if (input.branch !== undefined && 'kind' in result && result.kind === 'ready') {
+        const checkedBranch = result.provider.preparedNative?.gitBranch;
+        // A platform that names no branch has nothing to compare for a key the Home holds.
+        if ((brokerJob || checkedBranch !== undefined) && input.branch !== checkedBranch) return { ...failure('deployment_conflict'), details: {
+            branch: input.branch, ...(checkedBranch === undefined ? {} : { checkedBranch }),
+        } };
+    }
+    return result;
 }
 
 /** Broker authority is independent of this Home-side association lookup. */

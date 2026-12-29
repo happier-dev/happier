@@ -88,6 +88,18 @@ describe('Home platform target check', () => {
         });
     });
 
+    it('names both branches when a Home-held key checks a Project that deploys another branch', async () => {
+        await withTargetFixture(async ({ input, request, save }) => {
+            const hostedCredential = await save('api_deploy');
+            vi.stubGlobal('fetch', vi.fn<typeof fetch>(async url =>
+                Response.json(hostedTargetChecks[0].respond(new URL(String(url)).pathname))));
+            const check = async (branch: string) => (await request('POST', checkPath, { ...input, hostedCredential, branch })).json();
+            expect(await check('release')).toMatchObject({ ok: false, errorCode: 'deployment_conflict',
+                details: { branch: 'release', checkedBranch: 'main' } });
+            expect(await check('main')).toMatchObject({ kind: 'ready' });
+        });
+    });
+
     it.each(hostedTargetOptions)('lists $target.pluginId/$target.localId $fieldPath on Home with no Machine', async ({ target, fieldPath, fields, origin, path, upstream, value, nextCursor }) => {
         await withTargetFixture(async ({ input, request, save }) => {
             const hostedCredential = await save('api_deploy');

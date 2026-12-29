@@ -27,7 +27,15 @@ New Machine-prepared content follows the Account's encryption mode.
 Hosted target forms can page through provider options before checking a link.
 Send the same hosted check payload to `POST /v1/deployments/targets/check`
 with `fieldPath` and optional `query` and `cursor`. Home returns `options` and
-an optional `nextCursor`. Option values retain the provider's native shape,
+an optional `nextCursor`.
+
+For installed Broker custody, save the Vercel token from the platform sheet to
+Saved Secrets. The App seals the key to the Broker and signs Check and option
+reads for the chosen Saved Secret revision. Only the Broker sends the key to
+Vercel. When Check includes the selected branch, Home reports an existing link
+first, then refuses a branch mismatch before the sheet offers Link or Create.
+
+Option values retain the provider's native shape,
 including Railway service coordinates and Cloudflare Worker selections.
 
 On metered Homes, the free tier can use this API-only path within its monthly
@@ -951,7 +959,7 @@ review and approve a separate Production deploy.
 [Vercel environments](https://vercel.com/docs/deployments/environments) ·
 [Vercel branch Domains](https://vercel.com/docs/domains/working-with-domains/assign-domain-to-a-git-branch)
 
-In the unreleased 0.3 private Vercel pilot on a Broker Home, a Machine-free Environment uses
+In the unreleased 0.3 operator-managed Vercel pilot on a self-hosted Broker Home, a Machine-free Environment uses
 the Account's Broker enrollment for Check, Link and Deploy. Open **Check Vercel
 project** in the Happier app on a phone or tablet. A signed Check supplies the
 provider facts for the existing Link review or for creating the Environment.

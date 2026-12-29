@@ -34,7 +34,6 @@ export type InputOptionsRead = Readonly<{
     context: Omit<ActionExecutorContext, 'surface' | 'signal'>;
     initialCallerContext?: ActionExecutorContext;
     hostedDeploymentTarget?: HostedDeploymentTargetOptionsInput;
-    readHostedDeploymentOptions?: typeof import('@/sync/api/deployments/deploymentActions').readHostedDeploymentTargetOptions;
     accountLifetime?: ServerAccountScopeLifetime | null;
     /** Supplied projection has no admitted producer; never route its read to an ambient relay. */
     unavailableReasonCode?: string;
@@ -100,8 +99,7 @@ function load(read: InputOptionsRead, entry: ReadEntry, callerContext?: ActionEx
     entry.pending = true;
     const resultPromise: Promise<PublicActionResultById['action.options.resolve']> = hostedDeploymentTarget && accountLifetime
         ? (async () => {
-            const readOptions = read.readHostedDeploymentOptions
-                ?? (await import('@/sync/api/deployments/deploymentActions')).readHostedDeploymentTargetOptions;
+            const { readHostedDeploymentTargetOptions: readOptions } = await import('@/sync/api/deployments/deploymentActions');
             const page = await readOptions(cursor === undefined ? hostedDeploymentTarget : { ...hostedDeploymentTarget, cursor },
                 { accountLifetime, signal: controller.signal });
             return { ...page, fieldPath: hostedDeploymentTarget.fieldPath, optionsSourceId: null, actionId: null };
