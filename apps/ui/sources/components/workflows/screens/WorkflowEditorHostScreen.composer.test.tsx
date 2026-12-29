@@ -2283,7 +2283,7 @@ describe('editor workflow composer', () => {
         home.answer(appliedHome.serverId, storageRoute, { select: async input => {
             if (!input || typeof input !== 'object' || !('operation' in input)) throw new Error('Expected a storage request');
             const { operation, ...storageFields } = input;
-            const { progressEnvelopes: _progress, pageByteLimit: _budget, ...fields } = storageFields as Record<string, unknown>;
+            const { progressEnvelopes: _progress, pageByteLimit: _budget, retainedHistory: _history, ...fields } = storageFields as Record<string, unknown>;
             if (operation === 'invocations.list') {
                 const request = WorkflowInvocationListRequestV1Schema.parse(fields);
                 const root = createWorkflowInvocationIndexFixture({ id: 'root', runId: request.runId, lifecycle: 'completed', contentRevision: '1' });
@@ -2673,7 +2673,7 @@ describe('editor workflow composer', () => {
         }));
         home.answer(appliedHome.serverId, storageRoute, { select: async input => {
             if (!input || typeof input !== 'object' || !('operation' in input)) throw new Error('Expected a storage request');
-            const { operation, progressEnvelopes, pageByteLimit: _budget, ...fields } = input as Record<string, unknown>;
+            const { operation, progressEnvelopes, pageByteLimit: _budget, retainedHistory: _history, ...fields } = input as Record<string, unknown>;
             if (operation === 'get' && (fields.runId === sourceRunId || historyRuns.some(runId => runId === fields.runId) || startRequests().some(request => request.runId === fields.runId))) {
                 if (scenario === 'Earlier run with Debug open' && fields.runId === earlierRunId) {
                     earlierDetailRequested.resolve();
