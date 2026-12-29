@@ -6885,6 +6885,32 @@ describe('Studio editing commands', () => {
         expect(f.scene().frames.checkout!.layerTree).toEqual(original.checkout!.layerTree);
     });
 
+    it('finishes Undo without restoring twice when the saved drawing cannot be read', async () => {
+        const f = await studio({ observeSaves: 'plain', sameLayersInCheckout: true });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const original = f.nodes()[textId];
+        const band = (label: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${label}"]`)!;
+        await f.saveObservedEdit([{ op: 'set_text', nodeId: textId, text: 'Two frames' }], ownAgent, [f.frameId, 'checkout']);
+        await act(async () => f.publishRevision());
+        expect(band('Undo').disabled).toBe(false);
+
+        f.reopen.mockRejectedValueOnce(new PluginError({ code: 'network_error' }));
+        await act(async () => band('Undo').click());
+        expect(f.nodes()[textId]).toEqual(original);
+        expect(f.persist).toHaveBeenCalledTimes(2);
+        expect(f.status).toHaveBeenLastCalledWith(expect.any(String), { label: 'Retry', run: expect.any(Function) });
+
+        const retry = f.status.mock.lastCall![1] as { run(): Promise<void> };
+        await act(async () => retry.run());
+        expect(f.persist).toHaveBeenCalledTimes(2);
+        expect(band('Redo').disabled).toBe(false);
+        await act(async () => band('Redo').click());
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Two frames' });
+        expect(f.scene().frames.checkout!.layerTree.nodes[textId]).toMatchObject({ text: 'Two frames' });
+        await f.reload();
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Two frames' });
+    });
+
     it('keeps a different Session’s observed Agent edit out of the open Side Chat', async () => {
         const f = await studio({ observeSaves: 'plain' });
         const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;

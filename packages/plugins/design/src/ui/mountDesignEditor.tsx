@@ -4296,24 +4296,30 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       render();
       return;
     }
-    if ('restore' in entry) return enqueue(async (snapshot, refuse) => {
-      if (layerHistory.peek(direction) !== entry || !editable()) return;
-      if (!sameDesignContent(snapshot, entry.restore.work)) {
-        // Going back a version would also take out what somebody else, or a step outside this history, changed since.
-        layerHistory.invalidate(found => found === entry);
-        throw new Error(say('plugins.design.ui.thisDesignVersionIsUnavailable', 'This Design version is unavailable.'));
-      }
-      const { bodyVersion } = artifactBasis().revision;
-      const result = await input.executeAction(DESIGN_ACTION_IDS.restore, { ...mutationBasis(), bodyVersion: entry.restore.bodyVersion }, options);
-      if (awaitingApproval(result, 'restore', refuse)) return;
-      await adoptMutation(result);
-      const savedBodyVersion = artifactBasis().revision.bodyVersion;
-      await reopen(undefined, undefined, 'own-write');
-      if (committed && savedBodyVersion === artifactBasis().revision.bodyVersion) {
-        layerHistory.record({ restore: { bodyVersion, work: committed } }, { direction, entry });
-      }
-      input.onStatus('');
-    });
+    if ('restore' in entry) {
+      let saved: { from: number; to: number } | undefined;
+      return enqueue(async (snapshot, refuse) => {
+        if (layerHistory.peek(direction) !== entry || !editable()) return;
+        // A Retry after a failed read only needs to reopen the restore we already saved.
+        if (!saved) {
+          if (!sameDesignContent(snapshot, entry.restore.work)) {
+            // Going back a version would also take out what somebody else, or a step outside this history, changed since.
+            layerHistory.invalidate(found => found === entry);
+            throw new Error(say('plugins.design.ui.thisDesignVersionIsUnavailable', 'This Design version is unavailable.'));
+          }
+          const { bodyVersion } = artifactBasis().revision;
+          const result = await input.executeAction(DESIGN_ACTION_IDS.restore, { ...mutationBasis(), bodyVersion: entry.restore.bodyVersion }, options);
+          if (awaitingApproval(result, 'restore', refuse)) return;
+          await adoptMutation(result);
+          saved = { from: bodyVersion, to: artifactBasis().revision.bodyVersion };
+        }
+        await reopen(undefined, undefined, 'own-write');
+        if (committed && saved.to === artifactBasis().revision.bodyVersion) {
+          layerHistory.record({ restore: { bodyVersion: saved.from, work: committed } }, { direction, entry });
+        }
+        input.onStatus('');
+      });
+    }
     if (repo?.failure) {
       if (entry.allowLocked) {
         input.onStatus(say('plugins.design.ui.refreshTheCheckoutBeforeChanging', 'Refresh the checkout before changing a lock.'));
