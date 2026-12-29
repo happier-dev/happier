@@ -97,6 +97,7 @@ import {
   type WorkflowRunSummaryV1,
   WorkflowRunLastStartedSummaryV1Schema,
   WorkflowUsageV1Schema,
+  WorkflowTestOutcomeV1Schema,
   WorkflowNotificationConditionV1Schema,
   WorkflowOperationErrorCodeV1Schema,
 } from './workflowProgressV1.js';
@@ -105,7 +106,7 @@ import {
   WorkflowDirectRunAdmissionIdV1Schema,
   WorkflowRunSeedAddressV1Schema,
 } from './workflowIdsV1.js';
-import { WorkflowInputNameSchema } from './workflowReferenceV1.js';
+import { WorkflowBlockIdSchema, WorkflowInputNameSchema } from './workflowReferenceV1.js';
 import { WorkflowDefinitionEditRequestV1Schema, WorkflowDefinitionEditResultV1Schema } from './workflowDefinitionEditV1.js';
 import { WorkflowDefinitionCaptureRequestV1Schema, WorkflowDefinitionCaptureResultV1Schema } from './workflowDiscussionCaptureV1.js';
 export type { WorkflowDefinitionCaptureRequestV1, WorkflowDefinitionCaptureResultV1 } from './workflowDiscussionCaptureV1.js';
@@ -573,8 +574,17 @@ export const WorkflowRunCombinedSummariesRequestV1Schema = lazyZodSchema(() => z
   ...automationSummariesRequestShape(),
 }));
 export type WorkflowRunCombinedSummariesRequestV1 = z.infer<typeof WorkflowRunCombinedSummariesRequestV1Schema>;
+export const WorkflowRunAddressedSummariesRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  runIds: z.array(WorkflowRunIdV1Schema).check(z.refine(ids => new Set(ids).size === ids.length, 'Duplicate Runs')),
+  cursor: z.optional(CursorSchema),
+}));
+export type WorkflowRunAddressedSummariesRequestV1 = z.infer<typeof WorkflowRunAddressedSummariesRequestV1Schema>;
+export function workflowRunSummariesRequireAccountContentV1(input: unknown): boolean {
+  return typeof input === 'object' && input !== null && 'runIds' in input;
+}
 export const WorkflowRunSummariesRequestV1Schema = lazyZodSchema(() => z.union([
   WorkflowRunSourceSummariesRequestV1Schema, WorkflowRunAutomationSummariesRequestV1Schema, WorkflowRunCombinedSummariesRequestV1Schema,
+  WorkflowRunAddressedSummariesRequestV1Schema,
 ]));
 export type WorkflowRunSummariesRequestV1 = z.infer<typeof WorkflowRunSummariesRequestV1Schema>;
 const WorkflowRunRecentSummaryV1Schema = lazyZodSchema(() => z.strictObject({
@@ -608,8 +618,28 @@ export const WorkflowRunCombinedSummariesResultV1Schema = lazyZodSchema(() => z.
   ...automationSummariesResultShape(),
 }));
 export type WorkflowRunCombinedSummariesResultV1 = z.infer<typeof WorkflowRunCombinedSummariesResultV1Schema>;
+const WorkflowSuiteMemberResultV1Schema = lazyZodSchema(() => z.strictObject({
+  workflowRef: WorkflowDefinitionRefV1StringSchema,
+  blockId: WorkflowBlockIdSchema,
+  /** Outermost to innermost iteration, using the retained zero-based index. */
+  row: z.optional(z.array(z.strictObject({ blockId: WorkflowBlockIdSchema, index: z.number().check(z.int(), z.nonnegative()) }))),
+  outcome: WorkflowTestOutcomeV1Schema,
+  at: z.string().check(z.iso.datetime()),
+}));
+export type WorkflowSuiteMemberResultV1 = z.infer<typeof WorkflowSuiteMemberResultV1Schema>;
+export const WorkflowRunAddressedSummariesResultV1Schema = lazyZodSchema(() => z.strictObject({
+  runSummaries: z.array(z.strictObject({
+    runId: WorkflowRunIdV1Schema,
+    purpose: z.optional(WorkflowDefinitionPurposeV1Schema),
+    outcome: z.optional(WorkflowTestOutcomeV1Schema),
+    memberResults: z.optional(z.array(WorkflowSuiteMemberResultV1Schema)),
+  })),
+  nextCursor: z.optional(CursorSchema),
+}));
+export type WorkflowRunAddressedSummariesResultV1 = z.infer<typeof WorkflowRunAddressedSummariesResultV1Schema>;
 export const WorkflowRunSummariesResultV1Schema = lazyZodSchema(() => z.union([
   WorkflowRunSourceSummariesResultV1Schema, WorkflowRunAutomationSummariesResultV1Schema, WorkflowRunCombinedSummariesResultV1Schema,
+  WorkflowRunAddressedSummariesResultV1Schema,
 ]));
 export type WorkflowRunSummariesResultV1 = z.infer<typeof WorkflowRunSummariesResultV1Schema>;
 const WorkflowRunAcceptedCloudContextV1Schema = lazyZodSchema(() => z.strictObject({

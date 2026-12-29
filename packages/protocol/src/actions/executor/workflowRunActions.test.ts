@@ -7886,6 +7886,72 @@ definition:
       .rejects.toMatchObject({ code: 'target_unavailable' });
   });
 
+  it.each(['plain', 'e2ee'] as const)('reads addressed suite results from one retained page (%s)', async mode => {
+    const stored = runSnapshot();
+    const { encryption, census } = await currentRunAccountFixture(mode);
+    const key = await prepareWorkflowRunDataKeyV1({ accountId: census.ownerAccountId, encryption, census, randomBytes });
+    const envelope = key.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
+    const keyCensus = { ...census, dataEncryptionKey: envelope, callerDataEncryptionKey: envelope };
+    const childRefs = ['builtin:bad', 'builtin:unavailable', 'builtin:good', 'builtin:unreached'];
+    const suite = await materializeWorkflowAcceptedSnapshotV1({
+      definition: { version: 1, purpose: 'suite', blocks: childRefs.map((workflowRef, position) => ({
+        kind: 'workflow', id: `test-${position}`, workflowRef, input: {}, onFailure: { then: 'continue' },
+      })) },
+      admission: { kind: 'user' },
+      effects: { resolveTargetAvailability: async () => true,
+        readWorkflowDefinition: async workflowRef => ({ definition: { ...definition, purpose: 'test' }, sourceKey: workflowRef }) },
+      context: { source: { kind: 'inline' }, inputs: {}, machineId: 'machine-a', executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
+        origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+    });
+    if (!suite.ok) throw new Error(JSON.stringify(suite.error));
+    const runCrypto = { ...key.runCrypto, randomBytes };
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      ...runCrypto, binding: { v: 1, purpose: 'accepted_snapshot', accountId: census.ownerAccountId, runId },
+      acceptedSnapshot: suite.snapshot,
+    }));
+    const root = storedRootInvocation(stored);
+    const invocation = (index: typeof root.index, progress: typeof root.progress) => ({
+      index,
+      contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        ...runCrypto, binding: { v: 1, purpose: 'invocation_progress', accountId: census.ownerAccountId, runId,
+          recordId: index.id, sequence: index.sequence, parentRecordId: index.parentRecordId,
+          memberOrdinal: index.memberOrdinal, attempt: index.attempt }, progress,
+      })),
+    });
+    const rootProgress = invocation({ ...root.index, lifecycle: 'failed' },
+      { ...root.progress, reason: { code: 'workflow_tests_failed' } });
+    const members = ['failed', 'failed', 'completed'] as const;
+    const memberRows = members.map((lifecycle, position) => {
+      const id = `member-${position}`;
+      return invocation({ ...root.index, id, lifecycle, parentRecordId: root.index.id,
+        sequence: String(position + 1), memberOrdinal: String(position) },
+      { ...root.progress, logicalInvocationRecordId: id, blockKind: 'workflow',
+        invocationPath: { blockId: `test-${position}`, scope: [] },
+        ...(position === 1 ? { reason: { code: 'workflow_not_set_up' } } : {}) });
+    });
+    const reads: string[] = [];
+    const run = { ...stored.run, state: 'failed' as const, finishedAt: stored.run.updatedAt };
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({ execute: async operation => {
+        reads.push(operation.operation);
+        return { runs: [run], acceptedEnvelopesByRunId: { [runId]: acceptedEnvelope },
+          keyCensusByRunId: { [runId]: keyCensus }, rootProgressByRunId: { [runId]: rootProgress },
+          invocationProgressByRunId: { [runId]: [rootProgress, ...memberRows] } };
+      } }),
+      resolveEncryption: async () => encryption, randomBytes,
+    });
+    const input = WorkflowRunSummariesRequestV1Schema.parse({ runIds: [runId] });
+    expect(await owner.execute({ actionId: 'workflow.run.summaries', input, context: {} })).toEqual({
+      runSummaries: [{ runId, purpose: 'suite', outcome: 'failed',
+        memberResults: ['failed', 'not_set_up', 'passed', 'not_run'].map((outcome, position) => ({
+          workflowRef: childRefs[position], blockId: `test-${position}`, outcome, at: run.finishedAt,
+        })),
+      }],
+    });
+    expect(reads).toEqual(['summaries']);
+  });
+
   it('allows host-owned Workflow Runs to read automation summaries while keeping API-restricted targets refused', async () => {
     const emptyResult = { automationSummaries: [], remainingAutomationIds: [] };
     const nonEmptyResult = { automationSummaries: [{ automationId: 'auto-1', lastRun: null }], remainingAutomationIds: [] };

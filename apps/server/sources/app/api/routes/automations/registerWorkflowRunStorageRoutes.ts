@@ -47,7 +47,6 @@ import {
     recordWorkflowTriggerAdmission, readPrivateWorkflowTriggerAdmission,
     listWorkflowRunInvocations,
     listWorkflowRunsForRecovery,
-    summarizeWorkflowRuns,
     pauseWorkflowRun,
     resumeWorkflowRunBoundary,
     cancelWorkflowRun,
@@ -62,7 +61,7 @@ import {
     WorkflowRunServiceError,
     recordWorkflowRequesterCustodyUnavailable,
 } from "@/app/workflows/workflowRunService";
-import { listStoredWorkflowRuns, WorkflowRunListStorageOperationSchema, WorkflowRunPageByteLimitSchema as PageByteLimitSchema } from "@/app/workflows/runs/listStorage";
+import { listStoredWorkflowRuns, readStoredWorkflowRunSummaries, WorkflowRunListStorageOperationSchema, WorkflowRunPageByteLimitSchema as PageByteLimitSchema } from "@/app/workflows/runs/listStorage";
 import { WorkflowStoredContentError } from "@/app/workflows/runs/storedContent";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { getActivePrismaRuntime } from "@/storage/prisma";
@@ -382,8 +381,7 @@ export function registerWorkflowRunStorageRoutes(
                     return body.machineId ? await cancelWorkflowRunAsMachineOwner({ ...input, machineId: body.machineId }) : await cancelWorkflowRun(input);
                 }
                 case "list": return await listStoredWorkflowRuns(request.userId, body, readArtifactAuthentication(), body.retainedHistory);
-                case "summaries": return await summarizeWorkflowRuns({ accountId: request.userId, ...body.request, pageByteLimit: body.pageByteLimit,
-                    authentication: readArtifactAuthentication() });
+                case "summaries": return await readStoredWorkflowRunSummaries(request.userId, body.request, body.pageByteLimit, readArtifactAuthentication());
                 case "delivery.pull": return await pullWorkflowRunOriginDelivery({ accountId: request.userId, originSessionId: body.originSessionId, ...(body.cursor ? { cursor: body.cursor } : {}), ...(body.limit ? { limit: body.limit } : {}), pageByteLimit: body.pageByteLimit });
                 case "delivery.ack": return await ackWorkflowRunOriginDelivery({ accountId: request.userId, runId: body.runId, revision: body.revision });
                 case "read_state.set": return await setWorkflowRunReadState({ accountId: request.userId, runId: body.runId, revision: body.revision, failedAt: body.failedAt, authentication: readArtifactAuthentication() });

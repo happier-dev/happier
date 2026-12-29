@@ -38,7 +38,9 @@ import { deriveWorkflowDestinationsV1, WorkflowDiscussionOriginV1Schema, type Wo
 import { listWorkflowAcceptedLeafSelectionsV1, resolveWorkflowAcceptedStepSelectionV1 } from '../../workflows/workflowStepSelectionV1.js';
 import { workflowBlockOrdinalV1 } from '../../workflows/workflowStepLabel.js';
 import { walkWorkflowBlocks } from '../../workflows/workflowDefinitionEditV1.js';
-import { isWorkflowDecisionPromptStatic, workflowDefinitionInvocationBlocksV1, workflowWaitAsksForAnswerV1 } from '../../workflows/workflowV1.js';
+import { isWorkflowDecisionPromptStatic, workflowChildLists, workflowDefinitionInvocationBlocksV1, workflowWaitAsksForAnswerV1 } from '../../workflows/workflowV1.js';
+import { readWorkflowTestOutcomeV1, type WorkflowInvocationPathV1 } from '../../workflows/workflowProgressV1.js';
+import { WorkflowRunAddressedSummariesResultV1Schema, type WorkflowSuiteMemberResultV1 } from '../../workflows/actionsV1.js';
 import { AutomationRunPreExecutionFailureV1Schema, isAutomationRunPreExecutionFailureDetailCodeV1, openAutomationRunFailureDetailStoredEnvelopeV1,
   parseAutomationRunFailureDetailStoredEnvelopeV1 } from '../../automations/automationRunFailureDetailStoredContent.js';
 import { createWorkflowRunUsageAccumulatorV1, WORKFLOW_CODE_RUNTIME_PROBE_PHASE_V1, WORKFLOW_INVOCATION_LIFECYCLES_V1, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, type WorkflowAuthoredInputV1, type WorkflowInvocationLifecycleV1, type WorkflowProgressEnvelopeV1, type WorkflowTargetUnavailableDetailsV1, type WorkflowUsageV1, type WorkflowInvocationRecoveryAvailabilityV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, classifyWorkflowHoldV1, readWorkflowOperationProblemCopyV1, isWorkflowDraftPublicationLifecycleV1, applyWorkflowInvocationFactV1 } from '../../workflows/workflowProgressV1.js';
@@ -417,7 +419,7 @@ function parseSnapshot(value: unknown) {
   };
 }
 
-function readStoredAcceptedContent(runId: string, snapshot: ReturnType<typeof parseSnapshot>, enc: WorkflowRunEncryptionV1) {
+function readStoredAcceptedContent(runId: string, snapshot: Pick<ReturnType<typeof parseSnapshot>, 'acceptedEnvelope' | 'keyCensus'>, enc: WorkflowRunEncryptionV1) {
   const envelope = parseWorkflowStoredContentEnvelopeV1(snapshot.acceptedEnvelope);
   if (!envelope) throw workflowError('content_unavailable');
   const opened = openWorkflowRunAcceptedContentStoredEnvelopeV1({
@@ -2797,6 +2799,115 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     return WorkflowProgressEnvelopeV1Schema.parse(opened.content);
   };
 
+  const projectAddressedRunSummaries = async (raw: unknown, runIds: readonly string[], signal?: AbortSignal) => {
+    const page = record(raw);
+    const requested = new Set(runIds);
+    const acceptedByRun = record(page.acceptedEnvelopesByRunId);
+    const censusByRun = record(page.keyCensusByRunId);
+    const rowsByRun = record(page.invocationProgressByRunId);
+    let callerEncryption: Promise<WorkflowRunReadEncryptionV1> | undefined;
+    const runSummaries = await Promise.all(WorkflowRunListResultV1Schema.shape.runs.parse(page.runs).map(async run => {
+      if (!requested.has(run.id)) throw workflowError('content_unavailable');
+      const { id: runId } = run;
+      const acceptedEnvelope = acceptedByRun[runId];
+      if (acceptedEnvelope === undefined) return { runId };
+      if (typeof acceptedEnvelope !== 'string') throw workflowError('content_unavailable');
+      const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse(censusByRun[runId]);
+      callerEncryption ??= readEncryption(signal);
+      const resolved = await resolveRunContentKey(keyCensus, await callerEncryption, signal);
+      if (resolved.kind !== 'available') throw workflowError(resolved.reason);
+      const keys = { accountId: keyCensus.ownerAccountId, enc: resolved.encryption };
+      const accepted = readStoredAcceptedContent(runId, { acceptedEnvelope, keyCensus }, keys.enc);
+      const purpose = accepted.definition.purpose;
+      if (!purpose) return { runId };
+      const rows = rowsByRun[runId];
+      if (!Array.isArray(rows)) throw workflowError('content_unavailable');
+      const children = new Map<string | null, Array<{ index: WorkflowRunInvocationIndexV1; contentEnvelope: unknown }>>();
+      for (const rawRow of rows) {
+        const row = record(rawRow);
+        const index = WorkflowRunInvocationIndexV1Schema.parse(row.index);
+        if (index.runId !== runId) throw workflowError('content_unavailable');
+        const siblings = children.get(index.parentRecordId) ?? [];
+        siblings.push({ index, contentEnvelope: row.contentEnvelope });
+        children.set(index.parentRecordId, siblings);
+      }
+      const openRow = (row: NonNullable<ReturnType<typeof children.get>>[number]) => ({
+        index: row.index, progress: openProgress(runId, row.index, row.contentEnvelope, keys),
+      });
+      const roots = (children.get(null) ?? []).map(openRow);
+      const finished = isTerminalAutomationRunStateV3(run.state);
+      const outcome = roots.length || finished ? readWorkflowTestOutcomeV1(roots, finished ? run : undefined) : undefined;
+      if (purpose === 'test') return { runId, purpose, outcome };
+
+      type Scope = WorkflowInvocationPathV1['scope'];
+      const pathKey = (blockId: string, scope: Scope) => JSON.stringify([blockId, scope.map(marker => marker.kind === 'iteration'
+        ? [marker.kind, marker.blockId, marker.index] : marker.kind === 'branch'
+          ? [marker.kind, marker.blockId, marker.branchId] : [marker.kind, marker.blockId])]);
+      const occurrences = new Map<string, ReturnType<typeof openRow>[]>();
+      const iterations = new Map<string, Set<number>>();
+      const locate = createWorkflowAuthoredOccurrenceLocatorV1(accepted.definition, accepted.frozenChildren);
+      const pending = roots.map(root => root.index.id);
+      for (const parentId of pending) {
+        for (const row of children.get(parentId) ?? []) {
+          const fact = openRow(row);
+          const path = fact.progress.invocationPath;
+          if (path.scope.some(marker => marker.kind === 'workflow')) continue;
+          const authored = locate(path);
+          if (!authored) continue;
+          if (authored.block.kind === 'workflow') {
+            const key = pathKey(path.blockId, path.scope);
+            const attempts = occurrences.get(key) ?? [];
+            attempts.push(fact);
+            occurrences.set(key, attempts);
+            // Failure handlers can contain other suite members. The child
+            // Workflow body itself belongs to the test and stays closed.
+            if (!authored.block.onFailure?.steps?.length) continue;
+          }
+          const marker = path.scope.at(-1);
+          if (fact.progress.frame && marker?.kind === 'iteration' && marker.blockId === path.blockId) {
+            const key = pathKey(path.blockId, path.scope.slice(0, -1));
+            const indices = iterations.get(key) ?? new Set<number>();
+            indices.add(marker.index);
+            iterations.set(key, indices);
+          }
+          pending.push(row.index.id);
+        }
+      }
+
+      const memberResults: WorkflowSuiteMemberResultV1[] = [];
+      const visit = (blocks: readonly WorkflowBlock[], scope: Scope) => {
+        for (const block of blocks) {
+          if (block.kind === 'workflow' && Object.hasOwn(accepted.frozenChildren, block.workflowRef)) {
+            const attempts = occurrences.get(pathKey(block.id, scope)) ?? [];
+            const memberOutcome = attempts.length || finished ? readWorkflowTestOutcomeV1(attempts) : undefined;
+            const at = attempts.find(({ index }) => index.lifecycle !== 'superseded')?.index.updatedAt ?? run.finishedAt;
+            if (memberOutcome && at) {
+              const row = scope.flatMap(marker => marker.kind === 'iteration' ? [{ blockId: marker.blockId, index: marker.index }] : []);
+              memberResults.push({ workflowRef: block.workflowRef, blockId: block.id, ...(row.length ? { row } : {}), outcome: memberOutcome, at });
+            }
+          }
+          if (block.kind === 'parallel') {
+            for (const branch of block.branches) visit(branch.blocks, [...scope, { kind: 'branch', blockId: block.id, branchId: branch.id }]);
+            continue;
+          }
+          if (block.kind === 'loop') {
+            const indices = iterations.get(pathKey(block.id, scope));
+            if (indices?.size) {
+              for (const index of [...indices].sort((a, b) => a - b)) visit(block.body, [...scope, { kind: 'iteration', blockId: block.id, index }]);
+            } else {
+              visit(block.body, scope);
+            }
+            continue;
+          }
+          for (const list of workflowChildLists(block)) visit(list.blocks, scope);
+        }
+      };
+      visit(workflowDefinitionInvocationBlocksV1(accepted.definition), []);
+      return { runId, purpose, outcome, memberResults };
+    }));
+    return WorkflowRunAddressedSummariesResultV1Schema.parse({ runSummaries, nextCursor: page.nextCursor });
+  };
+
   /** The deterministic binder can open Inbox results. Agent inspection exposes only the invocation state. */
   const projectProgressForCaller = (progress: WorkflowProgressEnvelopeV1, context: ActionExecutorContext): WorkflowProgressEnvelopeV1 => {
     if (context.surface !== 'agent' && context.surface !== 'mcp' && context.actionCaller?.kind !== 'session') return progress;
@@ -4420,9 +4531,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         && !args.context.externalActionExecutionAuthorization;
       if (target !== undefined && !hostWorkflowRun) throw workflowError('target_unavailable');
       try {
-        const result = WorkflowActionOutputSchemasV1[args.actionId].parse(await deps.storage.execute({
+        const raw = await deps.storage.execute({
           operation: 'summaries', request: args.input, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
-        }, args.context.signal ? { signal: args.context.signal } : {}));
+        }, args.context.signal ? { signal: args.context.signal } : {});
+        if ('runIds' in args.input) return await projectAddressedRunSummaries(raw, args.input.runIds, args.context.signal);
+        const result = WorkflowActionOutputSchemasV1[args.actionId].parse(raw);
         if (('sourceArtifactIds' in args.input) !== ('summaries' in result)
           || ('automationIds' in args.input) !== ('automationSummaries' in result)) throw workflowError('content_unavailable');
         return result;

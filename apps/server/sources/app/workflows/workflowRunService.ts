@@ -96,6 +96,7 @@ import { getDbProviderFromEnv, isPrismaErrorCode, prismaRuntime } from "@/storag
 import { timeWebLatencyPhase } from '@/utils/webLatencyTrace';
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
+import { storageSql } from '@/storage/storageSql';
 import { updateRowsFromValuesInTx } from "@/storage/updateRowsFromValues";
 import { log } from '@/utils/logging/log';
 
@@ -2149,6 +2150,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     starter?: WorkflowRunListRequestV1['starter'];
     subjectIndex?: WorkflowRunTriageSubjectIndexV1;
     runIds?: readonly string[];
+    addressedSummaries?: true;
     invocationProvenance?: readonly Readonly<{ runId: string; invocationRecordIds: readonly string[] }>[];
     includeActiveWaits?: WorkflowRunListRequestV1['includeActiveWaits'];
     includeTriggerDispositions?: WorkflowRunListRequestV1['includeTriggerDispositions'];
@@ -2163,10 +2165,12 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     const membershipOnly = params.projection === "membership";
     const activity = params.projection === "activity";
     const publicSelection = membershipOnly || activity;
-    const includeHeld = !publicSelection && (params.attention === "required" || params.runId !== undefined || params.runIds !== undefined);
+    const addressed = params.addressedSummaries === true;
+    const includeHeld = !addressed && !publicSelection && (params.attention === "required" || params.runId !== undefined || params.runIds !== undefined);
+    const includeInvocationProgress = addressed || params.includeActiveWaits || params.invocationProvenance;
     // A row reads its sealed display summary; the frozen program travels only
     // to pages that name authored steps, or for Runs admitted before summaries.
-    const programRequired = !publicSelection && workflowRunListRequiresAcceptedProgramV1(params);
+    const programRequired = addressed || !publicSelection && workflowRunListRequiresAcceptedProgramV1(params);
     const { subjectIndex: subject } = params;
     if (publicSelection) {
         const { accountId: _accountId, pageByteLimit: _pageByteLimit, subjectIndex: _subjectIndex,
@@ -2187,6 +2191,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         ...(sourceArtifactIds === undefined ? {} : { sourceArtifactIds: computeCanonicalDomainSeparatedDigest("workflow-run-list-sources-v1", sourceArtifactIds) }),
         runId: params.runId ?? null,
         runIds: params.runIds ? [...params.runIds].sort() : null, invocationProvenance: params.invocationProvenance ?? null,
+        ...(addressed ? { addressedSummaries: true } : {}),
         origin: params.origin ?? null, states: [...(params.states ?? [])].sort(), attention: params.attention ?? null, originSessionId: params.originSessionId ?? null, targetSessionId: params.targetSessionId ?? null, underSessionId: params.underSessionId ?? null, automationId: params.automationId ?? null, machineId: params.machineId ?? null,
         ...(params.triggerId ? { triggerId: params.triggerId } : {}),
         ...(params.starter ? { starter: params.starter } : {}),
@@ -2253,7 +2258,9 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
             orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: batchSize + 1,
             select: { ...workflowRunListSelect, workflowAcceptedSnapshotEnvelope: programRequired, workflowDisplaySummaryEnvelope: !membershipOnly },
         }) as WorkflowRunListCapturedRow[];
-        const batchRows = rows.slice(0, batchSize);
+        const batch = rows.slice(0, batchSize);
+        const retained = addressed ? await readAddressedWorkflowRunProgressInTx(tx, batch.map(row => row.id), params.pageByteLimit) : null;
+        const batchRows = retained === null ? batch : batch.slice(0, retained.runCount);
         const failedSteps = await readSucceededRunsWithFailedStepsInTx(tx, batchRows);
         const pageRows = batchRows.map(row => ({ ...row, hasFailedSteps: failedSteps.has(row.id) }));
         const displayIds = activity ? workflowActivityDisplayRunIdsV1(pageRows.map(row =>
@@ -2276,12 +2283,13 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         const activeRunIds = params.includeActiveWaits
             ? workflowRows.filter(row => !AUTOMATION_RUN_TERMINAL_STATES.some(state => state === row.state)).map(row => row.id) : [];
         const progress = await readWorkflowRunProjectionProgressInTx(tx, workflowRows,
-            publicSelection ? "membership" : includeHeld ? "held" : "root");
-        const selectedInvocations = await readSelectedWorkflowRunInvocationsInTx(tx, selectedReferences, activeRunIds);
+            publicSelection || addressed ? "membership" : includeHeld ? "held" : "root");
+        const selectedInvocations = retained?.invocations ?? await readSelectedWorkflowRunInvocationsInTx(tx, selectedReferences, activeRunIds);
         const continuation = await readWorkflowRunFrontierContinuationsInTx(tx, workflowRows);
         const pageKeys = readPageKeys && privateRows.length > 0
             ? await withWorkflowRunAccess(() => readPageKeys(tx, snapshots === null ? privateRows : candidateRows.filter(isPrivateRow))) : null;
-        return { candidateRows, ...progress, selectedInvocations, continuation, pageKeys, batchHasMore: rows.length > batchSize };
+        return { candidateRows, ...progress, selectedInvocations, continuation, pageKeys,
+            bodyBudgetShortened: batchRows.length < batch.length, batchHasMore: rows.length > batchRows.length };
     };
     // Exact page bytes depend on validation. Capture request visibility once,
     // then acquire further SQL pages under the same admitted authority while
@@ -2322,7 +2330,10 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
             let collectedBytes = 2 + dispositionBytes;
             let captured = firstBatch;
             for (;;) {
-                const { candidateRows, rootsByRunId, heldByRunId, approvalHoldsByRunId, selectedInvocations, attentionIds, continuation, pageKeys, batchHasMore } = captured;
+                const { candidateRows, rootsByRunId, heldByRunId, approvalHoldsByRunId, selectedInvocations, attentionIds, continuation, pageKeys, bodyBudgetShortened, batchHasMore } = captured;
+                if (bodyBudgetShortened && candidateRows.length === 0 && collected.length === 0) {
+                    throw new WorkflowRunServiceError("content_unavailable");
+                }
                 const { candidates, bounded } = await timeWebLatencyPhase('workflow.list.materialize', () => {
                     const invocationRowsByRunId = new Map<string, InvocationRow[]>();
                     for (const invocation of selectedInvocations) {
@@ -2341,6 +2352,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                         const rootProgress = projectWorkflowInvocationProgress(root, keyCensus);
                         const invocationProgress = (invocationRowsByRunId.get(candidate.id) ?? []).flatMap(row => {
                             const progress = projectWorkflowInvocationProgress(row, keyCensus);
+                            if (!progress && addressed) throw new WorkflowRunServiceError("content_unavailable");
                             return progress ? [progress] : [];
                         });
                         const heldProgress = projectWorkflowHeldProgress(heldByRunId.get(candidate.id), approvalHoldsByRunId.get(candidate.id) ?? [], keyCensus);
@@ -2362,6 +2374,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                                 return raw;
                             } catch (error) {
                                 if (!(error instanceof WorkflowStoredContentError)) throw error;
+                                if (addressed) throw new WorkflowRunServiceError("content_unavailable");
                                 return null;
                             }
                         };
@@ -2382,12 +2395,12 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                             `${JSON.stringify(row.id)}:${JSON.stringify(row.keyCensus)}`,
                             ...(activity ? [] : [`${JSON.stringify(row.id)}:${JSON.stringify(row.rootProgress)}`]),
                             ...(includeHeld ? [`${JSON.stringify(row.id)}:${JSON.stringify(row.heldProgress)}`] : []),
-                            ...(params.includeActiveWaits || params.invocationProvenance ? [`${JSON.stringify(row.id)}:${JSON.stringify(row.invocationProgress)}`] : []),
+                            ...(includeInvocationProgress ? [`${JSON.stringify(row.id)}:${JSON.stringify(row.invocationProgress)}`] : []),
                         ],
                         emptyPage: (nextCursor) => ({ ...(publicSelection ? { projection: params.projection } : {}),
                             runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {}, rootProgressByRunId: {},
                             ...(includeHeld ? { heldProgressByRunId: {} } : {}),
-                            ...(params.includeActiveWaits || params.invocationProvenance ? { invocationProgressByRunId: {} } : {}), ...(nextCursor ? { nextCursor } : {}) }),
+                            ...(includeInvocationProgress ? { invocationProgressByRunId: {} } : {}), ...(nextCursor ? { nextCursor } : {}) }),
                         nextCursorFor: (row) => encodeKeysetCursorV1({ queryKey, parts: [row.createdAt.toISOString(), row.id] }),
                         hasMoreAfter: (candidateIndex) => candidateIndex < candidates.length - 1 || batchHasMore,
                     });
@@ -2396,7 +2409,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                 if (bounded.shortened) return { ...bounded, hasMore: true, triggerDispositions };
                 collected = bounded.rows;
                 collectedBytes = bounded.bytes;
-                if (collected.length >= wanted || !batchHasMore) return { rows: collected, hasMore: batchHasMore, triggerDispositions };
+                if (collected.length >= wanted || !batchHasMore || bodyBudgetShortened) return { rows: collected, hasMore: batchHasMore, triggerDispositions };
                 const last = candidates.at(-1);
                 if (!last) return { rows: collected, hasMore: true, triggerDispositions };
                 pageAfterDate = last.createdAt.toISOString();
@@ -2419,7 +2432,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         rootProgressByRunId: Object.fromEntries(publicSelection ? [] : workflowRows.map(row => [row.id, row.rootProgress])),
         ...(includeHeld || params.attention === "required"
             ? { heldProgressByRunId: Object.fromEntries(membershipOnly ? [] : workflowRows.map(row => [row.id, row.heldProgress])) } : {}),
-        ...(params.includeActiveWaits || params.invocationProvenance
+        ...(includeInvocationProgress
             ? { invocationProgressByRunId: Object.fromEntries(workflowRows.map(row => [row.id, row.invocationProgress])) } : {}),
         ...(page.hasMore && last ? { nextCursor: encodeKeysetCursorV1({ queryKey, parts: [last.createdAt.toISOString(), last.id] }) } : {}),
     };
@@ -2937,6 +2950,32 @@ export async function listWorkflowRunsForRecovery(params: PageOptions & Readonly
 
 export const invocationSelect = { id: true, runId: true, sequence: true, parentRecordId: true, memberOrdinal: true, attempt: true, contentRevision: true, lifecycle: true, contentEnvelope: true, createdAt: true, updatedAt: true } as const;
 export type InvocationRow = Prisma.WorkflowRunInvocationGetPayload<{ select: typeof invocationSelect }>;
+
+/** Cap the opaque payload loaded for one admitted batch using the page's existing byte budget. */
+async function readAddressedWorkflowRunProgressInTx(tx: Tx, runIds: readonly string[], pageByteLimit: number) {
+    if (runIds.length === 0) return { runCount: 0, invocations: [] };
+    const { sql, identifier, textBytes } = storageSql();
+    const runId = identifier("runId");
+    const sizes = await tx.$queryRaw<Array<{ runId: string; bytes: bigint | number }>>(sql.sql`
+        SELECT ${runId}, SUM(${textBytes("contentEnvelope")}) AS ${identifier("bytes")}
+        FROM ${identifier("WorkflowRunInvocation")}
+        WHERE ${runId} IN (${sql.join(runIds)})
+        GROUP BY ${runId}
+    `);
+    const bytesByRun = new Map(sizes.map(row => [row.runId, Number(row.bytes)]));
+    let remaining = pageByteLimit;
+    let runCount = 0;
+    for (const id of runIds) {
+        remaining -= bytesByRun.get(id) ?? 0;
+        if (remaining < 0) break;
+        runCount++;
+    }
+    if (runCount === 0) return { runCount, invocations: [] };
+    const invocations = await tx.workflowRunInvocation.findMany({
+        where: { runId: { in: runIds.slice(0, runCount) } }, select: invocationSelect,
+    });
+    return { runCount, invocations };
+}
 
 /** Read exact provenance and parked reviews for the admitted page. */
 async function readSelectedWorkflowRunInvocationsInTx(

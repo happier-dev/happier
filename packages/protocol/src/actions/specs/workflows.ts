@@ -12,12 +12,13 @@ import { ApprovalProfileIdV1Schema, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } fr
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunStartRequestV1Schema, workflowActionAddressesRepositoryV1, type WorkflowActionIdV1 } from '../../workflows/actionsV1.js';
+import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunStartRequestV1Schema, workflowActionAddressesRepositoryV1, workflowRunSummariesRequireAccountContentV1, type WorkflowActionIdV1 } from '../../workflows/actionsV1.js';
 import { WorkflowTriggerUpdateRequestV1Schema } from '../../workflows/triggers/workflowTriggerActionsV1.js';
 import { walkWorkflowBlocks, type WorkflowStepSelectionV1 } from '../../workflows/workflowV1.js';
 import { WORKFLOW_ACTION_IDS_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_DANGER_ACTION_IDS, WORKFLOW_READ_ACTION_IDS,
   WORKFLOW_DEFINITION_CREATE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1,
   WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1,
+  WORKFLOW_RUN_SUMMARY_ACTION_ID_V1,
   WORKFLOW_VALIDATE_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from '../actionIds.js';
 import { isPrivateSearchConsoleEnrollmentInputV1 } from '../presentUserApprovalAuthority.js';
 import { getWorkflowInputHints, getWorkflowRunStartToolInputHints, WORKFLOW_AUTOMATION_REMOVAL_WARNING, WORKFLOW_MAY_STILL_START_REMOVAL_WARNING } from './workflowInputHints.js';
@@ -267,6 +268,8 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
       requesterAccountContentDemandForInput: () => true,
     } : actionId === 'workflow.run.list' ? {
       requesterAccountContentDemandForInput: (input: unknown) => readRecord(input).projection === undefined,
+    } : actionId === WORKFLOW_RUN_SUMMARY_ACTION_ID_V1 ? {
+      requesterAccountContentDemandForInput: workflowRunSummariesRequireAccountContentV1,
     } : actionId === 'workflow.run.resume' ? {
       requesterAccountContentDemandForInput: (input: unknown, context: ActionExecutorContext) =>
         readRecord(input).mode === 'recover' || context.authority !== 'present_user'

@@ -31,7 +31,7 @@ import { projectSessionSummaryV1 } from "@happier-dev/protocol/sessions/control/
 import { USAGE_PRICE_ACTION_IDS } from "@happier-dev/protocol/usage/usageActionIdsV1";
 import { projectUsageModelPriceDelivery, UsageModelPriceReadInputSchema } from "@happier-dev/protocol/usage/usageModelPriceDelivery";
 import {
-    WorkflowActionInputSchemasV1, WorkflowRunSummariesRequestV1Schema,
+    WorkflowActionInputSchemasV1, WorkflowRunSummariesRequestV1Schema, workflowRunSummariesRequireAccountContentV1,
 } from "@happier-dev/protocol/workflows/actionsV1";
 
 import { listHomeActionArtifacts } from "@/app/artifacts/listHomeActionArtifacts";
@@ -55,8 +55,7 @@ import { isSessionMetadataPrivacyUpgradeRequiredError } from "@/app/session/meta
 import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorContext";
 import { discoverCredentialEntitlements, readCredentialEntitlement } from "@/app/teams/credentials/readCredentialEntitlement";
 import { readUsageModelPriceCatalog } from "@/app/usage/usageModelPriceCatalog";
-import { listStoredWorkflowRuns, WorkflowRunListStorageOperationSchema } from "@/app/workflows/runs/listStorage";
-import { summarizeWorkflowRuns } from "@/app/workflows/workflowRunService";
+import { listStoredWorkflowRuns, readStoredWorkflowRunSummaries, WorkflowRunListStorageOperationSchema } from "@/app/workflows/runs/listStorage";
 import { inReadSnapshot } from "@/storage/inTx";
 
 async function listHomeSessions(request: FastifyRequest, rawInput: unknown): Promise<ActionExecuteResult> {
@@ -99,6 +98,7 @@ async function listHomeSessions(request: FastifyRequest, rawInput: unknown): Pro
 
 type HomeAccountRead = Readonly<{
     content: "clear" | "account";
+    requiresAccountContentForInput?: (input: unknown) => boolean;
     externalHttp?: true;
     allowsExplicitMachine?: true;
     checksSettingsOnOwnMachine?: true;
@@ -123,7 +123,7 @@ async function executeHomeWorkflowRunRead(
         storage: { execute: async operation => {
             const authentication = readSessionAccessAuthenticationFromRequest(request);
             if (operation.operation === "summaries") {
-                return await summarizeWorkflowRuns({ accountId: request.userId, authentication, ...operation.request, pageByteLimit: operation.pageByteLimit });
+                return await readStoredWorkflowRunSummaries(request.userId, operation.request, operation.pageByteLimit, authentication);
             }
             return await listStoredWorkflowRuns(request.userId, WorkflowRunListStorageOperationSchema.parse(operation), authentication);
         } },
@@ -317,6 +317,7 @@ const accountReadPorts = new Map<ActionId, HomeAccountRead>([
             actionId: "workflow.run.list", input: WorkflowActionInputSchemasV1["workflow.run.list"].parse(input),
         }, request, context) }],
     [WORKFLOW_RUN_SUMMARY_ACTION_ID_V1, { content: "clear", externalHttp: true, allowsExplicitMachine: true,
+        requiresAccountContentForInput: workflowRunSummariesRequireAccountContentV1,
         execute: (input, request, context) => executeHomeWorkflowRunRead({
             actionId: WORKFLOW_RUN_SUMMARY_ACTION_ID_V1, input: WorkflowRunSummariesRequestV1Schema.parse(input),
         }, request, context) }],
@@ -366,7 +367,7 @@ export async function executeHomeAccountRead(
     signal: AbortSignal,
     app: Fastify,
 ): Promise<ActionExecuteResult> {
-    if (read.content !== "clear" && !isExternalActionRequestVersionAllowedForAccountModeV1({
+    if ((read.content === "account" || read.requiresAccountContentForInput?.(input)) && !isExternalActionRequestVersionAllowedForAccountModeV1({
         accountEncryptionMode: admission.encryptionMode,
         envelopeVersion: 1,
     })) {

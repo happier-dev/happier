@@ -874,13 +874,16 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
 })));
 export type WorkflowProgressEnvelopeV1 = z.infer<typeof WorkflowProgressEnvelopeV1Schema>;
 
-export type WorkflowTestOutcomeV1 = 'passed' | 'flaky' | 'failed' | 'not_set_up' | 'skipped' | 'not_run';
+export const WorkflowTestOutcomeV1Schema = lazyZodSchema(() => z.enum([
+  'passed', 'flaky', 'failed', 'not_set_up', 'skipped', 'not_run',
+]));
+export type WorkflowTestOutcomeV1 = z.infer<typeof WorkflowTestOutcomeV1Schema>;
 
 /** Attempts belong to one logical test occurrence, including its loop coordinates. */
 export function readWorkflowTestOutcomeV1(attempts: readonly Readonly<{
   index: Pick<WorkflowRunInvocationIndexV1, 'lifecycle'>;
   progress: Pick<WorkflowProgressEnvelopeV1, 'reason'>;
-}>[]): WorkflowTestOutcomeV1 | undefined {
+}>[], settledRun?: Pick<WorkflowRunSummaryV1, 'errorCode'>): WorkflowTestOutcomeV1 | undefined {
   const current = attempts.find(({ index }) => index.lifecycle !== 'superseded');
   if (!current) return 'not_run';
   switch (current.index.lifecycle) {
@@ -889,7 +892,7 @@ export function readWorkflowTestOutcomeV1(attempts: readonly Readonly<{
       return attempts.some(({ index, progress }) =>
         (index.lifecycle === 'failed' || index.lifecycle === 'superseded')
         && progress.reason?.code === WORKFLOW_TESTS_FAILED) ? 'flaky' : 'passed';
-    case 'failed': return isWorkflowNotSetUpCodeV1(current.progress.reason?.code) ? 'not_set_up' : 'failed';
+    case 'failed': return isWorkflowNotSetUpCodeV1(settledRun?.errorCode ?? current.progress.reason?.code) ? 'not_set_up' : 'failed';
     case 'skipped': return 'skipped';
     default: return undefined;
   }

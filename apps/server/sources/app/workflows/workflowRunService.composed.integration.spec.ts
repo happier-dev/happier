@@ -1867,6 +1867,13 @@ describe("workflowRunService (integration)", () => {
             const exact = await read({ operation: "invocations.get", runId: seeded.runId, invocationId: seeded.invocationId });
             expect(exact.invocation.index).toMatchObject({ id: seeded.invocationId, runId: seeded.runId, contentRevision: "0" });
             expect(exact.invocation.contentEnvelope).toBe(seeded.fact.contentEnvelope);
+            const addressed = await read({ operation: "summaries", request: { runIds: [seeded.runId, randomUUID()] }, pageByteLimit });
+            expect(addressed.runs).toEqual([expect.objectContaining({ id: seeded.runId })]);
+            expect(addressed.acceptedEnvelopesByRunId[seeded.runId]).toBe(snapshot.acceptedEnvelope);
+            expect(addressed.invocationProgressByRunId[seeded.runId]).toEqual(expect.arrayContaining([
+                { index: expect.objectContaining({ id: seeded.rootId }), contentEnvelope: expect.any(String) },
+                { index: expect.objectContaining({ id: seeded.invocationId }), contentEnvelope: seeded.fact.contentEnvelope },
+            ]));
         } finally {
             await db.artifact.deleteMany({ where: { accountId: seeded.accountId } });
             await app.close();
@@ -1907,6 +1914,53 @@ describe("workflowRunService (integration)", () => {
             expect(counts[1]).toBe(counts[0]);
         } finally {
             await db.artifact.deleteMany({ where: { accountId } });
+            await app.close();
+        }
+    });
+
+    it("reads the invocation indexes of two and twenty addressed suites at the same SQLite statement count", async () => {
+        const seeded = await seed();
+        const { app, headers } = await createReviewStorageApp(seeded.accountId);
+        const runIds = Array.from({ length: 20 }, () => randomUUID());
+        const read = (size: number, pageByteLimit = EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES, cursor?: string) =>
+            app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage", headers,
+                payload: { operation: "summaries", request: { runIds: runIds.slice(0, size), cursor }, pageByteLimit } });
+        try {
+            const snapshot = await acceptedSnapshotFixture({ ...seeded, definition: { ...definition, purpose: "suite" } });
+            for (const runId of runIds) {
+                const rootId = randomUUID();
+                await admitWorkflowRun({ ...seeded, runId, origin: { kind: "direct" }, acceptedEnvelope:
+                    serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+                        mode: "plain", binding: { v: 1, purpose: "accepted_snapshot", accountId: seeded.accountId, runId }, acceptedSnapshot: snapshot,
+                    })) });
+                await initializeWorkflowRunExecution({ accountId: seeded.accountId, runId, expectedRevision: 0,
+                    checkpointEnvelope: checkpointEnvelope(seeded.accountId, runId, rootId, 1n),
+                    rootInvocation: { id: rootId, contentEnvelope: progressEnvelope({ ...seeded, runId, id: rootId,
+                        sequence: 0n, parentRecordId: null, memberOrdinal: 0n }) } });
+            }
+            const warmup = await read(2);
+            expect(warmup.statusCode, warmup.body).toBe(200);
+            const counts = [];
+            for (const size of [2, 20]) {
+                const { result, summary } = await captureSqlTelemetry(() => read(size));
+                expect(result.statusCode, result.body).toBe(200);
+                const page = result.json();
+                expect(Object.keys(page.invocationProgressByRunId).sort()).toEqual(runIds.slice(0, size).sort());
+                counts.push(summary?.sqlCount ?? 0);
+            }
+            console.info("Addressed suite summaries SQLite statements", { twoRuns: counts[0], twentyRuns: counts[1] });
+            expect(counts[0]).toBeGreaterThan(0);
+            expect(counts[1]).toBe(counts[0]);
+            const one = await read(1);
+            expect(one.statusCode, one.body).toBe(200);
+            const limit = measureExternalActionResultResponseEnvelopeUtf8BytesV1({ ...one.json(), nextCursor: "x".repeat(256) });
+            const first = await read(2, limit);
+            expect(first.statusCode, first.body).toBe(200);
+            expect(first.json().runs).toHaveLength(1);
+            const second = await read(2, limit, first.json().nextCursor);
+            expect(second.statusCode, second.body).toBe(200);
+            expect([...first.json().runs, ...second.json().runs].map(run => run.id).sort()).toEqual(runIds.slice(0, 2).sort());
+        } finally {
             await app.close();
         }
     });

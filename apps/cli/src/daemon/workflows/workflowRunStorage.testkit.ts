@@ -164,7 +164,8 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
     && [...rows.values()].some(value => ATTENTION_LIFECYCLES.some(lifecycle => lifecycle === value.index.lifecycle));
 
   const summary = (): WorkflowRunSummaryV1 => ({ sourceArtifactId, ownerAccountId: keyCensus.ownerAccountId, visibleTeamId: keyCensus.visibleTeamId,
-    failureUnseen: false, invocationAttentionRequired: requiresAttention(), attentionSeenFailureAt: null, finishedAt: null,
+    failureUnseen: false, invocationAttentionRequired: requiresAttention(), attentionSeenFailureAt: null,
+    finishedAt: isTerminalAutomationRunStateV3(state) ? now : null,
     id: params.runId,
     origin: params.origin,
     state,
@@ -284,6 +285,15 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
         return { runs: acceptedEnvelope === null ? [] : [summary()],
           acceptedEnvelopesByRunId: { [params.runId]: acceptedEnvelope }, keyCensusByRunId: { [params.runId]: keyCensus },
           rootProgressByRunId: root ? { [params.runId]: root } : {} };
+      }
+      case 'summaries': {
+        if (!('runIds' in operation.request)) throw storageError('invalid_input');
+        if (!operation.request.runIds.includes(params.runId)) return { runs: [] };
+        return { runs: [summary()],
+          acceptedEnvelopesByRunId: acceptedEnvelope === null ? {} : { [params.runId]: acceptedEnvelope },
+          keyCensusByRunId: { [params.runId]: keyCensus },
+          invocationProgressByRunId: { [params.runId]: ordered() },
+        };
       }
       case 'initialize': {
         expectRevision();
