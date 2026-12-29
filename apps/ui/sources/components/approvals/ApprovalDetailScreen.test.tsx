@@ -1,5 +1,7 @@
 import { parseToken } from '@/utils/auth/parseToken';
 import { createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
+import { RETIRED_DEPLOYMENT_PUBLISH_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { resolveManagedMachineRuntimeV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
@@ -15,6 +17,7 @@ import {
   TargetActionApprovalRequestV1Schema} from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import {
   ApprovalRequestV2Schema,
+  HistoricalPublishApprovalRequestV2Schema,
   type ApprovalRequestV1,
   type ApprovalRequestV2} from '@happier-dev/protocol/approvals/approvalRequestV1';
 import {
@@ -2717,6 +2720,30 @@ describe('ApprovalDetailScreen', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('does not offer to resend a historical Publish approval result', async () => {
+    const settled = await produceSettledAgentApproval('rejected');
+    const request = HistoricalPublishApprovalRequestV2Schema.parse({
+      ...settled,
+      actionId: RETIRED_DEPLOYMENT_PUBLISH_ACTION_ID_V1,
+      executionOriginV1: { ...settled.executionOriginV1, actionId: RETIRED_DEPLOYMENT_PUBLISH_ACTION_ID_V1 },
+    });
+    const { useApprovalResultResend } = await import('./useApprovalResultResend');
+    const hook = await renderHook(() => useApprovalResultResend({
+      artifactId: 'artifact-1',
+      serverId: account.serverId,
+      request,
+      delivery: request.delivery,
+      allowed: true,
+      decide: vi.fn(),
+    }));
+    try {
+      expect(hook.getCurrent().delivery?.status).toBe('rejected');
+      expect(hook.getCurrent().sendAgain).toBeNull();
+    } finally {
+      await hook.unmount();
+    }
+  });
+
   it.each([
     ['removed', { revokedAt: 2 }, 'machine.removedMachine'],
     ['replaced', { replacedByMachineId: 'machine-next', replacedAt: 2 }, 'machine.replacedMachine'],
@@ -2743,6 +2770,7 @@ describe('ApprovalDetailScreen', () => {
     const signed = ApprovalRequestV2Schema.parse({ ...settled, executionOriginV1: buildSettledSignedSessionApprovalOrigin({
       serverId: account.serverId, serverIdentityId: approvalHomeFixture.serverIdentityId, accountId: 'account-1',
       requesterAccountId, sessionId: 'session-1', machineId: 'machine-exact', installationId: 'installation-1',
+      reason: 'Record the reviewed title',
       ask: { actionId: 'session.title.set', input: { title: 'Review the API' } },
     }) });
     await account.publishMachines(account.serverId, [{ ...exactApprovalMachine(), ...change }]);

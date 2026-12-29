@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { isHistoricalPublishApprovalRequestV2, type ApprovalRequest, type CurrentApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { resolveAppApprovalResultPublicationRouteV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
 import { isTargetApproval } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
@@ -23,7 +23,7 @@ function readRecordedDecision(request: ApprovalRequest | TargetActionApprovalReq
 /**
  * The required asking computer. A signed request from this Account can follow its Session to another computer.
  */
-function readOnlyDestinationMachineId(request: ApprovalRequest | TargetActionApprovalRequestV1 | null): string | undefined {
+function readOnlyDestinationMachineId(request: CurrentApprovalRequest | TargetActionApprovalRequestV1 | null): string | undefined {
   const origin = request && (isTargetApproval(request) || request.v === 2) ? request.executionOriginV1 : undefined;
   const route = origin && resolveAppApprovalResultPublicationRouteV1(origin);
   return route?.isAskingComputer ? route.machineId : undefined;
@@ -50,7 +50,9 @@ export function useApprovalResultResend(params: Readonly<{
   /** Why no later send can arrive: the asking computer was removed or replaced. Offline and unknown ones stay sendable. */
   computerGone: string | null;
 }> {
-  const { artifactId, request, serverId, decide } = params;
+  const { artifactId, request: storedRequest, serverId, decide } = params;
+  const request = storedRequest && !isTargetApproval(storedRequest) && isHistoricalPublishApprovalRequestV2(storedRequest)
+    ? null : storedRequest;
   const [sending, setSending] = React.useState(false);
   const [receipt, setReceipt] = React.useState<Readonly<{ artifactId: string; delivery: SessionInputAdmissionResultV1 }> | null>(null);
   const inFlight = React.useRef(false);

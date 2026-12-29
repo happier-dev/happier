@@ -1292,7 +1292,7 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                         : isIncompatible
                             ? t('teams.unavailable.title')
                             : t('teams.errors.notFound'))}
-                subtitle={named?.body}
+                subtitle={named?.body ?? undefined}
                 onBack={() => router.replace('/')}
                 primary={retryableTerminal ? { testID: `${testID}-action`, label: t('common.retry'), onPress: retry } : undefined}
                 leave={{ testID: `${testID}-secondary-action` }}
