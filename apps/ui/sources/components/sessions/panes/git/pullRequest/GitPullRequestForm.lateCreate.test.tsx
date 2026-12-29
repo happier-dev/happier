@@ -33,8 +33,8 @@ const { scmStatusSync } = await import('@/scm/scmStatusSync');
 const { GitPullRequestForm } = await import('./GitPullRequestForm');
 const { ValueFieldSelect } = await import('@/components/ui/forms/ValueFieldSelect');
 
-const provider = { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com',
-    urlSafety: { allowedSchemes: ['https:'] } } as const;
+const provider: NonNullable<ScmWorkingSnapshot['hostingProvider']> = { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com',
+    urlSafety: { allowedSchemes: ['https:'] } };
 const snapshot = {
     fetchedAt: 1, projectKey: 'machine-1:/repo',
     repo: { isRepo: true, rootPath: '/repo', backendId: 'git', mode: '.git', defaultBranch: 'dev',

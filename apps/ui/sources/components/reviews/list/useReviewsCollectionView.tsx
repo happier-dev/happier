@@ -149,7 +149,7 @@ export function useReviewsCollectionView(
     const loaded = list.items;
     if (!loaded || !homePreview) return loaded;
     // What waits on the person leads (a decision, or a running Review's question), then the ones at work, in the list's order.
-    const needsPerson = (item: ReviewListItemV1) => item.needsYou.needsYou || waits(item) === true;
+    const needsPerson = (item: typeof loaded[number]) => item.needsYou.needsYou || waits(item) === true;
     return [
       ...loaded.filter(needsPerson),
       ...loaded.filter(item => !needsPerson(item) && item.state === 'running'),

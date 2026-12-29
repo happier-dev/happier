@@ -95,7 +95,7 @@ const ReviewEvidenceExcerptRow = React.memo(function ReviewEvidenceExcerptRow(pr
     );
     // The computer cuts a finding's excerpt from one side of the file, so its lines follow each other. Lines a person
     // picked in the changes can mix added and deleted ones, and then no single numbering is right.
-    const excerptLocated = line !== null && (snapshot?.source === 'workingTree' || comment.finding !== undefined);
+    const excerptLocated = line !== null && ((snapshot?.kind === 'text' && snapshot.source === 'workingTree') || comment.finding !== undefined);
     const singleCommentList = React.useMemo(() => [comment], [comment]);
     return <View style={excerptStyles.item}>
         <HappierPressable testID={`review-changes-excerpt:${comment.id}`} accessibilityRole="button"
