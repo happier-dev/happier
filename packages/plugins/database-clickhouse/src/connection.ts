@@ -41,7 +41,16 @@ function readException(line: string): ClickHouseRefusal | undefined {
     const cause = /^Code: (\d+)\.\s*(?:DB::Exception:\s*(.+))?/u.exec(line);
     if (!cause) return undefined;
     // The provider can append the original statement to the first diagnostic line.
-    return new ClickHouseRefusal(cause[1]!, cause[2]?.split(/\s+In scope\b/u, 1)[0]);
+    return new ClickHouseRefusal(cause[1]!, cause[2]?.split(/\s+in scope\b/iu, 1)[0]);
+}
+
+function readFormattedException(line: string): ClickHouseRefusal | undefined {
+    try {
+        const row: unknown = JSON.parse(line);
+        if (Array.isArray(row) && row.length === 1 && typeof row[0] === 'string') return readException(row[0]);
+    } catch {
+        // An unrecognized error body falls back to the provider's exception code.
+    }
 }
 
 async function submit(endpoint: Endpoint, sql: string, signal?: AbortSignal, statement = false): Promise<Response> {
@@ -53,8 +62,15 @@ async function submit(endpoint: Endpoint, sql: string, signal?: AbortSignal, sta
         body: sql, signal, redirect: 'error' });
     if (!response.ok) {
         if (statement && response.body) {
+            let emptyHeaders = 0;
             for await (const line of lines(response.body)) {
-                const cause = readException(line.trim());
+                const content = line.trim();
+                // With formatted HTTP errors enabled, ClickHouse writes empty names/types rows first.
+                if (content === '[]' && emptyHeaders < 2) {
+                    emptyHeaders++;
+                    continue;
+                }
+                const cause = emptyHeaders === 2 ? readFormattedException(content) : readException(content);
                 if (cause) throw cause;
                 break;
             }

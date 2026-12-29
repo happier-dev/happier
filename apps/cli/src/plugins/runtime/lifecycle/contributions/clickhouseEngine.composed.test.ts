@@ -110,6 +110,15 @@ describe('installed ClickHouse engine through Workbench', () => {
                 } else if (sql === 'SELECT nam') {
                     response.writeHead(404, { 'X-ClickHouse-Exception-Code': '47' });
                     response.end("Code: 47. DB::Exception: Unknown expression identifier `nam`. In scope SELECT 'fixture-secret'. (UNKNOWN_IDENTIFIER)\n");
+                } else if (sql.startsWith('SELECT missing_column ') || sql.startsWith('SELECT ( ')) {
+                    const missingColumn = sql.startsWith('SELECT missing_column ');
+                    const code = missingColumn ? '47' : '62';
+                    const diagnostic = missingColumn
+                        ? 'Unknown expression identifier `missing_column` in scope SELECT missing_column FROM numbers(1). (UNKNOWN_IDENTIFIER)'
+                        : 'Syntax error: failed at position 8 ((): (. Unmatched parentheses: (. (SYNTAX_ERROR)';
+                    const exception = `Code: ${code}. DB::Exception: ${diagnostic} (version 25.8.33.6 (official build))`;
+                    response.writeHead(missingColumn ? 404 : 400, { 'X-ClickHouse-Exception-Code': code });
+                    response.end(sql.endsWith('/* formatted */') ? `[]\n[]\n${JSON.stringify([exception])}\n` : `${exception}\n`);
                 } else if (sql === 'SELECT waiting') {
                     response.once('close', disconnected.resolve);
                     waiting.resolve();
@@ -229,6 +238,18 @@ describe('installed ClickHouse engine through Workbench', () => {
                     const refused = await testkit.invokeAction(runId, { ...read, statement: { sql: 'SELECT nam', parameters: [] } }, invocation);
                     expect(refused).toMatchObject({ ok: false, cause: { code: '47', message: expect.stringContaining('Unknown expression identifier `nam`') } });
                     expect(JSON.stringify(refused)).not.toContain('fixture-secret');
+                    for (const format of ['formatted', 'text']) {
+                        for (const [sql, code, message] of [
+                            ['SELECT missing_column FROM numbers(1)', '47', 'Unknown expression identifier `missing_column`'],
+                            ['SELECT (', '62', 'Syntax error: failed at position 8'],
+                        ]) {
+                            const result = await testkit.invokeAction(runId, { ...read,
+                                statement: { sql: `${sql} /* ${format} */`, parameters: [] } }, invocation);
+                            expect(result).toMatchObject({ ok: false, code: 'database_engine_error',
+                                cause: { code, message: expect.stringContaining(message) } });
+                            expect(JSON.stringify(result)).not.toContain('in scope SELECT');
+                        }
+                    }
                     const savedSql = 'SELECT number AS value, toString(number) AS value FROM numbers(2) /* saved */';
                     const scope = { kind: 'worktree', installationId: placement.installationId, accountId: placement.accountId,
                         projectKey: 'project', workspace: { serverId: placement.serverId, machineId: placement.machineId,
