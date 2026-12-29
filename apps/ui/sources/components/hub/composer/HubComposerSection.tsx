@@ -3,6 +3,7 @@ import { Platform, Pressable, StyleSheet as NativeStyleSheet, TextInput as Nativ
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
 
+import { AtmosphereComposerPresented, useAtmosphereComposerText } from '@/components/atmosphere/atmosphereStage';
 import { AtmosphereBandBoundary, useAtmosphereBandBoundary } from '@/components/atmosphere/atmosphereBandBoundary';
 import { resolveNewSessionOutcomeSlotStyle } from '@/components/sessions/agentInput/components/agentInputChromeStyles';
 import { AgentInputNewSessionRestingBox } from '@/components/sessions/agentInput/components/AgentInputNewSessionRestingBox';
@@ -189,6 +190,7 @@ function HubComposerClosed(props: Readonly<{ draftId: string | null; onOpen: () 
     const input = React.useRef<NativeTextInput>(null);
     const focus = React.useCallback(() => input.current?.focus(), []);
     const focused = useOptionalScreenIsFocused();
+    useAtmosphereComposerText(hasText, focused);
     React.useLayoutEffect(() => focused ? registerHomeNewSessionComposerFocus(focus) : undefined, [focus, focused]);
     // The composer field's own size (the transcript's for this pointer), so the live field takes over without a jump.
     const fieldTextStyle = useComposerFieldTextStyle();
@@ -286,7 +288,9 @@ function HubComposerSectionContent(props: HubComposerSectionProps & Readonly<{
                                 <ComposerBannerCollapseProvider key={draftId ?? 'home-composer'}>
                                     {/* One composer is measured at a time: the resting one leaves its place as the editor takes it. */}
                                     <AtmosphereBandBoundary.Provider value={editorPresented ? boundary : null}>
-                                        <NewSessionScreenEntry presentation="embedded" onDraftPresented={onDraftPresented} />
+                                        <AtmosphereComposerPresented.Provider value={editorPresented && focused}>
+                                            <NewSessionScreenEntry presentation="embedded" onDraftPresented={onDraftPresented} />
+                                        </AtmosphereComposerPresented.Provider>
                                     </AtmosphereBandBoundary.Provider>
                                 </ComposerBannerCollapseProvider>
                             </React.Suspense>

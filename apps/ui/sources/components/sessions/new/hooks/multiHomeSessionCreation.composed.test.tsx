@@ -2276,6 +2276,10 @@ describe('multi-Home Session creation composition', () => {
         const { NewSessionDraftComposerActions } = await import('@/components/sessions/drafts/NewSessionDraftComposerActions');
         const { AgentInput } = await import('@/components/sessions/agentInput');
         const { MultiTextInput } = await import('@/components/ui/forms/MultiTextInput');
+        const { HomeIdleResettle } = await import('@/components/atmosphere/HomeIdleResettle');
+        const { useAtmosphereResettlePaused } = await import('@/components/atmosphere/atmosphereStage');
+        let resettlePaused: boolean | undefined;
+        function PlaybackProbe() { resettlePaused = useAtmosphereResettlePaused(); return null; }
         const navigation = { push: routeBoundary.push, replace: routeBoundary.replace, back: () => {} };
         let currentHomeFocus = true;
         const element = (routeOpen: boolean, homeFocused = !routeOpen) => {
@@ -2283,6 +2287,8 @@ describe('multi-Home Session creation composition', () => {
             return <InjectedAuthProvider credentials={{ token: homeAToken }}>
                 <DestinationInstanceContext.Provider value={{ tabId: 'home', ref: { kind: 'home', params: {} }, pathname: '/', focused: homeFocused, isFocused: () => currentHomeFocus, visible: !routeOpen, navigation }}>
                     <HubComposerSection suggestions="tiles" />
+                    <HomeIdleResettle picture={null} focused={currentHomeFocus} writing={false} sending={false} />
+                    <PlaybackProbe />
                 </DestinationInstanceContext.Provider>
                 {routeOpen ? <NewSessionScreen presentation="screen" /> : null}
             </InjectedAuthProvider>;
@@ -2291,10 +2297,12 @@ describe('multi-Home Session creation composition', () => {
         modalBoundary.show.mockClear();
         try {
             expect(screen.findByTestId('hub-composer.open')?.props.accessibilityValue?.text).toBeTruthy();
+            expect(resettlePaused).toBe(true);
             await act(async () => { screen.findByTestId('hub-composer.open')!.props.onFocus(); });
             await vi.waitFor(() => expect(screen.root.findAllByType(AgentInput)).toHaveLength(1));
             const homeComposer = screen.root.findByType(AgentInput);
             expect(composerText(homeComposer)).toBe('Describe this picture');
+            expect(resettlePaused).toBe(true);
             await screen.update(element(false, false));
             expect(screen.root.findByType(AgentInput)).toBe(homeComposer);
             await screen.update(element(true));
