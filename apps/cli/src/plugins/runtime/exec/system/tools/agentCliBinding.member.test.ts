@@ -461,7 +461,7 @@ printf '%s\\n' "${identity}" >> "${appServerStarts}"
                     },
                 },
             });
-            const input = (sessionId: string) => ({ ...commonRouteParams(sessionId), cwd: root });
+            const input = (sessionId: string) => ({ ...commonRouteParams(sessionId), cwd: root, sessionMachineId: null });
             await expect(adapter(false).getGoal!(input('missing-member'))).resolves.toMatchObject({
                 ok: false, errorCode: 'codex_goal_read_failed', details: { stage: 'client_creation' },
             });
