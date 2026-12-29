@@ -53,6 +53,7 @@ const { ServiceRowView } = await import('@/components/sessions/localServices/Ser
 const { createFrontDoorRuntimeActionExecutor } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
 const { createDefaultRuntimeActionExecutor } = await import('@/sync/ops/actions/defaultRuntimeActionExecutor');
 const { storage } = await import('@/sync/domains/state/storage');
+const { loadAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 
@@ -200,9 +201,11 @@ describe('ProjectRightPanelServicesView', () => {
         const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'project-account' };
         storage.setState({ profileScope: scope, settingsScope: scope });
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        // The reused fixture Account can still hold an accepted snapshot from a previous test.
+        const version = Math.max(storage.getState().settingsVersion ?? 0, loadAccountSettings(scope, { accepted: true }).version ?? 0);
         storage.getState().applySettingsForScope(scope, settingsParse({ actionsSettingsV1: { v: 1,
             approvalWaivedSurfaces: { 'localServices.launcher.start': ['ui'], 'localServices.publicPreview.create': ['ui'] },
-        } }), 1);
+        } }), version + 1);
         modalConfirmMock.mockClear();
         navigation.push.mockClear();
         modalAlertMock.mockClear();
@@ -524,7 +527,7 @@ describe('ProjectRightPanelServicesView', () => {
         ] }) });
         storage.getState().applySettingsForScope(scope, settingsParse({ actionsSettingsV1: { v: 1,
             approvalWaivedSurfaces: { 'localServices.launcher.start': ['ui'], 'projects.prepare': ['ui'] },
-        } }), 2);
+        } }), (storage.getState().settingsVersion ?? 0) + 1);
         const consent = { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest: 'a'.repeat(64),
             reviewedEffect: { v: 1, purpose: 'setup', commands: [{ kind: 'command', command: 'echo setup', cwd: '.', os: 'linux' }] } } as const;
         const held = ActionOperationSnapshotV1Schema.parse({ version: 1, operationId: 'service-preparation', revision: 1,
