@@ -171,7 +171,7 @@ describe('Work display grouping of the canonical allocation', () => {
     const otherAgent = { ...contribution('other', 'session', 'turn'), agentId: 'codex',
       cost: { reportedUsd: 2, estimatedUsd: null, currency: 'EUR' } };
     const unknownPrice = { ...contribution('no-price-1', 'session', null),
-      cost: { reportedUsd: null, estimatedUsd: null, currency: null } };
+      cost: { reportedUsd: null, estimatedUsd: null, currency: 'USD' } };
     const anotherUnknownPrice = { ...unknownPrice, id: 'no-price-2' };
     const detached = { ...contribution('detached', '', null, null), sessionId: null };
     const part1 = { ...contribution('part-1', 'reported-session', 'reported-turn'),
