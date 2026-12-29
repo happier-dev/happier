@@ -16843,7 +16843,7 @@ settingsSession: {
             settingsSections: deploymentSettingsTranslations['zh-Hant'],
             platformLink: deploymentPlatformLinkTranslations['zh-Hant'],
             targetLinkShareDescription: "訪客可以檢視此連結的資料庫與紀錄（包含重新連結或搬移後），但無法編輯。",
-            linkGuestScope: "你可以查看與你共享的連結，此環境的其餘部分不公開。",
+            linkGuestScope: "你可以查看與你共享的連結。若也想查看服務，請聯絡擁有者分享專案。",
             promotion: deploymentPromotionTranslations['zh-Hant'],
             review: {
                 copiesFromEnvironment: ({ count }: { count: number }) => `副本數：${count}（由環境設定）`,

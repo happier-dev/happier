@@ -22479,7 +22479,7 @@ settingsSession: {
       settingsSections: deploymentSettingsTranslations['de'],
             platformLink: deploymentPlatformLinkTranslations['de'],
             targetLinkShareDescription: "Gäste können die Datenbank und Belege dieses Links lesen, auch nach einer Neuverknüpfung oder einem Umzug. Sie können nichts bearbeiten.",
-            linkGuestScope: "Du kannst die für dich freigegebenen Verknüpfungen sehen, der Rest dieser Umgebung ist privat.",
+            linkGuestScope: "Du kannst die für dich freigegebenen Verknüpfungen sehen. Bitte den Eigentümer, das Projekt freizugeben, damit du auch die Dienste sehen kannst.",
             promotion: deploymentPromotionTranslations['de'],
             healthTitle: "Zustand",
             healthUp: "In Ordnung",

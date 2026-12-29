@@ -22361,7 +22361,7 @@ settingsSession: {
       settingsSections: deploymentSettingsTranslations['it'],
         platformLink: deploymentPlatformLinkTranslations['it'],
         targetLinkShareDescription: "Gli ospiti possono leggere il database e le ricevute di questo collegamento, anche dopo un nuovo collegamento o uno spostamento. Non possono modificare.",
-        linkGuestScope: "Puoi vedere i collegamenti condivisi con te, il resto di questo ambiente è privato.",
+        linkGuestScope: "Puoi vedere i collegamenti condivisi con te. Per vedere anche i servizi, chiedi al proprietario di condividere il progetto.",
         promotion: deploymentPromotionTranslations['it'],
         healthTitle: "Stato",
         healthUp: "Funziona",

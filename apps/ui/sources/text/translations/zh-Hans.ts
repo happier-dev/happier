@@ -21986,7 +21986,7 @@ settingsSession: {
       settingsSections: deploymentSettingsTranslations['zh-Hans'],
         platformLink: deploymentPlatformLinkTranslations['zh-Hans'],
         targetLinkShareDescription: "访客可以查看此关联的数据库和记录（包括重新关联或迁移后），但无法编辑。",
-        linkGuestScope: "你可以查看与你共享的链接，此环境的其余部分不公开。",
+        linkGuestScope: "你可以查看与你共享的链接。若要同时查看服务，请让所有者共享项目。",
         promotion: deploymentPromotionTranslations['zh-Hans'],
         healthTitle: "健康状况",
         healthUp: "正常",

@@ -196,7 +196,7 @@ describe('Q020 Link-only Guest redacted Environment transport & detail view', ()
             await vi.waitFor(() => {
                 expect(screen.findByTestId('project-deployments.environment.redacted')).toBeTruthy();
             });
-            expect(screen.getTextContent()).toContain('You can see the links shared with you, and the rest of this environment is private.');
+            expect(screen.getTextContent()).toContain('You can see the links shared with you. To see services too, ask the owner to share the project.');
             expect(screen.findByTestId(`project-deployments.environment.data.database.${dataLink.id}`)).toBeTruthy();
             expect(screen.findByTestId('project-deployments.environment.data.add')).toBeNull();
             expect(screen.findByTestId('project-deployments.environment.deploy')).toBeNull();

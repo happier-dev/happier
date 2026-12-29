@@ -22456,7 +22456,7 @@ settingsSession: {
       settingsSections: deploymentSettingsTranslations['pt'],
         platformLink: deploymentPlatformLinkTranslations['pt'],
         targetLinkShareDescription: "Os convidados podem ler a base de dados e os recibos desta ligação, mesmo depois de voltar a ligar ou mover. Não podem editar.",
-        linkGuestScope: "Pode ver as ligações partilhadas consigo e o resto deste ambiente é privado.",
+        linkGuestScope: "Pode ver as ligações partilhadas consigo. Para ver também os serviços, peça ao proprietário que partilhe o projeto.",
         promotion: deploymentPromotionTranslations['pt'],
         healthTitle: "Saúde",
         healthUp: "Funcionando",

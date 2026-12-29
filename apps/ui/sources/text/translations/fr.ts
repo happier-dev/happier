@@ -22238,7 +22238,7 @@ settingsSession: {
       settingsSections: deploymentSettingsTranslations['fr'],
         platformLink: deploymentPlatformLinkTranslations['fr'],
         targetLinkShareDescription: "Les invités peuvent consulter la base de données et les reçus de ce lien, y compris après une reconnexion ou un déplacement. Ils ne peuvent pas modifier.",
-        linkGuestScope: "Vous pouvez voir les liens partagés avec vous, et le reste de cet environnement est privé.",
+        linkGuestScope: "Vous pouvez voir les liens partagés avec vous. Pour voir aussi les services, demandez au propriétaire de partager le projet.",
         promotion: deploymentPromotionTranslations['fr'],
         healthTitle: "Santé",
         healthUp: "Opérationnel",
