@@ -320,7 +320,7 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
     const sourceMachine = chosenSource?.machineId;
     const windowMachine = !props.machineId || sourceMachine === props.machineId ? sourceMachine : undefined;
 
-    const shouldReadSessions = (listsSessions && !sessionPage) || requestedCursor !== undefined;
+    const shouldReadSessions = (listsSessions && !sessionPage && !sessionError) || requestedCursor !== undefined;
     useEffect(() => {
         if (!shouldReadSessions) return;
         const controller = new AbortController();
@@ -538,6 +538,8 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
     const sessionPicker = listsSessions ? (
         <>
             {sessionError ? <p role="alert">{sessionError}</p> : null}
+            {sessionError && !sessionPage ? <button type="button" className="dce-btn secondary"
+                onClick={() => setSessionError(undefined)}>{say('plugins.design.ui.retry', 'Retry')}</button> : null}
             {sourceSessions?.length ? (
                 <label>{say('plugins.design.ui.sourceSession', 'Source Session')} <select aria-label={say('plugins.design.ui.sourceSession', 'Source Session')} value={chosenSession?.sessionId ?? ''} onChange={event => setSelectedSessionId(event.target.value)}>
                     {!chosenSession ? <option value="">{say('plugins.design.ui.chooseASession', 'Choose a Session')}</option> : null}

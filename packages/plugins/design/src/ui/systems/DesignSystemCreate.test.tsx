@@ -85,6 +85,24 @@ describe('Design system sources and the run', () => {
         } finally { await view.unmount(); }
     });
 
+    it('retries the first source Session page after a failed lookup', async () => {
+        let failed = false;
+        const executeAction: ExecuteDesignAction = async id => {
+            if (id !== 'session.list') throw new Error(id);
+            if (!failed) { failed = true; throw new Error('Lookup unavailable'); }
+            return homeSessions;
+        };
+        const view = render(<DesignSystemCreate serverId="home" executeAction={executeAction} signal={new AbortController().signal}
+            initialReferences={[websiteReference(new URL('https://ledgerline.app'))]} phone={false} onClose={() => undefined} onBlended={() => undefined} />);
+        try {
+            await view.render();
+            expect(view.container.querySelector('[role="alert"]')).not.toBeNull();
+            expect(view.button('Retry')).toBeDefined();
+            await act(async () => view.button('Retry').click());
+            expect(view.container.querySelector<HTMLSelectElement>('select[aria-label="Source Session"]')?.value).toBe('browser');
+        } finally { await view.unmount(); }
+    });
+
     it('sends Website and Window to the selected Session in this Project', async () => {
         const project = { serverId: 'home', projectKey: 'checkout' };
         const captures: unknown[] = [];
