@@ -19,13 +19,14 @@ import { readPluginUiContributionOrigin } from '@/sync/domains/plugins/ui/projec
 import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
 import { PRESENTED_PLUGIN_SLICE_SECTIONS, slicePluginSections } from '@/sync/domains/plugins/ui/projectionSections';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
-import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
+import { readPluginAccountAvailability, usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import { usePluginExecutionOriginProjectionDemand } from '@/sync/domains/machines/administration/usePluginExecutionOriginProjectionDemand';
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useMachineListForServerSelection } from '@/sync/domains/state/storage';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 const selectAccountLifetime = (value: AppShellPluginUiProjectionValue) => value.accountLifetime;
 const selectManageAffordances = (machines: readonly Machine[]) => JSON.stringify(machines.map(machine => [machine.id, canManageMachine(machine)]));
@@ -36,11 +37,30 @@ function hasGlobalPalettePlacement(action: Pick<PluginProjectedActionV2, 'scopes
     return action.scopes.includes('global') && hasPluginKeyboardPlacement(action);
 }
 
-export function CommandPalettePluginActionProjectionDemand() {
+export function CommandPalettePluginActionProjectionDemand({ boundPluginIds }: Readonly<{
+    boundPluginIds?: readonly string[];
+}>) {
     return React.createElement(React.Fragment, null,
         React.createElement(GlobalPaletteActionOriginDemands),
         React.createElement(PluginPaletteActionDeclarationDemand, { scope: 'global' }),
+        boundPluginIds?.map(pluginId => React.createElement(BoundPluginActionDeclarationDemand, { key: pluginId, pluginId })),
     );
+}
+
+function BoundPluginActionDeclarationDemand({ pluginId }: Readonly<{ pluginId: string }>): null {
+    const accountLifetime = useAppShellPluginUiProjection(selectAccountLifetime);
+    const availability = usePluginAccountAvailabilityReader(accountLifetime?.scope ?? null, pluginId, { observeOnly: true });
+    const admission = availability?.readCurrentAccountExecution(pluginId);
+    const declarationPending = admission?.kind === 'unavailable' && admission.code === 'plugin_ui_declaration_pending';
+    // The global catalog already demands the Account census. A saved binding additionally needs
+    // its full bundled declaration so AppShell can publish the Action to that catalog.
+    React.useEffect(() => {
+        if (!accountLifetime?.isCurrent() || !declarationPending) return;
+        fireAndForget(readPluginAccountAvailability(accountLifetime.scope).ensureCurrentAccountExecution(pluginId), {
+            tag: 'CommandPalette.boundPluginActionDeclaration',
+        });
+    }, [accountLifetime, declarationPending, pluginId]);
+    return null;
 }
 
 /** Read the slices needed for discovery while AppShell owns their publication. */

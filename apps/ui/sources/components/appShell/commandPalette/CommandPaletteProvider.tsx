@@ -68,7 +68,7 @@ import { buildCommandPaletteCommands, type FileViewCommandControls, type PetComm
 import { useWorkflowsAvailability } from '@/components/workflows/gating/workflowsAvailability';
 import { executeCommandPaletteKeyboardCommand, isPaletteActionShortcutAvailable, registerCommandPaletteActionCatalog } from './commandPaletteActionRuntime';
 import { useSavedWorkflowCommands } from '@/components/workflows/run/useSavedWorkflowCommands';
-import { hasBoundPluginActionKeyboardShortcut, resolveKeyboardCommands } from '@/keyboard/commands';
+import { readBoundPluginActionKeyboardPluginIds, resolveKeyboardCommands } from '@/keyboard/commands';
 import { isActionKeyboardCommand, type KeyboardActionInvocation } from '@/keyboard/runtime';
 import { KeyboardShortcutProvider, buildKeyboardShortcutLabels, resolveKeyboardPlatform, type KeyboardShortcutHandlers } from '@/keyboard';
 import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
@@ -194,8 +194,9 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
     });
     const keyboardCommandsRef = React.useRef<KeyboardCommandControls | null>(null);
     // A bound plugin Action shortcut runs through the closed palette's catalog, so it keeps the presentation demanded.
-    const pluginActionShortcutBound = useMemo(() => hasBoundPluginActionKeyboardShortcut(keyboardShortcutOverridesV1 ?? {}),
+    const boundPluginIds = useMemo(() => readBoundPluginActionKeyboardPluginIds(keyboardShortcutOverridesV1 ?? {}),
         [keyboardShortcutOverridesV1]);
+    const pluginActionShortcutBound = boundPluginIds.length > 0;
     const pluginActionPresentation = useCommandPalettePluginActionPresentation(commandContextSessionId,
         paletteOpen || universalSearchRouteActive, paletteOpen || universalSearchRouteActive || pluginActionShortcutBound);
     const executionRunsEnabled = useFeatureEnabled('execution.runs');
@@ -771,7 +772,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
                 <KeyboardCommandPaletteBridge target={keyboardCommandsRef} />
                 <NextPendingNavigationHost />
                 {!commandContextSessionId && (paletteOpen || universalSearchRouteActive || pluginActionShortcutBound)
-                    ? <CommandPalettePluginActionProjectionDemand /> : null}
+                    ? <CommandPalettePluginActionProjectionDemand boundPluginIds={boundPluginIds} /> : null}
                 {children}
             </KeyboardShortcutProvider>
         </UniversalSearchRuntimeProvider>

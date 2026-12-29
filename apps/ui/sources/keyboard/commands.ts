@@ -1050,10 +1050,15 @@ function readPluginActionKeyboardCommandIdentity(commandId: string) {
     return commandId.startsWith('action:') ? parseQualifiedPluginActionId(commandId.slice('action:'.length)) : null;
 }
 
-/** Whether any configured shortcut can run a contributed plugin Action without the palette shown. */
-export function hasBoundPluginActionKeyboardShortcut(overrides: Readonly<Record<string, readonly KeybindingRule[]>>): boolean {
-    return Object.entries(overrides).some(([commandId, rules]) => rules.length > 0
-        && readPluginActionKeyboardCommandIdentity(commandId) !== null);
+/** Plugins whose Actions have saved bindings, including declarations that have not loaded yet. */
+export function readBoundPluginActionKeyboardPluginIds(overrides: Readonly<Record<string, readonly KeybindingRule[]>>): readonly string[] {
+    const pluginIds = new Set<string>();
+    for (const [commandId, rules] of Object.entries(overrides)) {
+        if (rules.length === 0) continue;
+        const identity = readPluginActionKeyboardCommandIdentity(commandId);
+        if (identity) pluginIds.add(identity.pluginId);
+    }
+    return [...pluginIds];
 }
 
 /** Configured plugin commands use the same durable identity grammar as other Action preferences. */
