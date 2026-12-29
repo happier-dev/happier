@@ -117,6 +117,7 @@ it.each([
     { judge: 'parts_near_limit', allFailed: false },
     { judge: 'large_seed', allFailed: false },
     { judge: 'large_candidates', allFailed: false },
+    { judge: 'large_mixed_candidates', allFailed: false },
     { judge: 'large_captured_candidates', allFailed: false },
     { judge: 'one_unreadable', allFailed: false },
     { judge: 'invalid_with_unreadable', allFailed: false },
@@ -223,7 +224,8 @@ it.each([
     const saveFails = judge === 'save_failed';
     const largeSeed = judge === 'large_seed';
     const oneUnreadable = judge === 'one_unreadable' || judge === 'invalid_with_unreadable';
-    const twoStructuralCandidates = judge === 'large_candidates' || oneUnreadable;
+    const mixedCandidates = judge === 'large_mixed_candidates';
+    const twoStructuralCandidates = judge === 'large_candidates' || mixedCandidates || oneUnreadable;
     const savedRevision = { headerVersion: signedHome || largeSeed ? 1 : 2, bodyVersion: 1 };
     const sandboxUnavailable = judge === 'improve_sandbox_unavailable';
     const oversizedScene = judge === 'improve_oversized_scene';
@@ -418,7 +420,8 @@ it.each([
                     async render(frames) {
                         expect(frames).toMatchObject([{ viewport: { width: viewerWidthOnly ? 511 : 390, height: 844 }, operation: { kind: 'screenshot' } }]);
                         if (sandboxUnavailable) return { ok: false, errorCode: 'sandbox_unavailable' };
-                        if (structureReview || (draftOnly && !(input && typeof input === 'object' && 'draftScene' in input)) || judge === 'retained' || publicationStopped || twoStructuralCandidates) {
+                        if (structureReview || (draftOnly && !(input && typeof input === 'object' && 'draftScene' in input)) || judge === 'retained' || publicationStopped
+                            || (mixedCandidates ? saved.get(openedFrame!.artifactId)?.header.title === 'Clearer hero 0' : twoStructuralCandidates)) {
                             return { ok: false, errorCode: 'design_renderer_unavailable' };
                         }
                         if (judge === 'rendered') await observeBatch(captureBatch);
@@ -919,7 +922,11 @@ it.each([
                 }
                 if (twoStructuralCandidates) {
                     const visible = [...saved.keys()].filter(artifactId => params.input.text.includes(artifactId));
-                    if (judge === 'large_candidates') expect(params.input.text).toContain('incomplete');
+                    if (judge === 'large_candidates') throw new Error('The Judge was asked to review oversized structure without images');
+                    if (mixedCandidates) {
+                        expect(params.input.text.includes('Candidate 0 content 329')).toBe(true);
+                        expect(params.input.imageInputs).toHaveLength(1);
+                    }
                     expect(visible).toEqual(oneUnreadable ? [...saved.keys()].slice(1) : [...saved.keys()]);
                     judgeResult = { reviews: visible.map(artifactId => {
                         const { variant } = candidate(artifactId);
@@ -961,8 +968,8 @@ it.each([
                     revision: target.revision },
                 frameIds: ['hero'],
             } : { title: `Clearer hero ${params.item!.index}`, hypothesis: 'Lead with the comparison.', html: `<h1>Clearer hero ${params.item!.index}</h1>`
-                    + (judge === 'large_candidates' || largeCapturedCandidates
-                        ? Array.from({ length: largeCapturedCandidates ? 430 : 330 }, (_, index) => `<button>Choose ${index}</button>`).join('') : '') };
+                    + (judge === 'large_candidates' || mixedCandidates || largeCapturedCandidates
+                        ? Array.from({ length: largeCapturedCandidates ? 430 : 330 }, (_, index) => `<button>Candidate ${params.item!.index} content ${index}</button>`).join('') : '') };
             const decoded = decodeExecutionRunProfileResult(JSON.stringify(reply), params.step.result);
             return decoded.ok ? { kind: 'completed', result: decoded.value, resultEncoding: 'typed' }
                 : { kind: 'failed', code: 'invalid_output' };
@@ -1780,6 +1787,12 @@ it.each([
     }
     expect(candidateReads).toEqual(keepParts || largeSeed ? [] : candidates.map(({ variant }) =>
         ({ id: 'artifact.get', input: { artifactId: variant.artifactId, revision: variant.revision } })));
+    if (judge === 'large_candidates') {
+        expect(summary.critique).toEqual({ status: 'failed', reason: 'workflow_input_too_large' });
+        expect(critiques).toEqual([]);
+        expect(noteThreads).toEqual([]);
+        return;
+    }
     const shouldCritique = !keepParts && !largeSeed && judge !== 'unreadable' && expectedCount > 0;
     expect(critiques).toEqual(shouldCritique ? [{ target: judgeAgent, placement: 'detached_run' }] : []);
     if (shouldCritique) {
@@ -1789,7 +1802,8 @@ it.each([
             const reviews = candidates.flatMap(({ variant }) => {
                 if (judge === 'one_unreadable' && variant.artifactId === [...saved.keys()][0]) return [];
                 const row = summary.variants.find(row => row.status === 'completed' && row.results.variant.variant.artifactId === variant.artifactId);
-                return [{ variant, variantIndex: row?.index, basis: 'structure', notes: [] }];
+                return [{ variant, variantIndex: row?.index,
+                    basis: mixedCandidates && row?.index === 1 ? 'rendered' : 'structure', notes: [] }];
             });
             expect(summary.critique).toMatchObject(judge === 'one_unreadable'
                 ? { status: 'failed', reviews, unreviewed: [summary.variants.find(row => row.status === 'completed' && row.results.variant.variant.artifactId === candidates[0]!.variant.artifactId)?.index] }

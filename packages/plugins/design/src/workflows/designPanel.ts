@@ -217,7 +217,7 @@ export const DESIGN_PANEL_WORKFLOW: PluginWorkflowContributionV1 = {
                     {
                         kind: 'action', id: 'judgeImages', name: 'Attach the captured candidate images',
                         actionId: DESIGN_ACTION_IDS.panelJudgeCandidates,
-                        input: { captures: result('renderJudge') },
+                        input: { captures: result('renderJudge'), reviewFrames: { ...result('prepareJudge', ['reviewFrames']), optional: true } },
                     },
                     {
                         kind: 'step', id: 'critique', name: 'Critique the Design variants',
@@ -230,7 +230,8 @@ export const DESIGN_PANEL_WORKFLOW: PluginWorkflowContributionV1 = {
                             'Review every variant in the supplied candidate list, even if its structure is incomplete. Key each review by its exact reference from that list. Anchor a note only when it concerns an existing node from a supplied frame.',
                             'Return only JSON without calling tools.',
                         ].join('\n')),
-                        input: [input('request'), judgeCandidates, result('prepareJudge', ['reviewFrames']), result('renderJudge')],
+                        input: [input('request'), judgeCandidates, result('judgeImages', ['renderedReviewFrames']),
+                            completeResult('judgeImages', ['structuralReviewFrames']), completeResult('renderJudge')],
                         imageInputs: [result('judgeImages', ['imageArtifacts'])],
                         result: { kind: 'json', schema: designPanelJsonSchema(DesignPanelJudgeNotesSchema) },
                     },

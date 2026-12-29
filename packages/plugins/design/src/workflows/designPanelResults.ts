@@ -265,13 +265,20 @@ export const DesignPanelJudgeCandidatesResultSchema = z.strictObject({
 export const DesignPanelJudgeCapturesSchema = z.array(z.object({
     index: z.number().int().nonnegative(), status: z.literal('completed'),
     results: z.object({ captureJudge: z.union([
-        z.object({ ref: DesignPanelRenderTargetSchema.shape.ref, revision: ArtifactRevisionV1Schema, artifactRef: DesignPanelVariantRefSchema }),
+        z.object({
+            ...DesignPanelRenderTargetSchema.pick({ ref: true, revision: true }).shape,
+            frameId: z.optional(DesignPanelRenderTargetSchema.shape.frameId),
+            frameRevision: z.optional(DesignPanelRenderTargetSchema.shape.frameRevision),
+            artifactRef: DesignPanelVariantRefSchema,
+        }),
         z.object({ unavailable: z.string() }),
     ]) }),
 }));
 
 export const DesignPanelJudgeImagesResultSchema = z.strictObject({
     imageArtifacts: z.array(DesignPanelVariantRefSchema),
+    renderedReviewFrames: designReviewFrames.optional(),
+    structuralReviewFrames: designReviewFrames.optional(),
 });
 
 export const DesignPanelJudgeOutcomesSchema = z.array(z.discriminatedUnion('status', [

@@ -115,7 +115,10 @@ const improveDraftResult = z.strictObject({
     title: z.string(),
     frameRevision: z.number().int().positive(),
 });
-const judgeCapturesInput = z.strictObject({ captures: DesignPanelJudgeCapturesSchema });
+const judgeCapturesInput = z.strictObject({
+    captures: DesignPanelJudgeCapturesSchema,
+    reviewFrames: DesignPanelJudgeCandidatesResultSchema.shape.reviewFrames,
+});
 
 type ReviewFrame = Pick<DesignWorkV1['frames'][string], 'frameId' | 'frameRevision' | 'layerTree'>;
 
@@ -246,9 +249,29 @@ export const designPanelResultActions = {
                     return projectNativeJsonValueForTransport({ source, best: { ...best, scene }, saveRevision });
                 }
                 if ('captures' in input) {
-                    const imageArtifacts = input.captures.flatMap(({ results: { captureJudge } }) =>
-                        'artifactRef' in captureJudge ? [captureJudge.artifactRef] : []);
-                    return { imageArtifacts };
+                    const captures = input.captures.flatMap(({ results: { captureJudge } }) =>
+                        'artifactRef' in captureJudge ? [captureJudge] : []);
+                    const imageArtifacts = captures.map(capture => capture.artifactRef);
+                    if (!input.reviewFrames) return { imageArtifacts };
+                    const frameKey = (variant: DesignPanelVariantRef, frameId: string, frameRevision: number) =>
+                        JSON.stringify([designPanelVariantRevisionKey(variant), frameId, frameRevision]);
+                    const pictured = new Set(captures.flatMap(({ ref, revision, frameId, frameRevision }) =>
+                        frameId === undefined || frameRevision === undefined ? []
+                            : [frameKey({ ...ref, revision }, frameId, frameRevision)]));
+                    const renderedReviewFrames: typeof input.reviewFrames = [];
+                    const structuralReviewFrames: typeof input.reviewFrames = [];
+                    for (const { candidate, frames } of input.reviewFrames) {
+                        const rendered: typeof frames = [];
+                        const structural: typeof frames = [];
+                        for (const frame of frames) {
+                            const { frameId, frameRevision } = frame;
+                            const group = pictured.has(frameKey(candidate.variant, frameId, frameRevision)) ? rendered : structural;
+                            group.push(frame);
+                        }
+                        if (rendered.length) renderedReviewFrames.push({ candidate, frames: rendered });
+                        if (structural.length) structuralReviewFrames.push({ candidate, frames: structural });
+                    }
+                    return { imageArtifacts, renderedReviewFrames, structuralReviewFrames };
                 }
                 const { variants } = input;
                 const home = context.accountScope?.serverId;
