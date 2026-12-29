@@ -751,7 +751,7 @@ async function materializePendingTargetInTx(
                         OR: [
                             { status: 'discarded', discardedReason: 'provider_accepted' },
                             ...(acceptedCustody.has(params.togetherWithLocalId)
-                                ? [{ deliveryState: 'delivering', providerAction: 'send' }] : []),
+                                ? [{ deliveryState: 'delivering', providerAction: 'send' as const }] : []),
                         ],
                     }, select: { inputAdmissionReceipt: true } })
                 : null;
