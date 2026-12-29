@@ -7,6 +7,7 @@ export type DesignLayerHistoryEntry = DesignLayerHistoryStep & Readonly<{
   /** Ordered frame steps belonging to one atomic user gesture (e.g., library Update all). */
   group?: readonly DesignLayerHistoryStep[];
   cutoutNodeId?: string;
+  agentFrameRevision?: number;
 }>;
 export type DesignHistoryDirection = 'undo' | 'redo';
 
@@ -25,6 +26,7 @@ export function createDesignLayerHistory<Entry = DesignLayerHistoryEntry>() {
   });
   return {
     peek: (direction: DesignHistoryDirection) => stacks[direction].at(-1),
+    has: (matches: (entry: Entry) => boolean) => stacks.undo.some(matches) || stacks.redo.some(matches),
     record(entry: Entry, replay?: Readonly<{ direction: DesignHistoryDirection; entry: Entry }>) {
       awaitingReplay = undefined;
       if (replay) {

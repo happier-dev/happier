@@ -6730,6 +6730,39 @@ describe('Studio editing commands', () => {
         expect(undo().disabled).toBe(true);
     });
 
+    it.each(['before', 'after', 'after edit on the same frame'] as const)(
+    'reconciles an Agent receipt %s a collaborator’s picture arrives', async timing => {
+        const f = await studio({ observeSaves: 'plain' });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const original = f.nodes()[textId];
+        const band = (label: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${label}"]`)!;
+        const receipt = await f.saveObservedText(textId, 'Own Agent text', ownAgent);
+        await act(async () => f.publishRevision());
+        if (timing === 'before') await act(async () => receipt());
+        await f.uploadFromAnotherStudio();
+        if (timing === 'after edit on the same frame') {
+            await f.saveObservedText(textId, 'Collaborator text', { kind: 'person', accountId: 'collaborator' });
+        }
+        await act(async () => f.publishRevision());
+        await act(async () => receipt());
+        const assets = [createDesignPackageAssetV1('image/png', png).assetId];
+        expect(f.scene().assets).toEqual(assets);
+        if (timing === 'after edit on the same frame') {
+            expect(band('Undo').disabled).toBe(true);
+            expect(f.nodes()[textId]).toMatchObject({ text: 'Collaborator text' });
+            return;
+        }
+        await act(async () => receipt());
+        expect(band('Undo').disabled).toBe(false);
+        await act(async () => band('Undo').click());
+        expect(f.nodes()[textId]).toEqual(original);
+        expect(f.scene().assets).toEqual(assets);
+        expect(band('Undo').disabled).toBe(true);
+        await act(async () => band('Redo').click());
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Own Agent text' });
+        expect(f.scene().assets).toEqual(assets);
+    });
+
     it.each(['separate', 'joined'] as const)('withdraws Agent Undo after a collaborator upload with %s notifications', async notifications => {
         const f = await studio({ observeSaves: 'e2ee' });
         const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;

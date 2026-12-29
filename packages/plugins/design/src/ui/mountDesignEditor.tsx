@@ -3963,6 +3963,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       observed?: Readonly<{ restore?: RestoreStep }> }> = {}) {
     if (!isRecord(result) || typeof result.frameRevision !== 'number') throw new Error(say('plugins.design.ui.theSavedLayerEditCould', 'The saved layer edit could not be read.'));
     const { frameRevision } = result;
+    const inverse = DesignLayerEditV1Schema.array().safeParse(isRecord(result.result) ? result.result.inverse : undefined);
+    // A watch can retire the whole-version Undo without making this frame inverse stale.
+    if (observed && !observed.restore && !replaying && (!inverse.success || !inverse.data.length
+        || layerHistory.has(entry => 'frameId' in entry && entry.frameId === frameId && entry.agentFrameRevision === frameRevision))) return false;
     if (repo) {
       const nextBasis = DesignRepoSaveBasisSchema.parse(result.repoSaveBasis);
       const needsRepoMedia = draft?.operations.some(edit => edit.op === 'set_asset'
@@ -4010,13 +4014,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       input.onStatus('');
       return true;
     }
-    const inverse = DesignLayerEditV1Schema.array().safeParse(isRecord(result.result) ? result.result.inverse : undefined);
     if (inverse.success && inverse.data.length) {
       // Undoing a lock change or taking back a locked copy has to pass the lock.
       const entry: DesignLayerHistoryEntry = {
         frameId, inverse: inverse.data,
         allowLocked: allowLocked || inversePassesLock(inverse.data, committed?.frames[frameId]?.layerTree),
         ...(cutoutNodeId ? { cutoutNodeId } : {}),
+        ...(artifact && agentTitle !== undefined ? { agentFrameRevision: frameRevision } : {}),
       };
       if (observed?.restore) layerHistory.invalidate(previous => previous === observed.restore);
       // A matching frame can outlive the Work revision that made this inverse safe.
@@ -4068,9 +4072,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             || (replaying && revision.bodyVersion !== artifact.revision.bodyVersion)) return;
         const undo = layerHistory.peek('undo');
         const restore = undo && 'restore' in undo && undo.restore.bodyVersion === revision.bodyVersion - 1 ? undo : undefined;
-        // The watcher already loaded this edit. Its frame can still match after another frame was saved.
-        // Replace the whole-version step with the frame inverse so Undo preserves the other save.
-        if (!restore && !replaying) return;
+        // The watcher already loaded this edit. Prefer its frame inverse so Undo preserves other saves.
         if (replaying && typeof mutationId === 'string' && result.rebased === false) layerHistory.confirmObservedReplay(mutationId);
         observed = { restore };
       }
