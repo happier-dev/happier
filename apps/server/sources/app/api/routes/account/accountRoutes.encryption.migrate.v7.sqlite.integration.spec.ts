@@ -87,7 +87,7 @@ import { sealSessionFollowRuleContentV1 } from '@happier-dev/protocol/sessions/f
 import { SESSION_FOLLOW_ZERO_FRONTIER_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
 import { setAccountFollowRule } from '@/app/session/follow/accountFollowRuleService';
 import { DiscussionAccountEncryptionInventoryV1Schema } from '@happier-dev/protocol/discussions/accountEncryptionMigration';
-import { AccountEncryptionMigrateSuccessResponseSchema, createAccountEncryptionMigrationContinuationV1 } from '@happier-dev/protocol/account/encryptionMigrate';
+import { AccountEncryptionMigrateSuccessResponseSchema, createAccountEncryptionMigrationContinuationV1, type AccountEncryptionMigrateAutomationsDirectiveInput } from '@happier-dev/protocol/account/encryptionMigrate';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { getDiscussion, readDiscussionMessages } from '@/app/discussions/queries';
@@ -1271,14 +1271,13 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 const beforeNewest = retainFinished ? await readRun(newestId) : null;
                 if (retainFinished && toMode === "plain") {
                     const { retainedFinishedRuns: _optIn, ...legacyAutomations } = unsigned.automations;
-                    const sendWithDirective = (automations: typeof unsigned.automations) =>
-                        app.inject({ ...request, payload: { ...payload, automations } });
-                    for (const directive of [
+                    const directives: Extract<AccountEncryptionMigrateAutomationsDirectiveInput, { action: "migrate" }>[] = [
                         legacyAutomations,
                         { ...unsigned.automations, runs: [] },
                         { ...unsigned.automations, retainedFinishedRuns: { afterRunId: null, count: 0 } },
-                    ]) {
-                        const refused = await sendWithDirective(directive);
+                    ];
+                    for (const automations of directives) {
+                        const refused = await app.inject({ ...request, payload: { ...payload, automations } });
                         expect(refused.statusCode, refused.body).toBe(400);
                         expect(refused.json()).toEqual({ error: "automations_not_empty" });
                     }

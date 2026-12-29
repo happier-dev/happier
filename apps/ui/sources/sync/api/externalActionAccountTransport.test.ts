@@ -5981,7 +5981,7 @@ async function answerPressedWorkflowReplay(params: {
     const { machineId, secret } = params;
     const ownerAccountId = params.account.accountId;
     const runId = 'ada793c2-d4ee-4ee9-8938-d4619c526ee0';
-    const providerConnectionId = 'pc_pressed_replay';
+    const providerConnectionId = ProviderConnectionIdSchema.parse('pc_pressed_replay');
     const roleId = 'replay-writer';
     const targetKey = 'agent:happier.agent.codex/codex';
     const roleOverrides = [{ roleId, engine: { agentTargetKey: targetKey, providerConnectionId, modelId: 'writer-model' } }];

@@ -274,7 +274,9 @@ describe('SVG File page preview dispatch', () => {
         try {
             await vi.waitFor(() => expect(screen.findByTestId('plugin-details-viewer-choice:openableContentViewer:com.external.viewer-11:text')?.props.disabled).not.toBe(true));
             accountSettings.replaceAccountSettings('alice', { content: { t: 'plain', v: raw }, version: refusal === 'conflict' ? 18 : 17 });
-            await act(async () => fixture.storage.getState().applySettingsForScope(accountScope, settingsParse(raw), 17));
+            await act(async () => {
+                fixture.storage.getState().applySettingsForScope(accountScope, settingsParse(raw), 17);
+            });
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('External viewer 11 mounted'));
             await screen.pressByTestIdAsync('plugin-details-viewer-choice:builtin');
             await flushHookEffects({ cycles: 4 });
@@ -312,9 +314,11 @@ describe('SVG File page preview dispatch', () => {
             commits = 0;
             panePublications = 0;
             for (let version = 1; version <= 16; version += 1) {
-                await act(async () => fixture.storage.getState().applySettingsForScope(accountScope, settingsParse({
-                    ...fixture.storage.getState().settings, analyticsOptOut: version % 2 === 1,
-                }), version));
+                await act(async () => {
+                    fixture.storage.getState().applySettingsForScope(accountScope, settingsParse({
+                        ...fixture.storage.getState().settings, analyticsOptOut: version % 2 === 1,
+                    }), version);
+                });
             }
             expect(fixture.storage.getState().settingsVersion).toBe(16);
             expect({ commits, panePublications }).toEqual({ commits: 0, panePublications: 0 });
@@ -329,9 +333,11 @@ describe('SVG File page preview dispatch', () => {
                     'mime:text/plain': { kind: 'plugin', pluginId: 'com.external.viewer-11', contributionLocalId: 'text' },
                 } },
             };
-            await act(async () => fixture.storage.getState().applySettingsForScope(accountScope, settingsParse({
-                ...fixture.storage.getState().settings, ...viewerSettings,
-            }), 17));
+            await act(async () => {
+                fixture.storage.getState().applySettingsForScope(accountScope, settingsParse({
+                    ...fixture.storage.getState().settings, ...viewerSettings,
+                }), 17);
+            });
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('External viewer 11 mounted'));
             expect(screen.findByType(PluginSurfacePlacementHost).props.placement.binding.destination).toEqual({
                 pluginId: 'com.external.viewer-11', localId: 'text-viewer',
