@@ -924,7 +924,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             if (!improvement || !projected || round?.status !== 'rejected') throw new Error(say('plugins.design.ui.thisRoundHasNoDraft', 'This round has no draft to save.'));
             const after = lastRoundSave;
             const saving = after.then(previouslySaved => {
-                let basis = projected.bestRevision;
+                let basis = projected.saveRevision;
                 const includePromotion = (revision: ArtifactRevisionV1 | undefined) => {
                     if (revision && (revision.bodyVersion > basis.bodyVersion
                         || (revision.bodyVersion === basis.bodyVersion && revision.headerVersion > basis.headerVersion))) {

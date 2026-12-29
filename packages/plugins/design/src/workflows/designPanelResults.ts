@@ -102,7 +102,7 @@ export const DesignPanelImproveEvaluationSchema = designPanelImproveReviewProjec
 // including the pre-compact `best.scene` payload retained by earlier rounds.
 export const designPanelImproveEvaluationProjection = z.object({
     ...designPanelImproveReviewProjection.shape,
-    best: z.object({ revision: ArtifactRevisionV1Schema }),
+    best: z.object(DesignPanelImproveBestSchema.pick({ revision: true, saveRevision: true }).shape),
 });
 
 export const DESIGN_PANEL_IMPROVE_LOOP_ID = 'improveRounds';
@@ -131,7 +131,7 @@ type ImprovementFact = Readonly<{ kind: 'runFailed'; reason: ImprovementFailure 
     | Readonly<{ kind: 'failed'; reason: ImprovementFailure; reviewFailed?: true }>
     | (Readonly<{ kind: 'publicationFailed' }> & NotePublicationFailure)
     | Readonly<{ kind: 'cancelled' }>
-    | Readonly<{ kind: 'evaluated'; revision: z.infer<typeof ArtifactRevisionV1Schema>; review: z.infer<typeof designPanelImproveReviewProjection> }>
+    | Readonly<{ kind: 'evaluated'; best: z.infer<typeof designPanelImproveEvaluationProjection.shape.best>; review: z.infer<typeof designPanelImproveReviewProjection> }>
 ));
 
 const designPanelPreparedDraft = z.object({ draft: DesignWorkV1Schema });
@@ -168,7 +168,7 @@ export function readDesignImprovementFact(runId: string, { index, progress }: Im
         const evaluated = designPanelImproveEvaluationProjection.safeParse(progress.result);
         if (evaluated.success) {
             const { best, ...review } = evaluated.data;
-            return { round, kind: 'evaluated', revision: best.revision, review };
+            return { round, kind: 'evaluated', best, review };
         }
     }
 }
@@ -181,6 +181,7 @@ export function projectDesignImprovementFacts(revision: z.infer<typeof ArtifactR
     const evaluations: Extract<ImprovementFact, { kind: 'evaluated' }>[] = [];
     const failedPublications = new Map<number, NotePublicationFailure>();
     let bestRevision = revision;
+    let saveRevision = revision;
     let failure: ImprovementFailure | undefined;
     for (const fact of facts) {
         if (!fact) continue;
@@ -212,15 +213,16 @@ export function projectDesignImprovementFacts(revision: z.infer<typeof ArtifactR
                 break;
         }
     }
-    for (const { round, revision: evaluatedRevision, review } of evaluations.sort((a, b) => a.round - b.round)) {
-        bestRevision = evaluatedRevision;
+    for (const { round, best, review } of evaluations.sort((a, b) => a.round - b.round)) {
+        bestRevision = best.revision;
+        saveRevision = best.saveRevision ?? bestRevision;
         const draft = drafts.get(round);
         const publicationFailure = failedPublications.get(round);
         if (review.better) rounds.set(round, { round, status: 'saved', revision: bestRevision, review,
             ...(publicationFailure ? { publicationFailure } : {}) });
         else if (draft) rounds.set(round, { round, status: 'rejected', baseRevision: bestRevision, draft, review });
     }
-    return { bestRevision, ...(failure ? { failure } : {}), rounds: [...rounds.values()].filter(row => row.status !== 'running' || !cancelled.has(row.round))
+    return { bestRevision, saveRevision, ...(failure ? { failure } : {}), rounds: [...rounds.values()].filter(row => row.status !== 'running' || !cancelled.has(row.round))
         .sort((a, b) => a.round - b.round) };
 }
 

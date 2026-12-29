@@ -111,6 +111,7 @@ const drawnImages = (element: HTMLElement) => [...element.querySelectorAll('*')]
 async function mountImprovement(listed: readonly Readonly<{ value: string; label: string }>[], options: Readonly<{
     home?: Awaited<ReturnType<typeof createDesignMixFixture>>;
     rounds?: number;
+    admittedSaveRevision?: ReturnType<typeof pinned>['revision'];
     presentFailure?: (error: unknown) => Promise<string | undefined>;
     /** Round 1 is rejected with a photo on the as-drawn revision, which opens with its media and a Personal width; round 2 is saved as a later best. */
     laterBest?: boolean;
@@ -139,6 +140,20 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
     const asDrawn = withPhoto(scene);
     const media = decodeDesignPackageV1(encodeDesignPackageV1({ snapshot: JSON.stringify(asDrawn), assets: [photo], fontFaces: [] }));
     const breakpointProjection = { breakpoints: [1440, 390], personalBreakpoints: [768] };
+    const rejected = async (round: number, headline: string, last: boolean) => {
+        const rows = rejectedRound(round, headline, scene, revision, last);
+        if (!options.admittedSaveRevision) return rows;
+        const draft = work(headline, pinned('destination'));
+        const value = await home.invoke(DESIGN_ACTION_IDS.panelSaveVariant, {
+            source: improve, bestRef: ref, bestRevision: revision, saveRevision: options.admittedSaveRevision,
+            draft, title: headline, decision: { consumedImageCount: 0, value: {
+                decision: last ? 'done' : 'continue', better: false, reason: 'Keep the earlier drawing.', notes: [],
+            } },
+        });
+        return [rows[0]!, ...roundRows(round, [{ blockId: DESIGN_PANEL_KEEP_BEST_ID, result: value }]).map(row => ({
+            ...row, index: rows[1]!.index, progress: { ...row.progress, logicalInvocationRecordId: rows[1]!.index.id },
+        }))];
+    };
     const rows = WorkflowInvocationListResultV1Schema.parse({
         invocations: [], parentRevision: 1,
         invocationDetails: options.captureFailed ? roundRows(1, [{ blockId: 'captureBase', result: undefined }]).map(row => ({
@@ -159,7 +174,7 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
                     },
                 }),
         ] : [
-            ...headlines.flatMap((headline, at) => rejectedRound(at + 1, headline, scene, revision, !options.failedRound && at === headlines.length - 1)),
+            ...(await Promise.all(headlines.map((headline, at) => rejected(at + 1, headline, !options.failedRound && at === headlines.length - 1)))).flat(),
             ...(options.failedRound ? roundRows(2, [{ blockId: options.failedRound.judge ? 'improveJudge' : DESIGN_PANEL_PREPARE_DRAFT_ID, result: undefined }]).map(row => ({
                 ...row, index: { ...row.index, lifecycle: 'failed' }, progress: { ...row.progress,
                     reason: { code: options.failedRound!.code, ...(options.failedRound!.message ? { message: options.failedRound!.message } : {}) } } })) : []),
@@ -385,6 +400,42 @@ it('saves a second rejected round on the revision the first save returned', asyn
     expect(second.bodyVersion).toBe(first.bodyVersion + 1);
     expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Team, plainly the better plan' });
     expect(onRefine.mock.calls[1]![0].ref).toEqual({ ...ref, revision: second });
+});
+
+it.each([false, true])('uses the admitted save revision for a rejected older drawing after reopening (peer edit: %s)', async peerEdit => {
+    const home = await createDesignMixFixture({ targetSession: session });
+    onTestFinished(home.dispose);
+    const { ref, revision } = pinned('destination');
+    home.advance(ref.artifactId, work('Already newer at admission', pinned('destination')));
+    const admittedSaveRevision = home.revisions.get(ref.artifactId)!;
+    const openedWorks = new Map([
+        [revision.bodyVersion, work('Original drawing', pinned('destination'))],
+        [admittedSaveRevision.bodyVersion, home.rows.get(ref.artifactId)!],
+    ]);
+    const { displayedRound } = improvementDeviceState();
+    const options: Parameters<typeof mountImprovement>[1] = {
+        home, rounds: 2, admittedSaveRevision, openedWorks, displayedRound,
+        readDisplayedRevision: (ref, options) => displayedRound.read(ref, ref.revision, options),
+    };
+    const first = await mountImprovement([], options);
+    await act(async () => first.close());
+    if (peerEdit) home.advance(ref.artifactId, work('Peer edit after admission', pinned('destination')));
+    const head = home.revisions.get(ref.artifactId)!;
+    const card = await mountImprovement([], options);
+    await act(async () => card.tabs()[1]!.click());
+    await act(async () => card.button('Refine')!.click());
+    expect(card.saves).toEqual([expect.objectContaining({ expectedRevision: admittedSaveRevision })]);
+    if (peerEdit) {
+        expect(card.onRefine).not.toHaveBeenCalled();
+        expect(home.revisions.get(ref.artifactId)).toEqual(head);
+        return;
+    }
+    expect(card.onRefine).toHaveBeenCalledOnce();
+    const firstSave = home.revisions.get(ref.artifactId)!;
+    await act(async () => card.tabs()[2]!.click());
+    await act(async () => card.button('Refine')!.click());
+    expect(card.saves[1]).toMatchObject({ expectedRevision: firstSave });
+    expect(card.onRefine).toHaveBeenCalledTimes(2);
 });
 
 it('saves the selected rejected round after reopening a card with an earlier promotion', async () => {
