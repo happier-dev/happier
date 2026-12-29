@@ -18,6 +18,7 @@ import { deleteAccountForErasure, finishPendingAccountErasures } from '@/app/plu
 import { eraseExpiredBackupVaultForAccount, eraseExpiredBackupVaults, markBackupVaultAttached, markBackupVaultLapsedInTx, readAttachedBackupVaultPrefixInTx } from './lifecycle';
 import { deliverDueBackupVaultLapseNotices } from './lapseNotices';
 import type { AuthEmailDelivery, AuthEmailMessage } from '@/app/auth/email/authEmailDelivery';
+import { billingRoutes } from '@/app/billing/registerBillingRoutes';
 import { reconcileBillingForRef } from '@/app/billing/reconcileBilling';
 import type { PolarClient } from '@/app/billing/polarClient';
 import { startRetentionWorker } from '@/app/retention/runtime/startRetentionWorker';
@@ -937,19 +938,56 @@ describe('Backup Vault B2 admission', () => {
         } finally { await app.close(); }
     });
 
-    it('retains cancellation cleanup custody for the next billing reconciliation when B2 fails', async () => {
+    it('returns a settled checkout while retention retries unavailable Vault storage', async () => {
         await markBackupVaultAttached(accountId);
         await inTx(tx => writeVerifiedAccountBackupVaultInTx(tx, accountId, {
             productId, tierId: 'vault_100gb', storageBytes: 100 * GB,
         }));
+        const checkoutId = '11111111-1111-4111-8111-111111111103';
+        const supporterProduct = '11111111-1111-4111-8111-111111111104';
+        const customerId = 'cus_supporter';
+        const order = {
+            id: 'ord_vault_outage', status: 'paid', paid: true, product_id: supporterProduct, customer_id: customerId,
+            customer: { external_id: accountId }, checkout_id: checkoutId, created_at: new Date().toISOString(),
+            billing_reason: 'purchase', metadata: { reference_id: accountId }, product: { metadata: { happier_kind: 'supporter_once' } },
+            net_amount: 1000, currency: 'usd',
+        };
+        const checkoutEnv = { ...process.env, POLAR_ACCESS_TOKEN: 'polar_oat_test', POLAR_SERVER: 'sandbox',
+            HAPPIER_PLANS__CONFIG: JSON.stringify({ ...HAPPIER_CLOUD_PLANS_CONFIG_V1,
+                supporter: { ...HAPPIER_CLOUD_PLANS_CONFIG_V1.supporter, polarProductIds: { once: supporterProduct } },
+            }),
+        };
+        const polarRequests: string[] = [];
         let available = true;
+        let failedStorageRequests = 0;
+        let fileExists = true;
         const fetchImpl = vi.fn<typeof fetch>(async (input) => {
-            const path = new URL(String(input)).pathname;
-            if (!available) return new Response('{}', { status: 503 });
+            const { hostname, pathname: path } = new URL(String(input));
+            if (hostname === 'sandbox-api.polar.sh') {
+                polarRequests.push(path);
+                if (path === `/v1/checkouts/${checkoutId}`) return Response.json({
+                    status: 'succeeded', product_id: supporterProduct, external_customer_id: accountId, customer_id: customerId,
+                });
+                if (path === '/v1/subscriptions/' || path === '/v1/orders/') {
+                    const items = path === '/v1/orders/' ? [order] : [];
+                    return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
+                }
+                throw new Error(`unexpected Polar operation: ${path}`);
+            }
+            if (!available) {
+                failedStorageRequests++;
+                return new Response('{}', { status: 503 });
+            }
             if (path.endsWith('/b2_authorize_account')) return Response.json({ accountId: 'operator-account',
                 apiInfo: { storageApi: { apiUrl: 'https://api001.backblazeb2.com' } }, authorizationToken: 'operator-token' });
             if (path.endsWith('/b2_list_keys')) return Response.json({ keys: [], nextApplicationKeyId: null });
-            if (path.endsWith('/b2_list_file_versions')) return Response.json({ files: [], nextFileName: null, nextFileId: null });
+            if (path.endsWith('/b2_list_file_versions')) return Response.json({ files: fileExists ? [{
+                fileName: `accounts/${accountId}/vault/config`, fileId: 'original', action: 'upload', contentLength: 1,
+            }] : [], nextFileName: null, nextFileId: null });
+            if (path.endsWith('/b2_delete_file_version')) {
+                fileExists = false;
+                return Response.json({});
+            }
             throw new Error(`unexpected B2 operation: ${path}`);
         });
         vi.stubGlobal('fetch', fetchImpl);
@@ -959,12 +997,25 @@ describe('Backup Vault B2 admission', () => {
         await db.simpleCache.update({ where: { key: `backup-vault.lapsed-at.v1:${accountId}` },
             data: { value: new Date(Date.now() - 31 * 86_400_000).toISOString() } });
         await deliverRecordedLapseNotices();
-        await expect(reconcileBillingForRef(accountId, { env: process.env, polar }))
-            .rejects.toThrow('backup_vault_b2_cancellation_cleanup_pending');
-        expect(await db.simpleCache.findUnique({ where: { key: `backup-vault.b2-attached.v1:${accountId}` } })).not.toBeNull();
-        expect(await db.simpleCache.findUnique({ where: { key: `backup-vault.deleting.v1:${accountId}` } })).toBeNull();
+
+        const app = createAuthenticatedTestApp();
+        billingRoutes(app, { env: checkoutEnv, fetchImpl });
+        try {
+            const response = await app.inject({ method: 'POST', url: '/v1/billing/refresh',
+                headers: { 'x-test-user-id': accountId }, payload: { checkoutId } });
+            await expect(db.billingRevenueEntry.findUnique({ where: { id: `polar:order:${order.id}` }, select: { accountId: true } }))
+                .resolves.toEqual({ accountId });
+            expect(failedStorageRequests).toBeGreaterThan(0);
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toEqual({ ok: true, checkoutReceipt: { status: 'settled' } });
+            expect(polarRequests.filter(path => path === `/v1/checkouts/${checkoutId}`)).toHaveLength(1);
+            expect(await db.simpleCache.findUnique({ where: { key: `backup-vault.b2-attached.v1:${accountId}` } })).not.toBeNull();
+            expect(fileExists).toBe(true);
+        } finally { await app.close(); }
+
         available = true;
-        await reconcileBillingForRef(accountId, { env: process.env, polar });
+        expect(await eraseExpiredBackupVaults(checkoutEnv)).toBe(1);
+        expect(fileExists).toBe(false);
         expect(await db.simpleCache.findUnique({ where: { key: `backup-vault.b2-attached.v1:${accountId}` } })).toBeNull();
     });
 

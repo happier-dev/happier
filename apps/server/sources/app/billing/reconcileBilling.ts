@@ -11,6 +11,7 @@ import { readBackupVaultConfig, type BackupVaultConfig } from "@/app/plans/backu
 import { markAccountChangedForPlanInTx, writeAccountPlanStateInTx, type AccountPlanColumns, type AccountPlanSource } from "@/app/plans/accountPlanState";
 import { admittedAlwaysOnChangePhases, admitLapsedAlwaysOnAddOnRevocationInTx } from "@/app/plans/alwaysOnAddOnChange";
 import { inTx, type Tx } from "@/storage/inTx";
+import { warn } from "@/utils/logging/log";
 import { isPrismaErrorCode } from "@/storage/db";
 import { readPolarVoicePackOrders, type PolarPaidOrderNotice } from "@/app/voice/voicePacksConfig";
 import { isAccountIdForStorageKey } from "@happier-dev/protocol/auth/accountIdForStorageKey";
@@ -661,10 +662,17 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             }
         }
         for (const [accountId, { lapsedAt, orders }] of canceledBackupVaultLapses) {
-            await deliverDueBackupVaultLapseNotices({ lapses: [{ accountId, lapsedAt }], now, env: deps.env,
-                polar: { listOrdersForRef: async () => orders } });
-            if (await eraseExpiredBackupVaultForAccount(accountId, deps.env, now, deps.polar ?? undefined) === false) {
-                throw new Error('backup_vault_b2_cancellation_cleanup_pending');
+            // Retention retries the persisted lapse or retired prefix independently of the billing result.
+            let cleaned: boolean | null;
+            try {
+                await deliverDueBackupVaultLapseNotices({ lapses: [{ accountId, lapsedAt }], now, env: deps.env,
+                    polar: { listOrdersForRef: async () => orders } });
+                cleaned = await eraseExpiredBackupVaultForAccount(accountId, deps.env, now, deps.polar ?? undefined);
+            } catch {
+                cleaned = false;
+            }
+            if (cleaned === false) {
+                warn({ module: 'backup-vault', reason: 'backup_vault_b2_cancellation_cleanup_pending' }, 'Expired Vault cleanup pending');
             }
         }
         for (const accountId of new Set(lapsedBackupVaultAccountIds)) {
