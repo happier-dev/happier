@@ -317,7 +317,8 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
                 vi.useRealTimers();
             }
         });
-    });
+        // The other API loads its whole source in a process of its own, which takes a minute on a busy computer.
+    }, 600_000);
 
     it.each([0, 1000])('uses one SQL statement for initial queue discovery with %i waiting starts', async waiting => {
         await withHostedEnvironments(async ({ createHostedEnv }) => {
