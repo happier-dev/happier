@@ -100,7 +100,11 @@ export async function acquireRunnerArtifact(input: Readonly<{
             artifactMetadata: { sizeBytes: input.artifact.sizeBytes, entries: input.artifact.entries }, cleanup: sink.cleanup };
     } catch (error) {
         await reader?.cancel().catch(() => {});
-        await sink.cleanup();
+        try {
+            await sink.cleanup();
+        } catch {
+            console.warn('Failed to clean up a Runner artifact download');
+        }
         throw error;
     }
 }

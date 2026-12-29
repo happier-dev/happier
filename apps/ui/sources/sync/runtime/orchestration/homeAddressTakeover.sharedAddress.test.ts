@@ -9,6 +9,7 @@ const takeover = await createAddressTakeoverHarness();
 const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
 const { createCapturedServerReadTransport } = await import('./serverScopedRpc/capturedServerReadTransport');
 const { withAccountInstallationCapability } = await import('@/sync/api/machines/managedInstallationTransport');
+const { pushRuntimeFetchOverlay } = await import('@/utils/system/runtimeFetch');
 const { resolveHomeTarget } = await import('@happier-dev/cli-common/homeTarget');
 const { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } = await import('./concurrentSessionCache');
 const { subscribeHomeAccountChange } = await import('./homeAccountChange');
@@ -47,6 +48,40 @@ describe('a plain-HTTP Home whose address is also where a second saved Home is r
         } finally {
             release();
             stopConcurrentSessionCacheSync();
+        }
+    });
+
+    it('cancels the managed installation Home probe before opening the socket', async () => {
+        const { address, machine } = await takeover.saveHome('the Home', { sharedAddress: true });
+        const controller = new AbortController();
+        const releaseFetch = new AbortController();
+        let probeStarted = false;
+        const restoreFetch = pushRuntimeFetchOverlay(next => async (request, init) => {
+            if (String(request) !== `${address}/v1/features`) return next(request, init);
+            probeStarted = true;
+            const signal = AbortSignal.any(init?.signal ? [init.signal, releaseFetch.signal] : [releaseFetch.signal]);
+            signal.throwIfAborted();
+            return new Promise<Response>((_, reject) => {
+                signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+            });
+        });
+        const use = vi.fn(async () => 'connected');
+        let outcome: unknown;
+        const pending = withAccountInstallationCapability({
+            credentials, homeId: HOME, machineId: 'machine-1', assertCurrent: () => {}, signal: controller.signal,
+            resolveHomeTarget: () => resolveHomeTarget({ input: { kind: 'saved_profile', profileRef: HOME },
+                readSavedProfile: async () => ({ id: HOME, serverUrl: address, webappUrl: address }) }),
+        }, use).then(value => { outcome = value; }, (error: unknown) => { outcome = error; });
+        try {
+            await vi.waitFor(() => expect(probeStarted).toBe(true));
+            controller.abort();
+            await vi.waitFor(() => expect(outcome).toMatchObject({ name: 'AbortError' }));
+            expect(machine.signedPaths()).toEqual([]);
+            expect(use).not.toHaveBeenCalled();
+        } finally {
+            releaseFetch.abort();
+            await pending;
+            restoreFetch();
         }
     });
 
