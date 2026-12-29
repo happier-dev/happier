@@ -242,6 +242,10 @@ export type VoiceConnectionMediaHost = Readonly<{
             onOpen(input: Readonly<{
                 sendJson(value: VoiceRealtimeJsonValue): Promise<void>;
             }>): void | Promise<void>;
+            /** Observe an inbound control as the host consumes it. */
+            onReceived?(event: VoiceRealtimeJsonValue): void;
+            /** Observe an accepted ordinary send, excluding controls sent by onOpen. */
+            onSent?(event: VoiceRealtimeJsonValue): void;
         }>;
     }>): VoiceRealtimeConnection;
     createPcmConnection(input: Readonly<{

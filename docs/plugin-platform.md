@@ -12335,6 +12335,15 @@ not change read results or failure semantics.
 
 Conversation provider declarations remain discoverable before their executable modules load. Saved selection stays descriptor-only; Start admits executable demand and retains the attempt's provider through preparation, cancellation and recovery; a deliberate provider change during a stoppable attempt also demands its handoff target. An admitted provider Settings Action holds the same executable demand until it completes or is cancelled, allowing provisioning before the first call. Its declared control remains visible before runtime activation. Generated first-party Voice entries import only a demanded provider; its import settles before the existing synchronous public `activate(api)` registration transaction. The lifecycle owner remains mounted after its first activation to handle media cleanup and Account retirement. Speech model catalogs acquire only for presented setup/settings/read-aloud controls or an active speech operation, through the shared catalog owner. This describes 0.3 development source; live web, Hermes and desktop replay remains separate validation.
 
+The negotiated WebRTC media host accepts optional `control.onReceived` and
+`control.onSent` callbacks in 0.3 development. They observe consumed inbound
+controls and successful ordinary sends. Initialization controls sent by `onOpen`
+are excluded from `onSent`, so replay cannot capture its own history. The caller
+returns the connection the host created. These in-process callbacks do not alter
+any wire epoch, persisted shape, or credential authority. The bundled OpenAI
+provider and App use them together. Providers that omit them retain existing
+send and receive behavior.
+
 Realtime Voice runtimes may implement optional `playHostText({text, signal})`
 from `@happier-dev/plugin-sdk/voice/client`. This plays the host's exact prepared
 Action summary; it must return `completed` only for that utterance's natural

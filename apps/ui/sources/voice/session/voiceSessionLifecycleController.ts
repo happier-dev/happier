@@ -1539,7 +1539,9 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
             if (disposed || providerId === configuredProviderId) return;
             cancelPendingStart();
             retirementFailure = null;
-            suppressedTerminalFailureAdapterId = null;
+            if (canDismissVoiceSessionFailedAttempt(publishedSnapshot)) {
+                suppressedTerminalFailureAdapterId = publishedSnapshot.adapterId;
+            }
             recoveryBinding = null;
             configuredProviderId = providerId;
             if (publishedSnapshot.adapterId !== providerId) {

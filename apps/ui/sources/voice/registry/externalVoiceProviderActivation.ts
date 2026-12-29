@@ -3,6 +3,7 @@ import type {
   BundledRealtimeProviderRuntimeHost,
 } from './bundledConversationRuntimeContract';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { readVoiceSpokenReplies } from '@/voice/settings/spokenReplies';
 import { projectDeclaredVoiceAgentIdentity, projectDeclaredVoiceSurfaceCapabilities } from './voiceProviderSurfaceCapabilities';
 import { buildQualifiedPluginContributionKey, createPluginContributionIdentity, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -569,6 +570,7 @@ export function createExternalProtocol(
     sessionMetadata: ReturnType<typeof readVoiceTargetOwnerPart>['metadata'];
     voiceHomeServerId: string | null;
     voiceHomeScope: ServerAccountScope | null;
+    accountOperations?: VoiceAccountOperationService;
     isCurrent(): boolean;
   }>>();
   const providerConversationFactory = supportsProviderConversation
@@ -659,7 +661,7 @@ export function createExternalProtocol(
     },
     async prepare(prepareInput) {
       const capturedSnapshot = providerConfigByAttemptId.get(prepareInput.attemptId);
-      providerConfigByAttemptId.delete(prepareInput.attemptId);
+      if (prepareInput.reason === 'initial') providerConfigByAttemptId.delete(prepareInput.attemptId);
       const read = capturedSnapshot
         ? { kind: 'ready' as const, snapshot: capturedSnapshot }
         : await readProviderConfig(prepareInput.request, prepareInput.signal);
@@ -730,6 +732,7 @@ export function createExternalProtocol(
           );
           if (!snapshot.isCurrent()) return { kind: 'declined' as const, code: 'voice_account_operation_cancelled' };
           const voiceHomeScope = snapshot.voiceHomeScope;
+          let accountOperations = snapshot.accountOperations;
           const prepared = await leaf.prepare(Object.freeze({
             ...prepareInput,
             platform,
@@ -739,11 +742,22 @@ export function createExternalProtocol(
               declaration,
               phase: 'prepare',
               ...(createInvocationAccountOperations ? {
-                createMediated: () => createInvocationAccountOperations(
-                  signal,
-                  conversationSessionId,
-                  'prepare',
-                ),
+                // Retain the host's source admission with a reusable preparation.
+                // Each provider callback still gets an invocation-scoped capability.
+                createMediated: () => Object.freeze<VoiceAccountOperationService>({
+                  async request(request) {
+                    const lifetime = mergeAbortSignals([signal, request.signal]);
+                    try {
+                      lifetime.signal.throwIfAborted();
+                      accountOperations ??= createInvocationAccountOperations(
+                        prepareInput.signal, conversationSessionId, 'prepare',
+                      );
+                      return await accountOperations.request({ ...request, signal: lifetime.signal });
+                    } finally {
+                      lifetime.dispose();
+                    }
+                  },
+                }),
               } : {}),
               raw: createInvocationRawCredentials?.('prepare', signal) ?? null,
             }),
@@ -764,7 +778,9 @@ export function createExternalProtocol(
           if (prepared.kind === 'prepared') {
             const metadata = prepared.session.safeMetadata;
             if (metadata && isProviderConfigRecord(metadata) && metadata.reuseProviderConfigOnReconnect === true) {
-              providerConfigByAttemptId.set(prepareInput.attemptId, snapshot);
+              providerConfigByAttemptId.set(prepareInput.attemptId, accountOperations ? { ...snapshot, accountOperations } : snapshot);
+            } else {
+              providerConfigByAttemptId.delete(prepareInput.attemptId);
             }
           }
           const preparedInstructionsFor = declaration.execution?.kind !== 'experimental_agent_session_realtime'

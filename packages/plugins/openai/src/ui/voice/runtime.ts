@@ -15,7 +15,7 @@ import {
   createOpenAiHostTextPlayback,
   resizeImageMark,
 } from '@happier-dev/plugin-sdk/voice/client';
-import { HAPPIER_HOSTED_VOICE_IDENTITY, OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1 } from '@happier-dev/plugin-sdk/voice';
+import { HAPPIER_HOSTED_VOICE_IDENTITY, OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1, type VoiceAccountOperationService } from '@happier-dev/plugin-sdk/voice';
 
 import { OpenAiRealtimeSettingsV1Schema } from '../../protocol/voice/settings.js';
 import { OPENAI_VOICE_PROVIDER_CONTRIBUTION_ID } from '../../constants.js';
@@ -55,8 +55,9 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
     sessionSettings: ReturnType<typeof createOpenAiRealtimeSessionSettings>;
   }>;
   type HostedAdmission = Extract<Awaited<ReturnType<VoiceHostedConversationService['start']>>, { allowed: true }>;
+  type OfficialAdmission = Readonly<{ kind: 'official'; auth: VoiceClientAuthArtifact; audience: string }>;
   type Admission = Readonly<
-    | { kind: 'official'; auth: VoiceClientAuthArtifact }
+    | OfficialAdmission
     | { kind: 'custom'; bearer: string; pcm: PcmAdmission; imageDestination: string | null }
     | { kind: 'hosted'; auth: VoiceClientAuthArtifact; pcm: PcmAdmission; hostedConversation: VoiceHostedConversationService;
       identity: { providerSessionId: string | null } } & Pick<HostedAdmission, 'reservedSeconds' | 'deadlineCause'>
@@ -88,6 +89,17 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
   let hostedHostText: ReturnType<typeof createOpenAiHostTextPlayback> | null = null;
   let nextPreparationId = 0;
   const credentialOperations = createOpenAiRealtimeCredentialOperations();
+  const mintOfficialAdmission = async (
+    accountOperations: VoiceAccountOperationService | null,
+    audience: string,
+    signal: AbortSignal,
+  ): Promise<OfficialAdmission> => {
+    if (!accountOperations) {
+      throw Object.assign(new Error('credential_unavailable'), { code: 'credential_unavailable' });
+    }
+    const auth = await credentialOperations.mintClientAuthWithAccountOperations({ accountOperations, audience, signal });
+    return { kind: 'official', auth, audience };
+  };
   const hasExpired = (admission: Admission) => admission.kind !== 'custom'
     && admission.auth.expiresAtMs <= Date.now() + (admission.kind === 'official' ? OPENAI_CLIENT_AUTH_EXPIRY_SAFETY_WINDOW_MS : 0);
   // A Hosted lease ends at its signed deadline; its cause names why (for example the final credit).
@@ -148,7 +160,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
         if (
           !admitted
           || reason === 'auth_refresh'
-          || hasExpired(admitted.admission)
+          || (admitted.admission.kind !== 'official' && hasExpired(admitted.admission))
         ) {
           if (admitted?.admission.kind === 'hosted') {
             preparedAuthByAttemptId.set(attemptId, { ...admitted, availableForConnection: false });
@@ -157,8 +169,23 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
           }
           return { kind: 'declined', code: admitted && hasExpired(admitted.admission) ? expiredCode(admitted.admission) : 'voice_auth_expired' };
         }
+        let admission = admitted.admission;
+        if (admission.kind === 'official' && hasExpired(admission)) {
+          try {
+            admission = await mintOfficialAdmission(credentials.mediated, admission.audience, signal);
+          } catch (error) {
+            if (signal.aborted) return { kind: 'aborted' };
+            const code = record(error)?.code;
+            if (code === 'voice_account_operation_cancelled' || code === 'credential_unavailable'
+              || code === 'voice_account_operation_unauthorized') return { kind: 'declined', code };
+            throw error;
+          }
+          if (signal.aborted) return { kind: 'aborted' };
+          if (hasExpired(admission)) return { kind: 'declined', code: expiredCode(admission) };
+        }
         const reconnectPreparation = Object.freeze({
           ...admitted,
+          admission,
           preparationId: ++nextPreparationId,
           availableForConnection: true,
           greetOnOpen: false,
@@ -223,13 +250,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
             ? `${connection.model.name} · ${connection.model.connectionName}` : null,
           pcm: { endpoint: endpoint.href, platform, sessionSettings: createOpenAiRealtimeSessionSettings(sessionSettings) } };
       } else {
-        if (!credentials.mediated) {
-          throw Object.assign(new Error('credential_unavailable'), { code: 'credential_unavailable' });
-        }
-        const auth = await credentialOperations.mintClientAuthWithAccountOperations({
-          accountOperations: credentials.mediated, audience: JSON.stringify(sessionSettings), signal,
-        });
-        preparedAdmission = { kind: 'official', auth };
+        preparedAdmission = await mintOfficialAdmission(credentials.mediated, JSON.stringify(sessionSettings), signal);
       }
       if (signal.aborted) return { kind: 'aborted' };
       if (hasExpired(preparedAdmission)) {
@@ -323,11 +344,32 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
       }));
       typedTurnsAnswerInText = activePreparedAuth.typedTurnsAnswerInText;
       answeringTypedTurn = false;
+      const { completedTurns } = activePreparedAuth;
+      if (!completedTurns) throw new Error('voice_webrtc_preparation_invalid');
+      const earlierTurns = activePreparedAuth.replayEarlierTurns ? completedTurns.slice() : [];
+      const rememberControl = (frame: Record<string, unknown> | null) => {
+        if (frame?.type === 'conversation.item.truncated' && typeof frame.item_id === 'string') {
+          const index = completedTurns.findIndex(turn => turn.audioItemId === frame.item_id);
+          const turn = completedTurns[index];
+          if (turn) {
+            const heardText = admission.kind === 'hosted' && typeof frame.transcript === 'string' ? frame.transcript : '';
+            if (heardText) completedTurns[index] = { ...turn, text: heardText };
+            else completedTurns.splice(index, 1);
+          }
+        }
+        if (admission.kind === 'official' && frame?.type === 'response.done') {
+          appendCompletedOpenAiResponse(completedTurns, record(frame.response));
+        }
+        const turn = readCompletedTurn(frame, admission.kind !== 'official');
+        if (turn) completedTurns.push(turn);
+      };
+      const rememberTypedTurn = (event: VoiceRealtimeJsonValue) => {
+        // Only a typed turn the transport accepted becomes earlier dialogue.
+        const typed = readTypedUserTurn(event);
+        if (typed) completedTurns.push({ role: 'user', text: typed });
+      };
       if (admission.kind !== 'official') {
         const { pcm } = admission;
-        const { completedTurns } = activePreparedAuth;
-        if (!completedTurns) throw new Error('voice_webrtc_preparation_invalid');
-        const earlierTurns = activePreparedAuth.replayEarlierTurns ? completedTurns.slice() : [];
         let output: PcmMedia | null = null;
         let hostedImageInput = false;
         const driver = createOpenAiPcmDriver({
@@ -368,17 +410,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
                     if (declaration?.happier_exact_speech === true
                       && (pcm.sessionSettings.output_modalities?.includes('audio') ?? true)) hostedHostText = hostText;
                   }
-                  if (frame?.type === 'conversation.item.truncated' && typeof frame.item_id === 'string') {
-                    const index = completedTurns.findIndex(turn => turn.audioItemId === frame.item_id);
-                    const turn = completedTurns[index];
-                    if (turn) {
-                      const heardText = admission.kind === 'hosted' && typeof frame.transcript === 'string' ? frame.transcript : '';
-                      if (heardText) completedTurns[index] = { ...turn, text: heardText };
-                      else completedTurns.splice(index, 1);
-                    }
-                  }
-                  const turn = readCompletedTurn(event);
-                  if (turn) completedTurns.push(turn);
+                  rememberControl(frame);
                   hostText.observe(event);
                   handlers.onControl(event);
                 },
@@ -404,9 +436,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
             },
             async sendControl(event) {
               await driver.sendControl(event);
-              // Only a typed turn the transport accepted becomes earlier dialogue.
-              const typed = readTypedUserTurn(event);
-              if (typed) completedTurns.push({ role: 'user', text: typed });
+              rememberTypedTurn(event);
             },
             async close(reason) { hostText.cancel(); await driver.close(reason); },
           },
@@ -432,8 +462,11 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
         }),
         control: {
           label: 'oai-events',
+          onReceived: event => rememberControl(record(event)),
+          onSent: rememberTypedTurn,
           async onOpen({ sendJson }) {
             await sendJson(sessionUpdate);
+            for (const turn of earlierTurns) await sendJson(encodeTurnItem(turn));
             if (activePreparedAuth.greetOnOpen) {
               onSyntheticResponseRequested?.();
               await sendJson(encodeOpenAiRealtimeClientEvent({ type: 'response.create' }));
@@ -526,16 +559,36 @@ function encodeTurnItem({ role, text }: CompletedTurn): VoiceRealtimeJsonValue {
   });
 }
 
-function readCompletedTurn(event: unknown): CompletedTurn | null {
-  const value = record(event);
-  if (value?.type === 'response.output_text.done') {
+function appendCompletedOpenAiResponse(turns: CompletedTurn[], response: Record<string, unknown> | null): void {
+  // OpenAI emits part-level done events even when a response is cancelled.
+  if (response?.status !== 'completed' || !Array.isArray(response.output)) return;
+  for (const value of response.output) {
+    const item = record(value);
+    if (item?.type !== 'message' || item.role !== 'assistant' || !Array.isArray(item.content)) continue;
+    let text = '';
+    let audioItemId: string | undefined;
+    for (const value of item.content) {
+      const part = record(value);
+      if (part?.type === 'output_text' && typeof part.text === 'string') text += part.text;
+      if ((part?.type === 'output_audio' || part?.type === 'audio') && typeof part.transcript === 'string') {
+        text += part.transcript;
+        if (typeof item.id === 'string') audioItemId = item.id;
+      }
+    }
+    text = text.trim();
+    if (text) turns.push({ role: 'assistant', text, ...(audioItemId ? { audioItemId } : {}) });
+  }
+}
+
+function readCompletedTurn(value: Record<string, unknown> | null, includeAssistant: boolean): CompletedTurn | null {
+  if (includeAssistant && value?.type === 'response.output_text.done') {
     const text = typeof value.text === 'string' ? value.text.trim() : '';
     return text ? { role: 'assistant', text } : null;
   }
   const text = typeof value?.transcript === 'string' ? value.transcript.trim() : '';
   if (!text) return null;
   if (value?.type === 'conversation.item.input_audio_transcription.completed') return { role: 'user', text };
-  if (value?.type === 'response.output_audio_transcript.done') {
+  if (includeAssistant && value?.type === 'response.output_audio_transcript.done') {
     return { role: 'assistant', text, ...(typeof value.item_id === 'string' ? { audioItemId: value.item_id } : {}) };
   }
   return null;

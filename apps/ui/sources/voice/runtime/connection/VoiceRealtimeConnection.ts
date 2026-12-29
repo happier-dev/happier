@@ -2,6 +2,7 @@ import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValu
 import { isHostedVoiceConversationStopCause } from '@happier-dev/protocol/voice/hostedVoice';
 import type { VoiceRealtimeJsonValue } from '@happier-dev/protocol/voice/realtime/events';
 import type {
+  VoiceConnectionMediaHost,
   VoiceRealtimeConnection,
   VoiceSdkHandleConnectionDriver,
   VoiceOutputFocusApplication,
@@ -36,22 +37,7 @@ export type VoiceConnectionDriver = Readonly<{
   close(reason: VoiceConnectionCloseReason): Promise<void>;
 }>;
 
-export type VoiceNegotiatedWebRtcInput = Readonly<{
-  signaling: Readonly<{
-    exchangeOffer(input: Readonly<{
-      offerSdp: string;
-      signal: AbortSignal;
-    }>): Promise<Readonly<{
-      answerSdp: string;
-    }>>;
-  }>;
-  control: Readonly<{
-    label: string;
-    onOpen(input: Readonly<{
-      sendJson(value: VoiceRealtimeJsonValue): Promise<void>;
-    }>): void | Promise<void>;
-  }>;
-}>;
+export type VoiceNegotiatedWebRtcInput = Parameters<VoiceConnectionMediaHost['createWebRtcConnection']>[0];
 
 export type VoiceHostNegotiatedWebRtcInput = VoiceNegotiatedWebRtcInput & Readonly<{
   micStream: MediaStream;
@@ -995,8 +981,14 @@ export function createWebRtcConnection(input: Readonly<{
     },
     async sendControl(event: VoiceRealtimeJsonValue): Promise<void> {
       await enqueueSend(event, false);
+      input.control.onSent?.(event);
     },
-    controlEvents: controlQueue.events,
+    controlEvents: input.control.onReceived ? async function* (signal) {
+      for await (const event of controlQueue.events(signal)) {
+        input.control.onReceived?.(event);
+        yield event;
+      }
+    } : controlQueue.events,
     transportEvents: transportQueue.events,
     close,
     state: () => currentState,
