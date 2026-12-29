@@ -1273,11 +1273,12 @@ export function createSep3415EventObserverManager(
             let pollCompleted = false;
             try {
               await loadPosition();
+              const requestedCursor = lastCursor;
               const result = await transport.pollEvents(
                 {
                   name: spec.eventName,
                   ...(spec.input ? { arguments: spec.input } : {}),
-                  cursor: lastCursor,
+                  cursor: requestedCursor,
                   ...(spec.pollLimit !== undefined ? { maxEvents: spec.pollLimit } : {}),
                 },
                 signal,
@@ -1328,6 +1329,7 @@ export function createSep3415EventObserverManager(
               }
 
               const nextDelayMs = batchCheckpointSafe && result.hasMore
+                && (result.events.length > 0 || lastCursor !== requestedCursor)
                 ? 0
                 : (typeof result.nextPollMs === 'number' && Number.isFinite(result.nextPollMs) && result.nextPollMs >= 0
                     ? result.nextPollMs

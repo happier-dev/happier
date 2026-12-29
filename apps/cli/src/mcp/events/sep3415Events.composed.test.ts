@@ -2234,6 +2234,43 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
+  it('waits for the peer after empty backlogged pages that cannot advance the cursor', async () => {
+    const pollCursors: Array<string | null | undefined> = [];
+    const pair = await createStubSep3415McpPair({
+      listEvents: () => [{ name: 'stock.changed', delivery: ['poll'] }],
+      pollEvents({ cursor }) {
+        pollCursors.push(cursor);
+        if (pollCursors.length <= 2) return { events: [], cursor, hasMore: true, nextPollMs: 10_000 };
+        if (pollCursors.length === 3) return { events: [], cursor: 'advanced', hasMore: true, nextPollMs: 10_000 };
+        return { events: [], cursor, hasMore: false, nextPollMs: 10_000 };
+      },
+    });
+    const checkpointStore = createInMemoryCheckpointStore();
+    await checkpointStore.saveCursor('stock', 'stalled');
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => createMcpClientSep3415Transport(pair.client),
+      checkpointStore,
+      admitOccurrence: async () => ({ kind: 'checkpointSafe' }),
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await manager.reconcileSubscriptions([
+        { subscriptionId: 'stock', serverId: 'warehouse', eventName: 'stock.changed', mode: 'poll', enabled: true },
+      ]);
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(pollCursors).toEqual(['stalled']);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(pollCursors).toEqual(['stalled', 'stalled']);
+      await vi.advanceTimersByTimeAsync(2);
+      expect(pollCursors).toEqual(['stalled', 'stalled', 'stalled', 'advanced']);
+      expect(checkpointStore.cursors.get('stock')).toBe('advanced');
+    } finally {
+      await manager.dispose();
+      await pair.close();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([true, false])('MCP-C1/R4: wires SEP-3415 discovery and checkpoint settlement with a configured admission callback: %s', async (withAdmission) => {
     const subscribeRequests: unknown[] = [];
     const server = new Server(
@@ -2619,7 +2656,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       onStreamRequest: ({ cursor }, requestId) => firstStream.resolve({ cursor, requestId }),
       pollEvents({ name, cursor }) {
         pollCursors.push(cursor);
-        if (pollCursors.length === 2) return { events: [], cursor, hasMore: true };
+        if (pollCursors.length === 2) return { events: [], cursor, hasMore: true, nextPollMs: 1 };
         if (pollCursors.length === 3) return secondGap.promise;
         if (pollCursors.length > 3) return { events: [], cursor, hasMore: false, nextPollMs: 60_000 };
         return {
