@@ -10,6 +10,19 @@ import { fileURLToPath } from 'node:url';
 import { spawn } from 'node-pty';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import type { RuntimeTurnOperations } from '@happier-dev/agent-session-host/runtimeTurnOperations';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SessionAgentTerminalOpenResponseSchema } from '@happier-dev/protocol/terminal';
+
+import { runTerminalRemoteSessionModeLoop } from '@/agent/runtime/session/loop/runTerminalRemoteSessionModeLoop';
+import { createNativeAgentProviderAttachModeBinding } from '@/agent/runtime/session/terminal/providerCliAttachMode';
+import { captureAgentNativeLaunchAuthorityForHost, createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
+import { registerSessionAgentTerminalHandlers } from '@/rpc/handlers/sessionAgentTerminal';
+import { createProviderCliAttachSurface } from '@/session/attach/providerCliAttach';
+import { getAgentTerminalSessionManager } from '@/terminal/pty/agentTerminals';
+import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+
 import packageJson from '../../../package.json' with { type: 'json' };
 import { LEND_TERMINAL_PATH, LENT_TERMINAL_READY_PATH } from '@/daemon/controlTokenHeader';
 import { readEagerSourceModules } from '@/testkit/sourceModuleGraph';
@@ -240,3 +253,121 @@ it('loads almost nothing before a typed Agent start reaches the warm process', {
   // where this Home keeps its files, which release this is, and whether its service runs.
   expect((await readEagerSourceModules([entry])).get(entry)!.length).toBeLessThanOrEqual(30);
 });
+
+it.skipIf(process.platform === 'win32').each(['preparing', 'publishing', 'viewer closed', 'App gives back', 'App gives back during detach'] as const)(
+  'joins the next live terminal through a hand-over (%s)', async (phase) => {
+    const duringDetach = phase === 'App gives back during detach';
+    const appGivesBack = duringDetach || phase === 'App gives back';
+    const lifecycle = new AbortController();
+    const session = createMutableApiSessionClientFixture({
+      sessionId: `presenter-give-back-${phase}`, metadata: createTestMetadata({ path: cliRoot }),
+    });
+    const rpc = session.rpcHandlerManager;
+    const waiting = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const terminals = getAgentTerminalSessionManager();
+    if (phase === 'publishing' || duringDetach) {
+      // Hold the Home acknowledgement while the PTY is being attached or retired.
+      const update = session.updateAgentState.bind(session);
+      let wasAttached = false;
+      vi.spyOn(session, 'updateAgentState').mockImplementation(async updater => {
+        const next = updater(session.getAgentStateSnapshot());
+        const attached = next.localControl?.attached === true;
+        if (phase === 'publishing' ? attached : wasAttached && !attached) {
+          waiting.resolve();
+          await release.promise;
+        }
+        wasAttached = attached;
+        return update(() => next);
+      });
+    }
+    const unexpectedTurn = () => { throw new Error('Unexpected turn during terminal presentation'); };
+    let first = true;
+    const runtime: RuntimeTurnOperations = {
+      beginTurnLifecycle: unexpectedTurn, sendTurnPrompt: async () => unexpectedTurn(),
+      steerInFlightTurn: async () => unexpectedTurn(), waitForTurnCompletion: async () => unexpectedTurn(),
+      subscribeRuntimeEvents: () => () => {}, cancelTurn: async () => {},
+      readSessionIdentity: () => ({ sessionId: 'native-thread' }),
+      updateSessionRuntimeConfig: async () => {}, resetOrDisposeRuntime: async () => {},
+      async prepareTerminalPresentation() {
+        if (first && phase !== 'publishing' && !duringDetach) {
+          first = false;
+          waiting.resolve();
+          // The Agent's preparation can still be in flight when the App takes control.
+          await release.promise;
+        }
+        return { kind: 'provider_attach', metadata: {} };
+      },
+    };
+    const exec = createStablePluginExecService({
+      signal: lifecycle.signal, isOccurrenceCurrent: () => true,
+      resolveExecutable: async () => { throw new Error('The fixture provides a resolved executable'); },
+      resolvePath: async () => cliRoot,
+      requesterIdentity: { kind: 'isolated', separationRequired: false,
+        requester: { serverId: 'home', accountId: 'person', machineId: 'machine', installationId: 'installation' } },
+    });
+    const binding = createNativeAgentProviderAttachModeBinding({
+      runtime, session, startingMode: 'remote', agentId: 'codex', topology: 'shared', remoteWritable: true,
+      generationSignal: lifecycle.signal, workingDirectory: cliRoot,
+      readNativePresenterLaunchAuthority: () => captureAgentNativeLaunchAuthorityForHost(exec, 'terminal'),
+      attach: createProviderCliAttachSurface({
+        agentId: 'codex', resolveTarget: () => ({ ok: true, value: { nativeId: 'native-thread' } }),
+        createArgs: () => [],
+        resolveLaunchSpec: () => ({
+          source: 'managed', resolvedPath: process.execPath, command: process.execPath,
+          args: ['-e', 'process.stdin.once("data", data => { process.stdout.write("received " + data, () => process.exit(7)); })'],
+        }),
+      }),
+    });
+    const mode = binding.terminalRemoteModeLoop;
+    registerSessionAgentTerminalHandlers(rpc, { sessionId: session.sessionId, sessionRuntimeControls: mode });
+    const open = (viewerId: string, signal?: AbortSignal) =>
+      rpc.invokeLocal(SESSION_RPC_METHODS.SESSION_AGENT_TERMINAL_OPEN, { viewerId }, { signal });
+    const loop = runTerminalRemoteSessionModeLoop(mode);
+    try {
+      const window = new AbortController();
+      const firstOpen = open('superseded', window.signal);
+      if (duringDetach) {
+        await expect(firstOpen).resolves.toMatchObject({ ok: true });
+        await expect(rpc.invokeLocal('switch', { to: 'remote' })).resolves.toBe(true);
+      }
+      await waiting.promise;
+      const previous = terminals.list().find(row => row.sessionId === session.sessionId);
+      if (phase === 'viewer closed') {
+        let returned = false;
+        void firstOpen.then(() => { returned = true; });
+        window.abort();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(returned).toBe(true);
+      } else if (!duringDetach) {
+        await expect(rpc.invokeLocal('switch', { to: 'remote' })).resolves.toBe(true);
+      }
+      const giveBack = appGivesBack ? (async () => {
+        await expect(rpc.invokeLocal('switch', { to: 'local', includeRefusal: true })).resolves.toBe(true);
+        return open('give-back');
+      })() : open('give-back');
+      release.resolve();
+
+      const opened = SessionAgentTerminalOpenResponseSchema.parse(await giveBack);
+      if (!opened.ok) throw new Error(`${opened.code}: ${opened.message}`);
+      expect(opened.byteOffset).toBe(0);
+      if (phase === 'publishing') {
+        expect(previous?.terminalId).toBeDefined();
+        expect(opened.terminalId).not.toBe(previous?.terminalId);
+      }
+      await expect(rpc.invokeLocal(SESSION_RPC_METHODS.SESSION_AGENT_TERMINAL_INPUT, {
+        terminalId: opened.terminalId, viewerId: 'give-back', event: { t: 'text', text: 'one turn\n' },
+      })).resolves.toEqual({ ok: true });
+      await expect(terminals.waitForExit({ terminalId: opened.terminalId })).resolves
+        .toMatchObject({ kind: 'exited', exit: { exitCode: 7 } });
+      const read = terminals.readByteStream({ terminalId: opened.terminalId, byteOffset: opened.byteOffset });
+      if (!read.ok) throw new Error(read.code);
+      const output = read.frames.flatMap(frame => frame.t === 'bytes' ? [Buffer.from(frame.data, 'base64')] : []);
+      expect(Buffer.concat(output).toString()).toContain('received one turn');
+    } finally {
+      release.resolve();
+      lifecycle.abort();
+      await loop;
+      await binding.runtime.resetOrDisposeRuntime('session_closed');
+    }
+  });

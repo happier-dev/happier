@@ -7,6 +7,7 @@ import { createAgentRuntimeSwitchState } from '@/agent/runtime/mode/switching/cr
 import type { HostProviderCliAttachSurface, HostProviderCliAttachRequest } from '@/session/attach/providerCliAttach';
 import { logger } from '@/ui/logger';
 import { requireAgentNativeLaunchAuthorityForHost, type HostAgentNativeLaunchAuthority } from '@/plugins/runtime/invocation/services/exec';
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { SessionProviderCliAttachPrepareRequestV1Schema } from '@happier-dev/protocol/sessions/control/sessionProviderCliAttachPrepareV1';
 import type { SessionProviderCliAttachPrepareRequestV1, SessionProviderCliAttachPrepareResultV1 } from '@happier-dev/protocol';
@@ -111,6 +112,7 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
     }
     const lifecycleAbortController = new AbortController();
     let activeAttach: Promise<unknown> | null = null;
+    let terminalModeSignal: AbortSignal | undefined;
     const lifecycleSignal = AbortSignal.any([
         lifecycleAbortController.signal,
         ...(params.generationSignal ? [params.generationSignal] : []),
@@ -124,16 +126,18 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
     let requestLocalFromRemote: (() => void) | null = null;
     const beginLocalRestore = () => {
         if (pendingLocalRestore) return pendingLocalRestore;
-        let complete!: (value: HostTerminalSwitchResult) => void;
-        const promise = new Promise<HostTerminalSwitchResult>((resolve) => { complete = resolve; });
-        pendingLocalRestore = { promise, complete };
-        return pendingLocalRestore;
+        let settle!: (value: HostTerminalSwitchResult) => void;
+        const receipt = {
+            promise: new Promise<HostTerminalSwitchResult>(resolve => { settle = resolve; }),
+            complete(value: HostTerminalSwitchResult) {
+                if (pendingLocalRestore === receipt) pendingLocalRestore = null;
+                settle(value);
+            },
+        };
+        pendingLocalRestore = receipt;
+        return receipt;
     };
-    const completeLocalRestore = (value: HostTerminalSwitchResult) => {
-        pendingLocalRestore?.complete(value);
-        pendingLocalRestore = null;
-    };
-    lifecycleSignal.addEventListener('abort', () => completeLocalRestore(false), { once: true });
+    lifecycleSignal.addEventListener('abort', () => pendingLocalRestore?.complete(false), { once: true });
     const readLocalAttachmentId = () => externalClient?.attachmentInfo.attachmentId ?? params.readPresentationAttachmentId?.();
     const publishAttached = async (attached: boolean, expectedAttachmentId = readLocalAttachmentId()): Promise<void> => {
         if (!attached && expectedAttachmentId) {
@@ -371,12 +375,15 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
             openAgentTerminalPresentation: async (signal?: AbortSignal) => {
                 if (lifecycleSignal.aborted || signal?.aborted) return null;
                 const previous = findAgentTerminalPresentation(params.session.sessionId);
-                if (previous && !previous.ended && !pendingLocalRestore) {
+                if (terminalModeSignal?.aborted === false && previous && !previous.ended && !pendingLocalRestore) {
                     return { terminalId: previous.terminalId, fresh: false };
                 }
                 const receipt = beginLocalRestore();
                 requestLocalFromRemote?.();
-                const restored = await receipt.promise;
+                const restored = await raceWithAbort(receipt.promise, signal).catch(error => {
+                    if (signal?.aborted) return false;
+                    throw error;
+                });
                 if (typeof restored !== 'boolean') return restored;
                 if (!restored || signal?.aborted) return null;
                 const current = findAgentTerminalPresentation(params.session.sessionId);
@@ -391,6 +398,7 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
         async runTerminal() {
             let presentationAttachmentId = readLocalAttachmentId();
             const receipt = beginLocalRestore();
+            const completeLocalRestore = receipt.complete;
             activeAttach = receipt.promise;
             let attached = false;
             let checkRemoteHandoff: Extract<Awaited<ReturnType<typeof prepareTerminalPresentation>>, {
@@ -402,15 +410,22 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
                 localAbortController.signal,
             ]);
             const switchBinding = switching.register(async (request) => {
-                if (request.target === 'local') return attached ? true : await receipt.promise;
+                if (lifecycleSignal.aborted) return false;
+                const retiring = terminalModeSignal?.aborted !== false;
+                if (request.target === 'local') {
+                    if (retiring) return await beginLocalRestore().promise;
+                    return attached ? true : await receipt.promise;
+                }
                 if (request.target !== 'remote') return false;
-                // Admission may still be proving the external client. Join its
-                // binding before retiring custody, never ACK an empty snapshot.
-                await clientAdmission;
-                const refusal = await checkRemoteHandoff?.();
-                if (refusal) return { ok: false, ...refusal };
-                if (externalClient) await retireExternalClient();
-                completeLocalRestore(false);
+                if (!retiring) {
+                    // Admission may still be proving the external client. Join its
+                    // binding before retiring custody, never ACK an empty snapshot.
+                    await clientAdmission;
+                    const refusal = await checkRemoteHandoff?.();
+                    if (refusal) return { ok: false, ...refusal };
+                    if (externalClient) await retireExternalClient();
+                }
+                pendingLocalRestore?.complete(false);
                 localAbortController.abort();
                 return true;
             });
@@ -420,6 +435,7 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
                     ? requireAgentNativeLaunchAuthorityForHost(readPresenterAuthority(), 'terminal')
                     : requireAgentNativeLaunchAuthorityForHost(params.readNativeAttachLaunchAuthority?.());
                 signal = AbortSignal.any([signal, authority.signal]);
+                terminalModeSignal = signal;
                 await authority.admit(signal);
                 if (clientAdmission && !(await clientAdmission).ok) {
                     throw new Error('Restored native client admission did not complete');
@@ -513,9 +529,14 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
                 });
             } finally {
                 activeAttach = null;
+                terminalModeSignal = undefined;
+                // This pass may be retiring while the next restore is already queued.
                 completeLocalRestore(false);
-                switchBinding.unsubscribe();
-                await publishAttached(false, presentationAttachmentId);
+                try {
+                    await publishAttached(false, presentationAttachmentId);
+                } finally {
+                    switchBinding.unsubscribe();
+                }
             }
         },
         async runRemote() {
@@ -523,12 +544,9 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
                 signal: lifecycleSignal,
                 switching,
                 requestLocal: () => beginLocalRestore().promise,
-                ...(params.readNativePresenterLaunchAuthority
-                    ? { onLocalSwitchReady: (request: (() => void) | null) => { requestLocalFromRemote = request; } }
-                    : {}),
+                onLocalSwitchReady: request => { requestLocalFromRemote = request; },
             });
-            // A foreground viewer can already be waiting when remote mode
-            // begins. Consume the same local-restore receipt as Switch.
+            // Give-back can already be waiting when remote mode begins.
             if (pendingLocalRestore) requestLocalFromRemote?.();
             await publishAttached(false);
             return await disposition;
