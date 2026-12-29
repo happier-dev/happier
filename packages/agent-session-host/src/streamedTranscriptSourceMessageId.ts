@@ -10,16 +10,18 @@ export function readStoredStreamedTranscriptSegment(meta: unknown) {
   return parsed.success ? parsed.data : null;
 }
 
-/** Read an acknowledged, still-open writer checkpoint from a mode-decoded row. */
-export function readStreamedTranscriptCheckpoint(payload: unknown, row: Readonly<{
+type StoredStreamedTranscriptRow = Readonly<{
   localId?: string | null;
   sidechainId?: string | null;
   sourceCreatedAt?: number;
-}>): (StreamedTranscriptCheckpoint & Readonly<{ kind: 'assistant' | 'thinking' }>) | undefined {
+}>;
+
+/** Read the writer's text and lifecycle from a mode-decoded row. */
+export function readStoredStreamedTranscriptRow(payload: unknown, row: StoredStreamedTranscriptRow) {
   if (row.sidechainId || !row.localId || row.sourceCreatedAt === undefined || !payload || typeof payload !== 'object') return;
   const meta: unknown = Reflect.get(payload, 'meta');
   const segment = readStoredStreamedTranscriptSegment(meta);
-  if (!segment || segment.segmentState !== 'streaming' || segment.segmentLocalId !== row.localId) return;
+  if (!segment || segment.segmentLocalId !== row.localId) return;
   const content: unknown = Reflect.get(payload, 'content');
   if (Reflect.get(payload, 'role') !== 'agent' || !content || typeof content !== 'object' || Reflect.get(content, 'type') !== 'acp') return;
   const data: unknown = Reflect.get(content, 'data');
@@ -29,7 +31,17 @@ export function readStreamedTranscriptCheckpoint(payload: unknown, row: Readonly
   const text: unknown = kind === 'assistant' && bodyType === 'message' ? Reflect.get(data, 'message')
     : kind === 'thinking' && bodyType === 'thinking' ? Reflect.get(data, 'text') : undefined;
   if (typeof text !== 'string') return;
-  return { kind, localId: row.localId, startedAtMs: row.sourceCreatedAt, text, textGeneration: segment.textGeneration ?? 0 };
+  return { kind, localId: row.localId, startedAtMs: row.sourceCreatedAt, text, textGeneration: segment.textGeneration ?? 0,
+    segmentState: segment.segmentState };
+}
+
+/** Read an acknowledged, still-open writer checkpoint from a mode-decoded row. */
+export function readStreamedTranscriptCheckpoint(payload: unknown, row: StoredStreamedTranscriptRow):
+    (StreamedTranscriptCheckpoint & Readonly<{ kind: 'assistant' | 'thinking' }>) | undefined {
+  const stored = readStoredStreamedTranscriptRow(payload, row);
+  if (!stored) return;
+  const { segmentState, ...checkpoint } = stored;
+  if (segmentState === 'streaming') return checkpoint;
 }
 
 /** This answer was cut off and has no native message id: its host died, or the Agent named it neither then nor after a Stop. */

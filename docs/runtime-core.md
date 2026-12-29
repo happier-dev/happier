@@ -1462,6 +1462,11 @@ A replay can recover the same answer by its vendor message ID after a publisher
 restart. An input without an attributed answer settles without a reply result.
 The CLI, Session-to-Session requests, and Workflow steps share that outcome.
 
+When Home takes up a running Cursor Cloud turn, it restores open transcript
+rows from the shared writer's checkpoints. Cursor uses the already committed
+text and tools to skip replayed events and trim a cumulative final result.
+The shared transcript projector continues to close text rows at tool calls.
+
 When a Cursor Cloud run ends, Home uses the same run-usage reader as the
 computer host and sends available token counts to Session usage ingest for
 its turn. The reply and ready state are published independently of the read.

@@ -1,5 +1,5 @@
 import { loadCommittedTranscriptLocalIdBaseline } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
-import { readStreamedTranscriptCheckpoint } from '@happier-dev/agent-session-host/streamedTranscriptSourceMessageId';
+import { readStoredStreamedTranscriptRow } from '@happier-dev/agent-session-host/streamedTranscriptSourceMessageId';
 import type { RuntimeTranscriptProjectionSession, TranscriptMessageCommitResult } from '@happier-dev/agent-session-host/runtimeTranscriptCommit';
 import {
     assertCommittedTranscriptAdmission,
@@ -162,7 +162,7 @@ export function createHomeCloudTranscriptPort(params: Readonly<{
     };
 }
 
-/** A new publisher can resume the same writer rows while the retained turn is still open. */
+/** Recover writer rows and committed tools from the exact retained turn. */
 export async function readHomeCloudTranscriptCheckpoints(
     publisher: HomeSessionPublisherAuthority,
     turnId: string,
@@ -178,18 +178,33 @@ export async function readHomeCloudTranscriptCheckpoints(
             where: { sessionId_turnId: { sessionId, turnId } },
             select: { startedAt: true },
         });
-        if (!turn) return [];
+        const open: Partial<Record<'assistant' | 'thinking', Omit<NonNullable<ReturnType<typeof readStoredStreamedTranscriptRow>>, 'segmentState'>>> = {};
+        const closed = { assistant: [] as string[], thinking: [] as string[] };
+        const tools = new Map<string, 'running' | 'completed'>();
+        if (!turn) return { open, closed, tools };
         const rows = await tx.sessionMessage.findMany({
-            where: { sessionId, sidechainId: null, messageRole: 'agent', sourceCreatedAt: { gte: new Date(Number(turn.startedAt)) } },
+            where: { sessionId, sidechainId: null, messageRole: { in: ['agent', 'event'] }, sourceCreatedAt: { gte: new Date(Number(turn.startedAt)) } },
             select: { localId: true, sourceCreatedAt: true, content: true, contentBytes: true },
-            orderBy: { seq: 'desc' },
+            orderBy: { seq: 'asc' },
         });
-        return rows.flatMap(row => {
+        for (const row of rows) {
             const content = decodeSessionMessageContentFromStorage(row);
-            if (content.t !== 'plain' || !isRecord(content.v) || !isRecord(content.v.meta) || content.v.meta.runtimeTurnId !== turnId) return [];
-            const checkpoint = readStreamedTranscriptCheckpoint(content.v, { ...row, sourceCreatedAt: row.sourceCreatedAt?.getTime() });
-            return checkpoint ? [checkpoint] : [];
-        });
+            if (content.t !== 'plain' || !isRecord(content.v) || !isRecord(content.v.meta) || content.v.meta.runtimeTurnId !== turnId) continue;
+            const stored = readStoredStreamedTranscriptRow(content.v, { ...row, sourceCreatedAt: row.sourceCreatedAt?.getTime() });
+            if (stored) {
+                const { segmentState, ...checkpoint } = stored;
+                if (segmentState === 'streaming') open[checkpoint.kind] = checkpoint;
+                if (segmentState === 'complete') closed[checkpoint.kind].push(checkpoint.text);
+                continue;
+            }
+            const { content: envelope, meta } = content.v;
+            if (!isRecord(envelope) || envelope.type !== 'acp' || !isRecord(envelope.data)) continue;
+            const { type, callId } = envelope.data;
+            if (type !== meta.runtimeEventKind || typeof callId !== 'string') continue;
+            if (type === 'tool-result') tools.set(callId, 'completed');
+            if (type === 'tool-call' && !tools.has(callId)) tools.set(callId, 'running');
+        }
+        return { open, closed, tools };
     }, { signal, transactionClass: 'home-cloud-transcript-checkpoints' });
 }
 

@@ -283,9 +283,12 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
   function followTool(run: Run, payload: Record<string, unknown>) {
     const { callId, name, status, args, result } = payload;
     if (typeof callId !== 'string' || callId.trim() === '' || typeof name !== 'string' || name.trim() === ''
-      || (status !== 'running' && status !== 'completed') || run.tools.get(callId) === 'completed') return;
-    const scope = { turnId: run.turnId, agentTurnId: run.id, toolCallId: `${run.id}:${callId}` };
-    if (!run.tools.has(callId)) {
+      || (status !== 'running' && status !== 'completed')) return;
+    const toolCallId = `${run.id}:${callId}`;
+    const previous = run.tools.get(toolCallId);
+    if (previous === 'completed') return;
+    const scope = { turnId: run.turnId, agentTurnId: run.id, toolCallId };
+    if (!previous) {
       const input = AgentRuntimeJsonValueSchema.safeParse(args ?? {});
       if (!input.success) return;
       run.checkpointReplay = undefined;
@@ -296,7 +299,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
       const output = AgentRuntimeJsonValueSchema.safeParse(isRecord(result) ? result.success ?? result : result ?? null);
       if (output.success) emit({ kind: 'tool-result', output: output.data, ...scope });
     }
-    run.tools.set(callId, status);
+    run.tools.set(toolCallId, status);
   }
 
   function consumeCheckpointReplay(run: Run, channel: 'assistant' | 'reasoning', text: string): string {
@@ -456,8 +459,11 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
       if (signal.aborted) return;
       const observed = openRun(agentTurnId, turnId, providerId);
       if (transcriptCheckpoint) {
-        observed.text = transcriptCheckpoint.assistant ?? '';
-        observed.checkpointReplay = { ...transcriptCheckpoint };
+        const { assistant, closedAssistant = '', reasoning, tools = [] } = transcriptCheckpoint;
+        observed.text = closedAssistant + (assistant ?? '');
+        observed.replyStart = closedAssistant.length;
+        observed.checkpointReplay = { assistant: observed.text, reasoning };
+        for (const { callId, status } of tools) observed.tools.set(callId, status);
       }
       const observation = { stream: new AbortController(), lastReadTextLength: observed.text.length };
       latestRun = observed;

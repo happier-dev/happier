@@ -198,8 +198,7 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
                         takeUp({
                             ...turn,
                             ...(metadata.ownerEnvelope.v.runtime?.cloudStopAcceptedTurnId === turn.turnId ? { providerStopAccepted: true } : {}),
-                            ...(transcriptCheckpoint.assistant !== undefined || transcriptCheckpoint.reasoning !== undefined
-                                ? { transcriptCheckpoint } : {}),
+                            ...(transcriptCheckpoint ? { transcriptCheckpoint } : {}),
                         });
                         try {
                             await ended;

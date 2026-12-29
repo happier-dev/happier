@@ -1030,8 +1030,15 @@ export interface AgentSessionRuntime extends Disposable {
     turnId: string;
     agentTurnId: string;
     providerStopAccepted?: true;
-    /** Durable open text already held by the host. Deltas replaying this text must be skipped. */
-    transcriptCheckpoint?: Readonly<{ assistant?: string; reasoning?: string }>;
+    /** Durable foreground transcript already held by the host. Replayed text and tools must not open new rows. */
+    transcriptCheckpoint?: Readonly<{
+      /** Assistant text in the writer's still-open row. */
+      assistant?: string;
+      /** Assistant text in closed writer rows, in transcript order. */
+      closedAssistant?: string;
+      reasoning?: string;
+      tools?: readonly Readonly<{ callId: string; status: 'running' | 'completed' }>[];
+    }>;
   }>): void;
   /**
    * Set only when the vendor offers no live path: the interval its own documentation reads at.

@@ -174,21 +174,23 @@ export function createHomeCloudPublication(params: Readonly<{
             return {
                 confirmOpened: lifecycle.confirmSessionOpened,
                 async restoreTurnTranscript({ turnId, agentTurnId }: Readonly<{ turnId: string; agentTurnId: string }>) {
-                    const retained: { assistant?: string; reasoning?: string } = {};
-                    if (!params.checkpointDirectStreams) return retained;
-                    const rows = await readHomeCloudTranscriptCheckpoints(publisher, turnId, signal);
-                    for (const checkpoint of rows) {
+                    if (!params.checkpointDirectStreams) return;
+                    const { open, closed, tools } = await readHomeCloudTranscriptCheckpoints(publisher, turnId, signal);
+                    for (const checkpoint of Object.values(open)) {
                         const channel = checkpoint.kind === 'assistant' ? 'assistant' : 'reasoning';
-                        if (retained[channel] !== undefined) continue;
                         runtimeMessageDeltaBridge.restoreCheckpoint({
                             streamKey: buildForegroundStreamKey(turnId, channel),
                             sidechainId: null, foregroundTurnId: turnId,
                             kind: checkpoint.kind, checkpoint,
                             ...(channel === 'assistant' ? { streamMessageId: agentTurnId } : {}),
                         });
-                        retained[channel] = checkpoint.text;
                     }
-                    return retained;
+                    const assistant = open.assistant?.text;
+                    const closedAssistant = closed.assistant.join('');
+                    const reasoning = closed.thinking.join('') + (open.thinking?.text ?? '');
+                    if (assistant || closedAssistant || reasoning || tools.size) {
+                        return { assistant, closedAssistant, reasoning, tools: Array.from(tools, ([callId, status]) => ({ callId, status })) };
+                    }
                 },
                 async awaitTurnBegin(turnId: string, signal: AbortSignal) {
                     await turnBegins.waitUntilOffered(turnId, signal);
