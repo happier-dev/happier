@@ -174,8 +174,10 @@ describe('fleet Updates membership', () => {
     const disposeActions = await installRealActionExecutorModuleLoader();
     const network = await installSessionOpsNetworkBoundary();
     const request = buildMachineUpdateFactsRequest();
+    const { requests } = request;
+    if (!requests) throw new Error('Expected the Home update-facts requests');
     network.setRpcResponder(async () => ({ protocolVersion: 1, results: Object.fromEntries(
-      request.requests.map(({ id }) => [id, { ok: true, checkedAt: 1, data: { available: false, installed: false } }]),
+      requests.map(({ id }) => [id, { ok: true, checkedAt: 1, data: { available: false, installed: false } }]),
     ) }));
     const open = async (count: number) => {
       const homeId = `srv_fleet_apps_${count}`;
