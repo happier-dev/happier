@@ -57,6 +57,7 @@ const { AppPaneProvider } = await import('@/components/appShell/panes/AppPanePro
 const { ModalProvider, useModal } = await import('@/modal/ModalProvider');
 const { WorkflowEditorHostScreen } = await import('../screens/WorkflowEditorHostScreen');
 const { WorkflowEditorBody } = await import('../screens/WorkflowEditorBody');
+const { useWorkflowPressedStart } = await import('./useWorkflowPressedStart');
 const machineRpc = vi.hoisted(() => vi.fn());
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: machineRpc }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -89,7 +90,7 @@ afterEach(async () => {
 });
 
 describe('saved editor Start through the real front door and Account admission', () => {
-    it.each(['plain', 'e2ee', 'agent', 'shared'] as const)('admits the reviewed inline draft bound to a readable %s Artifact', async (fixture) => {
+    it.each(['plain', 'e2ee', 'agent', 'shared', 'pressed'] as const)('admits the reviewed inline draft bound to a readable %s Artifact', async (fixture) => {
         const mode = fixture === 'e2ee' ? 'e2ee' : 'plain';
         const savedDefinition = fixture === 'agent' || fixture === 'shared' ? WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [],
             defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
@@ -100,7 +101,8 @@ describe('saved editor Start through the real front door and Account admission',
                 } }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
                     modelSelection: { v: 1, ref: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'claude-haiku-4-5' }, updatedAt: 1791577000000 }, sessionConfigOptionOverrides: { v: 1 as const, updatedAt: 0, overrides: { reasoning_effort: { value: 'low', updatedAt: 0 } } } }, input: [], result: { kind: 'text' } }],
         }) : savedWaitDefinition;
-        const reviewedDefinition = { ...savedDefinition, blocks: [{ ...savedDefinition.blocks[0],
+        // A press beside its name has no draft: it starts what is saved.
+        const reviewedDefinition = fixture === 'pressed' ? savedDefinition : { ...savedDefinition, blocks: [{ ...savedDefinition.blocks[0],
             document: { text: 'Reviewed unsaved prompt', references: [], attachments: [] } }] };
         vi.stubGlobal('React', React);
         installShippedNativeFrameScheduler();
@@ -223,11 +225,14 @@ describe('saved editor Start through the real front door and Account admission',
         // Native/plugin catalog transport is unavailable; Run admission uses the current HTTP boundary above.
         machineRpc.mockResolvedValue({ error: 'method_not_found' });
         const machine = { ...external.machineProjection, access: external.machine.access };
-        storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: {} });
+        storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: {},
+            ...(fixture === 'pressed' ? { authoringMemory: { ...storage.getState().authoringMemory, recentMachinePaths: [{ machineId: 'machine-1', path: '/repo' }] } } : {}) });
         let modals: ReturnType<typeof useModal>['state']['modals'] = [];
+        let pressed!: ReturnType<typeof useWorkflowPressedStart>;
+        function PressedRow() { pressed = useWorkflowPressedStart(); return <>{pressed.startSheet}</>; }
         function ObserveModals() { modals = useModal().state.modals; return null; }
         const screen = await renderScreen(<ModalProvider><ObserveModals /><AppPaneProvider>
-            <WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} />
+            {fixture === 'pressed' ? <PressedRow /> : <WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} />}
         </AppPaneProvider></ModalProvider>, {
             createNodeMock: () => ({
                 getBoundingClientRect: () => ({ left: 600, top: 100, width: 160, height: 40 }),
@@ -239,15 +244,19 @@ describe('saved editor Start through the real front door and Account admission',
             }),
         });
         disposals.push(screen.unmount);
-        await vi.waitFor(() => expect(screen.root.findByType(WorkflowEditorBody).props.draftStore.get()).not.toBeNull());
-        await act(async () => {
-            const body = screen.root.findByType(WorkflowEditorBody);
-            body.props.onChange({ ...body.props.draftStore.get(), blocks: reviewedDefinition.blocks });
-            const onChangeProjectTarget = body.props.onChangeProjectTarget;
-            if (!onChangeProjectTarget) throw new Error('Missing workflow Project target handler');
-            onChangeProjectTarget({ machineId: 'machine-1', directory: '/repo' });
-        });
-        await screen.pressByTestIdAsync('workflow-editor-run-now');
+        if (fixture === 'pressed') {
+            await act(async () => { void pressed.start({ workflow: { kind: 'saved', definitionId } }); });
+        } else {
+            await vi.waitFor(() => expect(screen.root.findByType(WorkflowEditorBody).props.draftStore.get()).not.toBeNull());
+            await act(async () => {
+                const body = screen.root.findByType(WorkflowEditorBody);
+                body.props.onChange({ ...body.props.draftStore.get(), blocks: reviewedDefinition.blocks });
+                const onChangeProjectTarget = body.props.onChangeProjectTarget;
+                if (!onChangeProjectTarget) throw new Error('Missing workflow Project target handler');
+                onChangeProjectTarget({ machineId: 'machine-1', directory: '/repo' });
+            });
+            await screen.pressByTestIdAsync('workflow-editor-run-now');
+        }
         if (fixture === 'shared') {
             await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
             await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineRequester.fullSignIn', { machine: 'tester.local', retention: 'run' })));
@@ -269,7 +278,7 @@ describe('saved editor Start through the real front door and Account admission',
         })).toBe(true));
         expect(rpcFailure).toBeUndefined();
         expect(modals.filter(entry => entry.type === 'alert')).toEqual([]);
-        expect(router.spies.push).toHaveBeenCalled();
+        expect(router.spies.push).toHaveBeenCalledTimes(1);
         const expectedRequesterToken = fixture === 'shared' ? createOtherComputerSignInTokenForTests(accountId, machine.id) : token;
         expect(deliveredRequesterToken === expectedRequesterToken, 'The receiver must get the requesting Account’s expected sign-in').toBe(true);
         expect(submitted?.source).toMatchObject({ kind: 'inline', sourceArtifactId: definitionId, definition: reviewedDefinition });

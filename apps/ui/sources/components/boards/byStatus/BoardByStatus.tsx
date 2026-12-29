@@ -13,7 +13,7 @@ import { t } from '@/text';
 
 import { BoardCardActionButton, BoardCardBodyContent, BoardCardFacts, BoardCardMark, BoardCardStatus, shownBoardCardWord } from '../cards/BoardCardView';
 import type { BoardCard } from '../model/boardCards';
-import type { BoardCardAction } from '../model/boardCardOpenTarget';
+import type { BoardCardActionHandler } from '../model/boardCardOpenTarget';
 import type { BoardCanvasWidget, BoardCanvasWidgetRender } from '../canvas/BoardCanvas';
 
 const NO_WIDGETS: readonly BoardCanvasWidget[] = Object.freeze([]);
@@ -36,7 +36,7 @@ export const BoardByStatus = React.memo(function BoardByStatus(props: Readonly<{
     widgets?: readonly BoardCanvasWidget[];
     renderWidget?: BoardCanvasWidgetRender;
     onOpen: (card: BoardCard) => void;
-    onAction?: (card: BoardCard, action: BoardCardAction) => void;
+    onAction?: BoardCardActionHandler;
     stacked: boolean;
     /** Route focus returning from the opened item, supplied by the navigation owner. */
     active?: boolean;

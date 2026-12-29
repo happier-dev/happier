@@ -61,7 +61,7 @@ import type { ArtifactCallerAccessV1 } from '@happier-dev/protocol/artifacts/art
 import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowProjectTargetV1, WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
 import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
-import { endsWorkflowWithoutFolder, isWorkflowPoolProject, isWorkflowProjectTarget, readWorkflowAuthoringTarget, startsWorkflowWithoutFolder, toWorkflowTriggerProject, withWorkflowRunDirectory, type WorkflowAuthoringTarget, type WorkflowPoolProject } from '@/sync/domains/workflows/workflowProjectTarget';
+import { followWorkflowPlaceChoice, isWorkflowProjectTarget, readWorkflowAuthoringTarget, toWorkflowTriggerProject, withWorkflowRunDirectory, type WorkflowAuthoringTarget, type WorkflowPoolProject } from '@/sync/domains/workflows/workflowProjectTarget';
 import { resolveWorkspaceTargetForSession } from '@/sync/domains/session/resolveWorkspaceTargetForSession';
 
 import {
@@ -111,7 +111,7 @@ import {
 } from '../run/workflowRunAsTargets';
 import { useWorkflowDetachedRunSupport } from '../run/useWorkflowDetachedRunSupport';
 import { takeWorkflowRunPress } from '../run/workflowRunPress';
-import { resolveContextualWorkflowProjectTarget, resolveWorkflowProjectTargetOnMachine } from './resolveContextualWorkflowTarget';
+import { resolveUnrememberedWorkflowProject, resolveWorkflowProjectTargetOnMachine } from './resolveContextualWorkflowTarget';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1, isSuccessfulDeploymentReceiptEventV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { formatWorkflowIssueText } from '../editor/workflowIssueText';
 import { enrollWorkflowNativeTriggers, isPendingWorkflowNativeTrigger } from '../triggers/prepareWorkflowNativeTrigger';
@@ -1014,14 +1014,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         // Only a computer that is gone is followed by the place given to a trigger here.
         const triggerPlace = offeredTriggerPlaceRef.current && removedMachineId === undefined ? null : triggers.set?.project;
         offeredTriggerPlaceRef.current = true;
-        // A Pool is only its triggers' own place; the Workflow itself runs on one computer.
-        const contextual = (triggerPlace && !isWorkflowPoolProject(triggerPlace)
-            && (removedMachineId === undefined || triggerPlace.machineId !== removedMachineId) ? triggerPlace : null)
-            ?? (removedMachineId !== undefined ? null : resolveContextualWorkflowProjectTarget({
-                machines,
-                scope: accountLifetime?.isCurrent() ? activeAccountScope : null,
-                recentMachinePaths: recentMachinePaths ?? [],
-            }));
+        const contextual = resolveUnrememberedWorkflowProject({ triggerPlace, removedMachineId, machines,
+            scope: accountLifetime?.isCurrent() ? activeAccountScope : null, recentMachinePaths: recentMachinePaths ?? [] });
         // Nothing valid yet is not a reason to fabricate one; the control stays
         // visibly unresolved and Run now states that as its blocking reason.
         if (contextual === null) return;
@@ -1170,11 +1164,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const before = snapshotRef.current;
         if (before === null) return false;
         const after = { ...before, ...patch };
-        // The person chose where it works, so the definition no longer starts without a folder.
-        if (canEditDefinition && patch.projectTarget && endsWorkflowWithoutFolder(patch.projectTarget)
-            && startsWorkflowWithoutFolder(after.draft.defaults.conversation)) {
-            after.draft = setWorkflowDefaultField(after.draft, 'conversation', { kind: 'fresh' });
-        }
+        if (canEditDefinition && patch.projectTarget) after.draft = followWorkflowPlaceChoice(after.draft, patch.projectTarget);
         if (!resultSelected) after.draft = followLastWorkflowStep(before.draft, after.draft);
         if (!history.record(before, after, label, committed)) return false;
         snapshotRef.current = after;

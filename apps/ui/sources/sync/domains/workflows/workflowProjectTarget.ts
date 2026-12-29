@@ -1,6 +1,7 @@
 import type { WorkflowProjectTargetV1, WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, type WorkflowPoolPlacementV1, type WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { setWorkflowDefaultField } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import type { SessionProjectFilesSourceV1, SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { isResolvedSessionProjectFilesV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
@@ -8,6 +9,7 @@ import { classifyMachineWorkspaceCheckout, type MachineWorkspaceRefV1, type Mana
 
 import { resolveWorkspaceRefByScope } from '@/sync/domains/workspaces/workspaceRefs';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
+import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { normalizeWorkspaceRootPath } from '@/sync/domains/workspaces/workspaceScope';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 
@@ -82,6 +84,12 @@ export function readWorkflowAuthoringTarget<T extends WorkflowTriggerProjectV1 |
 /** Choosing a folder or another kind of computer ends the definition's "no folder"; another plain computer keeps it. */
 export function endsWorkflowWithoutFolder(project: WorkflowTriggerProjectV1): boolean {
     return project.directory !== WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 || project.sessionPlacement !== undefined;
+}
+
+/** The person chose where it works, so the definition no longer starts without a folder. */
+export function followWorkflowPlaceChoice(draft: WorkflowEditorDraft, project: WorkflowTriggerProjectV1): WorkflowEditorDraft {
+    return endsWorkflowWithoutFolder(project) && startsWorkflowWithoutFolder(draft.defaults.conversation)
+        ? setWorkflowDefaultField(draft, 'conversation', { kind: 'fresh' }) : draft;
 }
 
 /** A folder typed for a Run. A cloud computer that isn't made yet has no folder to choose. */

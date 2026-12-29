@@ -152,7 +152,7 @@ describe('Board body facts', () => {
         const runNow = screen.findHostByTestId('board-card:definition:run');
         expect(runNow).not.toBeNull();
         await act(async () => { runNow!.props.onPress(); });
-        expect(onAction).toHaveBeenLastCalledWith(workflow, 'run');
+        expect(onAction).toHaveBeenLastCalledWith(workflow, 'run', undefined);
         await screen.update(<BoardCardView card={{ ...workflow, availability: 'content_unavailable' }} onAction={onAction} />);
         expect(screen.findHostByTestId('board-card:definition:run')).toBeNull();
     });
@@ -177,7 +177,7 @@ describe('Board body facts', () => {
         const run = screen.findHostByTestId('board-card:definition:run');
         expect(run).not.toBeNull();
         await act(async () => run!.props.onPress());
-        expect(onAction).toHaveBeenCalledWith(workflow, 'run');
+        expect(onAction).toHaveBeenCalledWith(workflow, 'run', undefined);
     });
 
     it('keeps the unavailable Workflow explanation visible in Canvas without offering Run', async () => {

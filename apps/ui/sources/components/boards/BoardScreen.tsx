@@ -77,6 +77,8 @@ import { machinePageHref } from '@/components/settings/machines/collection/machi
 import { PopoverScope } from '@/components/ui/popover';
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
 import { openWorkflowToRun } from '@/components/workflows/run/workflowRunPress';
+import { useWorkflowPressedStart } from '@/components/workflows/run/useWorkflowPressedStart';
+import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { BoardTaskRefreshContext } from './model/useBoardTaskItems';
 
 /**
@@ -177,7 +179,9 @@ const MissingBoard = React.memo(function MissingBoard(props: Readonly<{ boardId:
 });
 
 type BoardCardOpener = Readonly<{
-    open: (card: BoardCard, action?: BoardCardAction) => void;
+    open: (card: BoardCard, action?: BoardCardAction, anchorRef?: React.RefObject<View | null>) => void | Promise<void>;
+    /** Run now's sheet, at the pressed card. */
+    startSheet: React.ReactNode;
     details: DetailsPaneContent | null;
     close: () => void;
 }>;
@@ -194,7 +198,8 @@ function useOpenBoardCard(): BoardCardOpener {
     const inPlace = useDetailsPaneAvailable();
     const [opened, setOpened] = React.useState<Readonly<{ focus: InboxItemFocus; inboxWork: boolean }> | null>(null);
     const close = React.useCallback(() => setOpened(null), []);
-    const open = React.useCallback((card: BoardCard, action?: BoardCardAction) => {
+    const { start, startSheet } = useWorkflowPressedStart();
+    const open = React.useCallback<BoardCardOpener['open']>((card, action, anchorRef) => {
         const target = resolveBoardCardOpenTarget(card, { inboxAvailable, action });
         if (!target) return;
         const focus = inPlace ? readBoardCardDetailFocus(target) : null;
@@ -224,6 +229,10 @@ function useOpenBoardCard(): BoardCardOpener {
                 router.push(createWorkflowRunRoute(id, serverId) as never);
                 return;
             case 'workflow':
+                // A built-in, plugin or repository Workflow is read by its own page, so that page starts it.
+                if (target.intent === 'run' && parseWorkflowDefinitionRefV1(id)?.kind === 'artifact') {
+                    return start({ workflow: { kind: 'saved', definitionId: id }, serverId, anchorRef });
+                }
                 if (target.intent === 'run') openWorkflowToRun(router, id, { serverId });
                 else router.push({ pathname: '/workflows/[id]', params: { id, serverId } } as never);
                 return;
@@ -233,13 +242,13 @@ function useOpenBoardCard(): BoardCardOpener {
                 router.push(machinePageHref({ door: 'rail', target: { machineId: id, serverId } }) as never);
                 return;
         }
-    }, [inPlace, inboxAvailable, router]);
+    }, [inPlace, inboxAvailable, router, start]);
     const details = React.useMemo<DetailsPaneContent | null>(() => opened === null ? null : {
         overPage: true,
         accessibilityLabel: t('ui.modalPane.details'),
         content: <InboxItemDetail focus={opened.focus} resolvedReceipt={opened.inboxWork} onClose={close} />,
     }, [close, opened]);
-    return React.useMemo(() => ({ open, details, close }), [close, details, open]);
+    return React.useMemo(() => ({ open, details, close, startSheet }), [close, details, open, startSheet]);
 }
 
 /**
@@ -248,9 +257,12 @@ function useOpenBoardCard(): BoardCardOpener {
  */
 const BoardCardDetailsHost = React.memo(function BoardCardDetailsHost(props: Readonly<{ opener: BoardCardOpener; children: React.ReactNode }>) {
     const { details, close } = props.opener;
-    return <DetailsPaneHost testID="board-card-details" details={details} onCloseDetails={close}
-        detailsPreferredWidthPx={ITEM_DETAILS_PREFERRED_WIDTH_PX}
-        main={props.children} />;
+    return <>
+        <DetailsPaneHost testID="board-card-details" details={details} onCloseDetails={close}
+            detailsPreferredWidthPx={ITEM_DETAILS_PREFERRED_WIDTH_PX}
+            main={props.children} />
+        {props.opener.startSheet}
+    </>;
 });
 
 /** Picked runs that no window has loaded are read once each, by the exact-run owner. */

@@ -95,7 +95,8 @@ import { useActiveHomeUnavailable } from '@/components/navigation/connectionStat
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { WorkflowCollectionSelection } from './WorkflowCollectionSelection';
 import { SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
-import { openWorkflowToRun } from '../run/workflowRunPress';
+import { readPressedStartAnchor, useWorkflowPressedStart } from '../run/useWorkflowPressedStart';
+import type { WorkflowPressedStartRequest } from '../run/WorkflowPressedStart';
 
 /**
  * The Collection's rows: saved and Account Workflows (one Library, Q7), shared and plugin workflows.
@@ -122,10 +123,13 @@ const BUILTIN_CARDS = { minCardWidth: WORKFLOW_CARD_MIN_WIDTH_PX } as const;
 
 type LibraryRowCommands = Readonly<{
     deleting: ReadonlySet<string>;
+    /** The row whose start sheet is being prepared. */
+    startingKey: string | null;
     focusRequest: Readonly<{ key: string }> | undefined;
     /** Opens the exact run the summary names as needing you, at its first actionable item. */
     openRun: (runId: string) => void;
-    run: (definitionId: string) => void;
+    /** Opens the start sheet at the pressed row's own control; the page stays. */
+    run: (rowKey: string, request: WorkflowPressedStartRequest) => void;
     exportJson: (definitionId: string) => void;
     copyTo: (definitionId: string, anchor?: ShareSheetAnchor) => void;
     copyToRepository: (definitionId: string, remove: () => void) => void;
@@ -282,7 +286,8 @@ export function WorkflowsLibraryHome(): React.ReactElement {
         openKey: null,
         onOpenChange: openDefinition,
     });
-    const commands = useLibraryRowCommands(library.deletedDefinitionId, workflowSections, libraryView.lifetime);
+    const { start, startSheet } = useWorkflowPressedStart();
+    const commands = useLibraryRowCommands(library.deletedDefinitionId, workflowSections, libraryView.lifetime, start);
     const { anatomy, pluginDetails } = useLibraryAnatomy(display.presentation, commands.openRun, display.lines, display.details);
     const groupOptions = <WorkflowsViewGroupBy groupBy={display.groupBy} onChange={display.setGroupBy} testIDPrefix="workflows-home:view:group" />;
     const newSectionOption = <WorkflowsViewNewSection onPress={workflowSections.create} testID="workflows-home:view:new-section" />;
@@ -520,6 +525,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
                     rows={ownedDefinitions} lifetime={libraryView.lifetime} /> : null}
                 </View>
                 {firstVisit ? null : accountEditor.popover}
+                {startSheet}
             </AccountWorkflowRowsContext.Provider>
         </LibraryRowCommandsContext.Provider>
     );
@@ -757,7 +763,7 @@ function useDefinitionRowActions(row: Exclude<LibraryRow, AccountWorkflowLibrary
         : readDefinitionToggle(accountRows?.setsByDefinition.get(row.definition.definitionId) ?? []);
     const unavailable = row.group !== 'fromPlugins' && row.definition.contentStatus === 'unavailable';
     return {
-        busy: commands?.deleting.has(row.key) === true
+        busy: commands?.deleting.has(row.key) === true || commands?.startingKey === row.key
             || toggle?.targets.some(target => accountRows?.editor.pending.has(target.automationId)) === true,
         secondaryActionAccessibilityLabel: t('workflows.destination.rowMenu.accessibility'),
         secondaryActions: [
@@ -783,12 +789,13 @@ function useDefinitionRowActions(row: Exclude<LibraryRow, AccountWorkflowLibrary
                 return;
             }
             if (commands === null) return;
+            const anchorRef = readPressedStartAnchor({ currentTarget: selection?.anchorRef?.current });
             if (row.group === 'fromPlugins') {
-                if (id === 'run') commands.run(row.plugin.workflow);
+                if (id === 'run') commands.run(row.key, { workflow: { kind: 'catalog', entry: row.plugin }, anchorRef });
                 return;
             }
             const definitionId = row.definition.definitionId;
-            if (id === 'run' && !unavailable) commands.run(definitionId);
+            if (id === 'run' && !unavailable) commands.run(row.key, { workflow: { kind: 'saved', definitionId }, anchorRef });
             else if (id === 'moveToSection') void commands.workflowSections.move(definitionId, rowTitle(row));
             else if (id === 'share') commands.share(row.definition, resolvePressTriggerAnchor({ currentTarget: selection?.anchorRef?.current }));
             else if (id === 'export') commands.exportJson(definitionId);
@@ -831,23 +838,26 @@ function WorkflowDefinitionDragRow(props: Readonly<{ row: Exclude<LibraryRow, Ac
 }
 
 function useLibraryRowCommands(deletedDefinitionId: string | null, workflowSections: LibraryRowCommands['workflowSections'],
-    accountLifetime: ServerAccountScopeLifetime | null): LibraryRowCommands {
+    accountLifetime: ServerAccountScopeLifetime | null, start: ReturnType<typeof useWorkflowPressedStart>['start']): LibraryRowCommands {
     const router = useRouter();
     const scope = useActiveServerAccountScope();
     const [admitted] = React.useState(() => ({ current: new Set<string>() }));
     const retirement = React.useRef<Readonly<{ dispose(): void }> | null>(null);
     const [deleting, setDeleting] = React.useState<ReadonlySet<string>>(() => new Set());
+    const [startingKey, setStartingKey] = React.useState<string | null>(null);
     const [focusRequest, setFocusRequest] = React.useState<Readonly<{ key: string }>>();
     React.useEffect(() => { setFocusRequest(undefined); }, [deletedDefinitionId]);
     React.useEffect(() => () => retirement.current?.dispose(), []);
     return React.useMemo(() => ({
         deleting,
+        startingKey,
         focusRequest,
         workflowSections,
         openRun: (runId) => router.push(createWorkflowRunRoute(runId, scope?.serverId) as never),
-        // A saved row holds an Artifact identity, not a reviewed machine or inputs: Run now opens the
-        // exact revision in the editor, whose Run review admits the run.
-        run: (definitionId) => openWorkflowToRun(router, definitionId),
+        run: (rowKey, request) => {
+            setStartingKey(rowKey);
+            void start(request).then(() => setStartingKey(current => current === rowKey ? null : current));
+        },
         exportJson: (definitionId) => { void exportDefinition(definitionId); },
         copyTo: (definitionId, anchor) => {
             const lifetime = accountLifetime;
