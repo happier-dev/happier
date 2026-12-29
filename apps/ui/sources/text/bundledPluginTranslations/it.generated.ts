@@ -3621,6 +3621,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.checkWhetherThisDesign": "Controlla se questo design è stato creato prima di riprovare.",
   "plugins.design.ui.checkingFrame": "Controllo del frame…",
   "plugins.design.ui.checkout": "copia di lavoro {manifestHash}",
+  "plugins.design.ui.checkoutMachineOffline": "Questa macchina è offline.",
+  "plugins.design.ui.checkoutMachineOfflineNamed": "{machineName} è offline.",
   "plugins.design.ui.checkoutUploadsCouldNotBe": "Impossibile aprire i caricamenti della copia di lavoro.",
   "plugins.design.ui.checksComplete": "Controlli completati.",
   "plugins.design.ui.choice": "Scelta",

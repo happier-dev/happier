@@ -3621,6 +3621,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.checkWhetherThisDesign": "重试前，请确认此设计是否已创建。",
   "plugins.design.ui.checkingFrame": "正在检查画框…",
   "plugins.design.ui.checkout": "检出目录 {manifestHash}",
+  "plugins.design.ui.checkoutMachineOffline": "此机器已离线。",
+  "plugins.design.ui.checkoutMachineOfflineNamed": "{machineName} 已离线。",
   "plugins.design.ui.checkoutUploadsCouldNotBe": "无法打开检出目录的上传内容。",
   "plugins.design.ui.checksComplete": "检查完成。",
   "plugins.design.ui.choice": "选项",

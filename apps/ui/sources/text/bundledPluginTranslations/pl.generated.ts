@@ -3621,6 +3621,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.checkWhetherThisDesign": "Zanim spróbujesz ponownie, sprawdź, czy ten projekt został utworzony.",
   "plugins.design.ui.checkingFrame": "Sprawdzanie ramki…",
   "plugins.design.ui.checkout": "kopia robocza {manifestHash}",
+  "plugins.design.ui.checkoutMachineOffline": "Ta maszyna jest offline.",
+  "plugins.design.ui.checkoutMachineOfflineNamed": "{machineName} jest offline.",
   "plugins.design.ui.checkoutUploadsCouldNotBe": "Nie udało się otworzyć plików przesłanych do kopii roboczej.",
   "plugins.design.ui.checksComplete": "Kontrole zakończone.",
   "plugins.design.ui.choice": "Wybór",

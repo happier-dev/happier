@@ -3621,6 +3621,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.checkWhetherThisDesign": "再試行する前に、このデザインが作成されたかどうか確認してください。",
   "plugins.design.ui.checkingFrame": "フレームをチェック中…",
   "plugins.design.ui.checkout": "チェックアウト {manifestHash}",
+  "plugins.design.ui.checkoutMachineOffline": "このマシンはオフラインです。",
+  "plugins.design.ui.checkoutMachineOfflineNamed": "{machineName}はオフラインです。",
   "plugins.design.ui.checkoutUploadsCouldNotBe": "チェックアウトのアップロードを開けませんでした。",
   "plugins.design.ui.checksComplete": "チェックが完了しました。",
   "plugins.design.ui.choice": "選択肢",

@@ -3621,6 +3621,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.checkWhetherThisDesign": "Comprueba si se creó este diseño antes de volver a intentarlo.",
   "plugins.design.ui.checkingFrame": "Comprobando el marco…",
   "plugins.design.ui.checkout": "copia local {manifestHash}",
+  "plugins.design.ui.checkoutMachineOffline": "Esta máquina está sin conexión.",
+  "plugins.design.ui.checkoutMachineOfflineNamed": "{machineName} está sin conexión.",
   "plugins.design.ui.checkoutUploadsCouldNotBe": "No se pudieron abrir los archivos subidos de la copia local.",
   "plugins.design.ui.checksComplete": "Comprobaciones terminadas.",
   "plugins.design.ui.choice": "Opción",

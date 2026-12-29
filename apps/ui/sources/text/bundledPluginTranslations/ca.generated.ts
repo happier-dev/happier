@@ -3621,6 +3621,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.checkWhetherThisDesign": "Comprova si s’ha creat aquest disseny abans de tornar-ho a provar.",
   "plugins.design.ui.checkingFrame": "Comprovant el marc…",
   "plugins.design.ui.checkout": "còpia local {manifestHash}",
+  "plugins.design.ui.checkoutMachineOffline": "Aquesta màquina està fora de línia.",
+  "plugins.design.ui.checkoutMachineOfflineNamed": "{machineName} està fora de línia.",
   "plugins.design.ui.checkoutUploadsCouldNotBe": "No s’han pogut obrir les pujades de la còpia local.",
   "plugins.design.ui.checksComplete": "Comprovacions acabades.",
   "plugins.design.ui.choice": "Opció",

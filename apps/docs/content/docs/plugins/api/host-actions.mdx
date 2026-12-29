@@ -10218,6 +10218,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
+- `includeRecovery` (boolean): Include recovery
+- `includeInventory` (boolean): Include inventory
 - `cursor` (json): Cursor
 - `limit` (integer): Limit
 
@@ -13418,6 +13420,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `intent` (select, required): Requested effect
 - `expectedRevision` (integer): Expected revision
 - `afterMs` (number): Idle delay (milliseconds)
+- `providerInventory` (json): Provider computer with no Happier record
 - `reviewedDependencies` (boolean, required): Dependencies reviewed
 
 ## `machines.managed.exec`
@@ -27957,6 +27960,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `teamId` (text, required): Team ID
 - `cursor` (text): Next page cursor
 - `limit` (integer): Page size
+- `includeRecovery` (boolean): Include recovery
+- `includeInventory` (boolean): Include inventory
 
 ## `teams.compute.machines.stop`
 
@@ -32834,7 +32839,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `workflow.store.adopt`
 
-**Copy a Store Workflow** — Copy a pinned Store publication and its bundled members to the requester Account. Automation recipes stay inert.
+**Copy a Store Workflow** — Copy a pinned Store Workflow publication into the requester Account. With setup, save the caller’s edited draft as the root and copy bundled Workflows and Prompts from the pinned publication. Automation recipes stay inert.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `optional` result; `deferred` flow.
@@ -32845,6 +32850,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `source` (json, required): Source
+- `setup` (json): Setup
 
 ## `workflow.store.updates.apply`
 
