@@ -174,5 +174,4 @@ const lifecycle: ManagedServiceNativeLifecycleV1 = {
     },
 };
 
-export const composeAdapterLocalId = 'compose';
 export const composeRuntime: PluginProjectNativeAdapterRuntimeV1 = { nativeServiceLifecycle: lifecycle };

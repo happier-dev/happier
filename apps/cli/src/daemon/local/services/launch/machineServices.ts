@@ -24,7 +24,7 @@ import { isMachineServiceCustodian, selectVisibleMachineProjectServices, type Ma
 import { machineServiceAdmissionFailure } from './machineServiceFailure';
 import { watchMachineServices } from './machineServiceWatch';
 import { isListenerAdapter, listenerAdapter, type ListenerDiscoveryEvidence, type ListenerInventory,
-    type ListenerSocket } from '@happier-dev/plugins-machine-services/manifest';
+    type ListenerSocket } from '@happier-dev/deployment-protocol/v1/machineServiceAdapters';
 
 type Invocation = Parameters<NonNullable<ActionExecutorDeps['machineServiceAction']>>[0] & MachineServiceDisclosureRequest;
 type ServiceHandle = ProjectManagedServiceHandle | MachineManagedServiceHandle

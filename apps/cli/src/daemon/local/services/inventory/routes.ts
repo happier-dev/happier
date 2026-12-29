@@ -1,7 +1,7 @@
 import { isLocalServiceInventoryTargetV1, projectLocalServiceMachineSummaryV1, type LocalServiceMachineSummaryV1, type LocalServiceSessionProgramSummaryV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 import { LocalServiceLauncherSnapshotV1Schema, type LocalServiceLauncherScopeV1, type LocalServiceLauncherSnapshotV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { listenerResourceId, type ListenerInventory, type ListenerSocket, type ListenerSocketSnapshot } from '@happier-dev/plugins-machine-services/manifest';
+import { listenerResourceId, type ListenerInventory, type ListenerSocket, type ListenerSocketSnapshot } from '@happier-dev/deployment-protocol/v1/machineServiceAdapters';
 
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { createParkWatch, type ParkWatchResult } from '@/daemon/lifecycle/parkWatch';

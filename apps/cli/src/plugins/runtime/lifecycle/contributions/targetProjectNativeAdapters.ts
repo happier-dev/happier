@@ -20,7 +20,7 @@ import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { isProjectNativeProcessUncertain } from '../../exec/errors';
 import { captureNativeComposeDefinition, type NativeComposeDefinitionCapture } from '@/daemon/local/services/launch/nativeComposeImport';
 import { bindDockerServiceCommandForHost } from '@/daemon/local/services/launch/serviceCommand';
-import { composeAdapterLocalId, isListenerAdapter, listenerAdapter, observeListener, type ListenerInventory } from '@happier-dev/plugins-machine-services/manifest';
+import { composeAdapterLocalId, isListenerAdapter, listenerAdapter, type ListenerInventory } from '@happier-dev/deployment-protocol/v1/machineServiceAdapters';
 
 export { isProjectNativeProcessUncertain };
 
@@ -360,7 +360,9 @@ export async function resolveProjectNativeAdapter(params: Readonly<{
                 return subscription;
             }
             return { kind: 'ready', release: async () => { released = true; await production?.release(); },
-                ...(retained && listener ? { observe: (emit, options) => {
+                ...(retained && listener ? { async observe(emit, options) {
+                    assertAvailable(options);
+                    const { observeListener } = await import('@happier-dev/plugins-machine-services/manifest');
                     assertAvailable(options);
                     return observeListener(retained, emit, listenerInventory, options?.signal);
                 } } : {}),

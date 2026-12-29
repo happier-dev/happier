@@ -11,10 +11,10 @@ import { savedHealthRemovalActions } from './healthRemoval.js';
 import { environmentHealthActions, retainedHealthActions } from './healthResults.js';
 import { monitorActions } from './monitorWebhooks.js';
 import { monitorCapabilityContributions, monitorDefinitions, monitorKinds, monitorObserved } from './monitorDefinitions.js';
-import { composeAdapterLocalId, composeRuntime } from './compose.js';
-export { composeAdapterLocalId } from './compose.js';
+import { composeRuntime } from './compose.js';
+import { composeAdapterLocalId, listenerAdapter } from '@happier-dev/deployment-protocol/v1/machineServiceAdapters';
 import { dockerRuntime } from './docker.js';
-import { listenerAdapter, listenerRuntime } from './listener.js';
+import { listenerRuntime } from './listener.js';
 import { HealthCheckSourceConfigV1ProtocolSchema, HealthCheckSetupInputV1ProtocolSchema,
     HealthCheckSetupPreviewInputV1ProtocolSchema, HealthCheckSetupPreviewResultV1ProtocolSchema,
     HealthCheckHttpConfigV1ProtocolSchema } from '@happier-dev/plugin-sdk';
@@ -174,6 +174,6 @@ export const plugin = definePlugin({
 
 export const PLUGIN_MANIFEST = plugin.manifest;
 export const manifest = PLUGIN_MANIFEST;
-export { isListenerAdapter, listenerAdapter, listenerResourceId, observeListener,
-    type ListenerDiscoveryEvidence, type ListenerInventory, type ListenerSocket, type ListenerSocketSnapshot } from './listener.js';
-export { readDockerPortBindings } from './dockerRuntime.js';
+export { composeAdapterLocalId, isListenerAdapter, listenerAdapter, listenerResourceId, readDockerPortBindings,
+    type ListenerDiscoveryEvidence, type ListenerInventory, type ListenerSocket, type ListenerSocketSnapshot } from '@happier-dev/deployment-protocol/v1/machineServiceAdapters';
+export { observeListener } from './listener.js';

@@ -5,7 +5,8 @@ import type { ManagedServiceNativeInstanceV1, ManagedServiceNativeLifecycleV1,
     ManagedServiceNativeLogWatchV1 } from '@happier-dev/plugin-sdk/managed-services';
 import { readJournal } from './journal.js';
 import { watchJournal } from './journalWatch.js';
-import { shouldCorrelateListeners, type ListenerDiscoveryEvidence } from './listener.js';
+import type { ListenerDiscoveryEvidence } from '@happier-dev/deployment-protocol/v1/machineServiceAdapters';
+import { shouldCorrelateListeners } from './listener.js';
 
 const adapter = { pluginId: 'happier.machine.services', localId: 'systemd' } as const;
 type Scope = 'user' | 'system';

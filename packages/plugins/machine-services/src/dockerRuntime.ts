@@ -2,7 +2,8 @@ import { isPluginError, PluginError, type Disposable, type PluginCancellationOpt
     type PluginProjectNativeFailureV1 } from '@happier-dev/plugin-sdk';
 import type { ManagedServiceNativeInstanceV1, ManagedServiceNativeLogReadV1, ManagedServiceNativeLogWatchV1,
     ManagedServiceNativeLogResultV1, ManagedServiceNativeObservationV1 } from '@happier-dev/plugin-sdk/managed-services';
-import { shouldCorrelateListeners, listenerResourceId } from './listener.js';
+import { listenerResourceId, readDockerPortBindings } from '@happier-dev/deployment-protocol/v1/machineServiceAdapters';
+import { shouldCorrelateListeners } from './listener.js';
 
 export const docker = { kind: 'systemTool', id: 'docker' } as const;
 export const composeProjectLabel = 'com.docker.compose.project';
@@ -34,31 +35,6 @@ export function observeDockerContainers(rows: readonly Pick<DockerContainer, 'st
 
 function record(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-/** Docker inspect's effective publications, including exposed but unpublished targets. */
-export function readDockerPortBindings(published: unknown): readonly {
-    target: number; published: string | null; host_ip: string | null; protocol: string;
-}[] | null {
-    if (published === null) return [];
-    if (!record(published)) return null;
-    const ports = [];
-    for (const [key, bindings] of Object.entries(published)) {
-        const port = /^([0-9]+)\/([^/]+)$/u.exec(key);
-        if (!port) return null;
-        const target = Number(port[1]);
-        const protocol = port[2]!;
-        if (bindings === null) {
-            ports.push({ target, published: null, host_ip: null, protocol });
-            continue;
-        }
-        if (!Array.isArray(bindings)) return null;
-        for (const binding of bindings) {
-            if (!record(binding) || typeof binding.HostIp !== 'string' || typeof binding.HostPort !== 'string') return null;
-            ports.push({ target, published: binding.HostPort, host_ip: binding.HostIp, protocol });
-        }
-    }
-    return ports;
 }
 
 async function localDockerEngine(context: PluginInvocationContext, options?: PluginCancellationOptions): Promise<boolean> {

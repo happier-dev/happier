@@ -1,5 +1,5 @@
 import { projectNativeComposeReview, type NativeComposeRuntimeReview } from '@/workspaces/projectSetup/nativeComposeReview';
-import { readDockerPortBindings } from '@happier-dev/plugins-machine-services/manifest';
+import { readDockerPortBindings } from '@happier-dev/deployment-protocol/v1/machineServiceAdapters';
 
 /** Warm and cold captures project Docker's effective bindings, including
  * ephemeral publications and exposed targets without a host binding, through

@@ -4417,6 +4417,9 @@ importers:
 
   packages/plugins/machine-services:
     dependencies:
+      '@happier-dev/deployment-protocol':
+        specifier: 0.0.0
+        version: link:../../deployment-protocol
       '@happier-dev/plugin-sdk':
         specifier: 0.0.0
         version: link:../../plugin-sdk

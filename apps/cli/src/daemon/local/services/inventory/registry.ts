@@ -1,6 +1,6 @@
 import { processGenerationProvesReuse } from '@happier-dev/cli-common/processInstance';
 import { isDeepStrictEqual } from 'node:util';
-import type { ListenerSocket } from '@happier-dev/plugins-machine-services/manifest';
+import type { ListenerSocket } from '@happier-dev/deployment-protocol/v1/machineServiceAdapters';
 
 import {
     terminateProcessTree,
