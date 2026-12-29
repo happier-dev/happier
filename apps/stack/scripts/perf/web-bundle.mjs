@@ -1,5 +1,6 @@
 import { performance } from 'node:perf_hooks';
 import { join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { resolveStackBaseDir, getStacksStorageRoot } from '../utils/paths/paths.mjs';
 import { resolveRepoStackIdentity } from '../utils/stack/repo_stack_identity.mjs';
 import { readStackRuntimeStateFile } from '../utils/stack/runtime_state.mjs';
@@ -39,14 +40,15 @@ export async function loadWebBundle({ repoDir, signal, env = process.env }) {
         const error = await response.json().catch(() => null);
         const detail = error?.errors?.[0];
         const filename = error?.filename ?? detail?.filename;
-        const message = error?.message ?? detail?.description ?? '';
-        const location = String(message).match(/(?:^|\n)([^\n]+?\.[cm]?[jt]sx?):\s*[^\n]*?\((\d+):\d+\)/);
+        // Babel colours its code frame wherever colours are on, as in CI.
+        const message = stripVTControlCharacters(String(error?.message ?? detail?.description ?? ''));
+        const location = message.match(/(?:^|\n)([^\n]+?\.[cm]?[jt]sx?):\s*[^\n]*?\((\d+):\d+\)/);
         const line = [error?.lineNumber, detail?.lineNumber, location?.[2],
-          String(message).match(/>\s*(\d+)\s*\|/)?.[1]].map(Number)
+          message.match(/>\s*(\d+)\s*\|/)?.[1]].map(Number)
           .find(value => Number.isSafeInteger(value) && value > 0);
         return failed(`expo_http_${response.status}`, {
           firstFailingModule: typeof filename === 'string' ? filename
-            : location?.[1] ?? String(message).match(/^(.+?\.[cm]?[jt]sx?):/)?.[1],
+            : location?.[1] ?? message.match(/^(.+?\.[cm]?[jt]sx?):/)?.[1],
           failureLine: Number.isSafeInteger(line) && line > 0 ? line : null,
         });
       }
