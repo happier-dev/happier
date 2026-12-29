@@ -19,6 +19,8 @@ import { SESSION_MODEL_CHOICE_BY_OWNER_MESSAGE_V1, SESSION_MODEL_CHOICE_BY_OWNER
 import { ActionInputIssueSchema } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { formatOfflineActionMachineMessage } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import { MACHINE_MANAGE_REQUIRED, MACHINE_MANAGE_REQUIRED_MESSAGE } from '@happier-dev/protocol/machines/machineAccessV1';
 import { CONCURRENT_COMPUTER_LIMIT_REACHED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { SESSION_ROLE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
@@ -137,6 +139,10 @@ export function resolveActionFailureMessage(
   }
   if (errorCode === 'workspace_unavailable' && options?.reviewStart && (!message || message === errorCode)) {
     return 'A Review reads changes from a Git repository, and none was found in this Session’s folder.';
+  }
+  if (errorCode === 'target_unavailable' && (!message || message === errorCode)
+    && MachineAvailabilityDiagnosticV1Schema.safeParse(isRecord(details) ? details.diagnostic ?? details : details).data?.reason === 'machine_offline') {
+    return formatOfflineActionMachineMessage();
   }
   if (errorCode === 'target_unavailable' && isRecord(details) && details.reason === 'profile_unavailable'
     && typeof details.presetId === 'string' && typeof details.presetName === 'string') {

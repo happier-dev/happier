@@ -174,7 +174,7 @@ import type { AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/ac
 import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
-import { listCurrentAccountMachines, readCurrentAccountMachineHostFactsFromPublication, type CurrentAccountMachineInventoryItem } from '@/api/machine/resolveCurrentAccountMachineTarget';
+import { formatOfflineActionMachineMessage, listCurrentAccountMachines, readCurrentAccountMachineHostFactsFromPublication, type CurrentAccountMachineInventoryItem } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import { resolveOriginalAccountMachineTarget } from '@/api/machine/originalAccountTarget';
 import { REVIEW_COMMENT_PUBLICATION_CLAIM_PATH_V1 } from '@happier-dev/protocol/reviews/comments/publicationTransport';
 import { fetchAccountEncryptionCurrentness, fetchAccountSealEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
@@ -1628,6 +1628,12 @@ async function prepareOriginalAccountAction(
     || input.invocation?.authority === 'account_automation';
   const publisherAccountId = readAccountIdFromToken(input.credentials.token);
   const homeUrl = normalizeServerHttpBaseUrl(input.serverHttpBaseUrl);
+  const describeOfflineReceiver = async (machineId: string, signal = input.signal) => {
+    const [receiver] = await listCurrentAccountMachines({
+      token: input.credentials.token, credentials: input.credentials, serverHttpBaseUrl: homeUrl, machineIds: [machineId], signal,
+    }).catch(() => []);
+    return formatOfflineActionMachineMessage(receiver?.label && receiver.label !== machineId ? receiver.label : undefined);
+  };
   if (input.target.kind === 'session') {
     const action = ActionIdSchema.safeParse(input.actionId);
     if (!action.success) return fail('target_unavailable', 'dispatch.target_kind');
@@ -2735,6 +2741,7 @@ async function prepareOriginalAccountAction(
       ...(originalInputMintCeiling === undefined ? {} : { authorityCeiling: originalInputMintCeiling }),
       ...(input.signal ? { signal: input.signal } : {}) }));
     if (!minted.ok) return { ...fail(minted.code),
+      ...(minted.diagnostic?.reason === 'machine_offline' ? { error: await describeOfflineReceiver(destinationId) } : {}),
       ...(minted.details === undefined ? minted.diagnostic ? { details: minted.diagnostic } : {} : { details: minted.details }),
       ...(minted.requestId === undefined ? {} : { requestId: minted.requestId }),
       ...(minted.failureCause === undefined ? {} : { failureCause: minted.failureCause }) };
@@ -3205,6 +3212,7 @@ async function prepareOriginalAccountAction(
         const surface = invocation?.surface === 'cli' && invocation.caller.kind === 'host' && !input.requesterCustody
           ? 'cli' : invocation?.surface === 'agent' ? 'agent' : null;
         const deliver = () => deliverExternalActionRequest({ actionId, serverHttpBaseUrl: homeUrl, body: admittedBody, envelope, headers: deliveryHeaders,
+          describeOfflineReceiver: () => describeOfflineReceiver(destinationId, signal),
           ...(material ? { material } : {}), ...(binding ? { binding } : {}),
           ...(signal ? { signal } : {}), isCurrent,
           ...(surface ? { onIssued: () => {
@@ -3331,6 +3339,7 @@ async function prepareOriginalAccountAction(
     return await deliver();
   }
   return { deliver: () => deliverExternalActionRequest({ actionId, serverHttpBaseUrl: homeUrl, body, envelope, headers,
+    ...(receiverMachineId ? { describeOfflineReceiver: () => describeOfflineReceiver(receiverMachineId) } : {}),
     ...(material ? { material } : {}), ...(binding ? { binding } : {}),
     ...(input.signal ? { signal: input.signal } : {}), isCurrent }).then(settleSync) };
 }

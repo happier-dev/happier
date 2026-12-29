@@ -2,6 +2,8 @@ import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createDefaultWorkspaceContentPolicyV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
+import { formatCliActionFailureText, normalizeActionExecuteResult } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import { configuration } from '@/configuration';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { writeDaemonState } from '@/persistence';
@@ -197,6 +199,10 @@ describe('original CLI session.handoff root', () => {
         });
         const sourceMachine = {
           id: 'owner-source',
+          metadata: encodePlainMachineStoredContent({
+            host: 'studio.local', displayName: 'Studio', platform: 'linux',
+            happyCliVersion: '0.3.0', homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier',
+          }),
           active: true,
           revokedAt: null,
           replacedByMachineId: null,
@@ -248,11 +254,12 @@ describe('original CLI session.handoff root', () => {
           throw new Error(`Unexpected Home read: ${url}`);
         });
         const posts: Array<{ url: string; body: unknown }> = [];
+        const diagnostic = { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' };
         vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
           posts.push({ url, body });
           return {
             status: 409,
-            data: { error: 'invalid_request', code: 'target_unavailable' },
+            data: { error: 'invalid_request', code: 'target_unavailable', diagnostic },
           };
         });
         const executor = createCliActionExecutorFromCredentials({
@@ -291,6 +298,10 @@ describe('original CLI session.handoff root', () => {
           JSON.stringify({ posts: posts.map((post) => post.url), result, localActionFetchUrls }),
         ).toHaveLength(1);
         expect(JSON.stringify(admissions[0]!.body)).toContain('owner-source');
+        const failure = normalizeActionExecuteResult(result);
+        expect(failure).toMatchObject({ ok: false, errorCode: 'target_unavailable', details: diagnostic });
+        if (failure.ok) throw new Error('Expected the Home to refuse the offline source');
+        expect(formatCliActionFailureText(undefined, failure)).toContain('Studio isn’t answering. Try again once it’s back online.');
       },
     );
   });

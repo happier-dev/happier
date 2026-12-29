@@ -18,6 +18,7 @@ export async function deliverExternalActionRequest(input: Readonly<{
   headers: Readonly<Record<string, string>>; material?: ExternalActionEncryptionMaterialV2;
   binding?: ExternalActionEncryptionBindingV2; signal?: AbortSignal; isCurrent(): Promise<boolean>;
   onIssued?: () => void;
+  describeOfflineReceiver?: () => Promise<string>;
 }>): Promise<ActionExecuteResult> {
   const fail = (errorCode: string, issuerPhase?: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode,
     ...(issuerPhase ? { failureCause: projectActionFailureCauseV1({ code: errorCode }, issuerPhase, { allowUnknownErrorCode: true }) } : {}) });
@@ -49,7 +50,14 @@ export async function deliverExternalActionRequest(input: Readonly<{
       const refusal = ExternalActionHttpErrorSchema.safeParse(response.data);
       if (refusal.success && 'requestId' in refusal.data && refusal.data.requestId !== undefined
         && refusal.data.requestId !== input.envelope.requestId) return fail('invalid_action_output');
-      if (refusal.success) return projectRelayedHomeAuthorizationFailure(projectExternalActionHttpFailureV1(refusal.data));
+      if (refusal.success) {
+        const failure = projectRelayedHomeAuthorizationFailure(projectExternalActionHttpFailureV1(refusal.data));
+        if (input.describeOfflineReceiver && failure.errorCode === 'target_unavailable'
+          && 'diagnostic' in refusal.data && refusal.data.diagnostic?.reason === 'machine_offline') {
+          return { ...failure, error: await input.describeOfflineReceiver() };
+        }
+        return failure;
+      }
       // Gateway/origin timeouts (504/524) occur after submission, so the remote
       // effect may already be admitted. Preserve the HTTP status in failureCause.
       const errorCode = response.status === 504 || response.status === 524
