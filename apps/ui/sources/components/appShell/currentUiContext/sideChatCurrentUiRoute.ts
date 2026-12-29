@@ -39,10 +39,13 @@ export function readSideChatRendererBinding(
         : { status: 'unavailable', reason: 'route_claim_refused' };
 }
 
+export const SIDE_CHAT_RECORD_MISMATCH = 'side_chat_record_mismatch';
+
 /** An explicit reclaim may replace a different renderer's existing Session binding. */
 export async function claimSideChatCurrentUiRoute(input: ServerAccountScope & Readonly<{
     sessionId: string;
     recordPin?: SideChatCurrentUiRouteV1['recordPin'];
+    preserveExistingRecordPin?: boolean;
     reclaim?: boolean;
     isCallerCurrent?: () => boolean;
 }>): Promise<SideChatRouteClaimResult> {
@@ -57,6 +60,12 @@ export async function claimSideChatCurrentUiRoute(input: ServerAccountScope & Re
     try {
         await sync.patchSessionMetadataWithRetry(input.sessionId, metadata => {
             const previous = metadata.sideChatUiRouteV1;
+            const savedPin = previous?.recordPin;
+            if (input.preserveExistingRecordPin && savedPin && input.recordPin
+                && (savedPin.kind !== input.recordPin.kind || savedPin.id !== input.recordPin.id)) {
+                result = { status: 'unavailable', reason: SIDE_CHAT_RECORD_MISMATCH };
+                return metadata;
+            }
             if (previous && previous.rendererId !== rendererId && input.reclaim !== true) {
                 result = { status: 'unavailable', reason: 'route_claim_refused' };
                 return metadata;

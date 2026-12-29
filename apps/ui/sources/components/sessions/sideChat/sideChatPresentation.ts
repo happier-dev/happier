@@ -284,8 +284,6 @@ export function createSideChatPresentation(
             claim: (target: SessionAddress, recordRef: CurrentUiContextRecordRef | undefined) => Promise<SideChatRouteClaimResult>;
             /** The record the resolved Session was saved with, for a window that opens without one named. */
             readSavedRecord?: (target: SessionAddress) => CurrentUiContextRecordRef | undefined;
-            /** Reopen this binding only while the Session still belongs to the expected record. */
-            expectedRecord?: CurrentUiContextRecordRef;
             readCurrentRouteClaim?: (target: SessionAddress) => SideChatRouteClaimResult | undefined;
         }>): Promise<SideChatOpenResult> {
             if (!request.isCurrent() || target.serverId !== serverId || !target.sessionId.trim()) {
@@ -305,10 +303,6 @@ export function createSideChatPresentation(
             if (isSideChatOpenPresented(result)) {
                 const acceptedPin = result.status === 'applied' ? recordRef : undefined;
                 const savedPin = request.readSavedRecord ? request.readSavedRecord(target) ?? null : undefined;
-                const expected = request.expectedRecord;
-                if (expected && (savedPin?.kind !== expected.kind || savedPin.id !== expected.id)) {
-                    return { status: 'unavailable', reason: 'not_found' };
-                }
                 presentation.open(target, acceptedPin ?? savedPin, undefined, result);
             }
             return result;

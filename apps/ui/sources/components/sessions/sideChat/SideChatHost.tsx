@@ -392,13 +392,14 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
     }, [coverDraft, presentation]);
     const claimRecord = React.useCallback(async (
         target: SideChatTarget, pin: CurrentUiContextRecordRef | undefined, isCurrent: () => boolean,
+        preserveExistingRecordPin?: boolean,
     ) => {
         if (!lifetime) return { status: 'unavailable' as const, reason: 'side_chat_scope_retired' };
         const session = storage.getState().sessions[target.sessionId];
         // Recipients may read the Session but cannot write its owner's private routing metadata.
         if (session && !isSessionAccessOwner(session.access, session.accessLevel)) return { status: 'applied' as const };
         return claimSideChatCurrentUiRoute({
-            ...target, accountId: lifetime.scope.accountId, recordPin: pin, isCallerCurrent: isCurrent,
+            ...target, accountId: lifetime.scope.accountId, recordPin: pin, preserveExistingRecordPin, isCallerCurrent: isCurrent,
         });
     }, [lifetime]);
     const open = React.useCallback(async (
@@ -417,8 +418,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         const isCurrent = () => lifetime.isCurrent() && isCallerCurrent();
         const openingDraft = draftPresented.current;
         const fromOutsideOverlay = !isSideChatOverlayPresented(presentation.read(), openingDraft !== null);
-        const result = await presentation.openExisting(address, requireSavedRecord ? undefined : recordRef, {
-            expectedRecord: requireSavedRecord ? recordRef : undefined,
+        const result = await presentation.openExisting(address, recordRef, {
             isCurrent,
             resolve: async ({ sessionId, serverId }) => {
                 const hydrated = await sync.ensureSessionVisibleForMessageRoute(sessionId, {
@@ -427,7 +427,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
                 if (hydrated.kind === 'available') return null;
                 return hydrated.kind === 'awaiting_push' ? hydrated.errorCode : hydrated.errorCode ?? hydrated.cause;
             },
-            claim: (target, pin) => claimRecord(target, pin, isCurrent),
+            claim: (target, pin) => claimRecord(target, pin, isCurrent, requireSavedRecord),
             readSavedRecord: readSavedSideChatRecord,
             readCurrentRouteClaim: ({ sessionId }) => readSideChatRendererBinding(
                 readClaimedSideChatRenderer(storage.getState().sessions[sessionId]), readSideChatRendererId(),

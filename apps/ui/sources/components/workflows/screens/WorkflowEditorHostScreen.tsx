@@ -171,6 +171,7 @@ import { takeWorkflowImportLink } from '../preview/workflowImportLink';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 import { readWorkflowAgentRevision, type WorkflowAgentRevision } from '@/sync/domains/workflows/workflowAgentRevision';
 import { useWorkflowAgentAuthoring, workflowSideChatRecord } from '../authoring/useWorkflowAgentAuthoring';
+import { SIDE_CHAT_RECORD_MISMATCH } from '@/components/appShell/currentUiContext/sideChatCurrentUiRoute';
 import { openSideChatFromUi, presentSideChatOpenResult } from '@/components/sessions/sideChat/openSideChatFromUi';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { useSideChat, useSideChatRecordSession } from '@/components/sessions/sideChat/SideChatProvider';
@@ -2936,7 +2937,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 expectedAccountId: accountLifetime?.scope.accountId,
             }, recordRef, { requireSavedRecord: true });
             if (isSideChatOpenPresented(result) || !isCurrent()) return;
-            if (result.status === 'unavailable' && result.reason !== 'not_found') {
+            if (result.status === 'unavailable' && result.reason !== 'not_found' && result.reason !== SIDE_CHAT_RECORD_MISMATCH) {
                 presentSideChatOpenResult(result);
                 return;
             }

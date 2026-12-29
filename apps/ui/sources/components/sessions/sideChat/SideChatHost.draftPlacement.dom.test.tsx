@@ -1192,6 +1192,39 @@ it.each(['archived', 'deleted'] as const)('edits a Workflow again when its autho
   }, true);
 }, 30_000);
 
+it('pins an unassigned authoring Side Chat to the Workflow on Edit', async () => {
+  await withSeedLifecycle('workflow-edit-unassigned-chat', false, async h => {
+    await h.pressWorkflowEdit();
+    await vi.waitFor(() => expect(h.editor()).toBeTruthy());
+    await h.send();
+    await act(async () => h.heldStart.resolve(undefined));
+    const first = await h.waitForSession(0);
+    await h.closeSideChat(first);
+
+    await h.pressWorkflowEdit();
+    await vi.waitFor(() => expect(h.sideChats()).toMatchObject([{ address: { sessionId: first }, recordRef: initialWorkflow }]));
+    await h.closeSideChat(first);
+
+    const session = storage.getState().sessions[first]!;
+    const ownerMetadata = readSessionOwnerMetadataView(session)!;
+    const unassignedRoute = { rendererId: readSideChatRendererId()! };
+    const readRoute = () => readSessionOwnerMetadataView(storage.getState().sessions[first]!)?.sideChatUiRouteV1;
+    const release = registerSessionRealtimeTranscriptConsumer(first, h.scope.serverId);
+    try {
+      await h.pushSession({ ...session, metadataLayoutVersion: 1, metadataVersion: session.metadataVersion + 1,
+        ownerMetadataView: { ...ownerMetadata, sideChatUiRouteV1: unassignedRoute },
+      });
+      await vi.waitFor(() => expect(readRoute()).toEqual(unassignedRoute));
+
+      await h.pressWorkflowEdit();
+      await vi.waitFor(() => expect(h.sideChats()).toMatchObject([{ address: { sessionId: first }, recordRef: initialWorkflow }]));
+      expect(readRoute()?.recordPin).toEqual(initialWorkflow);
+      expect(h.editor()).toBeNull();
+      expect(h.submitted).toHaveLength(1);
+    } finally { release(); }
+  }, true);
+}, 30_000);
+
 it('sends attachment review from the selected Social post and reopens its History row with Reclaim', async () => {
   const { default: socialPosts } = await import('@happier-dev/plugins-social/happier-plugin-ui/social-posts-native');
   await withSeedLifecycle('social-review-history', false, async h => {
