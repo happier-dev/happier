@@ -1,3 +1,6 @@
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-key';
+
 import { describe, expect, it } from 'vitest';
 
 import { resolveSessionViewModeOptionIds } from './resolveSessionViewModeOptionIds';
@@ -30,6 +33,15 @@ describe('resolveSessionViewModeOptionIds', () => {
 
         expect(first).toBe(second);
         expect(first).toEqual(['default', 'plan']);
+    });
+
+    it('keeps the advertised Default for the same bundled Agent across routing spellings', () => {
+        const [agentId, identity] = Object.entries(BUNDLED_AGENT_CONTRIBUTION_IDENTITIES)[0]!;
+        const qualifiedId = buildQualifiedPluginContributionKey(identity);
+        const availableModes = [{ id: 'default' }, { id: 'plan' }];
+
+        expect(resolveSessionViewModeOptionIds(qualifiedId, { agentId, availableModes }, { kind: 'none' }))
+            .toEqual(['default', 'plan']);
     });
 
     it('ignores dynamic modes published by a different agent', () => {
