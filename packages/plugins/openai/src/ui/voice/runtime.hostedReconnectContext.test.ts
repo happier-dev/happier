@@ -1,4 +1,4 @@
-import type { RealtimeVoiceProviderRuntime, VoiceConnectionMediaHost } from '@happier-dev/plugin-sdk/voice/client';
+import { VoiceRealtimeJsonValueSchema, type RealtimeVoiceProviderRuntime, type VoiceConnectionMediaHost } from '@happier-dev/plugin-sdk/voice/client';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -115,6 +115,7 @@ it.each([
     await driver.open({
       signal, onTransport() {}, onRemoteClose() {},
       onControl(event) {
+        driver.onReceived?.(VoiceRealtimeJsonValueSchema.parse(event));
         controls.push(event as Readonly<Record<string, unknown>>);
         decoded.push(...leaf.protocol.decodeControl(event));
       },
@@ -347,6 +348,7 @@ it.each([60, 180])('continues a Hosted conversation after %i completed spoken ex
       onTransport() {},
       onRemoteClose(reason, error) { remoteClose.resolve({ reason, error }); },
       onControl(event) {
+        driver.onReceived?.(VoiceRealtimeJsonValueSchema.parse(event));
         const frame = event as { type: string; transcript?: string };
         if (frame.type === 'conversation.item.input_audio_transcription.completed') transcribed.resolve();
         if (frame.type === 'response.output_audio_transcript.done') reply.resolve(frame.transcript ?? '');

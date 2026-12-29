@@ -547,13 +547,17 @@ describe('Voice author source contract', () => {
         }>;
         control: Readonly<{
           label: string;
+          onReceived?(event: VoiceRealtimeJsonValue): void;
+          onSent?(event: VoiceRealtimeJsonValue): void;
           onOpen(input: Readonly<{
             sendJson(value: VoiceRealtimeJsonValue): Promise<void>;
           }>): void | Promise<void>;
         }>;
       }>>();
-    expectTypeOf<Parameters<ConnectionInput['media']['createPcmConnection']>[0]>()
-      .not.toHaveProperty('mic');
+    type PcmInput = Parameters<ConnectionInput['media']['createPcmConnection']>[0];
+    expectTypeOf<PcmInput>().not.toHaveProperty('mic');
+    expectTypeOf<PcmInput['driver']['onReceived']>()
+      .toEqualTypeOf<((event: VoiceRealtimeJsonValue) => void) | undefined>();
     expectTypeOf<ReturnType<ConnectionInput['media']['createPcmConnection']>>()
       .toEqualTypeOf<Readonly<{
         connection: VoiceRealtimeConnection;

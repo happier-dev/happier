@@ -292,13 +292,29 @@ describe('Voice declarations through the default Settings Action and Account per
         const account = await createVoiceSettingsAccountTestHarness(settingsParse({ voice: { providerId: 'local_conversation' } }));
         onTestFinished(account.dispose);
         const request = account.request.getMockImplementation()!;
-        account.request.mockImplementation(async (input, init) => new URL(String(input)).pathname === '/v2/sessions/lookup-by-tags'
-            ? Response.json({ sessions: [] }) : request(input, init));
-        const result = await createDefaultActionExecutor().execute('settings.invoke', { anchor: 'voicePrivacy.voiceHistory' }, {
+        const activeSessions = createDeferred<Response>();
+        const emptyPage = () => Response.json({ sessions: [], nextCursor: null, hasNext: false });
+        account.request.mockImplementation(async (input, init) => {
+            const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+            if (path === '/v2/sessions') return activeSessions.promise;
+            if (path === '/v2/sessions/archived') return emptyPage();
+            return request(input, init);
+        });
+        const { getDefaultVoiceHistoryConsumer } = await import('@/voice/history/defaultVoiceHistoryConsumer');
+        const executor = createDefaultActionExecutor();
+        const inspect = () => executor.execute('settings.invoke', { anchor: 'voicePrivacy.voiceHistory' }, {
             surface: 'ui', authority: 'present_user', serverId: account.scope.serverId, expectedAccountId: account.scope.accountId,
             presentUserConfirmation: { actionId: 'settings.invoke' },
         });
-        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'completed', value: { rows: [] } } });
+        try {
+            await expect(inspect()).resolves.toMatchObject({
+                ok: true, result: { status: 'unavailable', reason: 'voice_history_loading' },
+            });
+        } finally {
+            activeSessions.resolve(emptyPage());
+        }
+        await vi.waitFor(() => expect(getDefaultVoiceHistoryConsumer().getReadState()).toBe('ready'));
+        await expect(inspect()).resolves.toMatchObject({ ok: true, result: { status: 'completed', value: { rows: [] } } });
         expect(account.writes).toHaveLength(0);
     });
 

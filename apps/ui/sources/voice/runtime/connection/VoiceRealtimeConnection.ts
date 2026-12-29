@@ -13,6 +13,32 @@ import type {
   VoicePlaybackInterruptionResolution,
 } from '@/voice/runtime/playback/VoicePlaybackController';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { readPrivateEntryMediaSignal } from '@/components/ui/forms/privateEntry';
+
+type InboundControl = Readonly<{
+  privacy: AbortSignal;
+  onReceived?: (control: VoiceRealtimeJsonValue) => void;
+}>;
+
+// Keep the provider's JSON unchanged and carry the form lifetime of its arrival
+// across the queue to the conversation that admits the control.
+const inboundControls = new WeakMap<object, InboundControl>();
+
+function captureInboundControl(
+  control: VoiceRealtimeJsonValue,
+  observer: Pick<InboundControl, 'onReceived'>,
+): void {
+  if (control !== null && typeof control === 'object') {
+    inboundControls.set(control, {
+      privacy: readPrivateEntryMediaSignal(),
+      onReceived: observer.onReceived,
+    });
+  }
+}
+
+export function readInboundVoiceControl(control: VoiceRealtimeJsonValue): InboundControl | undefined {
+  return control !== null && typeof control === 'object' ? inboundControls.get(control) : undefined;
+}
 
 type AsyncIterableValue<Value> = Value extends AsyncIterable<infer Item> ? Item : never;
 
@@ -31,6 +57,7 @@ export type VoiceConnectionDriver = Readonly<{
     onRemoteClose: Parameters<VoiceSdkHandleConnectionDriver['open']>[0]['onRemoteClose'];
   }>): Promise<void>;
   sendControl(event: VoiceRealtimeJsonValue): Promise<void>;
+  onReceived?: InboundControl['onReceived'];
   beginOutputInterruptionCandidate?(): VoicePlaybackInterruptionMode;
   resolveOutputInterruptionCandidate?(resolution: VoicePlaybackInterruptionResolution): void;
   setOutputFocusState?(state: VoiceOutputFocusState): void;
@@ -315,6 +342,7 @@ function createConnection(input: Readonly<{
     if (currentState === 'closed') return;
     const parsed = StrictJsonValueSchema.safeParse(raw);
     if (!parsed.success) return;
+    captureInboundControl(parsed.data, input.driver);
     controlQueue.publish(parsed.data);
   };
 
@@ -880,6 +908,7 @@ export function createWebRtcConnection(input: Readonly<{
             fail('voice_webrtc_control_invalid_json');
             return;
           }
+          captureInboundControl(parsed.data, input.control);
           controlQueue.publish(parsed.data);
         });
 
@@ -983,12 +1012,7 @@ export function createWebRtcConnection(input: Readonly<{
       await enqueueSend(event, false);
       input.control.onSent?.(event);
     },
-    controlEvents: input.control.onReceived ? async function* (signal) {
-      for await (const event of controlQueue.events(signal)) {
-        input.control.onReceived?.(event);
-        yield event;
-      }
-    } : controlQueue.events,
+    controlEvents: controlQueue.events,
     transportEvents: transportQueue.events,
     close,
     state: () => currentState,

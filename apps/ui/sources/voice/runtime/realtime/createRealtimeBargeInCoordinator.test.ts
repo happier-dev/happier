@@ -547,6 +547,7 @@ describe('realtime barge-in through the actual OpenAI producer', () => {
       expect(await picture?.readImage(lifetime.signal)).toBeNull();
       conversation.startSpeech();
       conversation.stopSpeech();
+      conversation.emit({ type: 'input_audio_buffer.committed', item_id: 'coordinator-user' });
     } finally {
       await field.unmount();
     }
@@ -560,6 +561,25 @@ describe('realtime barge-in through the actual OpenAI producer', () => {
     await conversation.waitForUser('Public fixture input');
     expect(conversation.readTranscript()).not.toContainEqual(expect.objectContaining({ text: 'Private fixture input' }));
     expect(conversation.controls()).toEqual(['response.create']);
+    const wire = conversation.browser.peer.channel.sent.map(frame => JSON.parse(frame));
+    const remove = wire.findIndex(event => event.type === 'conversation.item.delete' && event.item_id === 'coordinator-user');
+    expect(remove).toBeGreaterThanOrEqual(0);
+    expect(remove).toBeLessThan(wire.findIndex(event => event.type === 'response.create'));
+
+    const reconnecting = conversation.composed.requestReconnect();
+    const reconnectPeer = await Promise.race([
+      conversation.browser.peerCreated(1),
+      reconnecting.then(() => { throw new Error('OpenAI Voice reconnect settled before opening its WebRTC peer'); }),
+    ]);
+    await reconnectPeer.remoteDescriptionSet;
+    reconnectPeer.channel.open();
+    expect(await reconnecting).toBe(true);
+    const replay = reconnectPeer.channel.sent.map(frame => JSON.parse(frame));
+    expect(replay).toContainEqual(expect.objectContaining({
+      type: 'conversation.item.create',
+      item: expect.objectContaining({ role: 'user', content: [{ type: 'input_text', text: 'Public fixture input' }] }),
+    }));
+    expect(JSON.stringify(replay)).not.toContain('Private fixture input');
   });
 
   it('cancels the idle response requested before the final Stop transcript', async () => {

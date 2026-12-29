@@ -10,9 +10,10 @@ import type {
   VoiceRealtimeToolCallV1,
   VoiceTranscriptCanonicalEventV1,
 } from '@happier-dev/protocol/voice/realtime/events';
-import type {
-  VoiceConnectionCloseReason,
-  VoiceRealtimeTransportEvent,
+import {
+  readInboundVoiceControl,
+  type VoiceConnectionCloseReason,
+  type VoiceRealtimeTransportEvent,
 } from '@/voice/runtime/connection/VoiceRealtimeConnection';
 import type {
   VoicePlaybackInterruptionMode,
@@ -889,6 +890,8 @@ export function createVoiceConversationController(
           return;
         }
         const events = deps.adapter.decodeControl(control);
+        const inbound = readInboundVoiceControl(control);
+        let privateControl = false;
         let transcribedSpeech: ResponseInput | undefined;
         for (const event of events) {
           if (!owns(attempt) || attempt.connection !== connection) return;
@@ -896,9 +899,8 @@ export function createVoiceConversationController(
             await settleSelectionInvalidated(attempt);
             return;
           }
-          if (event.type === 'input_speech_started') attempt.personSpeaking = true;
-          if (event.type === 'input_speech_stopped' || event.type === 'input_audio_committed') attempt.personSpeaking = false;
-          const privacy = readPrivateEntryMediaSignal();
+          const currentPrivacy = readPrivateEntryMediaSignal();
+          const privacy = currentPrivacy.aborted ? currentPrivacy : inbound?.privacy ?? currentPrivacy;
           if (event.type === 'input_speech_started') {
             if (speech?.privacy.aborted && speech.itemId) privateAudioItems.add(speech.itemId);
             speech = {
@@ -916,10 +918,19 @@ export function createVoiceConversationController(
               || (itemId !== undefined && privateAudioItems.has(itemId));
             if (userTranscript?.type === 'voice.transcript.final' && currentSpeech) speech = undefined;
             if (privateSpeech) {
-              if (itemId !== undefined) privateAudioItems.add(itemId);
+              privateControl = true;
+              if (itemId !== undefined) {
+                privateAudioItems.add(itemId);
+                if (event.type === 'input_audio_committed' && connection.kind === 'webrtc') {
+                  const discard = deps.adapter.encodeTurnControl('clear_input', { itemId });
+                  if (discard !== null) await connection.sendControl(discard);
+                }
+              }
               continue;
             }
           }
+          if (event.type === 'input_speech_started') attempt.personSpeaking = true;
+          if (event.type === 'input_speech_stopped' || event.type === 'input_audio_committed') attempt.personSpeaking = false;
           if (event.type === 'auth_expired') {
             await reconnect(attempt, 'auth_refresh');
             return;
@@ -1156,6 +1167,7 @@ export function createVoiceConversationController(
           }
           await deps.onCanonicalEvent(event, attempt.abortController.signal);
         }
+        if (!privateControl && owns(attempt) && attempt.connection === connection) inbound?.onReceived?.(control);
         deps.onTurnActivity?.();
       }
       if (owns(attempt) && attempt.connection === connection && connection.state() === 'closed') {

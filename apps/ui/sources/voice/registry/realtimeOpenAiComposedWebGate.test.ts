@@ -1930,7 +1930,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
           scaleX: 1, scaleY: 1, originX: 0, originY: 0, crop: { x: 0, y: 0, width: 3, height: 3 } },
         frame: { mimeType: 'image/png', base64: raster.uri.split(',')[1]! } } });
       binding.marks.update(binding.marks.read()!.picture, 'person', [
-        { id: 'step', kind: 'step', size: 'm', color: 'red', at: { x: 2, y: 2 } },
+        { id: 'cover', kind: 'blur', size: 'm', rect: { x: 0, y: 0, width: 1, height: 1 } },
       ]);
       const start = sent().length;
       emit({ type: 'input_audio_buffer.speech_started', item_id: 'spoken', event_id: 'speech_start' });
@@ -2296,7 +2296,9 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       });
       emit({ type: 'response.created', event_id: 'draw_reply', response: { id: 'draw-reply', status: 'in_progress' } });
       emit({ type: 'response.done', event_id: 'draw_done', response: { id: 'draw-reply', status: 'completed', output: [] } });
-      await vi.waitFor(() => expect(binding.marks.read()?.person.marks).toEqual([]));
+      await vi.waitFor(() => expect(binding.marks.read()).toMatchObject({
+        person: { marks: [{ id: 'question' }] }, voice: { marks: [{ id: 'answer-arrow' }] },
+      }));
 
       const picture = { id: 'held-frame', image, uri: raster.noise(image.width, image.height) };
       binding.marks.present(picture);
@@ -2371,26 +2373,21 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       expect(parts[2].text).not.toMatch(/covered|Hidden/i);
       emit({ type: 'response.created', event_id: 'started', response: { id: 'reply', status: 'in_progress' } });
       emit({ type: 'response.done', event_id: 'finished', response: { id: 'reply', status: 'completed', output: [] } });
-      // The marks belonged to that question. What the person covered stays covered.
-      await vi.waitFor(() => expect(binding.marks.read()?.person.marks.map(mark => mark.id)).toEqual(['covered']));
+      // The person's marks stay visible. The next request can use the picture it already received.
+      await vi.waitFor(() => expect(binding.marks.read()?.person.marks).toEqual(marks));
       const followUp = sent().length;
       emit({ type: 'input_audio_buffer.speech_started', item_id: 'spoken-again', event_id: 'next-start' });
       emit({ type: 'input_audio_buffer.speech_stopped', item_id: 'spoken-again', event_id: 'next-end' });
       emit({ type: 'input_audio_buffer.committed', item_id: 'spoken-again', event_id: 'next-commit' });
       emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'spoken-again',
         event_id: 'next-transcript', transcript: 'And now?' });
-      await vi.waitFor(() => expect(sent().slice(followUp).map(event => event.type)).toEqual([
-        'conversation.item.create', 'response.create',
-      ]));
-      const [, followUpPicture, ...followUpText] = sent()[followUp]!.item.content;
-      expect(followUpText).toEqual([{ type: 'input_text', text: '[captureId of preceding image] held-frame' }]);
-      expectCover(followUpPicture.image_url);
+      await vi.waitFor(() => expect(sent().slice(followUp).map(event => event.type)).toEqual(['response.create']));
       emit({ type: 'response.created', event_id: 'followed', response: { id: 'follow-up', status: 'in_progress' } });
       emit({ type: 'response.done', event_id: 'followed_done', response: { id: 'follow-up', status: 'completed', output: [] } });
 
-      binding.marks.update(picture, 'person', marks);
       // Exercise the held source's existing crop path. The current held palette has the crop tool disabled.
       const crop = { x: 8, y: 10, width: 100, height: 60 };
+      binding.marks.update(picture, 'person', [...marks]);
       Object.assign(binding.marks.read()!.person, { crop });
       const cropped = sent().length;
       emit({ type: 'input_audio_buffer.speech_started', item_id: 'cropped', event_id: 'crop_start' });
@@ -2408,7 +2405,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       expect(croppedText).toEqual([]);
       emit({ type: 'response.created', event_id: 'crop_answer', response: { id: 'crop-reply', status: 'in_progress' } });
       emit({ type: 'response.done', event_id: 'crop_done', response: { id: 'crop-reply', status: 'completed', output: [] } });
-      await vi.waitFor(() => expect(binding.marks.read()?.person.marks.map(mark => mark.id)).toEqual(['covered']));
+      await vi.waitFor(() => expect(binding.marks.read()?.person).toMatchObject({ crop, marks }));
 
       // An ordinary window is far larger than one message to the service.
       const full = { width: 1920, height: 1080 };

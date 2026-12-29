@@ -410,7 +410,6 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
                     if (declaration?.happier_exact_speech === true
                       && (pcm.sessionSettings.output_modalities?.includes('audio') ?? true)) hostedHostText = hostText;
                   }
-                  rememberControl(frame);
                   hostText.observe(event);
                   handlers.onControl(event);
                 },
@@ -434,6 +433,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
                 if (announcement) handlers.signal.removeEventListener('abort', ended);
               }
             },
+            onReceived(event) { rememberControl(record(event)); },
             async sendControl(event) {
               await driver.sendControl(event);
               rememberTypedTurn(event);

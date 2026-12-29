@@ -75,7 +75,9 @@ describe('Voice Action reference catalog', () => {
   it.runIf(existsSync(new URL('../../../../../packages/voice-visual', import.meta.url)))(
     'keeps the Computer target across replies and handler instances for one person turn', async () => {
     const accountId = 'alice';
-    const serverId = await home.addHome({ name: 'Computer', serverUrl: 'https://voice-computer.test', accountId, currentAccount: true });
+    const serverId = await home.addHome({ name: 'Computer', serverUrl: 'https://voice-computer.test',
+      serverIdentityId: 'srv_voice_computer_turn', accountId, currentAccount: true });
+    const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
     const { beginVoiceSessionRuntimePreparation, resetVoiceSessionStoreForTests } = await import('../session/voiceSessionStore');
     const { createVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
     const { admitVoiceVisualTurn, finishVoiceVisualTurn } = await import('./handlers');
@@ -91,44 +93,56 @@ describe('Voice Action reference catalog', () => {
       const visual = feature;
       preparation.adopt({ ...snapshot, status: 'connected' });
       const signal = new AbortController().signal;
+      const machine = { machineId: 'machine', installationId: 'installation', tokenEpoch: 0, requesterInvocation: 'optional' } as const;
+      const geometry = { captureWidth: 1, captureHeight: 1, nativeWidth: 1, nativeHeight: 1, scaleX: 1, scaleY: 1,
+        originX: 0, originY: 0, crop: { x: 0, y: 0, width: 1, height: 1 } };
+      const capture = vi.fn((operands: unknown) => {
+        const { sourceId, target } = operands as { sourceId: string; target: { kind: 'display'; displayId: string } };
+        return { status: 'captured', sourceId, target, provider: 'cua', captureId: sourceId,
+          geometry, frame: { mimeType: 'image/png', base64: 'CQ==' } };
+      });
+      let selectedDisplay = 'first';
+      await answerExternalActionAccountForHome(home, serverId, { ...machine, actionId: 'computer.target.get',
+        execute: () => ({ sourceId: selectedDisplay, provider: 'cua',
+          selectedTarget: { kind: 'display', displayId: selectedDisplay }, consentGranted: true,
+          approvalDisplay: { machineDisplayName: 'Machine', requiresTargetSelection: false } }) });
+      await answerExternalActionAccountForHome(home, serverId, { ...machine, actionId: 'computer.capture', execute: capture });
+      await home.setActionPolicy(serverId, ['computer.capture'], 'voice', 'allowed');
       async function share(sourceId: string) {
+        selectedDisplay = sourceId;
         const target = { kind: 'display', displayId: sourceId } as const;
         const binding = await visual.reviewComputerShare({ source: { machineId: 'machine', target, provider: 'cua' },
           processingDestination: 'Voice', access: 'see',
         }, { sourceId, signal, accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) } }).share();
         if (!('marks' in binding)) throw new Error('Expected Computer share');
-        visual.presentComputerCapture(binding, { ok: true, result: { status: 'captured', sourceId, target, provider: 'cua', captureId: sourceId,
-          geometry: { captureWidth: 1, captureHeight: 1, nativeWidth: 1, nativeHeight: 1, scaleX: 1, scaleY: 1, originX: 0, originY: 0,
-            crop: { x: 0, y: 0, width: 1, height: 1 } }, frame: { mimeType: 'image/png', base64: 'CQ==' },
-        } });
-        const picture = binding.marks.read()?.picture;
-        if (!picture) throw new Error('Expected a picture');
-        binding.marks.update(picture, 'person', [{ id: 'mark', kind: 'ellipse', color: 'red', size: 's', rect: { x: 0, y: 0, width: 1, height: 1 } }]);
       }
       const ledger = createVoiceSpokenDecisionLedger();
       const handlers = () => createVoiceToolHandlers({ resolveSessionId: () => null, currentServerId: serverId, decisionLedger: ledger });
       const firstHandler = handlers();
-      const call = async (handler: ReturnType<typeof handlers>, personTurnSeq?: number) =>
+      const call = async (handler: ReturnType<typeof handlers>, callId: string, personTurnSeq?: number) =>
         JSON.parse(await handler.action_execute!({ actionId: 'computer.capture', input: {} },
-          { serverId, personTurnSeq, turnOrigin: 'person' }));
+          { serverId, callId, personTurnSeq, turnOrigin: 'person' }));
       await share('first');
       const first = ledger.beginPersonTurn();
       await admitVoiceVisualTurn(ledger, first, scope);
       const attachImage = vi.fn();
       const firstCapture = JSON.parse(await firstHandler.action_execute!({ actionId: 'computer.capture', input: {} },
-        { serverId, personTurnSeq: first, turnOrigin: 'person', attachImage }));
+        { serverId, callId: 'capture-first', personTurnSeq: first, turnOrigin: 'person', attachImage }));
       expect(firstCapture, JSON.stringify(firstCapture)).toMatchObject({ ok: true, result: { captureId: 'first' } });
       expect(attachImage).toHaveBeenCalledWith(expect.objectContaining({ kind: 'image', bytes: new Uint8Array([9]) }),
         expect.any(AbortSignal), expect.any(Function));
       await share('second');
-      expect(await call(firstHandler, first)).toMatchObject({ ok: false, errorCode: 'tool_cancelled' });
-      expect(await call(handlers(), first)).toMatchObject({ ok: false, errorCode: 'tool_cancelled' });
-      expect(await call(handlers())).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+      expect(await call(firstHandler, 'stale-reply', first)).toMatchObject({ ok: false, errorCode: 'tool_cancelled' });
+      expect(await call(handlers(), 'stale-handler', first)).toMatchObject({ ok: false, errorCode: 'tool_cancelled' });
+      expect(await call(handlers(), 'no-admission')).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
       const next = ledger.beginPersonTurn();
       await admitVoiceVisualTurn(ledger, next, scope);
-      expect(await call(handlers(), next)).toMatchObject({ ok: true, result: { captureId: 'second' } });
+      expect(await call(handlers(), 'capture-second', next)).toMatchObject({ ok: true, result: { captureId: 'second' } });
       finishVoiceVisualTurn(ledger, next);
-      await vi.waitFor(() => expect(visual.readComputerShare()?.marks.read()).toBeNull());
+      expect(capture.mock.calls.map(([operands]) => operands)).toEqual([
+        expect.objectContaining({ sourceId: 'first' }), expect.objectContaining({ sourceId: 'second' }),
+      ]);
+      expect(visual.readComputerShare()?.marks.read()?.picture).toMatchObject({ id: 'second', chosen: true });
     } finally {
       preparation.dispose();
       resetVoiceSessionStoreForTests();

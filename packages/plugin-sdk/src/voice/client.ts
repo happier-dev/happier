@@ -219,6 +219,8 @@ export type VoiceSdkHandleConnectionDriver = Readonly<{
         onRemoteClose(reason: string, failure?: Error): void;
     }>): Promise<void>;
     sendControl(event: VoiceRealtimeJsonValue): Promise<void>;
+    /** Observe an inbound control after the host admits it. */
+    onReceived?(event: VoiceRealtimeJsonValue): void;
     beginOutputInterruptionCandidate?(): ReturnType<VoiceRealtimeConnection['beginOutputInterruptionCandidate']>;
     resolveOutputInterruptionCandidate?(resolution: VoiceOutputInterruptionResolution): void;
     setOutputFocusState?(state: VoiceOutputFocusState): void;
@@ -243,7 +245,7 @@ export type VoiceConnectionMediaHost = Readonly<{
             onOpen(input: Readonly<{
                 sendJson(value: VoiceRealtimeJsonValue): Promise<void>;
             }>): void | Promise<void>;
-            /** Observe an inbound control as the host consumes it. */
+            /** Observe an inbound control after the host admits it. */
             onReceived?(event: VoiceRealtimeJsonValue): void;
             /** Observe an accepted ordinary send, excluding controls sent by onOpen. */
             onSent?(event: VoiceRealtimeJsonValue): void;
@@ -531,6 +533,7 @@ export type RealtimeVoiceProviderProtocol = Readonly<{
         signal: AbortSignal;
     }>): Promise<VoiceRealtimePreparation>;
     decodeControl(event: VoiceRealtimeJsonValue): readonly VoiceRealtimeCanonicalEvent[];
+    /** With an itemId, clear_input discards that committed input when the provider supports it. */
     encodeTurnControl(
         action: VoiceTurnControlAction,
         payload?: VoiceRealtimeJsonValue,

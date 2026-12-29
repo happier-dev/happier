@@ -226,7 +226,13 @@ export function createOpenAiRealtimeTurnMapper(options: OpenAiRealtimeTurnMapper
   function encodeTurnControl(action: VoiceTurnControlAction, payload?: VoiceRealtimeJsonValue): VoiceRealtimeJsonValue | null {
     if (action === 'cancel_response') return { type: 'response.cancel' };
     if (action === 'truncate_playback') return encodeOpenAiRealtimeTruncate(payload);
-    if (action === 'clear_input') return { type: 'input_audio_buffer.clear' };
+    if (action === 'clear_input') {
+      if (payload === undefined) return { type: 'input_audio_buffer.clear' };
+      const itemId = record(payload)?.itemId;
+      return !xai && !options.hasSdkSocket?.() && typeof itemId === 'string' && itemId.trim()
+        ? { type: 'conversation.item.delete', item_id: itemId }
+        : null;
+    }
     return null;
   }
 
