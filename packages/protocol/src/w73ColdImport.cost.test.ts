@@ -78,15 +78,15 @@ describe("W73 protocol cold-import AJV & actionSpecs cut contracts", () => {
     vi.resetModules();
     const voiceActionsMod = await import("./voice/actions.js");
     const decoded = voiceActionsMod.decodeVoiceAssistantActions([
-      { t: "sendSessionMessage", args: { message: "Continue." } },
+      { t: "sendSessionMessage", args: { sessionTitle: null, message: "Continue." } },
     ], "Ok.");
     expect(decoded).toEqual({
       assistantText: "Ok.",
-      actions: [{ t: "sendSessionMessage", args: { message: "Continue." } }],
+      actions: [{ t: "sendSessionMessage", args: { sessionTitle: null, message: "Continue." } }],
     });
     expect(voiceActionsMod.VoiceAssistantActionSchema.safeParse({
       t: "sendSessionMessage",
-      args: { message: "Continue." },
+      args: { sessionTitle: null, message: "Continue." },
     }).success).toBe(true);
     expect(voiceActionsMod.VoiceAssistantActionSchema.safeParse({
       t: "not_a_real_voice_action",

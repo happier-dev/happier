@@ -2472,6 +2472,7 @@ describe('session.spawn_new canonical execution', () => {
       signal: controller.signal,
       context: expect.objectContaining({ surface: 'ui', authority: 'present_user', signal: controller.signal }),
       publishResult: expect.any(Function),
+      readWorkflowInvocation: expect.any(Function),
     });
     expect(approvalsGet).not.toHaveBeenCalled();
   });

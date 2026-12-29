@@ -233,7 +233,7 @@ describe('machine storage Action front door', () => {
     expect(trashCalls).toBe(0);
     expect(read(artifactId)).toMatchObject({ status: 'failed',
       execution: { ok: false, errorCode: 'action_interception_rejected', effectAttempted: false },
-      automaticChecks: { phase: 'refused', humanDecision: { kind: 'approve', narrowedInput: null },
+      automaticChecks: { phase: 'refused', humanDecision: { kind: 'approve', narrowedInput },
         results: [{ runId: 'review-run', outcome: 'failed' }] },
     });
     expect(decided).toMatchObject({ ok: true });

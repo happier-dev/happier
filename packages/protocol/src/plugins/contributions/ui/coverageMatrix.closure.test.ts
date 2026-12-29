@@ -750,7 +750,7 @@ const MAINTAINED_AUTHORED_DESTINATION_DECLARATIONS_V1 = [
   },
   {
     slotKey: 'appPage:project',
-    sourcePath: 'packages/plugins/scm-github/src/manifest.ts',
+    sourcePath: 'packages/plugins/scm-github/src/definition.ts',
     codeIdentifier: ["      container: 'appPage',", "      target: { kind: 'project' },"].join('\n'),
   },
   {
