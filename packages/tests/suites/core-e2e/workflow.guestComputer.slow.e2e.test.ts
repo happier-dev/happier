@@ -145,6 +145,102 @@ beforeAll(async () => {
 }, 600_000);
 afterAll(async () => { for (const undo of restore) undo(); await fixture?.stop(); }, 180_000);
 
+it.each(modes)("lets a Full guest reopen and retry their own interrupted Workflow step (%s)", async mode => {
+  const { owner, guest, stranger } = people[mode];
+  const agent = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, `guest-exit-${mode}`),
+    captureEnvironmentKeys: [], logFullStdin: true, scenario: 'echo-user-text', keepLaunchConfigDir: true });
+  const runnerSignIns = Object.fromEntries(Object.keys(process.env).filter(name => /^(?:ANTHROPIC|CLAUDE)/u.test(name)).map(name => [name, undefined]));
+  const machine = await fixture.enrollDaemon(owner, { env: { ...runnerSignIns, ...FEATURES, HAPPIER_CLAUDE_PATH: agent.executablePath } });
+  await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
+    principal: { kind: 'account', accountId: accountIdOf(guest) } });
+  if (mode === 'encrypted') expect(await accept(owner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
+
+  const { machineId } = machine.target;
+  const onMachine = { executionRunTargetMachineId: machineId,
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: machine.workspaceDir } } } as const;
+  const act = async (execute: Execute, actionId: ActionId, input: unknown) => {
+    const settled = await execute(actionId, input, onMachine);
+    if (!settled.ok) throw new Error(`${actionId} refused: ${JSON.stringify(settled)}`);
+    return settled.result;
+  };
+  const loadRun = async (execute: Execute, runId: string) =>
+    WorkflowRunGetResultV1Schema.parse(await act(execute, 'workflow.run.get', { runId })).run;
+  const loadInvocations = async (execute: Execute, runId: string) =>
+    WorkflowInvocationListResultV1Schema.parse(await act(execute, 'workflow.run.invocations.list', { runId, includeContent: true })).invocationDetails ?? [];
+  const readComputerStep = async (input: { runId: string; invocationId: string }) => {
+    const [{ executeOriginalAccountMachineAction }, { captureLazyActionAccountContext }, { getActiveServerSnapshot }] =
+      await Promise.all([
+        import('../../../../apps/ui/sources/sync/api/externalActionAccountTransport'),
+        import('../../../../apps/ui/sources/sync/ops/actions/actionAccountContext'),
+        import('../../../../apps/ui/sources/sync/domains/server/serverRuntime'),
+      ]);
+    const account = await captureLazyActionAccountContext(getActiveServerSnapshot().serverId);
+    try {
+      return await executeOriginalAccountMachineAction({ account, actionId: 'workflow.run.invocations.get',
+        machineId, machineTarget: onMachine.externalActionTarget, requestId: randomUUID(), authority: 'present_user',
+        actionCaller: { kind: 'host' }, input });
+    } finally { account.dispose(); }
+  };
+  const requireComputerRecovery = async (input: { runId: string; invocationId: string }) => {
+    const reply = await readComputerStep(input);
+    if (!reply?.ok) throw new Error(`The computer refused the exact invocation read: ${JSON.stringify(reply)}`);
+    const { invocation } = WorkflowInvocationGetResultV1Schema.parse(reply.result);
+    const { recoveryAvailability, index, progress } = invocation;
+    expect(recoveryAvailability, JSON.stringify({
+      lifecycle: index.lifecycle, reason: progress.reason?.code, execution: progress.execution?.kind,
+      activity: progress.uncertainPriorEffects?.activity, recoveryAvailability,
+    })).toMatchObject({
+      retry: { kind: 'available' }, continueFreshAgent: { kind: 'available' },
+      restoreWorkspace: { kind: 'unavailable', reason: 'workspace_unavailable' },
+    });
+  };
+  const word = `guest-exit-${randomUUID()}`;
+  const retryWord = `guest-retry-${randomUUID()}`;
+  const { exact, pid } = await guest.withPersonActionClient(async execute => {
+    const connectedServices = mode === 'encrypted' ? (await connectAccount(guest)).choice : undefined;
+    const { run } = WorkflowRunStartResultV1Schema.parse(await act(execute, 'workflow.run.start', {
+      runId: randomUUID(), executionTarget: { kind: 'session' }, source: { kind: 'inline', definition: {
+        version: 1, inputs: [], defaults: { agentTarget, permissionMode: 'read-only' }, blocks: [{
+          kind: 'step', id: 'exits', document: document(`${word} lsl 400 20 100 `), input: [],
+          execution: { conversation: { kind: 'fresh' }, ...(connectedServices ? { connectedServices } : {}) }, result: { kind: 'text' },
+        }],
+      } },
+    }));
+    await waitForFakeClaudeUserText(agent.logPath, text => text.includes(word));
+    const events = await readFakeClaudeLogEvents(agent.logPath);
+    const input = events.find(event => event.type === 'sdk_stdin' && typeof event.userText === 'string' && event.userText.includes(word));
+    const pid = events.find(event => event.type === 'invocation' && event.invocationId === input?.invocationId)?.pid;
+    if (typeof pid !== 'number') throw new Error('Missing fixture Agent process');
+    const held = (await loadInvocations(execute, run.id)).find(row => row.progress.invocationPath.blockId === 'exits');
+    if (!held) throw new Error('Missing running invocation');
+    const exact = { runId: run.id, invocationId: held.index.id };
+    const beforeExit = await readComputerStep(exact);
+    if (!beforeExit?.ok) throw new Error(`The running step's direct read failed: ${JSON.stringify(beforeExit)}`);
+    expect(WorkflowInvocationGetResultV1Schema.parse(beforeExit.result).invocation.index.id).toBe(exact.invocationId);
+    return { exact, pid };
+  });
+  for (const other of [owner, stranger]) {
+    await other.withPersonActionClient(async () => {
+      expect(await readComputerStep(exact)).toMatchObject({ ok: false });
+    });
+  }
+
+  await guest.withPersonActionClient(async execute => {
+    process.kill(pid, 'SIGTERM');
+    await waitFor(async () => (await loadRun(execute, exact.runId)).state === 'interrupted',
+      { timeoutMs: 180_000, context: 'the Agent exit interrupts the Run' });
+    await requireComputerRecovery(exact);
+    const interrupted = await loadRun(execute, exact.runId);
+    await act(execute, 'workflow.run.invocations.retry', { runId: interrupted.id, expectedRevision: interrupted.revision,
+      invocation: { recordId: exact.invocationId }, causalInvocationIds: [exact.invocationId], conversation: 'fresh_agent',
+      input: { kind: 'replacement', value: { document: document(retryWord), input: [] } } });
+    await waitFor(async () => (await loadRun(execute, exact.runId)).state === 'succeeded',
+      { timeoutMs: 180_000, context: 'the retried Run succeeds' });
+    const sent = await waitForFakeClaudeUserText(agent.logPath, text => text.includes(retryWord));
+    expect(JSON.stringify(await loadInvocations(execute, exact.runId))).toContain(fakeClaudeEchoResponseText(sent));
+  });
+});
+
 it.each(modes)("runs a guest's Workflow on a computer shared with them, across a restart, and opens its Session in their App (%s)", async mode => {
   const { owner, guest, stranger } = people[mode];
   const agent = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, `agent-${mode}`),

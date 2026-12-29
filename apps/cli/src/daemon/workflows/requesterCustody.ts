@@ -11,7 +11,8 @@ import { createHttpStatusError } from '@/api/client/httpStatusError';
 import { rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { WorkflowActionAdmission } from './workflowActionAdmission';
-import type { StoredCredentials } from '@/persistence';
+import { bindHeldWorkflowRun, type StoredCredentials } from '@/persistence';
+import { copyStoredCredentialWithRecoveryHistory } from '@/api/client/storedCredentialRecoveryHistory';
 import { removeProtectedLocalStateAtomicScratchSiblings } from '@/utils/fs/protectedLocalState';
 import { AsyncLock } from '@happier-dev/agent-session-host/asyncLock';
 import { z } from 'zod/mini';
@@ -145,11 +146,13 @@ export async function retainWorkflowRequesterCredentials(input: RetainedWorkflow
   } };
 }
 
+export type CliWorkflowRequesterCustody = NonNullable<import('@happier-dev/protocol').WorkflowAccountRunActionDeps['workflowRequesterCustody']>
+  & Readonly<{ readRunCredentials?: (runId: string) => Promise<StoredCredentials | undefined> }>;
+
 /** Action owners know only their admitted requester and the execution target. */
 export function createWorkflowRequesterCustody(input: Omit<Parameters<typeof retainWorkflowRequesterCredentials>[0], 'scopeId'>
   & Readonly<{ serverHttpBaseUrl: string }>) {
-  type Custody = NonNullable<import('@happier-dev/protocol').WorkflowAccountRunActionDeps['workflowRequesterCustody']>;
-  const isReceiver = ({ machineId, machineInstallationId }: Parameters<Custody['retain']>[0]) =>
+  const isReceiver = ({ machineId, machineInstallationId }: Parameters<CliWorkflowRequesterCustody['retain']>[0]) =>
     machineId === input.attribution.machineId && (machineInstallationId === undefined
       || machineInstallationId === input.attribution.installationId);
   return {
@@ -163,7 +166,15 @@ export function createWorkflowRequesterCustody(input: Omit<Parameters<typeof ret
       if (isReceiver(scope)) await retireWorkflowRequesterCredentials({ ...input,
         ...input.attribution, scopeId: scope.scopeId, signal: options?.signal });
     },
-  } satisfies Custody;
+    readRunCredentials: async runId => {
+      if (input.credentials.heldWorkflowRun) return undefined;
+      const held = await readHeldWorkflowRun({ ...input.attribution, happyHomeDir: input.happyHomeDir,
+        homeServerIdentityId: input.homeServerIdentityId, scopeId: runId });
+      return held && bindHeldWorkflowRun(copyStoredCredentialWithRecoveryHistory(input.credentials), {
+        runId, birth: held.birth, requesterAccountId: input.attribution.accountId,
+      });
+    },
+  } satisfies CliWorkflowRequesterCustody;
 }
 
 /** Reuse the same trigger custody with the already admitted standing Session requester. */

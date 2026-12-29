@@ -92,7 +92,7 @@ import type { SessionPullRequestBindingResultV1 } from '@happier-dev/channels-pr
 import type { WorkflowIngressContextV1 } from '@happier-dev/protocol';
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 import { readSessionLegacyMetadata } from './cliActionDeps/sessionStateReaders';
-import { isRestrictedWorkflowStartBindingV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isRestrictedWorkflowStartBindingV1, readAdmittedRequesterAccessClassV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 
 
@@ -594,6 +594,20 @@ export function createCliWorkflowFamily(
       // the internal workflow.run.start/wait effect under that parent's proof.
       const encryptionCaller = { actionId: retainedRequesterContext?.externalActionExecutionAuthorization?.binding.actionId
         ?? combined?.parent.actionId ?? args.actionId, context: retainedRequesterContext ?? args.context };
+      const requesterAuthorization = args.context.externalActionExecutionAuthorization;
+      const admittedRequester = readRequesterAccountActionContext(requesterAuthorization);
+      const binding = requesterAuthorization?.binding;
+      // A returning Full guest brings their signed requester context, without their Account's private keys.
+      const readHeldRunCredentials = binding?.target.kind === 'machine' && 'authentication' in binding
+        && binding.accountId !== binding.custodianAccountId && readAdmittedRequesterAccessClassV1(binding) === 'full'
+        && admittedRequester?.accountEncryptionCurrentness.mode === 'e2ee' && admittedRequester.credentials.encryption === null
+        ? params.workflowRequesterCustody?.readRunCredentials : undefined;
+      let keptRunCredentials: { runId: string; credentials: ReturnType<NonNullable<typeof readHeldRunCredentials>> } | undefined;
+      const runCredentials = (runId: string) => {
+        if (!readHeldRunCredentials) return undefined;
+        if (keptRunCredentials?.runId !== runId) keptRunCredentials = { runId, credentials: readHeldRunCredentials(runId) };
+        return keptRunCredentials.credentials;
+      };
       const combinedRun = args.actionId === 'workflow.run.start' || args.actionId === 'workflow.run.wait'
         || args.actionId === 'workflow.run.invocations.list' ? combined : undefined;
       let combinedRunHost: ReturnType<ReadCombinedRunHostV1> | undefined;
@@ -923,12 +937,15 @@ export function createCliWorkflowFamily(
           acquireWorkflowPlacement: params.acquireWorkflowPlacement,
           readPluginWorkflows: definitions.readPluginWorkflows,
           resolveEncryption: (signal) => resolveWorkflowRunEncryption(encryptionCaller, signal, approvalRunCredentials),
+          ...(readHeldRunCredentials ? { resolveAcceptedRunEncryption: async (runId, signal) =>
+            resolveWorkflowRunEncryption(encryptionCaller, signal, approvalRunCredentials ?? await runCredentials(runId)),
+          } : {}),
           observeRecovery: async ({ run, progress, signal }) => {
             const { observeWorkflowInvocationRecoveryEvidence, resolveWorkflowAuthorizedSession } = await import("@/daemon/workflows/invocationRecoveryObserver");
             const { context } = encryptionCaller;
             const authorization = context.externalActionExecutionAuthorization;
             const requester = readRequesterAccountActionContext(authorization);
-            const credentials = requester?.credentials ?? params.credentials;
+            const credentials = await runCredentials(run.id) ?? requester?.credentials ?? params.credentials;
             const accountId = credentials && readAccountIdFromToken(credentials.token);
             const expectedAccountId = authorization?.binding.accountId ?? context.runtimeAccountId ?? context.expectedAccountId ?? accountId;
             const serverHttpBaseUrl = requester?.serverHttpBaseUrl ?? workflowRunServerHttpBaseUrl;
@@ -991,7 +1008,10 @@ export function createCliWorkflowFamily(
             const census = WorkflowRunRecipientCensusResponseV1Schema.parse(await workflowRunStorage.execute({
               operation: 'run-key.census', runId: run.id,
             }, signal ? { signal } : {}));
-            const resolved = await resolveWorkflowRunDataKeyV1({ encryption: await resolveWorkflowRunEncryption(encryptionCaller, signal), census });
+            const heldCredentials = await runCredentials(run.id);
+            const resolved = await resolveWorkflowRunDataKeyV1({
+              encryption: await resolveWorkflowRunEncryption(encryptionCaller, signal, heldCredentials), census,
+            });
             if (resolved.kind !== 'available') throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
             const [{ createWorkflowInvocationRecoveryFactWriter }, { createWorkflowRunReviewEntryNotificationHandler }, { createWorkflowRunPushNotificationClient }, { createWorkflowInvocationRecoveryObserver }] = await Promise.all([import("@/daemon/workflows/recovery"), import("@/notifications/activity/dispatchWorkflowRunUpdateNotification"), import("@/daemon/workflows/production"), import("@/daemon/workflows/invocationRecoveryObserver")]);
             const writer = createWorkflowInvocationRecoveryFactWriter({ accountId: census.ownerAccountId, run, expectedRevision: run.revision,
@@ -1009,7 +1029,7 @@ export function createCliWorkflowFamily(
             if (!invocation || invocation.index.attempt !== index.attempt || invocation.index.lifecycle !== index.lifecycle) {
               throw Object.assign(new Error('workflow_invocation_fact_conflict'), { code: 'workflow_invocation_fact_conflict' });
             }
-            const observe = createWorkflowInvocationRecoveryObserver({ credentials: params.credentials!, machineId,
+            const observe = createWorkflowInvocationRecoveryObserver({ credentials: heldCredentials ?? params.credentials!, machineId,
               nativeActionOperations: {
                 get: async (operation, observationSignal) => await callMachineAction({ serverId: operation.serverId,
                   machineId: operation.machineId, method: ACTION_OPERATION_RPC_METHODS_V2.get,

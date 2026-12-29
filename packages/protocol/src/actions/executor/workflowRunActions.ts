@@ -815,6 +815,7 @@ export type WorkflowAccountRunActionDeps = Readonly<{
   isWorkflowSharedWithTeam?: (workflowId: string, teamId: string, signal?: AbortSignal) => Promise<boolean>;
   readPluginWorkflows?: WorkflowPluginSourceReaderV1;
   resolveEncryption: (signal?: AbortSignal) => Promise<WorkflowRunAccountEncryptionV1>;
+  resolveAcceptedRunEncryption?: (runId: string, signal?: AbortSignal) => Promise<WorkflowRunAccountEncryptionV1>;
   /** Server-admitted list sidecars need caller key material, never an exact Account cursor. */
   resolveReadEncryption?: (signal?: AbortSignal) => Promise<WorkflowRunReadEncryptionV1>;
   /** Display-only opener borrowed once per read, and only when a retained encrypted row needs it. */
@@ -1405,8 +1406,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const enc = await display.open(snapshot.keyCensus);
       return { accountId, enc, snapshot, accepted: readStoredAcceptedContent(runId, snapshot, enc), historyOnly: true };
     }
-    const resolveCallerEncryption = options?.projectionOnly ? readEncryption : encryption;
-    const resolved = await resolveRunContentKey(snapshot.keyCensus, await resolveCallerEncryption(signal), signal, options);
+    const callerEncryption = options?.projectionOnly ? await readEncryption(signal)
+      : !options?.accountMadeOnly && deps.resolveAcceptedRunEncryption
+        ? await deps.resolveAcceptedRunEncryption(runId, signal) : await encryption(signal);
+    const resolved = await resolveRunContentKey(snapshot.keyCensus, callerEncryption, signal, options);
     if (resolved.kind !== 'available') throw workflowError(resolved.reason);
     const enc = resolved.encryption;
     return { accountId, enc, snapshot, accepted: readStoredAcceptedContent(runId, snapshot, enc), historyOnly: false };
