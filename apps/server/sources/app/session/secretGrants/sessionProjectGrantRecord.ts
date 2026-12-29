@@ -26,12 +26,16 @@ export async function retireSessionProjectGrantsForRemovedRowsInTx(tx: Tx, accou
     }
 }
 
-/** People who lost the same computers share one update. Its own conditions select the rows, so a grant saved at the same time is cleared too. */
-export async function retireSessionProjectGrantsForLostMachineAccessInTx(tx: Tx,
-    revokedAccountIdsByMachine: ReadonlyMap<string, ReadonlySet<string>>): Promise<void> {
+/** Clear the selected Projects of people whose access to these Machines ended or came back. The same Machines share one update. */
+export async function retireSessionProjectGrantsForChangedMachineAccessInTx(tx: Tx,
+    accountIdsByMachine: ReadonlyMap<string, ReadonlySet<string>>): Promise<void> {
     const machineIdsByAccount = new Map<string, string[]>();
-    for (const [machineId, accountIds] of revokedAccountIdsByMachine) {
-        for (const accountId of accountIds) machineIdsByAccount.set(accountId, [...machineIdsByAccount.get(accountId) ?? [], machineId]);
+    for (const [machineId, accountIds] of accountIdsByMachine) {
+        for (const accountId of accountIds) {
+            const machineIds = machineIdsByAccount.get(accountId);
+            if (machineIds) machineIds.push(machineId);
+            else machineIdsByAccount.set(accountId, [machineId]);
+        }
     }
     const groups = new Map<string, { machineIds: readonly string[]; accountIds: string[] }>();
     for (const [accountId, machineIds] of machineIdsByAccount) {

@@ -5,7 +5,7 @@ import { buildMachineAutomationAssignmentResidencyChangeEntityIdV1, MACHINE_RECI
 
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
-import { retireSessionProjectGrantsForLostMachineAccessInTx, writeSessionProjectGrantContent } from '@/app/session/secretGrants/sessionProjectGrantRecord';
+import { retireSessionProjectGrantsForChangedMachineAccessInTx, writeSessionProjectGrantContent } from '@/app/session/secretGrants/sessionProjectGrantRecord';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { readSqlTelemetrySummary, withSqlTelemetryScope } from '@/utils/sqlTelemetry';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
@@ -182,7 +182,7 @@ describe('machineAccessEffects SQL cost (SQLite integration)', () => {
             await lend(first, fleet.revokedMemberId), await lend(second, fleet.revokedMemberId),
             await lend(first, fleet.peerMemberId), await lend(second, fleet.peerMemberId),
         ];
-        await inTx(tx => retireSessionProjectGrantsForLostMachineAccessInTx(tx, new Map([
+        await inTx(tx => retireSessionProjectGrantsForChangedMachineAccessInTx(tx, new Map([
             [first, new Set([fleet.revokedMemberId])], [second, new Set([fleet.peerMemberId])],
         ])));
         expect(await Promise.all(lent.map(isLent => isLent()))).toEqual([false, true, true, false]);
