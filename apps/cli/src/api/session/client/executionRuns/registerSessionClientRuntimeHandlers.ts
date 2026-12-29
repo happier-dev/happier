@@ -80,6 +80,7 @@ import { createRunnerManagedProviderRunSourceOpener } from '@/agent/runtime/sess
 import type { ResolveManagedProviderPurposeBindingIntent } from '@/providers/managed/resolvePurposeBindingSnapshot';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
+import type { RpcActionExecutor } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import {
     createRestrictedCurrentSessionListActionDependency,
@@ -1110,7 +1111,13 @@ export function registerSessionClientRuntimeHandlers(
             accessPolicy: { kind: 'osUser' },
         },
     } satisfies Parameters<typeof createCliActionExecutor>[0];
-    const transcriptActionExecutor = createCliActionExecutor(sessionActionParams);
+    let transcriptExecutor: ReturnType<typeof createCliActionExecutor> | undefined;
+    const transcriptActionExecutor: RpcActionExecutor = {
+        execute: (actionId, input, context) => {
+            transcriptExecutor ??= createCliActionExecutor(sessionActionParams);
+            return transcriptExecutor.execute(actionId, input, context);
+        },
+    };
     const roleOverridesUnavailable = (reason: string) => {
         const error = Object.assign(new Error('account_role_overrides_unavailable'), {
             code: 'account_role_overrides_unavailable', reason, contextSource: 'account_lifetime',
