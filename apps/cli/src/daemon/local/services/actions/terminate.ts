@@ -2,7 +2,7 @@ import type { LocalServiceActionRequestV1 } from '@happier-dev/protocol';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
 
-import type { ProcessTreeTerminationInput, ProcessTreeTerminationOutcome, ProcessTreeTerminationResult } from '@/processes/terminate/terminateProcessTree';
+import type { ProcessTreeSnapshotAuthorization, ProcessTreeTerminationInput, ProcessTreeTerminationOutcome, ProcessTreeTerminationResult } from '@/processes/terminate/terminateProcessTree';
 import type { NormalizedLocalServiceInventoryEntry } from '../inventory/scanner';
 import type { LocalServiceActionExecutionOutcome } from './executor';
 
@@ -41,7 +41,7 @@ export type TerminateDetectedServiceInput = Readonly<{
     entry: NormalizedLocalServiceInventoryEntry;
     now: number;
     /** An already-approved containing Action supplies fresh native fact checks, not another approval. */
-    execution?: Readonly<{ signal?: AbortSignal; tree?: boolean; authorizeSnapshot?: ProcessTreeTerminationInput['authorizeSnapshot']; authorizeSignal?: ProcessTreeTerminationInput['authorizeSignal'] }>;
+    execution?: Readonly<{ signal?: AbortSignal; tree?: boolean; authorizeSnapshot?: ProcessTreeSnapshotAuthorization; authorizeSignal?: ProcessTreeTerminationInput['authorizeSignal'] }>;
 }>;
 
 export type TerminateDetectedService = (input: TerminateDetectedServiceInput) => Promise<LocalServiceActionExecutionOutcome>;

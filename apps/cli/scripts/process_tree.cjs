@@ -49,7 +49,7 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
         if (!sameStart(expected.start, row.start)) return 'identity_changed';
         if (!samePrincipal(row.principal, table.index.byPid.get(process.pid)?.principal)) return 'principal_unavailable';
         if (protectedSet(table.index, process.pid, { signalExtent: 'process' }).has(row.pid)) return 'protected_process';
-        return null;
+        return table.refusedTargets?.has(expected.pid) ? 'containment_authority_changed' : null;
     }
     async function captureTargets(root) {
         // Capture retains native identities and ancestry only. Commands, credentials,
@@ -186,8 +186,13 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
         }
         async function authorizeTable(table) {
             if (!input.authorizeSnapshot) return;
-            try { table.authorityRefused = !await input.authorizeSnapshot(table.snapshot,
-                [...captured.values()].map(row => ({ pid: row.pid, start: row.start }))); }
+            try {
+                const authorization = await input.authorizeSnapshot(table.snapshot,
+                    [...captured.values()].map(row => ({ pid: row.pid, start: row.start })));
+                table.refusedTargets = input.tree === false && !input.containment && authorization instanceof Set
+                    ? authorization : undefined;
+                table.authorityRefused = authorization !== true && !table.refusedTargets;
+            }
             catch { table.authorityRefused = true; }
             if (table.authorityRefused) addMembers(table);
         }
@@ -296,7 +301,7 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
                 // within the existing grace, without signaling a refused member again.
                 if (previous) {
                     const row = table.index.byPid.get(expected.pid);
-                    if (!table.authorityRefused && (row ? row.state === 'zombie' && sameStart(expected.start, row.start)
+                    if (!table.authorityRefused && !table.refusedTargets?.has(expected.pid) && (row ? row.state === 'zombie' && sameStart(expected.start, row.start)
                         : !table.snapshot.partial?.some(item => item.pid === expected.pid))) {
                         outcomes.set(expected.pid, { pid: expected.pid, outcome: 'ended',
                             ...(expected.memory ? { freedBytes: expected.memory.bytes } : {}) });
@@ -375,7 +380,7 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
                 // Procfs may lose status/start while a signalled generation exits.
                 // Never signal that unreadable row; the final fresh observation
                 // can still prove this previously authorized identity is now absent.
-                if (!verificationUnavailable && !signalAuthorityRefused && final && !final.authorityRefused
+                if (!verificationUnavailable && !signalAuthorityRefused && final && !final.authorityRefused && !final.refusedTargets?.has(expected.pid)
                     && previous.outcome === 'refused'
                     && ['principal_unavailable', 'identity_unavailable', 'containment_authority_changed'].includes(previous.reason)
                     && (final.index.byPid.has(expected.pid)
