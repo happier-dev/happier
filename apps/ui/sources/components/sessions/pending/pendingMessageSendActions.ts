@@ -17,7 +17,7 @@ import { resolveSessionActionDefaultBackend } from '@/sync/domains/session/resol
 import { resolveSessionActionDefaultBackendTitle } from '@/sync/domains/session/resolveSessionActionDefaultBackendTitle';
 import { resolveResumeFailurePresentation } from '@/sync/domains/session/resume/resolveResumeFailurePresentation';
 import { storage } from '@/sync/domains/state/storage';
-import { waitForPendingPermissionModeSelection } from '@/sync/domains/permissions/permissionModeApply';
+import { waitForPendingComposerSelection } from '@/sync/domains/permissions/permissionModeApply';
 import { admitInternalRouteHref } from '@/utils/path/routeUtils';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { Modal } from '@/modal';
@@ -91,7 +91,7 @@ export async function sendPendingMessageWithIntent(opts: {
     const { message } = opts;
     if (opts.isCurrent?.() === false) return;
     if (!canUseDirectPendingDeliveryActions(message, undefined, opts.session)) return;
-    const pendingModeWrite = waitForPendingPermissionModeSelection(opts.sessionId, opts.serverId ?? opts.session?.serverId);
+    const pendingModeWrite = waitForPendingComposerSelection(opts.sessionId, opts.serverId ?? opts.session?.serverId);
     if (pendingModeWrite && (!(await pendingModeWrite) || opts.isCurrent?.() === false)) return;
     const interrupts = opts.deliveryIntent === 'interrupt_and_send' && getPendingMessageSendPresentation(opts.session).endsRunningTurn;
     const context = { surface: 'ui', authority: 'present_user', defaultSessionId: opts.sessionId,

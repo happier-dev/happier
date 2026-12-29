@@ -220,7 +220,7 @@ import type { SessionArmedAgentContinuationSubmission, SessionDraftValueFieldId 
 import { SESSION_DRAFT_VALUE_SCHEMAS } from "@/sync/domains/input/draftValues/sessionDraftValueTypes";
 import { readExecutionRunRequestedAction } from "@/sync/domains/input/participants/executionRunRequestedAction";
 import { areSessionDraftCurrentnessCapturesEqual, captureSessionDraftCurrentness, getOrCreateSessionMessagingDraftMutationAttempt, readSessionMessagingDraftMutationAttempt, clearSessionMessagingDraftMutationAttempt, retainSessionMessagingDraftHomePictures, saveSessionDraftsForSend, clearSessionDraftCurrentnessLocal, flushSessionDraft, flushSessionDraftLocally, getSessionDraftSnapshot, readSessionDiscussionSelectionSourceFromDraft, readSessionNextPromptPermissionModeFromDraft, subscribeSessionDraft, writeExistingSessionDraft, type SessionDraftCurrentness } from "@/sync/ops/sessionDrafts/sessionDraftRepository";
-import { applyPermissionModeSelection, waitForPendingPermissionModeSelection } from "@/sync/domains/permissions/permissionModeApply";
+import { applyOrderedComposerSelection, applyPermissionModeSelection, waitForPendingComposerSelection } from "@/sync/domains/permissions/permissionModeApply";
 import { t, tLoose } from "@/text";
 import { translateUsageLimitRecoveryPresentationKey } from "@/components/sessions/usageLimitRecovery/translateUsageLimitRecoveryPresentationKey";
 import { isSessionMachineMissing, useSessionMachineAccessRemoved, useSessionMachineListing } from "@/components/sessions/access/sessionMachineAccessRemoved";
@@ -4442,28 +4442,32 @@ export function useSessionComposerController({
     }, [actionExecutor, ownsSession, presentSessionActionOutcome, sessionAccountLifetime, sessionId, sessionRouteServerId, settings.sessionPermissionModeApplyTiming]);
 
     const updateAcpSessionModeOverride = React.useCallback((modeId: string) => {
-        fireAndForget(actionExecutor.execute('session.mode.set', buildExistingSessionModeActionInput({
-            sessionId,
-            modeId,
-            availableModeIds: sessionModeOptionIds,
-        }), {
-            surface: 'ui',
-            defaultSessionId: sessionId,
-            serverId: sessionRouteServerId,
-        }).then(requireActionSuccess).catch((error: unknown) => presentSessionActionOutcome(error, sessionAccountLifetime)), { tag: 'SessionView.updateAcpSessionModeOverride' });
-    }, [actionExecutor, presentSessionActionOutcome, sessionAccountLifetime, sessionId, sessionModeOptionIds, sessionRouteServerId]);
-
-    const publishAcpConfigOptionOverride = React.useCallback(async (configId: string, valueId: string) => {
-        try {
-            requireActionSuccess(await actionExecutor.execute(SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, buildExistingSessionConfigOptionActionInput({
+        fireAndForget(applyOrderedComposerSelection(sessionId, sessionRouteServerId, () =>
+            actionExecutor.execute('session.mode.set', buildExistingSessionModeActionInput({
                 sessionId,
-                configId,
-                valueId,
+                modeId,
+                availableModeIds: sessionModeOptionIds,
             }), {
                 surface: 'ui',
                 defaultSessionId: sessionId,
                 serverId: sessionRouteServerId,
-            }));
+            }).then(requireActionSuccess)
+        ).catch((error: unknown) => presentSessionActionOutcome(error, sessionAccountLifetime)), { tag: 'SessionView.updateAcpSessionModeOverride' });
+    }, [actionExecutor, presentSessionActionOutcome, sessionAccountLifetime, sessionId, sessionModeOptionIds, sessionRouteServerId]);
+
+    const publishAcpConfigOptionOverride = React.useCallback(async (configId: string, valueId: string) => {
+        try {
+            await applyOrderedComposerSelection(sessionId, sessionRouteServerId, () =>
+                actionExecutor.execute(SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, buildExistingSessionConfigOptionActionInput({
+                    sessionId,
+                    configId,
+                    valueId,
+                }), {
+                    surface: 'ui',
+                    defaultSessionId: sessionId,
+                    serverId: sessionRouteServerId,
+                }).then(requireActionSuccess)
+            );
             return true;
         } catch (error) {
             presentSessionActionOutcome(error, sessionAccountLifetime);
@@ -8438,7 +8442,7 @@ export function useSessionComposerController({
                         return;
                     }
 
-                    pendingModeWrite = waitForPendingPermissionModeSelection(sessionId, outboundAccountLifetime.scope.serverId);
+                    pendingModeWrite = waitForPendingComposerSelection(sessionId, outboundAccountLifetime.scope.serverId);
                     if (pendingModeWrite) {
                         setIsComposerSending(true);
                         if (!(await pendingModeWrite) || callerSignal.aborted || !outboundAccountLifetime.isCurrent()) return;

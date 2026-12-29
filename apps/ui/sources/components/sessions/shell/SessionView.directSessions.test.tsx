@@ -787,6 +787,8 @@ function takeoverAdmissionResponse(input: unknown) {
   });
 }
 installHomeGovernanceBoundaries(homes);
+let holdComposerMetadataWrite: (() => Promise<void>) | undefined;
+
 installDisconnectedServerSocketBoundary((socket: Socket, serverUrl) => {
   vi.mocked(socket.connect).mockImplementation(() => {
     socket.connected = true;
@@ -1932,7 +1934,8 @@ describe('SessionView (direct sessions)', () => {
       });
       for (const path of [`/v2/sessions/${session.id}`, `/v2/sessions/${session.id}?accessProjectionVersion=1`]) {
         homes.answer(serverId, path, { select: () => ({ body: { session: wireSession } }) });
-        homes.answer(serverId, `PATCH ${path}`, { select: (input) => {
+        homes.answer(serverId, `PATCH ${path}`, { select: async (input) => {
+          if (session.id === 's1') await holdComposerMetadataWrite?.();
           const teamPatch = SessionTeamCredentialBindingMetadataPatchV1Schema.safeParse(input);
           const patch = teamPatch.success ? teamPatch.data : SessionMetadataTuplePatchV1Schema.parse(input);
           const expectedTupleMatches = patch.mode === 'owner_migration'
@@ -10415,6 +10418,63 @@ describe('SessionView (direct sessions)', () => {
       if (timing !== 'settled') expect(sendingDuringWrite).toBe(true);
       expect(findAgentInput(screen).props.isSending).toBe(false);
     } finally {
+      release.resolve();
+      await clearCanonicalSessionDraft();
+    }
+  });
+
+  it.each(['mode', 'config option'] as const)('waits for a held %s write before sending the composer', async choice => {
+    await seatMachineSendRelay();
+    installRunnerActiveDirectSubmitStatus();
+    useCanonicalDraftScope();
+    const session = storageState.sessions.s1;
+    storageState.sessions.s1 = { ...session, access: createSessionAccessFixture('owner'), accessLevel: 'owner',
+      metadata: { ...session.metadata,
+      sessionModesV1: { v: 1, agentId: 'codex', updatedAt: 1, currentModeId: 'default',
+        availableModes: [{ id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' }] },
+      sessionConfigOptionsV1: { v: 1, agentId: 'codex', updatedAt: 1, configOptions: [
+        { id: 'thinking', name: 'Thinking', type: 'select', currentValue: 'medium',
+          options: [{ value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] },
+      ] },
+      },
+    };
+    const issued = createDeferred<void>();
+    const release = createDeferred<void>();
+    const arrived = createDeferred<void>();
+    const agentSelections: unknown[] = [];
+    await answerReviewedHostAction('session.message.send', input => {
+      const sent = SessionSendUserTextInputFieldsSchema.parse(input);
+      const metadata = readSessionOwnerMetadataView(storage.getState().sessions.s1);
+      agentSelections.push(choice === 'mode'
+        ? metadata?.acpSessionModeOverrideV1?.modeId
+        : metadata?.acpConfigOptionOverridesV1?.overrides.thinking?.value);
+      arrived.resolve();
+      return { status: 'accepted', localId: sent.localId ?? 'acp-choice-send' };
+    });
+    const screen = await renderSessionViewAndSettle({ routeServerId: canonicalDraftScope.serverId });
+    try {
+      holdComposerMetadataWrite = () => { issued.resolve(); return release.promise; };
+      await act(async () => {
+        const input = findAgentInput(screen);
+        input.props.onChangeText('Send with the chosen Agent settings.');
+        if (choice === 'mode') input.props.onAcpSessionModeChange('plan');
+        else input.props.onAcpConfigOptionChange('thinking', 'high');
+      });
+      await issued.promise;
+
+      let submission: Promise<unknown> | undefined;
+      await act(async () => { submission = findAgentInput(screen).props.onSend(); });
+      let turn: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([arrived.promise, submission, new Promise<void>(resolve => { turn = setTimeout(resolve, 750); })]);
+      } finally {
+        if (turn !== undefined) clearTimeout(turn);
+        await act(async () => { release.resolve(); await submission; });
+      }
+      await settleDirectSessionView();
+      expect(agentSelections).toEqual([choice === 'mode' ? 'plan' : 'high']);
+    } finally {
+      holdComposerMetadataWrite = undefined;
       release.resolve();
       await clearCanonicalSessionDraft();
     }
