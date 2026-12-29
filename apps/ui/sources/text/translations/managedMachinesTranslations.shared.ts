@@ -1105,7 +1105,7 @@ export const managedMachinesEn = {
         fullSignIn: ({ machine, retention }: { machine: string; retention?: 'run' | 'trigger' }) => `${retention === 'trigger' ? `A copy of this workflow, your Happier sign-in and the AI accounts its steps use stay on ${machine} until you turn the trigger off.` : `Your Happier sign-in is stored on ${machine} ${retention === 'run' ? 'while this workflow runs' : 'while this session runs'}.`} People with terminal or agent access there may use it to access your Happier account.`,
         osVisibility: ({ owner, machine }: { owner: string; machine: string }) => `${owner} and anyone who can sign in to ${machine} can see this session’s files and output there.`,
         osVisibilityUnnamed: ({ machine }: { machine: string }) => `Its owner and anyone who can sign in to ${machine} can see this session’s files and output there.`,
-        signInPurposes: ({ purposes }: { purposes: string }) => `They can also read the sign-ins used for this session: ${purposes}, and this session’s Happier access.`,
+        signInPurposes: ({ purposes, retention }: { purposes: string; retention?: 'run' }) => retention === 'run' ? `They can also read what this workflow run uses: ${purposes}, and its Happier access.` : `They can also read the sign-ins used for this session: ${purposes}, and this session’s Happier access.`,
         nativeSignInPurpose: ({ service }: { service: string }) => `${service} (native sign-in)`,
         howShared: "How shared machines work",
         toldOnce: requesterMachineNoticeEnglish.toldOnce,

@@ -2643,10 +2643,16 @@ function deferActionPort<T>(create: () => T): () => T {
           if ('ok' in disclosures) return disclosures;
           const disclosure = disclosures[0];
           if (!disclosure) return defaultPreview;
+          const scopedRun = actionId === 'workflow.run.start' && !disclosure.fullSignIn ? WorkflowRunStartRequestV1Schema.safeParse(input).data : undefined;
+          // The start itself refuses with the reason when one of these can't be read.
+          const signInPurposes = scopedRun && await import('./readWorkflowRunSignInPurposes').then(owner => owner.readWorkflowRunSignInPurposes(accountContext,
+            scopedRun, { machineId: disclosure.machineId, directory: context.workflowStartProject?.directory }, context.signal)).catch(() => undefined);
+          accountContext.assertCurrent();
           const requesterDisclosureSummary = disclosures.map(({ custodian, machineId, fullSignIn }) => formatRequesterDisclosureCopy({
             owner: custodian.displayName?.trim() || null,
             signIn: fullSignIn ? 'full' : 'scoped',
             retention: actionId === 'workflow.run.start' ? 'run' : 'trigger',
+            signInPurposes,
             machine: readDisplayedMachineName(resolveServerScopedMachine(storage.getState(), accountContext.serverId, machineId)) ?? machineId,
           }).description).join('\n\n');
           return { ...defaultPreview, requesterCredentialDisclosure: disclosure, requesterDisclosureSummary,

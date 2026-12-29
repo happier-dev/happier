@@ -107,6 +107,7 @@ import {
   useWorkflowRunRoleSelections,
 } from './WorkflowRunRoles';
 import { useWorkflowRunRolePrefill } from './useWorkflowRunRolePrefill';
+import { useWorkflowRunSignInPurposes } from './useWorkflowRunSignInPurposes';
 import { useWorkflowRunVisibility } from './useWorkflowRunVisibility';
 import { formatWorkflowRunTargetReviewSummary, projectWorkflowRunTargetReview } from './workflowRunTargetReview';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
@@ -575,6 +576,12 @@ export function WorkflowRunComposer(
     ...authoredValues,
     [directoryInput]: (ownsPlacementDirectory ? props.directory : authoredValues[directoryInput] ?? props.directory) ?? '',
   } : authoredValues, [authoredValues, directoryInput, ownsPlacementDirectory, props.directory]);
+  const scopedRequesterMachineId = requesterDisclosure?.signIn === 'scoped' ? reviewedMachineId : null;
+  const signInPurposes = useWorkflowRunSignInPurposes(props.serverId, React.useMemo(() => scopedRequesterMachineId && reviewedDefinition ? {
+    request: { source: { kind: 'inline' as const, definition: reviewedDefinition }, roleOverrides: [...startRoleOverrides],
+      inputs: Object.fromEntries(Object.entries(values).flatMap(([name, value]) => value === undefined ? [] : [[name, value] as const])) },
+    machineId: scopedRequesterMachineId, directory: reviewedProject?.directory,
+  } : null, [scopedRequesterMachineId, reviewedDefinition, startRoleOverrides, values, reviewedProject?.directory]));
   const changeValues = React.useCallback((next: WorkflowRunComposerProps['values']) => {
     if (!directoryInput || !ownsPlacementDirectory) { props.onChangeValues(next); return; }
     const directory = next[directoryInput];
@@ -1322,7 +1329,7 @@ export function WorkflowRunComposer(
             {...(props.maxWidthCap === undefined ? {} : { maxWidthCap: props.maxWidthCap })}
           />
         </PluginContextualResourceStoreProvider>
-        {canChooseOwnMachine ? null : <WorkflowRequesterDisclosureView model={requesterDisclosure} />}
+        {canChooseOwnMachine ? null : <WorkflowRequesterDisclosureView model={requesterDisclosure && signInPurposes ? { ...requesterDisclosure, signInPurposes } : requesterDisclosure} />}
       </View>
       <View style={[columnStyle, phoneSheet ? styles.footerAtFoot : null]}>
         <View

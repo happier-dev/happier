@@ -1080,7 +1080,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         eraseReview: "Controlla queste risorse prima di cancellare l’account. Cancellare i dati di Happier non le elimina presso il provider.",
     },
     machineRequester: {
-        signInPurposes: ({ purposes }: { purposes: string }) => `Possono anche leggere gli accessi utilizzati per questa sessione: ${purposes}, e l’accesso Happier di questa sessione.`,
+        signInPurposes: ({ purposes, retention }: { purposes: string; retention?: 'run' }) => retention === 'run' ? `Possono anche leggere ciò che questa esecuzione del flusso di lavoro utilizza: ${purposes}, e il suo accesso Happier.` : `Possono anche leggere gli accessi utilizzati per questa sessione: ${purposes}, e l’accesso Happier di questa sessione.`,
         nativeSignInPurpose: ({ service }: { service: string }) => `${service} (accesso nativo)`,
         runsOn: ({ owner, machine, nameOnly }: { owner: string; machine: string; nameOnly?: boolean }) => `${nameOnly ? "" : "In esecuzione su "}${machine} di ${owner}`,
         runsOnSomeoneElses: ({ machine, nameOnly }: { machine: string; nameOnly?: boolean }) => `${nameOnly ? "" : "In esecuzione su "}${machine} di un’altra persona`,

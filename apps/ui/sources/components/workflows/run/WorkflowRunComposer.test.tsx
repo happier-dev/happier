@@ -1,7 +1,7 @@
 import { resolveBuiltinWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
 import * as React from 'react';
 import { View } from 'react-native';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { t } from '@/text';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -23,6 +23,7 @@ import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredCo
 import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { pushRuntimeFetchOverlay } from '@/utils/system/runtimeFetch';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { Text } from '@/components/ui/text/Text';
@@ -334,6 +335,42 @@ describe('workflow composer admission', () => {
             expect(screen.getTextContent()).not.toContain('machineRequester.runsOn');
             expect(screen.findByTestId('workflow-run-inputs-own-machines')).not.toBeNull();
         }
+    });
+
+    it.each([
+        { goesAlong: 'a saved secret', execution: { secretReferenceOverlay: { v: 1 as const, bindings: {
+            SHOP_API_KEY: { ref: 'happier:shared-secret:v1:11111111-1111-4111-8111-111111111111', revision: 1 } } } }, purposes: 'SHOP_API_KEY' },
+        { goesAlong: 'only the sign-in', execution: undefined, purposes: null },
+    ])('says once what goes to a shared computer with Restricted access: $goesAlong', async ({ execution, purposes }) => {
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { AccessibleMachineAccessV1Schema } = await import('@happier-dev/protocol/machines/machineAccessV1');
+        const { createPromptLibraryCatalogBoundary } = await import('@/dev/testkit/harness/promptLibraryCatalogBoundary');
+        const library = createPromptLibraryCatalogBoundary();
+        const read = new Set<string>();
+        onTestFinished(pushRuntimeFetchOverlay(next => async (input, init) => {
+            const { pathname } = new URL(input instanceof Request ? input.url : String(input));
+            read.add(pathname);
+            if (pathname === '/v1/account/entity-rows/mcp') return Response.json({ status: 'absent' });
+            return await library.handle(pathname, init) ?? next(input, init);
+        }));
+        const machine = createMachineFixture({ accessClass: 'restricted', access: AccessibleMachineAccessV1Schema.parse({
+            custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
+            role: 'use', resourceMode: 'plain', accessState: 'ready', effectiveAccessClass: 'restricted',
+        }) });
+        getStorage().setState({ machines: { [machine.id]: machine }, machineListByServerId: { [appliedHome.serverId]: [machine] } });
+        const definition = createWorkflowDefinitionFixture({ inputs: [], defaults: STARTABLE_DEFAULTS });
+        const screen = await renderScreen(<WorkflowRunComposer machineId={machine.id} serverId={appliedHome.serverId}
+            definition={execution ? { ...definition, defaults: { ...definition.defaults, ...execution } } : definition}
+            inputs={[]} values={{}} onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}} />);
+        const count = (text: string) => screen.getTextContent().split(text).length - 1;
+        if (purposes) {
+            await waitForHomeGovernance(() => expect(count(t('machineRequester.signInPurposes', { purposes, retention: 'run' }))).toBe(1));
+        } else {
+            await waitForHomeGovernance(() => expect([...read]).toEqual(expect.arrayContaining(['/v1/account/entity-rows/mcp', '/v1/account/entity-rows/prompt-library'])));
+            await new Promise(resolve => setTimeout(resolve, 200));
+            expect(screen.getTextContent()).not.toContain('machineRequester.signInPurposes');
+        }
+        expect(count(t('machineRequester.scopedRunSignIn', { machine: 'tester.local' }))).toBe(1);
     });
 
     it.each([undefined, { serverId: 'other-home', sessionId: 'explicit-review-session' }])(

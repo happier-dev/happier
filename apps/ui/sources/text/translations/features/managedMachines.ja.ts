@@ -1080,7 +1080,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         eraseReview: "アカウントを消去する前に、これらのリソースを確認してください。Happier のデータを消去しても、プロバイダー側のリソースは削除されません。",
     },
     machineRequester: {
-        signInPurposes: ({ purposes }: { purposes: string }) => `このセッションで使用するログイン情報（${purposes}）と、このセッションのHappierへのアクセス情報も読み取れます。`,
+        signInPurposes: ({ purposes, retention }: { purposes: string; retention?: 'run' }) => retention === 'run' ? `このワークフローの実行で使用するもの（${purposes}）と、この実行のHappierへのアクセス情報も読み取れます。` : `このセッションで使用するログイン情報（${purposes}）と、このセッションのHappierへのアクセス情報も読み取れます。`,
         nativeSignInPurpose: ({ service }: { service: string }) => `${service}（ネイティブログイン）`,
         runsOn: ({ owner, machine, nameOnly }: { owner: string; machine: string; nameOnly?: boolean }) => `${owner} さんの ${machine}${nameOnly ? "" : " で実行"}`,
         runsOnSomeoneElses: ({ machine, nameOnly }: { machine: string; nameOnly?: boolean }) => `他の人の ${machine}${nameOnly ? "" : " で実行"}`,

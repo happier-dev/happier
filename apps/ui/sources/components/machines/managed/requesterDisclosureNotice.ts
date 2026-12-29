@@ -69,7 +69,8 @@ export function formatRequesterDisclosureCopy(
     ? t('machineRequester.osVisibility', { owner: model.owner, machine: model.machine })
     : t('machineRequester.osVisibilityUnnamed', { machine: model.machine });
   const purposes = model.signInPurposes?.length
-    ? ` ${t('machineRequester.signInPurposes', { purposes: model.signInPurposes.join(', ') })}`
+    ? ` ${t('machineRequester.signInPurposes', { purposes: model.signInPurposes.join(', '),
+        ...(model.retention === 'run' ? { retention: 'run' as const } : {}) })}`
     : '';
   return {
     title,

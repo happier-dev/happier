@@ -1080,7 +1080,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         eraseReview: "清除帳號前請先查看這些資源。清除 Happier 資料不會在供應商端刪除它們。",
     },
     machineRequester: {
-        signInPurposes: ({ purposes }: { purposes: string }) => `他們還可以讀取此工作階段使用的登入資訊：${purposes}，以及此工作階段的 Happier 存取權限。`,
+        signInPurposes: ({ purposes, retention }: { purposes: string; retention?: 'run' }) => retention === 'run' ? `他們還可以讀取此次工作流程執行使用的內容：${purposes}，以及此次執行的 Happier 存取權限。` : `他們還可以讀取此工作階段使用的登入資訊：${purposes}，以及此工作階段的 Happier 存取權限。`,
         nativeSignInPurpose: ({ service }: { service: string }) => `${service}（原生登入）`,
         runsOn: ({ owner, machine, nameOnly }: { owner: string; machine: string; nameOnly?: boolean }) => `${nameOnly ? "" : "在 "}${owner} 的 ${machine}${nameOnly ? "" : " 上執行"}`,
         runsOnSomeoneElses: ({ machine, nameOnly }: { machine: string; nameOnly?: boolean }) => `${nameOnly ? "" : "在"}其他人的 ${machine}${nameOnly ? "" : " 上執行"}`,
