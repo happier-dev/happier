@@ -145,9 +145,12 @@ export async function presentCliActionApproval(
   const custody = TeamArtifactCustodyReviewV1Schema.safeParse(readRecord(preview).teamArtifactCustody);
   const decidedInApp = options.appOnly || await needsMachineOwnerApproval(options);
   const asksHere = !decidedInApp && options.approve !== true && isInteractiveTerminal('stderr');
-  const pointToApp = () => { if (!options.json) console.error(`Awaiting approval ${artifactId} — approve in the app`); };
+  const pointToApp = () => {
+    if (!options.json) console.error(`Awaiting approval ${artifactId} — approve in the app${options.pendingMessage ? `. ${options.pendingMessage}` : ''}`);
+  };
   if (options.json) console.error(JSON.stringify({ v: 1, ok: true, kind: options.envelopeKind,
     data: { kind: 'approval_request_created', artifactId, actionId: options.actionId,
+      ...(options.pendingMessage ? { message: options.pendingMessage } : {}),
       ...(erasure.success ? { accountErasure: erasure.data } : {}),
       ...(custody.success ? { teamArtifactCustody: custody.data } : {}) },
   } satisfies SessionControlJsonEnvelope));

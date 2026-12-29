@@ -300,8 +300,13 @@ creation runs directly by default when the Home confirms that this sign-in
 is bound to your own current Full Machine. Other eligible terminal sign-ins
 follow their Action approval setting and ask by default. If asked, approve
 in the Happier app's Inbox while the original command is open. The command
-shows the new token once. To revoke one, run
-`hdev auth api-tokens revoke <token-id>`.
+shows the new token once.
+
+To revoke one token, run `hdev auth api-tokens revoke <token-id>`. If your
+Action settings require approval, the command returns an approval request
+and exits. The token still works until you approve the request in the
+Happier app's Inbox. With `--json`, read the request ID from
+`data.artifactId`. If approval is waived, revocation takes effect immediately.
 
 Pass a token for one command with the global, prefix-only `--api-token` flag:
 

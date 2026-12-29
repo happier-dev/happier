@@ -451,6 +451,10 @@ describe('trusted auth api-tokens commands', () => {
             { tokenId, label: 'build', hasUnattendedTeamAccess: false },
             { tokenId: unavailableTokenId, label: null, hasUnattendedTeamAccess: true },
           ]);
+        } else if (command[0] === 'revoke') {
+          expect(result.data).toEqual({ revoked: true });
+        } else {
+          expect(result.data).toEqual({ revokedCount: 1 });
         }
       }
       output.lines.length = 0;

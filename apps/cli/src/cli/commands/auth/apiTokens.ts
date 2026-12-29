@@ -362,7 +362,7 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
       { configuration },
       { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl },
       { createCliActionExecutorFromCredentials },
-      { ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1 },
+      { ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1, ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1 },
       { renewCredentialForActionInvocation },
     ] = await Promise.all([
       import('@/configuration'),
@@ -374,10 +374,8 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
     const serverId = configuration.activeServerId;
     const serverUrl = resolveServerHttpBaseUrl();
     const credentials = await renewCredentialForActionInvocation(serverId, stored, { serverHttpBaseUrl: serverUrl, signal });
-    const approvalActionId = command === 'create' ? ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1
-      : command === 'revoke' ? 'account.apiTokens.revoke' : null;
-    const liveApproval = approvalActionId ? {
-      actionId: approvalActionId, surface: 'cli', signal: signal ?? new AbortController().signal,
+    const liveApproval = command === 'create' ? {
+      actionId: ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1, surface: 'cli', signal: signal ?? new AbortController().signal,
     } satisfies NonNullable<ActionExecutorDeps['hostActionApprovalLifetime']> : null;
     const requestSignal = liveApproval?.signal ?? signal;
     const executor = createCliActionExecutorFromCredentials({
@@ -386,11 +384,12 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
       serverApiUrl: serverUrl,
       onAccountServerRequestIssued: () => { createRequestStarted = true; },
       ...(liveApproval ? {
-        // The original command keeps the Account effect and its result while the Inbox settles the Ask.
+        // Only creation returns a secret once, to this process.
         pluginActionExecutionOwner: 'current_process' as const,
         hostActionApprovalLifetime: liveApproval,
         onApprovalRequested: (await import('@/cli/actions/createCliActionApprovalPresenter')).createCliActionApprovalPresenter({
           actionId: liveApproval.actionId, json: wantsJson(args), envelopeKind: kind, appOnly: true,
+          pendingMessage: 'Keep this command open to receive the new token after approval.',
         }),
       } : {}),
     });
@@ -520,7 +519,14 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
     } else if (command === 'revoke') {
       const input = AccountApiTokensRevokeActionInputV1Schema.safeParse({ tokenId: readCommandPositionals(args, { startIndex: 1 })[0] });
       if (!input.success) throw new ApiTokenCommandError('invalid_arguments', USAGE);
-      data = await unwrap(await executor.execute('account.apiTokens.revoke', input.data, context));
+      data = await unwrap(await executor.execute(ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1, input.data, context));
+      if (!wantsJson(args)) {
+        const { isApprovalRequestCreatedResult } = await import('../session/shared/tryHandleApprovalRequestCreated');
+        if (isApprovalRequestCreatedResult(data)) {
+          console.log(`Approve request ${data.artifactId} in the Happier app Inbox. The token still works until you approve it.`);
+          return;
+        }
+      }
     } else data = await unwrap(await executor.execute('account.apiTokens.revokeAll', {}, context));
     if (wantsJson(args)) await printJsonEnvelope({ ok: true, kind, data });
     else if (command === 'list') await printTokenList(openedListedTokens ?? []);
