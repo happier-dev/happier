@@ -133,18 +133,21 @@ type SourceState = {
 };
 type Task = TaskList['todos'][number];
 type ReadinessIndex = {
-  tasks: Map<string, { ready?: boolean; blockers: Set<string> }>;
+  tasks: Map<string, { ready?: boolean; dependencies: Set<string>; parent?: string }>;
   dependents: Map<string, Set<string>>;
 };
 
 function updateReadinessIndex(index: ReadinessIndex, taskId: string, item?: { task: Task; ownerAccountId: string }): boolean | undefined {
   const previous = index.tasks.get(taskId);
-  const blockers = new Set(item === undefined ? [] : (item.task.blockedBy ?? []).flatMap(blocker => {
+  const dependencies = new Set(item === undefined ? [] : (item.task.blockedBy ?? []).flatMap(blocker => {
     const address = readTaskBlockerAddressV1(blocker, item.ownerAccountId);
     return address === null ? [] : [buildTaskResourceChangeEntityIdV1(address)];
   }));
-  for (const blocker of previous?.blockers ?? []) {
-    if (blockers.has(blocker)) continue;
+  const parent = item?.task.parentId === undefined ? undefined
+    : buildTaskResourceChangeEntityIdV1({ ownerAccountId: item.ownerAccountId, taskId: item.task.parentId });
+  if (parent !== undefined) dependencies.add(parent);
+  for (const blocker of previous?.dependencies ?? []) {
+    if (dependencies.has(blocker)) continue;
     const dependents = index.dependents.get(blocker)!;
     dependents.delete(taskId);
     if (dependents.size === 0) index.dependents.delete(blocker);
@@ -152,15 +155,37 @@ function updateReadinessIndex(index: ReadinessIndex, taskId: string, item?: { ta
   if (item === undefined) index.tasks.delete(taskId);
   else {
     const ready = item.task.readiness?.ready;
-    index.tasks.set(taskId, { ...(ready === undefined ? {} : { ready }), blockers });
-    for (const blocker of blockers) {
-      if (previous?.blockers.has(blocker)) continue;
+    index.tasks.set(taskId, { ...(ready === undefined ? {} : { ready }), dependencies, ...(parent === undefined ? {} : { parent }) });
+    for (const blocker of dependencies) {
+      if (previous?.dependencies.has(blocker)) continue;
       const dependents = index.dependents.get(blocker);
       if (dependents) dependents.add(taskId);
       else index.dependents.set(blocker, new Set([taskId]));
     }
   }
   return previous?.ready;
+}
+
+function addAffectedReadiness(index: ReadinessIndex, changed: ReadonlySet<string>, ownerAccountId: string, result: Set<string>) {
+  const membership = new Set(changed);
+  const descendants = new Set(changed);
+  for (const key of membership) {
+    const address = readTaskResourceChangeEntityIdV1(key);
+    const parent = address?.ownerAccountId === ownerAccountId ? index.tasks.get(address.taskId)?.parent : undefined;
+    if (parent) membership.add(parent);
+    for (const dependent of index.dependents.get(key) ?? []) {
+      if (index.tasks.get(dependent)?.parent === key) continue;
+      result.add(dependent);
+      descendants.add(buildTaskResourceChangeEntityIdV1({ ownerAccountId, taskId: dependent }));
+    }
+  }
+  for (const key of descendants) {
+    for (const dependent of index.dependents.get(key) ?? []) {
+      if (index.tasks.get(dependent)?.parent !== key) continue;
+      result.add(dependent);
+      descendants.add(buildTaskResourceChangeEntityIdV1({ ownerAccountId, taskId: dependent }));
+    }
+  }
 }
 
 export function createTaskEventSourceAdapter(
@@ -197,16 +222,15 @@ export function createTaskEventSourceAdapter(
       const woken: Promise<void>[] = [];
       for (const state of active.values()) {
         const qualified = addressed.filter(task => state.accountId === undefined || task.ownerAccountId === state.accountId);
-        const dependents = state.readiness?.dependents;
+        const index = state.readiness;
         const dependentIds = new Set<string>();
-        if (dependents !== undefined) {
-          for (const task of addressed) {
-            for (const dependent of dependents.get(buildTaskResourceChangeEntityIdV1(task)) ?? []) dependentIds.add(dependent);
-          }
-          if (state.accountId !== undefined) for (const taskId of local) {
-            const key = buildTaskResourceChangeEntityIdV1({ ownerAccountId: state.accountId, taskId });
-            for (const dependent of dependents.get(key) ?? []) dependentIds.add(dependent);
-          }
+        if (index && state.accountId !== undefined) {
+          const ownerAccountId = state.accountId;
+          const changed = new Set([
+            ...addressed.map(buildTaskResourceChangeEntityIdV1),
+            ...[...local].map(taskId => buildTaskResourceChangeEntityIdV1({ ownerAccountId, taskId })),
+          ]);
+          addAffectedReadiness(index, changed, ownerAccountId, dependentIds);
         }
         if (!full && local.size === 0 && qualified.length === 0 && dependentIds.size === 0) continue;
         state.full ||= full;
@@ -280,8 +304,17 @@ export function createTaskEventSourceAdapter(
       const ownerAccountId = list.scope.accountId;
       for (const item of list.todos) {
         present.add(item.id);
+        const oldParent = state.readiness?.tasks.get(item.id)?.parent;
         const previous = state.readiness === undefined ? undefined
           : updateReadinessIndex(state.readiness, item.id, { task: item, ownerAccountId });
+        if (!full && state.readiness && item.parentId !== undefined) {
+          const parent = buildTaskResourceChangeEntityIdV1({ ownerAccountId, taskId: item.parentId });
+          if (parent !== oldParent) {
+            const affected = new Set<string>();
+            addAffectedReadiness(state.readiness, new Set([parent]), ownerAccountId, affected);
+            for (const id of affected) if (!pending.has(id)) state.pending.add(id);
+          }
+        }
         let fact: { occurredAt: number; version: number } | undefined;
         if (event === taskCreated) fact = { occurredAt: item.createdAt, version: 0 };
         else if (event === taskLabeled) {

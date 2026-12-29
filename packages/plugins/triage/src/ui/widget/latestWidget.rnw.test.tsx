@@ -681,7 +681,7 @@ describe('the New for you widget', () => {
             createdAt: 1, updatedAt: 2, owner: account.accountId, blockedBy: ['dependency'] };
         const harness = createListHarness(false, {}, () => ({
             status: 'ok', scope: account, undoneOrder: [task.id], completedOrder: [],
-            todos: [{ ...task, readiness: resolveTodoReadinessV1(task, () => dependencyState) }],
+            todos: [{ ...task, readiness: resolveTodoReadinessV1(task, { blockerState: () => dependencyState }) }],
         }));
         let mountId: string | undefined;
         const widget = await mountWidget(scope, input => harness.executeAction(input), enrichment => {

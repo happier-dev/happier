@@ -47,7 +47,7 @@ export const TodoClaimMutationV1ProtocolSchema = defineProtocolUnion([
 export type TodoClaimMutationV1 = ReturnType<typeof TodoClaimMutationV1ProtocolSchema.parse>;
 export const TodoReadinessReasonV1ProtocolSchema = defineProtocolUnion([
   defineProtocolLiteral('task_terminal'), defineProtocolLiteral('task_review_pending'), defineProtocolLiteral('task_claimed'),
-  defineProtocolLiteral('blocker_unreadable'), defineProtocolLiteral('blocker_not_terminal'),
+  defineProtocolLiteral('task_group'), defineProtocolLiteral('blocker_unreadable'), defineProtocolLiteral('blocker_not_terminal'),
 ]);
 export const TodoReadinessV1ProtocolSchema = defineProtocolUnion([
   defineProtocolObject({ ready: defineProtocolLiteral(true) }, { policy: 'closed' }),
@@ -64,6 +64,7 @@ const taskFields = {
   notes: z.optional(z.string()), owner: z.optional(z.string().check(z.minLength(1))), dueAt: z.optional(z.number()),
   assignee: z.optional(asProtocolZod(TodoAssigneeV1ProtocolSchema)),
   parentId: z.optional(z.string().check(z.minLength(1))),
+  group: z.optional(z.literal(true)),
   // Personal ids retain their existing stored shape; other sources keep their
   // complete canonical identity, never a provider id stripped of its scope.
   blockedBy: z.optional(z.array(z.union([z.string().check(z.minLength(1)), asProtocolZod(TriageEntryRefV1Schema)]))),
@@ -118,16 +119,87 @@ export function resolveTodoStateV1(todo: Pick<TodoItemV1, 'done' | 'state'>): To
 
 type TodoBlocker = NonNullable<TodoItemV1['blockedBy']>[number];
 
+type TodoReadinessTask = Pick<TodoItemV1, 'id' | 'done' | 'state' | 'parentId' | 'group'>;
+
+/** One projection per admitted inventory. A phase's own mark never settles its children. */
+export function createTodoBlockerStateReaderV1(
+  tasks: readonly { ownerAccountId: string; todo: TodoReadinessTask }[],
+  completeOwnerAccountId: string | undefined,
+  incompleteOwners: ReadonlySet<string>,
+): (ownerAccountId: string, taskId: string) => TodoStateV1 | undefined {
+  const owners = new Map<string, { tasks: Map<string, TodoReadinessTask>; children: Map<string, string[]> }>();
+  for (const { ownerAccountId, todo } of tasks) {
+    let owner = owners.get(ownerAccountId);
+    if (!owner) {
+      owner = { tasks: new Map(), children: new Map() };
+      owners.set(ownerAccountId, owner);
+    }
+    owner.tasks.set(todo.id, todo);
+    if (todo.parentId !== undefined) {
+      const children = owner.children.get(todo.parentId);
+      if (children) children.push(todo.id);
+      else owner.children.set(todo.parentId, [todo.id]);
+    }
+  }
+  const resolved = new Map<string, Map<string, TodoStateV1 | undefined>>();
+  return (ownerAccountId, taskId) => {
+    const owner = owners.get(ownerAccountId);
+    const root = owner?.tasks.get(taskId);
+    if (!owner || !root) return undefined;
+    if (!root.group) return resolveTodoStateV1(root);
+    const complete = ownerAccountId === completeOwnerAccountId;
+    if (complete && incompleteOwners.has(ownerAccountId)) return undefined;
+    let states = resolved.get(ownerAccountId);
+    if (!states) {
+      states = new Map();
+      resolved.set(ownerAccountId, states);
+    }
+    const visit = (id: string): TodoStateV1 | undefined => {
+      if (states.has(id)) return states.get(id);
+      const todo = owner.tasks.get(id);
+      if (!todo) return undefined;
+      // Older graphs can contain a membership cycle. Its completion can't be proved.
+      states.set(id, undefined);
+      const children = owner.children.get(id);
+      const ownState = resolveTodoStateV1(todo);
+      const ownOpen = !todo.group && ownState !== 'completed' && ownState !== 'canceled';
+      let state: TodoStateV1 | undefined = ownOpen || (todo.group && complete && children === undefined) ? 'unstarted' : undefined;
+      if (state === undefined) {
+        let allTerminal = complete;
+        for (const child of children ?? []) {
+          const childState = visit(child);
+          if (childState !== undefined && childState !== 'completed' && childState !== 'canceled') {
+            state = 'unstarted';
+            break;
+          }
+          if (childState === undefined) allTerminal = false;
+        }
+        if (allTerminal) state ??= 'completed';
+      }
+      states.set(id, state);
+      return state;
+    };
+    return visit(taskId);
+  };
+}
+
 /** Evaluate only admitted blocker states. Missing and unreadable blockers remain unresolved. */
-export function resolveTodoReadinessV1(todo: Pick<TodoItemV1, 'done' | 'state' | 'attemptBinding' | 'blockedBy'>,
-  readBlockerState: (blocker: TodoBlocker) => TodoStateV1 | undefined): TodoReadinessV1 {
+export function resolveTodoReadinessV1(todo: Pick<TodoItemV1, 'done' | 'state' | 'attemptBinding' | 'blockedBy' | 'group'>,
+  graph: {
+    blockerState: (blocker: TodoBlocker) => TodoStateV1 | undefined;
+    ancestors?: readonly Pick<TodoItemV1, 'blockedBy'>[] | null;
+  }): TodoReadinessV1 {
+  if (todo.group) return { ready: false, reason: 'task_group' };
   if (todo.done) return { ready: false, reason: 'task_terminal' };
   if (resolveTodoStateV1(todo) === 'ready_for_review') return { ready: false, reason: 'task_review_pending' };
+  if (graph.ancestors === null) return { ready: false, reason: 'blocker_unreadable' };
   let blocked = false;
-  for (const blocker of todo.blockedBy ?? []) {
-    const state = readBlockerState(blocker);
-    if (state === undefined) return { ready: false, reason: 'blocker_unreadable' };
-    if (state !== 'completed' && state !== 'canceled') blocked = true;
+  for (const source of [todo, ...(graph.ancestors ?? [])]) {
+    for (const blocker of source.blockedBy ?? []) {
+      const state = graph.blockerState(blocker);
+      if (state === undefined) return { ready: false, reason: 'blocker_unreadable' };
+      if (state !== 'completed' && state !== 'canceled') blocked = true;
+    }
   }
   if (blocked) return { ready: false, reason: 'blocker_not_terminal' };
   return todo.attemptBinding ? { ready: false, reason: 'task_claimed' } : { ready: true };

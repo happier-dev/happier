@@ -5,12 +5,105 @@ import { DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1 } from '../deployments/deploymentAc
 import { createDeploymentReceiptHeaderV1 } from '../testing/deploymentHeaderFixturesV1.js';
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from './todoActionOperationsV1.js';
 import { TODO_LABEL_CATALOG_KEY_V1 } from './todoLabelColoursV1.js';
-import { createTodoItemV1 } from './todoSessionLinkV1.js';
+import { createTodoBlockerStateReaderV1, createTodoItemV1 } from './todoSessionLinkV1.js';
 import { getWorkflowStarterExamplesV1 } from '../workflows/builtins/catalog.js';
 import { collectWorkflowLeavesV1 } from '../workflows/workflowDestinationsV1.js';
 import { renderWorkflowActionTextV1 } from '../workflows/workflowActionTextV1.js';
 
 describe('Internal Task Action revisions', () => {
+  it('uses visible open children as foreign phase evidence and requires owner completeness to settle it', () => {
+    const group = createTodoItemV1({ id: 'phase', title: 'Phase', group: true }, 1);
+    const project = (...children: ReturnType<typeof createTodoItemV1>[]) => createTodoBlockerStateReaderV1(
+      [group, ...children].map(todo => ({ ownerAccountId: 'owner', todo })), 'viewer', new Set(),
+    );
+    const child = createTodoItemV1({ id: 'child', title: 'Child', parentId: 'phase', state: 'ready_for_review' }, 1);
+    expect(project(child)('owner', 'phase')).toBe('unstarted');
+    expect(project({ ...child, done: true, state: 'completed' })('owner', 'phase')).toBeUndefined();
+    expect(project()('owner', 'phase')).toBeUndefined();
+  });
+
+  it('uses the entire phase subtree for list and Take, including after a child reopens', async () => {
+    const f = planGraphFixture();
+    const write = (id: string, fields: Parameters<typeof createTodoItemV1>[0]) => {
+      f.rows.set(`todo.${id}`, { key: `todo.${id}`, value: createTodoItemV1(fields, 1), version: 1 });
+    };
+    write('phase', { id: 'phase', title: 'Phase', group: true });
+    write('nested', { id: 'nested', title: 'Nested phase', group: true, parentId: 'phase', state: 'completed' });
+    write('done', { id: 'done', title: 'Canceled', parentId: 'phase', state: 'canceled' });
+    write('review', { id: 'review', title: 'Review', parentId: 'nested', state: 'ready_for_review' });
+    write('waiting', { id: 'waiting', title: 'Waiting', blockedBy: ['phase'] });
+    const run = (actionId: 'tasks.internal.list' | 'tasks.internal.transition', input: unknown) =>
+      executeInternalTaskAction({ actionId, input, scope: { serverId: 'home', accountId: 'account' },
+        port: f.port, requireCurrent() {}, createId: () => 'unused', claimant: { sessionId: 'worker' } });
+    const list = () => run('tasks.internal.list', { ready: true });
+    const take = () => run('tasks.internal.transition', { taskId: 'waiting', expectedVersion: 1, state: 'started', claim: { kind: 'take' } });
+    const blocked = { taskId: 'waiting', reason: 'blocker_not_terminal' };
+    expect(await list()).toMatchObject({ notReadyTasks: expect.arrayContaining([expect.objectContaining(blocked)]) });
+    expect(await take()).toMatchObject({ status: 'refused', reason: 'task_not_ready' });
+    await run('tasks.internal.transition', { taskId: 'review', state: 'completed' });
+    expect(await list()).toMatchObject({ todos: expect.arrayContaining([expect.objectContaining({ id: 'waiting' })]) });
+    await run('tasks.internal.transition', { taskId: 'review', state: 'unstarted' });
+    expect(await list()).toMatchObject({ notReadyTasks: expect.arrayContaining([expect.objectContaining(blocked)]) });
+    await run('tasks.internal.transition', { taskId: 'review', state: 'completed' });
+    expect(await take()).toMatchObject({ status: 'applied', todo: { id: 'waiting', state: 'started' } });
+  });
+
+  it('inherits waits from each readable ancestor and leaves ordinary parents takeable', async () => {
+    const f = planGraphFixture();
+    const run = (actionId: 'tasks.internal.create' | 'tasks.internal.read' | 'tasks.internal.transition', input: unknown, id = 'unused') =>
+      executeInternalTaskAction({ actionId, input, scope: { serverId: 'home', accountId: 'account' },
+        port: f.port, requireCurrent() {}, createId: () => id, claimant: { sessionId: 'worker' } });
+    for (const [id, fields] of Object.entries({ decide: { group: true }, build: { group: true, blockedBy: ['decide'] },
+      intermediate: { parentId: 'build' }, waiting: { parentId: 'intermediate' } })) {
+      expect(await run('tasks.internal.create', { fields: { title: id, ...fields } }, id)).toMatchObject({ status: 'applied' });
+    }
+    const read = (taskId: string) => run('tasks.internal.read', { taskId });
+    expect(await read('decide')).toMatchObject({ todo: { readiness: { ready: false, reason: 'task_group' } } });
+    expect(await read('waiting')).toMatchObject({ todo: { readiness: { ready: false, reason: 'blocker_not_terminal' } } });
+    expect(await run('tasks.internal.create', { fields: { title: 'Decision', parentId: 'decide', state: 'canceled' } }, 'choice'))
+      .toMatchObject({ status: 'applied' });
+    expect(await read('waiting')).toMatchObject({ todo: { readiness: { ready: true } } });
+    expect(await run('tasks.internal.transition', { taskId: 'intermediate', expectedVersion: 0, state: 'started', claim: { kind: 'take' } }))
+      .toMatchObject({ status: 'applied' });
+  });
+
+  it('refuses observed cycles through phase membership and permits removing an edge', async () => {
+    const f = planGraphFixture();
+    const run = (actionId: 'tasks.internal.create' | 'tasks.internal.edit', input: unknown, id = 'unused') =>
+      executeInternalTaskAction({ actionId, input, scope: { serverId: 'home', accountId: 'account' },
+        port: f.port, requireCurrent() {}, createId: () => id });
+    const edit = (taskId: string, fields: Record<string, unknown>) => run('tasks.internal.edit', { taskId, fields });
+    for (const id of ['phase', 'child', 'waiting']) {
+      expect(await run('tasks.internal.create', { fields: { title: id, ...(id === 'child' ? { parentId: 'phase' } : {}),
+        ...(id === 'phase' ? { group: true } : {}) } }, id))
+        .toMatchObject({ status: 'applied' });
+    }
+    const ownPhase = await edit('child', { blockedBy: ['phase'] });
+    expect(ownPhase).toEqual({ status: 'refused', reason: 'task_dependency_cycle' });
+    expect(await edit('phase', { parentId: 'child' })).toEqual({ status: 'refused', reason: 'task_dependency_cycle' });
+    expect(await edit('waiting', { blockedBy: ['phase'] })).toMatchObject({ status: 'applied' });
+    expect(await edit('child', { blockedBy: ['waiting'] })).toEqual(ownPhase);
+    expect(await edit('waiting', { blockedBy: null })).toMatchObject({ status: 'applied' });
+    expect(await edit('child', { blockedBy: ['waiting'] })).toMatchObject({ status: 'applied' });
+  });
+
+  it.each(['started', 'ready_for_review', 'completed', 'canceled', 'claimed'] as const)(
+    'refuses a new blocker for a %s Task and permits removing its existing blocker', async state => {
+      const f = planGraphFixture();
+      const todo = createTodoItemV1({ id: 'task', title: 'Begun', blockedBy: ['prior'],
+        state: state === 'claimed' ? 'unstarted' : state }, 1);
+      if (state === 'claimed') todo.attemptBinding = { sessionId: 'worker' };
+      f.rows.set('todo.task', { key: 'todo.task', value: todo, version: 1 });
+      const edit = (blockedBy: string[] | null) => executeInternalTaskAction({
+        actionId: 'tasks.internal.edit', input: { taskId: 'task', fields: { blockedBy } },
+        scope: { serverId: 'home', accountId: 'account' }, port: f.port, requireCurrent() {}, createId: () => 'unused',
+      });
+      expect(await edit(['prior', 'another'])).toEqual({ status: 'refused', reason: 'task_blocker_added_after_start' });
+      expect(f.writes).toHaveLength(0);
+      expect(await edit(null)).toMatchObject({ status: 'applied' });
+    },
+  );
+
   it('adopts the exact plan graph in one Task write, retaining only worker hints', async () => {
     const fixture = planGraphFixture();
     const result = await fixture.adopt({
@@ -453,7 +546,7 @@ function planGraphFixture() {
     scope: { serverId: 'home', accountId: 'account' }, port, requireCurrent() {}, createId: () => 'unused',
     actionId: 'tasks.internal.create', input: { plan: { source: { kind: 'plan_run', id: 'run' }, sessionId: 'lead', ...fields } },
   });
-  return { adopt, rows, writes };
+  return { adopt, rows, writes, port };
 }
 
 function linkedTaskFixture() {

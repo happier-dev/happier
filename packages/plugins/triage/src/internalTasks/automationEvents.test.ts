@@ -78,6 +78,7 @@ async function observeFixture(eventId: string, beforeSetup?: (f: Awaited<ReturnT
   try {
     await beforeSetup?.(f);
     const setup = await f.setup();
+    f.reads.length = 0;
     const materialization = { pluginId, machineId: 'machine', materializationId: 'installation' };
     const definition: PluginCheckpointedEventSourceDefinitionV1 = {
       automationId: 'workflow', triggerId: 'trigger', triggerRevision: 1, sourceSelectorId: 'selector',
@@ -216,6 +217,30 @@ describe('Task event source', () => {
       await f.notify('todo.blocker');
       expect(await f.observe()).toEqual([]);
       expect(f.reads).toEqual([null, ['blocker', 'task'], ['blocker', 'task']]);
+    } finally { await f.dispose(); }
+  });
+
+  it('observes a phase becoming finished through a nested child and wakes the next phase’s Tasks once', async () => {
+    const f = await observeFixture('task-ready');
+    try {
+        await f.create('decide', { title: 'Decide', group: true });
+        await f.create('branch', { title: 'Branch', group: true, parentId: 'decide' });
+        await f.create('decision', { title: 'Decision', parentId: 'branch', state: 'ready_for_review' });
+        await f.create('build', { title: 'Build', group: true, blockedBy: ['decide'] });
+        await f.create('work', { title: 'Work', parentId: 'build' });
+      f.reads.length = 0;
+      expect(await f.observe()).toEqual([]);
+      await expect(f.execute('tasks.internal.transition', { taskId: 'decision', state: 'completed' }))
+        .resolves.toMatchObject({ status: 'applied' });
+      await f.notify('todo.decision');
+      expect(await f.observe()).toMatchObject([{ payload: { task: { ownerAccountId: scope.accountId, taskId: 'work' } } }]);
+      const [affected, ancestors, membership] = f.reads.slice(1);
+      expect(affected).toEqual(['decision', 'build', 'work']);
+      expect(ancestors?.toSorted()).toEqual(['branch', 'decide']);
+      expect(membership).toBeNull();
+      expect(f.reads).toHaveLength(4);
+      await f.notify('todo.decision');
+      expect(await f.observe()).toEqual([]);
     } finally { await f.dispose(); }
   });
 });
