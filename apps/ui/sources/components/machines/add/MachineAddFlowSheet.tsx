@@ -241,6 +241,7 @@ export function MachineAddFlowSheet(
       ? (flow.paths.find((path) => path.id === chosen) ?? null)
       : null;
   const { startSsh, startThisComputer } = flow;
+  const sshReady = chosenPath?.runs === 'task' ? flow.ssh.ready : flow.ssh.draftReady;
   const { onCreate } = props;
   const primary = React.useMemo((): Readonly<{
     label: string;
@@ -259,7 +260,7 @@ export function MachineAddFlowSheet(
         label: host
           ? t('addFlows.connectHost', { host })
           : t('common.continue'),
-        disabled: !host || flow.approval.approvalPending,
+        disabled: !sshReady || flow.approval.approvalPending,
         onPress: () => {
           if (chosenPath.runs === 'task') startSsh();
           setStep('connect');
@@ -288,6 +289,7 @@ export function MachineAddFlowSheet(
     flow.thisComputer.kind,
     host,
     onCreate,
+    sshReady,
     startSsh,
     startThisComputer,
   ]);
@@ -503,6 +505,7 @@ export function MachineAddFlowSheet(
               .filter(Boolean)
               .join(' · ')}
             next={arrived.next}
+            remoteHostSaveFailure={arrived.remoteHostSaveFailure}
             onStartSession={() =>
               onUseMachine({
                 machineId: arrived.machineId,
