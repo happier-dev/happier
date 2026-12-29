@@ -41,6 +41,8 @@ import { readContextRetainedVerifiedExternalActionRequester, readRetainedVerifie
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { canUseAuthenticatedLocalRequesterForScmRpc } from '@/scm/actions/placement';
 import { readAcceptedWorkflowRunId } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
+import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 export { executionRunAuthorityCeiling } from '@/session/transport/rpc/machineRpc';
 
@@ -594,6 +596,20 @@ export function createCliMachineActionTransport(
       && await (await import('@/daemon/lifecycle/requesterWorkAttribution')).canUseLocalRuntimeAccount(input.context,
         runtimeAccountId, input.serverId ?? input.context?.serverId ?? undefined,
         { requireOriginatingAttribution: caller === 'plugin' });
+    // A claimed Run calls its own computer in this process, so the Home never sees the method. Its captured
+    // admission holds a guest to the role the Home asks for: the Action's own declaration, else the method's policy.
+    // Methods with their own requester admission are decided at the receiver.
+    const guestRunAdmission = canInvokeDirect && !externalRequest && workflowCaller?.kind === 'workflowRun'
+      && input.context?.machineAdmission && !isCustodianMachineAdmission(input.context.machineAdmission)
+      ? input.context.machineAdmission : undefined;
+    const methodPolicy = resolveMachineRpcRoutePolicy(input.method);
+    if (guestRunAdmission && methodPolicy.requesterExecutionIsolationRequired !== true) {
+      const required = (effectSpec?.success ? getActionSpec(effectSpec.data).originalExecution?.machineAdmission : undefined)
+        ?? methodPolicy.sharedMachineAccess;
+      const errorCode = required === 'custodian_only' ? 'custodian_only'
+        : (required === 'manage' || required === 'requester_manage') && guestRunAdmission.role !== 'manage' ? 'access_denied' : null;
+      if (errorCode) throw createActionExecuteFailureError({ ok: false, errorCode, error: errorCode, effectAttempted: false });
+    }
     if (canInvokeDirect && retainedLocalRequester && retainedRequester && !admittedLocalAction) {
       const retainedRoot = retainedRequester.authorization.binding;
       const nativeEffect = resolveMachineRpcExternalActionEffectV1(input.method, retainedRoot,
