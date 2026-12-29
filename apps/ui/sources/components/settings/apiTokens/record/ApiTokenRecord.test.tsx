@@ -395,6 +395,23 @@ describe('a key’s record', () => {
             expect(screen.findByTestId(`settings-api-token-profile.${absent}`)).toBeNull();
         });
 
+    it.each(['deleted', 'shared'] as const)(
+        'opens Edit access for an encrypted connection without a proof when its profile is %s', async (reason) => {
+            const screen = await openRecord({ ...API_TOKEN_FULL_GRANT_V1, oauth,
+                actions: { families: [], ids: [] },
+                approvalProfile: { profileId: '33333333-3333-4333-8333-333333333333', profileRevision: { headerVersion: 1, bodyVersion: 1 } },
+                approvalProfileUnavailable: reason,
+            }, null, { mode: 'e2ee' });
+            await vi.waitFor(() => expect(screen.findByTestId('settings-api-token-profile.edit-access')).not.toBeNull());
+            expect(screen.findByTestId('settings-api-token-profile.choose')).toBeNull();
+
+            await screen.pressByTestIdAsync('settings-api-token-profile.edit-access');
+            const { Modal } = await import('@/modal');
+            expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({
+                props: expect.objectContaining({ mode: 'editAccess' }),
+            }));
+        });
+
     it.each([
         { updateFailure: 'scope-denied', listAvailable: true, action: 'edit-access', message: 'apiTokenRecord.saveAccessForComputerCalls' },
         { updateFailure: 'scope-denied', listAvailable: false, action: 'retry', message: 'approvalProfileConnections.failure.failed' },
