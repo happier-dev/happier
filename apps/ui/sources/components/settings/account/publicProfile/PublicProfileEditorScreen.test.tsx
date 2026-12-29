@@ -566,6 +566,28 @@ it('keeps a hidden bio in Details after first Publish and Apply', async () => {
   } finally { await screen.unmount(); }
 });
 
+it('clears the outstanding Look change when Home committed the Apply before losing the reply', async () => {
+  const { screen, writes, readRecord } = await openEditor(true, undefined, false, true, DEFAULT_PUBLIC_PROFILE_POLICY_V1, undefined, 'lost');
+  try {
+    await screen.pressByTestIdAsync('public-profile-editor-submit');
+    await vi.waitFor(() => expect(screen.findByTestId('public-profile-editor-undo')).not.toBeNull());
+    expect(writes).toHaveLength(1);
+    expect(readRecord()?.appearance?.atmosphere.source).toBe('planet');
+    await screen.pressByTestIdAsync('public-profile-editor-look');
+    await screen.pressByTestIdAsync('look-source:none');
+    await vi.waitFor(() => expect(screen.findByTestId('public-profile-editor-submit')?.props.disabled).toBe(false));
+    const requestsBeforeApply = harness.requests.length;
+    await screen.pressByTestIdAsync('public-profile-editor-submit');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('publicIdentity.profile.actionUncertain')));
+    expect(writes).toHaveLength(2);
+    expect(readRecord()?.appearance?.atmosphere.source).toBe('none');
+    await vi.waitFor(() => expect(screen.findByTestId('public-profile-editor-submit')?.props.disabled).toBe(true));
+    const profileRequests = harness.requests.slice(requestsBeforeApply).filter(request =>
+      request.path === '/v1/account/public-profile' || request.path === '/v1/account/public-profile/policy');
+    expect(profileRequests.map(request => request.method)).toEqual(['GET', 'PUT', 'GET']);
+  } finally { await screen.unmount(); }
+});
+
 it.each(['lost', 'refused'] as const)('settles an Apply with a %s reply without offering the previous Apply’s Undo', async updateReply => {
   const { screen, writes } = await openEditor(true, undefined, false, true, DEFAULT_PUBLIC_PROFILE_POLICY_V1, undefined, updateReply);
   try {

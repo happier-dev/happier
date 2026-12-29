@@ -21,7 +21,7 @@ export function publicProfileMutationNotice(result: unknown): string | null {
 
 /** A lost reply leaves the effect unknown. Refresh the captured owner once without replaying it. */
 export async function reportPublicProfileMutationFailure(failure: ActionExecuteFailure | undefined,
-  setNotice: (notice: string | null) => void, reload: () => Promise<void>): Promise<void> {
+  setNotice: (notice: string | null) => void, reload: () => Promise<unknown>): Promise<void> {
   if (!failure || failure.errorCode === 'outcome_unknown') {
     setNotice(t('publicIdentity.profile.actionUncertain'));
     await reload();

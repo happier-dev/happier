@@ -29,7 +29,7 @@ export function usePublicProfileConsent(input: Readonly<{
   setDraft: React.Dispatch<React.SetStateAction<PublicProfileDraft | null>>;
   execution: Pick<ReturnType<typeof useMountedActionExecution>, 'execute'>;
   onAcknowledged: (record: PublicProfileOwnerRecordV1 | null) => void;
-  reload: () => Promise<void>;
+  reload: () => Promise<unknown>;
 }>) {
   const [state, setState] = React.useState<UnacknowledgedConsent | AcknowledgedConsent>({ kind: 'idle' });
   const pending = React.useRef(false);

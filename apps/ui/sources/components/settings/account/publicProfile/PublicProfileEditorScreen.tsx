@@ -427,6 +427,15 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
         theme: draft.appearance.theme,
       };
     }
+    const recover = async () => {
+      const refreshed = await reload();
+      const observed = refreshed?.kind === 'ready' ? refreshed.record.appearance : null;
+      // Home assigns a new reference to each uploaded picture, so the read can only confirm planet or None.
+      if (publishing || !appearance || appearance.atmosphere.source === 'picture'
+        || !observed || !sameStrictJsonValue(appearance, observed)) return;
+      setDraft(current => current?.appearance === draft.appearance
+        ? { ...current, appearance: { kind: 'applied', value: observed } } : current);
+    };
     const review = (disclosure: PublicProfileLocalPreviewViewV1 | null,
       policy: PublicProfilePolicyV1, prepared: PublicProfilePreparedAppearanceV1,
       period: string, reviewContext: PublicProfileContextV1 = context, omittedCount = 0): Promise<boolean> => {
@@ -496,7 +505,7 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
             ...(changed.metadata ? { metadataSelection: shareablePublicProfileDraftMetadata(draft) } : {}), ...(changed.period ? { query } : {}),
           });
       if (!outcome.ok) {
-        await reportPublicProfileMutationFailure(outcome, setNotice, reload);
+        await reportPublicProfileMutationFailure(outcome, setNotice, recover);
         return;
       }
       setUndoable(null);
@@ -515,7 +524,7 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
       else setNotice(publishing ? t('publicIdentity.editor.published') : t('publicIdentity.editor.applied'), 'success');
       // The publication push owns the edition read; a confirmed write is not another invalidation.
     } catch {
-      await reportPublicProfileMutationFailure(undefined, setNotice, reload);
+      await reportPublicProfileMutationFailure(undefined, setNotice, recover);
     } finally {
       setSubmitting(false);
     }
@@ -532,6 +541,7 @@ function CapturedPublicProfileEditorScreen({ scope }: Readonly<{ scope: ReturnTy
     appliedAppearance,
     acknowledgeDraft,
     reload,
+    setDraft,
   ]);
 
   // "Copied" only when the platform clipboard took the link; otherwise the link stays on the line to select.
