@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { Text } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { collectHostText, createDeferred, flushHookEffects, makeSessionWorkflowActivityMetadata, makeSessionWorkflowRunHeadline, makeSessionWorkflowRunSnapshot, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -9,6 +10,11 @@ import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionSystemRecordHttpFixture } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import {
+    closeTranscriptRowTouchActions,
+    openTranscriptRowTouchActions,
+    useTranscriptRowTouchOpened,
+} from './messageActions/transcriptRowTouchReveal';
 import { buildWorkflowRunSystemRecordLocalId} from '@happier-dev/protocol/sessions/system/records/activity/activitySystemRecordKinds';
 import { projectSessionAccessCapabilitiesV1} from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { SessionSystemRecordStoredSchema, type SessionSystemRecordStored } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
@@ -283,6 +289,40 @@ describe('ChainTranscriptList row-layout mutation ownership', () => {
 
         expect(hostState.legendList.refHandle.scrollToOffset).toHaveBeenCalledTimes(1);
         expect(readAnchorViewportTop(positions)).toBe(anchorViewportTop);
+    });
+
+    it('dismisses the revealed row actions when a native chain starts scrolling', async () => {
+        setDetachedNativeGeometry([0, 240, 480, 720, 960], 1_200);
+        const { ChainTranscriptList: ChainContent } = await import('./ChainTranscriptList');
+        const ChainTranscriptList = createChainTestRoot(ChainContent);
+        const key = 'chain-touched-row';
+        function RowActions() {
+            return useTranscriptRowTouchOpened(key) ? <Text>Revealed actions</Text> : null;
+        }
+        const screen = await renderScreen(<>
+            <ChainTranscriptList
+                sessionId="s1"
+                serverId={runtime.serverId}
+                datasetKey={JSON.stringify(['s1', 'sidechain-a'])}
+                messages={transcriptMessages('workflow-hydration')}
+                metadata={null}
+                interaction={{ canSendMessages: true, canApprovePermissions: true }}
+            />
+            <RowActions />
+        </>);
+        try {
+            await act(async () => { openTranscriptRowTouchActions(key); });
+            expect(collectHostText(screen.tree)).toContain('Revealed actions');
+            await act(async () => {
+                hostState.legendList.props.onScrollBeginDrag({
+                    nativeEvent: { contentOffset: { x: 0, y: 500 } },
+                });
+            });
+            expect(collectHostText(screen.tree)).not.toContain('Revealed actions');
+        } finally {
+            await act(async () => closeTranscriptRowTouchActions());
+            await screen.unmount();
+        }
     });
 
     it('keeps the real Legend visible anchor stable when a workflow shell hydrates into records', async () => {

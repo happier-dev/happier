@@ -239,7 +239,6 @@ import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { TranscriptFindSurface } from '@/components/sessions/transcript/find/TranscriptFindSurface';
 import { useTranscriptFind, type TranscriptFindCorpus } from '@/components/sessions/transcript/find/useTranscriptFind';
 import { revealTranscriptFindMatch } from '@/components/sessions/transcript/find/revealTranscriptFindMatch';
-import { closeTranscriptRowTouchActions } from '@/components/sessions/transcript/messageActions/transcriptRowTouchReveal';
 export type { TranscriptViewportChangeState } from '@/components/sessions/transcript/chatListTypes';
 type ExplicitJumpTakeoverApplyEffect = TranscriptLifecycleHostExplicitJumpPlan['explicitJumpTakeoverEffects'][number];
 type FollowBottomIntentTakeoverApplyEffect = TranscriptLifecycleHostFollowBottomIntentPlan['followBottomIntentTakeoverEffects'][number];
@@ -2351,12 +2350,6 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         setListContentHeight,
         setListLayoutHeight,
     });
-    // A drag on the transcript closes a message's touch-opened actions (web closes them on the document's touchmove).
-    const scrollBeginDrag = scrollObservationHost.onScrollBeginDrag;
-    const onScrollBeginDrag = React.useCallback(() => {
-        closeTranscriptRowTouchActions();
-        scrollBeginDrag();
-    }, [scrollBeginDrag]);
     useCommittedTranscriptRef(
         observeCommittedProjectionLayoutRef,
         scrollObservationHost.observeCommittedProjectionLayout,
@@ -2428,7 +2421,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
                     onLayout={scrollObservationHost.onLayout}
                     onContentSizeChange={scrollObservationHost.onContentSizeChange}
                     onScroll={scrollObservationHost.onScroll}
-                    onScrollBeginDrag={onScrollBeginDrag}
+                    onScrollBeginDrag={scrollObservationHost.onScrollBeginDrag}
                     onScrollEndDrag={scrollObservationHost.onScrollEndDrag}
                     onMomentumScrollBegin={scrollObservationHost.onMomentumScrollBegin}
                     onMomentumScrollEnd={scrollObservationHost.onMomentumScrollEnd}

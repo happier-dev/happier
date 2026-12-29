@@ -14,6 +14,8 @@ import {
     type LegendListRef,
 } from '@legendapp/list/react-native';
 
+import { closeTranscriptRowTouchActions } from '@/components/sessions/transcript/messageActions/transcriptRowTouchReveal';
+
 import { TranscriptLayoutCommitObserver } from './TranscriptLayoutCommitObserver';
 import { TranscriptNativeItemRevealProvider } from './TranscriptNativeItemReveal';
 import { readNativeFindMarkPlace, type NativeFindMark } from '@/components/ui/text/nativeFindMark';
@@ -1240,6 +1242,7 @@ function LegendListTranscriptRendererInner<TItem>(
             });
         }
         if (!isWebFrame) {
+            closeTranscriptRowTouchActions();
             // A genuine native drag is the analog of the web wheel release: it overrides
             // any held-tail intent and cancels the in-flight settle window so the user's drag
             // detaches normally. Ending the drag at the tail re-latches through the next
