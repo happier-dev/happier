@@ -72,6 +72,12 @@ function isSystemProcessSupervisor(processRoot, status, ownerUid) {
   } catch { return false; }
 }
 
+// A dead FUSE mount answers nobody, another user's not even root. Its files are no
+// files of a local scratch folder, and the census keeps their paths by name.
+function isUnreachableMount(error) {
+  return error.code === 'ENOTCONN' || (error.code === 'EACCES' && process.getuid() === 0);
+}
+
 function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, pathnamesOnly = false, processIds } = {}) {
   const paths = new Set(), identities = new Set();
   // One census reads every same-UID process; most map the same runtime libraries many times. A path's
@@ -96,7 +102,7 @@ function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, pa
         if (bindingsOnly || pathnamesOnly || !path.startsWith('/') || observedPaths.has(path)) return;
         observedPaths.add(path);
         try { identities.add(identity(statSync(path))); }
-        catch (error) { if (error.code !== 'ENOENT') throw error; }
+        catch (error) { if (error.code !== 'ENOENT' && !isUnreachableMount(error)) throw error; }
       };
       const addBinding = path => {
         addPath(path);
@@ -104,7 +110,7 @@ function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, pa
         // replaced atomically while their serving process keeps its binding.
         let canonical;
         try { canonical = realpathSync(path); }
-        catch (error) { if (error.code === 'ENOENT') return; throw error; }
+        catch (error) { if (error.code === 'ENOENT' || isUnreachableMount(error)) return; throw error; }
         if (canonical !== path) addPath(canonical);
       };
       for (const taskRoot of linuxProcessPathnameTasks(processRoot, pid, status)) {
@@ -126,7 +132,9 @@ function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, pa
           for (const path of readSourceRevisionUploadCommandPaths(readFileSync(join(taskRoot, 'cmdline'), 'utf8').split('\0'))) addBinding(path);
           visitLinuxProcessPathnameTask(taskRoot, (target, link) => {
             addPath(target);
-            if (link && !pathnamesOnly && target.startsWith('/')) identities.add(identity(statSync(link)));
+            if (!link || pathnamesOnly || !target.startsWith('/')) return;
+            try { identities.add(identity(statSync(link))); }
+            catch (error) { if (!isUnreachableMount(error)) throw error; }
           }, taskRoot !== processRoot);
         } catch (error) {
           if (error.code !== 'ESRCH' && existsSync(taskRoot)) throw error;
