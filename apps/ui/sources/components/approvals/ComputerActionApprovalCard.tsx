@@ -73,7 +73,7 @@ export const ComputerActionApprovalCard = React.memo(function ComputerActionAppr
     const { presentation } = props;
     const testID = props.testID ?? 'approvals.computer-action';
     const agentName = props.agentName ?? t('browserPresence.agentFallbackName');
-    const machine = useServerScopedMachineLabel(props.serverId, presentation.machineId) ?? presentation.machineName;
+    const machine = useServerScopedMachineLabel(props.serverId, presentation.machineId) ?? presentation.machineName ?? t('common.machine');
     const where = presentation.target?.kind === 'display'
         ? t('computerUse.approval.screenOf', { machine })
         : presentation.target

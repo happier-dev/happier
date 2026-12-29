@@ -15,7 +15,7 @@ export type ComputerActionApproval = Readonly<{
     access: 'see' | 'use';
     act: Exclude<ComputerInputOperationV1['kind'], 'element'> | 'see' | 'read' | 'share' | 'fill';
     machineId: string;
-    machineName: string;
+    machineName: string | null;
     appName?: string;
     target: ComputerApprovalDisplayV1['target'] | null;
     requiresTargetSelection: boolean;
@@ -51,22 +51,28 @@ export function describeComputerActionApproval(input: Readonly<{
     /** The person's picker answer for this approval, applied before what the Action produced. */
     selection?: ComputerApprovalDisplayV1 | null;
 }>): ComputerActionApproval | null {
-    const described = describeComputerRequest(input);
+    const produced = readProducedCapture(input.actionId, input.result);
+    const described = describeComputerRequest(input, produced !== null);
     if (!described) return null;
     // The person's pick says where it ran; what it produced is applied after it, so a pick made before
     // approving never hides the executed picture.
     const requested = applyComputerSelection(described, input.selection ?? null);
-    const produced = readProducedCapture(input.actionId, input.result);
     // It ran, so the choice is made. The request may never have known a window's title; a display needs none.
     return produced ? { ...requested, requiresTargetSelection: false, captureMedia: produced.media,
         target: requested.target ?? (produced.target.kind === 'display' ? { kind: 'display' as const, title: '' } : null) } : requested;
 }
 
 /** What the request itself asks for, from the computer owner's display facts frozen at creation. */
-function describeComputerRequest(input: Readonly<{ actionId: string; actionArgs: unknown; preview: unknown }>): ComputerActionApproval | null {
+function describeComputerRequest(input: Readonly<{ actionId: string; actionArgs: unknown; preview: unknown }>,
+    hasProducedCapture: boolean): ComputerActionApproval | null {
     if (!isComputerApprovalAction(input.actionId)) return null;
     const display = readDisplay(input.preview);
-    if (!display) return null;
+    if (!display) {
+        if (!hasProducedCapture) return null;
+        const parsed = ComputerTargetRequestV1Schema.safeParse(input.actionArgs);
+        return parsed.success ? { access: 'see', act: 'see', machineId: parsed.data.machineId, machineName: null,
+            requiresTargetSelection: false, target: null, captureMedia: null, sent: null } : null;
+    }
     const facts = {
         machineName: display.machineDisplayName,
         ...(display.appName ? { appName: display.appName } : {}),

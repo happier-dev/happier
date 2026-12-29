@@ -57,6 +57,14 @@ describe('describeComputerActionApproval', () => {
                 result: { ...captured, media: produced } })?.captureMedia?.mediaId).toBe('media_2');
         });
 
+        it('opens the stored picture from a finished capture without a display preview', async () => {
+            const presentation = describeComputerActionApproval({ ...request, preview: null, result: { ...captured, media: produced } });
+            expect(presentation).toMatchObject({ machineId: 'machine_1', requiresTargetSelection: false,
+                target: { kind: 'display' }, captureMedia: { mediaId: 'media_2' } });
+            const screen = await renderScreen(<ComputerActionApprovalCard presentation={presentation!} />);
+            expect(screen.findByTestId('approvals.computer-action')).not.toBeNull();
+        });
+
         it('settles a capture that asked for a window: it no longer reads as a choice still to make', () => {
             expect(describeComputerActionApproval({ ...request, preview: { computerApprovalDisplay: unchosen },
                 result: { ...captured, media: produced } })).toMatchObject({ requiresTargetSelection: false, target: { kind: 'display' },
