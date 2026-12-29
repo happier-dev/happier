@@ -145,7 +145,7 @@ it('keeps unobserved presence unknown, then follows offline and ready activity a
     }
 });
 
-it.each(['use', 'manage', 'owner', 'unknown'] as const)('shows Machine administration controls only with Manage: %s', async role => {
+it.each(['use', 'manage', 'owner', 'unknown'] as const)('shows Manage controls by role and reserves Remove for the owner: %s', async role => {
     const allowed = role === 'manage' || role === 'owner';
     const homes = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://machine-access.test',
         accountId: role === 'owner' ? 'owner' : 'viewer', currentAccount: true }], route: () => undefined });
@@ -172,7 +172,7 @@ it.each(['use', 'manage', 'owner', 'unknown'] as const)('shows Machine administr
         const menu = screen.findAllByType(DropdownMenu).find(menu => menu.props.testID === 'machine-detail-menu');
         const ids = menu?.props.items.map((item: { id: string }) => item.id) ?? [];
         for (const id of ['rename', 'environment-apply', 'replace']) expect.soft(ids.includes(id), id).toBe(allowed);
-        expect.soft(screen.findAllByTestId('machine-detail-remove').length > 0).toBe(allowed);
+        expect.soft(screen.findAllByTestId('machine-detail-remove').length > 0).toBe(role === 'owner');
         expect.soft(screen.findAllByType(ItemGroup).some(group => group.props.title === t('machine.windows.title'))).toBe(allowed);
         // Late replacement and access publications update the retained header; no remount or presence change is needed.
         await screen.update(content({ ...machine, replacedByMachineId: 'candidate' }));

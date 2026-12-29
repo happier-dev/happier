@@ -16,6 +16,7 @@ import { useMachinePresenceSummary } from '@/components/sessions/model/useMachin
 import { MACHINE_PAGE_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineConnection';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 
@@ -53,7 +54,9 @@ export const MachineDaemonSection = React.memo(function MachineDaemonSection(pro
                 const result = MACHINE_PAGE_ACTION_OUTPUT_SCHEMAS['machines.daemon.stop'].parse(execution.result);
                 Modal.alert(t('machine.daemonStoppedTitle'), result.message);
                 // Refresh to get updated metadata for this Machine only
-                await sync.refreshMachines({ serverId: machineServerId, machineId });
+                fireAndForget(sync.refreshMachines({ serverId: machineServerId, machineId }), {
+                    tag: 'MachineDaemonSection.refreshAfterStop',
+                });
             } catch (error) {
                 const shown = tryShowDaemonUnavailableAlertForRpcError({
                     error,
