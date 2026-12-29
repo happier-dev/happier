@@ -891,7 +891,7 @@ export function summarizeUsageWorkSession(
     sessionAllocations.push(row);
     allocations.set(contribution.id, row);
     const branchRow = graph.branchAllocations[index];
-    if (branchRow) branchByContribution.set(contribution.id, { ...branchRow, contribution });
+    if (branchRow) branchByContribution.set(contribution.id, branchRow);
   }
   const marks = newMarks();
   const outcomes = new Map<string, UsageWorkOutcome>();

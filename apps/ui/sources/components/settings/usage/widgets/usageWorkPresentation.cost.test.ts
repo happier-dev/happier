@@ -42,7 +42,7 @@ describe('usageWorkPresentation O(N) cost contracts & parity', () => {
     const contributions: UsageWorkContribution[] = Array.from({ length: 20 }, (_, index) => ({
       id: `c-${index}`, sessionId: 'session', turnId: `turn-${index}`, observedAtMs: index,
       agentId: 'claude', modelId: 'model', machineId: 'machine', projectKey: 'project', workspaceId: null,
-      source: 'runtime', tokens: baseTokens, cost: { reportedUsd: 0.1, currency: 'USD',
+      source: 'runtime', tokens: baseTokens, cost: { reportedUsd: 0.1, estimatedUsd: null, currency: 'USD',
         get pricingSource() { priceFactReads++; return 'effective_model_prices' as const; } },
     }));
     const graph = allocateUsageOutcomes({ contributions, evidence: [] });
