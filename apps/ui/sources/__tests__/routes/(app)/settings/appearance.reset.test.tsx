@@ -45,6 +45,12 @@ function nonDefaultAppearanceState(): Record<string, unknown> {
         uiFontScale: 1.3,
         uiContentWidthMode: 'full',
         uiItemDensity: 'compact',
+        navigationPresentation: 'rail',
+        paneArrangement: 'editor',
+        rightPanelPlacement: 'separate',
+        widgetFrameStyleHome: 'plain',
+        widgetFrameStyleBoard: 'plain',
+        widgetFrameStyleCompanion: 'card',
         uiMultiPanePanelsEnabled: false,
         uiBackdropBlurEnabled: false,
         detailsPaneTabsBehavior: 'persistent',
@@ -53,6 +59,8 @@ function nonDefaultAppearanceState(): Record<string, unknown> {
         loadingIndicatorStyle: 'hWave',
         loadingIndicatorSpeed: 'fast',
         loadingIndicatorPause: 'none',
+        showChatCodeBlockWrapControls: false,
+        wrapChatCodeBlocks: true,
         avatarStyle: 'brutalist',
         showFlavorIcons: false,
         tabBarGitBadgeMode: 'off',
@@ -220,19 +228,22 @@ describe('Appearance reset', () => {
         expect(account?.artifacts.readPlainBody(customTheme.profile.id)).toBe(JSON.stringify(customTheme.raw));
         for (const key of [
             'uiFontScale', 'uiContentWidthMode', 'uiItemDensity', 'uiMultiPanePanelsEnabled',
+            'navigationPresentation', 'paneArrangement', 'rightPanelPlacement',
+            'widgetFrameStyleHome', 'widgetFrameStyleBoard', 'widgetFrameStyleCompanion',
             'detailsPaneTabsBehavior', 'settingsNavSidebarEnabled', 'systemTabBarEnabled',
             'loadingIndicatorStyle', 'loadingIndicatorSpeed', 'loadingIndicatorPause',
         ] as const) {
-            expect(state[key], key).toEqual(localSettingsDefaults[key]);
+            expect.soft(state[key], key).toEqual(localSettingsDefaults[key]);
         }
         for (const key of [
             'avatarStyle', 'showFlavorIcons', 'tabBarGitBadgeMode', 'tabBarFriendsBadgeEnabled',
             'tabBarSessionsBadgeEnabled', 'tabBarInboxBadgeEnabled', 'tabBarOpenTabsBadgeEnabled',
             'tabBarShowLabels', 'tabBarSize', 'glassBlurEnabled', 'glassBlurIntensity', 'visualEffectsLevel',
             'contextGaugeStyle', 'animatedNumbers', 'alwaysShowContextSize',
+            'showChatCodeBlockWrapControls', 'wrapChatCodeBlocks',
         ] as const) {
-            expect(storage.getState().settings[key], key).toEqual(settingsDefaults[key]);
-            expect(account?.persistedSettings[key], `${key} persisted`).toEqual(settingsDefaults[key]);
+            expect.soft(storage.getState().settings[key], key).toEqual(settingsDefaults[key]);
+            expect.soft(account?.persistedSettings[key], `${key} persisted`).toEqual(settingsDefaults[key]);
         }
         // Legacy backdrop blur is not shown on Appearance; Reset preserves it.
         expect(state.uiBackdropBlurEnabled).toBe(false);
