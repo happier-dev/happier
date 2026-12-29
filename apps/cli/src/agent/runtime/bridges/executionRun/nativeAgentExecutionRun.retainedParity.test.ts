@@ -615,7 +615,7 @@ describe('native Session Run parity', () => {
             await expect(host.waitForTurnCompletion!()).rejects.toMatchObject({ code: 'native_terminal_host_unavailable' });
         } finally { await host.dispose(); }
     });
-    it('projects foreground text and top-level tool facts into the Run', async () => {
+    it('projects foreground text, and each tool fact in its own scope, into the Run', async () => {
         let publishRuntimeEvent: ((event: AgentSessionRuntimeEvent) => void) | undefined;
         const turnId = 'run-scope-turn-1';
         // An arbitrary installed Agent is the external boundary; host admission and projection stay real.
@@ -677,6 +677,10 @@ describe('native Session Run parity', () => {
             expect(messages.filter(message => message.type === 'tool-call' || message.type === 'tool-result')).toEqual([
                 { type: 'tool-call', localId: expect.any(String), callId: 'session-tool', toolName: 'read_file', args: ['README.md'], sessionScoped: true },
                 { type: 'tool-result', localId: expect.any(String), callId: 'session-tool', result: null, sessionScoped: true },
+                { type: 'tool-call', localId: expect.any(String), callId: 'sidechain-tool', toolName: 'read_file', args: ['README.md'], sidechainId: 'child' },
+                { type: 'tool-result', localId: expect.any(String), callId: 'sidechain-tool', result: null, sidechainId: 'child' },
+                { type: 'tool-call', localId: expect.any(String), callId: 'session-sidechain-tool', toolName: 'read_file', args: ['README.md'], sidechainId: 'child', sessionScoped: true },
+                { type: 'tool-result', localId: expect.any(String), callId: 'session-sidechain-tool', result: null, sidechainId: 'child', sessionScoped: true },
                 { type: 'tool-call', localId: expect.any(String), callId: 'foreground-tool', toolName: 'read_file', args: ['README.md'] },
                 { type: 'tool-result', localId: expect.any(String), callId: 'foreground-tool', result: null },
             ]);

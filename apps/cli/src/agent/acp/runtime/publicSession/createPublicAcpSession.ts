@@ -2475,6 +2475,14 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       : options.definition?.sessionUpdates?.readMessageLaunchToolCallId
       ? { readMessageLaunchToolCallId: options.definition.sessionUpdates.readMessageLaunchToolCallId }
       : {}),
+    resolvePermissionSidechainId(toolCall) {
+      if (!activeTurn || !toolCall) return undefined;
+      const nativeChildLaunchId = nativeChildActivity?.readContext(toolCall);
+      const subagent = nativeChildLaunchId ? undefined
+        : projectAcpSessionUpdate(sessionUpdates, { ...toolCall, sessionUpdate: 'tool_call' })?.toolMetadata?.nativeSubagent;
+      const launchId = nativeChildLaunchId ?? (subagent?.kind === 'childTool' ? subagent.launchToolCallId : undefined);
+      return launchId ? resolveLaunchSidechainId(activeTurn.turnId, launchId) : undefined;
+    },
     ...(awaitableAdapter.resolveToolName ? { resolveToolNameAwaitable: awaitableAdapter.resolveToolName } : {}),
     ...(toolUpdatePolicy || awaitableAdapter.sanitizeToolUpdate || awaitableAdapter.resolveToolName || options.definition?.sessionUpdates || nativeChildActivity
       ? {

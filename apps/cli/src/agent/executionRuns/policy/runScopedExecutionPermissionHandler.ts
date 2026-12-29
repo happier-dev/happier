@@ -82,9 +82,10 @@ export function createRunScopedExecutionPermissionHandler(params: Readonly<{
       : params.mcpToolPolicy ?? (toolPolicy?.getMcpToolContext
         ? { permissionMode: toolPolicy.permissionMode, readContext: toolPolicy.getMcpToolContext }
         : context?.mcpToolPolicy);
+    const sidechainId = context?.sidechainId ?? params.sidechainId;
     return {
       ...context,
-      ...(params.sidechainId ? { sidechainId: params.sidechainId } : {}),
+      ...(sidechainId ? { sidechainId } : {}),
       ...(toolPolicy ? { runToolPolicy: toolPolicy } : {}),
       ...(mcpToolPolicy ? { mcpToolPolicy } : {}),
       ...(ownTurn ? {

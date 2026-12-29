@@ -90,9 +90,9 @@ interface ToolFullViewProps {
 
 export function ToolFullView(props: ToolFullViewProps) {
     const source = useSessionTranscriptSource();
-    // Full detail is already the tool's destination. Keep its Session actions,
-    // but do not stack another full-detail destination from nested tool rows.
-    const detailSource = React.useMemo(() => toolDetailsTranscriptSource(source), [source]);
+    // A Run hosts a conversation, including tools that open their own detail page.
+    const isRun = props.transcriptActivity === 'run';
+    const detailSource = React.useMemo(() => isRun ? source : toolDetailsTranscriptSource(source), [isRun, source]);
     return <SessionTranscriptSourceProvider source={detailSource}><ToolFullViewContent {...props} /></SessionTranscriptSourceProvider>;
 }
 

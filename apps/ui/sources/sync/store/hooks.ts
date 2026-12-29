@@ -117,7 +117,7 @@ import {
 import type { AgentTextMessage, Message } from "@happier-dev/session-core/messages";
 import { findLatestUserTextMessage, isFollowedByUserTextMessage } from '../domains/messages/latestUserTextMessage';
 import { messageAttentionImpact } from "@happier-dev/session-core/messages";
-import { projectSidechainMessages } from "@happier-dev/session-core/reducer";
+import { projectSidechainMessages, projectSidechainToolMessage } from "@happier-dev/session-core/reducer";
 import type {
   Settings,
   SettingsWriteDelta,
@@ -3010,12 +3010,13 @@ function summarizeCommittedSessionMessagesForUnread(
   );
 }
 
-export function useMessage(sessionId: string, messageId: string): Message | null {
+export function useMessage(sessionId: string, messageId: string, options?: Readonly<{ includeSidechainTool?: boolean }>): Message | null {
   const normalizedSessionId = normalizeSessionId(sessionId);
   return useStorage(
     useShallow((state) => {
       const session = state.sessionMessages[normalizedSessionId];
-      const message = session?.messagesById?.[messageId] ?? null;
+      const message = session?.messagesById?.[messageId]
+        ?? (options?.includeSidechainTool && session ? projectSidechainToolMessage(session.reducerState, messageId) : null);
       if (!message) {
         return {
           message: null,

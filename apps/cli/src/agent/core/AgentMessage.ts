@@ -70,6 +70,7 @@ export interface ToolCallMessage {
   /** A native transcript event can belong to the conversation beyond the foreground turn. */
   sessionScoped?: true;
   type: 'tool-call';
+  sidechainId?: string;
   toolName: string;
   args: unknown;
   callId: ToolCallId;
@@ -86,6 +87,7 @@ export interface ToolCallMessage {
 /** A running tool's newest live snapshot (see the `tool-progress` runtime event). It is shown, never stored. */
 export interface ToolProgressMessage {
   type: 'tool-progress';
+  sidechainId?: string;
   callId: ToolCallId;
   /** Stable identity of the call whose live snapshot is being updated. */
   callLocalId?: string;
@@ -98,6 +100,7 @@ export interface ToolProgressMessage {
 export interface ToolResultMessage {
   sessionScoped?: true;
   type: 'tool-result';
+  sidechainId?: string;
   /** Native results correlate by call id and need not repeat the tool name. */
   toolName?: string;
   result: unknown;

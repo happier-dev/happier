@@ -184,7 +184,10 @@ const { ToolFullView } = await import('./ToolFullView');
 
 describe('ToolFullView (Task transcript reuse)', () => {
 
-    it('closes nested tool details while preserving result navigation and the supplied session action authority', async () => {
+    it.each([
+        { transcriptActivity: undefined, opensChild: false },
+        { transcriptActivity: 'run' as const, opensChild: true },
+    ])('carries nested tool navigation only from a Run conversation ($opensChild)', async ({ transcriptActivity, opensChild }) => {
         renderedToolSourceSpy.mockClear();
         const actions = {
             respondToPermission: vi.fn(async () => {}), answerUserAction: vi.fn(async () => {}),
@@ -193,13 +196,14 @@ describe('ToolFullView (Task transcript reuse)', () => {
         const navigate = vi.fn();
         await renderWithSessionTranscriptSource(React.createElement(ToolFullView, {
             tool: makeToolCall({ name: 'Read', input: { file_path: '/tmp/file' } }), metadata: null,
-            messages: [], sessionId: 's1', owningMessageId: 'message-1',
+            messages: [], sessionId: 's1', owningMessageId: 'message-1', transcriptActivity,
         }), createTestSessionTranscriptSource({ sessionId: 's1', navigate, actions }));
         expect(renderedToolSourceSpy).toHaveBeenCalled();
         const source = renderedToolSourceSpy.mock.calls.at(-1)?.[0];
         expect(source.navigate).toBeTypeOf('function');
-        source.navigate('/session/s1/message/tool%3Achild?serverId=home');
-        expect(navigate).not.toHaveBeenCalled();
+        const helperHref = '/session/s1/message/tool%3Achild?serverId=home';
+        source.navigate(helperHref);
+        expect(navigate.mock.calls).toEqual(opensChild ? [[helperHref]] : []);
         source.navigate('/session/s1/details?details=scmReview&view=walkthrough');
         expect(navigate).toHaveBeenCalledWith('/session/s1/details?details=scmReview&view=walkthrough');
         expect(source.actions).toBe(actions);

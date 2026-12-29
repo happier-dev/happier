@@ -245,6 +245,8 @@ async function presentBoundPermissionRequest(
                         ? NATIVE_TOOL_APPROVAL_REQUEST_SOURCE : NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE }
                     : {}),
                 ...(request.kind === 'approval' && toolCallId ? { toolCallId } : {}),
+                ...(request.kind === 'approval' && permissionContext?.sidechainId
+                    ? { sidechainId: permissionContext.sidechainId } : {}),
                 ...(request.kind === 'approval' ? bindNativePermissionChoices({
                     nativeChoices: request.nativeChoices, buildNativeChoices: params.buildNativeChoices,
                 }, params.preparePermissionModeIntent) : {}),

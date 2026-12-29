@@ -44,15 +44,15 @@ export function createAcpAgentMessageForwarder(params: {
     typeof params.thinkingDeltaCoalesceWindowMs === 'number' && Number.isFinite(params.thinkingDeltaCoalesceWindowMs)
       ? Math.max(0, Math.trunc(params.thinkingDeltaCoalesceWindowMs))
       : DEFAULT_THINKING_DELTA_COALESCE_WINDOW_MS;
-  const ns = (toolCallId: string): string =>
-    sidechainId ? namespaceSidechainCallId({ sidechainId, toolCallId }) : toolCallId;
+  const ns = (toolCallId: string, scope = sidechainId): string =>
+    scope ? namespaceSidechainCallId({ sidechainId: scope, toolCallId }) : toolCallId;
 
   // `terminal-output` ACP messages are normalized into tool-results in the UI. Emit a synthetic tool-call once so
   // the tool-results are always renderable (no orphan tool results).
   const terminalToolCallId = ns('happier:terminal-output');
   let terminalToolCallSent = false;
   const suppressedThinkToolCallIds = new Set<string>();
-  const runningCalls = new Map<string, { rowId: string; sessionScoped?: true }>();
+  const runningCalls = new Map<string, { rowId: string; sidechainId: string | undefined; sessionScoped?: true }>();
   const unansweredCallIds = new Set<string>();
   const liveToolOutput = createLiveToolOutputJoiner();
   let pendingThinkingDelta = '';
@@ -63,9 +63,8 @@ export function createAcpAgentMessageForwarder(params: {
     params.sendAcp(params.provider, body);
   };
 
-  const withSidechain = <T extends Record<string, unknown>>(body: T): T | (T & { sidechainId: string }) => {
-    return sidechainId ? ({ ...body, sidechainId } as any) : body;
-  };
+  const withSidechain = <T extends Record<string, unknown>>(body: T, scope = sidechainId): T | (T & { sidechainId: string }) =>
+    scope ? { ...body, sidechainId: scope } : body;
 
   const clearThinkingDeltaTimer = (): void => {
     if (!thinkingDeltaFlushTimer) return;
@@ -129,7 +128,7 @@ export function createAcpAgentMessageForwarder(params: {
         output: buildUnansweredToolResultOutput(reason),
         id: params.makeId(),
         isError: true,
-        ...(sidechainId ? { sidechainId } : {}),
+        ...(row.sidechainId ? { sidechainId: row.sidechainId } : {}),
         ...(row.sessionScoped ? { meta: { source: 'runtime', runtimeEventKind: 'tool-result' } } : {}),
       });
     }
@@ -176,19 +175,19 @@ export function createAcpAgentMessageForwarder(params: {
 
       case 'tool-call': {
         flushPendingThinkingDelta();
+        const scope = msg.sidechainId ?? sidechainId;
+        const callId = ns(msg.callId, scope);
         if (isThinkingToolName(msg.toolName)) {
-          const callId = ns(msg.callId);
           suppressedThinkToolCallIds.add(callId);
           const text = extractThinkingTextFromThinkToolInput(msg.args);
           if (text) {
-            send(withSidechain({ type: 'thinking', text }));
+            send(withSidechain({ type: 'thinking', text }, scope));
           }
           return;
         }
         const rowId = msg.localId ?? params.makeId();
-        const callId = ns(msg.callId);
-        const isSnapshot = sidechainId !== undefined && (msg.sessionScoped || runningCalls.has(callId));
-        runningCalls.set(callId, { rowId, sessionScoped: msg.sessionScoped });
+        const isSnapshot = scope !== undefined && (msg.sessionScoped || runningCalls.has(callId));
+        runningCalls.set(callId, { rowId, sidechainId: scope, sessionScoped: msg.sessionScoped });
         forwardAcpToolCall({
           sendAcp: params.sendAcp,
           provider: params.provider,
@@ -197,7 +196,7 @@ export function createAcpAgentMessageForwarder(params: {
           input: msg.args,
           id: rowId,
           ...(msg.localId ? { localId: msg.localId } : {}),
-          ...(sidechainId ? { sidechainId } : {}),
+          ...(scope ? { sidechainId: scope } : {}),
           ...(isSnapshot ? { meta: {
             source: 'runtime', runtimeEventKind: 'tool-call', runtimeToolSnapshotV1: { v: 1, mode: 'full' },
           } } : {}),
@@ -207,13 +206,14 @@ export function createAcpAgentMessageForwarder(params: {
 
       case 'tool-progress': {
         const { live } = params;
-        const callId = ns(msg.callId);
+        const scope = msg.sidechainId ?? sidechainId;
+        const callId = ns(msg.callId, scope);
         const localId = runningCalls.get(callId)?.rowId;
         if (!live || localId === undefined) return;
         const sendSnapshot = (): void => {
           const snapshot = projectLiveToolSnapshot(msg.progress, undefined, live.policy.redact);
           if (!snapshot) return;
-          live.send(withSidechain({ type: 'tool-call', callId, name: snapshot.toolName, input: snapshot.input, id: localId }),
+          live.send(withSidechain({ type: 'tool-call', callId, name: snapshot.toolName, input: snapshot.input, id: localId }, scope),
             { localId, meta: snapshot.meta });
         };
         if (!carriesLiveToolOutput(msg.progress)
@@ -223,7 +223,8 @@ export function createAcpAgentMessageForwarder(params: {
 
       case 'tool-result': {
         flushPendingThinkingDelta();
-        const callId = ns(msg.callId);
+        const scope = msg.sidechainId ?? sidechainId;
+        const callId = ns(msg.callId, scope);
         if (suppressedThinkToolCallIds.delete(callId)) return;
         const sessionScoped = msg.sessionScoped || runningCalls.get(callId)?.sessionScoped;
         const launchAcknowledged = sessionScoped && !msg.isError && isAsyncSubAgentLaunchToolResult(msg.result);
@@ -242,7 +243,7 @@ export function createAcpAgentMessageForwarder(params: {
           id: params.makeId(),
           ...(msg.localId ? { localId: msg.localId } : {}),
           ...(msg.isError === undefined ? {} : { isError: msg.isError }),
-          ...(sidechainId ? { sidechainId } : {}),
+          ...(scope ? { sidechainId: scope } : {}),
           ...(wasUnanswered || sessionScoped ? { meta: { source: 'runtime', runtimeEventKind: 'tool-result' } } : {}),
         });
         return;

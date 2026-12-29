@@ -1044,3 +1044,10 @@ export function projectSidechainMessages(
     }
     return projected;
 }
+
+/** Reads the already-loaded tool that owns a sidechain detail destination. */
+export function projectSidechainToolMessage(state: ReducerState, messageId: string): Message | null {
+    const row = state.messages.get(messageId);
+    if (!row?.tool?.id || state.sidechainToolIdToMessageId.get(row.tool.id) !== messageId) return null;
+    return convertReducerMessageToMessage(row, state);
+}

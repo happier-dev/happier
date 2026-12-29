@@ -171,6 +171,67 @@ it.each([
     } finally { await host.dispose(); }
 });
 
+it.each(['complete', 'cancel'] as const)('publishes the retained Run helper transcript through %s', async ending => {
+    const runId = 'attached-run';
+    const sidechainId = 'run-sidechain';
+    const helperId = 'native-helper';
+    const boundary = createNativeSessionBoundary();
+    const host = createNativeAgentSessionInteractionHostRuntime({
+        runtime: { sessions: { open: boundary.open } },
+        lease: { pluginId: 'acme.native', pluginVersion: '1.0.0', agentId: 'acme.native/default',
+            localAgentId: 'default', occurrenceId: 'native-helper-test', isCurrent: () => true },
+        options: { cwd: '/repo', runId, scope: 'session_owned', backendId: 'acme.native/default',
+            permissionMode: 'read_only', start: { intent: 'delegate', runClass: 'long_lived', retentionPolicy: 'ephemeral' } },
+        sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },
+        createSessionContext: ({ services, signal }) =>
+            createVoiceSessionContextLease({ services, signal, async dispose() {} }),
+    });
+    try {
+        const { runtimeId } = await host.provisionRuntime();
+        const ctrl: ExecutionRunBackendController = {
+            kind: 'backend', controllerOccurrenceId: 'native-helper-test', backend: host, backendSupportsResume: false, runtimeId,
+            buffer: '', sidechainStreamBuffer: '', sidechainStreamKey: '', streamWriter: null, cancelled: false,
+            turnCount: 0, turnEpoch: 0, turnInFlight: false, turnCancelReason: null, turnCancelEpoch: null,
+            admittedLiveInterventions: [], admittedLiveInterventionsSignal: null, lastMarkerWriteAtMs: 0,
+            terminalPromise: Promise.resolve(), resolveTerminal() {},
+        };
+        const written: import('@/api/session/sessionMessageTypes').ACPMessageData[] = [];
+        const unsubscribe = host.subscribeMessages(createExecutionRunControllerMessageHandler({
+            ctrl, runId, sidechainId, computeSidechainStreamText: text => text,
+            sendAcp: async (_provider, body) => { written.push(body); },
+            parentProvider: 'qwen', runs: new Map(), backendSupportsResume: false,
+            writeActivityMarker: async () => {}, getNowMs: () => 2,
+        }));
+        try {
+            await host.deliverInput(runtimeId, { text: 'Start a helper' });
+            await boundary.waitForInputs(1);
+            boundary.emit({ kind: 'tool-call', toolCallId: 'read', path: 'parent.md' });
+            boundary.emit({ kind: 'tool-call', toolCallId: 'read', path: 'helper.md', sidechainId: helperId });
+            boundary.emit({ kind: 'tool-result', toolCallId: 'read', output: 'parent file' });
+            boundary.emit({ kind: 'message-delta', text: 'Helper answer', sidechainId: helperId });
+            if (ending === 'complete') {
+                boundary.emit({ kind: 'tool-result', toolCallId: 'read', output: 'helper file', sidechainId: helperId });
+                boundary.complete('Parent answer');
+                await host.waitForTurnCompletion?.();
+            } else {
+                await host.cancel(runtimeId);
+            }
+            await ctrl.pendingHostBarrier;
+            expect(written.filter(row => row.sidechainId === helperId)).toEqual([
+                expect.objectContaining({ type: 'tool-call', callId: 'sc:native-helper:read' }),
+                expect.objectContaining({ type: 'message', message: 'Helper answer' }),
+                expect.objectContaining({ type: 'tool-result', callId: 'sc:native-helper:read',
+                    ...(ending === 'complete' ? { output: 'helper file' } : { isError: true }) }),
+            ]);
+            expect(written.filter(row => row.sidechainId === sidechainId)).toEqual([
+                expect.objectContaining({ type: 'tool-call', callId: 'sc:run-sidechain:read' }),
+                expect.objectContaining({ type: 'tool-result', callId: 'sc:run-sidechain:read', output: 'parent file' }),
+            ]);
+            expect(ctrl.buffer).toBe(ending === 'complete' ? 'Parent answer' : '');
+        } finally { unsubscribe(); }
+    } finally { await host.dispose(); }
+});
+
 it.each(['bounded', 'long_lived'] as const)('refuses an unavailable native mode through the real %s Session-owned Run factory', async (runClass) => {
     const send = vi.fn<AgentSessionRuntime['send']>(async () => ({ status: 'admitted' }));
     const dispose = vi.fn();

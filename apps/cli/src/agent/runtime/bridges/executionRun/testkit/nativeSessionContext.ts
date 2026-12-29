@@ -29,12 +29,12 @@ export function createNativeSessionBoundary(
     reportedCancelCause?: 'providerCancelled',
 ) {
     type OutputLimit = Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' }>['lengthStop'];
-    type Output = { kind: 'message-delta'; text: string }
+    type Output = ({ kind: 'message-delta'; text: string }
         /** The Agent names a finished message only now. */
         | { kind: 'transcript-message-committed'; role: 'assistant'; text: string; messageId: string }
         | { kind: 'tool-call'; path: string; toolCallId?: string }
         | { kind: 'tool-result'; toolCallId: string; output: Extract<AgentSessionRuntimeEvent, { kind: 'tool-result' }>['output'] }
-        | Pick<Extract<AgentSessionRuntimeEvent, { kind: 'skill-usage' }>, 'kind' | 'skills'>;
+        | Pick<Extract<AgentSessionRuntimeEvent, { kind: 'skill-usage' }>, 'kind' | 'skills'>) & { sidechainId?: string };
     const opens: AgentSessionOpenRequest[] = [];
     const inputs: AgentSessionSendRequest[] = [];
     const inputWaiters: Array<Readonly<{ count: number; resolve(): void }>> = [];
@@ -77,7 +77,7 @@ export function createNativeSessionBoundary(
                 if (!currentInput) throw new Error('The external Agent has no admitted input');
                 const turnId = currentInput.delivery.turnId;
                 listener?.(output.kind === 'tool-call'
-                    ? { ...base(), kind: 'tool-call', turnId, toolCallId: output.toolCallId ?? 'fixture-tool', toolName: 'Read', input: { path: output.path } }
+                    ? { ...base(), kind: 'tool-call', turnId, toolCallId: output.toolCallId ?? 'fixture-tool', toolName: 'Read', input: { path: output.path }, ...(output.sidechainId ? { sidechainId: output.sidechainId } : {}) }
                     : output.kind === 'skill-usage' || output.kind === 'tool-result' || output.kind === 'transcript-message-committed'
                         ? { ...base(), ...output, turnId }
                         : { ...base(), ...output, turnId, channel: 'assistant' });

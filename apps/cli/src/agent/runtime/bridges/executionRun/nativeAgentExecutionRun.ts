@@ -936,11 +936,14 @@ function sessionEventToHostMessage(
     switch (event.kind) {
         case 'tool-call':
         case 'tool-result': {
-            if (event.sidechainId !== undefined) return null;
+            const { sidechainId } = event;
             const identity = createAcpToolIdentity({
-                sessionId: occurrenceId, turnId: event.turnId ?? null, sidechainId: null, toolCallId: event.toolCallId,
+                sessionId: occurrenceId, turnId: event.turnId ?? null, sidechainId: sidechainId ?? null, toolCallId: event.toolCallId,
             });
-            const scope = event.turnId === undefined ? { sessionScoped: true as const } : {};
+            const scope = {
+                ...(event.turnId === undefined ? { sessionScoped: true as const } : {}),
+                ...(sidechainId !== undefined ? { sidechainId } : {}),
+            };
             return event.kind === 'tool-call'
                 ? { type: 'tool-call', callId: event.toolCallId, toolName: event.toolName, args: event.input,
                     localId: identity.callLocalId, ...scope }
@@ -949,11 +952,14 @@ function sessionEventToHostMessage(
                     ...(event.isError === undefined ? {} : { isError: event.isError }) };
         }
         case 'tool-progress':
-            return event.turnId !== undefined && event.sidechainId === undefined
-                ? { type: 'tool-progress', callId: event.toolCallId, progress: event.progress }
+            return event.turnId !== undefined
+                ? { type: 'tool-progress', callId: event.toolCallId, progress: event.progress,
+                    ...(event.sidechainId !== undefined ? { sidechainId: event.sidechainId } : {}) }
                 : null;
         case 'message-delta':
-            if (event.turnId === undefined || event.sidechainId !== undefined) return null;
+            if (event.turnId === undefined) return null;
+            if (event.sidechainId !== undefined) return { type: 'native-subagent-chunk',
+                launchToolCallId: event.sidechainId, channel: event.channel, text: event.text };
             return event.channel === 'assistant'
                 ? { type: 'model-output', textDelta: event.text,
                     ...(event.messageId ? { messageId: event.messageId } : {}),
@@ -1821,11 +1827,6 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             return;
         }
         if (recordsNativeConversationWork(event)) providerWorkObserved = true;
-        if (event.kind === 'message-delta' && event.sidechainId !== undefined) {
-            if (event.turnId !== undefined) emit({ type: 'native-subagent-chunk',
-                launchToolCallId: event.sidechainId, channel: event.channel, text: event.text });
-            return;
-        }
         switch (event.kind) {
             case 'tool-call':
             case 'tool-progress':

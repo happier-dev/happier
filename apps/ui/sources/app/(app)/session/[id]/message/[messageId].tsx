@@ -105,7 +105,7 @@ function SessionMessageRouteLoaded(props: { sessionId: string; messageId: string
     const resolvedMessageId = useResolvedSessionMessageRouteId(props.sessionId, props.messageId);
     const resolvedJumpChildId = useResolvedSessionMessageRouteId(props.sessionId, props.jumpChildId ?? '');
     const jumpChildId = props.jumpChildId ? (resolvedJumpChildId ?? props.jumpChildId) : null;
-    const message = useMessage(props.sessionId, resolvedMessageId ?? props.messageId);
+    const message = useMessage(props.sessionId, resolvedMessageId ?? props.messageId, { includeSidechainTool: true });
     const messageTarget = React.useMemo(() => message && message.kind !== 'tool-call'
         && typeof message.seq === 'number' && Number.isFinite(message.seq)
         ? { routeMessageId: props.messageId, seq: message.seq }

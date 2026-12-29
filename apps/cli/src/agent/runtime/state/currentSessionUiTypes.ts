@@ -54,6 +54,7 @@ export type HostSessionInteractionOptions = Readonly<{
         lifetime?: 'turn' | 'occurrence';
         /** Native tool call correlation. An approval's routing ID still comes from its subject or request. */
         toolCallId?: string;
+        sidechainId?: AcpPermissionCallContext['sidechainId'];
         /** Exact active turn, stamped by the invocation host rather than a plugin. */
         turnId?: string | null;
         /** Immutable authority carried from the exact admitted input, if any. */

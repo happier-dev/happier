@@ -471,8 +471,7 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
     if (
       args.ctrl.streamWriter
       && (
-        msg.type === 'tool-call'
-        || msg.type === 'tool-result'
+        ((msg.type === 'tool-call' || msg.type === 'tool-result') && msg.sidechainId === undefined)
         || msg.type === 'fs-edit'
         || msg.type === 'terminal-output'
       )

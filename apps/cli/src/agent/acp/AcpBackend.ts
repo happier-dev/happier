@@ -473,6 +473,7 @@ export interface AcpBackendOptions {
   ) => Promise<SessionModel | null>;
 
   readMessageLaunchToolCallId?: (update: unknown) => string | null;
+  resolvePermissionSidechainId?: Parameters<typeof createAcpClientHandlers>[0]['resolvePermissionSidechainId'];
   readBackgroundReplyId?: NonNullable<AgentAcpRuntimeDefinition['sessionUpdates']>['readBackgroundReplyId'];
   isInternalAssistantUpdate?: NonNullable<AgentAcpRuntimeDefinition['sessionUpdates']>['isInternalAssistantUpdate'];
   observeAssistantHistory?: boolean;
@@ -1459,6 +1460,7 @@ export class AcpBackend implements CatalogAcpBackend {
       emit: (message) => this.emit(message),
       permissionHandler: this.options.permissionHandler,
       executionRun: this.options.executionRun,
+      resolvePermissionSidechainId: this.options.resolvePermissionSidechainId,
       resolveToolNameAwaitable: this.options.resolveToolNameAwaitable,
       createHandlerContext: () => this.createHandlerContext(),
       getToolNameContext: () => ({
