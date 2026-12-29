@@ -2,7 +2,6 @@ import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/
 import { decodeStoredText } from '@/storage/storedContent';
 import { isRequesterCustodyMachineRpcMethodV1, readSessionMachineEncryptionRefusal } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { readsAccountContentOnMachineV1 } from '@happier-dev/protocol/actions/agentStartActions';
-import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { isDeepStrictEqual } from 'node:util';
 import type { MachineKeyEnvelope, Prisma } from '@prisma/client';
@@ -1461,11 +1460,10 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
     // An Account sign-in or the person's own API key can be placed on another person's installation; a paired terminal keeps custody checks.
     const startsWithoutSignIn = start?.kind === 'session' && (start.signIn === 'api_token' || start.startsWithoutSignIn === true);
     const accountSessionStart = start?.kind === 'session' && start.signIn === 'account' || startsWithoutSignIn;
+    const reviewedWorkflow = start?.kind === 'workflow_review' && start.custodianAccountId === row.accountId;
     if ((!access.owned || ownRestrictedStart && accountSessionStart)
-        && !signedStart && (requesterCustody || accountSessionStart || backgroundRun)) {
+        && !signedStart && (requesterCustody || accountSessionStart || reviewedWorkflow || backgroundRun)) {
         const placedSessionStart = accountSessionStart && directSessionStart;
-        const reviewedWorkflow = start?.kind === 'workflow_review' && start.custodianAccountId === row.accountId
-            && input.actionId === WORKFLOW_RUN_START_ACTION_ID_V1;
         if (placedSessionStart || reviewedWorkflow || backgroundRun) {
             const effectiveAccessClass = await resolveEffectiveMachineAccessClassInTx(tx, {
                 machineId: row.id, actorAccountId: input.actorAccountId,

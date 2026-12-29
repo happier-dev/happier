@@ -1,3 +1,4 @@
+import { requiresWorkflowRunBirthV1 } from '../../workflows/workflowInvocationIdentityV1.js';
 import { TELEMETRY_COLLECTOR_OWNER_OPEN_REQUIRED_V1 } from '../../deployments/deploymentTelemetryV1.js';
 import { isWorkflowMachineVitalsReadActionIdV1 } from '../../actions/specs/machineVitalsActionIdsV1.js';
 import { installationKeyRefusedMessage, type INSTALLATION_KEY_REFUSAL_CODES_V1 } from './sessionMachineEncryptionAdmission.js';
@@ -994,10 +995,7 @@ export function isReviewedMachineSetupCodecV1(binding: Readonly<{
     && binding.workflowActionOrigin !== undefined;
 }
 
-/** On an E2EE Account the signed Full Workflow start needs that Run's key; a Plain Account has none to send. */
-export function requiresWorkflowRunBirthV1(binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
-  return binding.fullRequesterStart === true && binding.accountEncryptionMode === 'e2ee' && binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1;
-}
+export { requiresWorkflowRunBirthV1 };
 
 /** Only the start itself carries the Run key. A wake or RPC under it never does. */
 function carriesWorkflowRunBirthV1(binding: ExternalActionExecutionAuthorizationV1['binding'], purposeKind: string): boolean {

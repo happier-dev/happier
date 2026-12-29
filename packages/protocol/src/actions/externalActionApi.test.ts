@@ -103,6 +103,31 @@ import { getActionSpec } from './actionSpecs.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 
+import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_UPDATES_ROLLOUT_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
+import { deriveMachineSetupCombinedRunIdV1 } from '../workflows/workflowInvocationIdentityV1.js';
+
+it.each([MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_UPDATES_ROLLOUT_ACTION_ID_V1])('binds %s to the requester’s combined Run', actionId => {
+  const request = { homeId: 'home', accountId: 'guest', actionId, requestId: 'setup-request' };
+  const runId = deriveMachineSetupCombinedRunIdV1(request);
+  const target = { kind: 'machine', machineId: 'controller' };
+  const workflowRequesterConfirmation = { runId, inputDigest: 'a'.repeat(43),
+    requesterDisclosure: { custodianAccountId: 'owner', effectiveAccessClass: 'full' } };
+  const binding = { serverIdentityId: request.homeId, accountId: request.accountId, actionId, requestId: request.requestId,
+    authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'e2ee',
+    target, machineId: target.machineId, installationId: 'installed', custodianAccountId: 'owner', fullRequesterStart: true,
+    requestEnvelopeDigest: 'a'.repeat(43), workflowRequesterConfirmation };
+  const schema = externalActionApi.ExternalActionExecutionAuthorizationBindingV1Schema;
+  expect(schema.safeParse(binding).success).toBe(true);
+  expect(schema.safeParse({ ...binding, workflowRequesterConfirmation: {
+    ...workflowRequesterConfirmation, runId: deriveMachineSetupCombinedRunIdV1({ ...request, accountId: 'owner' }),
+  } }).success).toBe(false);
+  expect(schema.safeParse({ ...binding, accountEncryptionMode: 'plain' }).success).toBe(false);
+  expect(schema.safeParse({ ...binding, workflowRequesterConfirmation: { ...workflowRequesterConfirmation,
+    requesterDisclosure: { custodianAccountId: 'owner', effectiveAccessClass: 'restricted' },
+  } }).success).toBe(false);
+});
+
+
 const invocationGrant = ApiTokenGrantV1Schema.parse({ v: 1, actions: { families: [], ids: ['session.title.set'] },
   targets: { sessions: [], machines: ['machine-1'] }, approve: false, origins: [], models: null, permissionModes: null, create: null });
 

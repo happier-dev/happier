@@ -2,7 +2,7 @@ import { readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/action
 import { isDelegatedPresetStartV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { matchesInstalledRestrictedSpawnScope } from '@/auth/restrictedMachineCredentialScope';
 import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
-import { matchesWorkflowRequesterConfirmationInputV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { projectWorkflowRequesterConfirmationInputV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { isHomeKeptRunStartV1, isApiTokenSessionInputInvocationCoveredV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { openInstalledControllerCodec, withInstallationXWing } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { needsDaemonDeploymentActionDeps } from './deploymentActionDeps';
@@ -439,7 +439,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       input.verifyExecutionAuthorization!({ authorization, effectActionId: actionId.data, target,
         ...(input.signal ? { signal: input.signal } : {}) }), input.signal);
   let rootAdmittedTarget: ExternalActionTargetV1 | undefined;
-  const requesterConfirmation = executionAuthorization?.success ? executionAuthorization.data.binding.workflowRequesterConfirmation : undefined;
+  const rootBinding = executionAuthorization?.success ? executionAuthorization.data.binding : undefined;
+  const requesterConfirmation = rootBinding?.workflowRequesterConfirmation;
   const externalSessionCloudPat = apiTokenPrincipal && executionAuthorization?.success
     && readExternalSessionCloudActionScopeV1(actionId.data, envelope.data) === true;
   if (externalSessionCloudPat && executionAuthorization.data.binding.accountId !== executionAuthorization.data.binding.custodianAccountId) {
@@ -878,7 +879,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}) };
   }
 
-  if (requesterConfirmation && !matchesWorkflowRequesterConfirmationInputV1(requesterConfirmation, decodedInput)) {
+  const confirmedInput = rootBinding && requesterConfirmation
+    ? projectWorkflowRequesterConfirmationInputV1(rootBinding, decodedInput) : undefined;
+  if (requesterConfirmation && (confirmedInput?.runId !== requesterConfirmation.runId
+    || confirmedInput.inputDigest !== requesterConfirmation.inputDigest)) {
     return prepare({ v: 1, actionId: actionId.data, requestId: envelope.data.requestId,
       execution: { ok: false, errorCode: 'approval_stale', error: 'approval_stale', effectAttempted: false } });
   }
@@ -1709,7 +1713,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
             ? { workflowPreparation: decodedWorkflowPreparation } : {}),
           ...(executionAuthorization.data.invocationTransportKey || hasProtectedTokenContentAccess || limitedToken || hasProtectedLogsOperands || isSessionAgentReadinessRootActionIdV1(actionId.data) || actionId.data === 'projects.open'
             || actionId.data === SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1
-            || actionId.data === WORKFLOW_RUN_START_ACTION_ID_V1
+            || actionId.data === WORKFLOW_RUN_START_ACTION_ID_V1 || requesterConfirmation !== undefined
             || actionId.data === 'machines.managed.acquire'
             || actionId.data === 'action.operations.cancel' || isProjectWorkspaceSyncPreparationActionV1(actionId.data)
             // It names the folder to a TARGET that belongs to another person.

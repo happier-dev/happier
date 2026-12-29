@@ -110,6 +110,7 @@ import { DeploymentChildExecutionProofV1Schema } from '../deployments/deployment
 import { AuthTokenAuthenticationEvidenceSnapshotV1Schema } from '../auth/authToken.js';
 import { ActionRequiredAuthoritySchema } from './metadata.js';
 import { ManagedAcquireInputV1Schema, ManagedAdmissionComputeInputV1Schema, ManagedResourceTargetV1Schema, ManagedExecInputV1Schema, ManagedInspectInputV1Schema, ManagedMutationInputV1Schema, ManagedBootstrapRetryInputV1Schema, ManagedCredentialInstallInputV1Schema, ManagedPowerInputV1Schema, ManagedDeleteInputV1Schema, ManagedResizeInputV1Schema, isManagedInventoryDeleteInputV1 } from '../machines/managed/actionsV1.js';
+import { readWorkflowStartRunIdV1 } from '../workflows/workflowInvocationIdentityV1.js';
 import { MANAGED_EXEC_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
 import { isManagedControlAdmissionActionIdV1, isManagedCreationMutationActionIdV1, MANAGED_CREATION_MUTATION_ACTION_IDS_V1,
   MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
@@ -1880,10 +1881,10 @@ const WorkflowRequesterConfirmationV1Schema = lazyZodSchema(() => z.strictObject
 }));
 
 function requiresWorkflowRequesterConfirmationV1(binding: Readonly<{
-  actionId: string; accountId: string; custodianAccountId: string;
+  actionId: string; accountId: string; custodianAccountId: string; serverIdentityId: string; requestId: string;
   sessionActionOrigin?: unknown; workflowActionOrigin?: unknown; managedContinuation?: unknown;
-}>): boolean {
-  return binding.actionId === 'workflow.run.start' && binding.accountId !== binding.custodianAccountId
+}>, runId: string): boolean {
+  return readWorkflowStartRunIdV1(binding, runId) === runId && binding.accountId !== binding.custodianAccountId
     && !binding.sessionActionOrigin && !binding.workflowActionOrigin && !binding.managedContinuation;
 }
 
@@ -2102,7 +2103,7 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     || value.fullRequesterStart && !placesFullForeignRun && value.authentication.kind !== 'account'
     || value.restrictedSessionSpawnCodec && (value.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 || value.accountEncryptionMode !== 'e2ee')
     || value.fullRequesterStart && (value.restrictedTarget || value.restrictedSessionSpawnCodec
-      || !placesFullForeignRun && (value.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 || !value.workflowRequesterConfirmation))
+      || !placesFullForeignRun && !value.workflowRequesterConfirmation)
     || !startsWithoutRequesterAccountKeyV1(value) || value.target.kind !== 'machine'
     || value.target.machineId !== value.machineId || value.sessionActionOrigin || value.sessionActionSource
     || value.workflowActionOrigin || value.managedAdmission || value.managedContinuation
@@ -2130,9 +2131,11 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     || value.handoffPreflight)) {
     context.addIssue({ code: 'custom', path: ['restrictedReviewStartCodec'], message: 'Restricted Review start requires an exact foreign E2EE Account review.start' });
   }
-  if (value.workflowRequesterConfirmation && (!requiresWorkflowRequesterConfirmationV1(value)
+  if (value.workflowRequesterConfirmation && (!requiresWorkflowRequesterConfirmationV1(value, value.workflowRequesterConfirmation.runId)
     || !('authentication' in value) || value.authentication.kind !== 'account'
-    || value.workflowRequesterConfirmation.requesterDisclosure.custodianAccountId !== value.custodianAccountId)) {
+    || value.workflowRequesterConfirmation.requesterDisclosure.custodianAccountId !== value.custodianAccountId
+    || value.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 && (!value.fullRequesterStart || value.accountEncryptionMode !== 'e2ee'
+      || value.workflowRequesterConfirmation.requesterDisclosure.effectiveAccessClass !== 'full'))) {
     context.addIssue({ code: 'custom', path: ['workflowRequesterConfirmation'], message: 'Requester confirmation binds only the disclosed foreign Workflow Start.' });
   }
   if (value.teamCredentialResourceId !== undefined && value.actionId !== CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1) {

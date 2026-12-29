@@ -5386,14 +5386,14 @@ describe("external Action execution authorization", () => {
                 return await makeOtherComputerSignIn(app, personToken, machineId);
             };
             const mint = async (actionId: string, input: unknown, options: Readonly<{ accountId?: string; agent?: true;
-                signIn?: Parameters<typeof signInFor>[1]; startsWithoutSignIn?: true; movesSessionId?: string;
+                signIn?: Parameters<typeof signInFor>[1]; startsWithoutSignIn?: true; movesSessionId?: string; requestId?: string;
                 workflowRequesterConfirmation?: unknown; target?: 'own Machine' }> = {}) => {
                 const accountId = options.accountId ?? requester.accountId;
                 const targetMachineId = options.target === 'own Machine' ? requesterFixture.machine.id : machineId;
                 const account = await db.account.findUniqueOrThrow({ where: { id: accountId } });
                 const signIn = options.signIn ?? 'app';
                 const bearer = await signInFor(accountId, signIn);
-                const requestId = crypto.randomUUID();
+                const requestId = options.requestId ?? crypto.randomUUID();
                 const envelope = sealExternalActionRequestV2({
                     writePolicy: 'invocation', projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
                     material: { type: 'dataKey', machineKey: randomBytes(32) }, randomBytes, input,
@@ -6226,6 +6226,46 @@ describe("external Action execution authorization", () => {
                     const nextPerson = await auth.createToken(requester.accountId, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
                     await bringSignIn(nextPerson);
                 }
+            } finally { await app.close(); }
+        });
+
+        it.each([
+            'apply', 'rollout',
+        ] as const)('admits a Full encrypted guest’s exact direct Setup Run (%s)', async kind => {
+            const { computeActionInputApprovalDigestV1 } = await import('@happier-dev/protocol/actions/decisionAuthority');
+            const { MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_UPDATES_ROLLOUT_ACTION_ID_V1 } =
+                await import('@happier-dev/protocol/machines/managed/actionIdsV1');
+            const { deriveMachineSetupCombinedRunIdV1 } = await import('@happier-dev/protocol/workflows/workflowInvocationIdentityV1');
+            const { createMachineSetupEffectPlan } = await import('@happier-dev/cli-common/machineSetup');
+            const shared = await sharedFullMachine('classic E2EE', 'account', 'admin');
+            const { app, fixture, requester, installationId, homeId, machineId } = shared;
+            const actionId = kind === 'apply' ? MACHINE_SETUP_APPLY_ACTION_ID_V1 : MACHINE_SETUP_UPDATES_ROLLOUT_ACTION_ID_V1;
+            const target = { homeId, machineId };
+            const input = getActionSpec(actionId).inputSchema.parse(kind === 'apply' ? { ...target,
+                targets: [{ ...target, desiredRevision: 0, recipePlans: [], sources: [{ kind: 'direct', setup: { items: [] } }] }],
+            } : { ...target, batches: [[{ ...target, scope: 'security',
+                plan: createMachineSetupEffectPlan({ basis: { kind: 'updates', machineId, scope: 'security' }, steps: [], nativeFacts: [] }),
+            }]], failurePolicy: 'fail_stop' });
+            const requestId = crypto.randomUUID();
+            const confirmationFor = (accountId: string) => ({
+                runId: deriveMachineSetupCombinedRunIdV1({ actionId, homeId, accountId, requestId }),
+                inputDigest: computeActionInputApprovalDigestV1(actionId, input),
+                requesterDisclosure: { custodianAccountId: fixture.account.id, effectiveAccessClass: 'full' },
+            });
+            try {
+                await shared.registerInstallationKey();
+                const workflowRequesterConfirmation = confirmationFor(requester.accountId);
+                const started = (await shared.mint(actionId, input, { requestId, workflowRequesterConfirmation })).response;
+                expect(started.statusCode, started.statusCode === 200 ? undefined : started.json().code).toBe(200);
+                const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(started.json());
+                expect(authorization.binding).toMatchObject({ accountId: requester.accountId, custodianAccountId: fixture.account.id,
+                    installationId, fullRequesterStart: true, accountEncryptionMode: 'e2ee', workflowRequesterConfirmation });
+                expect(authorization.installationRecipient).toMatchObject({ installationId, accessClass: 'full' });
+
+                const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+                const denied = (await shared.mint(actionId, input, { requestId, accountId: outsider.id,
+                    workflowRequesterConfirmation: confirmationFor(outsider.id) })).response;
+                expect(denied.json()).toMatchObject({ code: 'target_unavailable' });
             } finally { await app.close(); }
         });
 

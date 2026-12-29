@@ -93,6 +93,7 @@ import { readRetainedSessionMachineBinding } from "@/app/session/messages/sessio
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { MachineSetupApplyInputV1Schema, MachineSetupPlanInputV1Schema, ManagedMachineActionIdV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { projectManagedMachineSetupCreationSourcesV1 } from '@happier-dev/cli-common/machines/managed';
+import { readWorkflowStartRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { ActionIdSchema, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -1264,12 +1265,17 @@ export function registerExternalActionRoutes(
             const personRootStart = !enrolledWorkflowRunStep && isScopedStartAction && directMachineRoot
                 && (actionId.data === REVIEW_START_ACTION_ID_V1 || !body.data.sessionActionOrigin);
             const freshPersonStart = personRootStart && startSignIn === 'account';
-            const workflowDisclosure = body.data.workflowRequesterConfirmation?.requesterDisclosure;
+            const workflowConfirmation = body.data.workflowRequesterConfirmation;
+            const workflowDisclosure = workflowConfirmation?.requesterDisclosure;
+            const requestId = body.data.envelope.requestId;
+            const startsConfirmedWorkflow = workflowConfirmation && requestId && readWorkflowStartRunIdV1({
+                actionId: actionId.data, accountId: principal.accountId, serverIdentityId: homeId, requestId,
+            }, workflowConfirmation.runId) === workflowConfirmation.runId;
             const continuesRun = isKeptRunContinuationActionIdV1(actionId.data);
             const requesterStart: Exclude<MachineAdmissionInput['requesterStart'], { kind: 'signed' }> = personRootStart
                 && (body.data.envelope.v === 2 || body.data.startsWithoutSignIn) && (startSignIn === 'account' || startSignIn === 'terminal')
                 ? { kind: 'session' as const, signIn: startSignIn, ...(body.data.startsWithoutSignIn ? { startsWithoutSignIn: true as const } : {}) }
-                : directMachineRoot && !body.data.sessionActionOrigin && actionId.data === WORKFLOW_RUN_START_ACTION_ID_V1
+                : directMachineRoot && !body.data.sessionActionOrigin && startsConfirmedWorkflow
                     && (signIn === 'account' && principal.authority === 'present_user' || signIn !== undefined && isMachineCliSignIn(request))
                     && workflowDisclosure?.effectiveAccessClass === 'full'
                     ? { kind: 'workflow_review' as const, custodianAccountId: workflowDisclosure.custodianAccountId }
@@ -1406,6 +1412,7 @@ export function registerExternalActionRoutes(
                         binding: { actionId: actionId.data, accountEncryptionMode: 'e2ee', accountId: principal.accountId,
                             custodianAccountId: admission.custodianAccountId, serverIdentityId: homeId,
                             machineId: receivingMachineId, installationId: installationRecipient.installationId,
+                            ...(fullRequesterStart && workflowConfirmation ? { fullRequesterStart: true, workflowRequesterConfirmation: workflowConfirmation } : {}),
                             ...(enrolledWorkflowRunStep ? { enrolledWorkflowRunStep } : {}) },
                         managedId: request.authRestrictedMachine?.managedEnrollment?.managedId,
                         installation: { ...installationRecipient, ...(custodianRecipient ? { custodianRecipient } : {}) } }))) {

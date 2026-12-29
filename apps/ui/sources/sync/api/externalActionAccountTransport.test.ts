@@ -2875,7 +2875,7 @@ describe('captured Account Action response decoding', () => {
         'predecessor Account with a saved Session step and named model after a content key change',
         'predecessor Account with a background step', 'background step with requester content', 'encrypted replay',
         'encrypted occurrence replay', 'encrypted occurrence replay with new Roles', 'encrypted replay with new input', 'encrypted replay with a participant Preset', 'encrypted Review replay', 'encrypted replay with a replacement engine', 'unreadable encrypted replay',
-        'replay away from the computer that ran it', 'signed plain', 'other installation key',
+        'replay away from the computer that ran it', 'signed plain', 'other installation key', 'another Run answered',
         'Workflow with a chosen Preset', 'Workflow with a typed secret Preset', 'Workflow with an own saved secret Preset',
         'Workflow with an own saved secret only', 'Run again with an own saved secret Preset', 'Workflow with a deleted secret Preset',
         'Workflow with a borrowed secret Preset', 'Review child with a chosen Preset',
@@ -3247,7 +3247,8 @@ describe('captured Account Action response decoding', () => {
             return { body: { v: 1, token: 'home-workflow-proof',
                 installationRecipient: installationRecipientAnswerFixture(installation, installationId), binding: { ...root, machineId, installationId, admittedMachineRole: 'use',
                     accountEncryptionMode: variant === 'signed plain' ? 'plain' : 'e2ee', custodianAccountId: custodian.accountId,
-                    fullRequesterStart: true, workflowRequesterConfirmation,
+                    fullRequesterStart: true, workflowRequesterConfirmation: variant === 'another Run answered' && workflowRequesterConfirmation
+                        ? { ...workflowRequesterConfirmation, runId: 'another-run' } : workflowRequesterConfirmation,
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
                     ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) },
                 ...(variant === 'signed plain' ? {} : { installationRecipient: { ...installationRecipientAnswerFixture(installation, installationId), accessClass: 'full',
@@ -5916,6 +5917,75 @@ it.each([true, false])('keeps closed cause but binds encrypted diagnostic adopti
     expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
     if (correlated) expect(result).toMatchObject({ details: diagnostic });
     else expect(result).not.toHaveProperty('details');
+});
+
+it.each(['apply', 'rollout'] as const)('seals a Full encrypted guest’s confirmed Setup Run (%s)', async kind => {
+    const { bindPresentUserActionConfirmationV1 } = await import('@happier-dev/protocol/actions/executor/approvalReview');
+    const { MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_UPDATES_ROLLOUT_ACTION_ID_V1 } =
+        await import('@happier-dev/protocol/machines/managed/actionIdsV1');
+    const { deriveMachineSetupCombinedRunIdV1 } = await import('@happier-dev/protocol/workflows/workflowInvocationIdentityV1');
+    const { createMachineSetupEffectPlan } = await import('@happier-dev/cli-common/machineSetup');
+    const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+    const { sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+    const secret = new Uint8Array(32).fill(71);
+    const captured = await captureEncryptedActionHome(secret, 1);
+    const actionId = kind === 'apply' ? MACHINE_SETUP_APPLY_ACTION_ID_V1 : MACHINE_SETUP_UPDATES_ROLLOUT_ACTION_ID_V1;
+    await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
+    homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'encrypted',
+        c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes: getRandomBytes,
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+            material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) }, payload: {} }) } } });
+    const machineId = 'machine-1';
+    const installationId = 'guest-setup-installation';
+    const custodian = { accountId: 'custodian' };
+    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    const requestId = 'guest-confirmed-setup';
+    const homeId = binding.serverIdentityId;
+    const target = { homeId, machineId };
+    const root = { ...binding, actionId, requestId, target: { kind: 'machine' as const, machineId } };
+    const input = getActionSpec(actionId).inputSchema.parse(kind === 'apply' ? { ...target,
+        targets: [{ ...target, desiredRevision: 0, recipePlans: [], sources: [{ kind: 'direct', setup: { items: [] } }] }],
+    } : { ...target, batches: [[{ ...target, scope: 'security',
+        plan: createMachineSetupEffectPlan({ basis: { kind: 'updates', machineId, scope: 'security' }, steps: [], nativeFacts: [] }),
+    }]], failurePolicy: 'fail_stop' });
+    const { presentUserConfirmation } = bindPresentUserActionConfirmationV1(actionId, input, {
+        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverIdentityId: homeId,
+        runtimeAccountId: captured.accountId, actionRequestId: requestId, externalActionTarget: root.target,
+    });
+    if (!presentUserConfirmation) throw new Error('Expected the App to confirm the Setup request');
+    const received = vi.fn();
+    const mint = vi.fn();
+    homes.answer(serverId, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: body => {
+        const { envelope, workflowRequesterConfirmation } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+        mint(workflowRequesterConfirmation?.runId);
+        if (!workflowRequesterConfirmation) return { status: 409,
+            body: { error: 'invalid_request', code: 'pq_account_foreign_machine' } };
+        return { body: { v: 1, token: 'home-setup-proof', binding: { ...root, machineId, installationId,
+            admittedMachineRole: 'manage', accountEncryptionMode: 'e2ee', custodianAccountId: custodian.accountId,
+            fullRequesterStart: true, workflowRequesterConfirmation,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+            ...(envelope.v === 2 && envelope.deploymentPreparationAdmission
+                ? { deploymentPreparationAdmission: envelope.deploymentPreparationAdmission } : {}),
+            ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) },
+        installationRecipient: { ...installationRecipientAnswerFixture(installation, installationId), accessClass: 'full' } } };
+    } });
+    homes.answer(serverId, `/v1/actions/${actionId}`, { select: body => {
+        received(ExternalActionExecutionAuthorizationRequestV1Schema.parse(body).executionAuthorization);
+        return { body: {} };
+    } });
+
+    const dispatched = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
+        binding: root, input, authority: 'present_user', invocation: { surface: 'ui', authority: 'present_user',
+            caller: { kind: 'host' }, presentUserConfirmation },
+        machineCustody: { accountMode: 'e2ee', accessClass: 'full', installationId, installationPublicKey: installation.publicKey, custodian },
+    });
+
+    expect(mint).toHaveBeenCalledWith(deriveMachineSetupCombinedRunIdV1({ actionId, homeId, accountId: captured.accountId, requestId }));
+    expect(received, dispatched.ok ? undefined : dispatched.errorCode).toHaveBeenCalledOnce();
+    const opened = openExternalActionRequesterAccountContextV1({ authorization: received.mock.calls[0]![0],
+        machineId, installationId, serverIdentityId: homeId, installationXWing: installationXWingFixture(installation.secretKey),
+        purpose: { kind: 'external_action' }, includeInvocation: true });
+    expect(Boolean(opened?.workflowRunBirth)).toBe(true);
 });
 
 describe("a Sync link of an encrypted person on another person's computer", () => {

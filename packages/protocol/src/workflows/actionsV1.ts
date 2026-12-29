@@ -6,6 +6,9 @@ export { WorkflowRunLastStartedSummaryV1Schema, type WorkflowRunLastStartedSumma
 export type { WorkflowStoreUpdateCheckResultV1 } from './workflowStoreActionsV1.js';
 import { WorkflowStoreAdoptInputV1Schema, WorkflowStoreAdoptResultV1Schema, WorkflowStoreVersionInputV1Schema, WorkflowStoreVersionResultV1Schema, WorkflowStoreCheckInputV1Schema, WorkflowStoreCheckResultV1Schema, WorkflowStoreUpdateCheckResultV1Schema, WorkflowStoreApplyInputV1Schema } from './workflowStoreActionsV1.js';
 import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority.js';
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { isMachineSetupCombinedActionIdV1 } from '../machines/managed/actionIdsV1.js';
+import { readWorkflowStartRunIdV1 } from './workflowInvocationIdentityV1.js';
 import { ActionExecuteFailureSchema } from '../actions/actionExecutionResult.js';
 import { TriageEntryRefV1Schema, TriageIdentifierV1ProtocolSchema, TriageSourceInstanceIdV1Schema } from '../tasks/entryRefV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
@@ -262,13 +265,18 @@ export function readWorkflowFullReplayRequestV1(source: z.infer<typeof WorkflowR
   return source.kind === 'inline' && source.replay?.intent !== 'from_occurrence' ? source.replay : undefined;
 }
 
-export function matchesWorkflowRequesterConfirmationInputV1(
-  confirmation: Readonly<{ runId: string; inputDigest: string }>,
+export function projectWorkflowRequesterConfirmationInputV1(
+  binding: Parameters<typeof readWorkflowStartRunIdV1>[0]
+    | Readonly<{ actionId: string; target: unknown; requestId: string }>,
   input: unknown,
-): boolean {
-  const parsed = WorkflowRunStartRequestV1Schema.safeParse(input);
-  return parsed.success && parsed.data.runId === confirmation.runId
-    && computeActionInputApprovalDigestV1('workflow.run.start', parsed.data) === confirmation.inputDigest;
+): Readonly<{ runId: string; inputDigest: string }> | undefined {
+  const { actionId } = binding;
+  if (actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 && !isMachineSetupCombinedActionIdV1(actionId)) return undefined;
+  const start = actionId === WORKFLOW_RUN_START_ACTION_ID_V1 ? WorkflowRunStartRequestV1Schema.safeParse(input) : undefined;
+  if (start && !start.success) return undefined;
+  const runId = start?.data.runId
+    ?? ('serverIdentityId' in binding ? readWorkflowStartRunIdV1(binding) : undefined);
+  return runId ? { runId, inputDigest: computeActionInputApprovalDigestV1(actionId, start?.data ?? input) } : undefined;
 }
 
 export const WorkflowRunStartResultV1Schema = lazyZodSchema(() => z.strictObject({

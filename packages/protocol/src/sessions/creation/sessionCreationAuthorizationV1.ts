@@ -9,7 +9,7 @@ import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDig
 import { decodeBase64, decodeCanonicalPaddedBase64, encodeBase64 } from '../../crypto/base64.js';
 import type { ExternalActionExecutionAuthorizationBindingV1, ExternalActionExecutionAuthorizationV1, RequesterRunTeamCredentialSelectionV1 } from '../../actions/externalActionApi.js';
 import { isSessionActionChildCreationRootV1 } from './sessionCreationActionIdsV1.js';
-import { deriveActionChildRequestIdV1 } from '../../workflows/workflowInvocationIdentityV1.js';
+import { deriveActionChildRequestIdV1, requiresWorkflowRunBirthV1 } from '../../workflows/workflowInvocationIdentityV1.js';
 import { deriveSessionCreationTagV1, deriveWorkflowSessionCreationTag } from './sessionCreationIdentityV1.js';
 import { parseSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import { listSecretReferenceOverlayV1BindingNames, readSecretReferenceOverlayV1Reference, SecretReferenceOverlayV1Schema, type SecretReferenceOverlayV1 } from '../../profiles/secretReferenceOverlayV1.js';
@@ -223,7 +223,7 @@ export async function verifyGuestSessionInstallationRecipientV1(input: GuestSess
 type RestrictedSpawnRecipientInput = Readonly<{
   binding: Pick<ExternalActionExecutionAuthorizationBindingV1,
     'actionId' | 'accountEncryptionMode' | 'accountId' | 'custodianAccountId' | 'serverIdentityId' | 'machineId' | 'installationId'
-    | 'enrolledWorkflowRunStep'>;
+    | 'fullRequesterStart' | 'workflowRequesterConfirmation' | 'enrolledWorkflowRunStep'>;
   installation: NonNullable<ExternalActionExecutionAuthorizationV1['installationRecipient']>;
   /** The allocation a cold computer's sign-in was enrolled with; its binding is signed for exactly this one. */
   managedId?: string;
@@ -238,8 +238,10 @@ type RestrictedSpawnRecipientInput = Readonly<{
 export async function verifyRestrictedSpawnSessionRecipientV1({ binding, installation, managedId }: RestrictedSpawnRecipientInput) {
   const sameAccount = binding.accountId === binding.custodianAccountId;
   const step = binding.enrolledWorkflowRunStep;
+  // A signed Run birth already identifies the exact start. Check the recipient of its handover.
+  const fullGuestRunBirth = !sameAccount && installation.accessClass === 'full' && requiresWorkflowRunBirthV1(binding);
   if ((binding.actionId !== 'session.spawn_new' && binding.actionId !== 'review.start' && binding.actionId !== 'workflow.run.start'
-    && !isBackgroundRunRequestV1(binding.actionId))
+    && !isBackgroundRunRequestV1(binding.actionId) && !fullGuestRunBirth)
     || binding.accountEncryptionMode !== 'e2ee'
     || step && (!sameAccount || binding.actionId !== 'session.spawn_new')) return null;
   const recipient = { binding, installation, ...(managedId ? { managedId } : {}) };
