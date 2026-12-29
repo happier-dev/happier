@@ -22975,6 +22975,7 @@ const ru: VoiceSettingsPagesCopy = {
       talkToSession: 'Сессией',
       talkToAgent: 'Агентом Voice',
       agentFeatureRequired: ({ feature }) => `Включите ${feature} в Настройки → Функции.`,
+      mixedHomeSupport: 'Выберите Home с поддержкой голосовых разговоров.',
       agentRunsOn: ({ machine }) => `Работает на ${machine}, в собственной папке.`,
       itMayTitle: 'Ему можно',
       itMayReadOnly: 'Только читать',

@@ -22872,6 +22872,7 @@ const ja: VoiceSettingsPagesCopy = {
       talkToSession: 'セッション',
       talkToAgent: 'Voice エージェント',
       agentFeatureRequired: ({ feature }) => `設定 → 機能で${feature}を有効にしてください。`,
+      mixedHomeSupport: '音声会話に対応しているホームを選んでください。',
       agentRunsOn: ({ machine }) => `${machine} 上の専用フォルダーで動きます。`,
       itMayTitle: '許可する操作',
       itMayReadOnly: '読み取りのみ',

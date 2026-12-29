@@ -22833,6 +22833,7 @@ const zhHant: VoiceSettingsPagesCopy = {
       talkToSession: '工作階段',
       talkToAgent: 'Voice 代理',
       agentFeatureRequired: ({ feature }) => `在設定 → 功能中啟用${feature}。`,
+      mixedHomeSupport: '請選擇支援語音對話的 Home。',
       agentRunsOn: ({ machine }) => `在 ${machine} 上的獨立資料夾中執行。`,
       itMayTitle: '它可以',
       itMayReadOnly: '唯讀',

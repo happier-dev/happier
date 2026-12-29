@@ -22921,6 +22921,7 @@ const pt: VoiceSettingsPagesCopy = {
       talkToSession: 'A sessão',
       talkToAgent: 'Um agente do Voice',
       agentFeatureRequired: ({ feature }) => `Ative ${feature} em Configurações → Recursos.`,
+      mixedHomeSupport: 'Escolha um Home que ofereça suporte a conversas de voz.',
       agentRunsOn: ({ machine }) => `Corre em ${machine}, numa pasta própria.`,
       itMayTitle: 'Ele pode',
       itMayReadOnly: 'Só ler',

@@ -22812,6 +22812,7 @@ const zhHans: VoiceSettingsPagesCopy = {
       talkToSession: '会话',
       talkToAgent: 'Voice 代理',
       agentFeatureRequired: ({ feature }) => `在设置 → 功能中启用${feature}。`,
+      mixedHomeSupport: '请选择支持语音对话的 Home。',
       agentRunsOn: ({ machine }) => `在 ${machine} 上的独立文件夹中运行。`,
       itMayTitle: '它可以',
       itMayReadOnly: '只读',

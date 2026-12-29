@@ -260,6 +260,7 @@ export type VoiceSettingsPagesCopy = Readonly<{
       talkToSession: string;
       talkToAgent: string;
       agentFeatureRequired: (params: { feature: string }) => string;
+      mixedHomeSupport: string;
       agentRunsOn: (params: { machine: string }) => string;
       itMayTitle: string;
       itMayReadOnly: string;
@@ -611,6 +612,7 @@ export const en: VoiceSettingsPagesCopy = {
       talkToSession: 'The session',
       talkToAgent: 'A Voice agent',
       agentFeatureRequired: ({ feature }) => `Enable ${feature} in Settings → Features.`,
+      mixedHomeSupport: 'Choose a Home that supports Voice Conversations.',
       agentRunsOn: ({ machine }) => `Runs on ${machine}, in a folder of its own.`,
       itMayTitle: 'It may',
       itMayReadOnly: 'Read only',

@@ -22949,6 +22949,7 @@ const ca: VoiceSettingsPagesCopy = {
       talkToSession: 'La sessió',
       talkToAgent: 'Un agent de Voice',
       agentFeatureRequired: ({ feature }) => `Activa ${feature} a Configuració → Funcions.`,
+      mixedHomeSupport: 'Tria una Home compatible amb les converses de veu.',
       agentRunsOn: ({ machine }) => `S’executa a ${machine}, en una carpeta pròpia.`,
       itMayTitle: 'Pot',
       itMayReadOnly: 'Només llegir',

@@ -22445,6 +22445,7 @@ const de: VoiceSettingsPagesCopy = {
       talkToSession: 'Der Session',
       talkToAgent: 'Einem Voice-Agenten',
       agentFeatureRequired: ({ feature }) => `Aktiviere ${feature} unter Einstellungen → Funktionen.`,
+      mixedHomeSupport: 'Wähle ein Home aus, das Sprachgespräche unterstützt.',
       agentRunsOn: ({ machine }) => `Läuft auf ${machine}, in einem eigenen Ordner.`,
       itMayTitle: 'Er darf',
       itMayReadOnly: 'Nur lesen',

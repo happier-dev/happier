@@ -22964,6 +22964,7 @@ const pl: VoiceSettingsPagesCopy = {
       talkToSession: 'Sesją',
       talkToAgent: 'Agentem Voice',
       agentFeatureRequired: ({ feature }) => `Włącz ${feature} w Ustawienia → Funkcje.`,
+      mixedHomeSupport: 'Wybierz Home, który obsługuje rozmowy głosowe.',
       agentRunsOn: ({ machine }) => `Działa na ${machine}, we własnym folderze.`,
       itMayTitle: 'Może',
       itMayReadOnly: 'Tylko czytać',
