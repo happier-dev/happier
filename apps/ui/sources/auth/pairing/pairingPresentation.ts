@@ -63,7 +63,7 @@ export type HomeEnrollmentPresentationModel = Readonly<{
         | 'connect.updateRequiredBody'
         | 'connect.wrongHomeBody'
         | 'errors.homeAddressMismatchTitle'
-        | 'errors.operationFailed'
+        | 'homeSetup.codeFailed'
         | 'settingsAccount.accountKeyReplacement.kept'
         | 'status.canceled'
         | 'terminal.invalidConnectionLinkDescription'
@@ -473,7 +473,7 @@ export function resolveHomeEnrollmentPresentation(
                 return { ...TERMINAL_SCANNER_PRESENTATIONS[source.failure], recoveryAction: 'create_new_qr' };
             }
             return {
-                phase: 'invalid_request', primaryTranslationKey: 'errors.operationFailed', contextualFacts: 'target',
+                phase: 'invalid_request', primaryTranslationKey: 'connect.pairingInvalidTitle', contextualFacts: 'target',
                 recoveryAction: 'create_new_qr', liveRegion: 'assertive', activity: false,
             };
         }
@@ -522,7 +522,7 @@ export function resolveHomeEnrollmentPresentation(
     }
     if (source.phase === 'invalid_request') {
         return {
-            phase: 'invalid_request', primaryTranslationKey: 'errors.operationFailed', contextualFacts: 'none',
+            phase: 'invalid_request', primaryTranslationKey: 'homeSetup.codeFailed', contextualFacts: 'none',
             recoveryAction: 'create_new_qr', liveRegion: 'assertive', activity: false,
         };
     }
