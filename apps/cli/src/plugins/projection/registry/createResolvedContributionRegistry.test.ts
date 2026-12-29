@@ -730,7 +730,7 @@ describe('getResolvedContributionRegistry', () => {
 
       const registry = await resolveMergedContributionRegistry({ happyHomeDir });
 
-      expect(registry.settingsById?.get('happier.inspector/settings')?.pluginId).toBe('happier.inspector');
+      expect(registry.settingsById?.get('happier.database/preferences')?.pluginId).toBe('happier.database');
       expect(registry.settingsById?.get('acme.settings.merge/main')).toMatchObject({
         pluginId: 'acme.settings.merge',
         definition: expect.objectContaining({
@@ -738,7 +738,7 @@ describe('getResolvedContributionRegistry', () => {
         }),
       });
       expect(registry.settings?.map((setting) => setting.definition.id)).toEqual(expect.arrayContaining([
-        'settings',
+        'preferences',
         'main',
       ]));
     } finally {

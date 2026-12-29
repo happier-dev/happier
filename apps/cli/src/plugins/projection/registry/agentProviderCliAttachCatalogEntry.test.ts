@@ -65,7 +65,7 @@ describe('Agent provider CLI attach catalog projection', () => {
             await rm(executable);
 
             await expect(attach?.evaluateAvailability?.(request)).resolves.toMatchObject({
-                available: false, reasonCode: 'agent_unavailable', safeMessage: expect.stringMatching(/tool|CLI/i),
+                available: false, reasonCode: 'agent_unavailable', safeMessage: expect.stringMatching(/Attach fixture.*Install it.*PATH/i),
             });
             expect(http).not.toHaveBeenCalled();
         } finally {

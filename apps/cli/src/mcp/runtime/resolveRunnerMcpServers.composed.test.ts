@@ -881,7 +881,8 @@ describe('resolveRunnerMcpServers catalog admission', () => {
     const base = { ...server('local'), stdio: { command: 'echo', args: ['base'], cwd: { t: 'path' as const, path: '/base-folder' } } };
     const edited = { ...base, stdio: { ...base.stdio, cwd: { t: 'session' as const } } };
     const difference = diffMcpServerConfigOverride(base, edited);
-    const captured = snapshot([{ ...base, configOverrides: [{ ...difference, target: { t: 'machine', machineId: 'machine-1' } }] }]);
+    if (!difference?.success) throw new Error('Expected a valid session-folder override');
+    const captured = snapshot([{ ...base, configOverrides: [{ ...difference.data, target: { t: 'machine', machineId: 'machine-1' } }] }]);
     if (captured.mcpServerCatalog?.status !== 'ready') throw new Error('Expected ready catalog');
     const written = McpServerCatalogV1Schema.parse(captured.mcpServerCatalog.catalog);
     // The stored reader remains tolerant; current writes above use the strict schema.

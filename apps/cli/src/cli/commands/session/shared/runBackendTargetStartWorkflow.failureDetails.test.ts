@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { expect, it, vi } from 'vitest';
 
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
@@ -15,6 +16,10 @@ it.each(['action', 'backend', 'partial'] as const)('prints a typed %s start refu
   // Only the public HTTP boundary and process exit are substituted. Parsing,
   // credential routing, result normalization and text presentation stay real.
   const server = createServer(async (request, response) => {
+    if (request.method === 'GET' && request.url === ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1) {
+      response.writeHead(404).end();
+      return;
+    }
     let body = '';
     for await (const chunk of request) body += String(chunk);
     const { requestId } = JSON.parse(body) as { requestId?: string };
