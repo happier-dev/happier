@@ -7808,15 +7808,39 @@ describe("external Action execution authorization", () => {
                 // The Restricted choice is feature-gated here; set the class on the saved grant row, as the Full-to-Restricted case above does.
                 await db.machineGrant.update({ where: { machineId_accountId: { machineId: shared.machineId, accountId: requester.id } },
                     data: { accessClass: 'restricted' } });
+                await db.teamMembership.create({ data: { teamId: shared.fixture.team.id, accountId: requester.id, role: 'member' } });
                 const bearer = await auth.createToken(requester.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
                 const target = { kind: 'machine' as const, machineId: shared.machineId };
-                const started = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1('review.start'),
-                    headers: { authorization: `Bearer ${bearer}` }, payload: { v: 1, machineId: shared.machineId, envelope: {
-                        v: 1, requestId: crypto.randomUUID(), target, input: { target: { kind: 'detached' },
-                            instructions: 'Review the repository', reviewers: [{ kind: 'engine', engineId: 'codex' }] } } } });
+                const signIns = { providerKeys: [{ ref: 'shared-secret:fixture', content: { value: 'scoped-plain-key' } }] };
+                const mint = (actionId: string, input: object, backgroundStart = true) => {
+                    const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input, workflowRunProviderSignIns: signIns };
+                    return { envelope, response: app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                        headers: { authorization: `Bearer ${bearer}` },
+                        payload: { v: 1, machineId: shared.machineId, envelope, ...(backgroundStart ? { startsWithoutSignIn: true } : {}) } }) };
+                };
+                const { findOtherComputerSignInInTx } = await import('@/app/auth/accountSignIns');
+                const unrelated = await mint('mcp.servers.test',
+                    { t: 'byId', serverId: 'guest-server', machineId: shared.machineId, directory: '/' }, false).response;
+                expect(unrelated.json()).toMatchObject({ code: 'invalid_envelope' });
+                expect(await inTx(tx => findOtherComputerSignInInTx(tx, requester.id, shared.machineId))).toBeNull();
+
+                const runInput = { machineId: shared.machineId, intent: 'agent', instructions: 'Check the working tree',
+                    backendTarget: { kind: 'builtInAgent', agentId: 'codex' } };
+                const reviewInput = { target: { kind: 'detached' }, instructions: 'Review the repository',
+                    reviewers: [{ kind: 'engine', engineId: 'codex' }] };
+                const run = mint('execution.run.start', runInput);
+                const runResponse = await run.response;
+                expect.soft(runResponse.statusCode, runResponse.body).toBe(200);
+                expect.soft(runResponse.json()).toMatchObject({ binding: {
+                    actionId: 'execution.run.start', accountId: requester.id, custodianAccountId: shared.fixture.account.id,
+                    restrictedTarget: true, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(run.envelope),
+                } });
+                const review = mint('review.start', reviewInput);
+                const started = await review.response;
                 expect(started.statusCode, started.body).toBe(200);
                 const minted = started.json();
-                expect(minted).toMatchObject({ binding: { actionId: 'review.start', restrictedTarget: true, accountEncryptionMode: 'plain' } });
+                expect(minted).toMatchObject({ binding: { actionId: 'review.start', restrictedTarget: true,
+                    accountEncryptionMode: 'plain', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(review.envelope) } });
                 expect(minted.binding).not.toHaveProperty('restrictedReviewStartCodec');
                 authorizationRequests.set(minted.token, { requestId: minted.binding.requestId, target: minted.binding.target,
                     installationId: minted.binding.installationId });
@@ -7831,6 +7855,14 @@ describe("external Action execution authorization", () => {
                 // Its own Review ID stays readable; the route answers for the missing Artifact.
                 const readScoped = await signedGet(`/v1/artifacts/${encodeURIComponent(deriveAdmittedDetachedReviewIdV1(minted.binding))}`);
                 expect(readScoped.statusCode, readScoped.body).toBe(404);
+
+                await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: shared.fixture.account.id,
+                    machineId: shared.machineId, principal: { kind: 'account', accountId: requester.id } }));
+                for (const [actionId, input] of [['execution.run.start', runInput], ['review.start', reviewInput]] as const) {
+                    const refused = await mint(actionId, input).response;
+                    expect(refused.json()).toMatchObject({ code: 'target_unavailable' });
+                    expect(refused.json()).not.toHaveProperty('token');
+                }
             } finally { await app.close(); }
         });
 

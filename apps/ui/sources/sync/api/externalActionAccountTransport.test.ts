@@ -6297,6 +6297,80 @@ it('sends the accepted Provider sign-in for a plain pressed full replay', async 
 });
 
 it.each([
+    { kind: 'Run', shared: false, ownAccount: false },
+    { kind: 'Review', shared: false, ownAccount: false },
+    { kind: 'Run', shared: true, ownAccount: false },
+    { kind: 'Review', shared: true, ownAccount: false },
+    { kind: 'Run', shared: true, ownAccount: true },
+] as const)('plain Restricted $kind checks selected sign-ins (provider shared: $shared, Connected Account chosen: $ownAccount)', async ({ kind, shared, ownAccount }) => {
+    if (!account) throw new Error('Expected the plain Account');
+    const actionId = kind === 'Run' ? EXECUTION_RUN_START_ACTION_ID_V1 : REVIEW_START_ACTION_ID_V1;
+    const actionPath = `/v1/actions/${actionId}`;
+    const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
+    const machineId = 'machine-1';
+    const installationId = 'guest-run-plain-installation';
+    const custodian = { accountId: 'different-custodian' };
+    const root = { ...binding, actionId, requestId: 'plain-restricted-run' };
+    const connectionId = 'guest-run-plain-provider';
+    const modelSelection = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId,
+        modelId: 'selected-model' };
+    const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+        connections: [{ v: 1, id: connectionId, source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
+            role: 'named', displayName: 'Guest connection', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
+        machineGrants: shared ? [{ v: 1, connectionId, machineId,
+            connectionSecurityFingerprint: 'connection', endpointSetFingerprint: 'endpoints', confirmedAt: 1 }] : [],
+    });
+    homes.answer(serverId, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, { body: { status: 'present', revision: 1,
+        content: sealProviderConnectionsContentV1({ mode: 'plain', catalog, material: null,
+            writePolicy: admitAccountWritePolicy({ mode: 'plain' }) }),
+    } });
+    homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'plain', v: {} } } });
+    homes.answer(serverId, 'POST /v1/home/governance/get', { body: { homeDefaults: null } });
+    await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
+    homes.answer(serverId, mintPath, { select: body => {
+        const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+        return { body: { v: 1, token: 'home-plain-run-proof', binding: { ...root, machineId, installationId,
+            custodianAccountId: custodian.accountId, admittedMachineRole: 'use', accountEncryptionMode: 'plain',
+            restrictedTarget: true, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } } };
+    } });
+    homes.answer(serverId, actionPath, { body: { v: 1, actionId, requestId: root.requestId,
+        execution: { ok: true, result: { runId: 'plain-run' } } } });
+    const input = kind === 'Run'
+        ? { machineId, intent: 'agent', instructions: 'Check the working tree',
+            ...(ownAccount ? {} : { modelSelection }),
+            connectedServices: { v: 2, bindingsByServiceId: ownAccount
+                ? { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'own-account' } }
+                : {} },
+            backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only',
+            retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' }
+        : { target: { kind: 'detached' }, instructions: 'Review the working tree',
+            reviewers: [{ kind: 'engine', engineId: 'codex', connectedServices: null, modelSelection,
+                runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }] };
+    const result = await executeOriginalAccountActionTransport({ account, accountMode: 'plain', binding: root,
+        authority: 'present_user', input,
+        machineCustody: { accountMode: 'plain', installationId, custodian, accessClass: 'restricted', sessionStart: 'scoped' },
+    });
+    const delivered = homes.requestsFor(actionPath);
+    if (ownAccount) {
+        expect(result).toMatchObject({ ok: false, errorCode: 'hosted_worker_use_not_allowed', effectAttempted: false });
+        expect(homes.requestsFor(mintPath)).toHaveLength(0);
+        expect(delivered).toHaveLength(0);
+        return;
+    }
+    if (!shared) {
+        expect(result).toMatchObject({ ok: false, errorCode: 'placement_cannot_use_provider',
+            details: { connectionId }, effectAttempted: false });
+        expect(delivered).toHaveLength(0);
+        return;
+    }
+    expect(delivered, JSON.stringify(result)).toHaveLength(1);
+    const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(delivered[0]?.input);
+    expect(envelope).toMatchObject({ workflowRunProviderSignIns: { providers: [
+        { connectionId, content: { catalog: { connections: [{ id: connectionId }] } } },
+    ] } });
+});
+
+it.each([
     { title: 'starts a guest Run with its chosen Preset', kind: 'start', own: false, recipient: 'verified' },
     { title: 'starts a custodian Run with its chosen Preset', kind: 'start', own: true, recipient: 'verified' },
     { title: 'starts on a signed Full installation through a Restricted grant', kind: 'start', own: false, recipient: 'verified-full' },
@@ -6305,10 +6379,12 @@ it.each([
     { title: 'starts a guest Review with its own Discussion key', kind: 'review', own: false, recipient: 'verified' },
     { title: 'starts a custodian Review with its own Discussion key', kind: 'review', own: true, recipient: 'verified' },
     { title: 'starts a Review on a signed Full installation through a Restricted grant', kind: 'review', own: false, recipient: 'verified-full' },
+    { title: 'preflights the guest Run provider', kind: 'start', own: false, recipient: 'verified', provider: 'unshared' },
+    { title: 'preflights the guest Review provider', kind: 'review', own: false, recipient: 'verified', provider: 'unshared' },
     { title: 'refuses a different signer', kind: 'start', own: false, recipient: 'unrelated' },
     { title: 'refuses an unsigned Full recipient for a scoped Run', kind: 'start', own: false, recipient: 'full' },
     { title: 'refuses an unsigned Full recipient for scoped Review', kind: 'review', own: false, recipient: 'full' },
-] as const)('Restricted Run $title', async ({ kind, own, recipient }) => {
+] as const)('Restricted Run $title', async ({ kind, own, recipient, ...scenario }) => {
     const { sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
     const { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
     const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
@@ -6401,15 +6477,30 @@ it.each([
             ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) },
         } };
     } });
+    const connectionId = 'guest-named-provider';
+    const modelSelection = 'provider' in scenario ? {
+        agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId, modelId: 'selected-model',
+    } : undefined;
+    if (modelSelection) {
+        const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+            connections: [{ v: 1, id: connectionId, source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
+                role: 'named', displayName: 'Guest connection', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
+        });
+        homes.answer(serverId, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, { body: { status: 'present', revision: 1,
+            content: sealProviderConnectionsContentV1({ ...sealing, catalog }),
+        } });
+    }
     const input = kind === 'start'
         ? { machineId, launchProfileId: profileId, intent: 'agent', instructions: 'Check the working tree',
+            ...(modelSelection ? { modelSelection } : {}),
             connectedServices: { v: 2, bindingsByServiceId: {} },
             backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only',
             retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' }
         : kind === 'send' ? { machineId, runId: 'existing-run', message: 'Continue', delivery: 'prompt', resume: true }
             : { target: { kind: 'detached' }, instructions: 'Review the working tree',
-                reviewers: [{ kind: 'engine', engineId: 'codex', connectedServices: null, runnerAgentTarget: { kind: 'agent',
-                    identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }],
+                reviewers: [{ kind: 'engine', engineId: 'codex', connectedServices: null,
+                    ...(modelSelection ? { modelSelection } : {}),
+                    runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }],
             };
     const delivered = vi.fn();
     homes.answer(serverId, actionPath, { select: body => {
@@ -6447,6 +6538,12 @@ it.each([
     });
 
     expect(homes.requestsFor(mintPath), JSON.stringify(result)).toHaveLength(1);
+    if (modelSelection) {
+        expect(result).toMatchObject({ ok: false, errorCode: 'placement_cannot_use_provider',
+            details: { connectionId }, effectAttempted: false });
+        expect(homes.requestsFor(actionPath)).toHaveLength(0);
+        return;
+    }
     if (recipient === 'unrelated' || recipient === 'full') {
         expect(result).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
         expect(homes.requestsFor(actionPath)).toHaveLength(0);

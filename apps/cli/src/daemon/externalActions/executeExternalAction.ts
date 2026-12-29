@@ -1521,12 +1521,19 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     ...projectRequesterReviewKey(restrictedReviewBirth),
     ...reviewRunner,
   });
-  else if (admittedAuthorization && scopedDetachedRun && actionId.data === EXECUTION_RUN_START_ACTION_ID_V1) {
-    if (reviewRunner?.runSignIns) retainScopedRunSignIns(admittedAuthorization, reviewRunner.runSignIns);
-    else if (rootBinding.accountEncryptionMode === 'plain' && envelope.data.v === 1 && envelope.data.runManagedDefaults) {
-      retainScopedRunSignIns(admittedAuthorization, {
-        defaultsByAgentTargetKey: {}, accounts: [], managedDefaults: envelope.data.runManagedDefaults,
-      });
+  else if (admittedAuthorization) {
+    const scopedRunStart = scopedDetachedRun && actionId.data === EXECUTION_RUN_START_ACTION_ID_V1;
+    if (scopedRunStart && reviewRunner?.runSignIns) retainScopedRunSignIns(admittedAuthorization, reviewRunner.runSignIns);
+    else if (rootBinding.accountEncryptionMode === 'plain' && envelope.data.v === 1) {
+      const providerSignIns = scopedRunStart || isScopedReviewStartBindingV1(admittedAuthorization.binding)
+        ? envelope.data.workflowRunProviderSignIns : undefined;
+      const managedDefaults = scopedRunStart ? envelope.data.runManagedDefaults : undefined;
+      if (providerSignIns || managedDefaults) {
+        retainScopedRunSignIns(admittedAuthorization, {
+          defaultsByAgentTargetKey: {}, accounts: [],
+          ...providerSignIns, ...(managedDefaults ? { managedDefaults } : {}),
+        });
+      }
     }
   }
   // The signed spawn child continues the approved start. An own assistant or

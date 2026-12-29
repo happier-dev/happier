@@ -79,6 +79,19 @@ export async function lendRunProviderKeysV1(refs: readonly string[],
   });
 }
 
+export function assertRunProviderPlacementV1(signIns: Pick<WorkflowRunSignInsV1, 'providers' | 'providerKeys'> | undefined): void {
+  const refused = signIns?.providers?.find(({ content }) => 'refusal' in content);
+  const missingKey = signIns?.providerKeys?.some(({ content }) => 'refusal' in content);
+  if (!refused && !missingKey) return;
+  throw createActionExecuteFailureError({
+    ok: false,
+    errorCode: 'placement_cannot_use_provider',
+    error: 'Choose a provider connection shared with this computer or use your own computer with Full access.',
+    ...(refused ? { details: { connectionId: refused.connectionId } } : {}),
+    effectAttempted: false,
+  });
+}
+
 /** Which version of each connection the person has now: everything that decides where it goes and what it uses. `null`: they have none. */
 export function readRunProviderVersionsV1(connectionIds: Iterable<ProviderConnectionId>, snapshot: ProviderConnectionsCatalogSnapshotV1):
   NonNullable<ArmedWorkflowVersionsV1['providerConnections']> | undefined {

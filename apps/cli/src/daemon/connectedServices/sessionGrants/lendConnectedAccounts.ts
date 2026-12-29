@@ -10,8 +10,9 @@ import { projectConnectedServiceSessionGrantContentV1 } from '@happier-dev/proto
 import type { ProviderConnectionId } from '@happier-dev/protocol/providers/ids';
 import { readKeptAccountVersionV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { prepareKeptOwnAgentsV1, prepareRunOwnAgentsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
-import { lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
+import { assertRunProviderPlacementV1, lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
 import { readArmedWorkflowSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
+import { readDetachedStartProviderConnectionIdsV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
 import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readWorkflowRunPoolAccountsV1, withRunOwnAgentsV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
@@ -135,13 +136,14 @@ export async function readRestrictedWorkflowRunSignIns(lender: RunLender,
     error: 'Choose your own computer with Full access to use this sign-in.', details: { service: personal.service }, effectAttempted: false });
   if (needs.providerConnectionIds.size === 0) return undefined;
   const providers = await lendProviders(lender, needs.providerConnectionIds, { kind: 'machine', machineId });
-  const refused = providers.providers?.find(({ content }) => 'refusal' in content);
-  if (refused || providers.providerKeys?.some(({ content }) => 'refusal' in content)) {
-    throw createActionExecuteFailureError({ ok: false, errorCode: 'placement_cannot_use_provider',
-      error: 'Choose a provider connection shared with this computer or use your own computer with Full access.',
-      ...(refused ? { details: { connectionId: refused.connectionId } } : {}), effectAttempted: false });
-  }
+  assertRunProviderPlacementV1(providers);
   return { defaultsByAgentTargetKey: {}, accounts: [], ...providers };
+}
+
+export async function readPlainDetachedStartProviderSignIns(lender: RunLender, actionId: string, input: unknown, machineId: string) {
+  const signIns = await lendProviders(lender, readDetachedStartProviderConnectionIdsV1(actionId, input), { kind: 'machine', machineId });
+  assertRunProviderPlacementV1(signIns);
+  return signIns.providers?.length ? signIns : undefined;
 }
 
 /** What one background Run on another person's Machine needs: the account it names or this person's default for its Agent, and that Agent when it is their own. */
@@ -150,6 +152,7 @@ export async function readBackgroundRunSignIns(lender: RunLender, input: unknown
   const refusal = readBackgroundRunSignInRefusalV1(input, signIns);
   if (refusal) throw createActionExecuteFailureError({ ok: false, errorCode: refusal,
     error: refusal === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED ? CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE : refusal, effectAttempted: false });
+  assertRunProviderPlacementV1(signIns);
   const own = await prepareRunOwnAgentsV1(listBackgroundRunOwnAgentTargetsV1(input), { required: true, ...createRequesterAgentReads(lender) });
   if (!own.ok) throw createActionExecuteFailureError(own);
   return withRunOwnAgentsV1(signIns, own.ownAgents);

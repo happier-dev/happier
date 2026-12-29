@@ -1418,15 +1418,15 @@ export function registerExternalActionRoutes(
             try {
                 const restrictedWorkflowStart = actionId.data === WORKFLOW_RUN_START_ACTION_ID_V1
                     && requesterStart?.kind === 'workflow_review' && admission.requesterStart?.placement === 'scoped';
-                if (body.data.envelope.v === 1 && body.data.envelope.workflowRunProviderSignIns
-                    && (!restrictedWorkflowStart || requesterMode?.mode !== 'plain')) {
-                    return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId);
-                }
                 if (restrictedWorkflowStart && !workflowConfirmation?.stepActionIds) {
                     return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId);
                 }
                 if (restrictedWorkflowStart && body.data.envelope.v === 1
                     && computeActionInputApprovalDigestV1(WORKFLOW_RUN_START_ACTION_ID_V1, body.data.envelope.input) !== body.data.workflowRequesterConfirmation?.inputDigest) {
+                    return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId);
+                }
+                if ((handoffContinuation || handoffPreflight)
+                    && body.data.envelope.v === 1 && body.data.envelope.workflowRunProviderSignIns) {
                     return sendExternalActionHttpError(reply, 'invalid_envelope', body.data.envelope.requestId);
                 }
                 if (actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 && requesterMode?.mode === 'e2ee'

@@ -239,6 +239,7 @@ async function startReview(request: ReviewRequest = {}) {
 
     const { sessionId: reviewedSessionId, ...review } = reviewInput(sessionId);
     const plainEnvelope = { v: 1 as const, requestId: 'review-request', target,
+      ...(!request.encrypted && request.provider ? { workflowRunProviderSignIns: request.provider.signIns } : {}),
       input: request.newRoundOf ? { runId: retainedRunId,
         ...(request.newRoundOf.sessionId ? { sessionId: request.newRoundOf.sessionId } : { target: { kind: 'detached' as const } }) }
         : request.detachedEngine
@@ -247,7 +248,8 @@ async function startReview(request: ReviewRequest = {}) {
             reviewers: [{ kind: 'engine' as const, engineId: 'roborev', connectedServices: reviewSignInSelection, options: { panel: 'none' },
               runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
               ...(request.provider ? { modelSelection: request.provider.selection } : {}) }] }
-            : { reviewers: [{ kind: 'engine' as const, engineId: 'codex', connectedServices: null }] }) }
+            : { reviewers: [{ kind: 'engine' as const, engineId: 'codex', connectedServices: null,
+              ...(request.provider ? { modelSelection: request.provider.selection } : {}) }] }) }
         : (request.unsignedForeignCaller || request.restricted) ? { ...review, target: { kind: 'detached' as const } }
         : { ...review, sessionId: reviewedSessionId } };
     const envelope = ExternalActionRequestEnvelopeSchema.parse(material ? sealExternalActionRequestV2({
@@ -812,7 +814,7 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
     await startReview({ detachedEngine: true, encrypted: true, installedAccountId: 'machine-custodian', repeatReviewerFromRunRead: true });
   });
 
-  it('starts an encrypted guest Review with a probed Provider connection absent from the Machine owner’s catalog', async () => {
+  it.each(['encrypted', 'plain'] as const)('starts a %s guest Review with a probed Provider connection absent from the Machine owner’s catalog', async mode => {
     const key = 'synthetic-guest-provider-key';
     const vendor = createServer((request, response) => {
       response.statusCode = request.headers.authorization !== `Bearer ${key}` ? 401
@@ -854,7 +856,8 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
       const providerKeys = await lendRunProviderKeysV1(listRunProviderKeyRefsV1(providers, { machineId, own: false }),
         async () => new Map([[secretRef, { value: key, sendable: true }]]));
       let launchFailed: unknown;
-      const review = await startReview({ encrypted: true, detachedEngine: true, installedAccountId: 'machine-custodian',
+      const review = await startReview({ encrypted: mode === 'encrypted', detachedEngine: true,
+        restrictedInstallation: mode === 'plain', installedAccountId: 'machine-custodian',
         provider: { selection, signIns: { providers, providerKeys } },
         afterStart: async (_execute, context) => {
           const options = reviewRuntimeOptions[0];
@@ -901,7 +904,7 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
           finally { await resolver.dispose(); }
         } });
       if (launchFailed) throw launchFailed;
-      expect(review.execution).toMatchObject({ ok: true, result: { results: [{ ok: true }] } });
+      expect(review.execution, JSON.stringify(review.execution)).toMatchObject({ ok: true, result: { results: [{ ok: true }] } });
     } finally { await new Promise<void>((resolve, reject) => vendor.close(error => error ? reject(error) : resolve())); }
   });
 

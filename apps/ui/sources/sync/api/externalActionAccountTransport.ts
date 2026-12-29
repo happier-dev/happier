@@ -1485,6 +1485,18 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             }
         }
     }
+    let plainDetachedProviderSignIns: ReturnType<typeof ExternalActionRequestEnvelopeV1Schema.parse>['workflowRunProviderSignIns'];
+    if (custody?.accountMode === 'plain' && receivingMachineId
+        && (scopedReviewCandidate || scopedDetachedRunCandidate && binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1)) {
+        try {
+            const { readPlainDetachedStartProviderSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
+            plainDetachedProviderSignIns = await readPlainDetachedStartProviderSignInsInContext(account, binding.actionId, input,
+                { machineId: receivingMachineId, custodianAccountId: custody.custodian.accountId }, params.signal);
+        } catch (error) {
+            if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
+            return parseActionExecuteFailure(error) ?? failure('requester_account_material_unavailable');
+        }
+    }
     const requestedParent = readRecord(input).sessionId;
     const runTeamSelection = foreignGuest && binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1
         ? readRequesterRunTeamCredentialSelectionV1(input, binding.target.kind === 'session'
@@ -1812,6 +1824,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         ...(!encryptedRestrictedSpawn && restrictedStartValues ? { startValues: restrictedStartValues } : {}),
         ...(custody?.accountMode === 'plain' && runManagedDefaults ? { runManagedDefaults } : {}),
         ...plainWorkflowMaterial,
+        ...(plainDetachedProviderSignIns ? { workflowRunProviderSignIns: plainDetachedProviderSignIns } : {}),
         ...(restrictedWorkflowSources?.length ? { workflowRunSources: restrictedWorkflowSources } : {}) });
     const rootHandoff = params.movesSession?.handoff?.authorization.binding.handoffAdmission;
     const handoffAdmission = rootHandoff?.recap

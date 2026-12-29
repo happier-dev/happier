@@ -1,3 +1,4 @@
+import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { PROJECT_COMPUTE_EXEC_ACTION_ID_V1, PROJECT_PREPARE_ACTION_ID_V1, PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { installationXWingPublicKeyFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { Prisma } from '@prisma/client';
@@ -2935,15 +2936,22 @@ describe('finite managed wake original Action authority (real storage)', () => {
 
     it.each([
         { command: 'a terminal', actionId: 'machines.terminal.open', input: { terminalKey: 'member-shell' } },
-        { command: 'a Run', actionId: 'execution.run.start', input: { sessionId: null, intent: 'delegate',
+        { command: 'a Restricted Run', actionId: EXECUTION_RUN_START_ACTION_ID_V1, startsWithoutSignIn: true, input: { sessionId: null, intent: 'delegate',
             backendTarget: { kind: 'backend', backendId: 'claude' }, cwd: '/workspace', instructions: 'Say hello.', permissionMode: 'default',
             retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' } },
+        { command: 'a Restricted Review', actionId: REVIEW_START_ACTION_ID_V1, startsWithoutSignIn: true, input: { target: { kind: 'detached' },
+            instructions: 'Review the working tree.', reviewers: [{ kind: 'engine', engineId: 'codex' }] } },
         { command: 'a new Session', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, input: { directory: { kind: 'path', path: '/workspace' },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } },
-    ] as const)('starts the sleeping computer made for a member for $command they open in the App, without handing on their sign-in', async ({ actionId, input }) => {
+    ].flatMap(command => 'startsWithoutSignIn' in command
+        ? [{ ...command, wake: true }, { ...command, wake: false }]
+        : [{ ...command, wake: true }]))('handles $command on the sleeping member computer with wake enabled: $wake', async ({ actionId, input, wake }) => {
         const test = await setupMemberComputer();
         const { member } = test;
-        await db.machine.update({ where: { id: test.guest.id }, data: { active: false, lastActiveAt: new Date(0) } });
+        if (!wake) await db.managedMachine.update({ where: { id: test.row.id }, data: { wakeOnAcceptedMessage: false } });
+        const restricted = actionId === EXECUTION_RUN_START_ACTION_ID_V1 || actionId === REVIEW_START_ACTION_ID_V1;
+        await db.machine.update({ where: { id: test.guest.id }, data: { active: false, lastActiveAt: new Date(0),
+            ...(restricted ? { accessClass: 'restricted' } : {}) } });
         const calls: string[] = [];
         const dispatch = createExternalActionDaemonDispatcher({ io: new Server(), forwardRpc: async request => {
             if (request.method === `${test.controller.id}:${MANAGED_FINITE_WAKE_RPC_METHOD}`) {
@@ -2967,17 +2975,26 @@ describe('finite managed wake original Action authority (real storage)', () => {
         try {
             const headers = { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${await auth.createToken(member.id, undefined,
                 { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' })}` };
-            const request = { v: 1 as const, machineId: test.guest.id, envelope: { v: 1 as const, requestId: test.requestId,
+            const request = { v: 1 as const, machineId: test.guest.id,
+                envelope: { v: 1 as const, requestId: test.requestId,
                 target: { kind: 'machine' as const, machineId: test.guest.id },
                 input: actionId === 'machines.terminal.open' ? { ...input, serverId: homeId, machineId: test.guest.id }
                     : actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 ? { ...input, executionTarget: { serverId: homeId, machineId: test.guest.id } } : input } };
-            const minted = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}/execution-authorization`, payload: request, headers });
+            const minted = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}/execution-authorization`,
+                payload: restricted ? { ...request, startsWithoutSignIn: true } : request, headers });
             expect(minted.statusCode, minted.body).toBe(200);
             expect(minted.json()).not.toHaveProperty('managedFiniteWake');
+            if (restricted) expect(minted.json()).toMatchObject({ binding: { accountId: member.id, restrictedTarget: true } });
             const delivered = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}`,
                 payload: { ...request, executionAuthorization: minted.json() }, headers });
             expect(delivered.statusCode, delivered.body).toBe(200);
-            expect(calls).toEqual(['start', 'command']);
+            if (wake) {
+                expect(calls).toEqual(['start', 'command']);
+            } else {
+                expect(delivered.json()).toMatchObject({ execution: { ok: false, errorCode: 'target_unavailable',
+                    failureCause: { nativeErrorReason: 'managed_power_required' } } });
+                expect(calls).toEqual([]);
+            }
         } finally { await app.close(); }
     });
 

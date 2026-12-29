@@ -2474,6 +2474,20 @@ async function prepareOriginalAccountAction(
     actionId, requestId, target: input.target } satisfies ExternalActionEncryptionBindingV2 : undefined;
   const idempotencyKey = projectExternalActionRunNowIdempotencyKeyV1(actionId, input.input);
   const workflowPreparation = workflowPlacement?.kind === 'bound' ? workflowPlacement.workflowPreparation : undefined;
+  let plainDetachedProviderSignIns: Awaited<ReturnType<typeof import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts').readPlainDetachedStartProviderSignIns>>;
+  if (mode.mode === 'plain' && receiverMachineId && detachedMachine
+    && (scopedReview || scopedDetachedRun && actionId === EXECUTION_RUN_START_ACTION_ID_V1)) {
+    try {
+      const { readPlainDetachedStartProviderSignIns } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
+      plainDetachedProviderSignIns = await readPlainDetachedStartProviderSignIns({ credentials: input.credentials,
+        accountMode: mode.mode, serverHttpBaseUrl: homeUrl, custodianAccountId: detachedMachine.access?.custodian.accountId,
+        isCurrent, signal: input.signal }, actionId, input.input, receiverMachineId);
+      if (!await isCurrent()) return fail('requester_account_material_unavailable');
+    } catch (error) {
+      input.signal?.throwIfAborted();
+      return parseActionExecuteFailure(error) ?? fail('requester_account_material_unavailable', 'dispatch.requester_provider_catalog');
+    }
+  }
   let runManagedDefaults: Awaited<ReturnType<typeof import('@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1').loadScopedRunManagedDefaultsV1>> | undefined;
   if (scopedDetachedRun && actionId === EXECUTION_RUN_START_ACTION_ID_V1) {
     const { loadScopedRunManagedDefaultsV1, SCOPED_RUN_DEFAULTS_UNAVAILABLE } =
@@ -2536,6 +2550,7 @@ async function prepareOriginalAccountAction(
       : ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId, target: input.target, input: envelopeInput,
           ...(!encryptedRestrictedSpawn && restrictedStart?.startValues ? { startValues: restrictedStart.startValues } : {}),
           ...(mode.mode === 'plain' && runManagedDefaults ? { runManagedDefaults } : {}),
+          ...(plainDetachedProviderSignIns ? { workflowRunProviderSignIns: plainDetachedProviderSignIns } : {}),
           ...(restrictedWorkflowSources?.length ? { workflowRunSources: restrictedWorkflowSources } : {}),
           ...(workflowChoices?.launchFacts.actionChoices ? { workflowRunActionChoices: workflowChoices.launchFacts.actionChoices } : {}),
           ...(workflowChoices?.approvalProfiles.length ? { workflowRunApprovalProfiles: workflowChoices.approvalProfiles } : {}),
@@ -2892,15 +2907,8 @@ async function prepareOriginalAccountAction(
           dataKey: restrictedSessionDataKey, accountId: root.accountId, homeId: root.serverIdentityId,
           token: input.credentials.token, serverBaseUrl: homeUrl, signal: input.signal });
         if (scopedReview) {
-          const [{ readReviewEngineRunSelectionV1 }, { ReviewStartInputSchema, requiresReviewWorkflowCompositionV1 }] = await Promise.all([
-            import('@happier-dev/protocol/actions/executor/review/engineRunSelection'),
-            import('@happier-dev/protocol/reviews/reviewStart'),
-          ]);
-          const review = ReviewStartInputSchema.safeParse(input.input);
-          const reviewer = review.success && !review.data.reviewRound && !requiresReviewWorkflowCompositionV1(review.data)
-            ? review.data.reviewers[0] : undefined;
-          const selection = review.success && reviewer?.kind === 'engine'
-            ? readReviewEngineRunSelectionV1(reviewer.engineId, { ...review.data, ...reviewer }) : null;
+          const { readInitialDetachedReviewEngineRunSelectionV1 } = await import('@happier-dev/protocol/actions/executor/review/engineRunSelection');
+          const selection = readInitialDetachedReviewEngineRunSelectionV1(input.input)?.selection;
           if (selection) {
             const lender = { credentials: input.credentials, serverHttpBaseUrl: homeUrl, custodianAccountId: root.custodianAccountId,
               accountMode: account.mode, isCurrent, signal: input.signal };
