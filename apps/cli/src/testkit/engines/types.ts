@@ -144,4 +144,5 @@ export type CloudEngine = Readonly<{
   emptyOutcome?: { failure: string } | { statusMessageId: RegExp };
   quietFailure?: string;
   lateStopRace?: true;
+  stopFailure?: string;
 }>;

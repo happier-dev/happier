@@ -10113,6 +10113,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       cutOff: "Questa risposta è stata interrotta perché la sessione si è fermata in modo imprevisto.",
       cloudDisconnected: ({ agent }: { agent?: string }) => `Happier si è disconnesso, ma ${agent ?? "il servizio cloud"} potrebbe continuare a lavorare su questo turno. Riapri questa sessione per vedere la risposta quando sarà disponibile.`,
       cloudAnswerSaveFailed: ({ agent }: { agent?: string }) => `Happier non ha potuto salvare questa risposta quando è arrivata. ${agent ?? "Il servizio cloud"} la conserva ancora. Una volta interrotta la sessione, puoi riaprirla per caricare la risposta se non hai inviato messaggi più recenti.`,
+      outcomeUnknown: ({ agent }: { agent?: string }) => `L’esito del turno è sconosciuto. Controlla in ${agent ?? "il servizio cloud"}, dove puoi interromperlo se è ancora in corso.`,
     },
     transcriptLines: {
       screenChanged: "Schermata cambiata",

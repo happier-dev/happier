@@ -878,6 +878,8 @@ export type AgentSessionCancelResult =
       turnId: string;
       /** The vendor acknowledged the Stop for this turn. Its final outcome may still be pending. */
       providerStopAccepted?: true;
+      /** This adapter will publish the terminal outcome itself, including if observation ends without a vendor result. */
+      outcomeReportedByRuntime?: true;
     }>
   | Readonly<{
       status: 'notRunning' | 'unavailable' | 'unsupported';

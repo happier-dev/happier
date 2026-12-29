@@ -951,7 +951,11 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     const spendLimitReason = issue?.source === 'usage_limit' && issue.failureCause?.providerErrorMessage
         && readCodexSpendLimitCode(issue.failureCause.providerErrorCode) !== undefined
         ? presentExecutionRunTurnFailure(issue.failureCause) : null;
-    const localized = keyRefusal?.message ?? outputLimit ?? setupFailure ?? spendLimitReason ?? turnModelUnavailable ?? (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? lostProviderConnection ?? freeModelsLimit ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
+    const unknownTurnOutcome = issue?.code === 'outcome_unknown' && issue.source === 'agent_session_error'
+        ? t('session.transcriptTurnEnd.outcomeUnknown', {
+            agent: issue.agentId ? resolveAgentCatalogTitle(issue.agentId) : undefined,
+        }) : null;
+    const localized = keyRefusal?.message ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? spendLimitReason ?? turnModelUnavailable ?? (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? lostProviderConnection ?? freeModelsLimit ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
         : issue?.code === SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cloudDisconnected', {
             agent: issue.agentId ? resolveAgentCatalogTitle(issue.agentId) : undefined,
         })
@@ -999,7 +1003,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         ...(providerFailure ? { providerFailure } : {}),
         ...(keyRefusal ? { providerKeyError: keyRefusal.error } : {}),
         summary,
-        transcriptSummary: teamAccountNotRestored ? null : keyRefusal?.message ?? outputLimit ?? setupFailure ?? turnModelUnavailable ?? cursorBillingCause ?? lostProviderConnection ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal ?? presentProviderRefusal(issue)),
+        transcriptSummary: teamAccountNotRestored ? null : keyRefusal?.message ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? turnModelUnavailable ?? cursorBillingCause ?? lostProviderConnection ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal ?? presentProviderRefusal(issue)),
         transcriptRecovery: context?.sessionRestart === 'unavailable' ? null : presentAttachmentRefusalRecovery(issue),
         transcriptModelDetail: !rejectedTurnModel && issue?.code === 'provider_model_not_found'
             ? issue.failureCause?.providerErrorMessage ?? null : null,

@@ -93,7 +93,7 @@ it('finishes the Home turn and stops the runner while the daemon start marker is
   }
 });
 
-it('reports a rejected native interrupt and lets a retry settle the same active turn', async () => {
+it.each(['immediate', 'host fallback', 'observer outcome'] as const)('settles a retried Stop through %s', async settlement => {
   const restoreHttp = installEmptyProjectAccountRowsHttpBoundary();
   const base = createLifecycleParams({ runPermissionModePromptLoopFn: runPermissionModePromptLoop });
   const sessionId = base.session.sessionId;
@@ -127,13 +127,20 @@ it('reports a rejected native interrupt and lets a retry settle the same active 
         severity: 'error', code: 'cursor_cloud_target_unavailable', message: 'The Cloud Agent could not be found.',
         details: { httpStatus: 404 },
       } };
-      emit({ kind: 'turn-cancelled', turnId, cause: 'user' });
-      return { status: 'requested', turnId };
+      if (settlement === 'immediate') emit({ kind: 'turn-cancelled', turnId, cause: 'user' });
+      return {
+        status: 'requested', turnId,
+        ...(settlement === 'observer outcome' ? { outcomeReportedByRuntime: true as const }
+          : settlement === 'host fallback' ? { providerStopAccepted: true as const } : {}),
+      };
     } },
     configuration: { declared: false }, compaction: { capability: null },
   });
   let termination: RunnerTerminationHandlerRegistration | undefined;
-  const run = runSessionLoopLifecycle({ ...base, session, runtime, hookRuntime: runtime,
+  const metadata = settlement !== 'immediate' ? { ...base.runtimeMetadata,
+    runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { source: 'cloud' } },
+  } satisfies Metadata : base.runtimeMetadata;
+  const run = runSessionLoopLifecycle({ ...base, session, runtime, hookRuntime: runtime, runtimeMetadata: metadata,
     config: { ...base.config, startRuntimeBeforeFirstPrompt: true,
       lifecycleHooks: { createCheckpointLifecycle: () => ({}) } },
     deps: { ...base.deps, registerRunnerTerminationHandlersFn: options => {
@@ -159,8 +166,20 @@ it('reports a rejected native interrupt and lets a retry settle the same active 
 
     rejectInterrupt = false;
     expect(await abort()).toBeUndefined();
-    await vi.waitFor(() => expect(cancellations()).toEqual([expect.objectContaining({ turnId })]));
-    expect(runtime.canStartNewTurn?.()).toBe(true);
+    if (settlement === 'observer outcome') {
+      expect(session.settleExplicitStopTurn).not.toHaveBeenCalled();
+      expect(cancellations()).toEqual([]);
+      emit({ kind: 'turn-failed', turnId, diagnostic: {
+        severity: 'error', code: 'outcome_unknown', message: 'Check the turn in Codex.',
+      } });
+      await vi.waitFor(() => expect(mutations()).toContainEqual(expect.objectContaining({ action: 'fail', turnId })));
+      expect(cancellations()).toEqual([]);
+    } else {
+      expect(session.settleExplicitStopTurn).toHaveBeenCalledWith(turnId, expect.any(Number));
+      if (settlement === 'host fallback') expect(cancellations()).toEqual([]);
+      else await vi.waitFor(() => expect(cancellations()).toEqual([expect.objectContaining({ turnId })]));
+    }
+    if (settlement !== 'host fallback') expect(runtime.canStartNewTurn?.()).toBe(true);
   } finally {
     termination?.requestTermination({ kind: 'signal', signal: 'SIGTERM' });
     await run;

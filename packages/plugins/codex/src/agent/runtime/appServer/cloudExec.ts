@@ -7,7 +7,7 @@ import {
   type AgentSessionRuntime,
   type AgentSessionRuntimeContext,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { isSuccessfulProcessResult } from '@happier-dev/plugin-sdk/exec';
+import { isSuccessfulProcessResult, type PluginProcessHandle } from '@happier-dev/plugin-sdk/exec';
 
 import { CODEX_CLOUD_EXEC_ENVIRONMENT_FLAG, CODEX_CLOUD_EXEC_FLAG, CODEX_CLOUD_EXEC_FLAGS } from '../../cli/cloudExecOptions.js';
 import { readAgentCloudOriginRepository } from '@happier-dev/plugin-sdk/manifest';
@@ -88,12 +88,23 @@ export function createCodexCloudSession(
 ): AgentSessionRuntime {
   let target = initialTarget;
   const { emit } = turn;
+  const { explicitTurnCancellationSupported, ...runtime } = turn.runtime;
+  const supportsInterrupt = context.services.exec.supportsProcessInterrupt === true;
+  let active: { turnId: string; child: PluginProcessHandle; interrupt?: Promise<boolean> } | undefined;
 
   return {
     ...(request.runtimeDescriptorV1 ? { runtimeDescriptorV1: request.runtimeDescriptorV1 } : {}),
-    ...turn.runtime,
-    async cancel() {
-      return { status: 'unsupported' };
+    ...runtime,
+    ...(supportsInterrupt ? {} : { explicitTurnCancellationSupported }),
+    async cancel({ turnId }) {
+      if (!supportsInterrupt) return { status: 'unsupported' };
+      const observer = active;
+      if (!observer || observer.turnId !== turnId) return { status: 'notRunning' };
+      const attempt = observer.interrupt ??= observer.child.interrupt?.().catch(() => false) ?? Promise.resolve(false);
+      if (await attempt) return { status: 'requested', turnId, outcomeReportedByRuntime: true };
+      if (observer.interrupt === attempt) observer.interrupt = undefined;
+      return { status: 'unavailable', diagnostic: diagnostic('codex_cloud_interrupt_unavailable',
+        'Happier could not interrupt this turn. Open the original thread in Codex to stop it.') };
     },
     async send(input, options) {
       const signal = turn.signalFor(options?.signal);
@@ -124,6 +135,10 @@ export function createCodexCloudSession(
       let mismatched = false;
       let accepted = false;
       let terminal = false;
+      let observer: NonNullable<typeof active> | undefined;
+      const clearActive = () => {
+        if (observer && active === observer) active = undefined;
+      };
       const accept = () => {
         if (accepted) return;
         accepted = true;
@@ -139,6 +154,7 @@ export function createCodexCloudSession(
           if (!id || (selectedTarget.kind === 'retained' && id !== selectedTarget.providerSessionId)
             || (observedThreadId !== null && id !== observedThreadId)) {
             mismatched = true;
+            clearActive();
             return;
           }
           if (observedThreadId === null) {
@@ -156,6 +172,8 @@ export function createCodexCloudSession(
         // items that can appear without a correlated turn.
         if (!observedThreadId || (event.type !== 'turn.started' && event.type !== 'turn.completed'
           && event.type !== 'turn.failed' && !completedMessage)) return;
+        if (event.type === 'turn.started' && supportsInterrupt && observer?.child.interrupt) active = observer;
+        if (event.type === 'turn.completed' || event.type === 'turn.failed') clearActive();
         accept();
         if (completedMessage) {
           emit({ kind: 'transcript-message-committed', role: 'assistant', turnId, messageId: `${turnId}:${completedMessage.id}`, text: completedMessage.text });
@@ -181,6 +199,7 @@ export function createCodexCloudSession(
           args: ['exec', CODEX_CLOUD_EXEC_FLAG, '--json', '--skip-git-repo-check', ...selector, '-'],
           stdin: new TextEncoder().encode(input.input.text),
         }, { signal, nativeLaunch: context.session.services.nativeLaunch });
+        observer = { turnId, child };
         const decoder = new TextDecoder();
         let pending = '';
         const consume = (text: string) => {
@@ -218,6 +237,7 @@ export function createCodexCloudSession(
             }
           }
         } finally {
+          clearActive();
           subscription.dispose();
           // Exec retains custody if it cannot complete cleanup. Preserve the observed turn result.
           void child.dispose().catch(() => logger?.warn('Codex Cloud observer cleanup failed.'));
@@ -231,8 +251,12 @@ export function createCodexCloudSession(
 
       if (!terminal) {
         if (accepted) {
-          emit({ kind: 'turn-failed', turnId, diagnostic: failure ?? diagnostic('codex_cloud_observation_lost',
-            'Live updates from Codex Cloud stopped. Check the original thread in Codex for status.') });
+          // Codex 0.180.0 sends turn/interrupt, but Interrupted has no JSONL end row.
+          const observedIssue = observer?.interrupt
+            ? diagnostic('outcome_unknown', 'The turn’s outcome is unknown. Check the original thread in Codex, where you can stop it if it is still running.')
+            : diagnostic('codex_cloud_observation_lost',
+              'Live updates from Codex Cloud stopped. Check the original thread in Codex for status.');
+          emit({ kind: 'turn-failed', turnId, diagnostic: failure ?? observedIssue });
         } else {
           const issue = failure ?? diagnostic('custody_unknown', 'Check Codex Cloud before sending this message again.');
           publishAgentSessionInputCustody(input, { kind: 'unknown',

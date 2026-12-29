@@ -1338,7 +1338,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         turnId: string,
         reason: NativeTurnCancelReason,
         started: boolean,
-    ): Promise<void> => {
+    ): Promise<void | 'runtime_reports_outcome'> => {
         if (controls.cancellation.declared === false) return;
         const result = await controls.cancellation.cancel({
             turnId: invariant.toRuntimeTurnId(turnId),
@@ -1346,13 +1346,14 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         });
         if (result.status === 'requested') {
             if (result.providerStopAccepted === true) await params.onProviderStopAccepted?.(turnId);
+            if (result.outcomeReportedByRuntime === true) return 'runtime_reports_outcome';
             return;
         }
         if (result.status === 'notRunning') {
             if (disposeStarted || invariant.read().runtimeEnded) return;
             if (!started) {
                 if (invariant.read().activeTurnId === turnId) {
-                    await requestTurnCancellation(turnId, reason, true);
+                    return requestTurnCancellation(turnId, reason, true);
                 } else if (turnCompletion && !turnCompletion.settled && readPendingNewTurnId() === turnId) {
                     turnCompletion.cancelRequested = { turnId, reason };
                 }
@@ -1938,7 +1939,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     async function cancelTurn(
         reason: NativeTurnCancelReason, expectedTurnId?: string, onRequest?: () => boolean,
         options?: Parameters<NativeSessionOperations['cancelTurnById']>[2],
-    ): ReturnType<NativeSessionOperations['cancelTurnById']> {
+    ): Promise<Awaited<ReturnType<NativeSessionOperations['cancelTurnById']>> | 'runtime_reports_outcome'> {
         if (disposeStarted || invariant.read().runtimeEnded) return false;
         ensureSubscription();
         const withdrawUnreadInput = (input: NativeInputCorrelation) => {
@@ -1991,8 +1992,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             settleUnstartedTurn();
             return 'requested';
         }
-        await requestTurnCancellation(turnId, reason, startedTurnId === turnId);
-        return 'requested';
+        return await requestTurnCancellation(turnId, reason, startedTurnId === turnId) ?? 'requested';
     }
 
     const operations: NativeSessionOperations = Object.freeze({
@@ -2748,8 +2748,13 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         },
         ...(controls.cancellation.declared === false && controls.cancellation.explicitCancellationUnsupported
             ? { explicitTurnCancellationSupported: false } : {}),
-        async cancelTurn(reason = 'user') { await cancelTurn(reason); },
-        cancelTurnById: (turnId, onRequest, options) => cancelTurn('user', turnId, onRequest, options),
+        async cancelTurn(reason = 'user') {
+            if (await cancelTurn(reason) === 'runtime_reports_outcome') return 'runtime_reports_outcome';
+        },
+        async cancelTurnById(turnId, onRequest, options) {
+            const result = await cancelTurn('user', turnId, onRequest, options);
+            return result === 'runtime_reports_outcome' ? 'requested' : result;
+        },
         readSessionCompactionCapability: () => compaction?.capability ?? null,
         ...(compact ? { compact } : {}),
         ...(compaction?.capability?.manual === true && compact

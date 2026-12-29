@@ -1447,7 +1447,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       permissions,
       (async () => {
         try {
-          await runtimeForPromptLoop.cancelTurn(reason);
+          return await runtimeForPromptLoop.cancelTurn(reason);
         } catch (error) {
           let errorCode = 'runtime_cancel_failed';
           try {
@@ -1478,7 +1478,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           throw new RpcError('The active turn could not be interrupted', errorCode);
         }
       })(),
-    ]).then(() => undefined);
+    ]).then(([, outcome]) => outcome);
     return { permissions, completed };
   };
   const handleAbort = async (replacementInputIds?: readonly string[]) => {
@@ -1500,7 +1500,11 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     })() : undefined;
     const [cancellation] = await Promise.allSettled([
       cancelCurrentTurn('foreground', 'user', replacementInputIds).completed
-        .then(() => { void params.session.settleExplicitStopTurn(stoppedTurnId, stoppedAt).catch(() => logger.warn('[session] Could not publish the stopped turn')); }),
+        .then(outcome => {
+          if (outcome === 'runtime_reports_outcome') return;
+          void params.session.settleExplicitStopTurn(stoppedTurnId, stoppedAt)
+            .catch(() => logger.warn('[session] Could not publish the stopped turn'));
+        }),
       stopNote,
     ]);
     if (cancellation.status === 'rejected') throw cancellation.reason;
@@ -1744,12 +1748,12 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
               : undefined),
             // Physical retirement keeps durable questions for the replacement
             // runner. Only explicit Stop withdraws them at the foreground owner.
-            abortActiveTurn: () => {
+            abortActiveTurn: async () => {
               const cancellation = event.kind === 'killSession'
                 ? cancelCurrentTurn('foreground', 'sessionDispose', undefined, stopIntent)
                 : cancelCurrentTurn(stoppedByPerson ? 'foreground' : 'session', 'hostShutdown', undefined, stopIntent);
               permissionRetirement = cancellation.permissions;
-              return cancellation.completed;
+              await cancellation.completed;
             },
             disposeRuntime: reason => {
               runtimeRelease = disposeRuntimeOnce(reason);
@@ -1820,7 +1824,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     logger.debug(`${params.config.uiLogPrefix} Kill session requested`);
     await requestExplicitRunnerStop({
       retireUndispatchedInput: () => params.session.retireUndispatchedProviderInput(),
-      abortActiveTurn: () => cancelCurrentTurn('foreground', 'sessionDispose').completed,
+      abortActiveTurn: async () => { await cancelCurrentTurn('foreground', 'sessionDispose').completed; },
       disposeRuntime: disposeRuntimeOnce,
       requestTermination: terminationHandlers.requestTermination,
     });

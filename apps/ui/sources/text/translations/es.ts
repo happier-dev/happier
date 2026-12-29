@@ -9881,6 +9881,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       cutOff: "Esta respuesta se cortó porque la sesión se detuvo inesperadamente.",
       cloudDisconnected: ({ agent }: { agent?: string }) => `Happier se ha desconectado, pero ${agent ?? "el proveedor en la nube"} puede seguir trabajando en este turno. Vuelve a abrir esta sesión para ver la respuesta cuando esté disponible.`,
       cloudAnswerSaveFailed: ({ agent }: { agent?: string }) => `Happier no pudo guardar esta respuesta cuando llegó. ${agent ?? "El proveedor en la nube"} aún la conserva. Una vez detenida esta sesión, puedes volver a abrirla para cargar la respuesta si no has enviado ningún mensaje posterior.`,
+      outcomeUnknown: ({ agent }: { agent?: string }) => `Se desconoce el resultado del turno. Compruébalo en ${agent ?? "el servicio en la nube"}, donde puedes detenerlo si sigue en curso.`,
     },
     transcriptLines: {
       screenChanged: "Cambio de pantalla",

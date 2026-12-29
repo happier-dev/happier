@@ -10191,6 +10191,7 @@ localTailscale: {
       cutOff: "セッションが予期せず停止したため、この回答は途中で切れました。",
       cloudDisconnected: ({ agent }: { agent?: string }) => `Happier の接続は切れましたが、${agent ?? "クラウドサービス"} ではこのターンの処理が続いている可能性があります。回答が用意できたら、このセッションを開き直すと確認できます。`,
       cloudAnswerSaveFailed: ({ agent }: { agent?: string }) => `Happier はこの回答を受け取ったときに保存できませんでした。回答は ${agent ?? "クラウドサービス"} に残っています。このセッションが停止してから開き直すと、新しいメッセージを送信していない場合は回答を読み込めます。`,
+      outcomeUnknown: ({ agent }: { agent?: string }) => `ターンの結果は不明です。${agent ?? "クラウドサービス"}で確認し、実行中であればそこで停止できます。`,
     },
     transcriptLines: {
       screenChanged: "画面が変わりました",

@@ -122,7 +122,7 @@ export function projectTranscriptTurnEnds(
     const startSeq = readStartSeq(turn);
     const startAnchor: (typeof orderedAnchors)[number] | null = startSeq === null ? null : { seq: startSeq };
     if (startAnchor) orderedAnchors.push(startAnchor);
-    if (recoveredTurnIds?.has(turn.turnId)) continue;
+    if (recoveredTurnIds?.has(turn.turnId) || turn.lastRuntimeIssue?.code === 'outcome_unknown') continue;
     const outcome =
       turn.status === 'completed'
         ? 'worked'

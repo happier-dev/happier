@@ -556,7 +556,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             },
             {
                 q: 'Can I start a session in Codex Cloud?',
-                a: 'In 0.3 development builds, choose `In Codex Cloud` under `Where`. A paired machine with an eligible ChatGPT sign-in relays messages and progress. Choose a GitHub.com checkout for the default environment or enter a saved environment ID. For approvals or remote cancellation, use `Open in Codex` in the session header.',
+                a: 'In 0.3 development builds, choose `In Codex Cloud` under `Where`. A paired machine with an eligible ChatGPT sign-in relays messages and progress. Choose a GitHub.com checkout for the default environment or enter a saved environment ID. On macOS and Linux machines, Stop asks Codex to interrupt the turn. Use `Open in Codex` for approvals, to check an unknown outcome, or to stop a turn from Windows.',
             },
         ],
     },

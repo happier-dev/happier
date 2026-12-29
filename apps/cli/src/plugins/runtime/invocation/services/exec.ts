@@ -2887,6 +2887,7 @@ export function createStablePluginExecService(params: Readonly<{
 
     const service: ExecService = Object.freeze({
         agentCli,
+        ...(process.platform !== 'win32' ? { supportsProcessInterrupt: true as const } : {}),
         systemTools,
         readEnvironment(keys: readonly string[]): Readonly<Record<string, string>> {
             guard();

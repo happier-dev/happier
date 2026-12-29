@@ -542,11 +542,17 @@ take up any unfinished turn and hold new messages until the vendor reports
 that turn has ended. Cursor cancels one run at a time, so Resume can send to
 a new run while the old one is ending. When Happier disconnects a turn whose
 Stop could not be confirmed, it warns that work may still be running.
-Kilo and Codex Cloud offer no stop: closing the Session only disconnects
-Happier, and the vendor goes on. When a person closes such a Session
-while its turn runs, the Session says so. `settleExplicitlyStoppedTurn` in the
-CLI's `session/loop/lifecycle.ts` writes that line for every runtime that
-declares `explicitTurnCancellationSupported: false`; the close doesn't wait for it.
+
+On macOS and Linux, Codex Cloud's foreground Stop sends Ctrl-C to its active
+`codex exec --cloud` child. Codex CLI 0.180.0 forwards `turn/interrupt` for the
+current task. If the observer exits without a terminal event, Happier records
+an unknown outcome and directs the person to Codex for the turn's status.
+
+For Kilo and for Codex Cloud on Windows, stop the turn in the vendor view.
+Closing the Session disconnects Happier, and the vendor can keep working.
+`settleExplicitlyStoppedTurn` in the CLI's `session/loop/lifecycle.ts` writes
+the disconnect notice for runtimes that declare
+`explicitTurnCancellationSupported: false`.
 
 After a paired computer restarts, it can resume reading an accepted Cursor,
 Devin, Factory or Kilo turn with its Session view closed. The computer uses the

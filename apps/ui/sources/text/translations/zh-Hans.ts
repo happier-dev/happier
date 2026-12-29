@@ -9574,6 +9574,7 @@ export const zhHans: TranslationStructure = {
       cutOff: "由于会话意外停止，这条回答中途断了。",
       cloudDisconnected: ({ agent }: { agent?: string }) => `Happier 已断开连接，但 ${agent ?? "云服务"} 可能仍在处理这一轮。请重新打开此会话，查看可用的回答。`,
       cloudAnswerSaveFailed: ({ agent }: { agent?: string }) => `Happier 未能在收到这条回答时将其保存。${agent ?? "云服务"} 仍保留着这条回答。此会话停止后，如果你没有发送更新的消息，可以重新打开会话来加载这条回答。`,
+      outcomeUnknown: ({ agent }: { agent?: string }) => `此轮结果未知。请在${agent ?? "云服务"}中查看，如果仍在运行，可以在那里停止。`,
     },
     transcriptLines: {
       screenChanged: "屏幕已切换",

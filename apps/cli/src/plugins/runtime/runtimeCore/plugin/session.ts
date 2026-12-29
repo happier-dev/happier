@@ -696,7 +696,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
         },
         ...(currentOperations.explicitTurnCancellationSupported === false ? { explicitTurnCancellationSupported: false } : {}),
         async cancelTurn(reason?: Parameters<PluginRuntimeHookOperations['cancelTurn']>[0]) {
-            await currentOperations.cancelTurn(reason);
+            return currentOperations.cancelTurn(reason);
         },
         readActiveTurnId: () => currentOperations.readActiveTurnId(),
         cancelTurnById: (turnId, onRequest, options) => currentOperations.cancelTurnById(turnId, onRequest, options),

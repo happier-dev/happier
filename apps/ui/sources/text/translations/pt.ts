@@ -9979,6 +9979,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       cutOff: "Esta resposta foi cortada porque a sessão parou inesperadamente.",
       cloudDisconnected: ({ agent }: { agent?: string }) => `O Happier desligou-se, mas ${agent ?? "o serviço de nuvem"} pode continuar a trabalhar neste turno. Volta a abrir esta sessão para ver a resposta quando estiver disponível.`,
       cloudAnswerSaveFailed: ({ agent }: { agent?: string }) => `O Happier não conseguiu guardar esta resposta quando chegou. ${agent ?? "O serviço de nuvem"} ainda a tem. Depois de parar esta sessão, podes voltar a abri-la para carregar a resposta se não enviaste nenhuma mensagem mais recente.`,
+      outcomeUnknown: ({ agent }: { agent?: string }) => `O resultado do turno é desconhecido. Verifica em ${agent ?? "o serviço de nuvem"}, onde podes pará-lo se ainda estiver em curso.`,
     },
     transcriptLines: {
       screenChanged: "Ecrã alterado",

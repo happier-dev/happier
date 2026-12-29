@@ -426,11 +426,13 @@ export function describeCloudEngine(engine: CloudEngine, getHome: () => CloudHom
       await next();
     });
 
-    check('stop', 'shows cancellation and accepts another message when stopped while working', async ({ vendor, start, stop, settled, next }) => {
+    check('stop', 'reports the vendor outcome and accepts another message after Stop', async ({ vendor, start, stop, settled, next }) => {
       await start();
       await stop();
       expect(vendor.stops, 'Stop reached the vendor boundary').toBe(1);
-      expect((await settled()).status).toBe('cancelled');
+      expect(await settled()).toMatchObject(engine.stopFailure
+        ? { status: 'failed', lastRuntimeIssue: { code: engine.stopFailure } }
+        : { status: 'cancelled' });
       await next();
     });
 

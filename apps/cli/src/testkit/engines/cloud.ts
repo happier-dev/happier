@@ -285,14 +285,13 @@ function child(signal: AbortSignal | undefined, initial: readonly unknown[], sto
     exited = true;
     finished.resolve(processResult({ kind: 'exit', exitCode: code }, undefined, stderr));
   };
-  const interrupt = () => {
+  const terminate = () => {
     if (exited) return;
     exited = true;
-    stopped?.();
     finished.resolve(processResult({ kind: 'signal', signal: 'SIGTERM' }));
   };
-  signal?.addEventListener('abort', interrupt, { once: true });
-  void finished.promise.then(() => signal?.removeEventListener('abort', interrupt));
+  signal?.addEventListener('abort', terminate, { once: true });
+  void finished.promise.then(() => signal?.removeEventListener('abort', terminate));
   const handle: PluginProcessHandle = {
     async write() {}, async closeStdin() {},
     waitForExit: async () => (await finished.promise).termination,
@@ -302,7 +301,13 @@ function child(signal: AbortSignal | undefined, initial: readonly unknown[], sto
       queueMicrotask(() => emit(...initial));
       return { dispose() { listener = undefined; } };
     },
-    async dispose() { interrupt(); },
+    async interrupt() {
+      if (exited) return false;
+      stopped?.();
+      exit();
+      return true;
+    },
+    async dispose() { terminate(); },
   };
   return { handle, emit, exit };
 }
@@ -316,7 +321,7 @@ function codex(): CloudVendor {
   let stops = 0;
   return {
     submissions, get stops() { return stops; },
-    services: { ...services, exec: { ...services.exec, readEnvironment: () => ({}),
+    services: { ...services, exec: { ...services.exec, supportsProcessInterrupt: true, readEnvironment: () => ({}),
       systemTools: { ...services.exec.systemTools, async resolve({ toolId }) {
         return { executable: { kind: 'systemTool', id: { pluginId: 'happier.agent.codex', localId: toolId } }, executablePath: '/fixture/codex' };
       } },
@@ -416,8 +421,8 @@ export const cloudEngines: readonly CloudEngine[] = [
   { agentId: 'codex', manifest: CODEX, factory: createCodexAgentRuntime, retainedId: codexId,
     environment: { savedEnvironmentId: 'fixture' }, createVendor: codex,
     freshSession: true, pause: { failure: 'approval_context_unavailable' }, quietFailure: 'codex_cloud_observation_lost',
+    stopFailure: 'outcome_unknown',
     unsupported: { credit: 'cloud exec JSONL has no recorded structured credit response',
-      stop: 'Codex 0.177.3 Cloud exec emits no terminal stopped event',
       restartRunning: 'cloud exec can send to a retained thread but exposes no read for an accepted in-flight turn',
       restartEnded: 'the stand-in has no continuation check (see controls.continuation.test.ts)' } },
   { agentId: 'kilo', manifest: KILO, factory: createKiloAgentRuntime, retainedId: kiloId,

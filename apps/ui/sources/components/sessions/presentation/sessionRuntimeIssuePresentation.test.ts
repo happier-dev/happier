@@ -26,6 +26,13 @@ import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveAc
 
 const KNOWN_CODE = 'native_agent_privileged_effect_authority_unavailable';
 
+it('explains an unconfirmed Codex Cloud Stop in Session history', async () => {
+    await useLanguage('en');
+    const presented = presentSessionRuntimeIssue({ v: 1, scope: 'primary_session', status: 'failed',
+        code: 'outcome_unknown', agentId: 'codex', source: 'agent_session_error', occurredAt: 1 });
+    expect(presented.transcriptSummary).toMatch(/unknown.*Codex/i);
+});
+
 it.each([
     { exitCode: 23, signal: null, observed: '23' },
     { exitCode: null, signal: 15, observed: '15' },

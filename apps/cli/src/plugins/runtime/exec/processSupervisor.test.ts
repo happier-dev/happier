@@ -25,6 +25,87 @@ import { createSessionHolderSocketPath } from '@/subprocess/supervision/sessionH
 const holderExecutable = resolveSessionHolderExecutablePath();
 
 describe('spawnSupervisedPluginProcess', () => {
+    it.skipIf(process.platform === 'win32')('delivers Ctrl-C to the live process represented by this handle', async () => {
+        const start = () => spawnSupervisedPluginProcess({
+            command: process.execPath, env: {}, sessionHolder: null,
+            args: ['-e', 'process.on("SIGINT", () => { process.stdin.pause(); }); process.stdin.resume(); process.stdout.write("ready");'],
+        });
+        const child = start();
+        const sibling = start();
+        try {
+            await Promise.all([once(child.child.stdout, 'data'), once(sibling.child.stdout, 'data')]);
+            expect(await child.handle.interrupt?.()).toBe(true);
+            expect((await child.handle.wait()).termination.observed).toEqual({ kind: 'exit', exitCode: 0 });
+            expect(sibling.child.exitCode).toBeNull();
+            expect(sibling.child.signalCode).toBeNull();
+            expect(await child.handle.interrupt?.()).toBe(false);
+        } finally {
+            await Promise.all([child.dispose(), sibling.dispose()]);
+        }
+    });
+
+    it.skipIf(process.platform === 'win32' || !holderExecutable)('sends Ctrl-C to a held Codex observer and its forwarding wrapper', async () => {
+        // Codex 0.180.0 has a one-shot Ctrl-C listener. The second delivery releases
+        // the fixture's response without sending a second vendor interrupt.
+        const codex = `
+            let interrupted = false;
+            process.stdin.resume();
+            process.on('SIGINT', () => {
+                if (interrupted) {
+                    process.stdout.write('answer\\n');
+                    process.stdin.pause();
+                    return;
+                }
+                interrupted = true;
+                process.stdout.write('turn/interrupt\\n');
+            });
+            process.stdout.write('ready\\n');
+        `;
+        const wrapper = `
+            const { spawn } = require('node:child_process');
+            const { createInterface } = require('node:readline');
+            const child = spawn(process.execPath, ['-e', ${JSON.stringify(codex)}], { stdio: ['pipe', 'pipe', 'inherit'] });
+            let wrapperInterrupted = false;
+            let childInterrupted = false;
+            const forward = () => {
+                if (wrapperInterrupted && childInterrupted) child.kill('SIGINT');
+            };
+            process.on('SIGINT', () => {
+                wrapperInterrupted = true;
+                forward();
+            });
+            createInterface({ input: child.stdout }).on('line', line => {
+                process.stdout.write(line + '\\n');
+                if (line === 'turn/interrupt') {
+                    childInterrupted = true;
+                    forward();
+                }
+            });
+            child.on('exit', code => { process.exitCode = code ?? 1; });
+        `;
+        const supervised = spawnSupervisedPluginProcess({
+            command: process.execPath,
+            args: ['-e', wrapper],
+            env: {},
+            sessionHolder: {
+                kind: 'spawn',
+                executablePath: holderExecutable!,
+                socketPath: createSessionHolderSocketPath(),
+                role: 'auxiliary',
+            },
+        });
+        try {
+            await once(supervised.child.stdout, 'data');
+            expect(await supervised.handle.interrupt?.()).toBe(true);
+            const result = await supervised.handle.wait();
+            expect(result.termination.observed).toEqual({ kind: 'exit', exitCode: 0 });
+            expect(Buffer.from(result.stdout).toString().trim().split('\n')).toEqual(['ready', 'turn/interrupt', 'answer']);
+            expect(await supervised.handle.interrupt?.()).toBe(false);
+        } finally {
+            await supervised.dispose();
+        }
+    });
+
     it.each([
         { endpoint: 'merged output', values: ['ab'], firstStderr: 'x', lastStderr: 'b', safeBytes: 'x' },
         { endpoint: 'each pipe', values: ['ab', 'cd', 'be'], firstStderr: 'cb', lastStderr: 'd', safeBytes: 'cd' },

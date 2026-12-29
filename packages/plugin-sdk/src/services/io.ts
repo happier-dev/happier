@@ -152,6 +152,8 @@ export type PluginProcessResult = Readonly<{
 }>;
 
 export interface PluginProcessHandle extends Disposable {
+    /** Sends Ctrl-C through this process's launch handle. Acknowledges the local request only. */
+    interrupt?(): Promise<boolean>;
     write(data: Uint8Array): Promise<void>;
     closeStdin(): Promise<void>;
     /** Root exit or spawn failure; inherited pipes may still be open. */
