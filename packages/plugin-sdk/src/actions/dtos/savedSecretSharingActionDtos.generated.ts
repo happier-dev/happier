@@ -63,6 +63,7 @@ export type SavedSecretSharingActionInputById = {
                             defaultPersistenceModeByTargetKey?: Record<PropertyKey, 'direct' | 'persisted'> | undefined;
                             approvalProfileId?: null | string | undefined;
                             capabilitySelection?: ActionDtoShape_a69f7a45739cc40b;
+                            settings?: Record<string, unknown> | undefined;
                             connectedAccounts?: ActionDtoShape_df6236743daa996d;
                             placement?: ActionDtoShape_b2a68d58005943f0;
                             description?: string | undefined;
