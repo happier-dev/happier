@@ -5,7 +5,7 @@ export {
 } from '@happier-dev/protocol/sessions/external/contentSearchMatch';
 import {
     deriveExternalSessionActivity as deriveAgentsExternalSessionActivity,
-} from '@happier-dev/agents';
+} from '@happier-dev/agents/runtime/surfaces';
 
 export {
     compareExternalSessionCandidatePrecedence,

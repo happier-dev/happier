@@ -41,7 +41,6 @@ import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/s
 import { buildSessionListServerQueryV1, SessionListUnavailableQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
 import { readSessionOrganizationBatchResponseV1, type SessionOrganizationBatchResponseV1 } from '@happier-dev/protocol/sessions/organization/batch';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ListSessionFollowSourcesResponseSchema, SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import type { FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { SessionManagerSetActionInputV1Schema, SessionManagerSetResultV1Schema } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
@@ -81,6 +80,7 @@ export async function applySessionOrganizationBatch(params: Readonly<{
 }>): Promise<SessionOrganizationBatchResponseV1 | ActionCredentialScopeDeniedFailureV1 | Readonly<{
   ok: false; errorCode: 'unsupported_action'; error: string;
 }>> {
+  const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
   const spec = getActionSpec(params.actionId);
   const { method, path, body } = bindHomeDomainHttpRequestV1({ transport: spec.serverTransport!, inputSchema: spec.inputSchema, input: params.input });
   const authorizationHeaders = params.resolveAuthorizationHeaders?.({ method, path, body })
