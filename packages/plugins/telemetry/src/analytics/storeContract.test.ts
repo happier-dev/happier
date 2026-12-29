@@ -35,7 +35,13 @@ const events: AnalyticsEventV1[] = [
     { id: 'future', at: now, name: 'excluded' },
 ];
 
-type StoreFixture = { store: AnalyticsStore; published: string[]; dispose(): Promise<void>; statelessDuplicateIngest?: boolean };
+type StoreFixture = {
+    store: AnalyticsStore;
+    published: string[];
+    seedVersionEvents(partition: string, events: readonly AnalyticsEventV1[]): Promise<void>;
+    dispose(): Promise<void>;
+    statelessDuplicateIngest?: boolean;
+};
 function storeContract(open: () => Promise<StoreFixture>) {
     let fixture: StoreFixture;
     let partition: string;
@@ -105,6 +111,91 @@ function storeContract(open: () => Promise<StoreFixture>) {
         expect(await store.queryTrend({ ...window(), bucketMs: minute })).toEqual({
             totalEvents: 2, uniqueActors: 2, buckets: [{ at: start, events: 2, uniqueActors: 2 }],
         });
+    });
+
+    it('attributes accepted events across midnight and sign-in once per test and excludes the exact cutoff', async () => {
+        const { store, seedVersionEvents } = fixture;
+        const midnight = Date.UTC(2026, 11, 2);
+        const first = midnight - 10;
+        const context = (testId: string, visitorId: string, version: string, outcome?: 'assigned' | 'shown' | 'couldnt_show', allocationRevision = 1) =>
+            ({ kind: 'test' as const, testId, visitorId, version, round: 1, allocationRevision, outcome });
+        const a = (outcome?: 'assigned' | 'shown' | 'couldnt_show') => context('checkout', 'v1', 'B', outcome);
+        const b = (outcome?: 'assigned' | 'shown' | 'couldnt_show') => context('upsell', 'v2', 'B', outcome);
+        const original = context('checkout', 'other', 'A', 'assigned');
+        const order = { id: 'order', at: first + 19, name: 'buy', actorId: 'signed-in',
+            properties: { amount: 12, paid: true }, versionContext: [a(), b()] };
+        await seedVersionEvents(partition, [
+            { id: 'assign', at: first, name: '$version', actorId: 'anonymous', versionContext: [a('assigned'), b('assigned')] },
+            { id: 'show', at: first + 1, name: '$version', actorId: 'anonymous', versionContext: [a('shown'), b('shown')] },
+            { id: 'other', at: first + 1, name: '$version', actorId: 'untouched', versionContext: [original] },
+            { id: 'order-before-assignment', at: first - 1, name: 'buy', properties: { amount: 400, paid: true }, versionContext: [a(), b()] },
+            order,
+            { ...order, id: 'at-cutoff', at: first + 20, properties: { amount: 500, paid: true } },
+            { ...order, id: 'wrong-scalar', properties: { amount: 200, paid: 1 } },
+            { ...order, id: 'new-revision', versionContext: [context('checkout', 'v1', 'B', undefined, 2)] },
+        ]);
+        await seedVersionEvents(partition, [order]);
+        await seedVersionEvents(other, [order]);
+        const input = {
+            partition, testId: 'checkout', round: 1, allocationRevision: 1,
+            enrollmentStartsAt: first - 2, enrollmentEndsAt: midnight, evidenceEndsAt: midnight + 50,
+            readAt: midnight + 50, state: 'running' as const, mode: 'concurrent' as const,
+            versions: [{ version: 'A', share: 5000, needed: 1 }, { version: 'B', share: 5000, needed: 1 }],
+            goal: { id: 'amount', kind: 'amount' as const, unit: 'EUR', direction: 'higher' as const, windowMs: 20,
+                valueProperty: 'amount', step: { event: 'buy', propertyFilter: { key: 'paid', value: true } } },
+            furtherGoals: [], limits: [], gaps: [],
+        };
+        const checkout = await store.queryVersionComparison(input);
+        expect(checkout.cohorts).toMatchObject([
+            { at: midnight - dayMs, versions: [{ version: 'A', assigned: 1, waiting: 0 }, { version: 'B', assigned: 1, waiting: 0 }] },
+        ]);
+        expect(checkout.versions).toMatchObject([
+            { version: 'A', assigned: 1, displayed: 0, unreported: 1 },
+            { version: 'B', assigned: 1, displayed: 1, unreported: 0 },
+        ]);
+        expect(checkout.goals[0]?.versions).toMatchObject([{ value: 0 }, { value: 12 }]);
+        const upsell = await store.queryVersionComparison({ ...input, testId: 'upsell' });
+        expect(upsell.goals[0]?.versions[1]).toMatchObject({ value: 12 });
+        const early = await store.queryVersionComparison({ ...input, readAt: midnight });
+        expect(early.cohorts[0]?.versions).toMatchObject([{ waiting: 1 }, { waiting: 1 }]);
+        expect(early.case).toBe('last-visitors');
+    });
+
+    it('keeps the better rate across many assignment days even with fewer orders', async () => {
+        const { store, seedVersionEvents } = fixture;
+        const days = 56;
+        const from = Date.UTC(2026, 11, 2) - days * dayMs;
+        const versions = [{ version: 'A', share: 5000, needed: 100 }, { version: 'B', share: 3000, needed: 100 },
+            { version: 'C', share: 2000, needed: 100 }];
+        const samples: AnalyticsEventV1[] = [];
+        for (let day = 0; day < days; day++) {
+            const at = from + day * dayMs;
+            for (const { version, share } of versions) {
+                for (let visit = 0; visit < share / 1000; visit++) {
+                    const visitorId = `${version}-${day}-${visit}`;
+                    const pin = { kind: 'test' as const, testId: 'purchase', round: 1, allocationRevision: 1, version, visitorId };
+                    samples.push(
+                        { id: `${visitorId}-assign`, at, name: '$version', versionContext: [{ ...pin, outcome: 'assigned' }] },
+                        { id: `${visitorId}-display`, at: at + 1, name: '$version', versionContext: [{ ...pin, outcome: 'shown' }] },
+                    );
+                    const bought = version === 'A' ? visit === 0 && day % 2 === 0
+                        : version === 'B' ? visit === 0 || (visit === 1 && day % 3 !== 0) : visit === 0 || day % 4 === 0;
+                    if (bought) samples.push({ id: `${visitorId}-buy`, at: at + 2, name: 'buy', versionContext: [pin] });
+                }
+            }
+        }
+        await seedVersionEvents(partition, samples);
+        const result = await store.queryVersionComparison({
+            partition, testId: 'purchase', round: 1, allocationRevision: 1, enrollmentStartsAt: from,
+            enrollmentEndsAt: from + days * dayMs, evidenceEndsAt: from + (days + 1) * dayMs,
+            readAt: from + (days + 1) * dayMs, state: 'running', mode: 'concurrent', versions,
+            goal: { id: 'orders', kind: 'rate', unit: 'share', direction: 'higher', step: { event: 'buy' }, windowMs: dayMs },
+            furtherGoals: [], limits: [], gaps: [],
+        });
+        expect(result).toMatchObject({ case: 'several-winners', keepVersion: 'C', qualifyingVersions: ['B', 'C'] });
+        expect(result.cohorts).toHaveLength(days);
+        expect(result.versions.map(({ assigned }) => assigned)).toEqual([280, 168, 112]);
+        expect(result.goals[0]?.versions.map(({ value }) => value)).toEqual([28 / 280, 93 / 168, 70 / 112]);
     });
 
     it('counts a retried idempotency-keyed HTTP batch once before any store compaction', async () => {
@@ -732,13 +823,47 @@ function storeContract(open: () => Promise<StoreFixture>) {
 }
 
 describe('SQLite AnalyticsStore contract', () => {
+    it('holds a final comparison when its enrollment began beyond the collector retention cutoff', async () => {
+        const fixture = await createCaptureSqliteWalFixture();
+        try {
+            for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
+            const store = createSqliteAnalyticsStore(fixture.db, () => {}, 30);
+            const readAt = Date.UTC(2026, 11, 29);
+            const enrollmentStartsAt = readAt - 31 * dayMs;
+            const result = await store.queryVersionComparison({
+                partition: 'shop', testId: 'purchase', round: 1, allocationRevision: 1, enrollmentStartsAt,
+                enrollmentEndsAt: readAt - dayMs, evidenceEndsAt: readAt, readAt, state: 'running', mode: 'concurrent',
+                versions: [{ version: 'A', share: 5000, needed: 100 }, { version: 'B', share: 5000, needed: 100 }],
+                goal: { id: 'orders', kind: 'rate', unit: 'share', direction: 'higher', step: { event: 'buy' }, windowMs: dayMs },
+                furtherGoals: [], limits: [], gaps: [],
+            });
+            expect(result).toMatchObject({ case: 'missing-evidence', keepVersion: null,
+                gaps: [{ reason: 'retention', since: enrollmentStartsAt, until: readAt - 30 * dayMs + 1 }] });
+            await store.close();
+        } finally {
+            await fixture.dispose();
+        }
+    });
+
     storeContract(async () => {
         const fixture = await createCaptureSqliteWalFixture();
         try {
             for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
             const published: string[] = [];
             const store = createSqliteAnalyticsStore(fixture.db, partition => published.push(partition));
-            return { store, published, async dispose() { await store.close(); await fixture.dispose(); } };
+            return {
+                store, published,
+                async seedVersionEvents(partition, events) {
+                    await fixture.db.transaction(async tx => {
+                        for (const event of events) {
+                            await tx.execute(`INSERT INTO analyticsEvents(partition,id,at,name,actorId,properties,versionContext)
+                                VALUES(?,?,?,?,?,?,?) ON CONFLICT(partition,id) DO NOTHING`, [partition, event.id, event.at,
+                                event.name, event.actorId ?? null, JSON.stringify(event.properties ?? {}), JSON.stringify(event.versionContext)]);
+                        }
+                    });
+                },
+                async dispose() { await store.close(); await fixture.dispose(); },
+            };
         } catch (error) {
             await fixture.dispose();
             throw error;
@@ -751,7 +876,24 @@ describe.skipIf(!liveUrl)('ClickHouse AnalyticsStore contract', () => {
     storeContract(async () => {
         const published: string[] = [];
         const store = await createClickHouseAnalyticsStore({ url: liveUrl!, publish: partition => published.push(partition) });
-        return { store, published, statelessDuplicateIngest: true, dispose: () => store.close() };
+        return {
+            store, published, statelessDuplicateIngest: true,
+            async seedVersionEvents(partition, events) {
+                await store.lastSampleAt(partition); // Initialize the actual analytics schema.
+                const rows = events.map(event => JSON.stringify({
+                    partition, id: event.id, at: event.at, name: event.name, actor_id: event.actorId ?? '',
+                    properties: Object.fromEntries(Object.entries(event.properties ?? {}).map(([k, v]) => [k, JSON.stringify(v)])),
+                    version_context: JSON.stringify(event.versionContext),
+                })).join('\n');
+                const query = `INSERT INTO analytics_events (partition,id,at,name,actor_id,properties,version_context)
+                    SELECT partition,id,fromUnixTimestamp64Milli(at),name,actor_id,properties,version_context
+                    FROM input('partition String,id String,at Int64,name String,actor_id String,properties Map(String,String),version_context String')
+                    FORMAT JSONEachRow\n${rows}`;
+                const response = await fetch(liveUrl!, { method: 'POST', body: query });
+                expect(response.ok, await response.text()).toBe(true);
+            },
+            dispose: () => store.close(),
+        };
     });
 
     it('deduplicates concurrent multi-replica ingests via ReplacingMergeTree + FINAL', async () => {
@@ -778,7 +920,7 @@ describe('ClickHouse HTTP transport', () => {
         const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => new Response());
         const store = createClickHouseAnalyticsStore({ url: 'http://example.test:8123', retentionDays: 30, fetch });
         await expect(store.lastSampleAt('p')).resolves.toBeNull();
-        expect(fetch.mock.calls[1]?.[1]?.body).toContain('MODIFY TTL toDateTime(at) + INTERVAL 30 DAY');
+        expect(fetch.mock.calls[2]?.[1]?.body).toContain('MODIFY TTL toDateTime(at) + INTERVAL 30 DAY');
     });
 
     it('refuses invalid retention before sending any DDL', async () => {
@@ -791,6 +933,7 @@ describe('ClickHouse HTTP transport', () => {
     it('uses ReplacingMergeTree(version) + FINAL with stateless inserts (no NOT IN race) and JSONEachRow bindings', async () => {
         const fetch = vi.fn<typeof globalThis.fetch>()
             .mockResolvedValueOnce(new Response())
+            .mockResolvedValueOnce(new Response()) // Extend the event table on existing stores.
             .mockResolvedValueOnce(new Response('', { headers: { 'X-ClickHouse-Summary': '{"written_rows":"1"}' } }))
             .mockResolvedValueOnce(new Response('{"bucket":0,"isTotal":1,"events":1,"actors":0}\n{"bucket":0,"isTotal":0,"events":1,"actors":0}\n'));
         const store = await createClickHouseAnalyticsStore({ url: 'http://example.test:8123/?database=analytics', fetch });
@@ -802,7 +945,7 @@ describe('ClickHouse HTTP transport', () => {
         const [, createReq] = fetch.mock.calls[0]!;
         expect(createReq?.body).toEqual(expect.stringContaining('ENGINE = ReplacingMergeTree(version)'));
         expect(createReq?.body).toEqual(expect.stringContaining('ORDER BY (partition, id)'));
-        const [insertUrl, insert] = fetch.mock.calls[1]!;
+        const [insertUrl, insert] = fetch.mock.calls[2]!;
         const insertQuery = new URL(String(insertUrl)).searchParams.get('query') ?? '';
         expect(insertQuery).toMatch(/^INSERT INTO analytics_events/);
         expect(insertQuery).not.toContain('NOT IN');
@@ -811,7 +954,7 @@ describe('ClickHouse HTTP transport', () => {
         const data = (insert!.body as FormData).get('incoming');
         expect(data).toBeInstanceOf(Blob);
         expect(JSON.parse(await (data as Blob).text())).toMatchObject({ partition: 'partition', id: 'id', at: 1, name: 'buy' });
-        const [queryUrl, query] = fetch.mock.calls[2]!;
+        const [queryUrl, query] = fetch.mock.calls[3]!;
         const params = new URL(String(queryUrl)).searchParams;
         expect(params.get('database')).toBe('analytics');
         expect(params.get('param_partition')).toBe('partition');
@@ -826,6 +969,7 @@ describe('ClickHouse HTTP transport', () => {
     it('surfaces network and HTTP 5xx failures with a stable code and allows another request', async () => {
         const fetch = vi.fn<typeof globalThis.fetch>()
             .mockResolvedValueOnce(new Response())
+            .mockResolvedValueOnce(new Response()) // Extend the event table on existing stores.
             .mockRejectedValueOnce(new TypeError('network failed'))
             .mockResolvedValueOnce(new Response('gateway unavailable', { status: 503 }))
             .mockResolvedValueOnce(new Response('bad request', { status: 400 }))
@@ -855,7 +999,7 @@ describe('ClickHouse HTTP transport', () => {
             const binding = url.searchParams.get('param_queryIds') ?? '';
             const queryIds = Array.from(binding.matchAll(/'([^']+)'/g), match => match[1]!);
             const sql = String(init?.body);
-            if (sql.startsWith('CREATE TABLE')) return new Response();
+            if (sql.startsWith('CREATE TABLE') || sql.startsWith('ALTER TABLE')) return new Response();
             if (sql.includes('system.processes')) {
                 requests.processes++;
                 return new Response(JSON.stringify({
@@ -885,6 +1029,7 @@ describe('ClickHouse HTTP transport', () => {
     it('encodes Array(String) and Array(Int64) HTTP parameters in ClickHouse quoted-array syntax', async () => {
         const fetch = vi.fn<typeof globalThis.fetch>()
             .mockResolvedValueOnce(new Response()) // CREATE TABLE
+            .mockResolvedValueOnce(new Response()) // ALTER TABLE
             .mockResolvedValueOnce(new Response('{"id":"evt-1"}\n')) // existingEventIds
             .mockResolvedValueOnce(new Response('{"observedAt":10,"runningIds":["q-1"]}\n')) // system.processes
             .mockResolvedValueOnce(new Response('{"query_id":"q-1"}\n{"query_id":"q\'2\\\\3"}\n')) // system.query_log
@@ -901,18 +1046,18 @@ describe('ClickHouse HTTP transport', () => {
 
         await store.queryRetention({ partition: 'p', since: 0, until: 86_400_000 * 8, dayOffsets: [0, 1, 7] });
 
-        const existingParams = new URL(String(fetch.mock.calls[1]![0])).searchParams;
+        const existingParams = new URL(String(fetch.mock.calls[2]![0])).searchParams;
         expect(existingParams.get('param_ids')).toBe(
             "['evt-1','o\\'brien','a\\\\b','c\\\\\\'d','e\\nf\\tg\\rh\\0i','quote\"ok']",
         );
 
-        const processesParams = new URL(String(fetch.mock.calls[2]![0])).searchParams;
+        const processesParams = new URL(String(fetch.mock.calls[3]![0])).searchParams;
         expect(processesParams.get('param_queryIds')).toBe("['q-1','q\\'2\\\\3']");
 
-        const queryLogParams = new URL(String(fetch.mock.calls[3]![0])).searchParams;
+        const queryLogParams = new URL(String(fetch.mock.calls[4]![0])).searchParams;
         expect(queryLogParams.get('param_queryIds')).toBe("['q-1','q\\'2\\\\3']");
 
-        const retentionParams = new URL(String(fetch.mock.calls[4]![0])).searchParams;
+        const retentionParams = new URL(String(fetch.mock.calls[5]![0])).searchParams;
         expect(retentionParams.get('param_dayOffsets')).toBe('[0,1,7]');
     });
 });

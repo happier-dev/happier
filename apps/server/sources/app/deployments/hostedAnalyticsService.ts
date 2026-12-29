@@ -847,6 +847,8 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
                     if (result.deleted > 0) publishCommittedChange(environmentId);
                     return result;
                 });
+                case 'versionComparison': return await run(schemas.versionComparison.input, input =>
+                    clickhouse.queryVersionComparison({ ...input, readAt: Date.now(), signal }));
                 case 'funnel': return await runWithSnapshot(
                     HostedAnalyticsFunnelReadInputV1Schema,
                     async (tx, input, loaded) => {

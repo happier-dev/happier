@@ -2,6 +2,7 @@ import type { AnalyticsBreakdownDimensionV1, AnalyticsEventV1, AnalyticsFilterV1
     TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
 import type { AnalyticsVisitMetrics } from './visits.js';
 import type { BotTrafficQuery, BotTrafficRow } from './botTraffic.js';
+import type { VersionComparisonQuery, VersionComparisonResultV1 } from './versionComparison.js';
 import type { WebVitalsQuery, WebVitalsRow } from './webVitals.js';
 
 export type { AnalyticsEventV1, AnalyticsFilterV1, AnalyticsFunnelStepV1 };
@@ -62,6 +63,7 @@ export interface AnalyticsStore {
         Partial<Record<OverviewBreakdownKind, Result<'breakdown'>>>
     >;
     queryRetention(input: AnalyticsWindow & { dayOffsets?: readonly number[] }): Promise<Result<'retention'>>;
+    queryVersionComparison(input: VersionComparisonQuery): Promise<VersionComparisonResultV1>;
     queryFunnel(input: AnalyticsWindow & { steps: readonly AnalyticsFunnelStepV1[]; bucketMs?: number }): Promise<
         Pick<Result<'funnelRead'>, 'steps'> & {
             medianSecondsToConvert: number | null;

@@ -1,0 +1,239 @@
+import type { VersionComparisonInputV1, VersionComparisonResultV1 } from '@happier-dev/database-protocol';
+
+export type { VersionComparisonInputV1, VersionComparisonResultV1 };
+export type VersionComparisonQuery = VersionComparisonInputV1 & { partition: string; readAt: number; signal?: AbortSignal };
+export type VersionMeasure = VersionComparisonInputV1['goal'];
+
+type Range = { lower: number; upper: number };
+export type VisitorMoments = { n: number; sum: number; squares: number; missing: number };
+export type VersionCohortRow = {
+    at: number; version: string; assigned: number; displayed: number; couldntShow: number; waiting: number;
+    measures: VisitorMoments[];
+};
+
+export const versionCohortDayMs = 86_400_000;
+const alpha = 0.05;
+
+export function comparisonMeasures(input: VersionComparisonInputV1): readonly VersionMeasure[] {
+    return [input.goal, ...input.furtherGoals, ...input.limits.map(({ measure }) => measure)];
+}
+
+export function withRetentionGap(input: VersionComparisonQuery, cutoffExclusive: number): VersionComparisonQuery {
+    if (cutoffExclusive <= input.enrollmentStartsAt) return input;
+    return {
+        ...input,
+        gaps: [...input.gaps, { reason: 'retention', since: input.enrollmentStartsAt, until: cutoffExclusive }],
+    };
+}
+
+export function evidenceThrough(input: VersionComparisonQuery): number {
+    return Math.min(input.evidenceEndsAt, input.readAt);
+}
+
+// Rational approximation of the standard normal lower-tail quantile (Abramowitz & Stegun 26.2.23).
+function normalUpperQuantile(tail: number): number {
+    const t = Math.sqrt(-2 * Math.log(tail));
+    return t - (2.515517 + t * (0.802853 + t * 0.010328))
+        / (1 + t * (1.432788 + t * (0.189269 + t * 0.001308)));
+}
+
+function wilson(rate: number, n: number, z: number): Range {
+    const correction = z * z / n;
+    const center = rate + correction / 2;
+    const radius = z * Math.sqrt((rate * (1 - rate) + correction / 4) / n);
+    return { lower: Math.max(0, (center - radius) / (1 + correction)), upper: Math.min(1, (center + radius) / (1 + correction)) };
+}
+
+// Approximate sampling error of a mean across independent visitors. Large samples are specified at Start.
+function standardError({ n, sum, squares }: VisitorMoments): number | null {
+    if (n < 2) return null;
+    return Math.sqrt(Math.max(0, squares - (sum / n) * sum) / (n * (n - 1)));
+}
+
+function estimate(sample: VisitorMoments, rate: boolean, z: number) {
+    const { n, sum, missing } = sample;
+    const value = n && !missing && Number.isFinite(sum) ? sum / n : null;
+    const error = value === null || rate ? null : standardError(sample);
+    const range = value === null ? null : rate ? wilson(value, n, z)
+        : error !== null && Number.isFinite(error) && error > 0
+            ? { lower: value - z * error, upper: value + z * error } : null;
+    return { n, value, range, error };
+}
+
+function contrast(challenger: ReturnType<typeof estimate>, original: ReturnType<typeof estimate>, rate: boolean, z: number) {
+    const { value: b, range: boundsB } = challenger;
+    const { value: a, range: boundsA } = original;
+    if (b === null || a === null) return { difference: null, range: null };
+    const difference = b - a;
+    if (rate && boundsA && boundsB) {
+        // Newcombe method 10 combines the opposite Wilson bounds in quadrature.
+        return { difference, range: {
+            lower: difference - Math.hypot(b - boundsB.lower, boundsA.upper - a),
+            upper: difference + Math.hypot(boundsB.upper - b, a - boundsA.lower),
+        } };
+    }
+    const error = challenger.error === null || original.error === null ? 0 : Math.hypot(challenger.error, original.error);
+    return { difference, range: Number.isFinite(error) && error > 0
+        ? { lower: difference - z * error, upper: difference + z * error } : null };
+}
+
+function logFactorial(n: number): number {
+    if (n < 16) {
+        let sum = 0;
+        for (let k = 2; k <= n; k++) sum += Math.log(k);
+        return sum;
+    }
+    // Stirling series through 1/n^5, used only to compare an observed probability to the mode.
+    return (n + 0.5) * Math.log(n) - n + Math.log(2 * Math.PI) / 2
+        + (1 / 12 - (1 / 360 - 1 / (1260 * n * n)) / (n * n)) / n;
+}
+
+function exactBinomialPValue(observed: number, n: number, share: number): number {
+    if (!n) return 1;
+    const mode = Math.min(n, Math.floor((n + 1) * share));
+    const odds = share / (1 - share);
+    const threshold = Math.exp(logFactorial(mode) + logFactorial(n - mode)
+        - logFactorial(observed) - logFactorial(n - observed) + (observed - mode) * Math.log(odds)) * (1 + 1e-7);
+    if (threshold >= 1) return 1;
+    // Sum probability mass no greater than the observed mass. Weights relative to the mode avoid underflow at the start.
+    let all = 1;
+    let tail = 0;
+    for (const direction of [-1, 1]) {
+        let weight = 1;
+        for (let k = mode; direction < 0 ? k > 0 : k < n; k += direction) {
+            weight *= direction < 0 ? k / ((n - k + 1) * odds) : ((n - k) * odds) / (k + 1);
+            if (!weight) break;
+            all += weight;
+            if (weight <= threshold) tail += weight;
+        }
+    }
+    return tail / all;
+}
+
+const blank = (): VisitorMoments => ({ n: 0, sum: 0, squares: 0, missing: 0 });
+
+export function compareVersions(input: VersionComparisonQuery, rows: readonly VersionCohortRow[]): VersionComparisonResultV1 {
+    const measures = comparisonMeasures(input);
+    function counts(version: string) {
+        return { version, assigned: 0, displayed: 0, couldntShow: 0, unreported: 0 };
+    }
+    const byVersion = new Map(input.versions.map(({ version }) => [
+        version, { counts: counts(version), measures: measures.map(blank) },
+    ]));
+    const cohorts = new Map<number, VersionComparisonResultV1['cohorts'][number]['versions']>();
+    for (const row of rows) {
+        const version = byVersion.get(row.version);
+        if (!version) continue;
+        const unreported = row.assigned - row.displayed - row.couldntShow;
+        version.counts.assigned += row.assigned;
+        version.counts.displayed += row.displayed;
+        version.counts.couldntShow += row.couldntShow;
+        version.counts.unreported += unreported;
+        row.measures.forEach((sample, index) => {
+            const total = version.measures[index]!;
+            total.n += sample.n;
+            total.sum += sample.sum;
+            total.squares += sample.squares;
+            total.missing += sample.missing;
+        });
+        let cohort = cohorts.get(row.at);
+        if (!cohort) {
+            cohort = input.versions.map(({ version }) => ({ ...counts(version), waiting: 0, goal: null }));
+            cohorts.set(row.at, cohort);
+        }
+        const target = cohort.find(({ version }) => version === row.version)!;
+        const main = row.measures[0]!;
+        Object.assign(target, { assigned: row.assigned, displayed: row.displayed, couldntShow: row.couldntShow,
+            unreported, waiting: row.waiting, goal: main.n && !main.missing && Number.isFinite(main.sum) ? main.sum / main.n : null });
+    }
+    const versions = [...byVersion.values()].map(({ counts }) => counts);
+    const total = versions.reduce((sum, { assigned }) => sum + assigned, 0);
+    const arrivalVersions = input.versions.length === 2 ? input.versions.slice(0, 1) : input.versions;
+    const arrival = arrivalVersions.map(({ version, share }) => ({
+        version, threshold: alpha / arrivalVersions.length,
+        pValue: exactBinomialPValue(byVersion.get(version)!.counts.assigned, total, share / 10_000),
+    }));
+    const z = normalUpperQuantile(alpha / (versions.length - 1));
+    const displayEstimates = versions.map(({ displayed, assigned }) =>
+        estimate({ n: assigned, sum: displayed, squares: displayed, missing: 0 }, true, z));
+    const display = versions.slice(1).map(({ version }, i) => ({
+        version, ...contrast(displayEstimates[i + 1]!, displayEstimates[0]!, true, z),
+    }));
+    const readings = measures.map(({ id, unit, kind, direction }, index) => {
+        const rate = kind === 'rate';
+        const samples = [...byVersion.values()].map(({ measures }) => estimate(measures[index]!, rate, z));
+        return { id, unit, direction, versions: samples.map(({ n, value, range }, i) => ({ version: versions[i]!.version, n, value, range })),
+            contrasts: input.mode === 'sequential' ? [] : versions.slice(1).map(({ version }, i) => (
+                { version, ...contrast(samples[i + 1]!, samples[0]!, rate, z) }
+            )) };
+    });
+    const goals = readings.slice(0, 1 + input.furtherGoals.length).map((reading, index) => ({
+        ...reading, purpose: index === 0 ? 'main' as const : 'exploratory' as const,
+    }));
+    const limits = input.limits.map(({ permittedWorsening }, index) => {
+        const reading = readings[index + goals.length]!;
+        const higherIsBetter = reading.direction === 'higher';
+        return { ...reading, permittedWorsening, contrasts: reading.contrasts.map(item => {
+            const best = item.range && (higherIsBetter ? -item.range.upper : item.range.lower);
+            const worst = item.range && (higherIsBetter ? -item.range.lower : item.range.upper);
+            const judgment = worst !== null && worst <= permittedWorsening ? 'within' as const
+                : best !== null && best > permittedWorsening ? 'worse' as const : 'uncertain' as const;
+            return { ...item, judgment };
+        }) };
+    });
+    const gaps = input.gaps.filter(gap => gap.since < evidenceThrough(input) && (gap.until ?? Infinity) > input.enrollmentStartsAt);
+    const [main] = goals;
+    const higherIsBetter = main!.direction === 'higher';
+    const improved = main!.contrasts.filter(({ range }) => range && (higherIsBetter ? range.lower > 0 : range.upper < 0));
+    const qualified = improved.filter(({ version }) => limits.every(limit =>
+        limit.contrasts.find(contrast => contrast.version === version)?.judgment === 'within'));
+    const direction = higherIsBetter ? 1 : -1;
+    let best = qualified[0]?.version ?? null;
+    for (const { version } of qualified.slice(1)) {
+        const value = main!.versions.find(estimate => estimate.version === version)!.value!;
+        const bestValue = main!.versions.find(estimate => estimate.version === best)!.value!;
+        if (direction * value > direction * bestValue) best = version;
+    }
+    const limitExceeded = improved.some(({ version }) => limits.some(limit =>
+        limit.contrasts.find(contrast => contrast.version === version)?.judgment === 'worse'));
+    const missing = versions.some(({ assigned }, i) => assigned > 0 && main!.versions[i]!.value === null);
+    const resultCase = input.state === 'stopped' ? 'stopped'
+        : input.mode === 'sequential' ? 'in-order'
+        : input.readAt < input.enrollmentEndsAt ? 'collecting'
+        : input.readAt < input.evidenceEndsAt ? 'last-visitors'
+        : gaps.length || missing ? 'missing-evidence'
+        : arrival.some(({ pValue, threshold }) => pValue < threshold) ? 'uneven'
+        : input.versions.some(({ version, needed }) => byVersion.get(version)!.counts.assigned < needed) ? 'too-few'
+        : display.some(({ range }) => range && range.upper < 0)
+            || versions.some(({ displayed }) => displayed === 0) ? 'display-gap'
+        : qualified.length ? qualified.length === 1 ? 'one-winner' : 'several-winners'
+        : limitExceeded ? 'limit-exceeded'
+        : improved.length ? 'limit-uncertain' : 'too-close';
+    const longestWindowMs = Math.max(...measures.map(({ windowMs }) => windowMs));
+    const won = resultCase === 'one-winner' || resultCase === 'several-winners';
+    return {
+        testId: input.testId, round: input.round, allocationRevision: input.allocationRevision, readAt: input.readAt,
+        case: resultCase, keepVersion: won ? best : null, qualifyingVersions: won ? qualified.map(({ version }) => version) : [],
+        gaps, versions, arrival, display: input.mode === 'sequential' ? [] : display, goals, limits,
+        cohorts: [...cohorts.entries()].sort(([a], [b]) => a - b).map(([at, versions]) => ({
+            at, evidence: gaps.some(gap => gap.since < at + versionCohortDayMs + longestWindowMs
+                && (gap.until ?? Infinity) > at) ? 'unavailable' : 'known', versions,
+        })),
+    };
+}
+
+export function planRateComparison(input: {
+    baselineRate: number; challengerRate: number; shares: readonly number[]; eligiblePerWeek: number; participation: number;
+}) {
+    const { baselineRate: p, challengerRate: q, shares, eligiblePerWeek, participation } = input;
+    const baselineShare = shares[0]!;
+    const critical = normalUpperQuantile(alpha / (shares.length - 1));
+    const power = normalUpperQuantile(0.20);
+    const requiredTotal = Math.ceil(Math.max(...shares.slice(1).map(share => {
+        const pooled = (p * baselineShare + q * share) / (baselineShare + share);
+        const nullDeviation = Math.sqrt(pooled * (1 - pooled) * (1 / baselineShare + 1 / share));
+        const alternateDeviation = Math.sqrt(p * (1 - p) / baselineShare + q * (1 - q) / share);
+        return ((critical * nullDeviation + power * alternateDeviation) / Math.abs(p - q)) ** 2;
+    })));
+    return { needed: shares.map(share => Math.ceil(share * requiredTotal)), enrollmentWeeks: requiredTotal / (eligiblePerWeek * participation) };
+}

@@ -6,6 +6,7 @@ import {
     TELEMETRY_EVENTS_TREND_ACTION_ID_V1,
     TELEMETRY_EVENTS_WEB_VITALS_ACTION_ID_V1,
     TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
+    TELEMETRY_VERSION_COMPARISON_READ_ACTION_ID_V1,
 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import {
     DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 as hostedAnalytics,
@@ -34,13 +35,14 @@ export const productAnalyticsCollectorActions = {
     referralChannels: parseQualifiedPluginActionId(TELEMETRY_EVENTS_REFERRAL_CHANNELS_ACTION_ID_V1)!,
     trend: parseQualifiedPluginActionId(TELEMETRY_EVENTS_TREND_ACTION_ID_V1)!,
     webVitals: parseQualifiedPluginActionId(TELEMETRY_EVENTS_WEB_VITALS_ACTION_ID_V1)!,
+    versionComparison: parseQualifiedPluginActionId(TELEMETRY_VERSION_COMPARISON_READ_ACTION_ID_V1)!,
     funnel: parseQualifiedPluginActionId(TELEMETRY_FUNNEL_READ_ACTION_ID_V1)!,
 };
 
 type DaemonHost = Pick<ActionsService, 'execute'>;
 type UiHost = Pick<PluginUiHostApi, 'executeAction'>;
 type AccountQuery = Extract<PluginActionInputById[typeof hostedAnalytics], { operation: 'referralChannels' | 'webVitals' | 'trend' }>;
-type Query = AccountQuery | Extract<PluginActionInputById[typeof hostedAnalytics], { operation: 'botTraffic' }>;
+type Query = AccountQuery | Extract<PluginActionInputById[typeof hostedAnalytics], { operation: 'botTraffic' | 'versionComparison' }>;
 type EnvironmentAddress = Pick<PluginActionInputById[typeof getEnvironment], 'serverId' | 'environmentId'>;
 type CollectorRouting = Readonly<{
     localMachineId?: string;

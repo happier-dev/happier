@@ -2188,6 +2188,34 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(result.json()).toMatchObject({ ok: true, result: { definition: { revision: 1 }, funnels: [funnel] } });
     });
 
+    it('admits a visitor comparison through hosted Environment Analytics for people and agents', async () => {
+        await start();
+        const f = await fixture();
+        const stranger = await fixture();
+        const automation = await createAccountTokenForTests(f.ownerId, { kind: 'terminal', authority: 'account_automation' });
+        const now = Date.now();
+        const read = (token: string) => app.inject({
+            method: 'POST', url: '/v1/hosted/analytics/query', headers: { authorization: `Bearer ${token}` },
+            payload: { operation: 'versionComparison', input: {
+                serverId, environmentId: f.environmentId, testId: 'purchase', round: 1, allocationRevision: 1,
+                enrollmentStartsAt: now - 60_000, enrollmentEndsAt: now - 30_000, evidenceEndsAt: now,
+                state: 'running', mode: 'concurrent', versions: [
+                    { version: 'A', share: 5000, needed: 100 }, { version: 'B', share: 5000, needed: 100 },
+                ],
+                goal: { id: 'orders', kind: 'rate', direction: 'higher', unit: 'share', step: { event: 'purchase' }, windowMs: 30_000 },
+                furtherGoals: [], limits: [], gaps: [],
+            } },
+        });
+        for (const token of [f.token, automation]) {
+            const response = await read(token);
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({
+                ok: true, result: { testId: 'purchase', case: 'too-few', keepVersion: null },
+            });
+        }
+        expect((await read(stranger.token)).statusCode).toBe(404);
+    });
+
     it('runs a funnel with caller-supplied steps without opening private Environment content', async () => {
         await start();
         const f = await fixture();

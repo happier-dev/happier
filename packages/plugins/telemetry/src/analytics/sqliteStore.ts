@@ -10,6 +10,8 @@ import { liveActivePageLimit, projectAnalyticsExport, type AnalyticsExportEvent,
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
 import { discoveredReferralPostLimit, pageview, projectReferralAttribution, projectReferralChannels, referralAttributionSql, referralChannelSql, resolveReferralPostWindows,
     type ReferralAttributionRow, type ReferralChannelRow } from './attribution.js';
+import { compareVersions, evidenceThrough, withRetentionGap } from './versionComparison.js';
+import { comparisonQuery, versionCohortDayMs } from './versionComparisonQuery.js';
 import { botTrafficDayMs, botTrafficPageSize, botVisitEvent, productEventPredicate, projectBotTrafficPage, type BotTrafficRow } from './botTraffic.js';
 import { selectWebVitalSamples, webVitalEvent, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
 import { projectVisits, visitMetricsSql, visitPageviewWindow, type AnalyticsVisitMetrics } from './visits.js';
@@ -26,6 +28,8 @@ export const analyticsDatabaseDefinition = {
         await tx.execute('CREATE INDEX analyticsEventsNameTime ON analyticsEvents (partition, name, at)');
         await tx.execute('CREATE INDEX analyticsEventsActorTime ON analyticsEvents (partition, actorId, at) WHERE actorId IS NOT NULL');
         await tx.execute('CREATE INDEX analyticsEventsRetention ON analyticsEvents (at)');
+    } }, { version: 2, id: 'analytics-version-context', async up(tx: DaemonDatabaseMigrationTransaction) {
+        await tx.execute('ALTER TABLE analyticsEvents ADD COLUMN versionContext TEXT');
     } }],
     incumbentQueryFixture: { id: 'analytics-readable', async run(tx: DaemonDatabaseMigrationReadTransaction) {
         await tx.query('SELECT partition, id, at FROM analyticsEvents LIMIT 1');
@@ -76,6 +80,17 @@ function selection(input: AnalyticsWindow & { event?: string }, audience: 'produ
     return { where: clauses.join(' AND '), params };
 }
 
+function matchesStep(rule: string) {
+    return `name = ${rule} ->> 'event' AND (
+        ${rule} -> 'propertyFilter' IS NULL
+        OR (${rule} ->> '$.propertyFilter.key' = 'path' AND path = ${rule} ->> '$.propertyFilter.value')
+        OR EXISTS (
+            SELECT 1 FROM json_each(properties) p WHERE p.key = ${rule} ->> '$.propertyFilter.key'
+            AND p.type = json_type(${rule}, '$.propertyFilter.value') AND p.value = ${rule} ->> '$.propertyFilter.value'
+        )
+    )`;
+}
+
 type Counts = { events: number; actors: number };
 const counts = 'COUNT(*) AS events, COUNT(DISTINCT actorId) AS actors';
 const distinctActors = (actors: number) => actors || null;
@@ -104,7 +119,11 @@ function bucketExpression(timestamp: string, bucketMs: number) {
     return `CAST((${timestamp} - (${epoch})) / ? AS INTEGER) * ? + (${epoch})`;
 }
 
-export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (partition: string) => void): AnalyticsStore {
+export function createSqliteAnalyticsStore(
+    database: DaemonDatabase,
+    publish: (partition: string) => void,
+    retentionDays?: number,
+): AnalyticsStore {
     async function queryVisits(input: Parameters<AnalyticsStore['queryVisits']>[0]) {
         const buckets = await readTimeBucketPages(input, since => {
             const { where, params } = selection({ ...visitPageviewWindow({ ...input, since }), event: pageview });
@@ -318,6 +337,55 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
             return projectRetention(rows, dayOffsets, lastDay);
         },
         queryVisits,
+        async queryVersionComparison(input) {
+            input.signal?.throwIfAborted();
+            if (retentionDays !== undefined) {
+                input = withRetentionGap(input, input.readAt - retentionDays * versionCohortDayMs + 1);
+            }
+            const through = evidenceThrough(input);
+            if (through <= input.enrollmentStartsAt) return compareVersions(input, []);
+            const { where, params } = selection({ partition: input.partition, since: input.enrollmentStartsAt, until: through });
+            const bind = (value: DaemonDatabaseValue) => {
+                params.push(value);
+                return `?${params.length}`;
+            };
+            const query = comparisonQuery(input, {
+                scope: `SELECT events.name, events.path, events.properties, events.id AS eventId, events.at AS sampleAt,
+                    ctx.value ->> 'visitorId' AS visitorId, ctx.value ->> 'version' AS contextVersion,
+                    ctx.value ->> 'outcome' AS outcome
+                    FROM (SELECT * FROM analyticsEvents WHERE ${where} AND versionContext IS NOT NULL) AS events
+                    CROSS JOIN json_each(events.versionContext) AS ctx
+                    WHERE ctx.value ->> 'testId' = ${bind(input.testId)}
+                        AND ctx.value ->> 'round' = ${bind(input.round)}
+                        AND ctx.value ->> 'allocationRevision' = ${bind(input.allocationRevision)}`,
+                bind,
+                day: timestamp => `(${timestamp} / ${versionCohortDayMs}) * ${versionCohortDayMs}`,
+                matches: step => matchesStep(bind(JSON.stringify(step))),
+                numericProperty: key => `(SELECT p.value FROM json_each(properties) p
+                    WHERE p.key = ${bind(key)} AND p.type IN ('real', 'integer'))`,
+            });
+            type CohortPageRow = Parameters<typeof query.project>[0][number] & { hasOlder: 0 | 1 };
+            const order = 'at, version';
+            const cohortPageSql = `${query.grouped}, candidates AS (
+                SELECT * FROM grouped WHERE (? IS NULL OR (at, version) > (?, ?))
+                ORDER BY ${order} LIMIT ?
+            ) ${sizedCapturePage(query.fields, '?', order)}`;
+            const cohorts = await database.transaction(async tx => {
+                const snapshot: ReturnType<typeof query.project> = [];
+                let cursor: CohortPageRow | undefined;
+                for (;;) {
+                    // The attribution window and transaction snapshot stay fixed across output pages.
+                    const rows: readonly CohortPageRow[] = await tx.query<CohortPageRow>(cohortPageSql, [
+                        ...params, cursor?.at ?? null, cursor?.at ?? null, cursor?.version ?? null,
+                        limits.maximumResultRows + 1, limits.maximumResultRows, limits.maximumResultBytes,
+                    ], { signal: input.signal });
+                    snapshot.push(...query.project(rows));
+                    if (!rows[0]?.hasOlder) return snapshot;
+                    cursor = rows.at(-1)!;
+                }
+            }, { signal: input.signal });
+            return compareVersions(input, cohorts);
+        },
         async queryFunnel(input) {
             if (input.steps.length === 0) return { steps: [], medianSecondsToConvert: null };
             const { where, params } = selection(input);
@@ -332,13 +400,7 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
                 events AS MATERIALIZED (SELECT rowid, actorId, at, name, path, properties, ${bucket} AS bucket FROM analyticsEvents
                     WHERE ${where} AND actorId IS NOT NULL AND name IN (SELECT rule ->> 'event' FROM steps)),
                 matches AS MATERIALIZED (
-                    SELECT events.*, step FROM events JOIN steps ON name = rule ->> 'event'
-                    WHERE rule -> 'propertyFilter' IS NULL
-                        OR (rule ->> '$.propertyFilter.key' = 'path' AND path = rule ->> '$.propertyFilter.value')
-                        OR EXISTS (
-                            SELECT 1 FROM json_each(properties) p WHERE p.key = rule ->> '$.propertyFilter.key'
-                            AND p.type = json_type(rule, '$.propertyFilter.value') AND p.value = rule ->> '$.propertyFilter.value'
-                        )
+                    SELECT events.*, step FROM events JOIN steps ON ${matchesStep('rule')}
                 ),
                 origins AS (SELECT *, ROW_NUMBER() OVER (PARTITION BY actorId, bucket ORDER BY at, rowid) AS position
                     FROM matches WHERE step = 0),

@@ -1,7 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '../plugins/data/daemonDatabaseLimitsV1.js';
-import { DeploymentTelemetryFunnelStepsV1Schema, DeploymentTelemetryFunnelV1Schema, DeploymentTelemetryNamedFunnelV1Schema } from './deploymentTelemetryV1.js';
+import { DeploymentTelemetryFunnelStepV1Schema, DeploymentTelemetryFunnelStepsV1Schema, DeploymentTelemetryFunnelV1Schema, DeploymentTelemetryNamedFunnelV1Schema } from './deploymentTelemetryV1.js';
 
 export { hasUniqueDeploymentTelemetryFunnelIdsV1, resolveDeploymentTelemetryFunnelsV1 } from './deploymentTelemetryV1.js';
 
@@ -35,9 +35,20 @@ const ingestProperties = z.record(z.string().check(z.maxLength(ANALYTICS_INGEST_
     z.string().check(z.maxLength(ANALYTICS_INGEST_LIMITS_V1.propertyStringLength)), z.number(), z.boolean(),
 ])).check(z.refine(value => Object.keys(value).length <= ANALYTICS_INGEST_LIMITS_V1.propertyCount));
 
+const analyticsVersionOutcome = z.enum(['assigned', 'shown', 'couldnt_show']);
+const analyticsVersionContext = z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('test'), testId: text, round: integer, allocationRevision: integer,
+        version: text, visitorId: text, outcome: z.optional(analyticsVersionOutcome) }),
+    z.strictObject({ kind: z.literal('flag'), key: text, version: text, revision: integer }),
+]);
+const versionContext = z.optional(z.array(analyticsVersionContext).check(z.refine(entries => {
+    const keys = entries.map(entry => entry.kind === 'test' ? `test:${entry.testId}` : `flag:${entry.key}`);
+    return new Set(keys).size === keys.length;
+})));
+
 const AnalyticsIngestEventV1Schema = z.strictObject({
     id: z.optional(text), at: z.optional(integer), name: boundedText(128),
-    path: z.nullish(boundedPath), referrer: z.nullish(boundedPath), actorId: z.nullish(boundedText(128)),
+    path: z.nullish(boundedPath), referrer: z.nullish(boundedPath), actorId: z.nullish(boundedText(128)), versionContext,
     utm_source: z.nullish(z.string()), utm_medium: z.nullish(z.string()), utm_campaign: z.nullish(z.string()),
     serviceName: z.nullish(boundedText(128)), serviceVersion: z.nullish(boundedText(128)), properties: z.optional(ingestProperties),
 });
@@ -182,6 +193,61 @@ const funnelReadResultFields = {
 };
 const funnelReadResult = z.strictObject(funnelReadResultFields);
 
+const measure = {
+    id: text, unit: text, direction: z.enum(['higher', 'lower']), windowMs: positive, step: DeploymentTelemetryFunnelStepV1Schema,
+};
+const versionMeasure = z.discriminatedUnion('kind', [
+    z.strictObject({ ...measure, kind: z.literal('rate'), minimumEvents: z.optional(positive) }),
+    z.strictObject({ ...measure, kind: z.literal('frequency') }),
+    z.strictObject({ ...measure, kind: z.literal('amount'), valueProperty: text }),
+    z.strictObject({ ...measure, kind: z.literal('latency'), direction: z.literal('lower'), valueProperty: text,
+        summary: z.enum(['mean', 'minimum', 'maximum']) }),
+]);
+const versionGap = z.strictObject({
+    reason: z.enum(['retention', 'monthly-allowance', 'collector-away', 'rollback', 'move', 'answer-refused']),
+    since: integer, until: z.optional(integer),
+});
+const versionComparisonFields = {
+    testId: text, round: integer, allocationRevision: integer,
+    enrollmentStartsAt: integer, enrollmentEndsAt: integer, evidenceEndsAt: integer,
+    state: z.enum(['running', 'stopped']), mode: z.enum(['concurrent', 'sequential']),
+    versions: z.array(z.strictObject({ version: text, share: positive, needed: positive })).check(z.minLength(2)),
+    goal: versionMeasure, furtherGoals: z.array(versionMeasure),
+    limits: z.array(z.strictObject({ measure: versionMeasure, permittedWorsening: z.number().check(z.nonnegative()) })),
+    gaps: z.array(versionGap),
+};
+const versionComparisonInput = z.strictObject({ ...address, ...versionComparisonFields }).check(z.refine(input => {
+    const ids = [input.goal.id, ...input.furtherGoals.map(goal => goal.id), ...input.limits.map(limit => limit.measure.id)];
+    return input.enrollmentStartsAt < input.enrollmentEndsAt && input.enrollmentEndsAt <= input.evidenceEndsAt
+        && new Set(input.versions.map(version => version.version)).size === input.versions.length
+        && input.versions.reduce((sum, version) => sum + version.share, 0) === 10_000
+        && new Set(ids).size === ids.length;
+}));
+export const AnalyticsVersionComparisonInputV1Schema = projectZodProtocolSchema(versionComparisonInput);
+const versionCounts = { version: text, assigned: integer, displayed: integer, couldntShow: integer, unreported: integer };
+const rangeEstimate = z.nullable(z.strictObject({ lower: z.number(), upper: z.number() }));
+const estimate = { version: text, n: integer, value: z.nullable(z.number()), range: rangeEstimate };
+const contrast = { version: text, difference: z.nullable(z.number()), range: rangeEstimate };
+const measureResult = {
+    id: text, unit: text, direction: measure.direction, versions: z.array(z.strictObject(estimate)),
+};
+export const AnalyticsVersionComparisonResultV1Schema = projectZodProtocolSchema(z.strictObject({
+    testId: text, round: integer, allocationRevision: integer, readAt: integer,
+    case: z.enum(['collecting', 'last-visitors', 'one-winner', 'several-winners', 'too-close', 'too-few',
+        'limit-uncertain', 'limit-exceeded', 'stopped', 'uneven', 'display-gap', 'missing-evidence', 'in-order']),
+    keepVersion: z.nullable(text), qualifyingVersions: z.array(text), gaps: z.array(versionGap),
+    versions: z.array(z.strictObject(versionCounts)),
+    arrival: z.array(z.strictObject({ version: text, pValue: z.number(), threshold: z.number() })),
+    display: z.array(z.strictObject(contrast)),
+    goals: z.array(z.strictObject({ ...measureResult, purpose: z.enum(['main', 'exploratory']), contrasts: z.array(z.strictObject(contrast)) })),
+    limits: z.array(z.strictObject({ ...measureResult, permittedWorsening: z.number(),
+        contrasts: z.array(z.strictObject({ ...contrast, judgment: z.enum(['within', 'worse', 'uncertain']) })) })),
+    cohorts: z.array(z.strictObject({ at: integer, evidence: z.enum(['known', 'unavailable']),
+        versions: z.array(z.strictObject({ ...versionCounts, waiting: integer, goal: z.nullable(z.number()) })) })),
+}));
+export type VersionComparisonInputV1 = Omit<z.infer<typeof versionComparisonInput>, keyof typeof address>;
+export type VersionComparisonResultV1 = ReturnType<typeof AnalyticsVersionComparisonResultV1Schema.parse>;
+
 const exportEvent = z.strictObject({
     id: text, at: integer, name: text,
     path: z.nullish(z.string()), referrer: z.nullish(z.string()), actorId: z.nullish(z.string()),
@@ -268,6 +334,7 @@ export const TELEMETRY_ANALYTICS_SCHEMAS_V1 = {
         result: projectZodProtocolSchema(z.strictObject({ deleted: integer })),
     },
     funnelRead: { input: projectZodProtocolSchema(funnelReadInput), hostedInput: HostedAnalyticsFunnelReadInputV1Schema, result: projectZodProtocolSchema(funnelReadResult), hostedResult: projectZodProtocolSchema(funnelReadResult) },
+    versionComparison: { input: AnalyticsVersionComparisonInputV1Schema, result: AnalyticsVersionComparisonResultV1Schema },
     funnelSet: { input: projectZodProtocolSchema(funnelSetInput), result: projectZodProtocolSchema(z.strictObject({ ok: z.literal(true) })) },
 };
 

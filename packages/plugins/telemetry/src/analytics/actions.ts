@@ -167,6 +167,10 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
                     const { partition } = await admit(input, context, database.TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1);
                     return localCaptureBackground.analyticsStore(context).deleteActor(partition, input.actorId);
                 }),
+        [database.databaseActionLocalIdV1(database.TELEMETRY_VERSION_COMPARISON_READ_ACTION_ID_V1)]:
+            read(database.TELEMETRY_VERSION_COMPARISON_READ_ACTION_ID_V1, schemas.versionComparison, [],
+                async (input, { store, partition }, context) =>
+                    store.queryVersionComparison({ ...input, partition, readAt: Date.now(), signal: context.signal })),
         [database.databaseActionLocalIdV1(database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1)]:
             observedRead(database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1, schemas.funnelRead, [...windowFields, filters, funnelId,
                 { path: 'comparisonBucketMs', title: { key: 'plugins.telemetry.text.comparisonBucketWidthMs', fallback: 'Comparison bucket width (ms)' }, widget: 'integer' }],

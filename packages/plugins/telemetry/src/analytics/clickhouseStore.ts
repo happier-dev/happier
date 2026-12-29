@@ -1,11 +1,13 @@
 import { metricPeriodAlignment } from '@happier-dev/plugin-sdk/database';
-import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
+import { TELEMETRY_ANALYTICS_SCHEMAS_V1, type AnalyticsFunnelStepV1 } from '@happier-dev/database-protocol';
 import { ANALYTICS_PUBLICATION_CAMPAIGN_KEY } from '@happier-dev/analytics/attribution';
 import type { AnalyticsEventV1, AnalyticsFilterV1, AnalyticsStore, AnalyticsWindow } from './types.js';
 import { liveActivePageLimit, projectAnalyticsExport, type AnalyticsExportEvent } from './types.js';
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
 import { discoveredReferralPostLimit, pageview, projectReferralAttribution, projectReferralChannels, referralAttributionSql, referralChannelSql, resolveReferralPostWindows,
     type ReferralAttributionRow, type ReferralChannelRow } from './attribution.js';
+import { compareVersions, evidenceThrough, withRetentionGap } from './versionComparison.js';
+import { comparisonQuery, versionCohortDayMs } from './versionComparisonQuery.js';
 import { botTrafficDayMs, botTrafficPageSize, botVisitEvent, productEventPredicate, projectBotTrafficPage, type BotTrafficRow } from './botTraffic.js';
 import { projectWebVitalsPage, selectWebVitalSamples, webVitalEvent, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
 import { projectVisits, visitMetricsSql, visitPageviewWindow, type AnalyticsVisitMetrics } from './visits.js';
@@ -49,6 +51,7 @@ const eventColumns = {
 } as const;
 const createTable = `CREATE TABLE IF NOT EXISTS analytics_events (
     ${Object.entries(eventColumns).map(([name, type]) => `${name} ${type}`).join(',\n    ')},
+    version_context String,
     inserted_at DateTime64(9, 'UTC'),
     version UInt64
 ) ENGINE = ReplacingMergeTree(version)
@@ -103,6 +106,20 @@ function* queryIdLookupSlices(queryIds: Iterable<string>): Generator<string[]> {
 
 function storedProperty(key: string) {
     return `properties[{${key}:String}]`;
+}
+
+function matchesStep({ propertyFilter }: AnalyticsFunnelStepV1, index: number, eventName: string, params: Bindings) {
+    const name = `name = ${eventName}`;
+    if (!propertyFilter) return name;
+    if (propertyFilter.key === 'path' && typeof propertyFilter.value === 'string') {
+        params[`step${index}_path`] = propertyFilter.value;
+        params[`step${index}_key`] = propertyFilter.key;
+        params[`step${index}_value`] = JSON.stringify(propertyFilter.value);
+        return `${name} AND (path = {step${index}_path:String} OR ${storedProperty(`step${index}_key`)} = {step${index}_value:String})`;
+    }
+    params[`step${index}_key`] = propertyFilter.key;
+    params[`step${index}_value`] = JSON.stringify(propertyFilter.value);
+    return `${name} AND ${storedProperty(`step${index}_key`)} = {step${index}_value:String}`;
 }
 
 function selection(input: AnalyticsWindow & { event?: string }, audience: 'product' | 'bot' = 'product') {
@@ -281,6 +298,7 @@ export function createClickHouseAnalyticsStore(options: {
             throw new RangeError('Analytics retention requires positive whole days');
         }
         await send(createTable, {}, undefined, signal);
+        await send("ALTER TABLE analytics_events ADD COLUMN IF NOT EXISTS version_context String", {}, undefined, signal);
         if (days !== undefined) {
             // Let background merges expire existing parts without an immediate full-table mutation.
             await send(`ALTER TABLE analytics_events MODIFY TTL toDateTime(at) + INTERVAL ${days} DAY
@@ -657,6 +675,39 @@ export function createClickHouseAnalyticsStore(options: {
             }, input.signal);
             return projectVisits(buckets);
         },
+        async queryVersionComparison(input) {
+            if (options.retentionDays !== undefined) {
+                // TTL expires at second precision and includes the cutoff second.
+                const cutoffExclusive = Math.floor(input.readAt / 1000) * 1000
+                    - options.retentionDays * versionCohortDayMs + 1000;
+                input = withRetentionGap(input, cutoffExclusive);
+            }
+            const through = evidenceThrough(input);
+            if (through <= input.enrollmentStartsAt) return compareVersions(input, []);
+            const { where, params } = selection({ partition: input.partition, since: input.enrollmentStartsAt, until: through });
+            let bindings = 0;
+            const bind = (value: string | number) => {
+                const name = `comparison${bindings++}`;
+                params[name] = value;
+                return `{${name}:${typeof value === 'string' ? 'String' : 'Int64'}}`;
+            };
+            const querySpec = comparisonQuery(input, {
+                scope: `SELECT name, path, properties, id AS eventId, ${millisecond} AS sampleAt,
+                    JSONExtractString(ctx, 'visitorId') AS visitorId, JSONExtractString(ctx, 'version') AS contextVersion,
+                    JSONExtractString(ctx, 'outcome') AS outcome
+                    FROM (SELECT * FROM analytics_events FINAL WHERE ${where} AND version_context != '')
+                    ARRAY JOIN JSONExtractArrayRaw(version_context) AS ctx
+                    WHERE JSONExtractString(ctx, 'testId') = ${bind(input.testId)}
+                        AND JSONExtractInt(ctx, 'round') = ${bind(input.round)}
+                        AND JSONExtractInt(ctx, 'allocationRevision') = ${bind(input.allocationRevision)}`,
+                bind,
+                day: timestamp => `intDiv(${timestamp}, ${versionCohortDayMs}) * ${versionCohortDayMs}`,
+                matches: (step, index) => matchesStep(step, index, bind(step.event), params),
+                numericProperty: key => `toFloat64OrNull(properties[${bind(key)}])`,
+            });
+            const rows = await query<Parameters<typeof querySpec.project>[0][number]>(querySpec.sql, params, input.signal);
+            return compareVersions(input, querySpec.project(rows));
+        },
         async queryFunnel(input) {
             if (!input.steps.length) return { steps: [], medianSecondsToConvert: null };
             const { where, params } = selection(input);
@@ -664,19 +715,7 @@ export function createClickHouseAnalyticsStore(options: {
                 params[`step${index}_event`] = event;
                 return `{step${index}_event:String}`;
             });
-            const matches = input.steps.map(({ propertyFilter }, index) => {
-                const name = `name = ${eventNames[index]}`;
-                if (!propertyFilter) return name;
-                if (propertyFilter.key === 'path' && typeof propertyFilter.value === 'string') {
-                    params[`step${index}_path`] = propertyFilter.value;
-                    params[`step${index}_key`] = propertyFilter.key;
-                    params[`step${index}_value`] = JSON.stringify(propertyFilter.value);
-                    return `${name} AND (path = {step${index}_path:String} OR ${storedProperty(`step${index}_key`)} = {step${index}_value:String})`;
-                }
-                params[`step${index}_key`] = propertyFilter.key;
-                params[`step${index}_value`] = JSON.stringify(propertyFilter.value);
-                return `${name} AND ${storedProperty(`step${index}_key`)} = {step${index}_value:String}`;
-            });
+            const matches = input.steps.map((step, index) => matchesStep(step, index, eventNames[index]!, params));
             // windowFunnel can find possible conversions, but cannot distinguish ingest order
             // within a millisecond or ensure that overlapping step rules consume distinct events.
             // Use its first two steps to skip the ordered scan for actors who cannot convert.

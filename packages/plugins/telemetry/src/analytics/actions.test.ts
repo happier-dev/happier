@@ -249,6 +249,30 @@ it('serves the same admitted analytics partition to a viewer, Team member and ag
         expect(seen).toEqual(['shop', 'shop', 'shop', 'shop', 'another-account']);
         seen.length = 0;
         privateReads.length = 0;
+        const versionComparison = {
+            ...address, testId: 'new-checkout', round: 1, allocationRevision: 1,
+            enrollmentStartsAt: 0, enrollmentEndsAt: 2000, evidenceEndsAt: 4000,
+            state: 'running', mode: 'concurrent',
+            versions: [{ version: 'a', share: 5000, needed: 25 }, { version: 'b', share: 5000, needed: 25 }],
+            goal: { id: 'buy', kind: 'rate', direction: 'higher', unit: 'rate', windowMs: 2000, step: { event: 'buy' } },
+            furtherGoals: [], limits: [], gaps: [],
+        };
+        await store.ingest('environment:shop', [{ id: 'assigned', at: 1500, name: '$version', versionContext: [{
+            kind: 'test', testId: 'new-checkout', round: 1, allocationRevision: 1,
+            version: 'b', visitorId: 'shop-visitor', outcome: 'assigned',
+        }] }]);
+        vi.setSystemTime(2500);
+        for (const surface of ['ui', 'agent'] as const) {
+            expect(await host.invokeAction('version-comparison/read', versionComparison, {
+                ...machine, surface, requesterAccount: { accountId: 'team-member' },
+                ...(surface === 'agent' ? { agentCaller: true, authority: 'account_automation' as const, sessionId: 'agent' } : {}),
+            })).toMatchObject({ testId: 'new-checkout', case: 'last-visitors', keepVersion: null,
+                versions: [{ version: 'a', assigned: 0 }, { version: 'b', assigned: 1 }] });
+        }
+        await expect(host.invokeAction('version-comparison/read', { ...versionComparison, environmentId: 'another-account' }))
+            .rejects.toMatchObject({ code: 'source_access_denied' });
+        expect(seen).toEqual(['shop', 'shop', 'another-account']);
+        seen.length = 0;
         const funnelInput = { ...address, since: 0, until: 3000 };
         expect(await host.invokeAction('funnel/read', funnelInput, { ...machine, requesterAccount: { accountId: 'team-member' },
             surface: 'agent', agentCaller: true, authority: 'account_automation', sessionId: 'agent' }))

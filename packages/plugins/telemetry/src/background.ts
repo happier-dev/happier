@@ -88,9 +88,10 @@ export function createCaptureBackgroundOwner() {
   for (const partition of change.keys) publishAnalytics(partition);
  } };
  const clickHouseUrl = process.env.HAPPIER_TELEMETRY_ANALYTICS_CLICKHOUSE_URL?.trim();
+ const retentionDays = resolveAnalyticsRetentionDays(process.env.HAPPIER_ANALYTICS_RETENTION_DAYS);
  const clickHouse = clickHouseUrl ? createClickHouseAnalyticsStore({
   url: clickHouseUrl, publish: publishAnalytics,
-  retentionDays: resolveAnalyticsRetentionDays(process.env.HAPPIER_ANALYTICS_RETENTION_DAYS),
+  retentionDays,
  }) : undefined;
  function analyticsStore(context: CaptureRuntimeContext) {
   if (clickHouse) return { ...clickHouse, changeRevision };
@@ -103,7 +104,7 @@ export function createCaptureBackgroundOwner() {
    execute: async (...args) => (await active()).execute(...args),
    transaction: async (...args) => (await active()).transaction(...args),
   };
-  const store = createSqliteAnalyticsStore(database, publishAnalytics);
+  const store = createSqliteAnalyticsStore(database, publishAnalytics, retentionDays);
   return {
    ...store,
    changeRevision,
