@@ -10,7 +10,7 @@ import type { HostedMountedRenderGuestMessageV1, MountedRenderGuestTransport } f
 import { pluginActionRequiresPresentUserIntent } from '../../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
 import { createHostedMountedRenderBridge, type HostedMountedRenderScope } from '../../../../../apps/ui/sources/components/plugins/surfaces/mountedRenderReceiver.js';
 
-import { DesignLayerEditBatchV1Schema, DesignWorkV1Schema, editDesignWorkLayers } from '../artifacts/designWorkV1.js';
+import { DesignLayerEditBatchV1Schema, DesignWorkV1Schema, editDesignWorkLayers, type DesignLayerEditV1 } from '../artifacts/designWorkV1.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { lintDesignGeometry } from '../artifacts/designLint.js';
 import { DesignLintResultV1Schema } from '@happier-dev/plugin-sdk/protocol';
@@ -42,6 +42,7 @@ import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
 import { createDesignMixFixture, selection } from '../../testkit/designMixFixture.js';
 import { mountDesignEditor, type DesignArtifactEditorOpened, type DesignEditorMountInput } from './mountDesignEditor.js';
 import { readDesignSocialDraft } from './designStudioRoutes.js';
+import { createDesignWaitingEdits } from './editor/designWaitingEdits.js';
 import type { OpenSideChatRequest } from '@happier-dev/plugin-sdk/ui';
 
 const emptyDiscussions = { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
@@ -4527,7 +4528,7 @@ describe('Studio editing commands', () => {
         return image;
     };
 
-    async function studio({ duplicateLock, image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, infer, beforeEdit, device, refuseWaitingEdit, saveFailureMessage = 'Your Home cannot be reached.', onImplement, handoffs, observeSaves, sameLayersInCheckout, background, template }: { template?: ReturnType<typeof createPricingWork>; sameLayersInCheckout?: boolean; background?: string; saveFailureMessage?: string; observeSaves?: 'plain' | 'e2ee'; handoffs?: { openSideChat: NonNullable<DesignEditorMountInput['hostApi']>['openSideChat'];
+    async function studio({ duplicateLock, image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, infer, beforeEdit, device, refuseWaitingEdit, saveFailureMessage = 'Your Home cannot be reached.', onImplement, handoffs, observeSaves, sameLayersInCheckout, background, template, orderedPadding }: { orderedPadding?: 'frame' | 'layer'; template?: ReturnType<typeof createPricingWork>; sameLayersInCheckout?: boolean; background?: string; saveFailureMessage?: string; observeSaves?: 'plain' | 'e2ee'; handoffs?: { openSideChat: NonNullable<DesignEditorMountInput['hostApi']>['openSideChat'];
         openWorkShare: NonNullable<DesignEditorMountInput['openWorkShare']>; storeCopy: NonNullable<DesignArtifactEditorOpened['storeCopy']> }; image?: ReturnType<typeof createDesignPackageAssetV1>; duplicateLock?: 'root' | 'descendant';
         onImplement?: NonNullable<Parameters<typeof mountDesignEditor>[0]['onImplement']>; device?: boolean; refuseWaitingEdit?: () => boolean; secondImage?: boolean; cutoutOnSecondPage?: boolean; locked?: boolean; viewportId?: string; beforeEdit?: () => Promise<void>; infer?: import('@happier-dev/plugin-sdk').LocalInferenceService['run'];
         browseMedia?: NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['browseMedia']> } = {}) {
@@ -4566,8 +4567,10 @@ describe('Studio editing commands', () => {
             if (layer.kind !== 'element') throw new Error('Expected element');
             layer.styles = { ...layer.styles, translate: '12px 3px', transform: 'rotate(15deg) scale(1.2)' };
             if (background) layer.styles.background = background;
+            if (orderedPadding === 'layer') layer.styles = { ...layer.styles, 'padding-left': '10px', padding: '30px' };
             if (locked) layer.attributes['data-design-lock'] = 'full';
         }
+        if (orderedPadding === 'frame') frame.styles = { ...frame.styles, 'padding-left': '10px', padding: '30px' };
         if (sameLayersInCheckout) work.frames.checkout!.layerTree = structuredClone(tree);
         let packageBytes = image ? encodeDesignPackageV1({ snapshot: JSON.stringify(work), assets: [image] }) : undefined;
         const opened: DesignArtifactEditorOpened = {
@@ -4738,6 +4741,7 @@ describe('Studio editing commands', () => {
             return event.defaultPrevented;
         };
         return { host, reload, deviceReads, executeAction, frameId, layerId, key, clipboard, status, confirm, persist, reopen, historical,
+            waitingEdits: createDesignWaitingEdits({ request: deviceState, key: 'designWaitingEdits:["home","work"]' }),
             publishRevision: () => revisionListener?.(head.revision),
             async saveObservedText(nodeId: string, text: string, author?: DesignArtifactEditorOpened['savedBy']) {
                 savedBy = author;
@@ -6098,7 +6102,8 @@ describe('Studio editing commands', () => {
         expect(undo().disabled).toBe(true);
     });
 
-    it.each(['restore conflict', 'rebased layer edit'] as const)('withdraws Agent Undo after a collaborator upload first discovered by a %s', async recovery => {
+    it.each(['restore conflict', 'Retry after a failed read', 'delayed notice after a failed read', 'rebased layer edit'] as const)(
+    'withdraws Agent Undo after a collaborator upload first discovered by %s', async recovery => {
         const f = await studio({ observeSaves: 'e2ee' });
         const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
         const undo = () => f.host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!;
@@ -6107,11 +6112,13 @@ describe('Studio editing commands', () => {
         expect(undo().disabled).toBe(false);
         await f.uploadFromAnotherStudio();
 
-        if (recovery === 'restore conflict') {
+        if (recovery !== 'rebased layer edit') {
+            if (recovery !== 'restore conflict') f.reopen.mockRejectedValueOnce(new PluginError({ code: 'network_error' }));
             await act(async () => undo().click());
-            const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => void } | undefined;
+            expect(f.persist).toHaveBeenCalledTimes(2);
+            const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
             expect(retry?.label).toBe('Retry');
-            await act(async () => retry!.run());
+            if (recovery !== 'delayed notice after a failed read') await act(async () => retry!.run());
             await act(async () => f.publishRevision());
         } else {
             const original = Object.keys(f.nodes());
@@ -6124,6 +6131,61 @@ describe('Studio editing commands', () => {
         expect(f.scene().assets).toEqual([createDesignPackageAssetV1('image/png', png).assetId]);
         expect(f.nodes()[textId]).toMatchObject({ text: 'Agent edit' });
         expect(undo().disabled).toBe(true);
+        if (recovery !== 'rebased layer edit') expect(f.persist).toHaveBeenCalledTimes(2);
+    });
+
+    const reorderPadding = (scope: 'frame' | 'layer', nodeId: string): DesignLayerEditV1[] => {
+        const target = scope === 'frame' ? { op: 'set_frame_styles' } as const : { op: 'set_styles', nodeId } as const;
+        return [null, '10px'].map(value => ({ ...target, styles: { 'padding-left': value } }));
+    };
+
+    function renderedPadding(f: Awaited<ReturnType<typeof studio>>, scope: 'frame' | 'layer') {
+        const selector = scope === 'frame' ? '[data-sc-frame]' : `[data-sc-layer="${f.layerId}"]`;
+        return [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(selector)).find(Boolean)!.style.paddingLeft;
+    }
+
+    it.each(['frame', 'layer'] as const)('preserves a collaborator’s ordered %s styles when undoing an Agent save', async scope => {
+        const f = await studio({ observeSaves: 'plain', orderedPadding: scope });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const undo = () => f.host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!;
+        expect(renderedPadding(f, scope)).toBe('30px');
+        await f.saveObservedText(textId, 'Agent edit', ownAgent);
+        await act(async () => f.publishRevision());
+        expect(undo().disabled).toBe(false);
+        await f.editFromAnotherStudio(reorderPadding(scope, f.layerId));
+        await act(async () => f.publishRevision());
+        expect(renderedPadding(f, scope)).toBe('10px');
+
+        await act(async () => undo().click());
+
+        expect(renderedPadding(f, scope)).toBe('10px');
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Agent edit' });
+        expect(f.persist).toHaveBeenCalledTimes(2);
+        expect(undo().disabled).toBe(true);
+    });
+
+    it.each(['frame', 'layer'] as const)('offers Retry for a kept %s declaration reorder after another writer saves', async scope => {
+        const f = await studio({ device: true, orderedPadding: scope });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const original = f.scene();
+        const { frameRevision } = original.frames[f.frameId]!;
+        const operations = reorderPadding(scope, f.layerId);
+        const { inverse } = editDesignWorkLayers(original, f.frameId, operations, frameRevision + 1);
+        const kept = f.waitingEdits.keep({ frameId: f.frameId, frameRevision, operations, inverse });
+        expect(await kept?.deviceSaved).toBe(true);
+        await f.saveObservedText(textId, 'Collaborator edit');
+
+        await f.reload();
+
+        expect(f.persist).toHaveBeenCalledTimes(1);
+        const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+        expect(retry?.label).toBe('Retry');
+        await act(async () => retry!.run());
+        await f.reload();
+        expect(renderedPadding(f, scope)).toBe('10px');
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Collaborator edit' });
+        expect(f.persist).toHaveBeenCalledTimes(2);
     });
 
     it('inserts a shape and a chosen image from the Insert panel through the layer edit Action', async () => {

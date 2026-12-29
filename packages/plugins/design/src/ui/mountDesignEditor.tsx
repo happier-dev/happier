@@ -56,6 +56,7 @@ import {
   type DesignMediaSourceIntakeItem,
   type DesignSvgImportMode,
 } from '../artifacts/designMediaImport.js';
+import { sameDesignInlineStyles, sameDesignLayerTree } from '../artifacts/designMarkup.js';
 import { planDesignPlacementParameterEdit, planDesignPlacementParameterReset } from '../artifacts/designParameters.js';
 import { designImproveSetup, designPanelEngineList, type ReadDesignSessionEngine } from './designImproveResults.js';
 import { designImageResolver } from './designPanelCard.js';
@@ -344,9 +345,20 @@ export function designEditorChrome(target: 'project' | 'session' | 'app'): Desig
 
 /** The same design to look at: saving, undoing and restoring only move the frame revisions and may leave a picture unused. */
 function sameDesignContent(left: DesignWorkV1, right: DesignWorkV1): boolean {
-  const content = ({ assets: _assets, frames, ...rest }: DesignWorkV1) => ({ ...rest,
-    frames: Object.fromEntries(Object.entries(frames).map(([id, { frameRevision: _frameRevision, ...frame }]) => [id, frame])) });
-  return pluginJsonValuesEqual(content(left), content(right));
+  const { assets: _leftAssets, frames: leftFrames, ...leftWork } = left;
+  const { assets: _rightAssets, frames: rightFrames, ...rightWork } = right;
+  const frames = Object.entries(leftFrames);
+  return pluginJsonValuesEqual(leftWork, rightWork)
+    && frames.length === Object.keys(rightFrames).length
+    && frames.every(([id, frame]) => {
+      const other = rightFrames[id];
+      if (!other) return false;
+      const { frameRevision: _leftRevision, styles: leftStyles, layerTree: leftTree, ...leftFrame } = frame;
+      const { frameRevision: _rightRevision, styles: rightStyles, layerTree: rightTree, ...rightFrame } = other;
+      return pluginJsonValuesEqual(leftFrame, rightFrame)
+        && sameDesignInlineStyles(leftStyles, rightStyles)
+        && sameDesignLayerTree(leftTree, rightTree);
+    });
 }
 
 /** Whether a change would replace what it replaced when it was made. Added layers replace nothing. */
@@ -3075,8 +3087,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
       const confirmed = accepted && snapshot.frames[accepted.frameId]?.frameRevision === accepted.frameRevision;
       // A newer body may include a peer's upload even when the visible layers still match.
-      const advancedDuringWrite = source === 'own-write' && revision.bodyVersion > active.revision.bodyVersion;
-      layerHistory.invalidate(entry => (advancedDuringWrite && 'restore' in entry)
+      const unseenAdvance = revision.bodyVersion > active.revision.bodyVersion && (source === 'own-write' || !previous);
+      layerHistory.invalidate(entry => (unseenAdvance && 'restore' in entry)
         || historyLost(entry, previous, snapshot, confirmed ? accepted.frameId : undefined));
       committed = snapshot;
     }
