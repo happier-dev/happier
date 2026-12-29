@@ -300,10 +300,10 @@ describe("Automations DB batching & erasure SQL cost contracts (sqlite)", () => 
             (await db.automation.findUniqueOrThrow({ where: { id: foreignDeletedAutomation.id }, select: { deploymentEnvironmentId: true } }))
                 .deploymentEnvironmentId,
         ).toBeNull();
-        expect(
-            (await db.automation.findUniqueOrThrow({ where: { id: foreignActiveAutomation.id }, select: { deploymentEnvironmentId: true } }))
-                .deploymentEnvironmentId,
-        ).toBe(erasedEnv1.id);
+        expect(await db.automation.findUniqueOrThrow({
+            where: { id: foreignActiveAutomation.id },
+            select: { deploymentEnvironmentId: true, enabled: true },
+        })).toEqual({ deploymentEnvironmentId: null, enabled: false });
     });
 
     it("batches AutomationEventCatalogState revision increments in disableDeploymentEnvironmentAutomationsInTx (cold-start mix) and reassignDeploymentEnvironmentAutomationsInTx (steady state)", async () => {

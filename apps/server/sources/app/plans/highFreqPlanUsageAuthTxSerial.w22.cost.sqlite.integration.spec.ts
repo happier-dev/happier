@@ -8,6 +8,8 @@ import { preflightDeleteIdentityProviderInstanceInTx } from "@/app/auth/provider
 import { readAdmittedDeploymentReadScopeInTx } from "@/app/deployments/deploymentReadAuthorization";
 import { listMachineCandidatesInTx } from "@/app/machines/machineAccess";
 import { readAccountPlanInTx } from "@/app/plans/readAccountPlan";
+import { seedCountedUsageEvents } from "@/app/usage/counted/usageCount.testkit";
+import { settleUsageCount } from "@/app/usage/counted/usageCount";
 import { captureUsageAnalyticsBatchInTx, projectUsageAnalyticsBatch } from "@/app/usage/query/readUsageAnalyticsBatch";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -122,7 +124,7 @@ describe("Wave-22 high-frequency plan, usage, deployment, machine, and auth inte
             },
         });
 
-        await db.usageEvent.create({
+        await seedCountedUsageEvents({
             data: {
                 accountId: owner.id,
                 observedAt: new Date(150),
@@ -134,6 +136,8 @@ describe("Wave-22 high-frequency plan, usage, deployment, machine, and auth inte
                 totalTokens: 7,
             },
         });
+
+        await settleUsageCount(owner.id);
 
         const provider = await db.identityProviderInstance.create({
             data: {

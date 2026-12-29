@@ -7686,9 +7686,10 @@ describe("external Action execution authorization", () => {
                 const parsed = ExternalActionExecutionAuthorizationV1Schema.safeParse(minted);
                 expect(parsed.success ? [] : parsed.error.issues.map(issue => issue.path)).toEqual([]);
                 expect(minted).toMatchObject({
-                    binding: { restrictedReviewStartCodec: true, restrictedTarget: true, actionId: 'review.start' },
+                    binding: { restrictedReviewStartCodec: true, actionId: 'review.start' },
                     installationRecipient: { accessClass: 'full' },
                 });
+                expect(minted.binding).not.toHaveProperty('restrictedTarget');
                 expect(minted.binding).not.toHaveProperty('restrictedSessionSpawnCodec');
                 // Agent Session requests use the same per-Review custody as person requests.
                 const agentReview = (await shared.mint('review.start', reviewInput, { agent: true })).response;
