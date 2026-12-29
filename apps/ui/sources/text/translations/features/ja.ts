@@ -22743,6 +22743,8 @@ const ja: VoiceSettingsPagesCopy = {
       secondsUnit: "秒",
       servicePolicy: "サービスのアカウント設定と利用規約に従います。",
       hostedProcessingTitle: "ホスト型の音声処理",
+      hostedProcessingAccepted: "同意済みです。取り消すと、進行中のホスト型の通話は終了し、次に使う前に Happier がもう一度確認します。",
+      withdrawHostedProcessing: "取り消す",
       hostedProcessingNotice: "ホスト型の音声・リアルタイムサービスは、マイク音声、音声入力、会話の内容を Happier のエンドツーエンド暗号化の外で処理する場合があります。選択したサービスには、許可した音声コンテキストやツール情報も送信される場合があります。",
       hostedDictationProcessingNotice: "ホスト型音声サービスは、Happier のエンドツーエンド暗号化の範囲外で音声入力の音声を処理します。",
       noMicrophoneAudio: "マイク音声は送信せず、返信テキストのみ。",

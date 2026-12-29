@@ -22742,6 +22742,8 @@ const es: VoiceSettingsPagesCopy = {
       secondsUnit: "segundos",
       servicePolicy: "Según los ajustes y condiciones de tu cuenta del servicio.",
       hostedProcessingTitle: "Procesamiento de voz alojado",
+      hostedProcessingAccepted: "Diste tu consentimiento. Si lo retiras, termina la llamada alojada en curso y Happier vuelve a preguntar antes de la siguiente.",
+      withdrawHostedProcessing: "Retirar",
       hostedProcessingNotice: "Los servicios alojados de voz y en tiempo real pueden procesar el audio del micrófono, el dictado y el contenido de la conversación fuera del cifrado de extremo a extremo de Happier. El servicio seleccionado también puede recibir el contexto de Voz y los datos de las herramientas que autorices.",
       hostedDictationProcessingNotice: "El servicio de voz alojado procesa el audio del dictado fuera del cifrado de extremo a extremo de Happier.",
       noMicrophoneAudio: "Sin audio del micrófono; solo texto de respuesta.",

@@ -187,8 +187,9 @@ export async function createBundledConversationRuntimes(input: Readonly<{
                   createInvocationHostedConversation(
                     signal: AbortSignal,
                     isCurrent: () => boolean,
+                    attemptSignal: AbortSignal,
                   ) {
-                    return createBundledHostedConversationService({ signal, isCurrent });
+                    return createBundledHostedConversationService({ signal, isCurrent, attemptSignal });
                   },
                 }
               : {}),

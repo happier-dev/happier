@@ -22683,6 +22683,8 @@ const zhHans: VoiceSettingsPagesCopy = {
       secondsUnit: "秒",
       servicePolicy: "遵循服务账户的设置和条款。",
       hostedProcessingTitle: "托管语音处理",
+      hostedProcessingAccepted: "你已同意。撤回后，正在进行的托管通话会结束，下次使用前 Happier 会再次询问。",
+      withdrawHostedProcessing: "撤回",
       hostedProcessingNotice: "托管语音和实时服务可能在 Happier 端到端加密范围之外处理麦克风音频、听写和对话内容。所选服务也可能收到你允许共享的语音上下文和工具信息。",
       hostedDictationProcessingNotice: "托管语音服务会在 Happier 端到端加密范围之外处理听写音频。",
       noMicrophoneAudio: "不发送麦克风音频；仅发送回复文本。",

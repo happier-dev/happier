@@ -347,6 +347,7 @@ export type VoiceProviderActivationHostBinding = Readonly<{
   createInvocationHostedConversation?(
     signal: AbortSignal,
     isCurrent: () => boolean,
+    attemptSignal: AbortSignal,
   ): VoiceHostedConversationService;
   resolveSurfaceCapabilities?: BundledRealtimeProviderRuntimeConfig['resolveSurfaceCapabilities'];
   descriptor: 'external' | 'bundled';
@@ -553,7 +554,7 @@ export function createExternalProtocol(
     conversationSessionId: string | null,
     phase: 'prepare' | 'connection',
   ) => VoiceAccountOperationService,
-  createInvocationHostedConversation?: (signal: AbortSignal) => VoiceHostedConversationService,
+  createInvocationHostedConversation?: (signal: AbortSignal, attemptSignal: AbortSignal) => VoiceHostedConversationService,
   createInvocationRawCredentials?: (
     phase: 'prepare' | 'connection',
     signal: AbortSignal,
@@ -756,7 +757,7 @@ export function createExternalProtocol(
               && providerConversationPersistenceAvailable
               ? providerConversationFactory.createAttempt(conversationSessionId)
               : null,
-            hostedConversation: createInvocationHostedConversation?.(signal) ?? null,
+            hostedConversation: createInvocationHostedConversation?.(signal, prepareInput.signal) ?? null,
           }));
           signal.throwIfAborted();
           if (!snapshot.isCurrent()) return { kind: 'declined' as const, code: 'voice_account_operation_cancelled' };
@@ -792,7 +793,7 @@ export function createExternalVoiceProviderRuntimeContribution(input: Readonly<{
     conversationSessionId: string | null,
     phase: 'prepare' | 'connection',
   ): VoiceAccountOperationService;
-  createInvocationHostedConversation?(signal: AbortSignal): VoiceHostedConversationService;
+  createInvocationHostedConversation?(signal: AbortSignal, attemptSignal: AbortSignal): VoiceHostedConversationService;
   createInvocationRawCredentials?(
     phase: 'prepare' | 'connection',
     signal: AbortSignal,
@@ -1327,8 +1328,8 @@ export function createExternalVoiceProviderActivationScope(input: Readonly<{
               : {}),
             ...(hostBinding?.createInvocationHostedConversation
               ? {
-                  createInvocationHostedConversation: (signal) =>
-                    hostBinding.createInvocationHostedConversation!(signal, isCurrent),
+                  createInvocationHostedConversation: (signal, attemptSignal) =>
+                    hostBinding.createInvocationHostedConversation!(signal, isCurrent, attemptSignal),
                 }
               : {}),
             ...(createInvocationRawCredentials ? { createInvocationRawCredentials } : {}),

@@ -551,6 +551,13 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     environment = await createOpenAiVoiceRuntimeEnvironment({
       credentialSource: context.task.suite?.name === CONNECTED_ACCOUNT_CREDENTIAL_SUITE ? 'connectedAccount' : 'savedSecret',
       ...(context.task.name.startsWith('admits Session sends') ? { serverIdentityId: 'srv_realtime_send' } : {}),
+      ...(context.task.name.includes('after withdrawal') || context.task.name.includes('withdrawal with conversations disabled') ? {
+        serverIdentityId: 'srv_voice_withdrawal',
+        serverFeatures: createRootLayoutFeaturesResponse({
+          features: { voice: { enabled: !context.task.name.includes('conversations disabled'), happierVoice: { enabled: true } } },
+          capabilities: { serverIdentity: { serverIdentityId: 'srv_voice_withdrawal' } },
+        }),
+      } : {}),
       ...(context.task.name === LINKED_PROVIDER_CASE || context.task.name === ACCOUNT_RETIREMENT_CASE ? {
         serverFeatures: createRootLayoutFeaturesResponse({ features: { voice: { enabled: true } } }),
       } : {}),
@@ -1660,6 +1667,100 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       if (path === '/v1/voice/session/complete' || path === '/v1/voice/session/release') return Response.json({ ok: true });
     });
   }
+
+  it.each(['Privacy row', 'another device'] as const)('ends a Hosted call and asks again after withdrawal from %s', async source => {
+    const [{ VoicePrivacySettingsScreen }, { Modal }, { installRealActionExecutorModuleLoader }] = await Promise.all([
+      import('@/voice/settings/screens/VoicePrivacySettingsScreen'),
+      import('@/modal'),
+      import('@/dev/testkit/harness/actionHomesHttpHarness'),
+    ]);
+    const browser = installVoiceWebRtcBrowserBoundary({
+      createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext,
+    });
+    const capture = vi.spyOn(realtimeMicSession, 'createRealtimeMicSession').mockImplementation(browser.createMicSession);
+    serveHostedVoiceCalls();
+    const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
+    const { hostedProcessingAcceptedV1: _accepted, ...privacy } = voice.privacy;
+    await environment.configureVoice({ ...voice, privacy, providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID });
+    const disposeActionLoader = await installRealActionExecutorModuleLoader();
+    const confirmations: string[] = [];
+    const unmountDialog = Modal.registerProvider({
+      isRoot: true,
+      showModal(config) {
+        if (config.type === 'confirm') confirmations.push(config.title ?? '');
+        return `hosted-disclosure-${confirmations.length}`;
+      },
+      hideModal() {}, hideAllModals() {}, updateCustomModalProps() {},
+    });
+    const screen = await renderScreen(React.createElement(InjectedAuthProvider, { credentials: accountConnection.credentials },
+      React.createElement(VoiceSessionRuntime), React.createElement(VoicePrivacySettingsScreen)));
+    const lifecycle = getVoiceSessionLifecycleController();
+    const withdraw = 'settings.voice.privacy.withdrawHostedProcessing';
+    try {
+      if (!lifecycle) throw new Error('Expected the mounted Voice lifecycle');
+      expect(screen.findByTestId(withdraw)).toBeNull();
+      let start!: Promise<void>;
+      await act(async () => { start = lifecycle.toggle(null); });
+      await vi.waitFor(() => expect(confirmations).toHaveLength(1));
+      await act(async () => {
+        Modal.resolveConfirm('hosted-disclosure-1', true);
+        await start;
+      });
+      expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected', adapterId: HAPPIER_HOSTED_VOICE_PROVIDER_ID });
+      expect(browser.micTrack.readyState).toBe('live');
+      expect(voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1).privacy.hostedProcessingAcceptedV1).toBe(true);
+
+      if (source === 'Privacy row') {
+        await screen.pressByTestIdAsync(withdraw);
+      } else {
+        await act(async () => {
+          await environment.configureVoice({ ...storage.getState().settings.voice, privacy });
+        });
+      }
+      expect(storage.getState().settings.voice.privacy.hostedProcessingAcceptedV1).toBeUndefined();
+      await act(async () => {
+        await vi.waitFor(() => expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'disconnected', canStop: false }));
+      });
+      expect(browser.micTrack.readyState).toBe('ended');
+      expect(voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1).privacy.hostedProcessingAcceptedV1).toBeUndefined();
+      expect(screen.findByTestId(withdraw)).toBeNull();
+      expect(confirmations).toHaveLength(1);
+
+      let next!: Promise<void>;
+      await act(async () => { next = lifecycle.toggle(null); });
+      await vi.waitFor(() => expect(confirmations).toHaveLength(2));
+      expect(confirmations[1]).toBe(confirmations[0]);
+      await act(async () => { Modal.resolveConfirm('hosted-disclosure-2', false); await next; });
+      expect(XaiVoiceWebSocket.instances).toHaveLength(1);
+    } finally {
+      await screen.unmount();
+      unmountDialog();
+      disposeActionLoader();
+      await lifecycle?.dispose();
+      setVoiceSessionLifecycleController(null);
+      capture.mockRestore();
+      browser.restore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('saves withdrawal with conversations disabled on the Home', async () => {
+    const [{ VoicePrivacySettingsScreen }, { installRealActionExecutorModuleLoader }] = await Promise.all([
+      import('@/voice/settings/screens/VoicePrivacySettingsScreen'),
+      import('@/dev/testkit/harness/actionHomesHttpHarness'),
+    ]);
+    const disposeActionLoader = await installRealActionExecutorModuleLoader();
+    const screen = await renderScreen(React.createElement(InjectedAuthProvider, { credentials: accountConnection.credentials },
+      React.createElement(VoicePrivacySettingsScreen)));
+    try {
+      expect(storage.getState().settings.voice.privacy.hostedProcessingAcceptedV1).toBe(true);
+      await screen.pressByTestIdAsync('settings.voice.privacy.withdrawHostedProcessing');
+      expect(voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1).privacy.hostedProcessingAcceptedV1).toBeUndefined();
+    } finally {
+      await screen.unmount();
+      disposeActionLoader();
+    }
+  });
 
   it('ends a Hosted call by voice and releases the microphone while the tool result is pending', async () => {
     const browser = installVoiceWebRtcBrowserBoundary({

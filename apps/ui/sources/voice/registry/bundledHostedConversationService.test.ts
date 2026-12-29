@@ -28,6 +28,8 @@ describe('createBundledHostedConversationService', () => {
   let requestOrigins: string[] = [];
   const requests: Array<{ path: string; body: unknown; authorization: string | null }> = [];
   let account: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
+  let accountVoice: typeof settingsDefaults.voice;
+  let accountSettingsVersion: number;
   let admissionStarted: boolean;
   /** The bridge still carries that call, as in another tab. */
   let refusesRelease: boolean;
@@ -51,7 +53,8 @@ describe('createBundledHostedConversationService', () => {
     expiresAtMs = 12_000;
     running = new Set();
     const accountId = 'hosted-account';
-    const settings = { voiceSettingsV1: acceptHostedVoiceProcessing(settingsDefaults.voice) };
+    accountVoice = acceptHostedVoiceProcessing(settingsDefaults.voice);
+    accountSettingsVersion = 1;
     account = await restoreServerAccountForTest({
       serverUrl: 'https://hosted-service.example.test',
       additionalRequestOrigins: ['https://selected-address.example.test'],
@@ -60,8 +63,11 @@ describe('createBundledHostedConversationService', () => {
       request: async (url, init) => {
         const path = new URL(String(url)).pathname;
         if (path === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: accountId }));
+        if (path === '/v2/account/settings') {
+          return Response.json({ version: accountSettingsVersion, content: { t: 'plain', v: { voiceSettingsV1: accountVoice } } });
+        }
         if (!path.startsWith('/v1/voice/')) {
-          return answerVoiceRealtimePreparationHttpRequest(url, settings)
+          return answerVoiceRealtimePreparationHttpRequest(url, {})
             ?? createEmptyAccountBootstrapHttpResponse(path, init);
         }
         requestOrigins.push(new URL(String(url)).origin);
@@ -186,7 +192,8 @@ describe('createBundledHostedConversationService', () => {
     ]);
   });
 
-  it.each(['Finished words', ''])('streams only speech, returns the final transcript (%j), and settles the lease', async transcript => {
+  it.each([['Finished words', false], ['', false], ['', true]] as const)(
+    'streams only speech and settles the lease (transcript %j, withdrawn %j)', async (transcript, withdrawn) => {
     mintPurpose = 'dictation';
     expiresAtMs = Date.now() + 12_000;
     const audio = new TestVoiceAudioContext();
@@ -235,7 +242,8 @@ describe('createBundledHostedConversationService', () => {
     replaceExternalVoiceProviderProjectionAuthority(null, projection, new Map());
     const failure = vi.fn();
     const partial = vi.fn();
-    const capture = createHostedDictationCapture({ onError: failure, onPartialTranscript: partial });
+    const capture = createHostedDictationCapture({ onWithdraw: async () => {}, onError: failure, onPartialTranscript: partial });
+    const { voiceDictationController } = await import('../dictation/voiceDictationRuntime');
     try {
       const defaults = voiceSettingsParse({});
       const voice = applyVoiceConversationsMode({
@@ -244,16 +252,33 @@ describe('createBundledHostedConversationService', () => {
       expect(voice?.providerId).toBeTruthy();
       const { plan } = resolveVoiceDictationSttCapturePlan({ voice });
       if (plan.provider !== 'hosted') throw new Error('Expected linked hosted dictation');
-      await capture.startCapture({ sessionId: 'composer', provider: plan.provider, handsFree: false });
-      audio.emitInput(new Float32Array(480).fill(0.25));
-      expect(await capture.stopCapture('composer')).toBe(transcript);
-      expect(partial).toHaveBeenCalledWith({ controlSessionId: 'composer', transcript: 'Fin' });
-      expect(failure).not.toHaveBeenCalled();
+      if (withdrawn) {
+        accountVoice = { ...accountVoice, dictation: { ...accountVoice.dictation, sttBinding: 'hosted' } };
+        await sync.refreshAccountSettingsFromServer(++accountSettingsVersion, storage.getState().settingsScope);
+        await voiceDictationController.toggle({ controlId: 'composer', transcriptionSessionId: null });
+        expect(voiceDictationController.getSnapshot()).toMatchObject({ status: 'listening' });
+        audio.emitInput(new Float32Array(480).fill(0.25));
+        const { hostedProcessingAcceptedV1: _accepted, ...privacy } = accountVoice.privacy;
+        accountVoice = { ...accountVoice, privacy };
+        await sync.refreshAccountSettingsFromServer(++accountSettingsVersion, storage.getState().settingsScope);
+        await vi.waitFor(() => {
+          expect(voiceDictationController.getSnapshot()).toMatchObject({ status: 'idle' });
+          expect(browser.micTrack.readyState).toBe('ended');
+          expect(requests.map(({ path }) => path)).toContain('/v1/voice/session/complete');
+        });
+      } else {
+        await capture.startCapture({ sessionId: 'composer', provider: plan.provider, handsFree: false });
+        audio.emitInput(new Float32Array(480).fill(0.25));
+        expect(await capture.stopCapture('composer')).toBe(transcript);
+        expect(partial).toHaveBeenCalledWith({ controlSessionId: 'composer', transcript: 'Fin' });
+        expect(failure).not.toHaveBeenCalled();
+      }
       expect(sent.map(event => event.type)).toEqual([
-        'session.update', 'input_audio_buffer.append', 'input_audio_buffer.commit',
+        'session.update', 'input_audio_buffer.append', ...(withdrawn ? [] : ['input_audio_buffer.commit']),
       ]);
       expect(Buffer.from(sent[1]!.audio!, 'base64')).toHaveLength(960);
     } finally {
+      await voiceDictationController.cancel();
       await capture.stopSession();
       removeExternalVoiceProviderRegistration(projection);
       browser.restore();

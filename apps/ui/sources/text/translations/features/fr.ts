@@ -22880,6 +22880,8 @@ const fr: VoiceSettingsPagesCopy = {
       secondsUnit: "secondes",
       servicePolicy: "Selon les réglages et conditions de ton compte du service.",
       hostedProcessingTitle: "Traitement vocal hébergé",
+      hostedProcessingAccepted: "Tu as donné ton accord. Si tu le retires, l’appel hébergé en cours se termine et Happier redemande avant le prochain.",
+      withdrawHostedProcessing: "Retirer",
       hostedProcessingNotice: "Les services vocaux et temps réel hébergés peuvent traiter le son du micro, la dictée et le contenu des conversations en dehors du chiffrement de bout en bout de Happier. Le service sélectionné peut aussi recevoir le contexte vocal et les données des outils que vous autorisez.",
       hostedDictationProcessingNotice: "Le service vocal hébergé traite l’audio de la dictée en dehors du chiffrement de bout en bout de Happier.",
       noMicrophoneAudio: "Aucun audio du micro ; texte de réponse uniquement.",

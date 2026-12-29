@@ -194,8 +194,10 @@ const OPEN_LEASE_KEY = 'voice-hosted-open-lease-v1';
 export function createBundledHostedConversationService(input: Readonly<{
   signal: AbortSignal;
   isCurrent(): boolean;
+  attemptSignal?: AbortSignal;
   purpose?: NonNullable<Parameters<typeof fetchHappierVoiceToken>[1]>['purpose'];
   personaId?: NonNullable<Parameters<typeof fetchHappierVoiceToken>[1]>['personaId'];
+  onWithdraw?: () => Promise<void>;
 }>): VoiceHostedConversationService {
   const controller = new AbortController();
   let state: 'idle' | 'starting' | 'started' | 'terminal' = 'idle';
@@ -301,7 +303,10 @@ export function createBundledHostedConversationService(input: Readonly<{
           state = 'idle';
           return Object.freeze({ allowed: false as const, reason: 'authentication_required' });
         }
-        if (!await ensureHostedVoiceDisclosure(controller.signal)) {
+        if (!await ensureHostedVoiceDisclosure(controller.signal, {
+          attemptSignal: input.attemptSignal ?? input.signal,
+          onWithdraw: input.onWithdraw,
+        })) {
           state = 'idle';
           detachUpstreamAbort();
           return Object.freeze({ allowed: false as const, reason: 'voice_hosted_processing_disclosure_required' });

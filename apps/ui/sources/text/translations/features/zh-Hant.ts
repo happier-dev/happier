@@ -22704,6 +22704,8 @@ const zhHant: VoiceSettingsPagesCopy = {
       secondsUnit: "秒",
       servicePolicy: "遵循服務帳戶的設定和條款。",
       hostedProcessingTitle: "代管語音處理",
+      hostedProcessingAccepted: "你已同意。撤回後，進行中的代管通話會結束，下次使用前 Happier 會再次詢問。",
+      withdrawHostedProcessing: "撤回",
       hostedProcessingNotice: "代管語音和即時服務可能在 Happier 端對端加密範圍之外處理麥克風音訊、聽寫與對話內容。所選服務也可能收到你允許共享的語音情境和工具資訊。",
       hostedDictationProcessingNotice: "代管語音服務會在 Happier 端對端加密範圍之外處理聽寫音訊。",
       noMicrophoneAudio: "不傳送麥克風音訊；僅傳送回覆文字。",

@@ -22807,6 +22807,8 @@ const it: VoiceSettingsPagesCopy = {
       secondsUnit: "secondi",
       servicePolicy: "Secondo le impostazioni e i termini del tuo account del servizio.",
       hostedProcessingTitle: "Elaborazione vocale in hosting",
+      hostedProcessingAccepted: "Hai dato il consenso. Se lo ritiri, la chiamata in hosting in corso termina e Happier te lo richiede prima della prossima.",
+      withdrawHostedProcessing: "Ritira",
       hostedProcessingNotice: "I servizi vocali e in tempo reale in hosting possono elaborare l’audio del microfono, la dettatura e il contenuto delle conversazioni al di fuori della crittografia end-to-end di Happier. Il servizio selezionato può anche ricevere il contesto vocale e i dati degli strumenti che autorizzi.",
       hostedDictationProcessingNotice: "Il servizio vocale in hosting elabora l’audio della dettatura al di fuori della crittografia end-to-end di Happier.",
       noMicrophoneAudio: "Nessun audio del microfono; solo testo della risposta.",

@@ -22835,6 +22835,8 @@ const pl: VoiceSettingsPagesCopy = {
       secondsUnit: "sekund",
       servicePolicy: "Zgodnie z ustawieniami i warunkami konta usługi.",
       hostedProcessingTitle: "Przetwarzanie głosu w usłudze hostowanej",
+      hostedProcessingAccepted: "Udzielono zgody. Jeśli ją wycofasz, trwająca rozmowa w usłudze hostowanej się zakończy, a Happier zapyta ponownie przed następną.",
+      withdrawHostedProcessing: "Wycofaj",
       hostedProcessingNotice: "Hostowane usługi głosowe i usługi działające w czasie rzeczywistym mogą przetwarzać dźwięk z mikrofonu, dyktowane treści i treść rozmowy poza szyfrowaniem end-to-end Happier. Wybrana usługa może też otrzymać kontekst głosowy i informacje o narzędziach, które pozwolisz udostępnić.",
       hostedDictationProcessingNotice: "Hostowana usługa głosowa przetwarza dźwięk dyktowania poza szyfrowaniem kompleksowym Happier.",
       noMicrophoneAudio: "Bez dźwięku z mikrofonu; tylko tekst odpowiedzi.",

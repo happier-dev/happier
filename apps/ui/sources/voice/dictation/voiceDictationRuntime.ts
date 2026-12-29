@@ -23,6 +23,7 @@ const rawDictationCaptureOwner = createLocalVoiceCaptureOwner({
     onPartialTranscript: partial => voiceDictationController.reportPartialTranscript(partial),
 });
 const hostedCapture = createHostedDictationCapture({
+    onWithdraw: async sessionId => { await voiceDictationController.cancel(sessionId); },
     onError: error => voiceDictationController.reportCaptureError(error),
     onPartialTranscript: partial => voiceDictationController.reportPartialTranscript(partial),
 });

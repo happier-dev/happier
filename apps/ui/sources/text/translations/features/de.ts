@@ -22317,6 +22317,8 @@ const de: VoiceSettingsPagesCopy = {
       secondsUnit: "Sekunden",
       servicePolicy: "Gemäß den Einstellungen und Bedingungen deines Dienstkontos.",
       hostedProcessingTitle: "Gehostete Sprachverarbeitung",
+      hostedProcessingAccepted: "Du hast zugestimmt. Wenn du widerrufst, endet ein laufendes gehostetes Gespräch, und Happier fragt vor dem nächsten wieder.",
+      withdrawHostedProcessing: "Widerrufen",
       hostedProcessingNotice: "Gehostete Sprach- und Echtzeitdienste können Mikrofon-Audio, Diktate und Gesprächsinhalte außerhalb der Ende-zu-Ende-Verschlüsselung von Happier verarbeiten. Der gewählte Dienst kann auch den von dir freigegebenen Sprachkontext und die Werkzeugdaten erhalten.",
       hostedDictationProcessingNotice: "Der gehostete Sprachdienst verarbeitet Diktataudio außerhalb der Ende-zu-Ende-Verschlüsselung von Happier.",
       noMicrophoneAudio: "Kein Mikrofon-Audio; nur Antworttext.",
