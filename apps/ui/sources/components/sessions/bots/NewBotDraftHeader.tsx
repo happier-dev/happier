@@ -20,8 +20,9 @@ import { HAPPIER_PAGE_TEXT, HappierPressable, HappierShellTitleRowContext } from
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { t } from '@/text';
 
-import { BotFacePicker } from './BotFacePicker';
+import { BotFacePicker, type BotFaceChangeHandler, type BotFacePickerStatus } from './BotFacePicker';
 import { BOTS_GLYPH } from './botsGlyph';
+import type { PortablePet } from './face/PortablePetFace';
 import { SessionBotFace } from './face/SessionBotFace';
 
 /**
@@ -174,9 +175,14 @@ function useActionsBesidePurpose() {
 }
 
 type DraftFaceProps = Readonly<{
-  face: SessionBotFaceV1;
+  face: SessionBotFaceV1 | null;
   seed: string;
-  onFaceChange?: (face: SessionBotFaceV1 | null) => void;
+  onFaceChange?: BotFaceChangeHandler;
+  /** The pet a template carries, worn over `face`. */
+  travellingPet?: PortablePet;
+  status?: BotFacePickerStatus;
+  /** The surface's own drawing of this face (a template's still one), instead of the draft's live face. */
+  children?: React.ReactNode;
   /** The mark slot it fills: the page header's (default) or a row's (a template setup's "Your copy"). */
   size?: keyof typeof PAGE_HEADER_MARK_SLOT_SIZE_PX;
   /** A size set by the line it stands on (the New bot name line), instead of a mark slot. */
@@ -190,7 +196,7 @@ export function NewBotDraftFace(props: DraftFaceProps) {
   const [open, setOpen] = React.useState(false);
   const facts = React.useMemo(() => ({ seed: props.seed, face: props.face }), [props.seed, props.face]);
   const faceSizePx = props.sizePx ?? PAGE_HEADER_MARK_SLOT_SIZE_PX[props.size ?? 'page'];
-  const face = <SessionBotFace facts={facts} size={faceSizePx}
+  const face = props.children ?? <SessionBotFace facts={facts} size={faceSizePx}
     testID="new-bot-draft-face" />;
   if (!props.onFaceChange) return face;
   return (
@@ -213,6 +219,8 @@ export function NewBotDraftFace(props: DraftFaceProps) {
         seed={props.seed}
         face={props.face}
         onChange={props.onFaceChange}
+        travellingPet={props.travellingPet}
+        status={props.status}
       />
     </View>
   );

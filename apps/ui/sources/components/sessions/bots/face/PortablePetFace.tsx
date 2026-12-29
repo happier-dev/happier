@@ -27,6 +27,30 @@ export type PortablePet = Readonly<{
   source: PetPortableImportSourceV1;
 }>;
 
+/** The viewer's own copy of a travelling pet, matched by registry origin or package digest; null while they hold none. */
+export function useHeldPortablePetId(source: PortablePet['source'] | null): string | null {
+  const companion = useFeatureEnabled('pets.companion');
+  const sync = useFeatureEnabled('pets.sync');
+  usePeripheralFeedDemand('accountPets', source !== null && companion && sync);
+  const identity = React.useMemo(() => {
+    if (!source || !companion || !sync) return null;
+    if (source.kind === 'registry') return source;
+    const { manifest, spritesheet } = source.package;
+    return {
+      kind: 'digest' as const,
+      digest: computeAccountPetPackageDigestV1(manifest, decodeBase64(spritesheet.data)),
+    };
+  }, [companion, sync, source]);
+  return useStorage((state) =>
+    identity
+      ? (findMatchingAccountPetV1(
+          Object.values(state.accountPetsById),
+          identity,
+        )?.accountPetId ?? null)
+      : null,
+  );
+}
+
 type Props = Readonly<{
   pet: PortablePet;
   /** The face the Bot falls back to (the template's seeded face): drawn until the pet is ready, and if it never is. */
@@ -46,26 +70,8 @@ export const PortablePetFace = React.memo(function PortablePetFace(
   props: Props,
 ) {
   const companion = useFeatureEnabled('pets.companion');
-  const sync = useFeatureEnabled('pets.sync');
-  usePeripheralFeedDemand('accountPets', companion && sync);
   const source = props.pet.source;
-  const identity = React.useMemo(() => {
-    if (!companion || !sync) return null;
-    if (source.kind === 'registry') return source;
-    const { manifest, spritesheet } = source.package;
-    return {
-      kind: 'digest' as const,
-      digest: computeAccountPetPackageDigestV1(manifest, decodeBase64(spritesheet.data)),
-    };
-  }, [companion, sync, source]);
-  const heldId = useStorage((state) =>
-    identity
-      ? (findMatchingAccountPetV1(
-          Object.values(state.accountPetsById),
-          identity,
-        )?.accountPetId ?? null)
-      : null,
-  );
+  const heldId = useHeldPortablePetId(source);
   const fallback = React.useMemo(
     () => ({ seed: props.seed, face: props.face }),
     [props.seed, props.face],

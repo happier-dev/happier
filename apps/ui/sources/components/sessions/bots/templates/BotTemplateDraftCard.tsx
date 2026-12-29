@@ -17,6 +17,7 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { Modal } from '@/modal';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
+import { botTemplateFaceSeed } from './BotTemplateFace';
 import { readBotTemplateDraftResult } from './readBotTemplateDraftResult';
 import { usePresentBotTemplate } from './openBotTemplate';
 
@@ -68,7 +69,7 @@ function DraftOutcome({
       renderSurface={renderWorkUpdateCardSurface}
       mark={
         <SessionBotFace
-          facts={{ seed: identity.name, face: identity.face ?? null }}
+          facts={{ seed: botTemplateFaceSeed(identity), face: identity.face ?? null }}
           size={DRAFT_CARD_FACE_SIZE}
           motion={false}
         />
