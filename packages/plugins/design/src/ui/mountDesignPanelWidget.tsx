@@ -400,12 +400,14 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
     }
     useEffect(() => {
         let retired = false;
+        let latestRead: ReturnType<DesignPanelMixDraft['read']> | undefined;
         function readDraft() {
             const written = draftWrites.current;
-            if (written.unsettled) return;
-            void draft?.read().then(value => {
-                // A press made while the draft was being read is newer than what was read.
-                if (retired || !value || written !== draftWrites.current) return;
+            if (written.unsettled || !draft) return;
+            const read = draft.read();
+            latestRead = read;
+            void read.then(value => {
+                if (retired || !value || latestRead !== read || written !== draftWrites.current) return;
                 reconcileDraft(value);
             });
         }

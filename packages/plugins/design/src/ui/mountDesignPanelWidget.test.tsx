@@ -2625,6 +2625,39 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(selectedIn(reopened, 2)).toContain('2 selected');
     });
 
+    it('does not reopen parts when an earlier return read finishes after Cancel', async () => {
+        const { hostApi, openSurface } = await mixedDesigns();
+        const release = Promise.withResolvers<void>();
+        const captured = Promise.withResolvers<void>();
+        let delayRead = false;
+        const host = {
+            ...hostApi,
+            async deviceState(request, options) {
+                const result = await hostApi.deviceState!(request, options);
+                if (delayRead && request.operation === 'read' && request.key.startsWith('panelMix:')) {
+                    delayRead = false;
+                    captured.resolve();
+                    await release.promise;
+                }
+                return result;
+            },
+        } satisfies typeof hostApi;
+        const card = await mountJourney(runId, host);
+        await card.click('Select parts');
+        await card.pick(['ArrowDown', ' ']);
+        await card.click('Open in Details');
+        const details = await mountJourney(runId, host, openSurface.mock.lastCall![1]);
+        delayRead = true;
+        await comeBack();
+        await captured.promise;
+        await details.click('Cancel');
+        await comeBack();
+        expect(picking(card)).toBe(false);
+        await act(async () => release.resolve());
+        expect(picking(card)).toBe(false);
+        expect(picking(await mountJourney(runId, host))).toBe(false);
+    });
+
     it('follows a Mix the card opens and cancels while Details stands beside it', async () => {
         const { hostApi, openSurface } = await mixedDesigns();
         const card = await mountJourney(runId, hostApi);
