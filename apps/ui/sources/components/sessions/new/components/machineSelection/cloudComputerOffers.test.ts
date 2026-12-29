@@ -47,6 +47,18 @@ describe('cloud computer offers', () => {
         expect([build([north])[0]?.title, build([north])[0]?.subtitle].join(' ')).toContain(north.team.name);
     });
 
+    it('shows a guest the Team that pays, unavailable, and what to ask for', () => {
+        const refused = { sizes: ['small' as const], teamFundingRefusals: [{ team: north.team, code: 'team_seat_required' as const }] };
+        const offers = build([own], { offer: { ...refused, sources: [own], encrypted: false } });
+        expect(offers.map(({ title, disabled }) => [title, !!disabled])).toEqual([
+            [t('managedMachines.receipt.newCloudComputer'), false], [t('cloudComputers.forTeam', { team: 'North' }), true]]);
+        expect(offers[1]).toMatchObject({ unavailableText: t('cloudComputers.teamSeatRequired') });
+        expect(offers[1]?.onSelect).toBeUndefined();
+        // Also where nothing else pays.
+        expect(build([], { offer: { ...refused, sources: [], encrypted: false } })).toMatchObject([
+            { title: t('cloudComputers.forTeam', { team: 'North' }), disabled: true }]);
+    });
+
     it('keeps a phone line short and speaks of every computer when there are several', () => {
         expect(build([own], { compact: true })[0]?.subtitle).toBe(t('cloudComputers.hoursLeftShort', { hours: '24.5' }));
         expect(build([own])[0]?.sectionNote).toContain(t('cloudComputers.operatorNote', { home: 'Studio' }));

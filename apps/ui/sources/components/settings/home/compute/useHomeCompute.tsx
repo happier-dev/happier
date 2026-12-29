@@ -101,7 +101,8 @@ export function useHomeComputeOwner(context: HomeAdministrationContext): HomeCom
       words: () => ({
         which: t('homeGovernance.compute.which'),
         whichBody: t(state.read?.plansDecide ? 'homeGovernance.compute.whichPlans'
-          : state.read?.access.who === 'nobody' ? 'homeGovernance.compute.whichNobody' : 'homeGovernance.compute.whichEveryone'),
+          : state.read?.access.who === 'nobody' ? 'homeGovernance.compute.whichNobody'
+            : state.read?.access.who === 'selected' ? 'homeGovernance.compute.whichChosen' : 'homeGovernance.compute.whichEveryone'),
         hourPriceBody: t('homeGovernance.compute.hourPriceBody', { size: cloudComputerSizeText('standard') }),
         machinesEmptyTitle: t('homeGovernance.compute.runningEmptyTitle'),
         machinesEmptyBody: t('homeGovernance.compute.runningEmptyBody'),

@@ -2,6 +2,7 @@ import type { HomeComputeConnectionInventoryV1, HomeComputeReadV1, TeamComputeMa
 import type { HomeComputeProviderV1, HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 
 import { describeManagedCreationFailureCode } from '@/components/settings/machines/managed/managedCreationPresentation';
+import { describeRetentionConsequence, describeStoppedStorageRate } from '@/components/settings/machines/managed/managedRetentionPresentation';
 import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { formatUsageCost } from '@/utils/format/usageNumbers';
@@ -61,6 +62,25 @@ export function asksComputePolicy(read: ComputeRead): Readonly<{ includeProvider
     ...(read.payerSpendLimits === undefined ? {} : { includePayerSpendLimits: true as const }),
     ...(read.operatorDetails === undefined ? {} : { includeOperatorDetails: true as const }),
   };
+}
+
+type OperatorDetails = NonNullable<ComputeRead['operatorDetails']>[string];
+
+/** What one hour of this size costs at this provider, from the operator's own price; null while that is not known. */
+export function computeHourRate(read: ComputeRead, providerId: string, size: HomeComputeSizeV1): string | null {
+  const rate = read.operatorDetails?.[providerId]?.sizeRates.find((entry) => entry.size === size);
+  return rate ? t('homeGovernance.compute.anHour', { amount: formatComputeUsd(rate.estimatedHourUsd) }) : null;
+}
+
+/** What the provider says a stopped computer costs; null where it says nothing. The whole amount is never known. */
+export function computeStoppedCost(billing: OperatorDetails['billing'], provider: string): string | null {
+  if (!billing) return null;
+  const { stoppedBilling, storageCharges } = billing;
+  // The sentence for one that bills only storage already names the rate.
+  const rate = stoppedBilling === 'not-billed' ? null : describeStoppedStorageRate(storageCharges);
+  const compute = stoppedBilling === 'unknown' ? null : describeRetentionConsequence({ kind: 'unused', afterMs: 0, effect: 'stop' },
+    { location: 'cloud', stoppedBilling, provider, ...(storageCharges ? { storageCharges } : {}) });
+  return [compute, rate === null ? null : t('homeGovernance.compute.storageRate', { rate })].filter(Boolean).join(' ') || null;
 }
 
 /** What the month cost here, from the entry's rate; null without one. */

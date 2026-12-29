@@ -9,6 +9,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { cloudComputerSizeText } from '@/components/settings/machines/managed/managedSizePresentation';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
@@ -18,12 +19,14 @@ import { alertComputeFailure, computeRefusal, type ComputeOwner } from './comput
 import { ComputeSizesRow } from './ComputeSizesRow';
 import {
   COMPUTE_STATES,
+  computeHourRate,
   computeProviderName,
   computeProviderSizes,
   computeSpend,
   computeStartRefusal,
   computeStateDescription,
   computeStateLabel,
+  computeStoppedCost,
   formatComputeUsd,
   type ComputeProviderRow,
   type ComputeRead,
@@ -102,6 +105,9 @@ function ProviderSections(props: Readonly<{ owner: ComputeOwner; read: ComputeRe
     await alertComputeFailure(result);
   };
   const { lastStart } = row;
+  const details = read.operatorDetails?.[entry.id];
+  const rates = details?.sizeRates ?? [];
+  const stoppedCost = computeStoppedCost(details?.billing, name);
   return (
     <>
       <ItemGroup title={t('homeGovernance.compute.newComputers')}>
@@ -124,6 +130,10 @@ function ProviderSections(props: Readonly<{ owner: ComputeOwner; read: ComputeRe
           subtitle={computeStartRefusal(row) ?? undefined}
           detail={lastStart ? `${t(lastStart.result === 'started' ? 'homeGovernance.compute.startWorked' : 'homeGovernance.compute.startNotWorked')} · ${formatRelativeTime(lastStart.at)}`
             : t('homeGovernance.compute.startNever')} />
+        {details && details.failedLeaseCount > 0 ? (
+          <Item testID={`${testID}-failed-starts`} mode="info" title={t('homeGovernance.compute.failedStarts')} showChevron={false}
+            subtitle={t('homeGovernance.compute.failedStartsBody')} subtitleLines={0} detail={String(details.failedLeaseCount)} />
+        ) : null}
       </ItemGroup>
       <ItemGroup title={t('homeGovernance.compute.key')}>
         <Item
@@ -153,6 +163,17 @@ function ProviderSections(props: Readonly<{ owner: ComputeOwner; read: ComputeRe
             onCommit={async (allowedSizes) => alertComputeFailure(await save((item) => ({ ...item, allowedSizes })))} />
         ) : null}
       </ItemGroup>
+      {rates.length > 0 || stoppedCost ? (
+        <ItemGroup title={t('homeGovernance.compute.costs')} description={rates.length > 0 ? t('homeGovernance.compute.costsBody') : undefined}>
+          {rates.map(({ size }) => (
+            <Item key={size} testID={`${testID}-rate:${size}`} mode="info" title={cloudComputerSizeText(size)} showChevron={false}
+              detail={computeHourRate(read, entry.id, size) ?? undefined} />
+          ))}
+          {stoppedCost ? (
+            <Item testID={`${testID}-stopped-cost`} mode="info" title={t('homeGovernance.compute.whileStopped')} subtitle={stoppedCost} subtitleLines={0} showChevron={false} />
+          ) : null}
+        </ItemGroup>
+      ) : null}
       <ItemGroup>
         <Item
           testID={`${testID}-remove`}

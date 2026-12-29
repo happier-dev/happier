@@ -192,7 +192,7 @@ export type RetentionConsequenceFacts = Readonly<{
  * The stopped storage rate as a short value ("$0.08 per GB-month"): the provider's labels are prose for its own
  * pricing page, not a receipt. Several charges in one unit read as "from" the lowest; otherwise the first.
  */
-function describeStoppedStorageRate(charges: readonly ProviderPrice[] | undefined): string | null {
+export function describeStoppedStorageRate(charges: readonly ProviderPrice[] | undefined): string | null {
   const first = charges?.[0];
   if (!first) return null;
   const say = (price: ProviderPrice) => `${formatProviderAmount(price)} ${formatPriceUnit(price.unit)}`;

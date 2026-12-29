@@ -2,11 +2,10 @@ import * as React from 'react';
 import type { HomeComputeReadV1, HomeSettingsProjectionV1 } from '@happier-dev/protocol/home/governance';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 
-import { ComputeLimitRow } from '@/components/settings/compute/ComputeLimitRow';
 import { ComputeMachines } from '@/components/settings/compute/ComputeMachines';
-import { computeRefusal } from '@/components/settings/compute/computeOwner';
 import { computeTotals } from '@/components/settings/compute/computePresentation';
 import { ComputeProviders } from '@/components/settings/compute/ComputeProviders';
+import { ComputeSpending } from '@/components/settings/compute/ComputeSpending';
 import { ComputeStateNotices } from '@/components/settings/compute/ComputeStateNotices';
 import { HomeAdministrationSection } from '@/components/settings/home/governance/HomeAdministrationSection';
 import { HomeSignInAddressSetup } from '@/components/settings/home/governance/HomeSignInAddressSetup';
@@ -115,17 +114,8 @@ function ProvidersTab(props: Readonly<{ context: HomeAdministrationContext; owne
   return (
     <>
       <ComputeProviders owner={owner} read={read} startOrderRecovery={signInAddressMissing ? <HomeSignInAddressSetup scope={context.scope} /> : undefined} />
-      <ItemGroup>
-        <ComputeLimitRow
-          testID="home-compute-daily-spend"
-          kind="usd"
-          title={t('homeGovernance.compute.dailySpendLimit')}
-          hint={t('homeGovernance.compute.dailySpendLimitBody')}
-          value={read.dailySpendUsd}
-          disabled={!owner.canChange}
-          onCommit={async (dailySpendUsd) => computeRefusal(await owner.setDailySpend(dailySpendUsd))}
-        />
-      </ItemGroup>
+      <ComputeSpending owner={owner} read={read} limits={read.payerSpendLimits ?? { dailySpendUsd: read.dailySpendUsd }}
+        onDaily={owner.setDailySpend} {...(owner.setMonthlySpend ? { onMonthly: owner.setMonthlySpend } : {})} />
     </>
   );
 }

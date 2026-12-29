@@ -12,14 +12,22 @@ const titles: Record<Exclude<ManagedComputerNoticeSourceV1['cause'], 'spending_l
     unmatched_provider_resource: "A provider has a computer that is missing from this Home",
 };
 
+type SpendingLimitTarget = Extract<ManagedComputerNoticeSourceV1, { cause: 'spending_limit' }>['target'];
+
+/** The App says the same in the reader's language (`inboxItems.ts`). */
+function spendingLimitTitle({ period, teamId, providerId }: SpendingLimitTarget): string {
+    if (period === 'day') return teamId ? 'Team’s daily cloud limit reached' : 'Daily cloud limit reached';
+    if (providerId) return 'Monthly provider limit reached';
+    return teamId ? 'Team’s monthly cloud limit reached' : 'Monthly cloud limit reached';
+}
+
 export function writeManagedComputerNoticeInTx(tx: Tx, accountId: string, source: ManagedComputerNoticeSourceV1,
     presentation?: Readonly<{ automaticRestartNowAsks: true }>,
 ) {
     return writeAccountNoticeInTx(tx, {
         accountId, logModule: 'managed-computer-notice',
         title: source.cause === 'spending_limit'
-            ? (source.target.period === 'day' ? 'Daily cloud limit reached'
-                : source.target.providerId ? 'Monthly provider limit reached' : 'Spending limit per month')
+            ? spendingLimitTitle(source.target)
             : titles[source.cause],
         body: { v: 1, type: 'update', resolved: false, source, ...presentation },
     });

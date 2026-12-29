@@ -6,7 +6,7 @@ import type { HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/h
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
-import { accountDisplayProfileFixture, collectRenderedTestIds, renderScreen, standardCleanup, teamCapabilitiesFixture, teamSummaryFixture } from '@/dev/testkit';
+import { accountDisplayProfileFixture, collectRenderedTestIds, renderScreen, standardCleanup, teamCapabilitiesFixture, teamMembershipFixture, teamSummaryFixture } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
@@ -49,6 +49,19 @@ const machine = (managedId: string, name: string, more: Partial<Machine>): Machi
   since: Date.now() - 60_000, status: 'running', canStop: true, standardHoursThisMonth: 12, ...more,
 } as Machine);
 
+/** One change of the Team's limits: the hours of every member, those of one, or what the Team may spend. */
+function savedMemberLimit(read: TeamComputeReadV1, change: any): Partial<TeamComputeReadV1> {
+  const { memberOverride, payerSpendLimits, standardHoursPerMemberPerMonth = read.memberLimit.standardHoursPerMemberPerMonth } = change;
+  const { [memberOverride?.accountId as string]: _previous, ...others } = read.memberOverrides ?? {};
+  const spend = { ...read.payerSpendLimits, ...payerSpendLimits };
+  return {
+    memberLimit: { revision: read.memberLimit.revision + 1, standardHoursPerMemberPerMonth },
+    ...(memberOverride ? { memberOverrides: memberOverride.standardHoursPerMonth === undefined ? others
+      : { ...others, [memberOverride.accountId]: memberOverride.standardHoursPerMonth } } : {}),
+    ...(payerSpendLimits ? { payerSpendLimits: Object.fromEntries(Object.entries(spend).filter(([, usd]) => usd !== null)) } : {}),
+  };
+}
+
 /** A Team that keeps what is written to it, and refuses a change made against an older state. */
 async function openTeam(options: Readonly<{ manages?: boolean; read?: Partial<TeamComputeReadV1>; machines?: readonly Machine[]; beforeMachineChange?: () => Promise<void>;
   inventory?: readonly HomeComputeConnectionInventoryV1[]; identity?: string; isOlder?: boolean }> = {}) {
@@ -77,7 +90,7 @@ async function openTeam(options: Readonly<{ manages?: boolean; read?: Partial<Te
     ? { status: 400, body: { error: 'invalid_team_input' } } : { body: answered(input) } });
   onWrite('providers/set', ({ providers, memberLimit }) => ({
     ...(providers ? { revision: read.revision + 1, providers: providers.map((entry: Provider['entry']) => ({ ...read.providers.find((row) => row.entry.id === entry.id)!, entry })) } : {}),
-    ...(memberLimit ? { memberLimit: { revision: read.memberLimit.revision + 1, standardHoursPerMemberPerMonth: memberLimit.standardHoursPerMemberPerMonth } } : {}),
+    ...(memberLimit ? savedMemberLimit(read, memberLimit) : {}),
   }));
   onWrite('providers/connect', ({ provider: chosen }) => ({ revision: read.revision + 1, providers: [...read.providers, provider('added', chosen.localId === 'boat' ? boat : e2b)] }));
   onWrite('providers/remove', ({ providerId }) => ({ revision: read.revision + 1, providers: read.providers.filter(({ entry }) => entry.id !== providerId),
@@ -182,20 +195,84 @@ describe('Team › Cloud computers', () => {
     ]);
   });
 
+  it('gives one member other hours: unlimited, none, and the Team’s own again', async () => {
+    const team = await openTeam({ read: { providers: [provider('first', boat)], memberOverrides: { mia: null },
+      memberLimit: { revision: 5, standardHoursPerMemberPerMonth: 20 } } });
+    harness.answer(team.serverId, '/v1/teams/members/list', { body: { items: [
+      teamMembershipFixture({ id: 'm-mia', accountId: 'mia', account: accountDisplayProfileFixture('Mia') }),
+      teamMembershipFixture({ id: 'm-lee', accountId: 'lee', account: accountDisplayProfileFixture('Lee') })], nextCursor: null } });
+    const page = await team.open();
+    const MIA = 'team-compute-member:mia.input';
+    await appears(page, MIA);
+    await waitForHomeGovernance(() => expect(page.getTextContent()).toContain('Mia'));
+    // No number is no limit for this member, although the Team has one.
+    expect(field(page, MIA).props.value).toBe('');
+    await fill(page, MIA, '0');
+    await waitForHomeGovernance(() => expect(field(page, MIA).props.value).toBe('0'));
+    await fill(page, MIA, '');
+    await waitForHomeGovernance(() => expect(sent('providers/set')).toHaveLength(2));
+    await page.pressByTestIdAsync('team-compute-member-default:mia');
+    await waitForHomeGovernance(() => expect(ids(page)).not.toContain(MIA));
+    expect(sent('providers/set').map(({ memberLimit }) => memberLimit)).toEqual([
+      { expectedRevision: 5, memberOverride: { accountId: 'mia', standardHoursPerMonth: 0 } },
+      { expectedRevision: 6, memberOverride: { accountId: 'mia', standardHoursPerMonth: null } },
+      { expectedRevision: 7, memberOverride: { accountId: 'mia' } },
+    ]);
+
+    await page.pressByTestIdAsync('team-compute-member-add');
+    const { component: Picker, props } = modal.spies.show.mock.calls.at(-1)![0] as { component: React.ComponentType<any>; props: object };
+    const picker = await renderScreen(<Picker {...props} onClose={vi.fn()} setChrome={vi.fn()} />);
+    await appears(picker, 'team-credential-audience-pick-member:m-lee');
+    await picker.pressByTestIdAsync('team-credential-audience-pick-member:m-lee');
+    await appears(page, 'team-compute-member:lee.input');
+    // They start with the hours they had.
+    expect(sent('providers/set').at(-1).memberLimit).toEqual({ expectedRevision: 8, memberOverride: { accountId: 'lee', standardHoursPerMonth: 20 } });
+  });
+
+  it('limits what the Team may spend a day and a month, and keeps a refused amount with its reason', async () => {
+    const team = await openTeam({ read: { providers: [provider('first', boat)], payerSpendLimits: { monthlySpendUsd: 50 } } });
+    const page = await team.open();
+    const DAILY = 'team-compute-daily-spend.input';
+    const MONTHLY = 'team-compute-monthly-spend.input';
+    await appears(page, DAILY);
+    expect(page.getTextContent()).toContain(t('homeGovernance.compute.notCounted', { providers: 'Boat' }));
+    expect(field(page, MONTHLY).props.value).toBe('50');
+    await fill(page, DAILY, '0');
+    await waitForHomeGovernance(() => expect(field(page, DAILY).props.value).toBe('0'));
+    await fill(page, MONTHLY, '');
+    await waitForHomeGovernance(() => expect(sent('providers/set')).toHaveLength(2));
+    expect(sent('providers/set').map(({ memberLimit }) => memberLimit)).toEqual([
+      { expectedRevision: 5, payerSpendLimits: { dailySpendUsd: 0 } },
+      { expectedRevision: 6, payerSpendLimits: { monthlySpendUsd: null } },
+    ]);
+    team.refuse('providers/set', 'team_forbidden');
+    await fill(page, MONTHLY, '80');
+    await appears(page, `${MONTHLY}.error`);
+    expect(field(page, MONTHLY).props.value).toBe('80');
+  });
+
+  it('offers neither on a Home from before them', async () => {
+    const team = await openTeam({ read: { providers: [provider('first', boat)] } });
+    const page = await team.open();
+    await appears(page, HOURS);
+    expect(ids(page).filter((id) => /member-add|spend/.test(id))).toEqual([]);
+  });
+
   it('shows what somebody else saved meanwhile and keeps the typed number until the person saves it again', async () => {
     const team = await openTeam({ read: { providers: [provider('first', boat)] } });
     const page = await team.open();
     await appears(page, HOURS);
     team.meanwhile({ memberLimit: { revision: 8, standardHoursPerMemberPerMonth: 20 } });
     await fill(page, HOURS, '35');
-    await waitForHomeGovernance(() => expect(field(page, HOURS).props.error).toBe('homeGovernance.compute.changedMeanwhile(value=20)'));
+    await appears(page, `${HOURS}.error`);
+    expect(page.getTextContent(page.findByTestId(`${HOURS}.error`)!)).toContain('homeGovernance.compute.changedMeanwhile(value=20)');
     expect(field(page, HOURS).props.value).toBe('35');
     // Leaving the field again doesn't overwrite the other person's value; Enter does.
     await act(async () => { field(page, HOURS).props.onBlur(); });
     expect(sent('providers/set')).toHaveLength(1);
     await act(async () => { field(page, HOURS).props.onSubmitEditing(); });
     expect(sent('providers/set').at(-1)).toEqual({ teamId: 'team-1', expectedRevision: 3, memberLimit: { expectedRevision: 8, standardHoursPerMemberPerMonth: 35 } });
-    await waitForHomeGovernance(() => expect(field(page, HOURS).props.error).toBeNull());
+    await waitForHomeGovernance(() => expect(ids(page)).not.toContain(`${HOURS}.error`));
   });
 
   it('saves which sizes new computers on the Team’s provider may have, and leaves an older Home as it was', async () => {

@@ -140,6 +140,8 @@ export const TeamCredentialAudiencePicker = React.memo(function TeamCredentialAu
     excludedMemberIds: readonly string[];
     allowedKinds?: readonly TeamCredentialAudiencePrincipalKind[];
     label?: string;
+    /** For a list whose rows carry marks. */
+    icon?: React.ReactNode;
     disabled: boolean;
     onChoose: (principal: TeamCredentialAudiencePrincipal) => void;
     testID: string;
@@ -168,6 +170,6 @@ export const TeamCredentialAudiencePicker = React.memo(function TeamCredentialAu
     }, [close, locale, props]);
     React.useEffect(() => close, [close]);
     const label = props.label ?? t('teams.credentials.audience.add');
-    return <Item testID={props.testID} title={label}
+    return <Item testID={props.testID} title={label} icon={props.icon}
         accessibilityLabel={label} disabled={props.disabled} onPress={open} />;
 });

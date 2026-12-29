@@ -180,10 +180,19 @@ Team page:
 - Each provider is **Active**, **Draining** (no new computers, the ones it has go on)
   or **Paused** (stopped ones stay off too). You can also set how many computers run
   at once, the price of a standard hour (4 vCPU, 8 GiB) and a spending limit per month.
+  Its page shows what an hour of each size costs, what a stopped computer costs, and how
+  many starts failed.
+- **Spending limits** are the most the Team pays in a day and in a month, for all of its
+  providers together. Empty means no limit, and with 0 nothing starts. Only providers
+  with a standard-hour price count, and the page names the ones that don't. At a limit, no
+  new computer starts, and a running one stops when its current hour ends. The Team's
+  owners and admins get a notice in **Inbox**.
 - **Replace** takes a new key of the same provider account. **Remove** works once
   the provider has no computers left, and deletes nothing at the provider.
 - **Hours per month** under **Each member** is one limit for all of the Team's
   providers together. Empty means no limit. With 0, nobody starts a computer there.
+- **Members with other hours** gives one member more or fewer hours than the rest, no
+  limit, or none at all with 0. **Use default** goes back to the hours of every member.
 - **Computers** lists the running and the stopped ones with their member, size, hours
   this month and estimated cost. **Stop** ends the work on a computer and keeps its
   files. **Delete** removes the computer and its files for good. A computer that Happier
@@ -191,7 +200,8 @@ Team page:
   money, and it can only be deleted.
 
 In **New Session**, a member opens the machine picker and chooses the Team's entry. It
-says that the Team pays its own provider. If the Team's plan includes hours too, its own
+says that the Team pays its own provider. A guest without a seat sees the entry too, but
+can't choose it: it says to ask a Team admin for a seat. If the Team's plan includes hours too, its own
 provider comes first and the hours take over when it can't start a computer.
 
 On a Home with plans, **Usage** shows these hours by member under **On the Team's own

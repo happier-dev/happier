@@ -29,6 +29,8 @@ export type SchemaFieldRowProps = Readonly<{
   /** Facts after the hint that are not plain text (a deployment lock with its key). */
   hintAccessory?: React.ReactNode;
   titleAccessory?: React.ReactNode;
+  /** Whose value it is, where the setting belongs to one person. */
+  leading?: React.ReactNode;
   layout: SchemaFieldRowLayout;
   /** The control; absent for a setting that can only be read. */
   control?: React.ReactNode;
@@ -47,6 +49,7 @@ export function SchemaFieldRow(props: SchemaFieldRowProps) {
       testID={props.testID}
       title={props.title}
       titleAccessory={props.titleAccessory}
+      leftElement={props.leading}
       subtitle={props.hint}
       subtitleLines={0}
       subtitleLeading={props.hintLeading}

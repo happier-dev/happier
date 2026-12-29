@@ -649,11 +649,11 @@ export default {
         ],
         [
           'Can my own Home provide cloud computers to its people?',
-          `Yes. The Home’s owners connect ${listNames(providerNames((p) => p.home))} once and set the order. A new computer starts on the first provider that is active, within its limits and has the size; if that start fails, Happier tries the next one. Owners say whether everyone may start one and how many hours each person gets; on a Home with plans, the plans decide. Nobody else sees the key.`,
+          `Yes. The Home’s owners connect ${listNames(providerNames((p) => p.home))} once and set the order. A new computer starts on the first provider that is active, within its limits and has the size; if that start fails, Happier tries the next one. Owners say who may start one: everyone, or only the people and Teams they choose. They also set how many hours each person gets, and the most the Home spends in a day and in a month. On a Home with plans, the plans decide who may start one and for how many hours. Nobody else sees the key.`,
         ],
         [
           'Can a Team bring its own provider account?',
-          'Yes. The Team’s owners and admins connect it on the Team’s page, and members start cloud computers there without seeing the key. The provider bills the Team. The machine picker says so before you start, and the computer’s page names who pays.',
+          'Yes. The Team’s owners and admins connect it on the Team’s page, and members start cloud computers there without seeing the key. The provider bills the Team. They set the hours for every member, other hours for single members, and the most the Team spends in a day and in a month. The machine picker says who pays before you start, and so does the computer’s page.',
         ],
         [
           'Where do I see which cloud machines are running, and stop them?',

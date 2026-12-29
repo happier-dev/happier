@@ -408,23 +408,35 @@ on it. They never see the key. Only the Home's owners can open this page.
   enter yourself. Without a price, the page says that spend is not tracked.
   When the spending limit is reached, a running computer stops once the time already
   set aside for it ends, usually within the hour, and keeps its files.
-- **Daily spending limit** in **Providers** covers all providers with a standard-hour
-  price. Leave it blank for no daily limit. Its total starts again at midnight UTC.
-  At the limit, the Home refuses new starts and wakes. A running computer keeps its
-  current time and stops when its next hourly renewal is refused. The day's total
-  counts today's prices and the providers in this list: removing one or changing its
-  price also changes what earlier use of the same day counts for.
+- **Costs**, on a provider's page, says what an hour of each size costs, from the price
+  you entered, and what the provider bills for a computer that is stopped. What the
+  provider doesn't say isn't shown.
+- **Failed starts** counts the computers this provider could not start. Another provider
+  may have started some of them instead.
+- **Spending limits** in **Providers** are the most the Home pays in a day and in a
+  month, for all providers together. Empty means no limit, and with 0 nothing starts.
+  The daily total starts again at midnight UTC, the monthly one on the first of the
+  month. Only providers with a standard-hour price count; the page names the ones that
+  don't. At a limit, the Home refuses new starts and wakes. A running computer keeps its
+  current time and stops when its next hourly renewal is refused. The owners get a notice
+  in **Inbox**. The totals count today's prices and the providers in this list: removing
+  one or changing its price also changes what earlier use counts for.
 - **Key** can be replaced, not read. While the provider still has computers, the new
   key must belong to the same provider account.
 - **Remove** works once the provider has no computers left. It deletes the stored key
   and nothing at the provider.
-- **Running** shows whose computers are on, where, and for how long. If a Team pays for
-  a computer, its name appears on the row. An owner can stop a computer and keep its files.
+- **Running** shows whose computers are on, where, in which size, for how long, and what
+  an hour costs. If a Team pays for a computer, its name appears on the row. An owner can
+  stop a computer and keep its files.
   Once an hour, the Home also looks at each provider for computers it made and has no
   record of any more. They stand under **No Happier record**, because they may still cost
   money. An owner can only delete them there, with the files that are still on them.
-- **Access** says who may start computers and how much each person gets. On a Home with
-  plans, the plans decide.
+- **Access** says who can start computers: everyone on this Home, the people and Teams
+  you choose, or nobody. Of a chosen Team, everyone with a seat can. The same question
+  comes right after you add a provider's key. Somebody you remove can't start another
+  computer; one that is running goes on until it stops. Below, you set the hours a month
+  and the computers at once for each person. On a Home with plans, the plans decide, and
+  **Access** lists the hours of each plan.
 
 A Team can also connect providers it pays itself. Its owners and admins do that on the
 Team's page, with their own key, limits and list of computers. See

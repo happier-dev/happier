@@ -8,7 +8,10 @@ import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/Cor
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { ConnectedAccountGuideLink } from '@/components/settings/connectedServices/account/ConnectedAccountGuide';
 import { ConnectedServiceMark } from '@/components/settings/connectedServices/ConnectedServiceMark';
+import { WizardStepDots } from '@/components/onboarding/ui/WizardStepDots';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { Text } from '@/components/ui/text/Text';
 import type { CustomModalInjectedProps } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
@@ -35,8 +38,14 @@ function readKeyForm(service: Service) {
   };
 }
 
-/** Connecting a provider, or giving a connected one a new key (lab cloud-machines-r2 a6). The Home asks the provider before it stores a key. */
-export function ComputeKeySheet(props: Readonly<{ owner: ComputeOwner; target: ComputeKeySheetTarget }> & CustomModalInjectedProps) {
+/** The flow of a new provider whose owner says who may use it: its key, then who. */
+const CONNECT_STEPS = ['key', 'who'] as const;
+
+/**
+ * Connecting a provider, or giving a connected one a new key (lab cloud-machines-r2 a6). The Home asks the provider
+ * before it stores a key. With an `audience`, a new provider goes on to who may use it (a7).
+ */
+export function ComputeKeySheet(props: Readonly<{ owner: ComputeOwner; target: ComputeKeySheetTarget; audience?: React.ReactNode }> & CustomModalInjectedProps) {
   const { owner, target, onClose, setChrome } = props;
   const { testID } = owner;
   const { theme } = useUnistyles();
@@ -53,6 +62,8 @@ export function ComputeKeySheet(props: Readonly<{ owner: ComputeOwner; target: C
   const [key, setKey] = React.useState('');
   const [configuration, setConfiguration] = React.useState<Readonly<Record<string, string>>>({});
   const [isSaving, setIsSaving] = React.useState(false);
+  const hasSteps = target.kind === 'connect' && props.audience !== undefined;
+  const [step, setStep] = React.useState<typeof CONNECT_STEPS[number]>('key');
   const [refusal, setRefusal] = React.useState<Readonly<{ isAboutKey: boolean; body: string }> | null>(null);
   const isReady = form !== null && key.trim() !== '' && form.fields.every((field) => !field.required || configuration[field.id]?.trim());
   const name = target.kind === 'replace' ? (read ? computeProviderName(read, target.providerId) : '') : choice?.name ?? '';
@@ -67,11 +78,12 @@ export function ComputeKeySheet(props: Readonly<{ owner: ComputeOwner; target: C
     const result = await (target.kind === 'replace' ? owner.replaceKey({ providerId: target.providerId, ...credential })
       : owner.connect({ provider: choice!.provider, ...credential }));
     setIsSaving(false);
+    if (result.kind === 'saved' && hasSteps) return setStep('who');
     if (result.kind !== 'failed') return onClose();
     const { code } = result.failure;
     setRefusal({ isAboutKey: code === 'home_compute_key_refused' || code === 'home_compute_key_other_account',
       body: result.failure.body });
-  }, [choice, configuration, form, isReady, isSaving, key, onClose, owner, target]);
+  }, [choice, configuration, form, hasSteps, isReady, isSaving, key, onClose, owner, target]);
 
   const title = target.kind === 'replace' ? t('homeGovernance.compute.replaceTitle', { name }) : owner.words().which;
   const subtitle = target.kind === 'replace' ? t('homeGovernance.compute.replaceBody')
@@ -80,9 +92,18 @@ export function ComputeKeySheet(props: Readonly<{ owner: ComputeOwner; target: C
     : choice ? t('homeGovernance.compute.connect', { name }) : t('homeGovernance.compute.addProvider');
   const note = React.useMemo(() => <Text variant="meta" style={styles.secondary}>{t('homeGovernance.compute.keyNote')}</Text>, []);
   React.useEffect(() => {
+    const chrome = { ...COMPUTE_KEY_SHEET.chrome, screenKey: step, testID: `${testID}-key-sheet`,
+      ...(hasSteps ? { headerTop: <WizardStepDots kind="flow" currentStepIndex={CONNECT_STEPS.indexOf(step)} stepCount={CONNECT_STEPS.length} /> } : {}) };
+    if (step === 'who') {
+      return setChrome?.({ ...chrome, title: t('homeGovernance.compute.who'), subtitle: t('homeGovernance.compute.whoBody'),
+        footer: (
+          <ModalCardFooterActions>
+            <RoundButton size="small" title={t('common.done')} testID={`${testID}-key-done`} onPress={onClose} />
+          </ModalCardFooterActions>
+        ) });
+    }
     setChrome?.({
-      kind: 'card', header: 'question', title, subtitle, testID: `${testID}-key-sheet`, scrollHost: 'bounded', phonePresentation: 'sheet',
-      dimensions: { size: 'md' },
+      ...chrome, title, subtitle,
       footer: (
         <ModalCardFooterActions {...(phoneSheet ? {} : { lead: note })}>
           <RoundButton size="small" display="inverted" title={t('common.cancel')} testID={`${testID}-key-cancel`} disabled={isSaving} onPress={onClose} />
@@ -90,7 +111,17 @@ export function ComputeKeySheet(props: Readonly<{ owner: ComputeOwner; target: C
         </ModalCardFooterActions>
       ),
     });
-  }, [isReady, isSaving, note, onClose, phoneSheet, primary, setChrome, submit, subtitle, testID, title]);
+  }, [hasSteps, isReady, isSaving, note, onClose, phoneSheet, primary, setChrome, step, submit, subtitle, testID, title]);
+
+  if (step === 'who') {
+    return (
+      <CorePluginUiPresentationScope>
+        <ListPresentationProvider value="page" pageInsets="contained" sectionRhythm="column">
+          <View style={[styles.body, { paddingHorizontal: gutter }]}><ItemGroup header="none">{props.audience}</ItemGroup></View>
+        </ListPresentationProvider>
+      </CorePluginUiPresentationScope>
+    );
+  }
 
   const fields = form ? (
     <View style={styles.fields}>

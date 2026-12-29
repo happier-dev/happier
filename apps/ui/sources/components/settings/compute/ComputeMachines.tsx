@@ -31,7 +31,7 @@ import { openExternalUrl } from '@/utils/url/openExternalUrl';
 import { ComputeCell } from './ComputeCell';
 import { ComputeLeftoverNotes, ComputeLeftovers, useComputeLeftovers } from './ComputeLeftovers';
 import { alertComputeFailure, type ComputeOutcome, type ComputeOwner } from './computeOwner';
-import { computeExistenceUnsure, computeProviderName, formatComputeHours, formatComputeUsd, type ComputeInventory, type ComputeMachine, type ComputeRead } from './computePresentation';
+import { computeExistenceUnsure, computeHourRate, computeProviderName, formatComputeHours, formatComputeUsd, type ComputeInventory, type ComputeMachine, type ComputeRead } from './computePresentation';
 
 /** The computers on the owner’s providers, with the person, provider, size, paying Team and time on. */
 export function ComputeMachines(props: Readonly<{
@@ -138,7 +138,7 @@ export function ComputeMachines(props: Readonly<{
         <CollectionRows>
           {list.rows.map((machine) => (
             <MachineRow key={machine.managedId} machine={machine} provider={computeProviderName(read, machine.providerId)}
-              testID={testID} phone={phone} hasCosts={hasCosts}
+              rate={computeHourRate(read, machine.providerId, machine.size)} testID={testID} phone={phone} hasCosts={hasCosts}
               viewerAccountId={owner.scope.accountId} readAt={list.readAt ?? Date.now()} isEnding={ending.has(machine.managedId)}
               disabled={!owner.canChangeMachines || list.failure !== null} onStop={stop} {...(owner.deleteMachine ? { onDelete: remove } : {})} />
           ))}
@@ -160,6 +160,8 @@ export function ComputeMachines(props: Readonly<{
 type RowProps = Readonly<{
   machine: ComputeMachine;
   provider: string;
+  /** What an hour of this size costs there, where the operator set a price. */
+  rate: string | null;
   testID: string;
   phone: boolean;
   /** Some computer in the list has a price, so every row keeps the column. */
@@ -183,7 +185,9 @@ const MachineRow = React.memo(function MachineRow(props: RowProps) {
       : t('homeGovernance.compute.since', { time: formatMachineDuration(props.readAt - machine.since) });
   const hours = machine.standardHoursThisMonth === undefined ? null : t('cloudComputers.hours', { hours: formatComputeHours(machine.standardHoursThisMonth) });
   const cost = machine.estimatedCostUsd === undefined ? null : formatComputeUsd(machine.estimatedCostUsd);
-  const what = `${props.provider} · ${cloudComputerSizeText(machine.size)}${machine.teamName ? ` · ${machine.teamName}` : ''}`;
+  // A list with what each computer used shows that; one without says what an hour costs.
+  const rate = hours === null ? props.rate : null;
+  const what = [props.provider, cloudComputerSizeText(machine.size), ...(rate ? [rate] : []), ...(machine.teamName ? [machine.teamName] : [])].join(' · ');
   const used = hours === null ? null : [`${hours} ${t('homeGovernance.compute.inMonth')}`, ...(cost === null ? [] : [`${cost} ${t('homeGovernance.compute.estimated')}`])].join(' · ');
   const unsure = computeExistenceUnsure(machine, props.provider);
   const subtitle = [what, ...(phone && used ? [used] : []), ...(unsure ? [unsure] : [])].join('\n');

@@ -317,7 +317,7 @@ export default {
       title: 'Every cloud computer.<br>One list.',
       lede: 'Connect the cloud account your Team already pays. Members start computers there without seeing the key, and you see each of them: whose it is and how long it has run.',
       html: `${clouds.html}${facts([
-        ['You say how much', 'How many hours each member gets a month, how many run at once, and in which size and region.'],
+        ['You say how much', 'How many hours each member gets a month, how many computers run at once and in which size, and the most the Team spends in a day and in a month. A single member can have other hours.'],
         ['Pause a provider', 'New computers start at the next one in your order. What already runs there goes on.'],
         ['Somebody forgot one?', 'Stop or delete it from any device, your phone included.'],
         ['Hours, never words', 'You see hours and estimated cost. What a private session says stays private.'],
@@ -533,7 +533,7 @@ export default {
         ],
         [
           'Can our Team pay for cloud computers with its own provider account?',
-          'Yes. An owner or admin connects one or more providers with the Team’s key and puts them in order. Members pick the Team in New Session, and the entry says that the Team pays its own provider. You set how many hours each member gets a month, see every running and stopped computer with its hours and estimated cost, and stop or delete one from any device. Usage keeps these hours apart from those of your plan.',
+          'Yes. An owner or admin connects one or more providers with the Team’s key and puts them in order. Members pick the Team in New Session, and the entry says that the Team pays its own provider. You set how many hours each member gets a month and the most the Team spends in a day and in a month, see every running and stopped computer with its hours and estimated cost, and stop or delete one from any device. Usage keeps these hours apart from those of your plan.',
         ],
         [
           'Whose name is on the commits when I work on a colleague’s computer?',

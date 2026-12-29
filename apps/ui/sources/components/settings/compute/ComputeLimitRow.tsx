@@ -1,6 +1,8 @@
 import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 
-import { SCHEMA_FIELD_INPUT_STYLE, SchemaFieldRow, SchemaFieldValueSlot } from '@/components/settings/schemaFields/SchemaFieldRow';
+import { SCHEMA_FIELD_INPUT_STYLE, SchemaFieldRow, SchemaFieldStatusLine, SchemaFieldValueSlot } from '@/components/settings/schemaFields/SchemaFieldRow';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
@@ -28,6 +30,9 @@ export const ComputeLimitRow = React.memo(function ComputeLimitRow(props: Readon
   /** Saves the value (null: none) and answers why it was refused, if it was. */
   onCommit: (value: number | null) => Promise<string | null>;
   placeholder?: string;
+  /** Whose limit it is, and what else can be done with it: for a limit of one person. */
+  leading?: React.ReactNode;
+  action?: React.ReactNode;
 }>) {
   const saved = props.value ?? null;
   const savedText = saved === null ? '' : String(saved);
@@ -63,32 +68,39 @@ export const ComputeLimitRow = React.memo(function ComputeLimitRow(props: Readon
       if (refusal === null) setDraft((current) => current && { ...current, over: value });
     } finally { saving.current = undefined; }
   };
+  const input = (
+    <SchemaFieldValueSlot kind="number">
+      <FieldTextInput
+        testID={`${props.testID}.input`}
+        accessibilityLabel={props.title}
+        accessibilityHint={shown ?? props.hint}
+        value={text}
+        onChangeText={(typed) => { setDraft({ text: typed, over: draft ? draft.over : saved }); setError(null); }}
+        onBlur={() => { if (!isReplaced) void commit(); }}
+        onSubmitEditing={() => { void commit(); }}
+        placeholder={placeholder}
+        keyboardType={props.kind === 'count' ? 'number-pad' : 'decimal-pad'}
+        inputMode={props.kind === 'count' ? 'numeric' : 'decimal'}
+        leading={props.kind === 'usd' ? <Text variant="body">{text ? '$' : ''}</Text> : undefined}
+        editable={!props.disabled}
+        invalid={shown !== null}
+        style={SCHEMA_FIELD_INPUT_STYLE}
+      />
+    </SchemaFieldValueSlot>
+  );
   return (
     <SchemaFieldRow
+      leading={props.leading}
       testID={props.testID}
       title={props.title}
       hint={props.hint}
+      hintAccessory={shown ? <SchemaFieldStatusLine testID={`${props.testID}.input.error`} tone="danger">{shown}</SchemaFieldStatusLine> : undefined}
       layout="adaptive"
-      control={
-        <SchemaFieldValueSlot kind="number">
-          <FieldTextInput
-            testID={`${props.testID}.input`}
-            accessibilityLabel={props.title}
-            accessibilityHint={props.hint}
-            value={text}
-            onChangeText={(typed) => { setDraft({ text: typed, over: draft ? draft.over : saved }); setError(null); }}
-            onBlur={() => { if (!isReplaced) void commit(); }}
-            onSubmitEditing={() => { void commit(); }}
-            placeholder={placeholder}
-            keyboardType={props.kind === 'count' ? 'number-pad' : 'decimal-pad'}
-            inputMode={props.kind === 'count' ? 'numeric' : 'decimal'}
-            leading={props.kind === 'usd' ? <Text variant="body">{text ? '$' : ''}</Text> : undefined}
-            editable={!props.disabled}
-            error={shown}
-            style={SCHEMA_FIELD_INPUT_STYLE}
-          />
-        </SchemaFieldValueSlot>
-      }
+      control={props.action ? <View style={styles.withAction}>{input}{props.action}</View> : input}
     />
   );
 });
+
+const styles = StyleSheet.create((theme) => ({
+  withAction: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+}));

@@ -2069,7 +2069,7 @@ it('sets the Home monthly payer limit without adding a field to legacy reads', a
     expect(read).toMatchObject({ status: 200, body: { payerSpendLimits: { monthlySpendUsd: 0 } } });
     expect(await pressComputer(home)).toMatchObject({ status: 409, body: { code: 'spend_limit_reached' } });
     await vi.waitFor(async () => expect(await managedNotices(home.owner.id)).toMatchObject([{
-        title: 'Spending limit per month', cause: 'spending_limit', target: { period: 'month', serverId: homeId },
+        title: 'Monthly cloud limit reached', cause: 'spending_limit', target: { period: 'month', serverId: homeId },
     }]));
     expect(await home.owner.post('/v1/home/compute/providers/set', { expectedRevision: revision + 1, monthlySpendUsd: null }))
         .toMatchObject({ status: 200, body: { payerSpendLimits: {} } });
@@ -2111,7 +2111,7 @@ it.each(['dailySpendUsd', 'monthlySpendUsd'] as const)('enforces the Team payer 
     expect(results.find(result => result.status === 409)?.body).toMatchObject({ code: 'spend_limit_reached' });
     const period = window === 'dailySpendUsd' ? 'day' : 'month';
     await vi.waitFor(async () => expect(await managedNotices(owner.id)).toMatchObject([{
-        title: period === 'day' ? 'Daily cloud limit reached' : 'Spending limit per month',
+        title: period === 'day' ? 'Team’s daily cloud limit reached' : 'Team’s monthly cloud limit reached',
         cause: 'spending_limit', target: { period, serverId: homeId, teamId: team.id },
     }]));
     const managedId = results.find(result => result.status === 200)!.body.machine.id;

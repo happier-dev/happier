@@ -91,16 +91,20 @@ export function buildCloudComputerOffers(params: Readonly<{
         refusal ? [{ ...base, ...params.partsFor?.(funding.size), title: preset.name,
             id: managedMachineSelectionOptionId({ kind: 'preset', homeId, id: preset.id, revision: preset.revision }),
             presetId: preset.id, disabled: true, unavailableText: refusal }] : []);
+    // A guest of a Team that pays for computers sees its row, and what to ask for.
+    const refusedTeams: ManagedMachineSelectionOffer[] = (offer.teamFundingRefusals ?? []).map(({ team }) => ({
+        ...base, mark: params.partsFor?.('standard').mark, id: `managed-machine:${homeId}:cloud:${team.id}`, title: cloudComputerName({ team }),
+        disabled: true, unavailableText: t('cloudComputers.teamSeatRequired') }));
     const poolPreset = params.poolPresetId === undefined ? undefined : fundedPresets[0];
     if (params.poolPresetId !== undefined && (!poolPreset || poolPreset.refusal)) return refusedPresets;
     // The smallest offered size makes the hours last longest. A Team's own provider has sizes of its own.
     const sizeOf = (source: CloudComputerSource) => source.directTeamProviderSizes?.[0] ?? offer.sizes[0];
     const sources = offer.sources.filter(source => sizeOf(source) || source.directTeamProviderSizes?.length === 0);
-    if (sources.length === 0) return refusedPresets;
+    if (sources.length === 0) return [...refusedTeams, ...refusedPresets];
     const countsHours = (source: CloudComputerSource) => source.availableMillicredits !== null && !cloudComputerPaidByTeamProviderOnly(source);
     const firstSize = sources.find(source => sizeOf(source));
     if (firstSize && offer.encrypted && offer.encryptedStartReady !== true) return [{ ...base, mark: params.partsFor?.(sizeOf(firstSize)!).mark, id: `managed-machine:${homeId}:cloud`, title: t('cloudComputers.title'),
-        disabled: true, unavailableText: t('cloudComputers.encrypted', { home: homeName }) }, ...refusedPresets];
+        disabled: true, unavailableText: t('cloudComputers.encrypted', { home: homeName }) }, ...refusedTeams, ...refusedPresets];
     const only = sources.length === 1;
     const runningOn = (source: CloudComputerSource) => (params.running ?? []).filter(computer => computer.teamId === source.team?.id);
     // The operator and encrypted-start disclosure belong to the offer group.
@@ -162,5 +166,5 @@ export function buildCloudComputerOffers(params: Readonly<{
             ? [row(choice, preset, preset.name, true)] : []) : [];
         return [standard, ...authored, ...(standard.disabled || authored.some(option => option.disabled) ? stop() : [])];
     });
-    return [...sourceRows, ...refusedPresets];
+    return [...sourceRows, ...refusedTeams, ...refusedPresets];
 }
