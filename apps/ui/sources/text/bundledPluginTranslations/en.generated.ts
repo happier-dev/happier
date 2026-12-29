@@ -10394,6 +10394,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.failure.unsupportedKind": "This change is not available for this task.",
   "plugins.triage.failure.unsupportedOperation": "This change is not available for this task.",
   "plugins.triage.failure.unsupportedTransition": "This change is not available for this task.",
+  "plugins.triage.internal.contentWithheld": "Entry content is not available on this computer.",
   "plugins.triage.internal.description": "Keep personal work in your Happier Account.",
   "plugins.triage.internal.encryptedUnavailable": "This task is end-to-end encrypted, and this Account can’t open it yet. If it was just shared with you or your Team, you can open it after the person who shared it opens Happier again",
   "plugins.triage.internal.existing": "Your existing tasks and linked Sessions appear in Tasks.",

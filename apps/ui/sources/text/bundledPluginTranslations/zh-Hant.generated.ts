@@ -10394,6 +10394,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.failure.unsupportedKind": "此任務不支援這項變更。",
   "plugins.triage.failure.unsupportedOperation": "此任務不支援這項變更。",
   "plugins.triage.failure.unsupportedTransition": "此任務不支援這項變更。",
+  "plugins.triage.internal.contentWithheld": "此項目的內容在這台電腦上無法使用。",
   "plugins.triage.internal.description": "在 Happier 帳戶中儲存個人工作。",
   "plugins.triage.internal.encryptedUnavailable": "此任務已端對端加密，此帳戶暫時無法開啟。如果它剛剛共用給你或你的團隊，等共用者再次開啟 Happier 後，你就可以開啟它",
   "plugins.triage.internal.existing": "現有任務和關聯工作階段將顯示在任務中。",

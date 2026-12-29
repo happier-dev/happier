@@ -10394,6 +10394,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.failure.unsupportedKind": "Ta zmiana jest niedostępna dla tego zadania.",
   "plugins.triage.failure.unsupportedOperation": "Ta zmiana jest niedostępna dla tego zadania.",
   "plugins.triage.failure.unsupportedTransition": "Ta zmiana jest niedostępna dla tego zadania.",
+  "plugins.triage.internal.contentWithheld": "Treść tego wpisu jest niedostępna na tym komputerze.",
   "plugins.triage.internal.description": "Przechowuj osobiste zadania na swoim koncie Happier.",
   "plugins.triage.internal.encryptedUnavailable": "To zadanie jest szyfrowane end-to-end i to konto nie może go jeszcze otworzyć. Jeśli właśnie udostępniono je Tobie lub Twojemu zespołowi, otworzysz je, gdy osoba, która je udostępniła, ponownie otworzy Happier",
   "plugins.triage.internal.existing": "Istniejące zadania i połączone sesje pojawią się w Zadaniach.",

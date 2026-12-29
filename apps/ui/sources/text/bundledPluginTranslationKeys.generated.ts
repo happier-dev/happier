@@ -10392,6 +10392,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.failure.unsupportedKind'
     | 'plugins.triage.failure.unsupportedOperation'
     | 'plugins.triage.failure.unsupportedTransition'
+    | 'plugins.triage.internal.contentWithheld'
     | 'plugins.triage.internal.description'
     | 'plugins.triage.internal.encryptedUnavailable'
     | 'plugins.triage.internal.existing'
@@ -22437,6 +22438,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.failure.unsupportedKind",
   "plugins.triage.failure.unsupportedOperation",
   "plugins.triage.failure.unsupportedTransition",
+  "plugins.triage.internal.contentWithheld",
   "plugins.triage.internal.description",
   "plugins.triage.internal.encryptedUnavailable",
   "plugins.triage.internal.existing",

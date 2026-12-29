@@ -10394,6 +10394,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.failure.unsupportedKind": "Questa modifica non è disponibile per questa attività.",
   "plugins.triage.failure.unsupportedOperation": "Questa modifica non è disponibile per questa attività.",
   "plugins.triage.failure.unsupportedTransition": "Questa modifica non è disponibile per questa attività.",
+  "plugins.triage.internal.contentWithheld": "Il contenuto di questa voce non è disponibile su questo computer.",
   "plugins.triage.internal.description": "Conserva il lavoro personale nel tuo account Happier.",
   "plugins.triage.internal.encryptedUnavailable": "Questa attività è cifrata end-to-end e questo account non può ancora aprirla. Se è stata appena condivisa con te o con il tuo team, potrai aprirla quando la persona che l’ha condivisa riaprirà Happier",
   "plugins.triage.internal.existing": "Le attività esistenti e le sessioni collegate appaiono in Attività.",

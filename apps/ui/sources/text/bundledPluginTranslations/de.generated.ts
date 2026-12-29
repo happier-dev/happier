@@ -10394,6 +10394,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.failure.unsupportedKind": "Diese Änderung ist für diese Aufgabe nicht verfügbar.",
   "plugins.triage.failure.unsupportedOperation": "Diese Änderung ist für diese Aufgabe nicht verfügbar.",
   "plugins.triage.failure.unsupportedTransition": "Diese Änderung ist für diese Aufgabe nicht verfügbar.",
+  "plugins.triage.internal.contentWithheld": "Der Inhalt dieses Eintrags ist auf diesem Computer nicht verfügbar.",
   "plugins.triage.internal.description": "Behalte persönliche Aufgaben in deinem Happier-Konto.",
   "plugins.triage.internal.encryptedUnavailable": "Diese Aufgabe ist Ende-zu-Ende-verschlüsselt, und dieses Konto kann sie noch nicht öffnen. Wurde sie gerade erst mit dir oder deinem Team geteilt, kannst du sie öffnen, sobald die Person, die sie geteilt hat, Happier wieder öffnet",
   "plugins.triage.internal.existing": "Deine vorhandenen Aufgaben und verknüpften Sessions erscheinen unter Aufgaben.",

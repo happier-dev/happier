@@ -773,6 +773,7 @@ export type WorkflowsActionInputById = {
     readonly "workflow.trigger.remove": {
         automationId: string;
         triggerId?: string | undefined;
+        expectedRevision?: number | undefined;
         mayStillStart?: true | undefined;
     };
     readonly "workflow.trigger.run_now": {
