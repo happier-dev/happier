@@ -5,11 +5,13 @@ import {
   hasSameUsageLimitRecoveryIdentity,
   mergeUsageLimitRecoveryIntent,
 } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
+import type { ConnectedServiceRecoveryScope } from '../../runtimeRegistry/target';
 import { projectTemporaryThrottleRecoveryFingerprint } from '@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl';
 
 type ThrottleProjectionIntent = Readonly<{
   issueFingerprint: string; armedAtMs: number;
   status: 'waiting' | 'checking' | 'awaiting_outcome' | 'cancelled' | 'exhausted';
+  scope?: ConnectedServiceRecoveryScope;
   serviceId?: string; profileId?: string | null; groupId?: string | null;
   nextRetryAtMs: number | null; resetAtMs: number | null;
   attemptCount: number; capacityFailureCount?: number; maxAttempts: number; lastError: string | null;
@@ -21,16 +23,19 @@ export function projectTemporaryThrottleRecoveryMetadata(
 ): Record<string, unknown> {
   const parsed = createStoredReadSchema(SessionUsageLimitRecoveryV1Schema).safeParse(metadata[key]);
   const current = parsed.success ? parsed.data : null;
+  const fingerprint = (value: ThrottleProjectionIntent) => value.scope?.kind === 'run' && value.serviceId === ''
+    ? value.issueFingerprint : projectTemporaryThrottleRecoveryFingerprint(value.issueFingerprint);
   if (!intent) {
     if (!previous || !current || !hasSameUsageLimitRecoveryIdentity(current, {
-      issueFingerprint: projectTemporaryThrottleRecoveryFingerprint(previous.issueFingerprint), armedAtMs: previous.armedAtMs,
+      issueFingerprint: fingerprint(previous), armedAtMs: previous.armedAtMs,
     })) return metadata;
     const next = { ...metadata };
     delete next[key];
     return next;
   }
-  // Old intents without a selected service cannot truthfully claim native authentication.
-  if (!intent.serviceId) return metadata;
+  // A dated own-sign-in Run has no Connected Account service to identify.
+  const ownSignInRun = intent.scope?.kind === 'run' && intent.serviceId === '';
+  if (!intent.serviceId && !ownSignInRun) return metadata;
   const candidate = SessionUsageLimitRecoveryV1Schema.safeParse({
     v: 1,
     // An unbounded scheduler retains superseded work as an inactive hold,
@@ -38,15 +43,15 @@ export function projectTemporaryThrottleRecoveryMetadata(
     status: intent.status === 'exhausted' && intent.maxAttempts === 0
       ? 'paused'
       : intent.status === 'awaiting_outcome' ? 'waiting' : intent.status,
-    issueFingerprint: projectTemporaryThrottleRecoveryFingerprint(intent.issueFingerprint),
+    issueFingerprint: fingerprint(intent),
     armedAtMs: intent.armedAtMs,
-    resetAtMs: null,
+    resetAtMs: ownSignInRun ? intent.resetAtMs : null,
     nextCheckAtMs: intent.status === 'waiting' ? intent.nextRetryAtMs : null,
     attemptCount: intent.attemptCount,
     maxAttempts: intent.maxAttempts,
     lastProbeError: intent.lastError,
     resumePromptMode: intent.continuation?.resumePromptMode ?? 'standard',
-    selectedAuth: intent.groupId
+    selectedAuth: ownSignInRun ? { kind: 'native' } : intent.groupId
       ? { kind: 'group', serviceId: intent.serviceId, groupId: intent.groupId, profileId: intent.profileId ?? null }
       : intent.profileId
         ? { kind: 'profile', serviceId: intent.serviceId, profileId: intent.profileId }

@@ -19,7 +19,7 @@ import { resolveRoutedUsageLimitRecoveryResumePromptMode } from './resolveRouted
 import type { CliActionMachineAdmissionTransport } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { logger } from '@/ui/logger';
 import { routeSessionUsageLimitRecoveryCheckNow } from './sessionUsageLimitRecoveryControlRouter';
-import { buildRecoveryIntentFromUsageLimitIssue } from './buildUsageLimitRecoveryIntent';
+import { buildRecoveryIntentFromUsageLimitIssue, shouldAutomaticallyWaitForUsageLimit } from './buildUsageLimitRecoveryIntent';
 import { readLatestUsageLimitFailureIssue, readUsageLimitWaitIssueMismatch } from './readLatestUsageLimitFailureIssue';
 import { readRuntimeAuthUsageLimitRecoveryAttemptId } from './runtimeAuthUsageLimitRecoveryControl';
 import { hasSameUsageLimitRecoveryIdentity, isPendingUsageLimitRecoveryStatus, mergeUsageLimitRecoveryExplicitRearm } from './mergeUsageLimitRecoveryIntent';
@@ -228,8 +228,7 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
         }
         return;
       }
-      if (issue.source !== 'usage_limit' || !issue.usageLimit
-        || issue.usageLimit.recoverability !== 'wait' || deps.getAccountSettings()?.usageLimitRecoverySettingsV1?.mode !== 'auto_wait') return;
+      if (!shouldAutomaticallyWaitForUsageLimit(issue, deps.getAccountSettings()?.usageLimitRecoverySettingsV1)) return;
       if (!await (deps.isFeatureEnabled ?? resolveUsageLimitRecoveryEnabled)() || disposed || acceptedFailure !== issue) return;
       const resumePromptMode = await resolveRoutedUsageLimitRecoveryResumePromptMode({ existingIntent: existing,
         accountSettings: deps.getAccountSettings() });

@@ -4702,6 +4702,12 @@ restored after machine-control registration and wake through fresh session
 resolution. Native quota and credential failures without a Connected Account selection do not enter
 Connected Account authentication recovery.
 
+A background Run on the computer's own Agent sign-in uses the announced time
+when its Account selects **Automatically wait and resume**. At the reset it
+can continue the same Agent conversation once. Stop ends the wait. In **Ask**
+mode, or for an untimed limit, exhausted credit or a sign-in refusal, the Run
+reports the provider failure.
+
 Home projects an owner-only wait marker when an owner metadata write arms or clears ordinary recovery. It holds the Session ID, intent revision, state and due time. Reconnect recovers armed markers, and the existing scheduler wakes at the due time and verifies the exact current revision, access and locality before opening owner metadata. A change to an unrelated Session does not drive wait discovery.
 
 A daemon's own idle or resource stop keeps the wait; a person's Stop ends it. A sleeping computer that Home runs has no scheduler of its own: [`readHomeUsageLimitResetsInTx`](../apps/server/sources/app/machines/managed/managedWake.ts) gives the hosted preset worker the armed markers of such computers. The worker's lifecycle deadline includes the next due time, and it starts the computer once per reset; its daemon then restores the wait from the marker. Home doesn't start computers whose power another device controls.

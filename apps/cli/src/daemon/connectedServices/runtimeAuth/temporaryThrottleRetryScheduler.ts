@@ -160,9 +160,16 @@ function normalizeIntent(value: unknown): ConnectedServiceTemporaryThrottleRetry
   const resetAtMs = record.resetAtMs === null ? null : normalizeNonNegativeInteger(record.resetAtMs);
   const attemptCount = normalizeNonNegativeInteger(record.attemptCount);
   const maxAttempts = normalizeNonNegativeInteger(record.maxAttempts);
+  const continuation = normalizeContinuationIntent(record.continuation);
+  const rawScope = record.scope;
+  const scope = rawScope && typeof rawScope === 'object' && !Array.isArray(rawScope)
+    ? rawScope as Record<string, unknown> : null;
+  if (scope && (scope.kind !== 'run' || !normalizeString(scope.runId) || sessionId !== connectedServiceRecoveryScopeKey({ kind: 'run', runId: normalizeString(scope.runId) }))) return null;
+  const ownSignInRun = scope?.kind === 'run' && continuation?.recoveryKind === 'usage_limit'
+    && record.serviceId === '' && record.profileId === null && record.groupId === null;
   if (
     !sessionId
-    || !serviceId
+    || (!serviceId && !ownSignInRun)
     || !issueFingerprint
     || armedAtMs === null
     || nextRetryAtMs === undefined
@@ -171,11 +178,7 @@ function normalizeIntent(value: unknown): ConnectedServiceTemporaryThrottleRetry
     || attemptCount === null
     || maxAttempts === null
   ) return null;
-  const continuation = normalizeContinuationIntent(record.continuation);
-  const rawScope = record.scope;
-  const scope = rawScope && typeof rawScope === 'object' && !Array.isArray(rawScope)
-    ? rawScope as Record<string, unknown> : null;
-  if (scope && (scope.kind !== 'run' || !normalizeString(scope.runId) || sessionId !== connectedServiceRecoveryScopeKey({ kind: 'run', runId: normalizeString(scope.runId) }))) return null;
+
   return {
     v: 1,
     sessionId,

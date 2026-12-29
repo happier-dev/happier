@@ -34,6 +34,10 @@ import { throwIfPluginRuntimeStartBlocked } from '@/agent/runtime/registry/throw
 import { logger } from '@/ui/logger';
 import { readConnectedServiceChildMemberLogContextFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { readConnectedServiceRuntimeFailureFromDiagnostic } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
+import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import { buildRecoveryIntentFromUsageLimitIssue, shouldAutomaticallyWaitForUsageLimit } from '@/session/usageLimitRecoveryControls/buildUsageLimitRecoveryIntent';
+import { connectedServiceRecoveryScopeKey } from '@/daemon/connectedServices/runtimeRegistry/target';
+import { continueConnectedServiceRecoveryForScope } from '@/daemon/connectedServices/continuation/continuationResumePrompt';
 import { recoverConnectedServiceRuntimeFailure } from '@/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailure';
 import { ConnectedServiceTemporaryThrottleRetryScheduler, type ConnectedServiceTemporaryThrottleRetryIntent } from '@/daemon/connectedServices/runtimeAuth/temporaryThrottleRetryScheduler';
 import { readContinuationCustomResumePrompt, resolveContinuationResumePromptMode } from '@/daemon/connectedServices/continuation/switchRecovery';
@@ -637,13 +641,25 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
             catch (error) {
                 return await failStartup(error);
             }
-            const canRetryNativeCapacity = usesHostHome && !providerLaunch?.providerBinding;
+            const canRecoverOwnSignIn = usesHostHome && !providerLaunch?.providerBinding;
             let nativeRetryScheduler: ConnectedServiceTemporaryThrottleRetryScheduler | undefined;
             const prepareRuntimeFailureRecovery: NonNullable<CreateCliExecutionRunBackendParams['prepareRuntimeFailureRecovery']> = async input => {
                 const incumbent = connectedServicesEnv;
                 if (!incumbent) {
                     const classification = readConnectedServiceRuntimeFailureFromDiagnostic(input.diagnostic);
-                    if (!canRetryNativeCapacity || classification?.kind !== 'capacity') return { status: 'failed' };
+                    if (!canRecoverOwnSignIn) return { status: 'failed' };
+                    const recoveryKind = classification?.kind === 'capacity' ? 'capacity' : 'usage_limit';
+                    const scope = { kind: 'run' as const, runId: connectedServicesRunKey };
+                    const prepareResume = async () => ({ values: isolationEnv, unset: isolationUnsetEnvKeys });
+                    const agentId = credentialResolution.agentId;
+                    const issue = recoveryKind === 'usage_limit'
+                        ? classifyPrimarySessionRuntimeIssue({ provider: agentId, cause: 'session_error', error: input.diagnostic })
+                        : null;
+                    const wait = issue && shouldAutomaticallyWaitForUsageLimit(issue, opts.accountSettings?.usageLimitRecoverySettingsV1)
+                        ? buildRecoveryIntentFromUsageLimitIssue({ issue, providerId: agentId }) : null;
+                    if (recoveryKind === 'usage_limit' && (!wait || wait.selectedAuth.kind !== 'native' || wait.nextCheckAtMs === null)) {
+                        return { status: 'failed' };
+                    }
                     if (!nativeRetryScheduler) {
                         const scheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({
                             nowMs: Date.now,
@@ -655,21 +671,37 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                             finally { scheduler.dispose(); }
                         });
                     }
+                    const scheduler = nativeRetryScheduler;
+                    const continuation: NonNullable<ConnectedServiceTemporaryThrottleRetryIntent['continuation']> = {
+                        interruptedOriginId: input.interruptedOriginId, recoveryKind,
+                        resumePromptMode: await resolveContinuationResumePromptMode({ readAccountSettings: () => opts.accountSettings }),
+                        customResumePrompt: readContinuationCustomResumePrompt(opts.accountSettings),
+                    };
+                    if (wait?.nextCheckAtMs != null) {
+                        const resetAtMs = wait.nextCheckAtMs;
+                        const previous = scheduler.read(connectedServiceRecoveryScopeKey(scope));
+                        // One release for this reset, even if the continuation reports it again.
+                        if (previous?.status === 'awaiting_outcome' && previous.continuation?.recoveryKind === 'usage_limit'
+                            && previous.resetAtMs === resetAtMs) return { status: 'failed' };
+                        const result = await continueConnectedServiceRecoveryForScope({
+                            ...continuation, scope, interruption: 'provider_failed_turn', afterUsageLimitReset: true,
+                            prepare: async ({ continuationEnabled }) => continuationEnabled && (await scheduler.waitForRecovery({
+                                scope, serviceId: '', profileId: null, groupId: null,
+                                issueFingerprint: wait.issueFingerprint, resetAtMs, continuation,
+                            }, input.signal, input.onRecoveryWaiting)).status === 'resumed',
+                            deliver: async ({ prompt }) => ({ status: 'continue' as const, input: prompt, prepareResume }),
+                        });
+                        return result.status === 'delivered' ? result.value : { status: 'failed' };
+                    }
+                    if (classification?.kind !== 'capacity') return { status: 'failed' };
                     const result = await recoverConnectedServiceRuntimeFailure({
-                        scope: { kind: 'run', runId: connectedServicesRunKey },
-                        classification, selection: null, switchCoordinator: null,
-                        temporaryThrottleScheduler: nativeRetryScheduler,
-                        continuation: {
-                            interruptedOriginId: input.interruptedOriginId, recoveryKind: 'capacity',
-                            resumePromptMode: await resolveContinuationResumePromptMode({ readAccountSettings: () => opts.accountSettings }),
-                            customResumePrompt: readContinuationCustomResumePrompt(opts.accountSettings),
-                        },
+                        scope, classification, selection: null, switchCoordinator: null,
+                        temporaryThrottleScheduler: scheduler, continuation,
                         signal: input.signal, isCurrent: () => !signal.aborted,
                         nowMs: Date.now, onRecoveryWaiting: input.onRecoveryWaiting,
                     });
                     if (result.status !== 'continue') return { status: 'failed' };
-                    return { status: 'continue', input: result.input,
-                        prepareResume: async () => ({ values: isolationEnv, unset: isolationUnsetEnvKeys }) };
+                    return { status: 'continue', input: result.input, prepareResume };
                 }
                 const progress: { wait?: SessionUsageLimitRecoveryV1 } = {};
                 let result = await incumbent.recoverRuntimeFailure({ ...input, onRecoveryWaiting(wait) {
@@ -845,7 +877,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 ...(connectedServicesEnv ? {
                     connectedServiceRuntimeAuthRefresh: (...args: Parameters<NonNullable<CreateCliExecutionRunBackendParams['connectedServiceRuntimeAuthRefresh']>>) => connectedServicesEnv!.refreshRuntimeAuth(...args),
                 } : {}),
-                ...(connectedServicesEnv || canRetryNativeCapacity ? {
+                ...(connectedServicesEnv || canRecoverOwnSignIn ? {
                     prepareRuntimeFailureRecovery,
                     connectedServiceRuntimeTurnCompleted: async () => {
                         if (connectedServicesEnv) await connectedServicesEnv.completeRuntimeTurn();

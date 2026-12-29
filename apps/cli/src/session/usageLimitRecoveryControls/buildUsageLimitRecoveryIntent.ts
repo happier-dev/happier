@@ -1,3 +1,4 @@
+import type { UsageLimitRecoverySettingsV1 } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { ConnectedAccountServiceKey, SessionRuntimeIssueV1, SessionUsageLimitRecoveryResumePromptModeV1, SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 
@@ -13,6 +14,12 @@ type RecoveryIntentOptions = Readonly<{
   defaultNativeServiceId?: ConnectedAccountServiceKey | null;
   resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
 }>;
+
+export function shouldAutomaticallyWaitForUsageLimit(
+  issue: SessionRuntimeIssueV1, settings: UsageLimitRecoverySettingsV1 | undefined,
+): boolean {
+  return settings?.mode === 'auto_wait' && issue.source === 'usage_limit' && issue.usageLimit?.recoverability === 'wait';
+}
 
 export function buildRecoveryIntentFromLatestUsageLimitIssue(params: RecoveryIntentOptions & Readonly<{
   rawSession: RawSessionRecord;
