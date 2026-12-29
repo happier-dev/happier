@@ -2460,24 +2460,20 @@ export function createCodexAppServerRuntime(
   /** One quiet transcript line per different text; Codex repeats the same one on every turn. */
   const publishNotice = (notificationParams: unknown, event: Readonly<{
     type: 'message'; message: string; [SESSION_CAPABILITY_NOTICE_SIDECAR_KEY]?: SessionCapabilityNoticeV1;
-  }>, showInRun = false): void => {
+  }>, logInRun = false): void => {
     // Codex can report before the thread/start response names this conversation.
     const noticeThreadId = readThreadId(notificationParams);
     if (threadId && noticeThreadId && noticeThreadId !== threadId) return;
-    const runOutput = showInRun && params.happierSessionId === undefined;
-    if ((!params.host.transcripts && !runOutput) || shownNotices.has(event.message)) return;
+    const logNotice = logInRun && params.happierSessionId === undefined;
+    const transcripts = params.host.transcripts;
+    if ((!transcripts && !logNotice) || shownNotices.has(event.message)) return;
     shownNotices.add(event.message);
-    if (runOutput) {
-      publishRuntimeEvent({
-        kind: 'transcript-agent-message-committed',
-        agentId: 'codex',
-        localId: `codex:notice:${randomUUID()}`,
-        ...(pendingTurn ? { turnId: pendingTurn.sessionTurnId } : {}),
-        body: event,
-      });
+    if (!transcripts) {
+      // A detached Run without a transcript port can only log this notice.
+      params.host.logger.warn('Codex Run notice', { message: event.message });
       return;
     }
-    void params.host.transcripts?.publishSessionEvent(event).catch((error: unknown) => {
+    void transcripts.publishSessionEvent(event).catch((error: unknown) => {
       params.host.logger.warn('Codex notice not shown', { errorName: error instanceof Error ? error.name : typeof error });
     });
   };

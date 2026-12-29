@@ -2,7 +2,7 @@ import axios from 'axios';
 import { copyFile, mkdir, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { ExecutionRunCancelTurnResponseSchema, ExecutionRunStopResponseSchema } from '@happier-dev/protocol';
+import { ExecutionRunCancelTurnResponseSchema, ExecutionRunGetResponseSchema, ExecutionRunStopResponseSchema } from '@happier-dev/protocol';
 import { namespaceSidechainCallId } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import { applyReducedMessages } from '@happier-dev/session-core';
 import type { Message } from '@happier-dev/session-core/messages';
@@ -33,6 +33,9 @@ import { createRunParentSession, openSession, startRun, withLostSecondSendRespon
 import { projectRuntimeIssueForServer, readNativeFailureReason } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import { splitDurableSessionToolOutput } from '@/api/session/client/transport/outboundSessionMessagePayload';
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
+import { findCompiledActionCliCommand } from '@/cli/actions/compiledCommands';
+import { EXECUTION_RUN_GET_PRESENTATION } from '@/cli/commands/session/run/executionRunPresentation';
+import { observeWorkflowDetachedExecutionRunInput } from '@/daemon/workflows/stepExecution';
 
 // Isolate only the OS-user startup lock of the Codex client.
 vi.mock('node:os', async importOriginal => {
@@ -347,8 +350,9 @@ it('shows the native Codex configuration warning once in the Session', () => wit
   } finally { await session.dispose(); }
 }));
 
-it.each([['Session', openSession], ['background Run', startRun]] as const)('shows a Codex guardian warning once in a %s', (_surface, start) => withCodexEngine(async engine => {
-  const conversation = await start(engine, 'First message');
+it.each(['Session', 'attached Run'] as const)('shows a Codex guardian warning once in a %s', surface => withCodexEngine(async engine => {
+  const conversation = surface === 'Session' ? await openSession(engine, 'First message')
+    : await startRun(engine, 'First message', { attached: createRunParentSession(engine) });
   try {
     await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
     // The audit's guardianWarning replay uses the schema emitted by Codex 0.177.3.
@@ -368,6 +372,48 @@ it.each([['Session', openSession], ['background Run', startRun]] as const)('show
       expect(displayed.split(message)).toHaveLength(2);
     });
   } finally { await conversation.dispose(); }
+}));
+
+it.each([
+  ['guardian warning', { method: 'guardianWarning', params: { threadId: '$conversation', message: 'Automatic review is off: too many denials' } }],
+  ['configuration warning', { method: 'configWarning', params: { summary: "Codex's Linux sandbox uses bubblewrap and needs access to create user namespaces.", details: null } }],
+  ['prompt-hook notice', { method: 'hook/completed', params: { threadId: '$conversation', run: {
+    eventName: 'userPromptSubmit', status: 'blocked', entries: [{ kind: 'feedback', text: 'Use the review workspace.' }],
+  } } }],
+] as const)('keeps a Codex %s out of every detached Run result', (_description, frame) => withCodexEngine(async engine => {
+  const run = await startRun(engine, 'First message', { workflowRunId: 'workflow-run-notice' });
+  const answer = 'Ready.';
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.say(answer);
+    await engine.vendor.replay!([frame]);
+    await engine.vendor.finishTurn();
+    expect(await run.outcome()).toMatchObject({ status: 'completed' });
+    const response = ExecutionRunGetResponseSchema.parse(await run.readAppRun());
+    const turn = response.run.inputTurns?.last;
+    expect.soft(turn?.result, 'Run answer').toEqual({ kind: 'text', value: answer });
+    expect.soft(response.latestToolResult, 'Run Get result').toBe(answer);
+    expect.soft(await observeWorkflowDetachedExecutionRunInput({
+      runId: response.run.runId, localInputId: 'input-1', get: () => run.readAppRun(),
+    }), 'Workflow step output').toEqual({ kind: 'completed', result: answer });
+
+    const command = findCompiledActionCliCommand(['session', 'run', 'get']);
+    if (!command) throw new Error('Missing Run Get command');
+    const chunks: string[] = [];
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(((chunk, callback) => {
+      chunks.push(String(chunk));
+      if (typeof callback === 'function') callback(null);
+      return true;
+    }) as typeof process.stdout.write);
+    try {
+      await EXECUTION_RUN_GET_PRESENTATION.presentSuccess!(response, {
+        command, json: true, input: { sessionId: null, runId: response.run.runId }, callerInput: {},
+      });
+    } finally { stdout.mockRestore(); }
+    expect.soft(JSON.parse(chunks.join('')).data, 'terminal Run Get').toMatchObject({
+      run: { inputTurns: { last: { result: { kind: 'text', value: answer } } } }, latestToolResult: answer,
+    });
+  } finally { await run.dispose(); }
 }));
 
 it.each(['Session', 'Run'] as const)('shows failed Codex tool rows and settled changes in a %s', surface => withCodexEngine(async engine => {

@@ -1213,13 +1213,15 @@ describe('native Codex attachment preparation', () => {
     }, { publishSessionEvent: async event => { shown.push(event); return { status: 'custodied' }; } });
   });
 
-  it.each(['Session', 'Run'])('shows a prompt hook refusal in its own %s', async surface => {
+  it.each(['Session', 'Run'])('keeps prompt hook feedback separate from the answer in its own %s', async surface => {
     const shown: unknown[] = [];
+    const runMessages: string[] = [];
+    const logger = { debug: vi.fn(), warn: vi.fn() };
     await withFixture(async ({ openConfiguredSession, openConfiguredRun, emitNotification }) => {
       const session = await (surface === 'Session' ? openConfiguredSession() : openConfiguredRun());
       const subscription = session.watch((event: AgentExecutionRunConversationEventV1 | AgentSessionRuntimeEvent) => {
         if (surface === 'Run' && event.kind === 'transcript-message-committed') {
-          shown.push({ type: 'message', message: event.text });
+          runMessages.push(event.text);
         }
       });
       try {
@@ -1242,15 +1244,25 @@ describe('native Codex attachment preparation', () => {
         } });
         emitNotification('hook/completed', { threadId: 'fresh-thread', run: { ...run, status: 'completed' } });
         emitNotification('hook/completed', { threadId: 'fresh-thread', run });
-        await vi.waitFor(() => expect(shown).toEqual([
-          { type: 'message', message: expect.stringContaining('Use the review workspace.') },
-        ]));
+        if (surface === 'Session') {
+          await vi.waitFor(() => expect(shown).toEqual([
+            { type: 'message', message: expect.stringContaining('Use the review workspace.') },
+          ]));
+        } else {
+          await vi.waitFor(() => expect(logger.warn).toHaveBeenCalledWith('Codex Run notice', {
+            message: expect.stringContaining('Use the review workspace.'),
+          }));
+          const notices = logger.warn.mock.calls.filter(([kind]) => kind === 'Codex Run notice');
+          expect(notices).toHaveLength(1);
+          expect(runMessages).toEqual([]);
+          expect(JSON.stringify(notices)).not.toMatch(/Private prompt context|fixture-private-value/);
+        }
         expect(JSON.stringify(shown)).not.toMatch(/Private prompt context|fixture-private-value/);
       } finally {
         subscription.dispose();
         await session.dispose();
       }
-    }, { publishSessionEvent: async event => { shown.push(event); return { status: 'custodied' }; } });
+    }, { logger, publishSessionEvent: async event => { shown.push(event); return { status: 'custodied' }; } });
   });
 
   it('says once that an MCP server did not start, under the name the person gave it', async () => {
