@@ -18,8 +18,8 @@ export type HomeIdentityActionInputById = {
     };
     readonly "home.identity.connections.settings.update": {
         v: 1;
-        settings: ActionDtoShape_f835a7e6594ffebd;
         expectedRevision: number;
+        settings: ActionDtoShape_f835a7e6594ffebd;
         connectionId: string;
     };
     readonly "home.identity.connections.enable": ActionDtoShape_490a42cb6769e6e4;

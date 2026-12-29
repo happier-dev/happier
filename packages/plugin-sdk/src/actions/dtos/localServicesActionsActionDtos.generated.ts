@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_02c22ed091a14cb2, ActionDtoShape_65cc9df99ed60aed, ActionDtoShape_67ba56ea51e5a17c, ActionDtoShape_79e85118380710dd, ActionDtoShape_bb9618b7651e03c1, ActionDtoShape_ca90554e9a2e0db1, ActionDtoShape_d31d73bff6a0cf24, ActionDtoShape_f256974addb39973, ActionDtoShape_f391c94e082ccd0f } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_02c22ed091a14cb2, ActionDtoShape_1690e65f0ef31101, ActionDtoShape_65cc9df99ed60aed, ActionDtoShape_79e85118380710dd, ActionDtoShape_bb9618b7651e03c1, ActionDtoShape_ca90554e9a2e0db1, ActionDtoShape_d31d73bff6a0cf24, ActionDtoShape_f256974addb39973, ActionDtoShape_f391c94e082ccd0f } from './pluginActionDtoShapes.generated.js';
 
 export type LocalServicesActionsActionInputById = {
     readonly "projects.service.relocate": {
@@ -49,7 +49,7 @@ export type LocalServicesActionsActionResultById = {
         reviewedEffectDigest?: string | undefined;
         destinationUrl?: string | undefined;
     };
-    readonly "localServices.actions.openPreview": ActionDtoShape_67ba56ea51e5a17c;
+    readonly "localServices.actions.openPreview": ActionDtoShape_1690e65f0ef31101;
     readonly "localServices.actions.forget": ActionDtoShape_02c22ed091a14cb2;
     readonly "localServices.actions.stopManaged": ActionDtoShape_02c22ed091a14cb2;
     readonly "localServices.actions.restartManaged": ActionDtoShape_02c22ed091a14cb2;
