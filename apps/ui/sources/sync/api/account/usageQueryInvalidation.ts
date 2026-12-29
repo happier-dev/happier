@@ -329,7 +329,7 @@ export function subscribeUsageQueryStateInvalidation(invalidate: (input: UsageQu
     let observedQuota = readUsageQuotaAccountProjection(observedInputs[1] ?? []);
     let observedMachineFacts = readMachineFacts(observedInputs[3], Date.now(), observedInputs[0]);
     let observedReachabilityRevision = readMachineRequestReachabilityRevision();
-    const reconcile = (refreshMachineFacts = false) => {
+    const reconcile = (refreshMachineFacts = false, changedReachabilityIds?: readonly string[]) => {
         const inputs = readInputs();
         const reachabilityRevision = readMachineRequestReachabilityRevision();
         const nowMs = Date.now();
@@ -364,7 +364,9 @@ export function subscribeUsageQueryStateInvalidation(invalidate: (input: UsageQu
             const [previousNames, previousPools, previousWork] = readConsumedMachineFacts(observedMachineFacts.facts, previousConsumers);
             machineNamesChanged = !sameStrictJsonValue(names, previousNames);
             poolMachineChanged = !sameStrictJsonValue(pools, previousPools);
-            workMachineChanged = !sameStrictJsonValue(work, previousWork);
+            // Archived Session targets can receive a scoped route change before their inventory row arrives.
+            workMachineChanged = !sameStrictJsonValue(work, previousWork)
+                || changedReachabilityIds?.some(id => !machineFacts.byId.has(id) && consumers.sessionMachineIds.includes(id)) === true;
         }
         const scopeChanged = changedInputs[0] || changedInputs[4];
         const quotaPoolInputsChanged = changedInputs[1] || changedInputs[2] || poolMachineChanged;
@@ -398,7 +400,7 @@ export function subscribeUsageQueryStateInvalidation(invalidate: (input: UsageQu
                 if (!scope || scope.accountId !== change.scope.accountId
                     || !areServerProfileIdentifiersEquivalent(scope.serverId, change.scope.serverId)) return;
             }
-            reconcile(true);
+            reconcile(true, change?.machineIds);
         });
         const unwatchMachineActivity = subscribeRegisteredStorageMachineUpdates((serverId, machineIds) => {
             const state = readRegisteredStorageState();
