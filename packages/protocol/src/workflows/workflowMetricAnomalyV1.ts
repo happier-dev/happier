@@ -68,7 +68,7 @@ export function metricPeriodAlignment(granularity: MetricGranularity) {
   return { duration, epoch, floor };
 }
 
-function comparableHistoryMs(periodMs: number, seasonality: MetricAnomalyPolicy['seasonality']): number {
+function comparableHistoryMs(periodMs: number, seasonality: MetricAnomalyPolicy['seasonality'], recordedMs: number): number {
   if (seasonality === 'none') return COMPARISON_SLOTS * periodMs;
   const cycleMs = seasonality === 'hour' ? DAY_MS : WEEK_MS;
   const slotMs = seasonality === 'weekday' ? DAY_MS : HOUR_MS;
@@ -76,9 +76,11 @@ function comparableHistoryMs(periodMs: number, seasonality: MetricAnomalyPolicy[
 
   // Each step moves the period start through the UTC cycle. The first steps that land less than one
   // slot ahead of the start and less than one slot behind it bound the longest wait for the same slot.
+  // Once the wait already reaches back over all recorded time, its exact length no longer matters.
   let ahead = 0;
   let behind = 0;
   for (let steps = 1; !ahead || !behind; steps += 1) {
+    if (COMPARISON_SLOTS * periodMs * steps >= recordedMs) return recordedMs;
     const moved = steps * (periodMs % cycleMs) % cycleMs;
     if (moved === 0) return COMPARISON_SLOTS * periodMs * steps;
     if (moved < slotMs) ahead ||= steps;
@@ -87,8 +89,13 @@ function comparableHistoryMs(periodMs: number, seasonality: MetricAnomalyPolicy[
   return COMPARISON_SLOTS * periodMs * (ahead + behind);
 }
 
-function anomalyHistoryFrom(to: number, duration: number, seasonality: MetricAnomalyPolicy['seasonality']): number {
-  return Math.max(0, to - PREVIEW_DAYS * DAY_MS - comparableHistoryMs(duration, seasonality));
+function anomalyHistoryFrom(
+  to: number,
+  duration: number,
+  seasonality: MetricAnomalyPolicy['seasonality'],
+  comparableMs = comparableHistoryMs(duration, seasonality, to),
+): number {
+  return Math.max(0, to - PREVIEW_DAYS * DAY_MS - comparableMs);
 }
 
 /** Request the preview plus six complete comparison slots before its earliest point. */
@@ -380,6 +387,8 @@ export function backtestMetricAnomaly(
     return results;
   }
   const seasonality = policy.seasonality;
+  const recordedMs = periods.at(-1)?.period.to ?? 0;
+  let comparable: Readonly<{ duration: number; ms: number }> | undefined;
   const buckets = new Map<number, { history: Array<{ from: number; value: number }>; sorted: number[] }>();
   for (const { period, value } of periods) {
     const { from, to } = period;
@@ -390,7 +399,11 @@ export function backtestMetricAnomaly(
       buckets.set(key, bucket);
     }
     const { history, sorted } = bucket;
-    const earliest = anomalyHistoryFrom(to, to - from, seasonality);
+    const duration = to - from;
+    if (comparable?.duration !== duration) {
+      comparable = { duration, ms: comparableHistoryMs(duration, seasonality, recordedMs) };
+    }
+    const earliest = anomalyHistoryFrom(to, duration, seasonality, comparable.ms);
     while (history[0] && history[0].from < earliest) {
       sorted.splice(sorted.indexOf(history.shift()!.value), 1);
     }

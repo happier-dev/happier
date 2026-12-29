@@ -152,3 +152,22 @@ test('a native five-minute backtest uses the source bucket for its six compariso
     from: previewTo - 30 * day - 6 * bucketMs, to: previewTo,
   });
 });
+
+test('a slowly drifting period previews a full recorded history without searching its slots again per row', async () => {
+  const { deriveMetricSeriesRange } = await import('./workflowMetricAnomalyV1');
+  const duration = day + 1_000;
+  const to = Math.floor(Date.UTC(2026, 11, 29) / duration) * duration;
+  const range = deriveMetricSeriesRange(to, duration, 'hour');
+  assert.equal(range.from, 0);
+  const rows = Array.from({ length: Math.floor(to / duration) }, (_, index) => ({
+    period: { from: index * duration, to: (index + 1) * duration }, value: index % 43,
+  }));
+  const input = { ...policy, seasonality: 'hour' as const };
+  const previewRange = { from: to - 30 * day, to };
+  const started = performance.now();
+  const preview = backtestMetricAnomaly(rows, input, previewRange);
+  // Searching once per row takes about a minute here; once per call takes milliseconds.
+  assert.ok(performance.now() - started < 5_000);
+  assert.deepEqual(preview, backtestMetricAnomaly(rows.slice(-64), input, previewRange));
+  assert.deepEqual(preview.at(-1)?.evaluation, evaluateMetricAnomaly(rows, input));
+});
