@@ -1,3 +1,4 @@
+import { isGoogleApiKeyDiagnosticValue } from '../../../bugs/reports/redaction.js';
 import { isBaseCredentialDiagnosticKey, splitSensitiveDiagnosticKeySegments } from '../../../common/sensitiveKeys.js';
 import type { BrowserDiagnosticEventKindV1, BrowserDiagnosticEventV1, BrowserDiagnosticRedactionLevelV1 } from '../v1.js';
 
@@ -54,11 +55,12 @@ function isNonPaginationTokenName(name: string): boolean {
 const SIGNED_URL_QUERY_KEYS = new Set(['x-amz-signature', 'x-goog-signature', 'signature', 'sig']);
 
 /** HTTP query credentials, including contextual sign-in codes and signed addresses. */
-export function isBrowserDiagnosticCredentialQueryName(name: string, query: URLSearchParams): boolean {
+export function isBrowserDiagnosticCredentialQueryName(name: string, query: URLSearchParams, value = ''): boolean {
   const normalized = normalizeFieldName(name);
   return isBrowserDiagnosticCredentialName(name)
     || SIGNED_URL_QUERY_KEYS.has(normalized)
-    || (normalized === 'code' && query.has('state'));
+    || (normalized === 'code' && query.has('state'))
+    || (normalized === 'key' && isGoogleApiKeyDiagnosticValue(value));
 }
 
 /**

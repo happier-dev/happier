@@ -22,6 +22,13 @@ function isLineEscapeLetter(character: string | undefined): boolean {
 function secretTextPattern(source: string, flags: string): RegExp {
   return new RegExp(`${SECRET_TEXT_BOUNDARY}${source}`, flags);
 }
+const GOOGLE_API_KEY_SOURCE = 'AIza[A-Za-z0-9_-]{35}';
+const GOOGLE_API_KEY_VALUE = new RegExp(`^${GOOGLE_API_KEY_SOURCE}$`, 'u');
+
+export function isGoogleApiKeyDiagnosticValue(value: string): boolean {
+  return GOOGLE_API_KEY_VALUE.test(value);
+}
+
 // The same boundary for a scanner that finds its candidate by hand.
 const SECRET_TEXT_START = new RegExp(SECRET_TEXT_BOUNDARY, 'y');
 function startsSecretText(text: string, index: number): boolean {
@@ -606,7 +613,7 @@ function redactKnownSensitiveText(input: string): string {
     // `pk_` is Stripe's publishable identifier and stays readable; only the secret
     // and restricted key prefixes name a credential.
     .replace(secretTextPattern(String.raw`[sr]k_(?:live|test)_[A-Za-z0-9]{16}[A-Za-z0-9]*\b`, 'g'), '[REDACTED]')
-    .replace(secretTextPattern(String.raw`AIza[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])`, 'g'), '[REDACTED]')
+    .replace(secretTextPattern(`${GOOGLE_API_KEY_SOURCE}(?![A-Za-z0-9_-])`, 'g'), '[REDACTED]')
     // Google's second credential prefix: an OAuth access token, which `AIza`
     // above cannot match. A dot is a token character here, so the body run
     // carries it and the match ends where the run does.

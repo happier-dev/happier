@@ -97,13 +97,14 @@ function redactTextCredentials(text: string, mime: string, add: (value: string) 
   const assignments = redactCredentialAssignments(text, {
     isCredentialKey: isBrowserDiagnosticCredentialName,
     replaceValue: (value, quote) => {
+      if (!value || (!quote && /^(?:true|false|null)$/u.test(value))) return value;
       if (quote?.quote === '"' && quote.depth === 0) {
         try {
           const decoded: string = JSON.parse('"' + value + '"');
           add(decoded);
         } catch { /* A truncated or non-JSON value is still masked below. */ }
       }
-      if (quote || !/^(?:true|false|null|[+-]?\d+(?:\.\d+)?)$/u.test(value)) add(value);
+      if (quote || !/^[+-]?\d+(?:\.\d+)?$/u.test(value)) add(value);
       return quote ? MASK : '"' + MASK + '"';
     },
   });
@@ -117,7 +118,7 @@ function redactTextCredentials(text: string, mime: string, add: (value: string) 
     if (!field || !isBrowserDiagnosticCredentialName(field)) return tag;
     return attributes.reduceRight((masked, attribute) => {
       const value = attribute[2] ?? attribute[3] ?? attribute[4];
-      if (attribute[1].toLowerCase() !== 'value' || value === undefined) return masked;
+      if (attribute[1].toLowerCase() !== 'value' || !value) return masked;
       add(value);
       const end = 6 + attribute.index + attribute[0].length - (attribute[4] === undefined ? 1 : 0);
       return masked.slice(0, end - value.length) + MASK + masked.slice(end);
@@ -169,8 +170,8 @@ function redactJson(value: unknown, mask: (value: string) => string, credential 
   if (Array.isArray(value)) return value.map(item => redactJson(item, mask, credential));
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, nested]) =>
     [key, redactJson(nested, mask, credential || isBrowserDiagnosticCredentialName(key))]));
-  if (credential) return MASK;
-  return typeof value === 'string' ? mask(value) : value;
+  if (typeof value === 'string') return credential && value ? MASK : mask(value);
+  return credential && typeof value === 'number' ? MASK : value;
 }
 
 /** Pass one discovers secrets, including later exchanges. Pass two is the only egress. */
@@ -183,7 +184,7 @@ export function createMaskedBrowserHar(exchanges: readonly BrowserHarExchange[],
       try { add(decodeURIComponent(value)); } catch { /* malformed URL user info */ }
     }
     for (const [name, value] of url.searchParams) {
-      if (isBrowserDiagnosticCredentialQueryName(name, url.searchParams)) add(value);
+      if (isBrowserDiagnosticCredentialQueryName(name, url.searchParams, value)) add(value);
     }
   };
   const inspected = exchanges.map(exchange => {
@@ -223,10 +224,10 @@ export function createMaskedBrowserHar(exchanges: readonly BrowserHarExchange[],
   const maskText = (value: string) => textMatcher
     ? value.replace(textMatcher, (match: string, echo: string | undefined) => echo === undefined ? match : MASK)
     : value;
-  const maskPairs = (pairs: URLSearchParams, isCredential: (name: string) => boolean) =>
-    [...pairs].map(([name, value]) => ({ name, value: isCredential(name) ? MASK : mask(value) }));
+  const maskPairs = (pairs: URLSearchParams, isCredential: (name: string, value: string) => boolean) =>
+    [...pairs].map(([name, value]) => ({ name, value: value && isCredential(name, value) ? MASK : mask(value) }));
   const maskUrl = (url: URL) => {
-    const queryString = maskPairs(url.searchParams, name => isBrowserDiagnosticCredentialQueryName(name, url.searchParams));
+    const queryString = maskPairs(url.searchParams, (name, value) => isBrowserDiagnosticCredentialQueryName(name, url.searchParams, value));
     const query = new URLSearchParams(queryString.map(({ name, value }) => [name, value])).toString();
     const origin = variants.has(url.hostname)
       ? url.protocol + '//' + MASK.toLowerCase() + (url.port ? ':' + url.port : '')

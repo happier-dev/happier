@@ -16,6 +16,7 @@ describe('browser HAR egress', () => {
       responseBody: json({
         currency: 'en-GB', items: [{ id: 1, enabled: true }], theme: 'dark', language: 'en',
         has_token: true, session_token: null, empty: null,
+        credential_token: { values: [false, '', 721, 'nested-fixture'] },
         next_page_token: 'p2', cursorToken: 'p2',
       }),
     }]).log.entries;
@@ -24,7 +25,8 @@ describe('browser HAR egress', () => {
     expect(entry.request.headers).toEqual([]);
     expect(JSON.parse(entry.response.content.text ?? '')).toEqual({
       currency: 'en-GB', items: [{ id: 1, enabled: true }], theme: 'dark', language: 'en',
-      has_token: 'REDACTED', session_token: 'REDACTED', empty: null,
+      has_token: true, session_token: null, empty: null,
+      credential_token: { values: [false, '', 'REDACTED', 'REDACTED'] },
       next_page_token: 'p2', cursorToken: 'p2',
     });
   });
@@ -44,7 +46,7 @@ describe('browser HAR egress', () => {
   });
 
   it.each([
-    ['text/event-stream', 'data: {"access_token":"%s","label":"catalog"}\n\n'],
+    ['text/event-stream', 'data: {"access_token":"%s","has_token":true,"session_token":null,"refresh_token":"","label":"catalog"}\n\n'],
     ['application/x-ndjson', '{"access_token":"%s","label":"catalog"}\n{"ready":true}'],
     ['application/javascript', 'cb({"access_token":"%s","label":"catalog"});'],
     ['text/html', '<input value="%s" name="access_token"><p>catalog</p>'],
@@ -120,6 +122,19 @@ describe('browser HAR egress', () => {
     expect(submit.response.headers).toEqual([
       { name: 'Content-Type', value: 'application/json' }, { name: 'X-Echo', value: 'REDACTED' },
     ]);
+  });
+
+  it('masks recognizable Maps-style keys in URLs and earlier echoes while preserving ordinary key values', () => {
+    const key = 'AIza' + 'x'.repeat(35);
+    const [earlier, credential] = createMaskedBrowserHar([
+      { ...capture, url: capture.url + '?key=name', responseBody: json({ echo: key, name: 'name' }) },
+      { ...capture, url: capture.url + '?key=' + key + '&api_key=' },
+    ]).log.entries;
+
+    expect(earlier.request.url).toBe(capture.url + '?key=name');
+    expect(JSON.parse(earlier.response.content.text ?? '')).toEqual({ echo: 'REDACTED', name: 'name' });
+    expect(credential.request.url).toBe(capture.url + '?key=REDACTED&api_key=');
+    expect(credential.request.queryString).toEqual([{ name: 'key', value: 'REDACTED' }, { name: 'api_key', value: '' }]);
   });
 
   it('reports an unavailable body and drops binary containing a known credential', () => {
