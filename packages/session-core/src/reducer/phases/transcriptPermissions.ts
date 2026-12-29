@@ -70,7 +70,15 @@ function applyLinkedPermission(
     };
     const call = findRow(callKey) ?? (sidechainId ? findRow(toolCallId) : undefined);
     const requestRow = callKey === permission.id ? undefined : findRow(permission.id);
-    const matchesScope = (row: ReducerMessage | undefined) => Boolean(sidechainId) || matchesPermissionTurn(row, toolCallId, turnId);
+    const matchesScope = (row: ReducerMessage | undefined) => {
+        if (sidechainId) return true;
+        const displayed = row?.tool?.permission;
+        // A native result can replace the row's turn metadata after the request is attached.
+        if (displayed?.id === permission.id && displayed.turnId !== undefined) {
+            return displayed.turnId === turnId;
+        }
+        return matchesPermissionTurn(row, toolCallId, turnId);
+    };
     // Keep an already displayed request addressable even when a reused vendor id points elsewhere.
     let message = requestRow?.tool?.permission?.id === permission.id && matchesScope(requestRow)
         ? requestRow

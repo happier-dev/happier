@@ -103,9 +103,9 @@ type TerminalVendor = SimulatedVendor & {
   showQuestion(screen: string, input: { questions: readonly unknown[] }, observedAnswers: Record<string, string>): Promise<string>;
   resizeQuestion(screens: readonly string[]): void;
   readQuestionSubmissions(): number;
-  showBashPermission(screen: string, command: string): Promise<{
+  showToolPermission(screen: string, name: string, toolInput: Record<string, unknown>): Promise<{
     requestId: string;
-    complete(decision: 'yes' | 'no' | 'stop'): Promise<void>;
+    complete(decision: 'yes' | 'no' | 'stop' | 'mode-refused'): Promise<void>;
   }>;
   readTerminalKeys(): readonly string[];
 };
@@ -481,14 +481,14 @@ const withTerminal = (
       failNextSettingSubmit() { failSettingSubmit = true; },
       readQuestionSubmissions: () => questionSubmissions,
       readTerminalKeys: () => control.sentKeys.slice(),
-      async showBashPermission(screen, command) {
+      async showToolPermission(screen, name, toolInput) {
         await startup;
         await input;
         const requestId = randomUUID();
-        const tool = { ...scope(), tool_name: 'Bash', tool_input: { command }, permission_mode: permissionMode };
+        const tool = { ...scope(), tool_name: name, tool_input: toolInput, permission_mode: permissionMode };
         await hook({ hook_event_name: 'PreToolUse', ...tool, tool_use_id: requestId });
         await row({ type: 'assistant', message: { role: 'assistant', content: [
-          { type: 'tool_use', id: requestId, name: 'Bash', input: tool.tool_input },
+          { type: 'tool_use', id: requestId, name, input: toolInput },
         ], stop_reason: 'tool_use' } });
         permissionScreen = screen;
         await hooks?.onPermissionHook?.({ hook_event_name: 'PermissionRequest', ...tool },
@@ -501,8 +501,8 @@ const withTerminal = (
               await hook({ hook_event_name: 'PostToolUse', ...tool, tool_use_id: requestId, tool_response: { stdout: 'SOURCE_PERMISSION_REPROMPT_671' } });
             } else if (decision === 'no') {
               await row({ type: 'declined-call', call: {
-                id: requestId, name: 'Bash', fromHost: false, madeElsewhere: false,
-                at: new Date().toISOString(), input: { command, description: 'Write a file' },
+                id: requestId, name, fromHost: false, madeElsewhere: false,
+                at: new Date().toISOString(), input: { ...toolInput, description: 'Write a file' },
               }, message: 'The user does not want to proceed with this tool use.', markers: [] });
               await row({ type: 'user', toolUseResult: 'User rejected tool use', toolDenialKind: 'user-rejected',
                 toolDenialBeforeRun: true, toolDenialByPerson: true, message: { role: 'user', content: [
@@ -511,6 +511,11 @@ const withTerminal = (
                 ] } });
               await row({ type: 'user', rowSource: 'harness', message: { role: 'user', content: [
                 { type: 'text', text: '[Request interrupted by user for tool use]' },
+              ] } });
+            } else if (decision === 'mode-refused') {
+              await row({ type: 'user', toolUseResult: 'User rejected tool use', message: { role: 'user', content: [
+                { type: 'tool_result', tool_use_id: requestId, is_error: true,
+                  content: `Rejected update to ${toolInput.file_path}` },
               ] } });
             } else {
               await hook({ hook_event_name: 'Stop', stop_hook_active: false });
@@ -1054,6 +1059,47 @@ it.each(['read-only', 'plan'] as const)('decides Claude terminal workspace reque
     expect(conversation.asked).toBe(0);
   } finally { await conversation.dispose(); }
 }));
+
+it.each([
+  { mode: 'plan', reason: 'plan_write_refused' },
+  { mode: 'read-only', reason: 'read_only_write_refused' },
+] as const)('shows one stored tool row when Claude refuses an Edit in $mode', ({ mode, reason }) =>
+  withTerminal(async engine => {
+    const input = { file_path: 'refusal.txt', old_string: 'WALK35 original fixture text', new_string: 'changed' };
+    const screen = [
+      '─'.repeat(60),
+      ' Edit file refusal.txt',
+      ' -WALK35 original fixture text',
+      ' +changed',
+      '',
+      ' Do you want to make this edit to refusal.txt?',
+      ' ❯ 1. Yes',
+      '   2. Yes, allow all edits during this session',
+      '   3. No',
+      '',
+      ' Esc to cancel · Tab to amend',
+    ].join('\n');
+    const session = await openSession({ ...engine, acpSessionModeId: mode === 'plan' ? 'plan' : 'build' },
+      'Edit refusal.txt', undefined, undefined, undefined, mode === 'read-only' ? mode : 'default');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      const { requestId, complete } = await engine.vendor.showToolPermission(screen, 'Edit', input);
+      const permission = { status: 'denied', reason, source: 'claude_unified_terminal_dialog_choice' };
+      await vi.waitFor(() => {
+        expect(Object.values(session.readAppTranscriptSources().agentState.completedRequests ?? {}))
+          .toContainEqual(expect.objectContaining({ ...permission, tool: 'Edit', toolCallId: requestId }));
+      });
+      await complete('mode-refused');
+      await vi.waitFor(() => {
+        const { rows, agentState } = session.readAppTranscriptSources();
+        const { messages } = reducer(createReducer(), rows, agentState, [], { mainHistoryStartLoaded: true });
+        expect(messages.filter(row => row.kind === 'tool-call' && row.tool.name === 'Edit')).toMatchObject([
+          { seq: expect.any(Number), tool: { id: requestId, name: 'Edit', input, permission,
+            result: { content: 'Rejected update to refusal.txt', tool_use_result: 'User rejected tool use' } } },
+        ]);
+      });
+    } finally { await session.dispose(); }
+  }, true, 'app_and_terminal'));
 
 describeEngine('Claude unified terminal', withTerminal, undefined, withTerminal, {
   name: 'sends, stops, continues, refuses a tool and reopens the same terminal conversation',
@@ -1901,7 +1947,7 @@ it.each([true, false])('records a Bash permission resolved in Claude (approved: 
     const session = await openSession(engine, 'Print a marker with Bash');
     try {
       await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
-      const { requestId, complete } = await vendor.showBashPermission(screen, `ruby -e 'puts "SOURCE_PERMISSION_REPROMPT_671"'`);
+      const { requestId, complete } = await vendor.showToolPermission(screen, 'Bash', { command: `ruby -e 'puts "SOURCE_PERMISSION_REPROMPT_671"'` });
       const [publishedId] = await vi.waitFor(() => {
         const ids = Object.keys(session.pendingAsks);
         expect(ids).toHaveLength(1);
@@ -1944,7 +1990,7 @@ it.each(['Session', 'attached kept Run'])('settles Claude 2.1.358 Bash No withou
         : await startRun(engine, text, { attached: createRunParentSession(engine), ioMode: 'streaming' });
       await vi.waitFor(() => expect(engine.vendor.running, 'unified terminal must be running').toBe(1));
       await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
-      const { requestId, complete } = await engine.vendor.showBashPermission(screen, 'touch termno-test-marker');
+      const { requestId, complete } = await engine.vendor.showToolPermission(screen, 'Bash', { command: 'touch termno-test-marker' });
       const [publishedId] = await vi.waitFor(() => {
         expect(current.openAsks).toBe(1);
         return Object.keys(current.pendingAsks);
@@ -1990,7 +2036,7 @@ it('offers the recognized answers when a native permission question adds a choic
     const session = await openSession(engine, 'Create a test marker');
     try {
       await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
-      const { requestId, complete } = await engine.vendor.showBashPermission(screen, 'touch termno-test-marker');
+      const { requestId, complete } = await engine.vendor.showToolPermission(screen, 'Bash', { command: 'touch termno-test-marker' });
       const [id] = await vi.waitFor(() => {
         expect(session.openAsks).toBe(1);
         return Object.keys(session.pendingAsks);

@@ -172,6 +172,64 @@ function nativeCall(seq: number, scope: { turnId?: string; sidechainId?: string 
 
 const toolRows = (messages: readonly Message[]) => messages.flatMap(message => message.kind === 'tool-call' ? [message.tool] : []);
 
+describe('Claude terminal Edit refusals', () => {
+    const id = 'toolu_walk35_000018';
+    const turn = 'native-turn-walk35-5';
+    const input = { file_path: 'refusal.txt', old_string: 'original', new_string: 'unexpected edit' };
+    const refusal = {
+        id, toolCallId: id, turnId: turn, status: 'denied', decision: 'denied', reason: 'plan_write_refused',
+    };
+    const call = row(36, { type: 'tool-call', callId: id, name: 'Edit', input },
+        { source: 'runtime', runtimeEventKind: 'tool-call', runtimeTurnId: turn });
+    const settlement = row(37, { type: 'tool-call', callId: id, name: 'Edit', input, permission: refusal });
+    const output = { content: 'Tool use rejected', tool_use_result: 'User rejected tool use' };
+    const result = (runtimeTurnId: string) => row(38, { type: 'tool-result', callId: id, isError: true, output },
+        { source: 'runtime', runtimeEventKind: 'tool-result', runtimeTurnId });
+
+    function reduceTranscript() {
+        const state = createReducer();
+        let transcript: OrderedTranscript = { messageIdsOldestFirst: [], messagesById: {} };
+        return (rows: NormalizedMessage[], agentState: ReturnType<typeof AgentStateSchema.parse> | null = null) => {
+            const update = reducer(state, rows, agentState, [], { mainHistoryStartLoaded: true });
+            transcript = applyReducedMessages(transcript, update.messages, update.removedRootMessageIds);
+            return transcript.messageIdsOldestFirst.map(id => transcript.messagesById[id]);
+        };
+    }
+
+    function completed(turnId: string) {
+        return AgentStateSchema.parse({ completedRequests: {
+            [id]: {
+                ...refusal, turnId, tool: 'Edit', arguments: { description: 'Edit file refusal.txt -----' },
+                createdAt: 3800, completedAt: 3907, source: 'claude_unified_terminal_dialog_choice',
+            },
+        } });
+    }
+
+    it.each(['transcript first', 'state first'] as const)('keeps one Edit and its stored result after %s', order => {
+        const deliver = reduceTranscript();
+        const agentState = completed(turn);
+        if (order === 'state first') deliver([], agentState);
+        deliver([call, settlement]);
+        deliver([result('native-result-walk35')]);
+        expect(deliver([], agentState)).toMatchObject([
+            { seq: 36, tool: { name: 'Edit', input, result: output, permission: {
+                ...refusal, source: 'claude_unified_terminal_dialog_choice',
+            } } },
+        ]);
+    });
+
+    it('keeps two refusals when another turn reuses the tool and request id', () => {
+        const deliver = reduceTranscript();
+        deliver([call, settlement]);
+        const laterTurn = 'native-turn-walk35-6';
+        deliver([result(laterTurn)]);
+        expect(deliver([], completed(laterTurn))).toMatchObject([
+            { seq: 36, tool: { name: 'Edit', input, result: output, permission: refusal } },
+            { realID: null, tool: { name: 'Edit', permission: { ...refusal, turnId: laterTurn } } },
+        ]);
+    });
+});
+
 describe('linked AgentState approvals without a matching call', () => {
     it.each(['turn-previous', undefined])('keeps the Session approval answerable beside a call from %s', previousTurnId => {
         const state = createReducer();
