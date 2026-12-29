@@ -1,6 +1,8 @@
 import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 
+import { BrowserBridgeStatusResultV1Schema, type BrowserBridgeStatusResultV1 } from '@happier-dev/protocol/actions/browserBridgeActions';
+
 import { logger } from '@/ui/logger';
 import { createControlAdapterAutomationTransport } from '../automation/adapters/controlBridge';
 import { createMockChrome } from './extension.testkit';
@@ -31,8 +33,11 @@ async function connectExtension(sessionNames: Readonly<Record<string, string>> =
   await mock.sendPopupMessage({ kind: 'popup_connect' });
   mock.emitNativeMessage({ kind: 'bridge_ready', machineLabel: 'MacBook Pro' });
   const requester = { actorAccountId: ACCOUNT };
+  const context = { authenticatedLocalRootCustody: { accountId: ACCOUNT, machineId: 'm', installationId: 'i', serverIdentityId: 'h' } };
   return {
     mock, bridge, controller, requester,
+    readStatus: async () => BrowserBridgeStatusResultV1Schema.parse(await actions.execute('browser.bridge.status', {}, context)),
+    watchStatus: (known: BrowserBridgeStatusResultV1) => actions.watchStatus({ known }, context),
     popup: async (now?: number) => derivePopupViewModel(
       await mock.sendPopupMessage({ kind: 'popup_status' }), { destination: 'active_session', now }),
     daemonGroups: async () => ((await actions.execute('browser.bridge.status', {}, {
@@ -79,6 +84,40 @@ describe('browser extension tab groups', () => {
       expect((await ext.daemonGroups())![0]!.lastStep).toEqual(lastStep);
       await navigate('https://third.test/');
       expect((await ext.popup()).groups[0]!.activity).toBe('opened third.test');
+    } finally { ext.dispose(); }
+  });
+
+  it.each(['open', 'close'] as const)('publishes the attachment count after a delayed %s reply', async (operation) => {
+    const ext = await connectExtension();
+    try {
+      const closing = operation === 'close' ? await ext.open() : null;
+      const before = await ext.readStatus();
+      const send = ext.mock.nativePort.postMessage.getMockImplementation()!;
+      let releaseReply: (() => void) | undefined;
+      ext.mock.nativePort.postMessage.mockImplementation(message => {
+        if (message && typeof message === 'object' && 'kind' in message && message.kind === 'bridge_reply') {
+          releaseReply = () => send(message);
+        } else {
+          send(message);
+        }
+      });
+
+      const firstWatch = ext.watchStatus(before);
+      const pending = closing ? ext.bridge.closeTab({ ...closing, requester: ext.requester }) : ext.open();
+      const groupUpdate = BrowserBridgeStatusResultV1Schema.parse(await firstWatch);
+      expect(groupUpdate.groups?.[0]?.tabCount ?? 0).toBe(closing ? 0 : 1);
+      expect(groupUpdate.attachedTabCount).toBe(closing ? 1 : 0);
+
+      let count: number | undefined;
+      void ext.watchStatus(groupUpdate).then(result => {
+        count = BrowserBridgeStatusResultV1Schema.parse(result).attachedTabCount;
+      }, () => {});
+      await new Promise<void>(resolve => setImmediate(resolve));
+      await vi.waitFor(() => expect(releaseReply).toBeTypeOf('function'));
+      releaseReply!();
+      await pending;
+      expect((await ext.readStatus()).attachedTabCount).toBe(closing ? 0 : 1);
+      await vi.waitFor(() => expect(count).toBe(closing ? 0 : 1));
     } finally { ext.dispose(); }
   });
 

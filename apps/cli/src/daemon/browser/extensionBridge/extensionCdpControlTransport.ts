@@ -245,6 +245,13 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     settleClosed = resolve;
   });
 
+  function updateReplyAttachment(inventory: Set<string> | undefined, targetId: string, attached: boolean): void {
+    if (!inventory || inventory.has(targetId) === attached) return;
+    if (attached) inventory.add(targetId);
+    else inventory.delete(targetId);
+    if (activeConnection?.attachedTabs === inventory) emitConnection({ connected: true });
+  }
+
   function assertCustody(scope?: BrowserCommandScope): void {
     const decision = checkExtensionBridgeCustodyAccess({
       custodianAccountId: options?.custodianAccountId,
@@ -600,7 +607,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
         throw new ExtensionBridgeTransportError('bridge_command_failed', 'Extension open_tab returned malformed targetId.');
       }
       const targetId = qualifyTargetId(result.targetId);
-      inventory?.add(targetId);
+      updateReplyAttachment(inventory, targetId, true);
       return {
         targetId,
         ...(typeof result.sessionId === 'string' ? { sessionId: result.sessionId } : {}),
@@ -624,7 +631,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
         throw new ExtensionBridgeTransportError('bridge_command_failed', 'Extension attach_tab returned malformed targetId.');
       }
       const targetId = qualifyTargetId(result.targetId);
-      inventory?.add(targetId);
+      updateReplyAttachment(inventory, targetId, true);
       return {
         targetId,
         ...(typeof result.sessionId === 'string' ? { sessionId: result.sessionId } : {}),
@@ -643,7 +650,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
         },
         { ...input, targetId },
       );
-      inventory?.delete(input.targetId);
+      updateReplyAttachment(inventory, input.targetId, false);
       const closedTab = isRecord(result) && result.closed === true;
       return { closed: closedTab };
     },
