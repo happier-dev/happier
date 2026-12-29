@@ -551,6 +551,38 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             await act(async () => { await vi.waitFor(() => expect(lists()).toBeGreaterThan(before)); });
         } finally { await hook.unmount(); }
     });
+    it('keeps Reopen in an open Session Browser tab after Try again retires its page', async () => {
+        const { BrowserLaunchpad } = await import('../launchpad/BrowserLaunchpad');
+        const live = daemonView();
+        const command = { kind: 'openView', commandId: 'original-open', browserSessionId: view.browserSessionId,
+            viewId: view.viewId, platform: 'web', target: view.target, focus: true };
+        const retired = { ...live, sourceId: 'restarted:view_1', closedAfterRestart: command, events: [
+            { kind: 'viewClosed', eventId: 'restarted:view_1', browserSessionId: view.browserSessionId,
+                viewId: view.viewId, occurredAt: 2, reasonCode: 'daemon_restarted' },
+        ] };
+        const watch = createDeferred<unknown>();
+        boundary.views = [live];
+        boundary.watchViews = async () => watch.promise;
+        const screen = await renderScreen(<BrowserSurfaceHost
+            browserSessionId={view.browserSessionId} platform="web"
+            initialBrowserState={applyBrowserControlEvent(createBrowserControlState(), live.events[0])}
+            pluginBrowserActionContext={{ sessionId: 'coding-session', machineId: 'machine_1', serverId }}
+            policy={{ browserEnabled: true, viewTargetsEnabled: true }} />);
+        try {
+            await flushHookEffects();
+            // The old Machine transport ends its watch. Its replacement serves the retained page to the existing tab.
+            await act(async () => watch.resolve({ error: 'Machine disconnected', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND }));
+            boundary.views = [retired];
+            const retry = screen.findByType(SurfaceStateCard).props.action;
+            expect(retry).toBeDefined();
+            await act(async () => retry.onPress());
+            await flushHookEffects();
+            expect(screen.findByType(BrowserLaunchpad).props.agentBrowser).toMatchObject({
+                reasonCode: 'daemon_restarted', onRetry: expect.any(Function),
+            });
+        } finally { await screen.unmount(); }
+    });
+
     it('rehydrates the daemon view after a launchpad host resets its empty seed', async () => {
         boundary.views = [daemonView({ v: 1, sourceId: 'browser-view-key-1', sourceKind: 'browser',
             supportedCodecs: ['image.mjpeg'], inputMode: 'shared', sidebands: [], health: { status: 'available' } })];

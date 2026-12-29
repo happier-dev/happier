@@ -1181,12 +1181,18 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
         );
     }
 
+    // A tab with its own view keeps watching that Browser session after the view closes.
+    // An empty Session launchpad follows the coding Session for agent-opened views.
+    const discoveryBrowserSessionId = presenceSessionId && !selectActiveBrowserView(props.initialBrowserState, props.browserSessionId)
+        ? presenceSessionId
+        : props.browserSessionId;
+
     return (
         // Discovery's delivered snapshot belongs to this surface projection. A reset must
         // rehydrate from the daemon rather than keep a baseline for the discarded state.
         <BrowserStreamedSurfaceRuntimeHost key={props.surfaceKey} input={{
             view: focusedView ?? null,
-            browserSessionId: presenceSessionId ?? props.browserSessionId,
+            browserSessionId: discoveryBrowserSessionId,
             enabled: policy.browserEnabled && policy.viewTargetsEnabled && visible && hostActivelyViewed,
             machineId: props.pluginBrowserActionContext?.machineId,
             serverId: props.pluginBrowserActionContext?.serverId,
