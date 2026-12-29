@@ -40,6 +40,7 @@
   "plugins.analyticsViews.page.collectorElsewhere": "Collector jest na innym komputerze.",
   "plugins.analyticsViews.page.choose": "Wybierz widok danych z tablicy",
   "plugins.analyticsViews.page.opening": "Otwieranie widoku danych",
+  "plugins.analyticsViews.page.databaseUnavailable": "Ta baza danych jest niedostępna. Sprawdź jej połączenie i maszynę, a potem spróbuj ponownie.",
   "plugins.analyticsViews.page.openFailed": "Nie udało się otworzyć tego widoku danych",
   "plugins.analyticsViews.page.sideChatFailed": "Nie udało się otworzyć czatu bocznego",
   "plugins.analyticsViews.page.success": "Sukces",

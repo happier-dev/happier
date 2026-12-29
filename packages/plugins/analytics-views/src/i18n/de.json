@@ -40,6 +40,7 @@
   "plugins.analyticsViews.page.collectorElsewhere": "Der Collector ist auf einem anderen Computer.",
   "plugins.analyticsViews.page.choose": "Wähle eine Datenansicht auf einem Board",
   "plugins.analyticsViews.page.opening": "Datenansicht wird geöffnet",
+  "plugins.analyticsViews.page.databaseUnavailable": "Diese Datenbank ist nicht verfügbar. Prüfe ihre Verbindung und ihren Rechner und versuche es erneut.",
   "plugins.analyticsViews.page.openFailed": "Diese Datenansicht konnte nicht geöffnet werden",
   "plugins.analyticsViews.page.sideChatFailed": "Nebenchat konnte nicht geöffnet werden",
   "plugins.analyticsViews.page.success": "Erfolg",

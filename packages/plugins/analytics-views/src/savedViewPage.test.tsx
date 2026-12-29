@@ -43,7 +43,7 @@ async function readFromComputer(resourceId: string, view: unknown, launchInput: 
     } finally { await kit.dispose(); }
 }
 
-async function openPage(content: string, options: { locale?: string; translations?: Record<string, string>; readNext?: (input: JsonValue) => Promise<string>; openResource?: PluginUiTestkitHostHandlers['openResource'] } = {}) {
+async function openPage(content: string, options: { locale?: string; translations?: Record<string, string>; readNext?: (input: JsonValue) => Promise<string>; beforeRead?: () => void; openResource?: PluginUiTestkitHostHandlers['openResource']; waitForRows?: boolean } = {}) {
     const bytes = new TextEncoder().encode(content);
     const digest = `sha256:${'1'.repeat(64)}`;
     const page = await createPluginUiTestkit({
@@ -58,22 +58,56 @@ async function openPage(content: string, options: { locale?: string; translation
         launchInput: { artifactId: 'orders-view' },
         adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
         handlers: {
-            readResource: async ({ input }) => ({ digest, contentType: 'application/json',
-                bytes: options.readNext && typeof input === 'object' && input !== null && 'page' in input
-                    ? new TextEncoder().encode(await options.readNext(input)) : bytes }),
+            readResource: async ({ input }) => {
+                options.beforeRead?.();
+                return { digest, contentType: 'application/json',
+                    bytes: options.readNext && typeof input === 'object' && input !== null && 'page' in input
+                        ? new TextEncoder().encode(await options.readNext(input)) : bytes };
+            },
             watchResource: async () => ({ digest }),
             publishCurrentUiContext: () => {},
             ...(options.openResource ? { openResource: options.openResource } : {}),
         },
     });
     cleanups.push(() => page.dispose());
-    await vi.waitFor(() => expect(document.body.textContent).toContain('Orders per day'));
+    if (options.waitForRows !== false) await vi.waitFor(() => expect(document.body.textContent).toContain('Orders per day'));
     return page;
 }
 const cells = () => [...document.querySelectorAll('[role="cell"]')].map(cell => cell.textContent);
 const chart = () => document.querySelector('[data-testid="plugin-declarative-chart"]');
 
 describe('the page of a saved Data View', () => {
+    it('shows the database open failure on a fresh page and retries the same View', async () => {
+        const content = await readFromComputer(ANALYTICS_VIEW_DETAIL_RESOURCE_ID, threeDays);
+        const message = 'Happier couldn’t reach the database from this Machine. Check that the database is running and reachable, then try again.';
+        let unreachable = true;
+        const page = await openPage(content, { waitForRows: false, beforeRead: () => {
+            if (unreachable) throw new PluginError({ code: 'database_target_unavailable', message,
+                failureCause: { phase: 'database.connection.open', errorClass: 'Error', errorCode: 'database_target_unavailable', httpStatus: null } });
+        } });
+        await vi.waitFor(() => expect(document.body.textContent).toContain('This database isn’t available. Check its connection and its Machine'));
+        unreachable = false;
+        await page.press(await page.getByRole('button', { name: 'Retry' }));
+        await vi.waitFor(() => expect(cells()).toContain('Dec 28'));
+    });
+
+    it('shows the saved query refusal when refreshing a View with previously loaded rows', async () => {
+        let selectAllowed = true;
+        const page = await openPage(await readFromComputer(ANALYTICS_VIEW_DETAIL_RESOURCE_ID, threeDays), {
+            beforeRead: () => {
+                if (!selectAllowed) throw new PluginError({ code: 'database_engine_error' });
+            },
+        });
+        expect(cells()).toContain('7');
+        selectAllowed = false;
+        await page.press(await page.getByRole('button', { name: 'Refresh' }));
+        await vi.waitFor(() => expect(document.body.textContent).toContain('The database refused the query.'));
+
+        selectAllowed = true;
+        await page.press(await page.getByRole('button', { name: 'Retry' }));
+        await vi.waitFor(() => expect(cells()).toContain('7'));
+    });
+
     it('is titled by the View, says in one line how far to trust it and when it was read, and draws days as a line above their table', async () => {
         const page = await openPage(await readFromComputer(ANALYTICS_VIEW_DETAIL_RESOURCE_ID, threeDays));
         expect(await page.queryByRole('heading', { name: 'Orders per day' })).toBeTruthy();

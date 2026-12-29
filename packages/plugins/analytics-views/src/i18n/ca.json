@@ -40,6 +40,7 @@
   "plugins.analyticsViews.page.collectorElsewhere": "El Collector és en un altre ordinador.",
   "plugins.analyticsViews.page.choose": "Tria una vista de dades en un tauler",
   "plugins.analyticsViews.page.opening": "S’està obrint la vista de dades",
+  "plugins.analyticsViews.page.databaseUnavailable": "Aquesta base de dades no està disponible. Comprova’n la connexió i la màquina i torna-ho a provar.",
   "plugins.analyticsViews.page.openFailed": "No s’ha pogut obrir aquesta vista de dades",
   "plugins.analyticsViews.page.sideChatFailed": "No s’ha pogut obrir el xat lateral",
   "plugins.analyticsViews.page.success": "Correcte",

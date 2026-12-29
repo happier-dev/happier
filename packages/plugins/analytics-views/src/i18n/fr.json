@@ -40,6 +40,7 @@
   "plugins.analyticsViews.page.collectorElsewhere": "Le Collector se trouve sur un autre ordinateur.",
   "plugins.analyticsViews.page.choose": "Choisissez une vue de données sur un tableau",
   "plugins.analyticsViews.page.opening": "Ouverture de la vue de données",
+  "plugins.analyticsViews.page.databaseUnavailable": "Cette base de données n’est pas disponible. Vérifie sa connexion et sa machine, puis réessaie.",
   "plugins.analyticsViews.page.openFailed": "Impossible d’ouvrir cette vue de données",
   "plugins.analyticsViews.page.sideChatFailed": "Impossible d’ouvrir la discussion latérale",
   "plugins.analyticsViews.page.success": "Réussite",

@@ -40,6 +40,7 @@
   "plugins.analyticsViews.page.collectorElsewhere": "Collector 在另一台電腦上。",
   "plugins.analyticsViews.page.choose": "從看板選擇資料檢視",
   "plugins.analyticsViews.page.opening": "正在開啟資料檢視",
+  "plugins.analyticsViews.page.databaseUnavailable": "此資料庫無法使用。請檢查其連線和所在機器，然後重試。",
   "plugins.analyticsViews.page.openFailed": "無法開啟此資料檢視",
   "plugins.analyticsViews.page.sideChatFailed": "無法開啟側邊聊天",
   "plugins.analyticsViews.page.success": "成功",

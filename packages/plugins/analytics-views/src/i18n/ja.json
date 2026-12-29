@@ -40,6 +40,7 @@
   "plugins.analyticsViews.page.collectorElsewhere": "Collector は別のコンピューターにあります。",
   "plugins.analyticsViews.page.choose": "ボードからデータビューを選んでください",
   "plugins.analyticsViews.page.opening": "データビューを開いています",
+  "plugins.analyticsViews.page.databaseUnavailable": "このデータベースを利用できません。接続とマシンを確認してから、もう一度お試しください。",
   "plugins.analyticsViews.page.openFailed": "このデータビューを開けませんでした",
   "plugins.analyticsViews.page.sideChatFailed": "サイドチャットを開けませんでした",
   "plugins.analyticsViews.page.success": "成功",

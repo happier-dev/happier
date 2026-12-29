@@ -40,6 +40,7 @@
   "plugins.analyticsViews.page.collectorElsewhere": "Collector 在另一台电脑上。",
   "plugins.analyticsViews.page.choose": "从看板中选择数据视图",
   "plugins.analyticsViews.page.opening": "正在打开数据视图",
+  "plugins.analyticsViews.page.databaseUnavailable": "此数据库不可用。请检查其连接和所在机器，然后重试。",
   "plugins.analyticsViews.page.openFailed": "无法打开此数据视图",
   "plugins.analyticsViews.page.sideChatFailed": "无法打开侧边聊天",
   "plugins.analyticsViews.page.success": "成功",

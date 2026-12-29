@@ -73,10 +73,13 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
         return <EmptyState titleKey="happier.plugin-ui.approvalPending.title" title="Waiting for approval" />;
     }
     const queryFailed = result?.queryFailed
-        ?? (error?.code === databaseViewQueryFailure.code || error?.diagnostics?.includes(databaseViewQueryFailure.code));
+        || error?.code === databaseViewQueryFailure.code || error?.diagnostics?.includes(databaseViewQueryFailure.code);
     const queryFailure = queryFailed ? <ErrorState titleKey={databaseViewQueryFailure.title.key}
         title={databaseViewQueryFailure.title.fallback} onRetry={refresh} /> : null;
-    if (!result && error) return queryFailure ?? <ErrorState title={t('plugins.analyticsViews.page.openFailed', 'Couldn’t open this Data View')} resourceError={error} onRetry={refresh} />;
+    const databaseUnavailable = error?.code === 'database_target_unavailable' || error?.failureCause?.errorCode === 'database_target_unavailable'
+        ? t('plugins.analyticsViews.page.databaseUnavailable', 'This database isn’t available. Check its connection and its Machine, then try again.') : undefined;
+    if (!result && error) return queryFailure ?? <ErrorState title={t('plugins.analyticsViews.page.openFailed', 'Couldn’t open this Data View')}
+        description={databaseUnavailable} resourceError={error} onRetry={refresh} />;
     if (!result) return <LoadingState title={t('plugins.analyticsViews.page.opening', 'Opening Data View')} />;
     const { page, detail } = result;
     const canEditChart = result.canEditChart && detail.sourceKind === 'database-query' && detail.chartSelection !== undefined;
@@ -133,7 +136,8 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
         {!queryFailed && sideChatFailed ? <ErrorState layout="line" title={t('plugins.analyticsViews.page.sideChatFailed', 'Couldn’t open Side Chat')} /> : null}
         {!queryFailed && scheduleFailed ? <ErrorState layout="line" title={t('plugins.analyticsViews.page.scheduleFailed',
             'Couldn’t open the schedule here. In Workflows, choose New schedule.')} /> : null}
-        {error && !queryFailed ? <FreshnessLine tone="warning" reasonKey="happier.plugin-ui.state.stale" reason="Plugin content may be out of date"
+        {error && !queryFailed ? <FreshnessLine tone="warning" reasonKey={databaseUnavailable === undefined ? 'happier.plugin-ui.state.stale' : undefined}
+            reason={databaseUnavailable ?? 'Plugin content may be out of date'}
             action={{ label: t('happier.plugin-ui.state.retry', 'Retry'), onPress: () => { void refresh(); } }} /> : null}
         {queryFailure ?? <>
             {page.notice ? <ContentInset><Text tone="secondary" value={noticeText(page.notice, t)} /></ContentInset> : null}
