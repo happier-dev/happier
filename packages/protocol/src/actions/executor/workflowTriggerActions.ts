@@ -188,7 +188,8 @@ export type WorkflowTriggerAutomationOperations = Readonly<{
   reconcile: (automationId: string, input: AutomationDefinitionReconcileRequest,
     current?: AutomationDefinitionDetail, beforeWrite?: () => Promise<void>, signal?: AbortSignal, caller?: Caller) => Promise<WorkflowTriggerWrittenRow>;
   delete: (automationId: string, current?: AutomationDefinitionListResponse['automations'][number], signal?: AbortSignal) => Promise<AutomationDeleteResponse>;
-  runNow?: (automationId: string, options?: Readonly<Pick<WorkflowTriggerRunNowRequestV1, 'idempotencyKey' | 'scheduledSocialPostId' | 'scheduledSocialDraftRevision'> & { privateProvisionPress?: PrivateProvisionBrokerPressV1 }>, caller?: Caller) => Promise<AutomationV3RunMutationResponse>;
+  runNow?: (automationId: string, options?: Readonly<Pick<WorkflowTriggerRunNowRequestV1, 'idempotencyKey' | 'scheduledSocialPostId' | 'scheduledSocialDraftRevision'> & { privateProvisionPress?: PrivateProvisionBrokerPressV1;
+    socialBrokerPress?: import('../../broker/brokerJobV1.js').SignedBrokerPressV1 }>, caller?: Caller) => Promise<AutomationV3RunMutationResponse>;
 }>;
 /** Associated trigger content borrows the admitted Workflow Artifact's existing mode and key. */
 type WorkflowArtifactAssociatedContentV1 = Readonly<{ t: 'plain'; v: unknown } | { t: 'encrypted'; c: string }>;
@@ -1997,8 +1998,11 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         ? await signPrivateProvisionBrokerPressV1(privateProvisionArm, Date.now(), randomBytes) : undefined;
       caller?.signal?.throwIfAborted();
       const { automationId: _automationId, ...operands } = input;
+      const socialBrokerPress = operands.scheduledSocialPostId
+        ? await caller?.cloudSocialPost?.pressSchedule?.() : undefined;
       const options = privateProvisionPress ? { ...operands, privateProvisionPress }
-        : Object.keys(operands).length ? operands : undefined;
+        : socialBrokerPress ? { ...operands, socialBrokerPress }
+          : Object.keys(operands).length ? operands : undefined;
       const admitted = await runNow(input.automationId, options, caller);
       try {
         const receipt = AutomationV3RunMutationResponseSchema.parse(admitted);
@@ -2463,6 +2467,11 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           triggerRevision: 0, schedule: input.trigger.schedule }, caller?.signal);
         intervalStartsAt = startsAt;
         context.privateGscSchedule = { siteId: privateGsc.siteId, automationId, triggerId, triggerRevision: 0, enrollment };
+      }
+      const prepareSocialSchedule = caller?.cloudSocialPost?.prepareSchedule;
+      if (prepareSocialSchedule && input.cloudGrowth?.jobKind === 'social_publish'
+        && input.trigger.kind === 'schedule' && input.trigger.schedule.kind === 'once') {
+        await prepareSocialSchedule({ automationId, triggerId, triggerRevision: 0, scheduledAt: input.trigger.schedule.scheduledAt });
       }
       const row = await createTriggerSet({ automationId,
         name: context.display?.name ?? WORKFLOW_TRIGGER_SET_STORAGE_NAME,

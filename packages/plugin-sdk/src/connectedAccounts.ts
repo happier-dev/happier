@@ -382,6 +382,8 @@ export type ConnectedAccountBindingSummary = Readonly<{
         kind: 'account' | 'group';
         displayName: string;
     }>;
+    /** Host custody of the credential, available without reading secret material. */
+    secretLocation?: 'broker';
     /** Nonsecret metadata included only when observation is requested. */
     credentialRevision?: ConnectedServiceCredentialRevisionV1 | null;
     configurationRevision?: string | null;
@@ -568,7 +570,7 @@ export interface ConnectedAccountsService {
      */
     getBinding(
         purpose: string,
-        options?: Readonly<{ signal?: AbortSignal; observation?: true }>,
+        options?: Readonly<{ signal?: AbortSignal; observation?: true; expectedAccount?: ConnectedAccountRef }>,
     ): Promise<ConnectedAccountBindingSummary | null>;
     requestSelection(
         request: Readonly<{ purpose: string; reason: string }>,

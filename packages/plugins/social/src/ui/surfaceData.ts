@@ -219,6 +219,7 @@ export function projectConnectedSocialAccounts(
     const name = account.displayName ?? accountId;
     return [{
       id: accountId, network, service, handle: name, displayName: name, reconnectRequired: account.status === 'needs_reauth',
+      ...(account.secretLocation === 'broker' ? { secretLocation: account.secretLocation } : {}),
       ...(provider === undefined ? {} : { networkLabel: provider.displayName }),
     }];
   });

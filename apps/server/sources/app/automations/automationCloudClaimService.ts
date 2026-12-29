@@ -38,6 +38,7 @@ import { validateAutomationStoredContentEnvelopeOuterForMode } from './automatio
 import { AutomationPluginEventOccurrenceEvidenceV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1, DeploymentReceiptChangedEventV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 
+import { SignedBrokerPressV1Schema, type SignedBrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { CLOUD_AUTOMATION_LEASE_MS } from './cloudAutomationLease';
 import { readCloudSocialScheduledPostIds } from './automationCloudSocialTarget';
 export { CLOUD_AUTOMATION_LEASE_MS } from './cloudAutomationLease';
@@ -61,10 +62,11 @@ export type CloudAutomationClaim = CloudClaimBase & (
     Readonly<{ jobKind: 'seo_crawl'; siteId: string; placementRevision: number;
         seoTarget: Extract<AutomationCloudGrowthTarget, { jobKind: 'seo_crawl' }>; schedule: ScheduledCloudCause | null;
         deployment: ReturnType<typeof readCloudSeoDeployment> }>
-    | (Readonly<{ causeScheduledFor: number; occurrenceKey: string; triggerRevision?: number; manual?: true }> &
+    | (Readonly<{ causeScheduledFor: number; occurrenceKey: string; triggerRevision?: number;
+        manual?: true; socialBrokerPress?: SignedBrokerPressV1 }> &
     Readonly<{ jobKind: 'social_publish'; siteId: string; scheduledPostId: string | null;
         teamId: string | null; additionalScheduledPostIds?: readonly string[];
-        recoveryOnly?: true; mediaHandoffs: readonly StoredCloudMediaHandoff[] }>
+        recoveryOnly?: true; replayingBroker?: true; mediaHandoffs: readonly StoredCloudMediaHandoff[] }>
     )
     | ScheduledCloudCause & (
     Readonly<{ jobKind: 'gsc_sync'; siteId: string; gscTarget: Extract<AutomationCloudGrowthTarget, { jobKind: 'gsc_sync' }> | null }>
@@ -165,9 +167,10 @@ export async function retainCloudSocialPublicationReceipt({ requesterAccountId: 
         status: z.enum(['published', 'partial', 'outcome_unknown']),
         posts: z.array(z.object({ id: z.string(), url: z.string(), cid: z.string().optional() })),
         historyError: z.object({ code: z.string() }),
+        publishedAt: z.number().optional(),
     }).parse(publication);
-    const { historyError, ...outcome } = parsed;
-    const receipt = socialPublicationReceiptSchema.parse({ outcome, historyError, publishedAt: Date.now() });
+    const { historyError, publishedAt = Date.now(), ...outcome } = parsed;
+    const receipt = socialPublicationReceiptSchema.parse({ outcome, historyError, publishedAt });
     return inTx(async tx => {
         await acquireWorkflowPublicationLocksInTx(tx, { accountId, runIds: [runId] });
         const now = new Date();
@@ -414,6 +417,11 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
             const socialCause = scheduledCause ?? (manualSocialRow && run?.occurrenceKey
                 ? { causeScheduledFor: manualSocialRow.value.scheduledAt, occurrenceKey: run.occurrenceKey, manual: true as const }
                 : null);
+            const manualEvidence = manualSocial && run.triggerEvidenceEnvelope
+                ? validateAutomationStoredContentEnvelopeOuterForMode({ raw: run.triggerEvidenceEnvelope, mode: 'plain' })
+                : null;
+            const socialBrokerPress = manualEvidence?.kind === 'available' && manualEvidence.envelope.t === 'plain'
+                ? SignedBrokerPressV1Schema.safeParse(manualEvidence.envelope.v).data : undefined;
             const socialPostIds = run?.cloudJobKind === 'social_publish' ? readCloudSocialScheduledPostIds(run) : null;
             const groupedSocial = !manualSocial && socialPostIds !== null && socialPostIds.length > 1;
             const learning = run?.cloudJobKind === 'workflow_template'
@@ -434,6 +442,7 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
             const previousState = run.state === 'queued' ? 'queued'
                 : run.state === 'claimed' ? 'claimed' : 'running';
             let recoveryOnly = false;
+            let replayingBroker = false;
             if (run.state !== 'queued' && groupedSocial
                 && !await repairCloudSocialGroupReceiptsInTx(tx, run.id, run, socialPostIds)) return { kind: 'skip' as const };
             if (run.state !== 'queued' && run.cloudJobKind === 'social_publish' && !groupedSocial) {
@@ -468,7 +477,9 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                     && 'status' in outcome ? outcome.status : null;
                 const errorCode = status === 'failed' && outcome && typeof outcome === 'object'
                     && 'code' in outcome && typeof outcome.code === 'string' ? outcome.code : null;
-                recoveryOnly = retainedScheduledPublication(outcome) !== undefined;
+                replayingBroker = matching && selected?.brokerPublication !== undefined
+                    && outcome == null && (!manualSocial || !!socialBrokerPress);
+                recoveryOnly = retainedScheduledPublication(outcome) !== undefined || replayingBroker;
                 const settledState = status === 'published' ? 'succeeded'
                     : status === 'failed' && errorCode ? 'failed'
                         : (status === 'partial' || (run.state === 'running' && !recoveryOnly))
@@ -572,7 +583,9 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                     ? { ...base, ...socialCause!, jobKind: 'social_publish', siteId: run.cloudSiteId!,
                         ...(socialDraftRevision === undefined ? {} : { triggerRevision: socialDraftRevision }),
                         scheduledPostId: run.cloudScheduledPostId, teamId: run.cloudTeamId,
+                        ...(socialBrokerPress ? { socialBrokerPress } : {}),
                         mediaHandoffs: handoffs.data!, ...(recoveryOnly ? { recoveryOnly: true as const } : {}),
+                        ...(replayingBroker ? { replayingBroker: true as const } : {}),
                         ...(groupedSocial ? { additionalScheduledPostIds: socialPostIds.slice(1) } : {}) }
                     : run.cloudJobKind === 'gsc_sync'
                         ? { ...base, ...scheduledCause!, jobKind: 'gsc_sync', siteId: run.cloudSiteId!,
@@ -819,7 +832,7 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
                 runStartedAt: run.startedAt,
             });
         if (params.outcome.kind === 'retry') {
-            if (run.cloudJobKind !== 'data_view_run') return false;
+            if (run.cloudJobKind !== 'data_view_run' && run.cloudJobKind !== 'social_publish') return false;
             const deferred = await tx.automationRun.updateMany({
                 where: { id: params.runId, accountId: run.accountId, state: 'running', revision: run.revision,
                     leaseExpiresAt: workerLeaseActiveWhere(new Date()) },

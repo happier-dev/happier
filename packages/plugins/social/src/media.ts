@@ -68,7 +68,13 @@ export async function prepareMedia(input: ReturnType<typeof prepareMediaInput.pa
             artifactId, artifactRevision: revision, sha256: digest, mimeType: type, ...(size === undefined ? {} : { size }),
         };
     }
-    const artifact = artifactId ? await readArtifact(input, context) : undefined;
+    const normalizedPath = path?.replaceAll('\\', '/');
+    const projectType = normalizedPath && mediaTypes.get(posix.extname(normalizedPath).toLowerCase());
+    const captured = !artifactId && normalizedPath && project && projectType
+        ? await publishArtifact(normalizedPath, projectType, project, context) : undefined;
+    if (isPluginActionApprovalRequestCreated(captured)) throw refusal('approval_required');
+    const artifact = captured ? await readArtifact({ artifactId: captured.artifactId, artifactRevision: captured.revision }, context)
+        : artifactId ? await readArtifact(input, context) : undefined;
     const source = artifact ? undefined : await localMedia({ path: path! }, context, false, project);
     const bytes = artifact?.bytes ?? await source!.read(0, source!.size);
     const mimeType = detectSocialMediaType(bytes);
@@ -77,7 +83,7 @@ export async function prepareMedia(input: ReturnType<typeof prepareMediaInput.pa
     return {
         path: path ?? ('attachment.' + mediaSuffix[mimeType]),
         ...(altText === undefined ? {} : { altText }),
-        ...(artifact ? { artifactId: artifactId!, artifactRevision: artifact.revision } : {}),
+        ...(artifact ? { artifactId: captured?.artifactId ?? artifactId!, artifactRevision: artifact.revision } : {}),
         // A file read through its project's Artifact stays pinned to it, so the page can publish it without a workspace.
         ...source?.snapshot,
         sha256: hashBytes(bytes), size: bytes.byteLength, mimeType,

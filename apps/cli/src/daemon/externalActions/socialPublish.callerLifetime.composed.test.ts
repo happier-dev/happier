@@ -10,7 +10,7 @@ import { executeContributedAction } from '@/plugins/runtime/invocation/actions/e
 import { createExternalActionRuntime } from './externalActionRuntime.testkit';
 
 it('records each slow Social publish after the App stops waiting and joins a repeated request', async () => {
-  const localId = SOCIAL_ACTIONS.publish;
+  const localId = SOCIAL_ACTIONS.publishOnComputer;
   const declaration = manifest.contributes.actions.find(action => action.id === localId)!;
   const did = 'did:plc:gamma';
   const blueHost = 'bsky.social';
@@ -70,9 +70,9 @@ it('records each slow Social publish after the App stops waiting and joins a rep
   } as NonNullable<Parameters<typeof createPluginTestkit>[0]['services']> });
   const runtime = createExternalActionRuntime('global', manifest.id, undefined, undefined, undefined, undefined, undefined,
     'writesRemote', undefined, {
-      localId, surfaces: ['ui'], inputSchema: declaration.inputSchema, operation: declaration.operation,
+      localId, surfaces: ['plugin'], inputSchema: declaration.inputSchema, operation: declaration.operation,
       placementBindings: declaration.placementBindings, confirmationWhen: declaration.confirmationWhen,
-      run: (input, context) => pluginHost.invokeAction(localId, input, { surface: 'ui', signal: context.signal }),
+      run: (input, context) => pluginHost.invokeAction(localId, input, { surface: 'plugin', signal: context.signal }),
     });
   const accountId = 'account';
   const machineId = 'machine';
@@ -82,9 +82,9 @@ it('records each slow Social publish after the App stops waiting and joins a rep
   const input = { targets: accounts.map(account => ({ account, parts: [{ text: 'Slow fixture post' }] })) };
   const invoke = (signal?: AbortSignal) => executeContributedAction({
     runtimeRegistry: runtime, actionId, input,
-    approvalContext: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+    approvalContext: { surface: 'plugin', authority: 'present_user', actionCaller: { kind: 'host' },
       runtimeAccountId: accountId, serverId: 'home', actionRequestId: requestId },
-    context: { surface: 'ui', invocationSurface: 'ui', signal, operationRequestId: requestId,
+    context: { surface: 'plugin', invocationSurface: 'plugin', signal, operationRequestId: requestId,
       observePluginExecution: host.observePluginExecution },
   });
   const app = new AbortController();

@@ -92,12 +92,13 @@ export function createUiConnectedAccountActionServicesImpl(
             return await invoke(binding, { account, actionId: action.id, signal: cancellation.signal });
         } finally { account?.dispose(); cancellation.dispose(); }
     };
-    const readBinding = (purpose: string, options: Readonly<{ signal?: AbortSignal; observation?: true }>) =>
+    const readBinding = (purpose: string, options: Readonly<{ signal?: AbortSignal; observation?: true; expectedAccount?: ConnectedAccountRef }>) =>
                 read(purpose, options, async ({ binding }): Promise<ConnectedAccountBindingSummary> => {
-                    const profile = options.observation ? binding.observation.profiles.find(profile =>
-                        sameQualifiedConnectedAccountRef(profile.ref, binding.account)) : undefined;
+                    const profile = binding.observation.profiles.find(profile =>
+                        sameQualifiedConnectedAccountRef(profile.ref, binding.account));
                     return { purpose, account: binding.account, service: binding.account.service,
                         target: { kind: binding.group ? 'group' : 'account', displayName: binding.displayName },
+                        ...(profile?.secretLocation === 'broker' ? { secretLocation: 'broker' as const } : {}),
                         ...(options.observation ? {
                             ...(profile ? { credentialRevision: profile.credentialRevision,
                                 configurationRevision: profile.configurationRevision } : {}),
@@ -121,7 +122,8 @@ export function createUiConnectedAccountActionServicesImpl(
         },
         async getBinding(purpose, options = {}) {
             try {
-                return await readBinding(purpose, options);
+                return await readBinding(purpose, { ...options,
+                    ...(options.expectedAccount === undefined ? {} : { expectedAccount: QualifiedConnectedAccountRefSchema.parse(options.expectedAccount) }) });
             } catch (error) {
                 if (error instanceof PluginError && error.code === 'plugin_connected_account_binding_unavailable') return null;
                 throw error;

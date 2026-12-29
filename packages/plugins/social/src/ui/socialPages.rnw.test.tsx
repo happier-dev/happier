@@ -769,7 +769,11 @@ describe('Social native surfaces', () => {
     expect(field?.value).toBe('Keep my unsaved draft');
   });
 
-  it.each(['copy', 'time'] as const)('restores saved %s on Decline and applies the next approved edit once', async mode => {
+  it.each([
+    ['copy', 'approval_rejected'],
+    ['time', 'approval_rejected'],
+    ['copy', 'broker_operation_unavailable'],
+  ] as const)('keeps the existing schedule when saving %s is refused with %s', async (mode, refusalCode) => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const original = Math.ceil((Date.now() + 86_400_000) / 60_000) * 60_000;
     const suggested = original + 86_400_000;
@@ -777,7 +781,7 @@ describe('Social native surfaces', () => {
       parts: [{ text: 'Release schedule' }], automation: { automationId: 'schedule', enabled: true }, outcome: null };
     let approved = false;
     const save = vi.fn((input: JsonValue | undefined) => {
-      if (!approved) throw new PluginError({ code: 'approval_rejected' });
+      if (!approved) throw new PluginError({ code: refusalCode });
       row = { ...row, ...(mode === 'copy' ? { parts: [{ text: 'Updated release' }] } : { scheduledAt: suggested }), revision: 2 };
       return { scheduledPostId: row.id, scheduledAt: row.scheduledAt };
     });
@@ -804,11 +808,14 @@ describe('Social native surfaces', () => {
     await propose();
     expect(field()).not.toBe(savedValue);
     await page.press(await page.getByRole('button', { name: 'Save changes' }));
-    expect.soft(field()).toBe(savedValue);
+    expect.soft(field()).toBe(refusalCode === 'approval_rejected' ? savedValue : 'Updated release');
     expect.soft(document.body.textContent).toContain('Not changed');
+    expect(row).toMatchObject({
+      parts: [{ text: 'Release schedule' }], scheduledAt: original, revision: 1, outcome: null,
+    });
 
     approved = true;
-    await propose();
+    if (refusalCode === 'approval_rejected') await propose();
     await page.press(await page.getByRole('button', { name: 'Save changes' }));
     expect(await page.queryByRole('button', { name: 'Save changes' })).toBeUndefined();
     const command = { account: nativeAccount, scheduledPostId: row.id, expectedRevision: 1,
@@ -2940,12 +2947,15 @@ describe('Growth → Social → New post', () => {
     }));
   });
 
-  it.each(['existing', 'new', 'encrypted'] as const)('schedules the first Cloud post from an existing Project and discloses Home access (%s)', async credential => {
+  it.each(['existing', 'new', 'encrypted', 'broker'] as const)('schedules the first Cloud post from an existing Project and discloses Home access (%s)', async credential => {
     const scheduled: unknown[] = [];
     const grants: unknown[] = [];
     const pin = { resourceId: 'social-secret', revision: 1 };
     const project = { machineId: 'machine-1', directory: '/work/lumen', workspaceRefId: 'checkout' };
     const page = await liveComposer(['x'], () => ({ status: 'published' }), {}, {
+      ...(credential === 'broker' ? { 'connectedServices.accounts.list': () => ({ accounts: [{
+        account: { ref: accountFor('x'), displayName: 'x', status: 'connected', secretLocation: 'broker' },
+      }] }) } : {}),
       'action.spec.get': () => ({}),
       'sites/list': () => ({ items: [{ id: 'site-1', displayName: 'Lumen', baseUrl: 'https://lumen.dev', serverId: 'home' }], nextCursor: null }),
       'secrets.shared.hostedCredentials.list': () => ({ resources: credential === 'existing'
@@ -2961,7 +2971,7 @@ describe('Growth → Social → New post', () => {
       [SOCIAL_ACTIONS.schedule]: input => { scheduled.push(input); return { targets: [{ account: accountFor('x'),
         outcome: { status: 'scheduled', scheduledPostId: 'new-post', automationId: 'a-2' } }] }; },
     }, { overlays: true }, createSurfaceContextFixture({
-      locale: 'en-US', platform: 'web', accountEncryptionMode: credential === 'encrypted' ? 'e2ee' : 'plain', accountScope: { serverId: 'home', accountId: 'happier-account' },
+      locale: 'en-US', platform: 'web', accountEncryptionMode: credential === 'encrypted' || credential === 'broker' ? 'e2ee' : 'plain', accountScope: { serverId: 'home', accountId: 'happier-account' },
     }));
     await page.press(await page.getByRole('radio', { name: 'Schedule' }));
     await vi.waitFor(() => expect(byTestId('social.compose.delivery')).not.toBeNull());
@@ -2974,6 +2984,10 @@ describe('Growth → Social → New post', () => {
       expect(grants).toEqual([]);
       return;
     }
+    if (credential === 'broker') {
+      expect(byTestId('social.compose.cloud')?.textContent).not.toContain('Home can’t use this encrypted login.');
+      expect(byTestId('social.compose.cloud')?.textContent).not.toContain('Allow Home to publish for x');
+    }
     if (credential === 'new') {
       await page.press(await page.findByRole('button', { name: 'Allow Home to publish for x' }));
       expect(grants).toEqual([expect.objectContaining({ storedContent: { t: 'plain', v: expect.objectContaining({
@@ -2984,8 +2998,17 @@ describe('Growth → Social → New post', () => {
     await vi.waitFor(() => expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).not.toBe('true'));
     if (credential === 'existing') expect(byTestId('social.compose.cloud')?.textContent).toContain('X key');
     await page.press(await buttonNamed(page, 'Schedule 1 post'));
-    expect(scheduled).toEqual([expect.objectContaining({ siteId: 'site-1', project,
-      targets: [expect.objectContaining({ parts: [{ text: 'Lumen ships today.' }], cloudCredential: pin })] })]);
+    const [submission] = scheduled;
+    expect(scheduled).toHaveLength(1);
+    expect(submission).toMatchObject({ siteId: 'site-1', project,
+      targets: [expect.objectContaining({ parts: [{ text: 'Lumen ships today.' }] })] });
+    const target = (submission as { targets: { cloudCredential?: unknown }[] }).targets[0];
+    if (credential === 'broker') {
+      expect(target).not.toHaveProperty('cloudCredential');
+      expect(grants).toEqual([]);
+    } else {
+      expect(target?.cloudCredential).toEqual(pin);
+    }
   });
 
   it('keeps the chosen Home credential fixed during scheduling and unlocks it after a refusal', async () => {
@@ -3227,7 +3250,7 @@ describe('Growth → Social → New post', () => {
     expect(approvalInputs).toEqual([expect.objectContaining({ campaign: 'new-campaign', keywordListIds: [saved.list.id] })]);
     await expect(queue.invokeAction(SOCIAL_ACTIONS.scheduledList, { campaign: 'new-campaign' }, scheduleOptions))
       .resolves.toMatchObject({ items: [] });
-    await queue.invokeAction(SOCIAL_ACTIONS.schedule, approvalInputs[0]!, scheduleOptions);
+    await queue.invokeAction(SOCIAL_ACTIONS.scheduleOnComputer, approvalInputs[0]!, { ...scheduleOptions, surface: 'plugin' });
     await expect(queue.invokeAction(SOCIAL_ACTIONS.scheduledList, { campaign: 'new-campaign' }, scheduleOptions))
       .resolves.toMatchObject({ items: [{ campaign: 'new-campaign', keywordListIds: [saved.list.id] }] });
     await library.invokeAction(SEO_ACTION_IDS.keywordsSave, { listId: saved.list.id, name: 'Updated phrasing', terms: [] }, seoOptions);
@@ -3298,10 +3321,10 @@ describe('Growth → Social → New post', () => {
     mediaHosts.push(actionHost);
     const invokeOptions = { surface: 'ui' as const, requesterAccount: { accountId: 'requester' },
       chosenMachine: { machineId: project.machineId, installationId: 'installation' } };
-    const schedule = (text: string, campaign: string, onCloud = false) => actionHost.invokeAction(SOCIAL_ACTIONS.schedule, {
+    const schedule = (text: string, campaign: string, onCloud = false) => actionHost.invokeAction(SOCIAL_ACTIONS.scheduleOnComputer, {
       account: nativeAccount, project, campaign, parts: [{ text }], scheduledAt: Date.now() + 86_400_000,
       ...(onCloud ? { siteId: 'site-1', cloudCredential: { resourceId: 'social-secret', revision: 1 } } : {}),
-    }, invokeOptions) as Promise<{ scheduledPostId: string; automationId: string }>;
+    }, { ...invokeOptions, surface: 'plugin' }) as Promise<{ scheduledPostId: string; automationId: string }>;
     const local = await schedule('Machine continuation copy', 'release');
     const filtered = await schedule('Different campaign copy', 'other');
     const hosted = await schedule('Cloud continuation copy', 'release', true);

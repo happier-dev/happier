@@ -1,3 +1,4 @@
+import { SignedBrokerPressV1Schema } from '../broker/brokerJobV1.js';
 import { ExternalActionExecutionAuthorizationV1Schema, isRestrictedWorkflowStartBindingV1 } from '../actions/externalActionApi.js';
 import { WorkflowRunProviderSignInsV1Schema } from '../workflows/workflowRunSignInsV1.js';
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../account/encryptionMode.js';
@@ -282,6 +283,7 @@ export const AutomationRunNowBodyV1Schema = lazyZodSchema(() => z.strictObject({
   scheduledSocialPostId: z.optional(AutomationRunNowSocialTargetSchema.shape.scheduledSocialPostId),
   scheduledSocialDraftRevision: AutomationRunNowSocialTargetSchema.shape.scheduledSocialDraftRevision,
   privateProvisionPress: z.optional(PrivateProvisionBrokerPressV1Schema),
+  socialBrokerPress: z.optional(SignedBrokerPressV1Schema),
 }).check(z.refine(body => body.scheduledSocialPostId !== undefined
     || (body.scheduledSocialDraftRevision === undefined && body.privateProvisionPress !== undefined))));
 export type AutomationRunNowBodyV1 = z.infer<typeof AutomationRunNowBodyV1Schema>;

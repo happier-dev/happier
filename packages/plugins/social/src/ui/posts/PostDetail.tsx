@@ -49,7 +49,7 @@ import {
 } from './postWords.js';
 
 type ScheduledEdit = { expectedRevision?: number; parts?: readonly SocialPartFacts[]; scheduledAt?: number };
-type ScheduledEditResult = boolean | 'approval_declined';
+type ScheduledEditResult = boolean | 'approval_declined' | 'not_changed';
 
 /** What the person can ask for from a post; the page's owner routes each through its Action or host intent. */
 export type SocialPostIntents = Readonly<{
@@ -145,7 +145,7 @@ function ScheduledEditForm({ post, mode, rescheduleAccounts, onSave, nextSlot, p
   const [parts, setParts] = useState(post.parts);
   const [expectedRevision] = useState(post.revision);
   const when = useSocialScheduleTime(post.scheduledAt, proposedLocalDay);
-  const [settlement, setSettlement] = useState<'idle' | 'saving' | 'approval_declined'>('idle');
+  const [settlement, setSettlement] = useState<'idle' | 'saving' | 'not_changed'>('idle');
   const saving = settlement === 'saving';
   const date = mode === 'time' ? when.instant : null;
   const needsMediaReview = mode === 'parts' && findUnboundMedia(parts) !== undefined;
@@ -175,7 +175,7 @@ function ScheduledEditForm({ post, mode, rescheduleAccounts, onSave, nextSlot, p
         </Stack>;
       })}
     {needsMediaReview ? <Text tone="secondary" value={t('plugins.social.edit.mediaReview', 'An agent in this project can prepare the attachment for approval.')} /> : null}
-    {settlement === 'approval_declined'
+    {settlement === 'not_changed'
       ? <Text tone="warning" value={t('plugins.social.edit.notChanged', 'Not changed')} /> : null}
     <Row gap="small" justify="flex-end"><Button title={needsMediaReview ? t('plugins.social.edit.reviewWithAgent', 'Review with agent') : t('plugins.social.edit.save', 'Save changes')}
       disabled={saving || (mode === 'time' ? when.finding || date === null : parts.some(part => part.media?.some(media => !media.path.trim())))}
@@ -191,7 +191,7 @@ function ScheduledEditForm({ post, mode, rescheduleAccounts, onSave, nextSlot, p
             if (mode === 'time') when.edit(toHappierLocalDateTimeDraft(new Date(post.scheduledAt)));
             else setParts(post.parts);
           }
-        } finally { setSettlement(result === 'approval_declined' ? result : 'idle'); }
+        } finally { setSettlement(result === 'approval_declined' || result === 'not_changed' ? 'not_changed' : 'idle'); }
       }} /></Row>
     </Stack>
     </ContentInset>

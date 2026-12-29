@@ -184,6 +184,7 @@ export type AutomationRunAdmissionRequest = Readonly<{
     invokedByOwner?: true;
     scheduledSocialPostId?: string;
     scheduledSocialDraftRevision?: number;
+    socialBrokerPress?: import('@happier-dev/protocol/broker/brokerJobV1').SignedBrokerPressV1;
     expectedCloudSeoTarget?: NonNullable<ReturnType<typeof readCloudSeoCrawlTarget>>;
     /** Set only by the Home deployment receipt publisher, never by an Event observer. */
     homeDeploymentEnvironmentId?: string;
@@ -1009,7 +1010,10 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
     const sourceArtifactId = workflowDefinitionEnvelope !== null && workflowSource?.kind === "artifact"
         ? workflowSource.artifactId
         : null;
-    if (cause.kind === 'manual' && automation.cloudJobKind === 'social_publish' && automation.cloudScheduledPostId) {
+    const manualSocial = cause.kind === 'manual' && automation.cloudJobKind === 'social_publish';
+    const socialBrokerPress = manualSocial && request.invokedByOwner && request.scheduledSocialPostId
+        ? request.socialBrokerPress : undefined;
+    if (manualSocial && automation.cloudScheduledPostId) {
         const refusal = await projectActivatedScheduledSocialDraftInTx(params.tx, params.accountId, automation.id,
             automation.cloudScheduledPostId, request.scheduledSocialDraftRevision);
         if (refusal) return { kind: 'ineligible', reason: refusal };
@@ -1052,7 +1056,8 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
                     ?? (automation.cloudJobKind === 'social_publish' && cause.kind === 'manual' ? randomUUID() : undefined),
             }),
             occurrenceEvidenceEqualityTag: request.occurrenceEvidenceEqualityTag ?? null,
-            triggerEvidenceEnvelope: request.triggerEvidenceEnvelope ?? null,
+            triggerEvidenceEnvelope: socialBrokerPress
+                ? JSON.stringify({ t: 'plain', v: socialBrokerPress }) : request.triggerEvidenceEnvelope ?? null,
             executionInputEnvelope,
             admittedPresetPlacement: withAdmittedTriggerDefinition(
                 presetTarget && (!scheduledPreset || managedCreationId)

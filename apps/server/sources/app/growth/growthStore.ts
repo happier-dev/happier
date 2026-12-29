@@ -93,6 +93,7 @@ export interface GrowthStore {
     createScheduledSocialPost(value: CloudScheduledSocialPost): Promise<Readonly<{ ok: true; revision: number }> | ScheduledPostRefusal>;
     readScheduledSocialPost(id: string, scope?: Readonly<{ siteId: string; teamId: string | null }>): Promise<CloudScheduledSocialPostRow | null>;
     listScheduledSocialPosts(page: Page): Promise<Readonly<{ rows: CloudScheduledSocialPostRow[]; nextAfterId?: string }>>;
+    readScheduledSocialPosts(ids: readonly string[], scope: Readonly<{ siteId: string; teamId: string | null }>): Promise<ReadonlyMap<string, CloudScheduledSocialPostRow>>;
     readScheduledSocialPostRevision(id: string): Promise<number | null>;
     listScheduledSocialPostMetadata(page: Page): Promise<Readonly<{ count: number; nextAfterId?: string }>>;
     putScheduledSocialPost(value: CloudScheduledSocialPost, expectedRevision: number): Promise<Readonly<{ ok: true; revision: number }> | ScheduledPostRefusal>;
@@ -281,7 +282,8 @@ export async function repairScheduledSocialPostReceiptInTx(tx: Tx, accountId: st
     // Older manual workers recorded their claim on the current projection only.
     const prior = input.triggerRevision === null ? row.outcome : selected ? selected.outcome : row.outcome;
     if (isDeepStrictEqual(prior, input.outcome)) return true;
-    if (!isSocialPublicationInProgress(prior)) return false;
+    if (!isSocialPublicationInProgress(prior)
+        && !(prior == null && (selected ?? row).brokerPublication)) return false;
     const next = scheduledPosts.schema.parse(withScheduledOutcome(row, input.outcome, selected ? revision : undefined));
     const key = scheduledSocialKey(input.id);
     const updated = await tx.userKVStore.updateMany({ where: { accountId, key, version: current.revision },
@@ -380,7 +382,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
     const putScheduledSocial = (value: CloudScheduledSocialPost, expectedRevision: number, authoring: boolean) =>
         inTx(async tx => {
             const parsed = scheduledPosts.schema.parse(value);
-            if (!parsed.cloudCredential) return { ok: false, error: 'scheduled_occurrence_mismatch' } as const;
+            if (!parsed.cloudCredential && !parsed.brokerPublication) return { ok: false, error: 'scheduled_occurrence_mismatch' } as const;
             const current = await readScheduledSocialInTx(tx, parsed.id);
             if (!current || current.revision !== expectedRevision) return { ok: false, error: 'plugin_collection_conflict' } as const;
             if (parsed.siteId !== current.value.siteId || (parsed.teamId ?? null) !== (current.value.teamId ?? null)
@@ -684,7 +686,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             try {
                 return await inTx(async tx => {
                     const parsed = scheduledPosts.schema.parse(value);
-                    if (!parsed.siteId || !parsed.cloudCredential) return { ok: false, error: 'scheduled_occurrence_mismatch' } as const;
+                    if (!parsed.siteId || (!parsed.cloudCredential && !parsed.brokerPublication)) return { ok: false, error: 'scheduled_occurrence_mismatch' } as const;
                     if (parsed.outcome !== null) return { ok: false, error: 'scheduled_post_outcome_forbidden' } as const;
                     if ((await readGrowthPlacementForAdmissionInTx(tx, accountId, parsed.siteId))?.placement.kind !== 'cloud') {
                         return { ok: false, error: 'placement_conflict' } as const;
@@ -707,6 +709,19 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             const row = await readScheduledSocialInTx(db, id);
             return row && (!scope || row.value.siteId === scope.siteId && (row.value.teamId ?? null) === scope.teamId)
                 ? row : null;
+        },
+        async readScheduledSocialPosts(ids, scope) {
+            const rows = await db.userKVStore.findMany({ where: { accountId, key: { in: ids.map(scheduledSocialKey) } },
+                select: { key: true, value: true, version: true } });
+            const matching = new Map<string, CloudScheduledSocialPostRow>();
+            for (const row of rows) {
+                if (!row.value) continue;
+                const value = decodeScheduledSocial(row.key, new Uint8Array(row.value));
+                if (value.siteId === scope.siteId && (value.teamId ?? null) === scope.teamId) {
+                    matching.set(value.id, { value, revision: row.version });
+                }
+            }
+            return matching;
         },
         listScheduledSocialPosts: async page => {
             const rows = await db.userKVStore.findMany({ ...scheduledSocialPage(accountId, page),

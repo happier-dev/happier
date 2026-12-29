@@ -1,6 +1,6 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 
-import { PLUGIN_MANIFEST, SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social';
+import { SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social';
 import {
     BROKER_ENTRIES_PATH_V1, BrokerEntrySubmissionV1Schema, HOME_BROKER_ENTRIES_PATH_V1,
     HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1, readBrokerEntryHeaderV1,
@@ -8,7 +8,6 @@ import {
 import { CONNECTED_SERVICES_ACCOUNTS_REVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
 import { expect, it, vi } from 'vitest';
 
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
@@ -19,7 +18,6 @@ import { db } from '@/storage/db';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
-import { publishCompose } from '../../../../../../packages/plugins/social/src/posting';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '../../../../../ui/sources/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '../../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '../../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
@@ -182,15 +180,14 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                 if (method === 'DELETE') disconnection.push(url.searchParams.get('reviewOnly') === 'true' ? 'review' : 'delete');
                 return new Response(response.body, { status: response.statusCode });
             } });
-        const [accountModule, config, appBroker, persistence, actions, actionServices, scope, availability] = await Promise.all([
+        const [accountModule, config, appBroker, persistence, actions, socialSchedule, scope] = await Promise.all([
             import('../../../../../ui/sources/sync/ops/actions/actionAccountContext'),
             import('../../../../../ui/sources/sync/runtime/appConfig'),
             import('../../../../../ui/sources/sync/ops/connectedAccounts/connectedAccountBroker'),
             import('../../../../../ui/sources/sync/ops/connectedAccounts/connectedAccountCredentialPersistence'),
             import('../../../../../ui/sources/sync/ops/actions/connectedServiceActionDeps'),
-            import('../../../../../ui/sources/sync/ops/connectedAccounts/connectedAccountActionServices'),
+            import('../../../../../ui/sources/sync/ops/actions/socialScheduleBroker'),
             import('../../../../../ui/sources/sync/domains/scope/activeServerAccountScope'),
-            import('../../../../../ui/sources/sync/domains/plugins/availability/projection'),
         ]);
         // Supply the installed build fact at the App's configuration boundary.
         vi.spyOn(config, 'loadAppConfig').mockReturnValue({ happierCloudBrokerPin: pin });
@@ -280,40 +277,16 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
             expect(await owner.content.open('configuration', undefined, configuration.configurationContent)).toEqual({
                 values: { clientId: 'fixture-client' }, secretRefs: {},
             });
-            const normalized = ingestPluginManifestV2(PLUGIN_MANIFEST);
             const lifetime = scope.captureActiveServerAccountScopeLifetime();
-            if (!normalized.ok || !lifetime) throw new Error('Expected the Social manifest and an active Account');
-            const manifest = normalized.manifest;
-            await availability.ensureBundledPluginUiDeclarationsLoaded();
-            availability.replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: {
-                availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [{ pluginId: manifest.id, response: {
-                    availabilityCursor: 1, hostingCapability: { enabled: false }, packageAssets: [], uiArtifacts: [],
-                    intent: { pluginId: manifest.id, desiredVersion: manifest.version, enabled: true,
-                        offlineUiHosting: 'disabled', writableCollections: [], revision: 'one' },
-                    release: { ref: { pluginId: manifest.id, version: manifest.version },
-                        archiveDigestSha256: `sha256:${'a'.repeat(64)}`, normalizedManifest: manifest, collectionContracts: [], uiSlots: [],
-                        packageAssetArchive: { archiveDigestSha256: `sha256:${'b'.repeat(64)}`, resources: [] } },
-                } }],
-            } });
-            const selected = availability.readPluginAccountAvailability(lifetime.scope).readCurrentAccountExecution(manifest.id);
-            if (selected.kind !== 'available') throw new Error('Expected the installed Social Action');
-            const receipts: unknown[] = [];
-            const publication = { targets: [{ account: ref, parts: [{ text: 'Compose through the Broker' }] }] };
-            const signal = new AbortController().signal;
-            const connectedAccounts = actionServices.createUiConnectedAccountActionServices({
-                pluginId: manifest.id, actionId: SOCIAL_ACTIONS.publish, actionInput: publication, occurrenceId: selected.custodyId,
-                accountLifetime: lifetime, signal, isCurrent: () => lifetime.isCurrent(), registerRawForRedaction() {},
+            if (!lifetime) throw new Error('Expected an active Account');
+            const publish = socialSchedule.createUiCloudSocialScheduleBroker(lifetime.scope, new AbortController().signal);
+            const operationId = randomUUID();
+            await expect(publish.publish!({
+                operationId, targets: [{ account: ref, parts: [{ text: 'Compose through the Broker' }] }],
+            })).resolves.toMatchObject({
+                operationId, targets: [{ outcome: { status: 'published', posts: [{ id: 'vendor-post' }] } }],
             });
-            const invocation = {
-                invocationId: 'same-approved-press', invokedAtMs: 1000, signal,
-                services: { connectedAccounts, storage: { account: {
-                    collection: () => ({ put: async (receipt: unknown) => { receipts.push(receipt); } }),
-                } } },
-            } as unknown as Parameters<typeof publishCompose>[1];
-            const first = await publishCompose(publication, invocation);
-            expect(first, JSON.stringify(first.targets)).toMatchObject({ targets: [{ account: ref, outcome: { status: 'published', posts: [{ id: 'vendor-post' }] } }] });
             expect(replayedPress).toBe(true);
-            expect(receipts).toHaveLength(1);
             expect(providerCalls).toEqual(['authorization_code', '/2/users/me', 'refresh_token', '/2/tweets']);
             const disconnect = await actions.createUiConnectedServiceAction(account)({ actionId: CONNECTED_SERVICES_ACCOUNTS_REVOKE_ACTION_ID_V1,
                 input: { account: ref, expectedCredentialRevision: saved?.credentialRevision, cleanupGroupReferences: false },

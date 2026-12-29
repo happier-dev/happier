@@ -14,6 +14,7 @@ import { PluginConnectedAccountAuthenticationModeV2Schema } from '@happier-dev/p
 import type { ConnectedAccountMutationContext } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 import { connectedAccounts, SOCIAL_GRANT_KEY } from './accounts.js';
+import { publishFromAccount } from './accountPublications.js';
 import { publishCompose } from './posting.js';
 
 const origin = 'https://social.example.test';
@@ -246,20 +247,24 @@ it('records the Broker’s confirmed publication through the existing compose hi
     const context = {
         invocationId: 'same-approved-publication', invokedAtMs: 1000, signal: new AbortController().signal,
         services: {
-            connectedAccounts: {
-                async runBrokerOperation(request: { purpose: string; account: unknown; operationId: string; input: unknown }) {
-                    expect(request).toMatchObject({ purpose: 'social', account, input: { parts: [{ text: 'Broker text' }] } });
-                    operationIds.push(request.operationId);
-                    return { kind: 'broker', result: published };
+            connectedAccounts: { getBinding: async () => ({ account, secretLocation: 'broker' }) },
+            actions: {
+                cloudSocialSchedule: {
+                    async publish(request: { operationId: string; targets: unknown }) {
+                        expect(request.targets).toEqual([{ account, parts: [{ text: 'Broker text' }] }]);
+                        operationIds.push(request.operationId);
+                        return { operationId: request.operationId, targets: [{ entryDigest: 'broker-x-entry',
+                            reviewedPartsDigest: 'broker-x-text', outcome: { ...published, publishedAt: 1000 } }] };
+                    },
                 },
-                async materialize() { throw new Error('Broker credential reached the local provider'); },
+                async execute() { throw new Error('Broker credential reached the local provider'); },
             },
             storage: { account: { collection: () => ({ put: async (value: unknown) => { receipts.push(value); } }) } },
         },
-    } as unknown as Parameters<typeof publishCompose>[1];
+    } as unknown as Parameters<typeof publishFromAccount>[1];
     const request = { targets: [{ account, parts: [{ text: 'Broker text' }] }] };
-    expect(await publishCompose(request, context)).toMatchObject({ targets: [{ account, outcome: published }] });
-    expect(await publishCompose(request, context)).toMatchObject({ targets: [{ account, outcome: published }] });
+    expect(await publishFromAccount(request, context)).toMatchObject({ targets: [{ account, outcome: published }] });
+    expect(await publishFromAccount(request, context)).toMatchObject({ targets: [{ account, outcome: published }] });
     expect(operationIds).toEqual([expect.any(String), operationIds[0]]);
     expect(receipts).toMatchObject([{ account, outcome: published }, { account, outcome: published }]);
 });

@@ -7449,6 +7449,7 @@ export async function runAutomationNow(params: {
     automationId: string;
     idempotencyKey?: string;
     privateProvisionPress?: PrivateProvisionBrokerPressV1;
+    socialBrokerPress?: import('@happier-dev/protocol/broker/brokerJobV1').SignedBrokerPressV1;
     /** This Account's person pressed Run now, as the route verified. */
     invokedByOwner?: true;
     scheduledSocialPostId?: string;
@@ -7490,6 +7491,7 @@ export async function runAutomationNow(params: {
             cause: { kind: "manual", invokedAt: now.getTime() },
             ...(params.invokedByOwner ? { invokedByOwner: true } : {}),
             privateProvisionPress: params.privateProvisionPress,
+            socialBrokerPress: params.socialBrokerPress,
             accountFence,
             expectedCloudSeoTarget: params.expectedCloudSeoTarget,
             scheduledSocialPostId: params.scheduledSocialPostId,

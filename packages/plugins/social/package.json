@@ -21,6 +21,10 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
+    "./happier-plugin-ui/social-account": {
+      "happier-source": "./src/socialAccountRuntime.ts",
+      "default": "./dist/socialAccountRuntime.js"
+    },
     "./happier-plugin-ui/connected-account-authentication": {
       "happier-source": "./src/accounts.ts",
       "default": "./dist/accounts.js"
@@ -39,6 +43,11 @@
       "happier-source": "./src/actionIds.ts",
       "types": "./dist/actionIds.d.ts",
       "default": "./dist/actionIds.js"
+    },
+    "./broker-schedule": {
+      "happier-source": "./src/brokerSchedule.ts",
+      "types": "./dist/brokerSchedule.d.ts",
+      "default": "./dist/brokerSchedule.js"
     },
     "./hosted-broker": {
       "happier-source": "./src/hostedBroker.ts",

@@ -748,7 +748,9 @@ function summary(
   target: QualifiedConnectedAccountPurposeBindingTargetV1,
   resolved: ConnectedAccountPurposeResolvedTarget,
 ): PluginConnectedAccountBindingSummary {
+  const profile = resolved.observation?.profiles.find(profile => sameQualifiedConnectedAccountRef(profile.ref, resolved.account));
   return Object.freeze({
+    ...(profile?.secretLocation === 'broker' ? { secretLocation: 'broker' as const } : {}),
     purpose: purpose.purpose,
     service: Object.freeze({ ...targetService(target) }),
     target: Object.freeze({
@@ -2041,7 +2043,8 @@ export function createConnectedAccountPurposeBindingOwner(
       pluginId: input.purpose.consumer.pluginId, localId: input.purpose.consumer.localId, purpose: input.purpose.purpose,
     }, async () => {
       const resolved = await runConnectedAccountBindingStage('binding_read', () => readAuthorizedResolved(input));
-      return resolved ? summary(input.purpose, resolved.target, resolved.resolved) : null;
+      if (!resolved || input.expectedAccount && !sameQualifiedConnectedAccountRef(input.expectedAccount, resolved.resolved.account)) return null;
+      return summary(input.purpose, resolved.target, resolved.resolved);
     });
   };
 

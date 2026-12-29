@@ -17143,6 +17143,244 @@ describe('mounted Design browser Account placement', () => {
         }
     });
 
+    it.each(['Computer', 'Broker'] as const)('records a Social %s publication after the App stops waiting', async route => {
+        const [{ PLUGIN_MANIFEST, plugin }, { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, SOCIAL_POSTS_PAGE }, { socialAccountActions },
+            { scheduledPosts }, { createInMemoryAccountCollection, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 }, { createPluginTestkit },
+            { installPortableAccountPluginReleaseForTest }] = await Promise.all([
+            import('../../../../../../packages/plugins/social/src/manifest'),
+            import('@happier-dev/plugins-social/action-ids'),
+            import('../../../../../../packages/plugins/social/src/socialAccountActions'),
+            import('../../../../../../packages/plugins/social/src/postRecords'),
+            import('@happier-dev/plugin-sdk/collections'),
+            import('@happier-dev/plugin-sdk/testing'),
+            import('@/dev/testkit/harness/portableAccountPlugin'),
+        ]);
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        await homes.reset();
+        const accountId = 'test-account';
+        const serverUrl = 'https://social-disconnect.test';
+        const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
+        await network.addHome(serverUrl, accountId, { credentials });
+        const serverId = await homes.addHome({ name: 'Social Home', serverUrl, credentials,
+            accountId, currentAccount: true, accountEncryptionMode: 'plain' });
+        const lifetime = clientAccountLifetime(serverId);
+        const machineId = 'social-machine';
+        if (route === 'Computer') {
+            const { createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+            homes.answer(serverId, `/v1/machines/${machineId}`, {
+                body: { machine: createPlainMachineRowFixture({ id: machineId, accountId }) },
+            });
+            await publishManageMachine(lifetime.scope, machineId);
+        }
+        const account = { service: { pluginId: SOCIAL_PLUGIN_ID, localId: 'mastodon' }, accountId: 'publisher' };
+        const post = { id: 'public-post', url: 'https://publisher.test/@fixture/public-post' };
+        const parts = [{ text: 'Keep the receipt' }];
+        const sent = Promise.withResolvers<void>();
+        const releaseProvider = Promise.withResolvers<void>();
+        let sends = 0;
+        const publishAtProvider = async () => {
+            sends += 1;
+            sent.resolve();
+            // The provider can finish sending after the App leaves.
+            await releaseProvider.promise;
+        };
+
+        // This fixture represents the retained collection behind both hosts.
+        const { collection } = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: SOCIAL_PLUGIN_ID });
+        const put = async (value: Parameters<typeof collection.put>[0], options: Parameters<typeof collection.put>[1]) => {
+            options.signal?.throwIfAborted();
+            return collection.put(value, options);
+        };
+        type AccountStorage = Parameters<PluginAccountActionHandler>[1]['services']['storage']['account'];
+        const retainedCollection = { ...collection, put };
+        const bindCollection: AccountStorage['collection'] = definition => {
+            expect(definition.id).toBe(scheduledPosts.id);
+            // The testkit's in-memory adapter erases the admitted definition's row type.
+            return retainedCollection as unknown as import('@happier-dev/plugin-sdk/collections').PluginAccountCollectionForDefinition<typeof definition>;
+        };
+        const getBinding: Parameters<PluginAccountActionHandler>[1]['services']['connectedAccounts']['getBinding'] = async purpose => ({
+            purpose, account, service: account.service, target: { kind: 'account', displayName: 'Fixture' },
+            ...(route === 'Broker' ? { secretLocation: 'broker' as const } : {}),
+        });
+        const computer = route === 'Computer' ? await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: plugin, services: {
+            storage: { account: { collection: bindCollection } },
+            connectedAccounts: {
+                getBinding,
+                async materialize() {
+                    return { kind: 'environment', env: { HAPPIER_SOCIAL_GRANT: JSON.stringify({
+                        origin: 'https://publisher.test', token: 'access', scopes: [],
+                        identity: { id: 'publisher', handle: 'fixture', displayName: 'Fixture', profileUrl: 'https://publisher.test/@fixture' },
+                    }) } };
+                },
+            },
+            http: {
+                async request(request: import('@happier-dev/plugin-sdk/http').HttpRequest) {
+                    await publishAtProvider();
+                    return { status: 200, finalUrl: request.url, headers: {}, body: Buffer.from(JSON.stringify(post)) };
+                },
+            },
+        } as NonNullable<Parameters<typeof createPluginTestkit>[0]['services']> }) : null;
+        onTestFinished(() => computer?.dispose());
+
+        const publish = socialAccountActions[SOCIAL_ACTIONS.publish];
+        let accountWork: ReturnType<typeof publish.run> | undefined;
+        const { activateAccount } = definePlugin({ id: SOCIAL_PLUGIN_ID, version: PLUGIN_MANIFEST.version, displayName: 'Social',
+            actions: { ...socialAccountActions, [SOCIAL_ACTIONS.publish]: { ...publish, run(input, context) {
+                accountWork = publish.run(input, { ...context, services: { ...context.services,
+                    storage: { account: { ...context.services.storage.account, collection: bindCollection } },
+                    connectedAccounts: { ...context.services.connectedAccounts, getBinding, async runBrokerOperation(request) {
+                        expect(route).toBe('Broker');
+                        expect(request).toMatchObject({ account, input: { parts } });
+                        await publishAtProvider();
+                        return { kind: 'broker', result: { status: 'published', posts: [post] } };
+                    } },
+                } });
+                return accountWork;
+            } } } });
+        const installed = await installPortableAccountPluginReleaseForTest({ manifest: PLUGIN_MANIFEST,
+            activate: activateAccount, accountLifetime: lifetime });
+        onTestFinished(async () => { await installed.dispose(); clearPluginAccountAvailabilityProjection(); lifetime.retire(); await homes.reset(); });
+        const identity = { pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_ACTIONS.publish };
+        const computerId = { pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_ACTIONS.publishOnComputer };
+        const computerQualifiedId = buildQualifiedPluginContributionKey(computerId);
+        const ingested = ingestPluginManifestV2(PLUGIN_MANIFEST);
+        if (!ingested.ok) throw new Error('Expected the authored Social manifest to ingest');
+        const computerDeclaration = ingested.manifest.contributes.actions.find(action => action.id === computerId.localId);
+        if (!computerDeclaration?.inputSchema || !computerDeclaration.operation) throw new Error('Expected the observable Computer send');
+        const projectedComputer = PluginProjectedActionV2Schema.parse({ ...resolveDaemonTargetAction(computerId),
+            scopes: computerDeclaration.scopes, surfaces: computerDeclaration.surfaces, dangerLevel: computerDeclaration.dangerLevel,
+            confirmation: computerDeclaration.confirmation, confirmationWhen: computerDeclaration.confirmationWhen,
+            operation: computerDeclaration.operation,
+        });
+        clientActionSchemasByQualifiedId.set(computerQualifiedId, { inputSchema: computerDeclaration.inputSchema });
+        onTestFinished(() => { clientActionSchemasByQualifiedId.delete(computerQualifiedId); });
+        const accountProjection = readPluginAccountAvailability(lifetime.scope).readAccountUiProjection();
+        const resolveAccountAction = createPluginUiProjectedActionResolver(accountProjection?.actionsById);
+        const parent = resolveAccountAction(identity);
+        if (!parent?.available) throw new Error('Expected the installed Social publish Action');
+        const resolveContributedAction = (action: PluginContributionIdentityV1) => resolveAccountAction(action)
+            ?? (buildQualifiedPluginContributionKey(action) === computerQualifiedId ? projectedComputer : null);
+        const execute = vi.fn<PluginSurfaceContributedActionTransport>(async (_machine, request) => {
+            if (!computer) throw new Error('Broker publication reached the Computer');
+            expect(request).toMatchObject({ qualifiedActionId: computerQualifiedId, invocation: { kind: 'clientPluginAction' } });
+            const result = await computer.invokeAction(computerId.localId, PluginUiJsonValueV1Schema.parse(request.input), {
+                surface: 'plugin', signal: request.signal,
+            });
+            return { supported: true, result: { ok: true, result } };
+        });
+        const requestSurface = { ...COMPOSED_SURFACE, pluginId: SOCIAL_PLUGIN_ID, contributionId: SOCIAL_POSTS_PAGE };
+        const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface, callerPageOrigin: { kind: 'account' },
+            callerBinding: { pluginId: SOCIAL_PLUGIN_ID, contributionLocalId: SOCIAL_POSTS_PAGE,
+                occurrenceId: parent.occurrenceId, pluginVersion: PLUGIN_MANIFEST.version },
+            actionAccountLifetime: lifetime, clientAction: {}, resolveContributedAction,
+            contributedAction: { machineId, serverId, accountLifetime: lifetime, execute },
+            hostAction: { execute: vi.fn(), context: { serverId, runtimeAccountId: accountId, authority: 'present_user' } },
+        });
+        const caller = new AbortController();
+        const prior = getStorage().getState();
+        getStorage().setState(state => ({ ...state, settings: { ...state.settings, actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {} }) } }));
+        try {
+            const surface = createPluginSurfaceContextFixture({ accountEncryptionMode: 'plain', mount: { kind: 'destination',
+                destination: { pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_POSTS_PAGE }, container: 'appPage' }, target: { kind: 'app' } });
+            const carrier = await physicalHostApiCarrier('hosted-web', host, lifetime.isCurrent, 'plain', requestSurface, true, surface);
+            try {
+                const waiting = settleComposed(carrier.api.executeAction(identity, { parts }, { signal: caller.signal }));
+                expect(await Promise.race([sent.promise.then(() => 'provider started'), waiting])).toBe('provider started');
+                caller.abort();
+                expect(await waiting).toMatchObject({ settled: 'rejected' });
+                releaseProvider.resolve();
+                if (!accountWork) throw new Error('Expected the admitted Account Action to start');
+                await expect(accountWork).resolves.toEqual({ status: 'published', posts: [post] });
+                expect(sends).toBe(1);
+                expect(execute).toHaveBeenCalledTimes(route === 'Computer' ? 1 : 0);
+                const stored = await collection.query({ index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc' });
+                expect(stored.rows.map(row => row.value)).toEqual([
+                    expect.objectContaining({ account, parts, outcome: expect.objectContaining({ status: 'published', posts: [post] }) }),
+                ]);
+            } finally { caller.abort(); releaseProvider.resolve(); await carrier.dispose(); }
+        } finally {
+            await Promise.allSettled([accountWork]);
+            getStorage().setState(prior);
+            host.dispose?.();
+        }
+    });
+
+    it('passes the Broker signing service to a settled press in the active Social page', async () => {
+        const [{ PLUGIN_MANIFEST }, { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, SOCIAL_POSTS_PAGE }, { socialAccountActions },
+            { installPortableAccountPluginReleaseForTest }, { useExecutePluginAction }, { PluginUiProvider }] = await Promise.all([
+            import('../../../../../../packages/plugins/social/src/manifest'),
+            import('@happier-dev/plugins-social/action-ids'),
+            import('../../../../../../packages/plugins/social/src/socialAccountActions'),
+            import('@/dev/testkit/harness/portableAccountPlugin'),
+            import('@happier-dev/plugin-ui'),
+            import('@happier-dev/plugin-ui/advanced'),
+        ]);
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        await homes.reset();
+        const accountId = 'test-account';
+        const serverId = await homes.addHome({ name: 'Social Home', serverUrl: 'https://social-press.test',
+            accountId, currentAccount: true, accountEncryptionMode: 'plain' });
+        const lifetime = clientAccountLifetime(serverId);
+        const previousState = getStorage().getState();
+        const localId = SOCIAL_ACTIONS.scheduledCancel;
+        const effect = vi.fn<PluginAccountActionHandler>((_input, context) => ({
+            signerAvailable: !!context.services.actions.cloudSocialSchedule,
+        }));
+        const { activateAccount } = definePlugin({ id: SOCIAL_PLUGIN_ID, version: PLUGIN_MANIFEST.version, displayName: 'Social',
+            actions: { ...socialAccountActions, [localId]: { ...socialAccountActions[localId], run: effect } } });
+        const installed = await installPortableAccountPluginReleaseForTest({ manifest: PLUGIN_MANIFEST,
+            activate: activateAccount, accountLifetime: lifetime });
+        const projection = readPluginAccountAvailability(lifetime.scope).readAccountUiProjection();
+        const resolveContributedAction = createPluginUiProjectedActionResolver(projection?.actionsById);
+        const action = { pluginId: SOCIAL_PLUGIN_ID, localId };
+        const declaration = resolveContributedAction(action);
+        if (!declaration?.available) throw new Error('Expected the installed Social Account action');
+        const requestSurface = { ...COMPOSED_SURFACE, pluginId: SOCIAL_PLUGIN_ID, contributionId: SOCIAL_POSTS_PAGE };
+        const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface,
+            callerBinding: { pluginId: SOCIAL_PLUGIN_ID, contributionLocalId: requestSurface.contributionId,
+                occurrenceId: declaration.occurrenceId, pluginVersion: PLUGIN_MANIFEST.version },
+            callerPageOrigin: { kind: 'account' }, actionAccountLifetime: lifetime, clientAction: {}, resolveContributedAction,
+            hostAction: { execute: vi.fn(), context: { serverId, runtimeAccountId: accountId, authority: 'present_user' } },
+        });
+        const asked = vi.fn((approve: () => void) => approve());
+        nestedActionConfirmation.onShow = asked;
+        try {
+            const surface = createPluginSurfaceContextFixture({ accountEncryptionMode: 'plain', mount: { kind: 'destination',
+                destination: { pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_POSTS_PAGE }, container: 'appPage' }, target: { kind: 'app' } });
+            const carrier = await physicalHostApiCarrier('hosted-web', host, lifetime.isCurrent, 'plain', requestSurface, true, surface);
+            try {
+                const hook = await renderHook(() => useExecutePluginAction(action), {
+                    wrapper: ({ children }) => React.createElement(PluginUiProvider, { context: surface, hostApi: carrier.api }, children),
+                });
+                try {
+                    const press = async () => {
+                        await act(async () => { await hook.getCurrent().execute({ scheduledPostId: 'schedule-1' }); });
+                        return hook.getCurrent().execution;
+                    };
+                    expect(await press()).toMatchObject({ status: 'success', result: { signerAvailable: true } });
+                    expect(asked).toHaveBeenCalledTimes(0);
+                    getStorage().setState(state => ({ ...state, settings: { ...state.settings, actionsSettingsV1: normalizeActionsSettingsV1({ v: 1,
+                        actions: { [formatQualifiedPluginActionId(action)]: { approvalRequiredSurfaces: ['ui'] } },
+                    }) } }));
+                    expect(await press()).toMatchObject({ status: 'success', result: { signerAvailable: true } });
+                    expect(asked).toHaveBeenCalledTimes(1);
+                    getStorage().setState(state => ({ ...state, settings: { ...state.settings, actionsSettingsV1: normalizeActionsSettingsV1({ v: 1,
+                        actions: { [formatQualifiedPluginActionId(action)]: { enabled: false } },
+                    }) } }));
+                    expect(await press()).toMatchObject({ status: 'error' });
+                    expect(asked).toHaveBeenCalledTimes(1);
+                    expect(effect).toHaveBeenCalledTimes(2);
+                } finally { await hook.unmount(); }
+            } finally { await carrier.dispose(); }
+        } finally {
+            getStorage().setState(previousState);
+            nestedActionConfirmation.onShow = null;
+            host.dispose?.(); await installed.dispose(); clearPluginAccountAvailabilityProjection(); lifetime.retire(); await homes.reset();
+        }
+    });
+
     it.each(['no Machine', 'connected own Machine'] as const)(
         'creates a Work through the real Artifact owner with %s', async inventory => {
         const { plugin } = await import('../../../../../../packages/plugins/design/src/manifest');

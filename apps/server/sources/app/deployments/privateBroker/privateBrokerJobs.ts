@@ -1,15 +1,18 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
+import type { BrokerSocialMediaSource } from '@happier-dev/plugins-social/scheduled-posts';
 import { createFetchPluginHttpRuntime } from '@happier-dev/cli-common/plugins/http';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
     BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, BROKER_WITHDRAW_ENTRY_PATH_V1,
-    BrokerEntrySubmissionV1Schema, BrokerJobSuccessV1Schema, BrokerJobV1Schema, SignedBrokerWithdrawalV1Schema,
+    BrokerEntrySubmissionV1Schema, BrokerJobSuccessV1Schema, SignedBrokerWithdrawalV1Schema,
     hasValidBrokerPressTime,
     computeBrokerEntryDigestV1, computeBrokerSealedSecretDigestV1, createBrokerEntrySigningInputV1,
     createBrokerPressSigningInputV1, createBrokerWithdrawalSigningInputV1, readBrokerEntryHeaderV1,
     verifyBrokerOwnerSignatureV1, type BrokerEntryHeaderV1, type BrokerJobV1, type BrokerPressV1, type BrokerWithdrawalV1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { BrokerJobRequestWithScheduleV1Schema, type BrokerScheduledJobV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isPluginError } from '@happier-dev/protocol/plugins/errorPredicate';
@@ -19,6 +22,9 @@ import { createOutboundFetch, type OutboundIdentityFetch, type ResolveAddresses 
 
 import { BROKER_SESSIONS_PATH } from './privateBrokerSessionContract';
 import { createPrivateBrokerSessions } from './privateBrokerSessions';
+import { registerPrivateBrokerSocialMedia } from './privateBrokerSocialMedia';
+import { createPrivateBrokerJobProgress } from './privateBrokerJobProgress';
+import { admitPrivateBrokerScheduledJob, registerPrivateBrokerPermissionRoutes } from './privateBrokerPermissions';
 import { readBrokerEntryWrappingKey, type BrokerEntryKeyring } from './privateBrokerEntrySecret';
 import { createBrokerEntryRenewal, type HostedBrokerCredentialLifecycle } from './privateBrokerEntryRenewal';
 import { readBrokerOAuthEntry, registerBrokerOAuth, type HostedBrokerOAuth } from './privateBrokerOAuth';
@@ -32,6 +38,9 @@ type HostedCredential = Readonly<{ entryDigest: string; ref: BrokerEntryHeaderV1
 type Invocation = Readonly<{
     credentials: readonly HostedCredential[];
     operationId: string;
+    publishProgress(result: JsonValue): Promise<void>;
+    readRetainedResult(operationId: string): Promise<unknown>;
+    media?: readonly BrokerSocialMediaSource[];
     requester: BrokerPressV1['requester'];
     http: ReturnType<typeof createFetchPluginHttpRuntime>;
     signal: AbortSignal;
@@ -42,6 +51,7 @@ export type BrokerHostedOperation = Readonly<{
     actionId: BrokerPressV1['actionId'];
     effect: 'read' | 'write';
     allowsSessionRequester?: boolean;
+    isDefinitelyUnsent?: (code: string) => boolean;
     authenticationModeIds: Readonly<Record<string, readonly string[]>>;
     prepare: (input: unknown) => ((params: Invocation) => Promise<unknown>) | undefined;
 }>;
@@ -81,8 +91,10 @@ type BrokerJobSettings = Readonly<{
     oauthAppCallbackUrl?: string;
     restoredAt?: number;
     proofLifetimeMs: number;
+    growthMediaEnv?: NodeJS.ProcessEnv;
     hostedContributions: readonly HostedBrokerContribution[];
     runBuiltInPress?: (job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch']) => Promise<unknown> | undefined;
+    runBuiltInScheduled?: (job: BrokerScheduledJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch']) => Promise<unknown> | undefined;
 }> & BrokerEntryKeyring & HostedBrokerOperatorOptions;
 
 /** Match a lifecycle request to the exact press recorded at consumption. */
@@ -145,12 +157,15 @@ export function registerPrivateBrokerJobRoutes(
         fetchAtBoundary: settings.fetchProvider,
         resolveAddresses: settings.resolveProviderAddresses,
     });
+    const activeSchedules = new Map<string, ReturnType<
+        typeof runConsumedPrivateBrokerOperation<readonly BrokerPinnedEntryRow[], typeof BrokerJobSuccessV1Schema>
+    >>();
     app.addHook('onClose', () => outbound.close());
     const closing = new AbortController();
     app.addHook('preClose', done => { closing.abort(); done(); });
     const http = createFetchPluginHttpRuntime(outbound.fetch);
     const materialize = createBrokerEntryRenewal(store, settings, http);
-    const { readAction, isOAuth: readOAuthMode, readOAuth, readStream, operatorAppFacts } =
+    const { supportsWrite, readAction, isOAuth: readOAuthMode, readOAuth, readStream, operatorAppFacts } =
         readHostedBrokerContributions(settings.hostedContributions, settings);
     registerPrivateBrokerOperatorAppFacts(app, operatorAppFacts);
     const entriesOfHomeChanged = registerPrivateBrokerStream(app, store.pool, { ...settings, http, readStream, shutdown: closing });
@@ -210,14 +225,28 @@ export function registerPrivateBrokerJobRoutes(
         readPressDigest: readBrokerSignedPressDigest,
         closing: closing.signal,
     }));
-    app.post(BROKER_JOBS_PATH_V1, async (request, reply) => {
-        const parsed = BrokerJobV1Schema.safeParse(request.body);
+    registerPrivateBrokerPermissionRoutes(app, store, {
+        ...settings, supportsAction: actionId => supportsWrite(actionId)
+            || (actionId === MANAGED_ACQUIRE_ACTION_ID_V1 && settings.runBuiltInScheduled !== undefined),
+    });
+
+    app.post(BROKER_JOBS_PATH_V1, async (request, reply) => executeJob(request, reply, request.body));
+    registerPrivateBrokerSocialMedia(app, settings.growthMediaEnv ?? process.env, executeJob);
+
+    async function executeJob(request: FastifyRequest, reply: FastifyReply, body: unknown,
+        loadMedia?: () => Promise<readonly BrokerSocialMediaSource[] | ReturnType<typeof brokerFailure>>,
+    ) {
+        const parsed = BrokerJobRequestWithScheduleV1Schema.safeParse(body);
         if (!parsed.success) return reply.code(403).send(brokerUnavailable());
         const payload = parsed.data;
-        const { input, press: { request: scope } } = payload;
+        const { input } = payload;
+        const scope = 'occurrence' in payload ? payload.occurrence : payload.press.request;
         if (!matchesHome(scope, request)) return reply.code(403).send(brokerUnavailable());
-        const builtIn = settings.runBuiltInPress?.(payload, request, reply, outbound.fetch);
-        if (builtIn) return await builtIn;
+        if (!loadMedia) {
+            const builtIn = 'press' in payload ? settings.runBuiltInPress?.(payload, request, reply, outbound.fetch)
+                : settings.runBuiltInScheduled?.(payload, request, reply, outbound.fetch);
+            if (builtIn) return await builtIn;
+        }
         const selection = await readAction(scope.actionId);
         if (!selection) return reply.code(403).send(brokerUnavailable());
         const { operation, plugin } = selection;
@@ -228,18 +257,57 @@ export function registerPrivateBrokerJobRoutes(
             return reply.code(403).send(brokerUnavailable());
         }
         if (!run) return reply.code(403).send(brokerUnavailable());
-        const admitted = await admitBrokerPress({
-            job: payload, store, settings, authenticatedHome: settings.authenticatedHome(request), operation, readOAuthMode,
-        });
-        if (!admitted.ok) return reply.code(403).send(admitted);
-        const { entries, digests, digest } = admitted;
-        const { operationId, requester } = scope;
+        let authority;
+        if ('occurrence' in payload) {
+            if (operation.effect !== 'write') return reply.code(403).send(brokerUnavailable());
+            authority = await admitPrivateBrokerScheduledJob(store, payload, settings, operation);
+            if (authority.ok && authority.entries.some(entry => !matchesCredentialMode(readOAuthMode, entry.scope, entry.oauth_completed === true))) {
+                return reply.code(403).send(brokerUnavailable());
+            }
+        } else {
+            const admitted = await admitBrokerPress({
+                job: payload, store, settings, authenticatedHome: settings.authenticatedHome(request), operation, readOAuthMode,
+            });
+            if (!admitted.ok) return reply.code(403).send(admitted);
+            const { request: job } = payload.press;
+            authority = {
+                ...admitted, operationId: job.operationId, requester: job.requester, permissionResourceId: undefined,
+            };
+        }
+        if (!authority.ok) {
+            if ('replay' in authority && authority.replay) {
+                const { operationId, digest } = authority.replay;
+                const running = activeSchedules.get(JSON.stringify([operationId, digest]));
+                if (running) {
+                    const result = await running;
+                    return reply.code(result.ok ? 200 : 409).send(result);
+                }
+                const retained = await createPrivateBrokerJobProgress(store, operationId).readOutcome().catch(() => false as const);
+                if (retained === false || retained && retained.digest !== digest) {
+                    return reply.code(409).send(brokerUncertain());
+                }
+                if (retained) {
+                    const success = BrokerJobSuccessV1Schema.safeParse(retained.result);
+                    if (success.success) return success.data;
+                    const failure = ActionExecuteFailureSchema.safeParse(retained.result);
+                    return reply.code(409).send(failure.success ? failure.data : brokerUncertain());
+                }
+                return reply.code(403).send(withdrawn());
+            }
+            return reply.code(403).send(authority);
+        }
+        const { entries, digests, operationId, digest, requester, permissionResourceId } = authority;
         if (entries.some(({ scope, envelope }) => !envelope || !('service' in scope.ref) || scope.ref.service.pluginId !== plugin.pluginId
             || !Object.hasOwn(operation.authenticationModeIds, scope.ref.service.localId)
             || !operation.authenticationModeIds[scope.ref.service.localId]?.includes(scope.authenticationModeId))) {
             return reply.code(403).send(brokerUnavailable());
         }
-        const signal = createRequestAbortSignal(reply);
+        const media = await loadMedia?.();
+        if (media && 'errorCode' in media) return reply.code(403).send(media);
+        // An admitted schedule is owned by the Broker through settlement.
+        const operationSignal = permissionResourceId ? closing.signal : createRequestAbortSignal(reply);
+        let invocationStarted = false;
+        const progress = createPrivateBrokerJobProgress(store, operationId);
         const invoke = async (rows: readonly BrokerPinnedEntryRow[]) => {
             const credentials = [];
             try {
@@ -248,18 +316,26 @@ export function registerPrivateBrokerJobRoutes(
                     if (!('service' in ref)) return brokerUnavailable();
                     const lifecycle = plugin.readCredentialLifecycle(ref.service.localId, authenticationModeId);
                     if (!lifecycle) return brokerUnavailable();
-                    const grant = await materialize(row, lifecycle, operationId, signal);
+                    const grant = await materialize(row, lifecycle, operationId, operationSignal);
                     if (!grant.ok) return grant;
                     credentials.push({ ...grant, entryDigest: row.pinned_digest, installation: row.installation ?? null });
                 }
             } catch (error) {
                 return isPluginError(error) && error.code !== 'outcome_unknown' ? brokerFailure(error.code) : brokerUnavailable();
             }
-            if (signal.aborted) return brokerUnavailable();
+            if (operationSignal.aborted) return brokerUnavailable();
             try {
-                return { ok: true as const, result: await run({ credentials, requester, http, signal, operationId }) };
+                invocationStarted = true;
+                return { ok: true as const, result: await run({
+                    credentials, requester, http, signal: operationSignal, operationId, publishProgress: progress.publish, media,
+                    async readRetainedResult(previousOperationId) {
+                        if (previousOperationId === operationId) return undefined;
+                        const previous = await createPrivateBrokerJobProgress(store, previousOperationId).readOutcome();
+                        return BrokerJobSuccessV1Schema.safeParse(previous?.result).data?.result;
+                    },
+                }) };
             } catch (error) {
-                if (!isPluginError(error) || error.code === 'outcome_unknown') return brokerUncertain();
+                if (!isPluginError(error) || error.code === 'outcome_unknown') return progress.last() ?? brokerUncertain();
                 return brokerFailure(error.code);
             }
         };
@@ -270,13 +346,35 @@ export function registerPrivateBrokerJobRoutes(
             const refusal = ActionExecuteFailureSchema.safeParse(result);
             return reply.code(409).send(refusal.success ? refusal.data : brokerUncertain());
         }
-        const result = await runConsumedPrivateBrokerOperation({
-            store, operationId, digest, success: BrokerJobSuccessV1Schema, signal,
-            consume: () => store.consumeEntries(digests, operationId, digest),
-            readOutcome: () => store.readOutcome(operationId), preInvocationFailure: brokerUnavailable, run: invoke,
+        const execute = () => runConsumedPrivateBrokerOperation({
+            store, operationId, digest, success: BrokerJobSuccessV1Schema, signal: operationSignal,
+            consume: () => store.consumeEntries(digests, operationId, digest, { permissionResourceId }),
+            readOutcome: progress.readOutcome, preInvocationFailure: brokerUnavailable, run: invoke,
+            ...(permissionResourceId ? {
+                settle: result => {
+                    if (!result.ok && (!invocationStarted
+                        || (result.errorCode && operation.isDefinitelyUnsent?.(result.errorCode)))) {
+                        return progress.releaseUnsent(digest);
+                    }
+                    return progress.settle(result);
+                },
+            } : { settle: progress.settle }),
         });
+        if (!permissionResourceId) {
+            const result = await execute();
+            return reply.code(result.ok ? 200 : 409).send(result);
+        }
+        const activeKey = JSON.stringify([operationId, digest]);
+        let running = activeSchedules.get(activeKey);
+        if (!running) {
+            // A live replay follows the original settlement. A restarted Broker
+            // has only the durable receipt and reports the last recorded progress.
+            running = execute().finally(() => { activeSchedules.delete(activeKey); });
+            activeSchedules.set(activeKey, running);
+        }
+        const result = await running;
         return reply.code(result.ok ? 200 : 409).send(result);
-    });
+    }
 
     return entriesOfHomeChanged;
 }

@@ -64,6 +64,7 @@ export async function runConsumedPrivateBrokerOperation<C, T extends z.ZodMiniTy
     consume: () => Promise<C | undefined>;
     readOutcome: () => ReturnType<BrokerStore['readOutcome']>;
     preInvocationFailure?: typeof brokerUnavailable;
+    settle?: (result: z.output<T> | z.output<typeof ActionExecuteFailureSchema>) => Promise<void>;
     run: (consumed: C) => Promise<unknown>;
 }>): Promise<z.output<T> | z.output<typeof ActionExecuteFailureSchema>> {
     const { store, operationId, digest, signal } = input;
@@ -85,7 +86,8 @@ export async function runConsumedPrivateBrokerOperation<C, T extends z.ZodMiniTy
     const raw = await input.run(consumed).catch(brokerUncertain);
     const parsed = settlement.safeParse(raw);
     const result = parsed.success ? parsed.data : brokerUncertain();
-    await store.settle(operationId, result).catch(() => {
+    const settle = input.settle ?? (settled => store.settle(operationId, settled));
+    await settle(result).catch(() => {
         log({ module: 'private-deployment-broker', level: 'error' }, 'Could not settle a consumed broker operation');
     });
     return result;

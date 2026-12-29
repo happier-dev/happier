@@ -8,6 +8,8 @@ import { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1, TRIAGE_SOURCES_TARGET_PLUG
 import { ReviewGetHttpBodyV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { isDiscussionReplyActionIdV1 } from '@happier-dev/protocol/discussions/actionIds';
+import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social/action-ids';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { isSocialScheduledPostActionIdV1 } from '@happier-dev/protocol/growth/actionIdsSocialPostsV1';
 import { isPortableRelativePath } from '@happier-dev/protocol/filesystem/portablePathSegment';
 import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -2236,10 +2238,19 @@ async function executeClientContributedAction(
                         }) } : {}),
                     },
                 } : input.hostAction;
+                // The mounted press keeps the plugin as caller. Use the person's authority settled by the Action gate for signing.
+                const ownMountedSocialPress = activeOwnMountedUi && pressedOnOwnPage && declarationAuthority === 'present_user';
+                const socialRequester = requester ?? (ownMountedSocialPress ? input.actionAccountLifetime?.scope : undefined);
+                const socialSchedulePress = current.action.pluginId === SOCIAL_PLUGIN_ID
+                    && (current.action.id === SOCIAL_ACTIONS.schedule || current.action.id === SOCIAL_ACTIONS.scheduledUpdate
+                        || current.action.id === SOCIAL_ACTIONS.scheduledCancel || current.action.id === SOCIAL_ACTIONS.publish)
+                    && (ownUiPress || ownMountedSocialPress) && !hostContext.approvedActionReplay
+                    && socialRequester && accountLifetime && areServerAccountScopesEqual(socialRequester, accountLifetime.scope);
                 const accountCapability = accountOrigin && accountLifetime ? createPluginSurfaceAccountActionServices({
                     surface: invocationSurface,
                     pluginId: current.action.pluginId, actionId: current.action.id, occurrenceId: current.registration.occurrenceId,
                     actionInput,
+                    ...(socialSchedulePress ? { socialSchedulePress: true } : {}),
                     // Native review can carry review facts in this field. A deferred replay carries its Artifact ID.
                     ...(exactReview && personDecisionContext && !hostContext.approvedActionReplay?.artifactId
                         && (!requester || areServerAccountScopesEqual(requester, accountLifetime.scope))
@@ -2267,7 +2278,11 @@ async function executeClientContributedAction(
                         const artifactBinaryTransfer = typeof action === 'string' && isArtifactLocalBinaryTransferActionIdV1(action)
                             ? options.artifactBinaryTransfer : undefined;
                         const cloudSocialPost = typeof action === 'string' && isSocialScheduledPostActionIdV1(action)
-                            ? options.cloudSocialPost : undefined;
+                            ? options.cloudSocialPost
+                            : action === WORKFLOW_TRIGGER_ADD_ACTION_ID && socialSchedulePress && options.cloudSocialPost?.prepareSchedule
+                                ? { prepareSchedule: options.cloudSocialPost.prepareSchedule }
+                                : action === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID && socialSchedulePress && options.cloudSocialPost?.pressSchedule
+                                    ? { pressSchedule: options.cloudSocialPost.pressSchedule } : undefined;
                         const isCurrentChild = () => isCurrent() && options.isCurrent();
                         const presentUserArtifactUpdate = action === ARTIFACT_UPDATE_ACTION_ID_V1 && ownUiPress
                             && !hostContext.approvedActionReplay && !hostContext.foreignPage && !hostContext.callerSurface

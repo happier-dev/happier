@@ -1,7 +1,10 @@
 import type { QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
-import { defineProtocolArray, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
+import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { defineProtocolArray, defineProtocolObject, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
+import { brokerScheduledPublicationInput, SOCIAL_BROKER_PUBLISH_ACTION_ID } from './brokerSchedule.js';
+import { isDefinitelyUnsentSocialPublication, publishBrokerScheduledGroup, type BrokerSocialMediaSource } from './brokerScheduledPublication.js';
 import { connectedAccounts, readHostedSocialCredentialLifecycle, socialHostedOAuth } from './accounts.js';
-import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, socialActionId } from './actionIds.js';
+import { SOCIAL_PLUGIN_ID } from './actionIds.js';
 import { closed, text } from './postRecords.js';
 import { isHostedSocialProvider, nativeProvider, nativeProviders } from './providerRegistry.js';
 import { openHostedSocialProvider } from './scheduledPostsHosted.js';
@@ -9,6 +12,7 @@ import { publishThread } from './providers.js';
 import { refusal, type Transport } from './providers/contract.js';
 
 export * from './scheduledPostsHosted.js';
+export { readHostedSocialMediaDeliveryProvider } from './brokerScheduledPublication.js';
 
 const publishTextInput = defineProtocolObject({
     parts: defineProtocolArray(defineProtocolObject({ text }, closed), { minItems: 1 }),
@@ -26,19 +30,29 @@ const publishAuthenticationModes: Readonly<Record<string, readonly string[]>> = 
         .map(provider => [provider.id, [connectedAccounts[provider.id].declaration.authentication.defaultModeId]]),
 );
 
+const publishInput = defineProtocolUnion([publishTextInput, brokerScheduledPublicationInput]);
 
 const socialHostedOperations = [{
     id: 'publish-text',
-    actionId: socialActionId(SOCIAL_ACTIONS.publish),
-    inputSchema: publishTextInput,
+    actionId: SOCIAL_BROKER_PUBLISH_ACTION_ID,
+    inputSchema: publishInput,
     effect: 'write',
     authenticationModeIds: publishAuthenticationModes,
-    async run({ credentials, input, http, signal }: Readonly<{
+    isDefinitelyUnsent: isDefinitelyUnsentSocialPublication,
+    async run({ credentials, input, http, signal, operationId, publishProgress, readRetainedResult, media }: Readonly<{
         credentials: readonly HostedSocialOperationCredential[];
-        input: ReturnType<typeof publishTextInput.parse>;
+        input: ReturnType<typeof publishInput.parse>;
+        operationId: string;
+        media?: readonly BrokerSocialMediaSource[];
+        publishProgress(result: JsonValue): Promise<void>;
+        readRetainedResult(operationId: string): Promise<unknown>;
         http: Transport['http'];
         signal: AbortSignal;
     }>) {
+        if ('targets' in input) {
+            const previous = input.continuationOperationId ? await readRetainedResult(input.continuationOperationId) : undefined;
+            return publishBrokerScheduledGroup({ credentials, input, http, signal, operationId, publishProgress, previous, media });
+        }
         // The signed operation selects its destination with the admitted entry pin.
         const credential = credentials[0];
         if (!credential || !('service' in credential.ref) || credentials.length !== 1) throw refusal('invalid_input');

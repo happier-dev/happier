@@ -2396,7 +2396,8 @@ describe('Social scheduled publication', () => {
                 account, parts: [{ text: 'First' }, { text: 'Second' }],
             }, fixture.context(1000))).resolves.toMatchObject({ status: 'published' });
         } finally { await host.dispose(); }
-        expect(fixture.getBinding).toHaveBeenCalledTimes(1);
+        // The Account reads routing metadata and the Computer opens its chosen credential once.
+        expect(fixture.getBinding).toHaveBeenCalledTimes(2);
         expect(fixture.materialize).toHaveBeenCalledTimes(1);
         expect(fixture.materialize).toHaveBeenCalledWith('social',
             { kind: 'environment', keys: ['HAPPIER_SOCIAL_GRANT'] }, expect.objectContaining({ expectedAccount: account }));
@@ -2495,16 +2496,16 @@ describe('Social v2 Actions', () => {
                 };
             },
         };
-        const options = { ...fixture.context(1000), services: { targetedContributions } };
+        const options = { ...fixture.context(1000), surface: 'plugin' as const, services: { targetedContributions } };
         const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
         try {
             await expect(host.invokeAction(SOCIAL_ACTIONS.providersList, {}, options)).resolves.toMatchObject({
                 providers: expect.arrayContaining([expect.objectContaining({ service })]),
             });
-            await expect(host.invokeAction(SOCIAL_ACTIONS.publish, {
+            await expect(host.invokeAction(SOCIAL_ACTIONS.publishOnComputer, {
                 contributedAccount: { ...target, accountId: 'other' }, parts: [{ text: 'Do not send' }],
             }, options)).rejects.toMatchObject({ code: 'connected_account_not_authorized' });
-            const scheduled = await host.invokeAction(SOCIAL_ACTIONS.schedule, {
+            const scheduled = await host.invokeAction(SOCIAL_ACTIONS.scheduleOnComputer, {
                 contributedAccount: target, parts: [{ text: 'Approved copy' }], project, scheduledAt: 2000, campaign: 'launch',
             }, options) as { scheduledPostId: string };
             expect(send).not.toHaveBeenCalled();

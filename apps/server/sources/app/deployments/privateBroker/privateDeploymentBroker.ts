@@ -74,6 +74,7 @@ type WorkerBrokerSettings = Readonly<{
     gscOAuth?: PrivateGscOAuthSettings;
     oauthCallbackUrl?: string;
     oauthAppCallbackUrl?: string;
+    growthMediaEnv?: NodeJS.ProcessEnv;
     restoredAt?: number;
     proofLifetimeMs?: number;
     hostedContributions?: readonly HostedBrokerContribution[];

@@ -1,8 +1,8 @@
-import { createHash } from 'node:crypto';
+import { computeSha256HexDigest } from '@happier-dev/plugin-sdk/protocol';
 import type { StoredPart } from './postRecords.js';
 
 export function hashBytes(bytes: string | Uint8Array) {
-    return createHash('sha256').update(bytes).digest('hex');
+    return computeSha256HexDigest(bytes);
 }
 
 export function hashContent(draft: readonly StoredPart[]) {

@@ -1168,6 +1168,10 @@ export type ActionExecutorContext = Readonly<{
   }>;
   /** Private in-process Social post body; Action input and result carry metadata only. */
   cloudSocialPost?: Readonly<{
+    pressSchedule?: () => Promise<import('../../broker/brokerJobV1.js').SignedBrokerPressV1>;
+    prepareSchedule?: (slot: Readonly<{
+      automationId: string; triggerId: string; triggerRevision: number; scheduledAt: number;
+    }>) => Promise<void>;
     value?: import('../../json/strictJsonValue.js').JsonValue;
     opened?: (row: Readonly<{ value: import('../../json/strictJsonValue.js').JsonValue; revision: number }> | null) => void;
     openedPage?: (page: Readonly<{ rows: readonly Readonly<{

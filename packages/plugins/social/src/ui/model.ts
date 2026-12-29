@@ -33,6 +33,7 @@ export type SocialAccountFacts = Readonly<{
   handle: string;
   displayName: string;
   profileUrl?: string;
+  secretLocation?: 'broker';
   /** The Connected Account owner's health: a refresh token was refused or a sign-in expired (AI-7). */
   reconnectRequired: boolean;
   /** What the Connected Account owner says about the connection ("your X app "Lumen for Happier""). */

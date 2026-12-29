@@ -7,13 +7,19 @@ import {
     BROKER_JOBS_PATH_V1,
     BROKER_WITHDRAW_ENTRY_PATH_V1,
     BrokerEntrySuccessV1Schema,
-    BrokerJobSuccessV1Schema, BrokerJobV1Schema,
+    BrokerJobSuccessV1Schema,
     HOME_BROKER_ENTRIES_PATH_V1,
     HOME_BROKER_JOBS_PATH_V1,
     HOME_BROKER_WITHDRAW_ENTRY_PATH_V1,
     BrokerEntrySubmissionV1Schema,
     SignedBrokerWithdrawalV1Schema,
 } from '@happier-dev/protocol/broker/brokerJobV1';
+import {
+    BROKER_PERMISSIONS_PATH_V1, BROKER_WITHDRAW_PERMISSION_PATH_V1, HOME_BROKER_PERMISSIONS_PATH_V1,
+    HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, BrokerJobRequestWithScheduleV1Schema,
+    BrokerPermissionEnrollmentV1Schema, BrokerPermissionEnrollmentSuccessV1Schema,
+    BrokerPermissionWithdrawalReceiptV1Schema, SignedBrokerPermissionWithdrawalV1Schema,
+} from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { BrokerOAuthPendingAnswerV1Schema, BrokerOAuthSealedStartAnswerV1Schema, BrokerOAuthSealedCompletionAnswerV1Schema } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import { z } from 'zod/mini';
 
@@ -79,15 +85,30 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
     registerHomeBrokerRoute(app, {
         homePath: HOME_BROKER_JOBS_PATH_V1,
         privatePath: BROKER_JOBS_PATH_V1,
-        body: BrokerJobV1Schema,
+        body: BrokerJobRequestWithScheduleV1Schema,
         answer: BrokerJobSuccessV1Schema,
-        accountId: body => body.press.request.requester.accountId,
+        accountId: body => 'press' in body ? body.press.request.requester.accountId : body.occurrence.ownerAccountId,
         admit: async body => {
+            if (!('press' in body)) return;
             const { actionId } = body.press.request;
             if (isDurableBrokerDeploymentAction(actionId) || actionId === DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1
                 || actionId === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1
                 || isBrokerSavedSecretWithdrawalV1(body)) return brokerUnavailable();
         },
+    });
+    registerHomeBrokerRoute(app, {
+        homePath: HOME_BROKER_PERMISSIONS_PATH_V1,
+        privatePath: BROKER_PERMISSIONS_PATH_V1,
+        body: BrokerPermissionEnrollmentV1Schema,
+        answer: BrokerPermissionEnrollmentSuccessV1Schema,
+        accountId: body => body.permission.ownerAccountId,
+    });
+    registerHomeBrokerRoute(app, {
+        homePath: HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1,
+        privatePath: BROKER_WITHDRAW_PERMISSION_PATH_V1,
+        body: SignedBrokerPermissionWithdrawalV1Schema,
+        answer: BrokerPermissionWithdrawalReceiptV1Schema,
+        accountId: body => body.request.ownerAccountId,
     });
     registerHomeBrokerRoute(app, {
         homePath: HOME_BROKER_WITHDRAW_ENTRY_PATH_V1,

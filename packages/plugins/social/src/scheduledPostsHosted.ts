@@ -2,6 +2,8 @@ import type { HostedSocialProvider } from './providerRegistry.js';
 import { openNativeProvider } from './providers.js';
 import type { Media, Part, Transport } from './providers/contract.js';
 
+export { brokerScheduledPublicationInput, SOCIAL_BROKER_PUBLISH_ACTION_ID, type BrokerScheduledPublicationInput } from './brokerSchedule.js';
+export type { BrokerSocialMediaSource } from './brokerScheduledPublication.js';
 export { hostedProviderForSecretPurpose, hostedSecretPurpose, isHostedSocialProvider } from './providerRegistry.js';
 export { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from './actionIds.js';
 export {

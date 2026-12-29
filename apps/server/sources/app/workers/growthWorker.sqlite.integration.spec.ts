@@ -47,7 +47,8 @@ import { SOCIAL_SCHEDULED_POST_ACTION_V1 } from '@happier-dev/plugin-sdk/actions
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import * as social from '@happier-dev/plugins-social/manifest';
-import { scheduledPosts } from '@happier-dev/plugins-social/scheduled-posts';
+import { SOCIAL_ACTIONS } from '@happier-dev/plugins-social/action-ids';
+import { scheduledPosts, SOCIAL_BROKER_PUBLISH_ACTION_ID } from '@happier-dev/plugins-social/scheduled-posts';
 import { registerCloudScheduledSocialPostRoutes } from '@/app/growth/cloudScheduledSocialPostRoutes';
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
 import { seoHistoryRowId } from '../../../../../packages/plugins/seo/src/crawlRepository';
@@ -1806,8 +1807,9 @@ describe('Growth worker SQLite execution', () => {
             } as unknown as PluginInvocationContext['services'];
             const host = await createPluginTestkit({ manifest: social.manifest, module: social.plugin, services });
             const context = { surface: 'ui' as const, requesterAccount: { accountId: owner.id } };
+            const computer = { ...context, surface: 'plugin' as const };
             const update = (patch: Record<string, import('@happier-dev/plugin-sdk').JsonValue>) =>
-                host.invokeAction('scheduled-update', { scheduledPostId: id, account: ref, ...patch }, context);
+                host.invokeAction(SOCIAL_ACTIONS.scheduledUpdateOnComputer, { scheduledPostId: id, account: ref, ...patch }, computer);
             try {
                 if (failure === 'edit before admission' || failure === 'group moved without this post'
                     || failure === 'second staged press' || failure === 'second unchanged press') {
@@ -1817,9 +1819,9 @@ describe('Growth worker SQLite execution', () => {
                         sent.push(JSON.parse(String(init?.body)).text);
                         return Response.json({ data: { id: '101' } }, { status: 201 });
                     });
-                    const publish = (text: string) => host.invokeAction('post-publish', {
+                    const publish = (text: string) => host.invokeAction(SOCIAL_ACTIONS.publishOnComputer, {
                         account: ref, scheduledPostId: id, parts: [{ text }],
-                    }, context) as Promise<{ runId: string }>;
+                    }, computer) as Promise<{ runId: string }>;
                     const waitForSend = async (runId: string) => {
                         worker = execution.startGrowthWorker({ env });
                         await vi.waitFor(async () => expect(await db.automationRun.findUniqueOrThrow({
@@ -1917,9 +1919,9 @@ describe('Growth worker SQLite execution', () => {
                 vi.useFakeTimers({ toFake: ['Date'] });
                 if (manual) {
                     await worker.stop();
-                    const { runId } = await host.invokeAction('post-publish', {
+                    const { runId } = await host.invokeAction(SOCIAL_ACTIONS.publishOnComputer, {
                         account: ref, scheduledPostId: id, parts: [{ text: expected }],
-                    }, context) as { runId: string };
+                    }, computer) as { runId: string };
                     vi.setSystemTime(current.scheduledAt!.getTime() + 1);
                     expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
                     const dueRun = await db.automationRun.findFirstOrThrow({
@@ -2121,6 +2123,97 @@ describe('Growth worker SQLite execution', () => {
         }
         expect(await usage(selectedTeam.id, 'growth_social_jobs')).toMatchObject({ reserved: 0, settled: 1 });
         expect(await usage(owner.id, 'growth_social_jobs')).toBeNull();
+    });
+
+    it.each(['due', 'early', 'withdrawn', 'recover-before-reservation'])('settles a permission-backed occurrence and writes both History receipts (%s)', async (mode) => {
+        const tryEarly = mode === 'early';
+        const recover = mode === 'recover-before-reservation';
+        const owner = await account('pro');
+        const { store, siteId } = await cloudSite(owner.id);
+        const due = new Date(Date.now() - 1_000);
+        const brokerId = `srv_${'b'.repeat(32)}`;
+        const permission = { permissionId: randomUUID(), permissionDigest: randomBytes(32).toString('base64url') };
+        const destinations = (recover ? ['alice'] : ['alice', 'bob']).map(accountId => ({
+            id: randomUUID(), entryDigest: createHash('sha256').update(accountId).digest('base64url'),
+            destination: { service: { pluginId: 'happier.social', localId: 'x' }, accountId },
+            parts: [{ text: `Approved ${accountId}` }],
+        }));
+        const [first, second] = destinations;
+        const rule = await db.automation.create({ data: {
+            accountId: owner.id, name: 'Broker cross-post', templateCiphertext: 'opaque-social-definition',
+            templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: first.id,
+            ...(second ? { cloudGrowthTarget: { additionalScheduledPostIds: [second.id] } } : {}),
+            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once', scheduledAt: due, nextRunAt: due } },
+        } });
+        for (const { id, entryDigest, destination, parts } of destinations) {
+            expect(await store.createScheduledSocialPost({ id, siteId, automationId: rule.id,
+                account: destination, parts, scheduledAt: due.getTime(), outcome: null,
+                brokerPublication: { brokerId, permission, entryDigest },
+            })).toMatchObject({ ok: true });
+        }
+        await worker.stop();
+        const brokerEnv = { ...env, HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: 'https://broker.example',
+            HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN: 'test-submit-token' };
+        if (!recover) worker = execution.startGrowthWorker({ env: brokerEnv });
+        let brokerReady = !tryEarly;
+        const broker = vi.spyOn(globalThis, 'fetch').mockImplementation(async (request, init) => {
+            expect(String(request)).toBe('https://broker.example/v1/private/broker/jobs');
+            expect(new Headers(init?.headers).get('authorization')).toBe('Bearer test-submit-token');
+            expect(JSON.parse(String(init?.body))).toEqual({
+                occurrence: { v: 1, homeId: serverId, brokerId, kind: 'schedule', permission,
+                    ownerAccountId: owner.id, actionId: SOCIAL_BROKER_PUBLISH_ACTION_ID, scheduledFor: due.getTime() },
+                input: { targets: destinations.map(({ id: _id, ...target }) => target) },
+            });
+            if (mode === 'withdrawn') return Response.json({ ok: false, error: 'broker_credential_withdrawn',
+                errorCode: 'broker_credential_withdrawn' }, { status: 403 });
+            if (!brokerReady) return Response.json({ ok: false, error: 'not_due', errorCode: 'not_due' }, { status: 403 });
+            return Response.json({ ok: true, result: { operationId: randomUUID(),
+                targets: destinations.map(({ entryDigest, id }) => ({ entryDigest,
+                    outcome: { status: 'published', publishedAt: Date.now(),
+                        posts: [{ id, url: `https://social.example/${id}` }] } })),
+            } });
+        });
+        await runAutomationScheduleWorkerPass({ now: new Date() });
+        const run = await db.automationRun.findFirstOrThrow({ where: { automationId: rule.id }, select: { id: true } });
+        if (recover) {
+            const workerId = 'before-usage-reservation';
+            const claim = await claimNextCloudAutomationRun({ workerId });
+            expect(claim).toMatchObject({ runId: run.id, attempt: 1 });
+            expect(await startCloudAutomationRun({ runId: run.id, workerId, attempt: 1 })).toBe(true);
+            expect(await usage(owner.id, 'growth_social_jobs')).toBeNull();
+            await db.automationRun.update({ where: { id: run.id }, data: { leaseExpiresAt: new Date(0) } });
+            worker = execution.startGrowthWorker({ env: brokerEnv });
+        }
+        if (tryEarly) {
+            await vi.waitFor(async () => {
+                const deferred = await db.automationRun.findUniqueOrThrow({ where: { id: run.id } });
+                expect(deferred).toMatchObject({ attempt: 1, state: 'queued', errorCode: null });
+                expect(deferred.dueAt.getTime()).toBeGreaterThan(Date.now());
+            });
+            expect((await store.readScheduledSocialPost(first.id))?.value.outcome).toBeNull();
+            brokerReady = true;
+            await worker.stop();
+            await db.automationRun.update({ where: { id: run.id }, data: { dueAt: new Date() } });
+            worker = execution.startGrowthWorker({ env: brokerEnv });
+        }
+        if (mode === 'withdrawn') {
+            expect(await waitSeoRun(run.id)).toMatchObject({ state: 'failed', errorCode: 'broker_credential_withdrawn' });
+            for (const { id } of destinations) {
+                expect((await store.readScheduledSocialPost(id))?.value.outcome)
+                    .toMatchObject({ status: 'failed', code: 'broker_credential_withdrawn' });
+            }
+            return;
+        }
+        expect(await waitSeoRun(run.id)).toMatchObject({ state: 'succeeded' });
+        expect(broker).toHaveBeenCalledTimes(tryEarly ? 2 : 1);
+        if (recover) {
+            expect(await waitSeoRun(run.id)).toMatchObject({ attempt: 2 });
+            expect(await usage(owner.id, 'growth_social_jobs')).toMatchObject({ reserved: 0, settled: 1 });
+        }
+        for (const { id } of destinations) {
+            expect((await store.readScheduledSocialPost(id))?.value.outcome)
+                .toMatchObject({ status: 'published', posts: [{ id }] });
+        }
     });
 
     it.each([

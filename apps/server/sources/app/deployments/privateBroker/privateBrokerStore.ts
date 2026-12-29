@@ -285,13 +285,22 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
         },
         async consumeEntries(
             digests: readonly string[], operationId: string, digest: string,
-            { database = pool, initialResult }: { database?: Pool | PoolClient; initialResult?: object } = {},
+            { database = pool, initialResult, permissionResourceId, allowWithdrawn = false }: {
+                database?: Pool | PoolClient;
+                initialResult?: object;
+                permissionResourceId?: string;
+                allowWithdrawn?: boolean;
+            } = {},
         ): Promise<BrokerPinnedEntryRow[] | undefined> {
             const { rows } = await database.query<BrokerPinnedEntryRow>(`WITH active AS (
                 SELECT live.resource_id, live.revision, live.scope, live.entry_digest, live.envelope, live.withdrawn, live.storage_version,
                     live.reauth_required, live.target->'installation' AS installation, pin.entry_digest AS pinned_digest
                 ${resolvedBrokerEntry}
-                WHERE pin.entry_digest = ANY($1::text[]) AND NOT live.withdrawn AND live.envelope IS NOT NULL
+                WHERE pin.entry_digest = ANY($1::text[]) AND ($6::boolean OR (NOT live.withdrawn AND live.envelope IS NOT NULL))
+                  AND ($5::text IS NULL OR EXISTS (
+                    SELECT 1 FROM broker_credential_binding AS permission
+                    WHERE permission.resource_id = $5 AND NOT permission.withdrawn FOR UPDATE
+                  ))
                 ORDER BY live.entry_digest COLLATE "C" FOR UPDATE OF live
             ), consumed AS (
                 INSERT INTO broker_operation (operation_id, resource_id, credential_revision, digest, result)
@@ -300,13 +309,15 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                 ORDER BY pinned_digest COLLATE "C" LIMIT 1
                 ON CONFLICT (operation_id) DO NOTHING RETURNING operation_id
             ) SELECT scope, entry_digest, pinned_digest, envelope, withdrawn, storage_version, reauth_required, installation FROM active
-                WHERE EXISTS (SELECT 1 FROM consumed) ORDER BY pinned_digest COLLATE "C"`, [digests, operationId, digest, initialResult ?? null]);
+                WHERE EXISTS (SELECT 1 FROM consumed) ORDER BY pinned_digest COLLATE "C"`, [
+                digests, operationId, digest, initialResult ?? null, permissionResourceId ?? null, allowWithdrawn,
+            ]);
             return rows.length ? rows : undefined;
         },
         async read(resourceId: string): Promise<BindingRow | undefined> {
             if (isDeploymentBrokerGrantResourceIdV1(resourceId)) return undefined;
             const { rows } = await pool.query<BindingRow>(`SELECT scope, target, signing_public_key, proof_lifetime_ms
-                FROM broker_credential_binding WHERE resource_id = $1 AND entry_digest IS NULL`, [resourceId]);
+                FROM broker_credential_binding WHERE resource_id = $1 AND entry_digest IS NULL AND target->>'kind' IS DISTINCT FROM 'permission'`, [resourceId]);
             return rows[0];
         },
         async readActiveCredentialEnvelope(binding: PrivateBrokerCredentialBindingV1, pin: BrokerTargetPin) {
@@ -438,7 +449,7 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                 WHERE binding.resource_id = attempt.resource_id AND binding.scope->>'homeId' = $1 AND binding.scope->>'accountId' = $2`,
             [homeId, accountId]);
             await client.query(`UPDATE broker_credential_binding SET envelope = NULL, withdrawn = true
-                WHERE scope->>'homeId' = $1 AND scope->>'accountId' = $2 AND NOT withdrawn`, [homeId, accountId]);
+                WHERE scope->>'homeId' = $1 AND scope->>'accountId' = $2 AND (NOT withdrawn OR envelope IS NOT NULL)`, [homeId, accountId]);
         },
         async writeStandingSchedule<T extends StandingMutation>(request: T, digest: string): Promise<{ startsAt?: number } | null> {
             const address = [request.homeId, request.accountId, request.triggerId, request.automationId, request.triggerRevision, digest];

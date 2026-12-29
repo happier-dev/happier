@@ -121,13 +121,13 @@ export type PluginAccountActionContext = Readonly<{
         /** Selected Account Saved Secret custody; native-only material remains unavailable. */
         secrets: SecretsService;
         /** Exact purpose-bound Account materialization; no native credential fallback. */
-        connectedAccounts: Pick<ConnectedAccountsService, 'getBinding' | 'materialize' | 'listAccounts' | 'materializeListedAccount'>;
+        connectedAccounts: Pick<ConnectedAccountsService, 'getBinding' | 'materialize' | 'listAccounts' | 'materializeListedAccount' | 'runBrokerOperation'>;
         storage: Readonly<{ account: PluginAccountStorageScope }>;
         /** Declaration-bound Account reads; mutation remains with the Settings Actions. */
         settings: Readonly<{
             forScope: (scope: Readonly<{ kind: 'account' }>) => Pick<ScopedSettingsService, 'snapshot' | 'get' | 'describe' | 'watch'>;
         }>;
-        actions: Pick<ActionsService, 'execute' | 'observe' | 'executeAdmittedTargetedOperation' | 'observeAdmittedTargetedOperation'>;
+        actions: Pick<ActionsService, 'execute' | 'observe' | 'executeAdmittedTargetedOperation' | 'observeAdmittedTargetedOperation' | 'cloudSocialSchedule'>;
         targetedContributions: TargetedContributionsService;
     }>;
 }>;

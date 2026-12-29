@@ -1026,6 +1026,7 @@ export function registerAutomationV3Routes(
                 scheduledSocialPostId: request.body?.scheduledSocialPostId,
                 scheduledSocialDraftRevision: request.body?.scheduledSocialDraftRevision,
                 privateProvisionPress: request.body?.privateProvisionPress,
+                socialBrokerPress: request.body?.socialBrokerPress,
                 ...(app.machineDaemonPresence ? { io: app.machineDaemonPresence } : {}),
                 ...(key
                     ? { idempotencyKey: key }

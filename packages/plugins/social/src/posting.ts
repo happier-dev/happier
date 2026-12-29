@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { sanitizeAnalyticsCampaignLabel } from '@happier-dev/analytics/attribution';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
@@ -12,7 +12,7 @@ import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, SOCIAL_PURPOSE } from './actionIds.js
 import { draftInput } from './postDraft.js';
 import { hashParts, localParts, requireMediaDigest } from './media.js';
 import { hashContent } from './postHash.js';
-import { brokerTextPublicationOutcome, collection, readScheduledPostHistoryPage, recordedPosts, recordedPublicationTime, recordPublication, savedPost, type SavedPostValue, type StoredPart } from './postRecords.js';
+import { collection, readScheduledPostHistoryPage, recordedPosts, recordedPublicationTime, recordPublication, savedPost, type SavedPostValue, type StoredPart } from './postRecords.js';
 import { openNativeProvider, publishThread, validateParts } from './providers.js';
 import { nativeProvider, nativeProviders } from './providerRegistry.js';
 import { postingAccountProfile, replyPage } from './providerProtocol.js';
@@ -25,16 +25,9 @@ import { readBlueskyPostMetrics } from './providers/bluesky.js';
 
 type DraftPart = StoredPart;
 
-export type ProviderOperand = { contributedAccount?: QualifiedConnectedAccountRef; account?: unknown };
-export async function selectedAccount(context: PluginInvocationContext, input: ProviderOperand = {}): Promise<QualifiedConnectedAccountRef> {
-    if (input.contributedAccount) {
-        if (input.account !== undefined || input.contributedAccount.service.pluginId === SOCIAL_PLUGIN_ID) throw refusal('invalid_input');
-        return input.contributedAccount;
-    }
-    const binding = await context.services.connectedAccounts.getBinding(SOCIAL_PURPOSE, { signal: context.signal });
-    if (!binding || binding.account.service.pluginId !== SOCIAL_PLUGIN_ID) throw refusal('reconnect_required');
-    return binding.account;
-}
+import { selectedAccount, type ProviderOperand } from './accountSelection.js';
+export { selectedAccount } from './accountSelection.js';
+export type { ProviderOperand } from './accountSelection.js';
 
 export async function provider(context: PluginInvocationContext, account: Awaited<ReturnType<typeof selectedAccount>>): Promise<Adapter> {
     if (account.service.pluginId !== SOCIAL_PLUGIN_ID) return openContributedProvider(context, account);
@@ -107,14 +100,6 @@ export async function publish(input: ProviderOperand & ImmediatePublication, con
     return publishToAccount(input, await selectedAccount(context, input), context, context.invocationId);
 }
 
-function brokerPublicationId(key: string) {
-    const bytes = createHash('sha256').update('happier.social/broker-publication/v1\0').update(key).digest();
-    bytes[6] = (bytes[6]! & 0x0f) | 0x80;
-    bytes[8] = (bytes[8]! & 0x3f) | 0x80;
-    const hex = bytes.subarray(0, 16).toString('hex');
-    return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
-}
-
 async function publishToAccount(
     input: ImmediatePublication, account: QualifiedConnectedAccountRef, context: PluginInvocationContext, key?: string,
 ) {
@@ -128,14 +113,7 @@ async function publishToAccount(
     if (contentHash !== undefined && hashContent(storedParts) !== contentHash) {
         throw refusal('content_hash_mismatch');
     }
-    const service = context.services.connectedAccounts;
-    const broker = account.service.pluginId === SOCIAL_PLUGIN_ID ? await service.runBrokerOperation?.({
-        purpose: SOCIAL_PURPOSE, account, operationId: key ? brokerPublicationId(key) : id,
-        ...(draft.some(part => part.article || part.media?.length) ? {} : { input: { parts: draft.map(({ text }) => ({ text })) } }),
-    }, { signal }) : undefined;
-    const brokerOutcome = broker?.kind === 'broker' ? brokerTextPublicationOutcome.parse(broker.result) : null;
-    const outcome = brokerOutcome ? { ...brokerOutcome, posts: [...brokerOutcome.posts] }
-        : await publishThread(() => provider(context, account), draft, [], { key: key ?? id, signal });
+    const outcome = await publishThread(() => provider(context, account), draft, [], { key: key ?? id, signal });
     const retainedParts = draftInput(storedParts);
     return recordPublication(outcome, invokedAtMs, receipt => store.put({
         id, account, parts: retainedParts, scheduledAt: invokedAtMs, automationId: null,

@@ -23,6 +23,7 @@ import { createUiConnectedAccountActionServices } from '@/sync/ops/connectedAcco
 import type { ConnectedAccountInvocationPurposeBinding } from '@happier-dev/cli-common/connectedAccounts';
 import type { ManagedBootstrapCredentialInvocationBinding } from '@happier-dev/protocol/actions/executor/types';
 import { createManagedBootstrapCredentialByteService, createManagedNativeObservationWait } from '@happier-dev/cli-common/machines/managed';
+import { createUiCloudSocialScheduleBroker } from '@/sync/ops/actions/socialScheduleBroker';
 import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
 import { observeHostedAnalyticsChanges } from '@/sync/api/deployments/observeHostedAnalyticsChanges';
 import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -59,6 +60,7 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
     actionInput?: unknown;
     reviewedDatabaseLoginShare?: ReviewedDatabaseLoginShare;
     reviewedDatabaseReadOnlyShare?: ReviewedDatabaseReadOnlyShare;
+    socialSchedulePress?: true;
     connectedAccountPurposeBinding?: ConnectedAccountInvocationPurposeBinding;
     managedBootstrapCredential?: ManagedBootstrapCredentialInvocationBinding;
     occurrenceId: string;
@@ -469,7 +471,9 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
             pluginId: input.pluginId, accountLifetime: input.accountLifetime, readAvailability: () => availability,
             signal: invocation.signal, isCurrent,
         }) },
-        actions: { execute, observe, executeAdmittedTargetedOperation, observeAdmittedTargetedOperation }, targetedContributions,
+        actions: { execute, observe, executeAdmittedTargetedOperation, observeAdmittedTargetedOperation,
+            ...(input.socialSchedulePress ? { cloudSocialSchedule: createUiCloudSocialScheduleBroker(input.accountLifetime.scope, invocation.signal) } : {}),
+        }, targetedContributions,
     };
     let disposal: Promise<void> | null = null;
     return { services, signal: invocation.signal,

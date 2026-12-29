@@ -430,6 +430,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   );
   const chosenCredentials: Record<string, { resourceId: string; revision: number }> = {};
   for (const target of chosen) {
+    if (target.account.secretLocation === 'broker') continue;
     const key = targetKey(target.account);
     const pin = selectedCredentials[key];
     if (pin) chosenCredentials[key] = pin;
@@ -568,7 +569,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
     (when !== 'schedule' || sendFrom !== 'cloud' || project !== undefined) &&
     (when !== 'schedule' || sendFrom !== 'cloud' || (cloudSite !== undefined &&
       chosen.every(target => nativeProvider(target.account.network)?.cloudEligible === true) &&
-      chosen.every(target => chosenCredentials[targetKey(target.account)] !== undefined) &&
+      chosen.every(target => target.account.secretLocation === 'broker' || chosenCredentials[targetKey(target.account)] !== undefined) &&
       media.every(attachment => attachment.artifactId && attachment.artifactRevision))) &&
     (when === 'now' || scheduledAt !== null);
   const hint =
@@ -1144,6 +1145,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                 <Text variant="meta" tone="secondary"
                   value={t('plugins.social.compose.cloud.disclosure', 'Your Home can read this post and its media, because it publishes them for you.')} />
                 {chosen.map(target => {
+                  if (target.account.secretLocation === 'broker') return null;
                   const key = targetKey(target.account);
                   const ref = targetAccount(target.account);
                   const purpose = ref.service.pluginId === SOCIAL_PLUGIN_ID ? hostedSecretPurpose(target.account.network) : null;

@@ -1,4 +1,5 @@
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS } from '@happier-dev/protocol/auth/accountDirectory';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
@@ -52,6 +53,7 @@ function socialOccurrenceOutcome(result: SocialPublishResult, recovering: boolea
         kind: (recovering && result.error !== 'verified_unsent')
             || result.error === 'growth_execution_failed' || result.error === 'growth_job_cancelled'
             || result.error === 'social_partial' || result.error === 'cloud_effect_outcome_unknown'
+            || result.error === 'broker_operation_outcome_uncertain'
             ? 'outcome_uncertain' : 'failed',
         errorCode: result.error,
     };
@@ -466,8 +468,8 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
 
     const worker = {
         publish: ({ claim, workerId, signal, occurrenceSignal }: SocialPublishJob) =>
-            run<SocialOccurrenceOutcome | GrowthFailure | undefined>(AbortSignal.any([signal, occurrenceSignal]), async attemptSignal => {
-                if (!claim.recoveryOnly) {
+            run<SocialOccurrenceOutcome | { kind: 'retry'; dueAt: number } | GrowthFailure | undefined>(AbortSignal.any([signal, occurrenceSignal]), async attemptSignal => {
+                if (!claim.recoveryOnly || claim.replayingBroker) {
                     const { reserveCloudGrowthOccurrenceUsage } = await import('@/app/automations/automationCloudGrowthUsage');
                     const reservation = await reserveCloudGrowthOccurrenceUsage({
                         runId: claim.runId, accountId: claim.requesterAccountId, workerId, attempt: claim.attempt,
@@ -476,56 +478,86 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                 }
                 try {
                     const [
-                        { executeClaimedScheduledSocial },
+                        { executeClaimedScheduledSocial, executeBrokerScheduledSocialIfPinned },
+                        { createHostedGrowthStore },
                         { acquireHostedSocialCredential },
                         { issueGrowthMediaDeliveryGrant, acquireMediaBody },
                     ] = await Promise.all([
                         import('./hostedScheduledSocialExecution'),
+                        import('@/app/growth/growthStore'),
                         import('@/app/growth/hostedSocialCredential'),
                         getGrowthMediaDelivery(),
                     ]);
                     const postIds = [claim.scheduledPostId, ...(claim.additionalScheduledPostIds ?? [])];
-                    let outcome: SocialOccurrenceOutcome = { kind: 'succeeded' };
-                    let published = false;
-                    for (const scheduledPostId of postIds) {
-                        attemptSignal.throwIfAborted();
-                        const result = await executeClaimedScheduledSocial({
-                            claim: { ...claim, scheduledPostId }, env,
-                            signal: attemptSignal,
-                            occurrenceSignal,
-                            issueGrowthMediaDeliveryGrant,
-                            acquireMediaBody,
-                            async acquireGrant(row, purpose, acquisitionSignal) {
-                                const selectedPurpose = await growthPurpose(purpose);
-                                if (!selectedPurpose || !row.cloudCredential) throw new PluginError({ code: 'cloud_credential_missing' });
-                                const credential = await acquireHostedSocialCredential({
-                                    requesterAccountId: claim.requesterAccountId,
-                                    expectedTeamId: row.teamId ?? null,
-                                    expectedAccountRef: row.account,
-                                    resourceId: row.cloudCredential.resourceId,
-                                    purpose: selectedPurpose,
-                                    jobId: claim.runId,
-                                    expiresAt: new Date(Date.now() + CLOUD_AUTOMATION_LEASE_MS),
-                                    signal: acquisitionSignal,
-                                });
-                                if (!credential.ok) throw new PluginError({ code: credential.error });
-                                return credential.value.grant;
-                            },
-                        }).then(value => ({ ok: true as const, value }), error => growthFailure(error, attemptSignal));
-                        if (result.ok && result.value.status === 'cancelled') continue;
-                        if (result.ok && 'historyError' in result.value && !await retainCloudSocialPublicationReceipt({
-                            requesterAccountId: claim.requesterAccountId, runId: claim.runId, workerId, attempt: claim.attempt,
-                            publication: result.value,
-                            ...(claim.additionalScheduledPostIds && scheduledPostId ? { postId: scheduledPostId } : {}),
-                        })) return;
-                        const settled = socialOccurrenceOutcome(result, claim.recoveryOnly === true);
-                        if (settled.kind === 'succeeded') published = true;
-                        if (outcome.kind === 'succeeded' || settled.kind === 'outcome_uncertain' && outcome.kind !== 'outcome_uncertain') {
-                            outcome = settled;
+                    const posts = await createHostedGrowthStore(claim.requesterAccountId)
+                        .readScheduledSocialPosts(postIds, { siteId: claim.siteId, teamId: claim.teamId });
+                    const retainReceipt = (postId: string, publication: unknown) => retainCloudSocialPublicationReceipt({
+                        requesterAccountId: claim.requesterAccountId, runId: claim.runId, workerId, attempt: claim.attempt,
+                        publication, ...(claim.additionalScheduledPostIds ? { postId } : {}),
+                    });
+                    const brokerResults = await executeBrokerScheduledSocialIfPinned({
+                        claim, env, signal: attemptSignal, occurrenceSignal, issueGrowthMediaDeliveryGrant, acquireMediaBody,
+                        postIds, posts, retainReceipt,
+                    }).catch((error: unknown) => {
+                        if (!isPluginError(error) || error.code !== 'not_due') throw error;
+                        return 'not_due' as const;
+                    });
+                    if (brokerResults === 'not_due') {
+                        return { kind: 'retry', dueAt: Date.now() + ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS };
+                    }
+                    const group: { outcome: SocialOccurrenceOutcome; published: boolean } = {
+                        outcome: { kind: 'succeeded' }, published: false,
+                    };
+                    const addOutcome = (settled: SocialOccurrenceOutcome) => {
+                        if (settled.kind === 'succeeded') group.published = true;
+                        if (group.outcome.kind === 'succeeded' || settled.kind === 'outcome_uncertain' && group.outcome.kind !== 'outcome_uncertain') {
+                            group.outcome = settled;
+                        }
+                    };
+                    if (brokerResults) {
+                        for (const result of brokerResults) {
+                            if (result.status === 'failed') {
+                                addOutcome(socialOccurrenceOutcome({ ok: false, error: result.code }, claim.recoveryOnly === true));
+                            } else if (result.status === 'published') {
+                                addOutcome({ kind: 'succeeded' });
+                            } else {
+                                addOutcome({ kind: 'outcome_uncertain', errorCode: result.status === 'partial' ? 'social_partial' : 'social_outcome_unknown' });
+                            }
+                        }
+                    } else {
+                        for (const scheduledPostId of postIds) {
+                            attemptSignal.throwIfAborted();
+                            const result = await executeClaimedScheduledSocial({
+                                claim: { ...claim, scheduledPostId }, env,
+                                signal: attemptSignal,
+                                saved: posts.get(scheduledPostId),
+                                occurrenceSignal,
+                                issueGrowthMediaDeliveryGrant,
+                                acquireMediaBody,
+                                async acquireGrant(row, purpose, acquisitionSignal) {
+                                    const selectedPurpose = await growthPurpose(purpose);
+                                    if (!selectedPurpose || !row.cloudCredential) throw new PluginError({ code: 'cloud_credential_missing' });
+                                    const credential = await acquireHostedSocialCredential({
+                                        requesterAccountId: claim.requesterAccountId,
+                                        expectedTeamId: row.teamId ?? null,
+                                        expectedAccountRef: row.account,
+                                        resourceId: row.cloudCredential.resourceId,
+                                        purpose: selectedPurpose,
+                                        jobId: claim.runId,
+                                        expiresAt: new Date(Date.now() + CLOUD_AUTOMATION_LEASE_MS),
+                                        signal: acquisitionSignal,
+                                    });
+                                    if (!credential.ok) throw new PluginError({ code: credential.error });
+                                    return credential.value.grant;
+                                },
+                            }).then(value => ({ ok: true as const, value }), error => growthFailure(error, attemptSignal));
+                            if (result.ok && result.value.status === 'cancelled') continue;
+                            if (result.ok && 'historyError' in result.value && !await retainReceipt(scheduledPostId, result.value)) return;
+                            addOutcome(socialOccurrenceOutcome(result, claim.recoveryOnly === true));
                         }
                     }
-                    return published && outcome.kind === 'failed'
-                        ? { kind: 'outcome_uncertain', errorCode: 'social_partial' } : outcome;
+                    return group.published && group.outcome.kind === 'failed'
+                        ? { kind: 'outcome_uncertain', errorCode: 'social_partial' } : group.outcome;
                 } catch (error) {
                     return growthFailure(error, attemptSignal);
                 } finally {

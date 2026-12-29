@@ -5,6 +5,7 @@ import type { BROKER_OPERATOR_APPS_PATH } from './privateBrokerOperatorAppFacts'
 import type { BROKER_STREAM_PATH } from './privateBrokerStream';
 import type { BROKER_SESSIONS_PATH } from './privateBrokerSessionContract';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { BROKER_PERMISSIONS_PATH_V1, BROKER_WITHDRAW_PERMISSION_PATH_V1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import type { BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, BROKER_WITHDRAW_ENTRY_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
     DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1,
@@ -59,6 +60,35 @@ function failedToConnect(error: unknown): boolean {
         || error.code === 'ENOTFOUND' || error.code === 'EAI_AGAIN';
 }
 
+class BrokerRequestBodyReadError extends Error {}
+
+function brokerRequestBody(source: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    return new ReadableStream({
+        async pull(controller) {
+            const current = reader ??= source.getReader();
+            try {
+                const next = await current.read();
+                if (!next.done) {
+                    controller.enqueue(next.value);
+                    return;
+                }
+                current.releaseLock();
+                controller.close();
+            } catch (cause) {
+                current.releaseLock();
+                // An upstream reader can fail with the same system codes as the Broker connection.
+                throw new BrokerRequestBodyReadError('Broker request body read failed', { cause });
+            }
+        },
+        async cancel(reason) {
+            if (!reader) return await source.cancel(reason);
+            try { await reader.cancel(reason); }
+            finally { reader.releaseLock(); }
+        },
+    }, { highWaterMark: 0 });
+}
+
 // Reuse the native fetch transport and its TCP keepalive for a quiet response.
 const streamingFetchOptions = () => process.versions.bun ? { timeout: false } : {
     // Older Node fetch uses the legacy Undici dispatch handler.
@@ -85,6 +115,8 @@ export async function submitPrivateBrokerOperation<T extends z.ZodMiniType>(
 }
 
 
+type PrivateBrokerBodyPath = typeof import('./privateBrokerSocialMedia').BROKER_SOCIAL_MEDIA_PATH;
+
 type PrivateBrokerPath = typeof DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1 | typeof DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1
     | typeof PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1 | typeof PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1
     | typeof PRIVATE_PROVISION_BROKER_KEY_HTTP_PATH_V1
@@ -95,6 +127,7 @@ type PrivateBrokerPath = typeof DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1 |
     | typeof PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1 | typeof PRIVATE_BROKER_DATA_VIEW_PRIVATE_CANCEL_HTTP_PATH_V1
     | typeof PRIVATE_WEBHOOK_CREDENTIAL_PATH_V1 | typeof PRIVATE_WEBHOOK_VERIFICATION_PATH_V1
     | typeof PRIVATE_BROKER_GSC_RUN_PATH | typeof PRIVATE_BROKER_GSC_EFFECT_PATH
+    | typeof BROKER_PERMISSIONS_PATH_V1 | typeof BROKER_WITHDRAW_PERMISSION_PATH_V1
     | typeof BROKER_ENTRIES_PATH_V1 | typeof BROKER_JOBS_PATH_V1 | typeof BROKER_WITHDRAW_ENTRY_PATH_V1
     | typeof BROKER_OPERATOR_APPS_PATH | typeof BROKER_STREAM_PATH
     | typeof BROKER_SESSIONS_PATH;
@@ -125,6 +158,14 @@ export async function submitPrivateBrokerRequestWithStatus<T extends z.ZodMiniTy
     return decodePrivateBrokerResponse(submitted, resultSchema);
 }
 
+export async function submitPrivateBrokerStreamBody<T extends z.ZodMiniType>(
+    path: PrivateBrokerBodyPath, body: ReadableStream<Uint8Array>, resultSchema: T, signal: AbortSignal,
+    env: NodeJS.ProcessEnv,
+): Promise<z.output<T> | z.output<typeof ActionExecuteFailureSchema>> {
+    const submitted = await openPinnedBrokerResponse(path, undefined, signal, env, undefined, streamingFetchOptions(), body);
+    return (await decodePrivateBrokerResponse(submitted, resultSchema)).body;
+}
+
 async function decodePrivateBrokerResponse<T extends z.ZodMiniType>(
     submitted: Awaited<ReturnType<typeof openPinnedBrokerResponse>>, resultSchema: T,
 ): Promise<PrivateBrokerAnswer<z.output<T>>> {
@@ -152,12 +193,13 @@ export function openPrivateBrokerResponse(
     env: NodeJS.ProcessEnv = process.env,
     query?: URLSearchParams,
 ) {
-    return openPinnedBrokerResponse(path, input, signal, env, query, true);
+    return openPinnedBrokerResponse(path, input, signal, env, query, streamingFetchOptions());
 }
 
 async function openPinnedBrokerResponse(
-    path: PrivateBrokerPath, input: unknown, signal: AbortSignal,
-    env: NodeJS.ProcessEnv, query?: URLSearchParams, keepResponseOpen = false,
+    path: PrivateBrokerPath | PrivateBrokerBodyPath, input: unknown, signal: AbortSignal,
+    env: NodeJS.ProcessEnv, query?: URLSearchParams, options?: ReturnType<typeof streamingFetchOptions>,
+    stream?: ReadableStream<Uint8Array>,
 ): Promise<{ ok: true; response: Response } | { ok: false; status: number; body: typeof unavailable | typeof uncertain }> {
     const origin = readPrivateDeploymentBrokerOrigin(env);
     const token = env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN?.trim();
@@ -173,13 +215,16 @@ async function openPinnedBrokerResponse(
     }
     try {
         // Native fetch also consumes the runtime-specific streaming options spread into this request.
-        const init: Omit<RequestInit, 'dispatcher'> = { method: 'POST', redirect: 'error', signal,
-            headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(input),
-            ...(keepResponseOpen ? streamingFetchOptions() : {}) };
+        const init: Omit<RequestInit, 'dispatcher'> & { duplex?: 'half' } = {
+            ...options, method: 'POST', redirect: 'error', signal,
+            headers: { authorization: `Bearer ${token}`, 'content-type': stream ? 'application/octet-stream' : 'application/json' },
+            ...(stream ? { body: brokerRequestBody(stream), duplex: 'half' as const } : { body: JSON.stringify(input) }),
+        };
         const response = await fetch(url, init);
         return { ok: true, response };
     } catch (error) {
-        if (!signal.aborted && error instanceof Error && failedToConnect(error.cause ?? error)) {
+        if (!signal.aborted && error instanceof Error && !(error instanceof BrokerRequestBodyReadError)
+            && failedToConnect(error.cause ?? error)) {
             return { ok: false, status: 503, body: unavailable };
         }
         return { ok: false, status: 409, body: uncertain };
