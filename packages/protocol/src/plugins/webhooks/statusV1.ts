@@ -105,6 +105,7 @@ const PluginWebhookEndpointSafeStatusV1Schema = lazyZodSchema(() => z.strictObje
   targetMaterialization: PluginMachineMaterializationRefV1Schema,
   sourceInstanceId: PluginWebhookSourceInstanceIdV1Schema,
   routing: z.enum(['accountEndpoint', 'providerInstallation']),
+  providerSigningSecretRequired: z.optional(z.literal(true)),
   readiness: PluginWebhookEndpointReadinessV1Schema,
   targetStatus: z.enum(['current', 'unavailable']),
   createdAt: TimestampSchema,

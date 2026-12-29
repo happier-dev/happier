@@ -19,6 +19,10 @@ export const PLUGIN_WEBHOOK_ACTION_IDS_V1 = Object.freeze([
   'plugin.webhook.endpoint.credential.rotate',
   'plugin.webhook.endpoint.credential.finishRotation',
 ] as const);
+export function isPluginWebhookEndpointSigningSecretActionIdV1(actionId: string): boolean {
+  return actionId === 'plugin.webhook.endpoint.credential.configure' || actionId === 'plugin.webhook.endpoint.credential.rotate';
+}
+
 /** Who may write to an endpoint is the person's own decision: the Home refuses every automated caller, waived or not. */
 export function isPluginWebhookPersonOnlyActionIdV1(actionId: string): boolean {
   return actionId === 'plugin.webhook.endpoint.routingPolicy.update';

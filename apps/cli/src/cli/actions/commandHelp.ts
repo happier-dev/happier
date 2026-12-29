@@ -67,9 +67,12 @@ export function buildActionCliInvokeHelpModel(options: ActionCliInvokeHelpOption
     subtitle: definition?.description ?? definition?.title ?? `Invoke ${options.actionId}`,
     usage: `happier actions invoke ${options.actionId} [options]`,
     positionals: Object.freeze([]),
-    options: buildFieldOptionRows(options.fields),
+    options: buildFieldOptionRows(options.fields.filter(field => !privateInput?.paths.includes(field.path))),
     cliOptions: Object.freeze([
-      ...(privateInput ? [] : [{ label: `${ACTION_CLI_WHOLE_INPUT_FLAG} <json>`, description: 'Whole Action input as JSON' }]),
+      ...(privateInput && !privateInput.optionalReadFlag ? [] : [{ label: `${ACTION_CLI_WHOLE_INPUT_FLAG} <json>`, description: 'Whole Action input as JSON' }]),
+      ...(privateInput?.optionalReadFlag
+        ? [{ label: privateInput.optionalReadFlag, description: 'Read the provider signing secret from stdin or a hidden prompt' }]
+        : []),
       { label: `${ACTION_CLI_REQUEST_ID_FLAG} <id>`, description: 'Request correlation identifier; do not reuse after a daemon restart to mean "the same request"' },
       { label: `${ACTION_CLI_SERVER_ID_FLAG} <serverId>`, description: 'Use credentials and endpoint for an exact saved Home' },
       { label: `${ACTION_CLI_MACHINE_ID_FLAG} <machineId>`, description: 'Route this invocation to an exact machine' },

@@ -18,8 +18,8 @@ import {
     finishPluginWebhookCredentialRotationTxV1,
     rotatePluginWebhookCredentialTxV1,
 } from "./credentialStore";
-import { createGeneratedPluginWebhookCredentialMaterialV1 } from "./credentialMaterial";
-import { readInboundEmailWebhookSigningKeyV1, usesProviderWebhookSigningSecretV1 } from "./verifiers/catalog";
+import { createGeneratedPluginWebhookCredentialMaterialV1, createPluginWebhookCredentialVersionIdV1 } from "./credentialMaterial";
+import { readPluginWebhookSignedVerifierV1 } from "./verifiers/catalog";
 import { resolveCurrentPluginWebhookContributionTxV1 } from "./currentContribution";
 import { resolveCurrentPluginWebhookTargetTxV1 } from "./currentTarget";
 import { checkCurrentPluginWebhookEndpointCorrespondenceTxV1 } from "./endpointCorrespondence";
@@ -35,17 +35,13 @@ import {
 type CredentialRandomBytesV1 = (length: number) => Uint8Array;
 
 function prepareEndpointSigningSecret(verifierKind: string, providerSigningSecret: string | undefined, randomBytes?: CredentialRandomBytesV1) {
-    const usesProviderSecret = usesProviderWebhookSigningSecretV1(verifierKind);
-    if (usesProviderSecret !== (providerSigningSecret !== undefined)
-        || (providerSigningSecret !== undefined && !readInboundEmailWebhookSigningKeyV1(providerSigningSecret))) {
-        throw new PluginWebhookEndpointStoreError("endpoint_unavailable");
+    const validate = readPluginWebhookSignedVerifierV1(verifierKind)?.validateProviderSigningSecret;
+    if (providerSigningSecret !== undefined) {
+        if (!validate?.(providerSigningSecret)) throw new PluginWebhookEndpointStoreError("endpoint_unavailable");
+        return { credentialVersionId: createPluginWebhookCredentialVersionIdV1(randomBytes), secret: providerSigningSecret, disclose: false };
     }
-    const generated = createGeneratedPluginWebhookCredentialMaterialV1({ verifierKind, ...(randomBytes ? { randomBytes } : {}) });
-    return {
-        credentialVersionId: generated.credentialVersionId,
-        secret: providerSigningSecret ?? generated.secret,
-        disclose: !usesProviderSecret,
-    };
+    if (validate) throw new PluginWebhookEndpointStoreError("endpoint_unavailable");
+    return { ...createGeneratedPluginWebhookCredentialMaterialV1({ verifierKind, randomBytes }), disclose: true };
 }
 
 export async function configurePluginWebhookEndpointCredentialV1(params: Readonly<{

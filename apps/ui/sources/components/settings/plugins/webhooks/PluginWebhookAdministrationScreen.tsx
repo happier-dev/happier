@@ -55,6 +55,11 @@ import {
     type WebhookDeadLetterStatus as DeadLetterStatus,
 } from './useWebhookAdministrationStatus';
 
+function promptForProviderSigningSecret() {
+    return Modal.prompt(t('settingsPlugins.webhookAdministration.privateCredentialSecret'), undefined,
+        { inputType: 'secure-text' });
+}
+
 type ReleaseClassifier = (materialization: PluginMachineMaterializationV1) => PluginMachineReleaseClassificationV1;
 
 type WebhookStatusRow = Readonly<{ kind: 'endpoint'; key: string; endpoint: EndpointStatus }>
@@ -297,9 +302,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
                     if (!serialized || signal.aborted) return;
                     try { enrollment = JSON.parse(serialized); } catch { enrollment = null; }
                 }
-                const providerSigningSecret = operation === 'webhook.withdraw' ? undefined
-                    : await Modal.prompt(t('settingsPlugins.webhookAdministration.privateCredentialSecret'), undefined,
-                        { inputType: 'secure-text' });
+                const providerSigningSecret = operation === 'webhook.withdraw' ? undefined : await promptForProviderSigningSecret();
                 if (providerSigningSecret === null || signal.aborted) return;
                 const resourceRevision = privateStatus?.status === 'enrolled' ? privateStatus.resourceRevision : undefined;
                 const prepared = await prepareInstalledPrivateWebhookCredential({ lifetime: binding, enrollment, operation,
@@ -332,10 +335,13 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
     const configureCredential = React.useCallback(async () => {
         setBusyAction('configure');
         try {
+            const providerSigningSecret = endpoint.providerSigningSecretRequired ? await promptForProviderSigningSecret() : undefined;
+            if (providerSigningSecret === null) return;
             const result = PluginWebhookEndpointCredentialConfigureResultV1Schema.parse(
                 await props.client.executeAction('plugin.webhook.endpoint.credential.configure', {
                     webhookEndpointId: endpoint.webhookEndpointId,
                     expectedRevision: endpoint.revision,
+                    ...(providerSigningSecret === undefined ? {} : { providerSigningSecret }),
                 }),
             );
             props.onAcknowledged(result.webhookEndpointId, { revision: result.revision });
@@ -354,14 +360,17 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
         } finally {
             setBusyAction(null);
         }
-    }, [endpoint.revision, endpoint.webhookEndpointId, props]);
+    }, [endpoint.providerSigningSecretRequired, endpoint.revision, endpoint.webhookEndpointId, props]);
 
     const rotateCredential = React.useCallback(async () => {
         setBusyAction('rotate');
         try {
+            const providerSigningSecret = endpoint.providerSigningSecretRequired ? await promptForProviderSigningSecret() : undefined;
+            if (providerSigningSecret === null) return;
             const result = PluginWebhookEndpointCredentialRotateResultV1Schema.parse(await props.client.executeAction(
                 'plugin.webhook.endpoint.credential.rotate',
-                { webhookEndpointId: endpoint.webhookEndpointId, expectedRevision: endpoint.revision },
+                { webhookEndpointId: endpoint.webhookEndpointId, expectedRevision: endpoint.revision,
+                    ...(providerSigningSecret === undefined ? {} : { providerSigningSecret }) },
             ));
             props.onAcknowledged(result.webhookEndpointId, { revision: result.revision, credentialRotation: {
                 previousCredentialVersionId: result.previousCredentialVersionId,
@@ -382,7 +391,7 @@ const WebhookEndpointSection = React.memo(function WebhookEndpointSection(props:
         } finally {
             setBusyAction(null);
         }
-    }, [endpoint.revision, endpoint.webhookEndpointId, props]);
+    }, [endpoint.providerSigningSecretRequired, endpoint.revision, endpoint.webhookEndpointId, props]);
 
     const finishCredentialRotation = React.useCallback(async () => {
         if (!previousCredentialVersionId) return;

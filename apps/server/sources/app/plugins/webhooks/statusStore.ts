@@ -17,6 +17,7 @@ import { decodeStoredText } from "@/storage/storedContent";
 import { ageOverduePluginWebhookDeliveriesV1, recoverExpiredPluginWebhookClaimsV1 } from "./claimStore";
 import { projectPluginWebhookEndpointReadinessV1 } from "./endpointReadiness";
 import { formatPluginWebhookEndpointPublicUrlV1 } from "./endpointStore";
+import { usesProviderWebhookSigningSecretV1 } from "./verifiers/catalog";
 import { readHostedTelegramNoticeReceipt } from "./hostedTelegramStatusNotice";
 import { validatePluginWebhookStoredEnvelopeForAccountCurrentnessV1 } from "./storedEnvelope";
 
@@ -332,6 +333,9 @@ export async function readPluginWebhookAccountStatusV1(
                 },
                 sourceInstanceId: row.sourceInstanceId,
                 routing: row.routingKind,
+                ...(row.routingKind === 'accountEndpoint' && usesProviderWebhookSigningSecretV1(row.route.verifierKind)
+                    ? { providerSigningSecretRequired: true as const }
+                    : {}),
                 readiness: projectPluginWebhookEndpointReadinessV1({
                     endpointEnabled: row.enabled,
                     endpointRevokedAt: row.revokedAt,

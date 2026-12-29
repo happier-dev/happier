@@ -17,7 +17,7 @@ import { ACTION_CLI_PROJECT_TARGET_VALUE_FLAGS, readActionCliExecutionTarget } f
 import { finiteActionExitCode, supportsFiniteActionOutcome, readFiniteActionOperationAddress, readFiniteActionOutcome } from '@/cli/actions/finiteOutcome';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { hasSessionMcpContext } from '@/mcp/runtime/sessionMcpLocalContext';
-import { secretCliArgumentError } from '@/cli/actions/privateInput';
+import { readPrivateCliInput, secretCliArgumentError } from '@/cli/actions/privateInput';
 import {
   needsSavedSecretsInputPreparation, prepareSavedSecretsCliInput, selectSavedSecretsTypedSchema,
   SavedSecretsInputFailure, SavedSecretsInputReadApproval,
@@ -150,18 +150,21 @@ export function resolveInvokeActionInput(
   const flags = describeActionCliCommandFlags(target);
   const supportsWait = compiled.kind === 'local' && supportsFiniteActionOutcome(compiled.spec);
   const finiteFlags = supportsWait ? [INVOKE_WAIT_FLAG] : [];
+  const privateInput = compiled.kind === 'local' ? readPrivateCliInput(compiled.spec) : null;
+  const privateFlags = privateInput?.optionalReadFlag ? [privateInput.optionalReadFlag] : [];
   const sessionTargetFlags = readsSessionTargetFlag(compiled) ? [ACTION_CLI_SESSION_TARGET_FLAG] : [];
   const valueFlags = [...INVOKE_TRANSPORT_VALUE_FLAGS, ...sessionTargetFlags];
   const stripped = stripCliOwnedFlags(args.slice(1), { booleanFlags: [INVOKE_YES_FLAG, ...finiteFlags], valueFlags });
-  const tokens = stripped.slice(1);
-  const secretError = compiled.kind === 'local' ? secretCliArgumentError(compiled.spec, target, tokens) : null;
+  const secretTokens = stripped.slice(1);
+  const secretError = compiled.kind === 'local' ? secretCliArgumentError(compiled.spec, target, secretTokens) : null;
   if (secretError) invalidInvokeArguments(secretError, supportsWait);
+  const tokens = stripCliOwnedFlags(secretTokens, { booleanFlags: privateFlags, valueFlags: [] });
   // Unknown flags, missing values and surplus positionals fail here, before any
   // credential read or executor construction.
   assertCommandArguments(args, {
     usage: invokeUsage(supportsWait),
     startIndex: 1,
-    booleanFlags: [ACTION_CLI_JSON_OUTPUT_FLAG, INVOKE_YES_FLAG, ...finiteFlags, ...flags.booleanFlags],
+    booleanFlags: [ACTION_CLI_JSON_OUTPUT_FLAG, INVOKE_YES_FLAG, ...finiteFlags, ...privateFlags, ...flags.booleanFlags],
     valueFlags: [...valueFlags, ACTION_CLI_WHOLE_INPUT_FLAG, ...flags.valueFlags],
     literalValueFlags: [ACTION_CLI_SOURCE_PATH_FLAG, ACTION_CLI_DESTINATION_PATH_FLAG],
     maxPositionals: 1,
@@ -641,13 +644,16 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     invocation = { actionId: localInvocation!.actionId, input: invocationInput, requestId };
   }
   let resolvedInput = invocation.input;
-  if (localInvocation && !isSecretRequest && (needsSavedSecretsInputPreparation(invocation.actionId)
+  const privateInput = localInvocation ? readPrivateCliInput(localInvocation.spec) : null;
+  const optionalSecretPath = privateInput?.optionalReadFlag && hasInvokeOption(args, privateInput.optionalReadFlag)
+    ? privateInput.paths[0] : undefined;
+  if (localInvocation && !isSecretRequest && (optionalSecretPath || needsSavedSecretsInputPreparation(invocation.actionId)
     || readMissingActionSecretInputPaths(localInvocation.spec, resolvedInput).length > 0)) {
     if (!resolvedInput || typeof resolvedInput !== 'object' || Array.isArray(resolvedInput)) invalidInvokeArguments('Action input must be an object.', supportsWait);
     try {
       resolvedInput = await prepareSavedSecretsCliInput({ actionId: invocation.actionId,
         input: resolvedInput as Readonly<Record<string, unknown>>, signal,
-        secretInput: localInvocation.spec, sessionContext: sessionMcp,
+        secretInput: localInvocation.spec, sessionContext: sessionMcp, optionalSecretPath,
         execute: (actionId, input) => executeAction(actionId, input, { ...context, actionRequestId: randomUUID() }),
       });
     } catch (error) {

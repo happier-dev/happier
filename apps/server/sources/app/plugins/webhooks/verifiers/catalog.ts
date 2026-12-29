@@ -41,6 +41,7 @@ export type PluginWebhookSignedVerifierV1 = Readonly<{
     kind: PluginWebhookSignedVerifierKindV1;
     signatureHeader: string;
     eventHeader?: "x-github-event" | "sentry-hook-resource" | "x-gitlab-event" | "x-event-key" | "linear-event";
+    validateProviderSigningSecret?(secret: string): boolean;
     createVerifier(secret: string, request?: SignatureRequest): PluginWebhookStreamingSignatureVerifierV1;
 }> & Readonly<{
     deliveryIdHeader?: string;
@@ -260,15 +261,11 @@ function createInboundEmailVerifier(secret: string, request?: SignatureRequest):
     });
 }
 
-export function readInboundEmailWebhookSigningKeyV1(secret: string): Buffer | null {
-    return decodeStandardWebhookSigningKeyV1(secret, { requirePrefix: true });
-}
-
 /** The mail service attests that it received an email, not who sent it. Such a delivery waits for a computer that is on. */
 export const PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1 = 'inbound_email_webhook_v1' satisfies PluginWebhookSignedVerifierKindV1;
 
 export function usesProviderWebhookSigningSecretV1(verifierKind: string): boolean {
-    return verifierKind === 'inbound_email_webhook_v1';
+    return readPluginWebhookSignedVerifierV1(verifierKind)?.validateProviderSigningSecret !== undefined;
 }
 
 const SIGNED_VERIFIERS_V1: Readonly<Record<PluginWebhookSignedVerifierKindV1, PluginWebhookSignedVerifierV1>> = {
@@ -284,6 +281,7 @@ const SIGNED_VERIFIERS_V1: Readonly<Record<PluginWebhookSignedVerifierKindV1, Pl
         signatureHeader: "sentry-hook-signature",
         deliveryIdHeader: "request-id",
         eventHeader: "sentry-hook-resource",
+        validateProviderSigningSecret: (secret) => /^[!-~]+$/.test(secret),
         createVerifier: (secret) => createHmacSha256HexSignatureVerifierV1(secret, SENTRY_SHA256_SIGNATURE_PATTERN),
     },
     linear_hmac_sha256_v1: {
@@ -350,6 +348,7 @@ const SIGNED_VERIFIERS_V1: Readonly<Record<PluginWebhookSignedVerifierKindV1, Pl
     inbound_email_webhook_v1: {
         kind: 'inbound_email_webhook_v1',
         signatureHeader: 'svix-signature',
+        validateProviderSigningSecret: (secret) => decodeStandardWebhookSigningKeyV1(secret, { requirePrefix: true }) !== null,
         createVerifier: createInboundEmailVerifier,
         readVerifiedBody(rawBody) {
             const parsed = INBOUND_EMAIL_BODY.safeParse(parseVerifiedJson(rawBody));

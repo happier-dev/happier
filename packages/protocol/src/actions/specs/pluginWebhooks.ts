@@ -4,7 +4,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { PluginWebhookActionHttpPathsV1, PluginWebhookPluginSurfaceActionHttpPathsV1, PluginWebhookActionInputSchemasV1, PluginWebhookActionOutputSchemasV1, PluginWebhookEndpointEnsureResultV1Schema, PluginWebhookEndpointReadResultV1Schema, isPluginWebhookPluginSurfaceActionIdV1, type PluginWebhookActionIdV1 } from '../../plugins/webhooks/endpointV1.js';
 
-import { PLUGIN_WEBHOOK_PRIVATE_CREDENTIAL_WRITE_ACTION_ID_V1, PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1 } from '../../plugins/webhooks/endpointActionIdsV1.js';
+import { isPluginWebhookEndpointSigningSecretActionIdV1, PLUGIN_WEBHOOK_PRIVATE_CREDENTIAL_WRITE_ACTION_ID_V1, PLUGIN_WEBHOOK_STATUS_READ_ACTION_ID_V1 } from '../../plugins/webhooks/endpointActionIdsV1.js';
 import {
   PLUGIN_WEBHOOK_ACCOUNT_SAFE_STATUS_HTTP_PATH_V1, PluginWebhookAccountSafeStatusResultV1Schema,
   PluginWebhookAccountStatusRequestV1Schema,
@@ -95,8 +95,10 @@ export function createPluginWebhookActionSpec(actionId: PluginWebhookActionIdV1)
     || actionId === 'plugin.webhook.endpoint.checkCorrespondence';
   const automationDeliveryControl = actionId === 'plugin.webhook.delivery.replay'
     || actionId === 'plugin.webhook.delivery.discard' || actionId === PLUGIN_WEBHOOK_MOVE_PENDING_SURFACE.id;
+  const credentialWrite = isPluginWebhookEndpointSigningSecretActionIdV1(actionId);
   return {
-    id: actionId, approval: readOnly || actionId === 'plugin.webhook.endpoint.ensure'
+    id: actionId, approval: credentialWrite ? { flow: 'blocking', result: 'required' }
+      : readOnly || actionId === 'plugin.webhook.endpoint.ensure'
       || actionId === 'plugin.webhook.endpoint.routingPolicy.update'
       || automationDeliveryControl
       ? { result: 'required' } : { result: 'none' },
@@ -170,9 +172,17 @@ export function createPluginWebhookActionSpec(actionId: PluginWebhookActionIdV1)
       projectObservationInput: redactObservationInputPaths('request.message', 'request.attachments', 'request.threadName'),
       projectObservationOutput: () => ({}),
     } : {}),
+    ...(credentialWrite
+      ? {
+          projectObservationInput: redactObservationInputPaths('providerSigningSecret'),
+          projectObservationOutput: redactObservationInputPaths('oneTimeGeneratedSecret'),
+          approvalInputCustody: 'live_only' as const,
+          approvalResultCustody: 'live_only' as const,
+        }
+      : {}),
     inputSchema: PluginWebhookActionInputSchemasV1[actionId],
     inputHints: { description: personDescriptions[actionId], fields: actionId === 'plugin.webhook.endpoint.revoke'
-      ? [{ path: 'onlyIfUnused', title: 'Leave it when a trigger still uses it', widget: 'boolean' }] : [] },
+      ? [{ path: 'onlyIfUnused', title: 'Leave it when a trigger still uses it', widget: 'boolean' }] : credentialWrite ? [{ path: 'providerSigningSecret', title: 'Provider signing secret', widget: 'secret' }] : [] },
     serverTransport: {
       method: 'POST',
       path: isPluginWebhookPluginSurfaceActionIdV1(actionId)

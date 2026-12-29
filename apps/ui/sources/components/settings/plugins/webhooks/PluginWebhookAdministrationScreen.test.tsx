@@ -557,6 +557,41 @@ describe('PluginWebhookAdministrationScreen', () => {
         }
     });
 
+    it.each(['configure', 'rotate'] as const)('collects an issued signing secret on credential %s without showing it again', async operation => {
+        const { Modal } = await import('@/modal');
+        const secret = 'ff00b52a25a34087a053c20de4ca04fd';
+        vi.mocked(Modal.prompt).mockResolvedValueOnce(secret);
+        vi.mocked(Modal.alertAsync).mockClear();
+        const client = createClient();
+        const status = await client.readStatus({ pageSize: 100, deadLetterPageSize: 100 });
+        const endpoint = { ...status.endpoints[0]!, providerSigningSecretRequired: true as const };
+        vi.mocked(client.readStatus).mockResolvedValue({ ...status, endpoints: [endpoint] });
+        vi.mocked(client.executeAction).mockResolvedValue({
+            kind: operation === 'configure' ? 'configured' : 'rotated',
+            webhookEndpointId: endpoint.webhookEndpointId,
+            revision: 2,
+            credentialVersionId: 'current-credential',
+            ...(operation === 'rotate' ? { previousCredentialVersionId: 'previous-credential', previousAcceptUntilMs: 200 } : {}),
+        });
+        const { PluginWebhookAdministrationScreen } = await import('./PluginWebhookAdministrationScreen');
+        const screen = await renderScreen(<PluginWebhookAdministrationScreen client={client} />);
+        try {
+            screen.pressByTestId(`settings.plugins.webhooks.endpoint.${endpoint.webhookEndpointId}.${operation}Credential`);
+            await vi.waitFor(() => expect(client.executeAction).toHaveBeenCalledWith(
+                `plugin.webhook.endpoint.credential.${operation}`,
+                { webhookEndpointId: endpoint.webhookEndpointId, expectedRevision: 1, providerSigningSecret: secret },
+            ));
+            expect(Modal.prompt).toHaveBeenCalledWith(
+                'settingsPlugins.webhookAdministration.privateCredentialSecret', undefined,
+                expect.objectContaining({ inputType: 'secure-text' }),
+            );
+            expect(Modal.alertAsync).not.toHaveBeenCalled();
+            expect(screen.getTextContent()).not.toContain(secret);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it.each(['rotate', 'finishRotation'] as const)('publishes acknowledged credential %s before rereading endpoint queues', async operation => {
         const client = createClient();
         const initialStatus = await client.readStatus({ pageSize: 100, deadLetterPageSize: 100 });

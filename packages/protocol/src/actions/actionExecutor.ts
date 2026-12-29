@@ -164,7 +164,7 @@ import { applyDiscussionProfileSelectionV1, projectDiscussionProfileSelectionV1,
 import { hasPendingDeploymentBindingSelectionV1 } from '../deployments/deploymentBindingSelectionNarrowing.js';
 import { withoutClientActionInput } from './clientActionInput.js';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, readInitiatingActionCallerV1, resolveHostStampedAuthority, withoutStandingAnswersV1 } from './invocationAuthority.js';
-import { isPluginWebhookPersonOnlyActionIdV1 } from '../plugins/webhooks/endpointActionIdsV1.js';
+import { isPluginWebhookEndpointSigningSecretActionIdV1, isPluginWebhookPersonOnlyActionIdV1 } from '../plugins/webhooks/endpointActionIdsV1.js';
 import { GITHUB_STAR_ACTION_ID_V1, GITHUB_STAR_CONTRIBUTION_IDS_V1, GITHUB_STAR_PLUGIN_ID_V1, GITHUB_STAR_STATUS_ACTION_ID_V1 } from '../plans/githubStarV1.js';
 import { ReviewFindingsApplyInputV1Schema } from '../reviews/reviewApplyV1.js';
 import type { ReviewCommentV1 } from '../reviews/comments/v1.js';
@@ -11219,7 +11219,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (ctx.signal?.aborted) return settlePrepareResult(actionId, { ok: false, errorCode: 'cancelled', error: 'cancelled' });
     }
     let parsedTransformedInput = parsedInitialInput;
-    if (deps.interceptActionExecution) {
+    const carriesProviderSigningSecret = isPluginWebhookEndpointSigningSecretActionIdV1(actionId)
+      && readConfidentialActionInputPaths(actionId, parsedInitialInput.data, deps.listContributedActionDefinitions).length > 0;
+    if (deps.interceptActionExecution && !carriesProviderSigningSecret) {
       let intercepted;
       try {
         intercepted = await deps.interceptActionExecution({

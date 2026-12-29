@@ -147,7 +147,7 @@ async function resolveSecretRef(execute: ReadAction, identifier: string): Promis
 /** Prepare through the authenticated executor; no Settings writer or secret materializer belongs here. */
 export async function prepareSavedSecretsCliInput(params: Readonly<{
   actionId: string; input: Input; execute: ReadAction; signal?: AbortSignal; secretInput?: SecretInputDeclaration;
-  sessionContext?: boolean;
+  sessionContext?: boolean; optionalSecretPath?: string;
 }>): Promise<Input> {
   const { actionId, input, execute } = params;
   if (actionId === SUPPORTER_CODE_APPLY_ACTION_ID_V1) {
@@ -158,7 +158,9 @@ export async function prepareSavedSecretsCliInput(params: Readonly<{
     return { ...input, code };
   }
   if (!needsSavedSecretsInputPreparation(actionId)) {
-    let prepared = input;
+    let prepared = params.optionalSecretPath
+      ? writeInputPath(input, params.optionalSecretPath, await readSecretValue(params.signal))
+      : input;
     for (const path of readMissingActionSecretInputPaths(params.secretInput ?? {}, input)) {
       prepared = writeInputPath(prepared, path, await readSecretValue(params.signal));
     }

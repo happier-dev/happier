@@ -282,9 +282,8 @@ source handler accepts verified `issue` assignment/resolution envelopes, reads
 the exact issue through the current configured source, and invokes Triage's
 caller-bound `attention/publish-v1` Action. Triage reuses its configured-source
 ownership admission and does not repeat the provider read. This source consumer
-does not make real provider delivery available by itself: configuration of
-Sentry's provider-issued signing secret remains a host credential-custody
-prerequisite. Active assignment notices require the exact native user assignee
+requires a configured webhook endpoint. Import the internal integration's
+Client Secret into the endpoint in Settings → Plugins → Plugin webhooks. Active assignment notices require the exact native user assignee
 to match the authenticated `user.id` from the same configured origin's
 `organizations/{id}/members/me/` read. An organization membership id, display
 name, or team assignment is not that identity. This optional flow needs a
