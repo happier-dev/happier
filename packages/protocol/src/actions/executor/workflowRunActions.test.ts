@@ -1,3 +1,6 @@
+import { readIndexedBundledDeclarationManifest } from '../../../../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
+import { PluginManifestV2LoadSchema } from '../../plugins/manifest/load.js';
+import { formatQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import { readWorkflowRunSignInNeedsV1 } from '../../workflows/workflowRunLaunchProfilesV1.js';
 import { projectRequesterRolesV1, readRequesterRoleSourcesV1, readRequesterWorkflowRoleSelectionV1 } from '../../prompts/roles/requesterRolesV1.js';
 import { roleInstructionsFromTextV1 } from '../../prompts/roles/roleInstructionsV1.js';
@@ -127,6 +130,50 @@ it('admits a private Project files default only with the exact host-issued Workf
     sessionPlacement: context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.project?.sessionPlacement : undefined,
   } } });
   expect(opened).not.toHaveProperty('content.workspaceTarget.projectFiles');
+});
+
+it.each([
+  { size: 'small', expected: { admission: 'created' } },
+  { size: '2 vCPU', expected: { ok: false, errorCode: 'invalid_input',
+    details: { issues: expect.arrayContaining([expect.objectContaining({ blockId: 'options', path: '/blocks/options/input/size' })]) } } },
+])('starts encrypted saved E2B options with a Report or identifies an invalid size ($size)', async ({ size, expected }) => {
+  const manifest = PluginManifestV2LoadSchema.parse(readIndexedBundledDeclarationManifest(
+    new URL('../../../../../apps/cli/assets/bundled-plugin-manifests/machine-e2b.json', import.meta.url)));
+  const action = manifest.contributes.actions.find(item => item.id === manifest.contributes.machineProvisioners[0]?.actions.options);
+  if (!action?.inputSchema || !action.resultSchema) throw new Error('Expected the published E2B options contract');
+  const actionId = formatQualifiedPluginActionId({ pluginId: manifest.id, localId: action.id });
+  const contract = freezeWorkflowActionContractV1({ id: actionId, inputSchema: action.inputSchema, outputSchema: action.resultSchema });
+  if (!contract) throw new Error('Expected a materializable E2B options contract');
+  const checked = validateWorkflowDefinition({ version: 1, blocks: [{ kind: 'action', id: 'options', name: 'Read E2B sandbox options',
+    actionId, input: { templateId: { kind: 'literal', value: 'base' }, size: { kind: 'literal', value: size } } }],
+    finalOutput: { kind: 'result', producer: { blockId: 'options' }, path: ['base'] } });
+  if (!checked.valid || !checked.normalizedDefinition) throw new Error(JSON.stringify(checked.issues));
+  const definition = checked.normalizedDefinition;
+  const { encryption, census } = await currentE2eeRunAccountFixture();
+  const deps = ownerDeps({ execute: async operation => {
+    if (operation.operation === 'get' && operation.prepareAdmission) return { run: null, keyCensus: census };
+    if (operation.operation === 'admit') return { kind: 'created', run: { ...runSnapshot().run, sourceArtifactId: 'def-1' } };
+    throw new Error('unexpected_storage_operation');
+  } });
+  const runs = createWorkflowAccountRunActionOwner({ ...deps,
+    definitions: { get: async input => ({ ...await deps.definitions.get(input), definition }) },
+    resolveEncryption: async () => encryption,
+    randomBytes,
+    resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true,
+      readActionContract: async id => id === actionId ? contract : null } }),
+    prepareWorkspace: async ({ projectTarget }) => {
+      const { sessionPlacement, ...project } = projectTarget;
+      return { ok: true, workspaceTarget: { project: { ...project, checkoutRootPath: project.directory },
+        ...(sessionPlacement === undefined ? {} : { sessionPlacement }) } };
+    },
+  });
+  const executor = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs });
+  const result = await executor({ actionId: 'workflow.run.start',
+    input: { runId, source: { kind: 'saved', definitionId: 'def-1', revision: { headerVersion: 1, bodyVersion: 1 } } },
+    context: { surface: 'cli', authority: 'present_user', serverId: 'home',
+      externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/guest/work' } } },
+  });
+  expect(result).toMatchObject(expected);
 });
 
 it('retains validation field paths when admission storage throws a schema error', async () => {

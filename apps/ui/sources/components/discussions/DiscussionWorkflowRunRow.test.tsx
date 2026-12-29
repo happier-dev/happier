@@ -7,6 +7,7 @@ import { resolveWorkflowProblemPresentation } from '@/components/workflows/prese
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DiscussionMessageV1Schema } from '@happier-dev/protocol/discussions/models';
+import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
@@ -281,7 +282,7 @@ it.each(['cancelled', 'failed'] as const)('renders the %s Run state without a pu
 });
 
 it('offers end-row capture from committed Workflow and Agent answers, bound to the exact Run', async () => {
-    const messages = (['agent', 'workflow', 'execution'] as const).map((kind, index) => {
+    const messages = (['agent', 'workflow', 'execution'] as const).map<DiscussionOpenedMessageV1>((kind, index) => {
         const committed = DiscussionMessageV1Schema.parse({
             id: `answer-${kind}`, discussionId: 'discussion-a', localId: `answer-${kind}`, seq: index + 1,
             authorAccountId: 'alice', accountActor: { v: 1, accountId: 'alice', profile: null },
@@ -296,7 +297,7 @@ it('offers end-row capture from committed Workflow and Agent answers, bound to t
             content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Published answer' }] } },
             mentionedAccountIds: [], createdAt: 1,
         });
-        return { ...committed, content: { v: 1 as const, parts: [{ t: 'text' as const, text: 'Published answer' }] },
+        return { ...committed, content: { v: 1, parts: [{ t: 'text', text: 'Published answer' }] }, reactions: [],
             messageRef: createDiscussionMessageRefV1({ serverId: 'home-a', discussionId: 'discussion-a' }, committed) };
     });
     const byRun = projectWorkflowRunPublishedAnswerIds(messages);

@@ -2,7 +2,7 @@ import { act } from 'react-test-renderer';
 import * as React from 'react';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { createHash } from 'node:crypto';
-import { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeResponseSchema, DaemonProjectionSectionBodyResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeResponseSchema, DaemonProjectionSectionBodyResponseSchema, PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { manifest as e2bManifest, MACHINE_PROVISIONER } from '@happier-dev/plugins-machine-e2b';
 
@@ -176,13 +176,18 @@ it('localizes an Account release Action in Home Search and retires its removed f
         dangerLevel: 'safe', available: true,
         inputHints: { fields: [{ path: 'message', title: 'Message', widget: 'text', required: true }] },
     } satisfies PluginUiActionProjection;
-    const e2bOptions = e2bManifest.contributes.actions.find(action => action.id === MACHINE_PROVISIONER.actions.options)!;
+    const e2bOptions = e2bManifest.contributes.actions?.find(action => action.id === MACHINE_PROVISIONER.actions.options);
+    if (!e2bOptions) throw new Error('Expected the E2B options Action in the manifest');
     const e2bCustody = { ...sourceCustody, pluginId: e2bManifest.id };
     const e2bOrigin = { ...hostAccountOrigin, custodyId: 'machine-e2b-release', sourceCustody: e2bCustody };
-    const e2bAction = { id: e2bOptions.id, pluginId: e2bManifest.id, occurrenceId: e2bOrigin.custodyId,
-        hostAccountOrigin: e2bOrigin, title: e2bOptions.title, scopes: e2bOptions.scopes, surfaces: e2bOptions.surfaces,
-        placementBindings: e2bOptions.placementBindings, execution: e2bOptions.execution,
-        dangerLevel: e2bOptions.dangerLevel, available: true,
+    const e2bAction = {
+        ...PluginProjectedActionV2Schema.parse({
+            id: e2bOptions.id, pluginId: e2bManifest.id, occurrenceId: e2bOrigin.custodyId,
+            title: e2bOptions.title, scopes: e2bOptions.scopes, surfaces: e2bOptions.surfaces,
+            placementBindings: e2bOptions.placementBindings, execution: e2bOptions.execution,
+            dangerLevel: e2bOptions.dangerLevel, available: true,
+        }),
+        hostAccountOrigin: e2bOrigin,
     } satisfies PluginUiActionProjection;
     const declaration = normalizePluginUiProjection({ v: 2, generation: 1,
         installedPackagesById: { [e2bManifest.id]: { id: e2bManifest.id, displayName: 'E2B Machines',
