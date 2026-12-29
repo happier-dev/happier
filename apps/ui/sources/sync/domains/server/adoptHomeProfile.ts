@@ -264,6 +264,19 @@ export async function adoptHomeProfileWithCredentials(
     );
 }
 
+/**
+ * The stored sign-in that adopting this Home replaces. A Home that announces a new address
+ * keeps its sign-in at the address saved here until the adoption moves both.
+ */
+export async function readHomeCredentialsBeforeAdoption(
+    target: Readonly<{ serverUrl: string; serverId?: string }>,
+): Promise<AuthCredentials | null> {
+    return await withHomeMutationAuthority(undefined, async (authority) => {
+        const saved = target.serverId ? getServerProfileById(target.serverId) : null;
+        return await getHomeCredentialsUnderMutationAuthority(authority, saved?.serverUrl ?? target.serverUrl, { serverId: target.serverId });
+    });
+}
+
 /** Finish the profile half of the same adoption while its credential still owns the target slot. */
 export async function finalizeRetainedHomeProfileAdoption(
     input: AdoptHomeProfileWithCredentialsInput,

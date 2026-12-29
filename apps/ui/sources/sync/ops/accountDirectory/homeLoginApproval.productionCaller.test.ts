@@ -344,7 +344,7 @@ describe('Directory enrollment production composition', () => {
         });
     });
 
-    it.each(['fresh', 'same-account', 'same-account-desktop', 'different-account'] as const)(
+    it.each(['fresh', 'same-account', 'same-account-desktop', 'different-account', 'different-account-moved'] as const)(
         'keeps the different-Account cause visible without refusing valid Home HTTP redemption (%s)', async (custody) => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = `directory_account_conflict_${Date.now()}_${Math.random()}`;
         const sameAccount = custody === 'same-account' || custody === 'same-account-desktop';
@@ -357,9 +357,14 @@ describe('Directory enrollment production composition', () => {
         const fixture = createDirectoryHttpFixture({ sameServiceHome: true });
         fixture.state.approval = 'approved';
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
-        const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+        const { adoptHomeProfile, getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
         const { AccountDirectorySession } = await import('@/sync/domains/accountDirectory/accountDirectorySession');
-        await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor, source: 'manual' });
+        const differentAccount = custody === 'different-account' || custody === 'different-account-moved';
+        // The Home announces a new address that this device hasn't saved yet.
+        const savedUrl = custody === 'different-account-moved' ? 'https://home-before-its-move.test' : fixture.home.canonicalServerUrl;
+        if (savedUrl !== fixture.home.canonicalServerUrl) Object.assign(fixture.home.connectionDescriptor, { revision: 2 });
+        await adoptHomeProfile({ source: 'manual', descriptor: savedUrl === fixture.home.canonicalServerUrl ? fixture.home.connectionDescriptor
+            : { ...fixture.home.connectionDescriptor, canonicalServerUrl: savedUrl, revision: 1, endpoints: [{ kind: 'https', url: savedUrl }] } });
         const incumbent = {
             token: `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({
                 sub: sameAccount ? 'account-directory' : 'incumbent-account', refresh: 1,
@@ -369,7 +374,7 @@ describe('Directory enrollment production composition', () => {
             custody: 'historical' as const,
         };
         if (custody !== 'fresh') {
-            await TokenStorage.setCredentialsForServerUrl(fixture.home.canonicalServerUrl,
+            await TokenStorage.setCredentialsForServerUrl(savedUrl,
                 { serverId: fixture.home.homeServerIdentityId }, incumbent);
         }
         await TokenStorage.accountDirectoryAuthCredentials.set(
@@ -389,14 +394,14 @@ describe('Directory enrollment production composition', () => {
             intent: { kind: 'enroll', homeServerIdentityId: fixture.home.homeServerIdentityId },
         });
 
-        expect(result).toMatchObject(custody === 'different-account' ? {
+        expect(result).toMatchObject(differentAccount ? {
             kind: 'failure', stage: 'enroll', homeCredentialCommitted: false,
             code: { source: 'home', code: 'failed', reason: 'account_mismatch' }, recovery: 'use_home_auth',
         } : { kind: 'home_enrolled', homeServerIdentityId: fixture.home.homeServerIdentityId });
         expect(fixture.state.calls.map(({ path }) => path)).toContain('/v1/features/authenticated');
-        await expect(TokenStorage.getCredentialsForServerUrl(fixture.home.canonicalServerUrl,
+        await expect(TokenStorage.getCredentialsForServerUrl(getServerProfileById(fixture.home.homeServerIdentityId)!.serverUrl,
             { serverId: fixture.home.homeServerIdentityId })).resolves.toEqual(
-                custody === 'different-account' ? incumbent
+                differentAccount ? incumbent
                     : { token: fixture.token, ...(sameAccount ? { secret: incumbent.secret, custody: incumbent.custody } : {}) },
             );
         if (custody === 'same-account-desktop') {

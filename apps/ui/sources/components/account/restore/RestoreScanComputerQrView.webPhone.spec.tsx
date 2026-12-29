@@ -1053,17 +1053,25 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         expect(screen.findByTestId('restore-enrollment-scan-new') !== null).toBe(needsNewCode);
         expect(boundary.alert).not.toHaveBeenCalled(); await expectNoAdoption();
     });
-    it('keeps the key saved for this Home when the person declines a scanned sign-in for another Account', async () => {
+    it.each(['the same address', 'a new address'])('keeps the key saved for this Home when the person declines a scanned sign-in for another Account (%s)', async (address) => {
         const { Modal } = await import('@/modal');
         const key = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(7));
         const saved = { token: createAccountTokenForTests('earlier-account'),
             encryption: { machineKey: encodeBase64(key.secretKey), publicKey: encodeBase64(key.publicKey) } };
+        // The device still has the old address when the Home announces a new one.
+        const newUrl = address === 'a new address' ? 'https://home-b-moved.test' : null;
+        if (newUrl) {
+            const moved = { ...home, canonicalServerUrl: newUrl, revision: 2, endpoints: [{ kind: 'https', url: newUrl }] };
+            activeInvite = HomeQrInviteV2Schema.parse({ ...forwardInvite(), home: moved });
+            features.capabilities.server.canonicalServerUrl = newUrl;
+            focusedRuntimeOrigin = newUrl;
+        }
         const read = () => TokenStorage.getCredentialsForServerUrl(home.canonicalServerUrl, { serverId: targetHomeId });
         await TokenStorage.setCredentialsForServerUrl(home.canonicalServerUrl, { serverId: targetHomeId }, saved);
         const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
         http.poll.mockImplementation(request => authorized(request));
         const screen = await mount();
-        await scan(screen);
+        await scan(screen, activeInvite);
         expect(confirm).toHaveBeenCalledTimes(1);
         expect(screen.getTextContent()).toContain('settingsAccount.accountKeyReplacement.kept');
         expect(await read()).toEqual(saved);

@@ -1,7 +1,8 @@
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import { credentialsForAuthenticationRefresh, holdsAccountE2eeMaterial, isLegacyAuthCredentials, TokenStorage, type AuthCredentials, type LegacyAuthCredentials } from '@/auth/storage/tokenStorage';
+import { credentialsForAuthenticationRefresh, holdsAccountE2eeMaterial, isLegacyAuthCredentials, type AuthCredentials, type LegacyAuthCredentials } from '@/auth/storage/tokenStorage';
 import { usesPhoneUnlock, withLocalHomeRecoveryKey } from '@/components/settings/account/useRecoveryKeyDisclosure';
+import { readHomeCredentialsBeforeAdoption } from '@/sync/domains/server/adoptHomeProfile';
 import { parseToken } from '@/utils/auth/parseToken';
 import { SecretKeyBackupModal } from './SecretKeyBackupModal';
 
@@ -45,7 +46,7 @@ export async function confirmAccountKeyReplacement(
     target: Readonly<{ serverUrl: string; serverId?: string }>,
     next: AuthCredentials,
 ): Promise<boolean> {
-    const previous = await TokenStorage.getCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId });
+    const previous = await readHomeCredentialsBeforeAdoption(target);
     const removal = previous && findSavedKeyRemoval(previous, next);
     if (!removal) return true;
     const recoveryKey = isLegacyAuthCredentials(previous) ? previous : undefined;
