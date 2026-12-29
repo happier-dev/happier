@@ -11,6 +11,7 @@ import type { PluginCancellationOptions, PluginInvocationContext } from '@happie
 import type { ManagedServiceNativeInstanceV1, ManagedServiceNativeLifecycleV1, ManagedServiceNativeLogReadV1,
     ManagedServiceNativeLogWatchV1, ManagedServiceNativeLogResultV1 } from '@happier-dev/plugin-sdk/managed-services';
 import type { Disposable } from '@happier-dev/plugin-sdk';
+import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ActivatedPluginRuntimeRegistry } from '../manager';
 import type { ResolvedActivationTarget } from '../../../projection/registry/types';
@@ -20,7 +21,7 @@ import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { isProjectNativeProcessUncertain } from '../../exec/errors';
 import { captureNativeComposeDefinition, type NativeComposeDefinitionCapture } from '@/daemon/local/services/launch/nativeComposeImport';
 import { bindDockerServiceCommandForHost } from '@/daemon/local/services/launch/serviceCommand';
-import { composeAdapterLocalId, isListenerAdapter, listenerAdapter, type ListenerInventory } from '@happier-dev/deployment-protocol/v1/machineServiceAdapters';
+import type { ListenerInventory } from '@happier-dev/plugins-machine-services/manifest';
 
 export { isProjectNativeProcessUncertain };
 
@@ -132,8 +133,12 @@ export async function resolveProjectNativeAdapter(params: Readonly<{
     if (initialOccurrenceId !== null && !registry.isPluginOccurrenceCurrent(reference.pluginId, initialOccurrenceId)) {
         return { kind: 'refused', code: 'native_adapter_retired' };
     }
+    let machineServices: typeof import('@happier-dev/plugins-machine-services/manifest') | undefined;
     try {
         await registry.activateContributionsOnDemand([{ ...reference, family: 'projectNativeAdapters' }]);
+        if (reference.pluginId === HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 && target?.source.kind === 'bundled') {
+            machineServices = await import('@happier-dev/plugins-machine-services/manifest');
+        }
     } catch {
         if (activationFailed()) return { kind: 'refused', code: 'native_adapter_activation_failed' };
         const retired = (params.isAdmitted && !params.isAdmitted())
@@ -308,9 +313,8 @@ export async function resolveProjectNativeAdapter(params: Readonly<{
             const admittedInput: ProjectNativeServiceLifecycleInputV1 = input.machine
                 ? { ...input, machine: Object.freeze({ ...input.machine }) } : input;
             const machine = admittedInput.machine;
-            const bundledServices = target?.source.kind === 'bundled' && reference.pluginId === listenerAdapter.pluginId;
-            const listener = bundledServices && isListenerAdapter(reference);
-            const listenerInventory = bundledServices && admittedInput.machine ? admittedInput.listenerInventory : undefined;
+            const listenerServices = machineServices?.isListenerAdapter(reference) ? machineServices : undefined;
+            const listenerInventory = machineServices && admittedInput.machine ? admittedInput.listenerInventory : undefined;
             const matchesInstance = (candidate: ManagedServiceNativeInstanceV1) => retained !== null && matches(candidate.adapter) && candidate.nativeResourceId === retained.nativeResourceId;
             let production: ProjectNativeAdapterProductionV1 | undefined;
             let released = false;
@@ -327,7 +331,7 @@ export async function resolveProjectNativeAdapter(params: Readonly<{
                     production = acquired.production;
                 }
                 if (!listenerInventory) return production.invocationContext;
-                return listener ? { ...production.invocationContext, listenerInventory }
+                return listenerServices ? { ...production.invocationContext, listenerInventory }
                     : { ...production.invocationContext, correlateListeners: true };
             };
             const exactInstance = (candidate: ManagedServiceNativeInstanceV1) => {
@@ -360,11 +364,9 @@ export async function resolveProjectNativeAdapter(params: Readonly<{
                 return subscription;
             }
             return { kind: 'ready', release: async () => { released = true; await production?.release(); },
-                ...(retained && listener ? { async observe(emit, options) {
+                ...(retained && listenerServices ? { async observe(emit, options) {
                     assertAvailable(options);
-                    const { observeListener } = await import('@happier-dev/plugins-machine-services/manifest');
-                    assertAvailable(options);
-                    return observeListener(retained, emit, listenerInventory, options?.signal);
+                    return listenerServices.observeListener(retained, emit, listenerInventory, options?.signal);
                 } } : {}),
                 ...(lifecycle.composeSource && retained ? { async captureComposeDefinition(profiles: readonly string[], options?: PluginCancellationOptions) {
                     assertAvailable(options);
@@ -398,7 +400,7 @@ export async function resolveProjectNativeAdapter(params: Readonly<{
                             try { await authorized.release(); } finally { redaction.close(); }
                         },
                     };
-                    if (bundledServices && reference.localId === composeAdapterLocalId && request.kind === 'command' && options?.operationId) {
+                    if (reference.localId === machineServices?.composeAdapterLocalId && request.kind === 'command' && options?.operationId) {
                         // Only the bundled Compose adapter lends this exact Docker exec member.
                         const [verb, container] = result.launch.args ?? [];
                         if (verb === 'exec' && container) return bindDockerServiceCommandForHost(retainedLaunch, {
