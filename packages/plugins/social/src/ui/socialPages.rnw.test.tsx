@@ -487,6 +487,31 @@ describe('Social native surfaces', () => {
     expect(await page.queryByRole('button', { name: 'Post now' })).toBeUndefined();
   });
 
+  it('offers the account reconnection when the network refused the saved post for expired sign-in', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const connect = vi.fn();
+    const page = await mountNative(surface, {
+      openConnectedAccounts: connect,
+      executeAction: ({ action }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === 'account-info/list') return null;
+        if (id === SOCIAL_ACTIONS.draftsList) return { items: [] };
+        if (id === SOCIAL_ACTIONS.scheduledList) return {
+          items: [{ id: 'expired-sign-in', account: nativeAccount, scheduledAt: NOW,
+            parts: [{ text: 'Release after sign-in' }], automation: null,
+            outcome: { status: 'failed', code: 'reconnect_required' } }],
+          nextCursor: null,
+        };
+        throw new Error('Unexpected Social Posts Action');
+      },
+    });
+    await page.press(await buttonNamed(page, 'Release after sign-in'));
+    expect(await page.getByRole('button', { name: 'Post now' })).toBeDefined();
+    await page.press(await page.getByRole('button', { name: 'Reconnect' }));
+    expect(connect).toHaveBeenCalledWith(expect.objectContaining({ request: nativeAccount }));
+  });
+
   it('uses the account profile and lets a person load and answer a published comment', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const calls: Called = [];

@@ -384,7 +384,13 @@ export function QueuedPostDetail(
       </Stack>
     </>
   );
-  const reconnect = unconfirmed?.code === 'reconnect_required' ? intents.reconnect : undefined;
+  const connectionExpired = unconfirmed?.code === 'reconnect_required'
+    || (post.attention?.kind === 'failed' && post.attention.code === 'reconnect_required');
+  const reconnect = connectionExpired ? intents.reconnect : undefined;
+  const reconnectButton = reconnect ? <Button
+    title={t('plugins.social.settings.reconnect', 'Reconnect')}
+    onPress={() => reconnect(post)}
+  /> : null;
   return (
     <Stack gap="large" testID={`social.post.detail.${post.id}`}>
       {preview}
@@ -403,10 +409,7 @@ export function QueuedPostDetail(
       {!published && unconfirmed && (reconnect || unconfirmed.profileUrl || intents.reconcile) ? (
         <DetailsPaneFooter testID="social.detail.footer">
           <Row gap="small" align="center" wrap>
-          {reconnect ? <Button
-            title={t('plugins.social.settings.reconnect', 'Reconnect')}
-            onPress={() => reconnect(post)}
-          /> : null}
+          {reconnectButton}
           {unconfirmed.profileUrl ? <Button
             title={t('plugins.social.action.verify', 'Verify on profile')}
             variant="secondary"
@@ -419,6 +422,7 @@ export function QueuedPostDetail(
       ) : null}
       {!published && !unconfirmed && <DetailsPaneFooter testID="social.detail.footer">
         <Row gap="small" align="center" wrap>
+          {reconnectButton}
           {intents.saveScheduled && editable ? <Button
             title={post.attention?.kind === 'mediaMissing' ? t('plugins.social.action.relink', 'Relink file…') : t('plugins.social.action.edit', 'Edit post…')}
             variant="secondary"
