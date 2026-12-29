@@ -18595,6 +18595,8 @@ settingsSession: {
               installDaemonDetails: 'Usługa w tle utrzymuje zdalną maszynę połączoną i gotową na przyszłe sesje.',
               startFailed: 'Nie udało się rozpocząć zdalnej konfiguracji SSH.',
               continueFailed: 'Nie udało się kontynuować zdalnej konfiguracji SSH.',
+              savedHostNotUpdated: ({ host }: { host: string }) => `Tylko zapisany host SSH ${host} nie został zaktualizowany. Sprawdź go w Ustawieniach, w sekcji Hosty zdalne.`,
+              hostNotSaved: 'Tylko host SSH nie został zapisany. Możesz go dodać w Ustawieniach, w sekcji Hosty zdalne.',
           },
       },
 

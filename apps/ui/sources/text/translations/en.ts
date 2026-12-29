@@ -21170,6 +21170,8 @@ const enSetupOnboarding = {
       'The background service keeps the remote machine connected and ready for future sessions.',
     startFailed: 'Unable to start remote SSH setup.',
     continueFailed: 'Unable to continue remote SSH setup.',
+    savedHostNotUpdated: ({ host }: { host: string }) => `Only the saved SSH host ${host} wasn’t updated. Check it in Settings under Remote hosts.`,
+    hostNotSaved: 'Only the SSH host wasn’t saved. You can add it in Settings under Remote hosts.',
   },
 };
 

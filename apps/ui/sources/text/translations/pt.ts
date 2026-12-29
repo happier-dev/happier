@@ -18873,6 +18873,8 @@ settingsSession: {
               installDaemonDetails: 'O serviço em segundo plano mantém a máquina remota conectada e pronta para sessões futuras.',
               startFailed: 'Não foi possível iniciar a configuração SSH remota.',
               continueFailed: 'Não foi possível continuar a configuração SSH remota.',
+              savedHostNotUpdated: ({ host }: { host: string }) => `Só o host SSH salvo ${host} não foi atualizado. Confira-o em Configurações, em Hosts remotos.`,
+              hostNotSaved: 'Só o host SSH não foi salvo. Você pode adicioná-lo em Configurações, em Hosts remotos.',
           },
       },
 

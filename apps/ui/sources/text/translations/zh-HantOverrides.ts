@@ -15765,6 +15765,8 @@ settingsSession: {
             installDaemonDetails: '背景服務會讓遠端機器保持連線，並為之後的工作階段做好準備。',
             startFailed: '無法開始遠端 SSH 設定。',
             continueFailed: '無法繼續遠端 SSH 設定。',
+            savedHostNotUpdated: ({ host }: { host: string }) => `只有已儲存的 SSH 主機 ${host} 未能更新。請在設定的「遠端主機」中檢查。`,
+            hostNotSaved: '只有 SSH 主機未能儲存。你可以在設定的「遠端主機」中新增。',
         },
     },
 

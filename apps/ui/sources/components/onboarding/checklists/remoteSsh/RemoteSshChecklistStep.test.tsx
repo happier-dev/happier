@@ -484,6 +484,18 @@ describe('RemoteSshChecklistStep', () => {
         expect((spec?.params as any)?.ssh?.password).toBe('private-password');
 
         expect(runnerHarness.respondSpy).toHaveBeenCalledTimes(0);
+
+        // The set-up works, but the Home does not take the saved host's update.
+        const taskId = String(await runnerHarness.startSpy.mock.results[0]?.value);
+        await act(async () => {
+            runnerHarness.setSnapshot(taskId, { status: 'succeeded', currentStepId: null, latestMessage: null, awaitingInput: false, events: [],
+                result: { ok: true, data: { action: 'personalHome.create', personalHome: {
+                    canonicalServerUrl: createdSshHomeDescriptor.canonicalServerUrl, descriptor: createdSshHomeDescriptor } } } } as any);
+        });
+        await vi.waitFor(() => expect(screen.findByTestId('remote-ssh-step-complete-checklist')).toBeTruthy());
+        expect(screen.findHostByTestId('remote-ssh-step-saved-host-notice')).toBeTruthy();
+        expect(screen.getTextContent()).toContain('Prod box');
+        expect(requirePrimary().disabled).toBe(false);
     });
 
     it('prefills the inline SSH form from a configured-host suggestion without selecting a saved host', async () => {
@@ -731,6 +743,7 @@ describe('RemoteSshChecklistStep', () => {
             }),
         ]);
         expect(screen.getTextContent()).not.toContain('127.0.0.1');
+        expect(screen.findHostByTestId('remote-ssh-step-saved-host-notice')).toBeNull();
         const run = completed[0]?.runWithRelayAccessTarget;
         expect(run).toBeTypeOf('function');
         const target = run!((target) => Promise.resolve(target));

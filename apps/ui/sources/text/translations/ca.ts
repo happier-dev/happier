@@ -17774,6 +17774,8 @@ settingsSession: {
             installDaemonDetails: 'El servei en segon pla manté la màquina remota connectada i preparada per a futures sessions.',
             startFailed: 'No s’ha pogut iniciar la configuració SSH remota.',
             continueFailed: 'No s’ha pogut continuar la configuració SSH remota.',
+            savedHostNotUpdated: ({ host }: { host: string }) => `Només l’amfitrió SSH desat ${host} no s’ha actualitzat. Revisa’l a Configuració, a Amfitrions remots.`,
+            hostNotSaved: 'Només l’amfitrió SSH no s’ha desat. El pots afegir a Configuració, a Amfitrions remots.',
         },
     },
 

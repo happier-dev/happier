@@ -18954,6 +18954,8 @@ settingsSession: {
             installDaemonDetails: 'Der Hintergrunddienst hält den Remote-Rechner verbunden und bereit für künftige Sessions.',
             startFailed: 'Die Remote-SSH-Einrichtung ließ sich nicht starten.',
             continueFailed: 'Die Remote-SSH-Einrichtung ließ sich nicht fortsetzen.',
+            savedHostNotUpdated: ({ host }: { host: string }) => `Nur der gespeicherte SSH-Host ${host} wurde nicht aktualisiert. Prüfe ihn in den Einstellungen unter Remote-Hosts.`,
+            hostNotSaved: 'Nur der SSH-Host wurde nicht gespeichert. Du kannst ihn in den Einstellungen unter Remote-Hosts hinzufügen.',
         },
     },
 

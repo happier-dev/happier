@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { resolveHomeAdmissionFailureCopy } from '@/components/navigation/connectionStatus/homeAdmissionFailureCopy';
+import { SavedSshHostNotice } from '@/components/onboarding/checklists/remoteSsh/SavedSshHostNotice';
 import { resolveHomeDisplayLabel, resolveHomeNameOrHost } from '@/components/settings/server/homeDisplayName';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -93,7 +94,7 @@ export function ConnectedHomeActionFailure(props: Readonly<{ failure: ConnectedH
 }
 
 /** Shown when a Home joined an already usable set, so changing the device's focus is explicit. */
-export function ConnectedHomePane(props: ConnectedHomeActionsInput) {
+export function ConnectedHomePane(props: ConnectedHomeActionsInput & Readonly<{ savedHostNotice?: string | null }>) {
     const { home, opening, failure, open, showAll } = useConnectedHomeActions(props);
     return <View testID="add-home.connected" style={styles.body}>
         <Text accessibilityRole="header">{failure?.title ?? t('homeAdd.connectedToHome', { home })}</Text>
@@ -103,6 +104,7 @@ export function ConnectedHomePane(props: ConnectedHomeActionsInput) {
             {props.onShowAllHomes ? <RoundButton testID="add-home.show-all-homes" size="small" display="secondary"
                 title={t('homeAdd.showAllHomes')} disabled={opening} onPress={() => { void showAll(); }} /> : null}
         </View>
+        <SavedSshHostNotice testID="add-home.saved-host-notice" notice={props.savedHostNotice} />
         <ConnectedHomeActionFailure failure={failure} />
     </View>;
 }

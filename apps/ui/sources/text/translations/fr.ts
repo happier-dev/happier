@@ -18644,6 +18644,8 @@ settingsSession: {
         installDaemonDetails: 'Le service en arrière-plan garde la machine distante connectée et prête pour les prochaines sessions.',
         startFailed: 'Impossible de démarrer la configuration SSH distante.',
         continueFailed: 'Impossible de poursuivre la configuration SSH distante.',
+        savedHostNotUpdated: ({ host }: { host: string }) => `Seul l’hôte SSH enregistré ${host} n’a pas été mis à jour. Vérifie-le dans les réglages, sous Hôtes distants.`,
+        hostNotSaved: 'Seul l’hôte SSH n’a pas été enregistré. Tu peux l’ajouter dans les réglages, sous Hôtes distants.',
     },
       },
 

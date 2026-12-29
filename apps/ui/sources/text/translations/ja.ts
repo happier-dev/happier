@@ -19055,6 +19055,8 @@ settingsSession: {
               installDaemonDetails: 'バックグラウンドサービスはリモートマシンを接続状態に保ち、今後のセッションに備えます。',
               startFailed: 'リモートSSHのセットアップを開始できませんでした。',
               continueFailed: 'リモートSSHのセットアップを続行できませんでした。',
+              savedHostNotUpdated: ({ host }: { host: string }) => `保存済み SSH ホスト ${host} だけは更新できませんでした。設定の「リモートホスト」で確認してください。`,
+              hostNotSaved: 'SSH ホストだけは保存できませんでした。設定の「リモートホスト」から追加できます。',
           },
       },
 

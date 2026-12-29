@@ -155,6 +155,8 @@ export type RemoteSshCompletion = Readonly<{
     machineId: string | null;
     /** The Home it made, saved on this device. */
     home: ServerProfile | null;
+    /** Why its saved SSH host is not as asked for, when it is not: the host that shows the result says it there. */
+    savedHostNotice: string | null;
     relayAccessTarget: RelayAccessTaskTarget | null;
     relayAccessRemoteHost?: RelayAccessControlOptions['remoteHost'];
     runWithRelayAccessTarget?: <T>(run: (target: RelayAccessTaskTarget, startSpec?: (spec: SystemTaskSpec) => Promise<string>, admittedUpstreamUrl?: string | null) => Promise<T>) => Promise<T>;
@@ -507,17 +509,19 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
             }) }));
             persistence.then(
                 ({ home, result }) => {
-                    if (!result.ok && remoteHostsManagementEnabled && (currentRun?.saveHost || currentRun?.host)) {
-                        setStartErrorMessage(t('errors.operationFailed'));
-                    }
+                    // Signed out there is no Account to keep a host in, so nothing failed.
+                    const savedHostNotice = result.ok || !remoteHostsManagementEnabled || !currentRun?.scope ? null
+                        : currentRun.host ? t('setupOnboarding.remoteSshChecklist.savedHostNotUpdated', { host: currentRun.host.name })
+                            : currentRun.saveHost ? t('setupOnboarding.remoteSshChecklist.hostNotSaved') : null;
+                    setStartErrorMessage(savedHostNotice);
                     setPhase('complete');
                     if (result.ok && result.localOverrides !== 'retired' && currentRun?.scope) {
                         setDraft(current => ({ ...current, password: '' }));
                         setPrivateKeyMaterialDraft('');
-                        props.onCompleted?.({ ...completion, home, runWithRelayAccessTarget: undefined,
+                        props.onCompleted?.({ ...completion, home, savedHostNotice, runWithRelayAccessTarget: undefined,
                             relayAccessRemoteHost: { scope: currentRun.scope, hostId: result.hostId, expectedRevision: result.revision } });
                     } else {
-                        props.onCompleted?.({ ...completion, home });
+                        props.onCompleted?.({ ...completion, home, savedHostNotice });
                     }
                 },
                 (error: unknown) => {
@@ -822,6 +826,7 @@ export const RemoteSshChecklistStep = React.memo(function RemoteSshChecklistStep
                 copy={copy}
                 planItems={planItems}
                 selectedIds={checklist.selectedIds}
+                savedHostNotice={startErrorMessage}
                 showHeading={showHeading}
             />
         );

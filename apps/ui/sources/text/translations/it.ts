@@ -19150,6 +19150,8 @@ settingsSession: {
         installDaemonDetails: 'Il servizio in background mantiene la macchina remota connessa e pronta per sessioni future.',
         startFailed: 'Impossibile avviare la configurazione SSH remota.',
         continueFailed: 'Impossibile continuare la configurazione SSH remota.',
+        savedHostNotUpdated: ({ host }: { host: string }) => `Solo l’host SSH salvato ${host} non è stato aggiornato. Controllalo nelle Impostazioni, in Host remoti.`,
+        hostNotSaved: 'Solo l’host SSH non è stato salvato. Puoi aggiungerlo nelle Impostazioni, in Host remoti.',
     },
       },
 

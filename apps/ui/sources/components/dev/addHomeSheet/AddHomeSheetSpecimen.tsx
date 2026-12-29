@@ -13,8 +13,9 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Modal } from '@/modal';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import type { ServerProfile } from '@/sync/domains/server/serverProfiles';
+import { t } from '@/text';
 
-type SpecimenState = 'result' | 'thisComputer';
+type SpecimenState = 'result' | 'savedHost' | 'thisComputer';
 
 // The lab's Home (coherence-map-r2 `home-done`): a server Home set up over SSH, connected but not switched to.
 const READY_HOME: ServerProfile = {
@@ -31,11 +32,11 @@ const noop = () => {};
 /**
  * The Add a Home sheet in states a browser cannot reach on its own: the result for a Home this device did not switch
  * to, and the desktop app's "On this computer" row. The real sheet, flow, panes and chrome with fixture data.
- * `?state=result|thisComputer`.
+ * `savedHost` is that result after an SSH set-up whose saved host could not be updated. `?state=result|savedHost|thisComputer`.
  */
 export default function AddHomeSheetSpecimen() {
     const { state } = useLocalSearchParams<{ state?: string }>();
-    const shown: SpecimenState = state === 'thisComputer' ? 'thisComputer' : 'result';
+    const shown: SpecimenState = state === 'thisComputer' || state === 'savedHost' ? state : 'result';
     const open = React.useCallback(() => {
         Modal.show({ component: SpecimenSheet, props: { state: shown }, chrome: createAddHomeSheetChrome(), webPlacement: 'top' });
     }, [shown]);
@@ -48,13 +49,14 @@ function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ state: Speci
     const service = useJourneyAccountService();
     const flow = useAddHomeFlow({ serviceStatus: service.entry.status, serviceHostsHome: false, canSetUpServerHome: true, initialPath: 'server_home' });
     const slots = useAddHomeSheetSlots();
-    const shownFlow = props.state === 'result' ? { ...flow, completion: { kind: 'connected' as const, profile: READY_HOME } } : flow;
+    const shownFlow = props.state !== 'thisComputer' ? { ...flow, completion: { kind: 'connected' as const, profile: READY_HOME } } : flow;
     if (!props.setChrome) return null;
     return (
         <HomeAddFlowSheet
             testID="add-home-sheet"
             flow={shownFlow}
-            slots={slots}
+            slots={props.state === 'savedHost' ? { ...slots,
+                savedHostNotice: t('setupOnboarding.remoteSshChecklist.savedHostNotUpdated', { host: 'vps-ams' }) } : slots}
             places={PLACES}
             presentPath={(path, size) => pathPresentation(service, path, theme.colors.text.primary, size)}
             pane={<ServerHomePane testID="add-home-sheet.serverHome" onHomeReady={noop} where={slots.place}

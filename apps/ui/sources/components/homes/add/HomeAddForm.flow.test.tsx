@@ -303,7 +303,7 @@ describe('Add a Home as a flow sheet', () => {
   });
 
   async function renderResult(profile: Readonly<{ id: string; name: string; serverUrl: string }> & Readonly<Record<string, unknown>>,
-    overrides: Partial<Pick<ReturnType<typeof import('./useAddHomeFlow').useAddHomeFlow>, 'openConnectedHome'>> = {}) {
+    overrides: Partial<Pick<ReturnType<typeof import('./useAddHomeFlow').useAddHomeFlow>, 'openConnectedHome'>> = {}, savedHostNotice: string | null = null) {
     const { HomeAddFlowSheet, useAddHomeSheetSlots } = await import('./HomeAddFlowSheet');
     const { useAddHomeFlow } = await import('./useAddHomeFlow');
     const saved = { ...profile, createdAt: 0, updatedAt: 0, lastUsedAt: 0 };
@@ -313,7 +313,7 @@ describe('Add a Home as a flow sheet', () => {
       const slots = useAddHomeSheetSlots();
       return (
         <HomeAddFlowSheet testID="add-home-sheet" flow={{ ...flow, ...overrides, completion: { kind: 'connected', profile: saved } }}
-          slots={slots} places={[]} presentPath={() => ({ glyph: null, title: '', subtitle: '' })}
+          slots={{ ...slots, savedHostNotice }} places={[]} presentPath={() => ({ glyph: null, title: '', subtitle: '' })}
           pane={null} notice={null} setChrome={props.setChrome} onClose={vi.fn()} />
       );
     }
@@ -333,6 +333,18 @@ describe('Add a Home as a flow sheet', () => {
     expect(screen.findAllByTestId('add-home.address:copy').length).toBeGreaterThan(0);
     const showAll = screen.findAllByTestId('add-home.show-all-homes').find((node) => typeof node.props.title === 'string');
     expect(showAll?.props).toMatchObject({ title: 'Show all Homes', display: 'secondary' });
+    await screen.unmount();
+  });
+
+  it('says on the result what an SSH set-up could not do to its saved host, and nothing otherwise', async () => {
+    const profile = { id: 'ssh-home', name: 'vps-ams', serverUrl: 'https://vps-ams.example.test:53443' };
+    const plain = await renderResult(profile);
+    expect(plain.screen.findHostByTestId('add-home.saved-host-notice')).toBeNull();
+    await plain.screen.unmount();
+    const { screen, chrome } = await renderResult(profile, {}, 'Prod box was not updated');
+    expect(chrome).toMatchObject({ screenKey: 'result', title: 'vps-ams is ready' });
+    expect(screen.findHostByTestId('add-home.saved-host-notice')).not.toBeNull();
+    expect(screen.getTextContent()).toContain('Prod box was not updated');
     await screen.unmount();
   });
 

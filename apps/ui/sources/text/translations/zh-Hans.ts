@@ -18439,6 +18439,8 @@ settingsSession: {
               installDaemonDetails: '后台服务会让远程机器保持连接，并为后续会话随时就绪。',
               startFailed: '无法开始远程 SSH 设置。',
               continueFailed: '无法继续远程 SSH 设置。',
+              savedHostNotUpdated: ({ host }: { host: string }) => `只有已保存的 SSH 主机 ${host} 未能更新。请在设置的“远程主机”中检查。`,
+              hostNotSaved: '只有 SSH 主机未能保存。你可以在设置的“远程主机”中添加。',
           },
       },
 

@@ -173,11 +173,16 @@ export function HomeAddForm(props: Readonly<{
     }, [completeConnection, flow, onClose, setSignedInWith]);
 
     const { onHomeConnected } = props;
+    const { setSavedHostNotice } = slots;
     const homeConnected = React.useCallback(async (home: ServerProfile, address?: string) => {
+        setSavedHostNotice(null);
         onHomeConnected?.(home);
         completeConnection(await flow.homeConnected(home, address));
-    }, [completeConnection, flow, onHomeConnected]);
-    const homeMade = React.useCallback((home: ServerProfile) => { void homeConnected(home); }, [homeConnected]);
+    }, [completeConnection, flow, onHomeConnected, setSavedHostNotice]);
+    const homeMade = React.useCallback<React.ComponentProps<typeof ServerHomePane>['onHomeReady']>((home, completion) => {
+        void homeConnected(home);
+        setSavedHostNotice(completion.savedHostNotice);
+    }, [homeConnected, setSavedHostNotice]);
 
     if (homePolicy.disabled) {
         return <View testID={props.testID} style={props.layout === 'sheet' ? styles.sheet : styles.page}>
@@ -191,6 +196,7 @@ export function HomeAddForm(props: Readonly<{
         pane = (
             <ConnectedHomePane
                 profile={flow.completion.profile}
+                savedHostNotice={slots.savedHostNotice}
                 onOpen={() => flow.openConnectedHome(flow.completion!.profile)}
                 onOpened={onFocusedHome ?? onClose}
                 onShowAllHomes={async () => {
