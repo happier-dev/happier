@@ -62,6 +62,7 @@ import {
     renewManagedSep3415WebhooksOnMachineOnline,
     renewSep3415WebhookSubscriptionOverHttpV1,
     setupSep3415WebhookSubscriptionV1,
+    publishLapsedSep3415WebhookGrantsV1,
     sweepSep3415WebhookSubscriptionRenewalsV1,
 } from "./sep3415WebhookIngress";
 
@@ -2521,6 +2522,35 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             }
         } finally {
             vi.useRealTimers();
+        }
+    });
+
+    it("tells the other Accounts about their ended grants when one can't be told", async () => {
+        const fixtures = [await seedOfflineAutomationTriggerFixture(), await seedOfflineAutomationTriggerFixture()]
+            .sort((left, right) => left.account.id < right.account.id ? -1 : 1);
+        const now = Date.now();
+        const expiry = now + 5_000;
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(now);
+        const told = vi.spyOn(eventRouter, "emitUpdate");
+        const transaction = db.$transaction;
+        try {
+            for (const fixture of fixtures) await setupShortGrant(fixture, new Date(expiry), { machine: true });
+            vi.setSystemTime(expiry);
+            told.mockClear();
+            // The database refuses the first Account's write.
+            Reflect.set(db, "$transaction", async () => {
+                Reflect.set(db, "$transaction", transaction);
+                throw new Error("database busy");
+            });
+            await expect(publishLapsedSep3415WebhookGrantsV1(new Date(now), new Date(expiry))).rejects.toThrow("database busy");
+            expect(told.mock.calls.filter(([update]) => update.payload.body.t === "automation-source-status-updated")
+                .map(([update]) => update.userId)).toEqual([fixtures[1]!.account.id]);
+        } finally {
+            Reflect.set(db, "$transaction", transaction);
+            told.mockRestore();
+            vi.useRealTimers();
+            for (const fixture of fixtures) await db.automation.update({ where: { id: fixture.automation.id }, data: { enabled: false } });
         }
     });
 

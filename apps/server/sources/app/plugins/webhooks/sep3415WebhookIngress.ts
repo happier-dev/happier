@@ -900,9 +900,12 @@ export async function setupSep3415WebhookSubscriptionV1(params: Readonly<{
 
 /** A grant that runs out changes what its trigger shows without any write, so tell the open pages. */
 export async function publishLapsedSep3415WebhookGrantsV1(from: Date, now: Date): Promise<void> {
+    const failures: unknown[] = [];
     for (const accountId of await readSep3415LapsedGrantAccounts(from, now)) {
-        await inTx(async tx => await publishAutomationSourceStatusChangeTx(tx, accountId));
+        // One Account that can't be told keeps the news from nobody else.
+        await inTx(async tx => await publishAutomationSourceStatusChangeTx(tx, accountId)).catch(error => { failures.push(error); });
     }
+    if (failures.length > 0) throw failures[0];
 }
 
 /**
