@@ -298,10 +298,10 @@ export function createDirectTransferImportSessionManager(params?: Readonly<{
           try {
             await native.abortImportTransferSession({ uploadId });
             active.settle({ success: false, error: 'Prepared import transfer expired', errorCode: 'indeterminate' });
-            untrackActiveImportSession(uploadId);
-          } catch (error) {
+          } catch {
             active.settle({ success: false, error: 'Native import cleanup could not be confirmed', errorCode: 'indeterminate' });
           }
+          untrackActiveImportSession(uploadId);
         })();
         continue;
       }

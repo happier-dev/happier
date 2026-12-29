@@ -5,13 +5,13 @@ import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { createFiniteUploadSender } from '@happier-dev/transfers/node';
 import { FilesystemUploadOutputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 
 import { createNativeFilesystemMemberFixture } from './filesystemMemberReceiver.testkit';
 
-it.skipIf(process.platform !== 'linux')('settles an accepted native upload on confirmed worker exit', async () => {
+it.skipIf(process.platform !== 'linux').each(['worker exit', 'expiry'] as const)('settles an accepted native upload after channel loss on %s', async trigger => {
     const fixture = await createNativeFilesystemMemberFixture();
-    const { buildDirectTransferImportSessionEndpointPath } = await import('@/machines/transfer/directPeerTransport');
+    const { buildDirectTransferImportSessionEndpointPath, startDirectPeerTransferServer } = await import('@/machines/transfer/directPeerTransport');
     const { createDirectTransferServerLifecycle } = await import('@/machines/transfer/directTransferServerLifecycle');
     const { createPreparedFilesystemTransferActionExecutor } = await import('@/machines/transfer/createPreparedFilesystemTransferActionExecutor');
     const { createFilesystemEffectTransferAdapter } = await import('@/rpc/handlers/fileSystem/filesystemEffectChannel');
@@ -27,7 +27,19 @@ it.skipIf(process.platform !== 'linux')('settles an accepted native upload on co
         signal: new AbortController().signal,
     });
     const nativeFilesystem = createFilesystemEffectTransferAdapter(channel);
-    const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
+    const idleStopMs = 20;
+    if (trigger === 'expiry') vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    let readNextExpiry: (() => number | null) | undefined;
+    const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'],
+        ...(trigger === 'expiry' ? {
+            idleStopMs,
+            now: () => Date.now(),
+            startServer: async options => {
+                const server = await startDirectPeerTransferServer(options);
+                readNextExpiry = server.getNextImportSessionExpiryAt;
+                return server;
+            },
+        } : {}) });
     try {
         const execute = createPreparedFilesystemTransferActionExecutor({ lifecycle, workingDirectory: rootPath,
             accessPolicy: { kind: 'restrictedRoots', roots: [rootPath] } });
@@ -55,22 +67,45 @@ it.skipIf(process.platform !== 'linux')('settles an accepted native upload on co
         await expect(readFile(stagedPath)).resolves.toEqual(bytes);
         const [child] = fixture.children;
         if (!child?.stdout) throw new Error('Expected a supervised native worker');
-        const lostChannel = once(child.stdout, 'close');
-        child.stdout.destroy();
-        await lostChannel;
+        if (trigger === 'expiry') {
+            const lostChannel = once(child.stdout, 'end');
+            child.stdout.push(null);
+            await lostChannel;
+        } else {
+            const lostChannel = once(child.stdout, 'close');
+            child.stdout.destroy();
+            await lostChannel;
+        }
         expect(child.exitCode).toBeNull();
         expect((await lifecycle.activity.read()).items.map(item => item.ownerRef)).toContain(uploadId);
         await expect(Promise.race([result, setImmediate('still waiting')])).resolves.toBe('still waiting');
 
-        const exited = once(child, 'close');
-        child.kill('SIGKILL');
-        await exited;
-        await expect(result).resolves.toMatchObject({
+        if (trigger === 'expiry') {
+            expect(lifecycle.getState().status).toBe('running');
+            const expiresAt = readNextExpiry?.();
+            if (expiresAt == null) throw new Error('Expected the listener to own the native upload deadline');
+            await vi.advanceTimersByTimeAsync(expiresAt - Date.now());
+            expect(readNextExpiry?.(), 'the listener consumed the upload deadline').toBeNull();
+            expect(child.exitCode).toBeNull();
+            expect(child.signalCode).toBeNull();
+        } else {
+            const exited = once(child, 'close');
+            child.kill('SIGKILL');
+            await exited;
+        }
+        const settled = trigger === 'expiry' ? Promise.race([result, setImmediate('still waiting')]) : result;
+        await expect(settled).resolves.toMatchObject({
             success: false, status: 'unknown', errorCode: 'indeterminate',
         });
         expect((await lifecycle.activity.read()).items).toEqual([]);
+        if (trigger === 'expiry') {
+            await vi.advanceTimersByTimeAsync(idleStopMs);
+            expect(lifecycle.getState().status).toBe('stopped');
+        }
         await expect(readFile(join(rootPath, 'received.dat'))).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
-        await Promise.allSettled([lifecycle.stop(), channel.dispose()]);
+        const stopping = lifecycle.stop();
+        if (trigger === 'expiry') vi.useRealTimers();
+        await Promise.allSettled([stopping, channel.dispose()]);
     }
 }, 120_000);
