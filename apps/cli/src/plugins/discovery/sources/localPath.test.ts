@@ -81,6 +81,24 @@ describe('resolveLocalPathPluginSource', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it.each([
+    { raw: undefined, omitted: 0, count: 0 },
+    { raw: '{', omitted: 1, count: 0 },
+    { raw: JSON.stringify({ mcpServers: { tool: { type: 'http', url: 'https://example.com/mcp' } } }), omitted: 0, count: 1 },
+  ])('reports $omitted omitted MCP config entries and imports $count servers from a vendor source', async ({ raw, omitted, count }) => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-vendor-default-mcp-'));
+    try {
+      await mkdir(join(root, '.claude-plugin'));
+      await writeFile(join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'vendor-mcp' }));
+      if (raw !== undefined) await writeFile(join(root, '.mcp.json'), raw);
+      expect(await resolveLocalPathPluginSource({ locator: root })).toMatchObject({
+        ok: true, vendorContent: { contentCounts: { mcpServers: count }, notImported: { mcpServers: omitted } },
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('validates portable manifest metadata and reports an incompatible MCP file independently', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-portable-plugin-'));
     try {

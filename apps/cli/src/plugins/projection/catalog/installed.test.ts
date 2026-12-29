@@ -300,6 +300,35 @@ describe('pluginCatalog', () => {
     }
   });
 
+  it.each([true, false])('keeps the manifest diagnostic for a local source (dry run: %s)', async (dryRun) => {
+    const home = await createTempDir('happier-plugin-install-diagnostic-');
+    const source = join(home, 'source');
+    const manifestDir = join(source, '.happier-plugin');
+    const manifestPath = join(manifestDir, 'plugin.json');
+    const install = () => installPluginFromLocator({
+      locator: source, happyHomeDir: home, skipIfInstalled: false, dryRun,
+    });
+    try {
+      await mkdir(manifestDir, { recursive: true });
+      await writeFile(manifestPath, JSON.stringify(createPluginManifestV2Fixture({
+        id: 'acme.requires-newer-cli', engines: { happier: '>=99.0.0' },
+      })));
+      expect(await install()).toMatchObject({
+        ok: false, diagnostics: [{ code: 'plugin_manifest_engine_incompatible' }],
+      });
+      await writeFile(manifestPath, '{');
+      expect(await install()).toMatchObject({
+        ok: false, diagnostics: [{ code: 'plugin_manifest_invalid' }],
+      });
+      await rm(manifestPath);
+      expect(await install()).toMatchObject({
+        ok: false, diagnostics: [{ code: 'plugin_manifest_missing' }],
+      });
+    } finally {
+      await removeTempDir(home);
+    }
+  });
+
   it('does not silently trust arbitrary local dev installs outside the workspace', async () => {
     const home = await createTempDir('happier-plugin-catalog-dev-');
     const workspaceRoot = await createTempDir('happier-plugin-dev-workspace-');

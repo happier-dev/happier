@@ -3,6 +3,7 @@ import { basename, join, resolve } from 'node:path';
 
 import type { PluginSourceSpecV1 } from '@happier-dev/protocol';
 import type { CanonicalPluginManifest } from '@/plugins/manifest/types';
+import type { PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnostics/types';
 import type { StagedNpmCompatiblePluginArchive } from '@/plugins/distribution/archive';
 import { PLUGIN_MANIFEST_RELATIVE_PATH } from '@/plugins/store/pathLayout';
 import { canonicalizeRemotePluginArchiveUrl, isRemotePluginArchiveLocator } from './archiveUrl';
@@ -26,6 +27,7 @@ export type InspectPluginSourceResult =
       ok: false;
       errorCode: 'plugin_source_invalid' | 'plugin_install_failed' | 'plugin_install_conflict' | 'plugin_already_installed' | 'plugin_install_trust_required';
       errorMessage: string;
+      diagnostics?: readonly PluginCompatibilityDiagnostic[];
     }>;
 
 export function inferPluginSourceInspectionKind(locator: string): PluginSourceInspectionKind {
@@ -100,6 +102,7 @@ export async function inspectPluginSource(params: Readonly<{
           ok: false,
           errorCode: 'plugin_source_invalid',
           errorMessage: resolvedSource.diagnostics.map((diagnostic) => diagnostic.message).join('\n') || 'Invalid plugin source',
+          diagnostics: resolvedSource.diagnostics,
         };
       }
 

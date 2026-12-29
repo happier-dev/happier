@@ -569,7 +569,7 @@ export async function installPluginFromLocator(params: Readonly<{
   if (!installResult.ok) {
     return {
       ok: false,
-      diagnostics: [
+      diagnostics: installResult.diagnostics ?? [
         {
           code: mapInstallPluginErrorCodeToDiagnosticCode(installResult.errorCode),
           message: installResult.errorMessage,

@@ -287,7 +287,10 @@ export async function projectVendorPluginContent(root: string, identity: string)
     mcpFile = undefined;
   }
   const entries = { ...fields(mcpFile?.mcpServers ?? (portable ? undefined : mcpFile)), ...fields(nativeMcp) };
-  if (nativeMcp !== undefined && !fields(nativeMcp) && (!extraMcpPath || !mcpFile)) notImported.mcpServers++;
+  const malformedDefaultNativeMcp = !portable && !extraMcpPath && rawMcp !== undefined && !mcpFile;
+  if (malformedDefaultNativeMcp || (nativeMcp !== undefined && !fields(nativeMcp) && (!extraMcpPath || !mcpFile))) {
+    notImported.mcpServers++;
+  }
   for (const [name, raw] of Object.entries(entries)) {
     const entry = fields(raw);
     const id = localId(name);
