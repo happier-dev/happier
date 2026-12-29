@@ -100,7 +100,7 @@ function plan(state: HomeState): AccountPlanResponseV1 {
   const plusLimits = { ...BASE_LIMITS, managedServers: 0, includedManagedServers: 0, includedServerMonitors: 5, serverMonitors: 5 };
   const enrolledMachines = state === 'proChecksFullEnrolled' ? [{ machineId: observer.id, canControlPower: false }] : [];
   return {
-    plan: state === 'yearly' ? { id: 'alternate', name: 'Alternate', via: 'account', source: 'polar', interval: 'year',
+    plan: state === 'yearly' ? { id: 'alternate', name: 'Alternate', via: 'account', source: 'polar', subscriptionId: 'sub-alternate', interval: 'year',
       endsAt: null, renews: true, graceEndsAt: null, overdue: false } : active ? { id: 'always-on', name: 'Pro', via: 'account', source: 'polar', endsAt: null, renews: true,
       graceEndsAt: null, overdue: false } : plus ? { id: 'plus', name: 'Plus', via: 'account', source: 'polar', interval: 'month',
       endsAt: null, renews: true, graceEndsAt: null, overdue: false } : null,
@@ -1116,7 +1116,9 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
       expect(view.events).toEqual([]);
 
       await view.screen.pressByTestIdAsync('plan-upgrade-confirm');
-      await vi.waitFor(() => expect(view.events).toEqual(['plan:{"offerId":"always-on"}']));
+      await vi.waitFor(() => expect(view.events).toEqual([`plan:${JSON.stringify({ offerId: 'always-on', reviewedSource: {
+        subscriptionId: 'sub-alternate', planId: 'alternate', interval: 'year', endsAt: null, renews: true,
+      } })}`]));
       expect(view.placements).toEqual([]);
     } finally {
       await act(async () => Modal.hideAll());
