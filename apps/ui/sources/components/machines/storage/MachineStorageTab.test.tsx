@@ -764,6 +764,24 @@ describe('MachineStorageTab', () => {
             expect(modal.current!.spies.confirm).not.toHaveBeenCalled();
         });
 
+        it('can turn cleanup off after the last log has gone to Trash', async () => {
+            const writes: unknown[] = [];
+            const { screen } = await mountLogs({
+                sources: [{ source: pi, label: 'Pi', ...files, ...allowed, olderThanDays: 90, count: 0, sizeBytes: 0 }],
+                rows: [],
+                answer: rpc => {
+                    if (rpc.method !== LOCAL_HISTORY_ACTION.setCleanup) return undefined;
+                    writes.push(rpc.payload);
+                    return { olderThanDays: null, applied: null };
+                },
+            });
+            await seen(() => expect(screen.findByTestId(`${cleanupId}.trigger`)).not.toBeNull());
+            await screen.pressByTestIdAsync(`${cleanupId}.trigger`);
+            await seen(() => expect(screen.findByTestId(`${cleanupId}:off`)).not.toBeNull());
+            await screen.pressByTestIdAsync(`${cleanupId}:off`);
+            await seen(() => expect(writes).toMatchObject([{ agentId: 'pi', olderThanDays: null, expectedCurrentDays: 90 }]));
+        });
+
         it('shows the page as before on a computer that refuses the cleanup question', async () => {
             const { screen, calls } = await mountLogs({
                 sources: [{ source: pi, label: 'Pi', ...files }],

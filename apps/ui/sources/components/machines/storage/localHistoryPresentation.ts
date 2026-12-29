@@ -15,7 +15,7 @@ export function localHistorySourceKey(source: LocalHistorySourceStatus['source']
 
 /** The sources worth a row: those with sessions or a period to set. Two stores of one Agent carry their own names. */
 export function presentLocalHistorySources(sources: readonly LocalHistorySourceStatus[]): readonly LocalHistorySourceStatus[] {
-    const shown = sources.filter(row => row.count !== 0 || row.retention || row.unavailableCode);
+    const shown = sources.filter(row => row.count !== 0 || row.olderThanDays !== null || row.retention || row.unavailableCode);
     const kindOf = (row: LocalHistorySourceStatus) => row.source.sourceKey.split(':', 1)[0];
     return shown.map(row => {
         const siblings = shown.filter(other => other.source.agentId === row.source.agentId);
