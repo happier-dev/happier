@@ -254,10 +254,17 @@ export const DesignRepoReadResultSchema = z.strictObject({
     media: DesignRepoActionMediaSchema.optional(),
     assetMimes: z.record(designId, DesignRepoManifestSchema.shape.assets.valueType.shape.mime).optional(),
 });
+export const DesignReadRenderTargetSchema = z.strictObject({ frameId: designId });
+export const DesignRepoRenderTargetSchema = DesignReadRenderTargetSchema.extend({
+    ref: DesignRepoRefSchema, repoSaveBasis: DesignRepoSaveBasisSchema,
+    frameRevision: z.number().int().positive(), viewportId: designId, modeId: designId,
+});
+
 export const DesignRepoWorkReadResultSchema = DesignRepoReadResultSchema.extend({
     header: z.strictObject({ title: z.string(), kind: DesignWorkV1Schema.shape.kind }),
     breakpoints: z.array(z.number().positive()),
     breakpointProjection: DesignBreakpointProjectionSchema.optional(),
+    renderTarget: DesignRepoRenderTargetSchema.optional(),
 });
 export const DesignRepoSaveResultSchema = z.strictObject({
     repoSaveBasis: DesignRepoSaveBasisSchema,

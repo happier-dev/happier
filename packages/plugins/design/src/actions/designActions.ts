@@ -19,7 +19,7 @@ import {
     DesignRepoAssetDemandSchema, DesignRepoCheckoutAddressSchema, DesignRepoListResultSchema,
     DesignRepoFrameEditResultSchema, DesignRepoPagesResultSchema, designWorkPages,
     DesignRepoMarkupConfirmationSchema, DesignRepoReadResultSchema, DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema,
-    DesignRepoBulkCreatedSchema, DesignRepoWorkReadResultSchema, type DesignBulkOutputRow,
+    DesignReadRenderTargetSchema, DesignRepoBulkCreatedSchema, DesignRepoWorkReadResultSchema, type DesignBulkOutputRow,
     type DesignRepoMarkupConfirmation, type DesignRepoRef, type DesignRepoSaveBasis,
 } from './designRepoContracts.js';
 import { DesignPreferencesSchema, readOpenedDesignBaseWidths, readOpenedDesignBreakpoints, type OpenedDesignBreakpointBasis } from './designWorkBreakpoints.js';
@@ -68,7 +68,6 @@ export const designWorkMutation = { ref, expectedRevision: revision.optional(), 
     confirmUnsupportedMarkup: DesignRepoMarkupConfirmationSchema.optional() };
 const mutation = designWorkMutation;
 const frameAddress = { ref, frameId: designId };
-const readRenderTarget = z.strictObject({ frameId: designId });
 export const designCodeFrameAddress = { ...frameAddress, revision: z.optional(revision), repoSaveBasis: designRepoSaveBasis.optional(),
     viewportId: z.optional(designId), modeId: z.optional(designId), nodeId: z.optional(designId) };
 const frameMutation = { ...mutation, frameId: designId, expectedFrameRevision: positive };
@@ -740,7 +739,7 @@ export const designActions = {
             ref, revision: revision.optional(), includeAssets: DesignRepoAssetDemandSchema.optional(),
             assetChunk: DesignRepoAssetChunkRequestSchema.optional(),
             assetTransferClose: z.string().optional(),
-            renderTarget: readRenderTarget.optional(),
+            renderTarget: DesignReadRenderTargetSchema.optional(),
         }), false, async (input, context): Promise<JsonValue> => {
             if (input.assetTransferClose) {
                 if (input.ref.kind !== 'repo') fail('design_invalid_edit', 'Asset transfer is only supported for repository Works.');
@@ -759,6 +758,7 @@ export const designActions = {
                 const { breakpoints, alwaysIncludePersonalBreakpoints } = await preferences;
                 const result = await executeRepoAction(context, ids.repoRead, input.ref.machineId, {
                     ref: input.ref, includeAssets: input.includeAssets ?? false,
+                    ...(input.renderTarget ? { renderTarget: input.renderTarget } : {}),
                     workReadPreferences: {
                         ...(breakpoints ? { breakpoints } : {}),
                         ...(alwaysIncludePersonalBreakpoints ? { alwaysIncludePersonalBreakpoints } : {}),

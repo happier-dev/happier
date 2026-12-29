@@ -8,13 +8,13 @@ import { designPackageAssetIdFromSha256 } from '../artifacts/designPackageV1.js'
 import { DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { projectDesignBreakpoints } from '../artifacts/designSystemV1.js';
 import { applyDesignParameters, DesignParameterBatchInputSchema } from '../artifacts/designParameters.js';
-import { designWorkWithEffectiveTokens, editDesignWithLinkedTokens } from '../render/resolveDesignRenderScene.js';
+import { designWorkWithEffectiveTokens, editDesignWithLinkedTokens, resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 import { designViewports } from '../ui/editor/designWorkProjection.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { createDesignBulkRows, designAccountStorageAccess, designActionJsonSchema, designArtifactRef, designArtifactRevision, DesignPickedFileSourceV1Schema, openDesignWorkContent, readWorkBaseWidths, readWorkBreakpoints } from './designActions.js';
 import {
     decodeDesignRepoActionMedia, DesignRepoActionMediaSchema, DesignRepoAddImageInputSchema, DesignRepoAddImageResultSchema,
-    DesignRepoAssetChunkRequestSchema, DesignRepoAssetChunkResultSchema,
+    DesignReadRenderTargetSchema, DesignRepoAssetChunkRequestSchema, DesignRepoAssetChunkResultSchema,
     DesignRepoAssetDemandSchema, DesignRepoCheckoutAddressSchema, DesignRepoListResultSchema, DesignRepoMarkupConfirmationSchema,
     DesignRepoFrameEditInputSchema, DesignRepoFrameEditResultSchema, DesignRepoPagesInputSchema, DesignRepoPagesResultSchema,
     DESIGN_REPO_DIRECTORY, DESIGN_REPO_MANIFEST, DesignRepoBulkCreatedSchema, DesignRepoReadResultSchema, DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema,
@@ -56,7 +56,7 @@ const readInput = z.strictObject({ ref: DesignRepoRefSchema, includeAssets: Desi
     includeAssetMimes: z.literal(true).optional(),
     repoSaveBasis: DesignRepoSaveBasisSchema.optional(), verifyAllObserved: z.boolean().optional(),
     requireSceneBasis: z.literal(true).optional(), linkedTokens: z.literal(true).optional(),
-    workReadPreferences,
+    workReadPreferences, renderTarget: DesignReadRenderTargetSchema.optional(),
     assetChunk: DesignRepoAssetChunkRequestSchema.optional(), assetTransferClose: z.string().min(1).optional() });
 const repoSaveFields = { ...repoWorkInput, before: DesignWorkV1Schema, title: z.string().optional(), repoSaveBasis: DesignRepoSaveBasisSchema,
     linkedTokens: z.literal(true).optional(),
@@ -83,7 +83,7 @@ function decodeMedia(input: z.infer<typeof DesignRepoActionMediaSchema>) {
 export const designRepoActions = {
     [DESIGN_ACTION_IDS.repoRead]: { ...daemonAction('Read Design from checkout', 'read', readInput,
         z.union([DesignRepoReadResultSchema, DesignRepoWorkReadResultSchema, DesignRepoAssetChunkResultSchema, z.strictObject({ closed: z.literal(true) })]),
-        async ({ ref, assetChunk, assetTransferClose, workReadPreferences, ...options }, context): Promise<JsonValue> => {
+        async ({ ref, assetChunk, assetTransferClose, workReadPreferences, renderTarget: requested, ...options }, context): Promise<JsonValue> => {
             if (assetTransferClose) {
                 await context.services.worktreeEnvironment?.closeTransfer?.({ id: assetTransferClose });
                 return { closed: true };
@@ -92,15 +92,25 @@ export const designRepoActions = {
                 return readDesignRepoAssetChunk(context, assetChunk);
             }
             const checkout = await admitDesignRepoCheckout(context, ref, 'read');
-            const { media, designSystemRef, mediaTransferPaths, ...opened } = await openDesignRepoWork(checkout, ref, options);
-            const breakpointProjection = workReadPreferences && repoBreakpointProjection(opened.work, workReadPreferences);
+            // A render target pins the scene's assets even when the caller only wants the Work and address.
+            const { media, designSystemRef, mediaTransferPaths, ...opened } = await openDesignRepoWork(checkout, ref,
+                requested && !options.includeAssets ? { ...options, includeAssets: 'scene' } : options);
+            const breakpointProjection = (workReadPreferences || requested) && repoBreakpointProjection(opened.work, workReadPreferences);
+            const renderTarget = requested && (() => {
+                const frame = Object.hasOwn(opened.work.frames, requested.frameId) ? opened.work.frames[requested.frameId] : undefined;
+                if (!frame) throw new PluginError({ code: 'design_frame_not_found', message: 'The selected frame is unavailable.' });
+                const scene = resolveDesignRenderScene(opened.work, frame, breakpointProjection, opened.repoTokenModes);
+                if (!scene.ok) throw new PluginError({ code: scene.code, message: 'The selected frame cannot be rendered.' });
+                return { ref, repoSaveBasis: opened.repoSaveBasis, frameId: frame.frameId, frameRevision: frame.frameRevision,
+                    viewportId: scene.viewportId, modeId: scene.modeId };
+            })();
             // Size the same response the viewer receives, including its exact breakpoint projection.
-            const base = { ...opened, ...(designSystemRef ? { designSystemRef } : {}), ...(breakpointProjection ? {
+            const base = { ...opened, ...(renderTarget ? { renderTarget } : {}), ...(designSystemRef ? { designSystemRef } : {}), ...(breakpointProjection ? {
                 header: { kind: opened.work.kind, title: opened.title },
                 breakpoints: [...new Set([...breakpointProjection.breakpoints, ...breakpointProjection.personalBreakpoints])],
                 breakpointProjection: { breakpoints: [...breakpointProjection.breakpoints], personalBreakpoints: [...breakpointProjection.personalBreakpoints] },
             } : {}) };
-            if (!media) return base;
+            if (!media || (requested && !options.includeAssets)) return base;
             const encoded = encodeDesignRepoActionMediaForEnvelope(base, { assets: media.assets.values(), fontFaces: media.fontFaces });
             if (encoded.assets.every(asset => 'base64' in asset)) return { ...base, media: encoded };
 

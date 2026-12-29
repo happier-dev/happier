@@ -26,6 +26,7 @@ import { moveDesignLayer } from '../ui/editor/designLayerCommands.js';
 import { extractDesignEvidence } from '../sources/extractDesignEvidence.js';
 import { mergeCheckoutDraft, readRepoDesignEditor } from '../ui/repoDesignEditor.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
+import { runDesignRenderAction, type DesignRenderEffects } from './designRenderActions.js';
 import { DESIGN_REPO_MEDIA_CHUNK_BYTES, DesignRepoAssetChunkResultSchema, DesignRepoListResultSchema, DesignRepoReadResultSchema, DesignRepoWorkReadResultSchema, encodeDesignRepoActionMedia, resolveDesignRepoActionMedia } from './designRepoContracts.js';
 import { copyDesignWorkToRepo, editDesignRepoFrame, listDesignRepoWorks, openDesignRepoWork, saveDesignRepoWork, type DesignRepoCheckout } from './designRepoWork.js';
 
@@ -1750,6 +1751,54 @@ it('fills a repository Work with a required inherited mode and keeps its tokens 
         expect(resolveDesignRenderScene(reopened.work, filled!, reopened.breakpointProjection, reopened.repoTokenModes))
             .toMatchObject({ ok: true, modeId: 'dark', tokens: { '--sc-ink': '#abcdef' } });
         await expect(invoke(DESIGN_ACTION_IDS.templateApply, fill)).rejects.toMatchObject({ code: 'version_mismatch' });
+    } finally {
+        await account.dispose();
+        await daemon.dispose();
+    }
+});
+
+it('passes the public repository Work read target directly to Screenshot and Checks', async () => {
+    const io = await checkout();
+    await seed(io.port);
+    const accountScope = { serverId: 'home', accountId: 'designer' };
+    const daemon = await createPluginTestkit({ manifest: design.manifest, module: design,
+        services: { worktreeEnvironment: { ...io.transfers, admitCheckout: io.admit, readDotenv: async () => undefined, listDotenv: async () => undefined } } });
+    const actions: ActionsService = {
+        async execute(id, input) {
+            if (typeof id !== 'object' || id.localId !== DESIGN_ACTION_IDS.repoRead) throw new Error('Expected the checkout read Action');
+            return daemon.invokeAction(id.localId, input, { surface: 'plugin', accountScope });
+        },
+    };
+    const storage = { account: { kv: { async get() { return null; } } } } as StorageService;
+    const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions, storage } });
+    try {
+        const opened = await account.invokeAction(DESIGN_ACTION_IDS.read, { ref, renderTarget: { frameId: 'Frame' } }, { surface: 'ui', accountScope });
+        expect(opened).toMatchObject({ renderTarget: { ref, frameId: 'Frame', frameRevision: expect.any(Number),
+            viewportId: expect.any(String), modeId: expect.any(String), repoSaveBasis: { files: expect.any(Object) } } });
+        expect(opened).not.toHaveProperty('media');
+        const { renderTarget } = opened as { renderTarget: JsonValue };
+        const effects: DesignRenderEffects = {
+            requesterAccountId: 'designer', signal: new AbortController().signal,
+            async reverse() { throw new Error('Repository scenes use the daemon renderer'); },
+            async open() { throw new Error('Repository scenes use the checkout'); },
+            openRepo: (repoRef, repoSaveBasis) => openDesignRepoWork(io.port, repoRef, {
+                repoSaveBasis, includeAssets: 'scene', requireSceneBasis: true,
+            }),
+            async render([scene]) {
+                if (scene && 'rasterExpression' in scene) {
+                    expect(scene.rasterExpression).toContain('Launch');
+                    return { ok: true, observations: [{ kind: 'screenshot', pngBase64: 'capture' }] };
+                }
+                expect(scene?.html).toContain('Launch');
+                return { ok: true, observations: [{ kind: 'lint/geometry', nodes: [] }] };
+            },
+            async persist() {
+                return { artifactRef: { serverId: 'home', artifactId: 'captured', revision: { headerVersion: 1, bodyVersion: 1 } },
+                    digest: 'a'.repeat(64), byteSize: 67, mime: 'image/png' };
+            },
+        };
+        await expect(runDesignRenderAction(DESIGN_ACTION_IDS.screenshot, renderTarget, effects)).resolves.toMatchObject({ placement: 'daemon', frameId: 'Frame' });
+        await expect(runDesignRenderAction(DESIGN_ACTION_IDS.lint, renderTarget, effects)).resolves.toMatchObject({ placement: 'daemon', issues: expect.any(Array) });
     } finally {
         await account.dispose();
         await daemon.dispose();
