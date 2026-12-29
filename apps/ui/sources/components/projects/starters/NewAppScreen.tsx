@@ -794,7 +794,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
           : 'starter_create_failed';
       outcome = readStarterCreateOutcome({ kind: 'failed', code }, acknowledgedResume);
       if (receiptRetry && outcome.kind === 'failed' && (code === 'target_unavailable' || isMachineUnreachableFailureCode(code))) {
-        outcome = { ...outcome, remediation: t('machineOfflineInlineTitle') };
+        outcome = { ...outcome, remediation: t('newSession.machineOfflineInlineTitle') };
       }
     }
     setCreate(outcome);

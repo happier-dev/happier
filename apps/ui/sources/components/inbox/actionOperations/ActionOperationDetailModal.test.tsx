@@ -408,7 +408,7 @@ describe('ActionOperationDetailModal', () => {
                 await screen.pressByTestIdAsync('newApp.retry');
                 await waitForHomeGovernance(() => expect(screen.getTextContent(),
                     JSON.stringify(screen.findAll(node => typeof node.props.diagnosticCode === 'string').map(node => node.props.diagnosticCode)))
-                    .toContain('machineOfflineInlineTitle'));
+                    .toContain('newSession.machineOfflineInlineTitle'));
                 expect(homes.requests).toContainEqual(expect.objectContaining({ serverId: ownHome, path: authorizationPath }));
                 expect(screen.findByTestId('newApp.retry')).not.toBeNull();
                 return;
