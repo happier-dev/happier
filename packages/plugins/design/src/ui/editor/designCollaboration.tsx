@@ -926,7 +926,15 @@ export function DesignCommentPopover(props: {
                     if (!same) return true;
                     if (standalone && !threadId && created && props.onThreadCreated
                         && draftDevice && props.draftDevice && (submitted.text || submitted.expressions?.length)) {
-                        const written = await writeDraft(submitted, props.draftDevice.keyForThread(created));
+                        const destination = props.draftDevice.keyForThread(created);
+                        const existing = await draftDevice({ operation: 'read', scope: 'plugin', key: destination });
+                        if (existing.status !== 'ready') return false;
+                        const reply = readFeedbackDraft(isRecord(existing.value) ? existing.value : undefined, linkThread);
+                        if (reply.text || reply.expressions?.length || reply.standalonePost) {
+                            showDraft(reply);
+                            return true;
+                        }
+                        const written = await writeDraft(submitted, destination);
                         if (written?.status !== 'ready') return false;
                     }
                     if (!standalone || (!threadId && created && props.onThreadCreated)) {

@@ -693,6 +693,44 @@ describe('Design collaboration', () => {
             expect(onComment).toHaveBeenCalledOnce();
         });
 
+    it('keeps the existing reply when a sticker retry opens its thread', async () => {
+        const work = createPricingWork();
+        const frameId = 'pricing-page';
+        const layerId = layerIdByName(work, frameId, 'Start a Team');
+        const thread: DesignCommentThread = {
+            id: 'wave-thread', frameId, nodeId: layerId, where: 'Pricing', resolved: false,
+            parent: { messageId: 'wave-message' }, messages: [],
+        };
+        type DraftValue = Extract<Parameters<PluginUiHostApi['deviceState']>[0], { operation: 'update' }>['initial'];
+        const drafts = new Map<string, DraftValue>();
+        const request: NonNullable<PluginUiHostApi['deviceState']> = async mutation => {
+            if (mutation.operation === 'update') drafts.set(mutation.key, { ...(drafts.get(mutation.key) ?? mutation.initial), ...mutation.set });
+            return { status: 'ready', value: drafts.get(mutation.key) ?? null };
+        };
+        const onComment = vi.fn<NonNullable<DesignCanvasEditorProps['onComment']>>()
+            .mockResolvedValueOnce({ accepted: false, outcomeUnknown: true })
+            .mockResolvedValueOnce({ accepted: true, threadId: thread.id });
+        const props = { work, chrome: 'touch' as const, initialFeedback: { frameId, layerId, audience: 'discussion' as const }, comments: [thread],
+            onComment, commentDraftDevice: { request, key: 'pricing-draft' },
+            expressionHost: { openExpressionPicker: async () => ({ kind: 'compose' as const, delivery: 'send' as const, choice: refusedMedia[0] }) } };
+        const editor = await mount(props);
+        const field = () => editor.container.querySelector('.dce-thread')!;
+        const root = field();
+        await writeNote(root, 'Unsent companion note');
+        await act(async () => editor.button('Add expression')!.click());
+        await act(async () => editor.button('Cancel')!.click());
+        await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-pin')!.click());
+        await writeNote(field(), 'Newer reply');
+        await editor.unmount();
+        const reopened = await mount(props);
+        onTestFinished(reopened.unmount);
+        expect(reopened.container.querySelector('textarea')?.value).toBe('Unsent companion note');
+        await act(async () => reopened.button('Post comment')!.click());
+        expect(onComment.mock.calls[1]).toEqual(onComment.mock.calls[0]);
+        expect(reopened.container.querySelector('textarea')?.value).toBe('Newer reply');
+        expect([...drafts.values()]).toContainEqual(expect.objectContaining({ text: 'Unsent companion note' }));
+    });
+
     it('reuses the comment retry id across an audience detour and after a sticker opens its thread', async () => {
         const work = createPricingWork();
         const frameId = 'pricing-page';
