@@ -3274,12 +3274,21 @@ describe('PendingMessagesTranscriptBlock', () => {
 
     it('marks a waiting message "Queued" and keeps its own defer reason for assistive tech', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
-        settingValues.sessionPendingQueueDeliveryTiming = 'after_runtime_idle';
+        const { sync } = await import('@/sync/sync');
+        const { settingsVersion, settingsScope } = storage.getState();
+        // The shared render fixture publishes version 1.
+        const version = Math.max(settingsVersion ?? 0, 1) + 1;
+        home.replaceAccountSettings('a', { version, settings: {
+            actionsSettingsV1: actionPolicy, sessionPendingQueueDeliveryTiming: 'after_runtime_idle',
+        } });
+        await sync.refreshAccountSettingsFromServer(version, settingsScope);
         sessionValue = {
             active: true,
             presence: 'online',
             runtimeActivityState: 'active',
             runtimeActivityActiveCount: 1,
+            runtimeActivityObservedAt: Date.now(),
+            runtimeActivityRevision: 1,
         };
         const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
             sessionId: 's1',
