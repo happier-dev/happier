@@ -39,6 +39,7 @@ describe('Review metadata demand', () => {
     beforeAll(async () => {
         harness = await createDatabaseIntegrationHarness({
             tempDirPrefix: 'happier-review-list-', initAuth: true,
+            env: { HAPPIER_SQL_TELEMETRY: '1' },
             onPostgresStatement: statement => {
                 if (statement.query.includes('"Artifact"') && /ORDER BY[\s\S]+"updatedAt"[\s\S]+LIMIT\b/i.test(statement.query)) {
                     candidateStatements?.push(statement);
@@ -734,6 +735,100 @@ describe('Review metadata demand', () => {
         const [accountReview, ...memberReviews] = expected;
         expect(await admitDetail(accountReview!)).toMatchObject({ level: 'view' });
         for (const reviewId of memberReviews) expect(await admitDetail(reviewId)).toBeNull();
+    });
+
+    it('pages Reviews from a set of source Sessions with the same access, space and Workflow rules', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Source Session Review readers' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: reader.id, role: 'member' } });
+
+        const sourceSessionIds = Array.from({ length: 20 }, () => randomUUID());
+        const outsideSourceSessionId = randomUUID();
+        await db.session.createMany({ data: [...sourceSessionIds, outsideSourceSessionId].map(id => ({
+            id, accountId: owner.id, tag: id, metadata: '{}', encryptionMode: 'plain',
+        })) });
+        await db.sessionGrant.create({ data: { sessionId: sourceSessionIds[0]!, principalKind: 'account',
+            accountId: outsider.id, accessLevel: 'view', createdByAccountId: owner.id } });
+        const kind = encodeArtifactKindV1({ kind: 'other', kindHint: REVIEW_ARTIFACT_KIND_V1 });
+        const storedReview = async (sourceSessionId: string, index: number, accountId: string, currentRoundOrdinal = 1) => {
+            const at = new Date(1_750_000_000_000 - index * 1000);
+            const { id } = await db.artifact.create({ data: {
+                id: randomUUID(), accountId, kind, updatedAt: at,
+                header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array(),
+                reviewMetadata: { create: { sourceSessionId, sourceSessionSeq: index + 10, subjectKind: 'comparison',
+                    sourceKind: 'direct', state: 'completed', currentRoundOrdinal, startedAt: at } },
+            } });
+            return id;
+        };
+        const first = await storedReview(sourceSessionIds[0]!, 0, owner.id, 2);
+        await db.artifactGrant.create({ data: { artifactId: first, principalKind: 'team', teamId: team.id,
+            accessLevel: 'view', createdByAccountId: owner.id } });
+        const firstRun = randomUUID();
+        const laterRun = randomUUID();
+        await db.reviewWorkflowRun.createMany({ data: [
+            { reviewId: first, roundOrdinal: 1, runId: firstRun },
+            { reviewId: first, roundOrdinal: 2, runId: laterRun },
+        ] });
+        const expected = [first];
+        for (const [index, sourceSessionId] of sourceSessionIds.entries()) {
+            if (index > 0) expected.push(await storedReview(sourceSessionId, index, reader.id));
+        }
+        await storedReview(sourceSessionIds[0]!, -2, owner.id);
+        const manual = await storedReview(outsideSourceSessionId, -1, reader.id);
+        const spaceId = randomUUID();
+        await db.resourceSpaceMembership.create({ data: { accountId: reader.id, spaceId, resourceKind: 'artifact', resourceId: manual } });
+
+        const app = Fastify().withTypeProvider<ZodTypeProvider>();
+        enableSchemaValidation(app);
+        enableAuthentication(app);
+        registerReviewReadRoutes(app);
+        try {
+            const tokenFor = (accountId: string) => auth.createToken(accountId, undefined,
+                { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+            const token = await tokenFor(reader.id);
+            const inject = (payload: object, bearer = token) => app.inject({ method: 'POST', url: '/v1/reviews/list',
+                headers: { authorization: `Bearer ${bearer}` }, payload });
+            const read = async (payload: object, bearer = token) => {
+                const { result: response, summary } = await captureSqlTelemetry(() => inject(payload, bearer));
+                expect(response.statusCode, response.body).toBe(200);
+                const page = ReviewListResponseV1Schema.parse(response.json());
+                return { ...page, ids: page.items.map(item => item.reviewId), sqlCount: summary?.sqlCount };
+            };
+            const firstTwo = sourceSessionIds.slice(0, 2);
+            // Warm the same authenticated route so initialization does not count toward selector scaling.
+            await read({ sourceSessionIds: firstTwo });
+            const small = await read({ sourceSessionIds: firstTwo });
+            const large = await read({ sourceSessionIds });
+            expect(small.ids).toEqual(expected.slice(0, 2));
+            expect(large.ids).toEqual(expected);
+            expect(small.sqlCount).toBeGreaterThan(0);
+            expect(large.sqlCount).toBe(small.sqlCount);
+            expect(small.items[0]).toMatchObject({ workflowRunId: firstRun, currentRoundWorkflowRunId: laterRun,
+                sourceSessionId: firstTwo[0], sourceSessionSeq: 10 });
+            expect((await read({ sourceSessionId: firstTwo[0] })).items).toEqual(small.items.slice(0, 1));
+            expect((await read({ sourceSessionIds: firstTwo, sourceSessionId: firstTwo[0] })).ids).toEqual([first]);
+            expect((await read({ sourceSessionIds: firstTwo, sourceSessionId: outsideSourceSessionId })).ids).toEqual([]);
+            expect((await read({ sourceSessionIds: firstTwo }, await tokenFor(outsider.id))).ids).toEqual([]);
+            expect((await read({ sourceSessionIds: firstTwo, sharedWithTeamId: team.id })).ids).toEqual([first]);
+            expect((await read({ sourceSessionIds: firstTwo, workflowRunId: laterRun })).items).toEqual(small.items.slice(0, 1));
+            expect((await read({ sourceSessionIds: firstTwo, spaceId, spaceMembershipMode: 'manual_only' })).ids).toEqual([manual]);
+            expect((await read({ sourceSessionIds: firstTwo, spaceId, spaceMembershipMode: 'filter_or_manual' })).ids)
+                .toEqual([manual, ...small.ids]);
+
+            const beyondBindEdge = [...Array.from({ length: 1000 }, () => randomUUID()), ...firstTwo, firstTwo[0]!];
+            const selector = { sourceSessionIds: beyondBindEdge, limit: 1 };
+            const page = await read(selector);
+            expect(page.ids).toEqual([first]);
+            expect(page.cursor).toBeTypeOf('string');
+            expect((await inject({ sourceSessionIds: firstTwo, cursor: page.cursor })).statusCode).toBe(400);
+            const next = await read({ ...selector, cursor: page.cursor });
+            expect(next.ids).toEqual(expected.slice(1, 2));
+            expect(next.cursor).toBeNull();
+        } finally {
+            await app.close();
+        }
     });
 
     it('projects Artifact and ReviewMetadata columns in one candidate query without a second findMany round-trip', async () => {

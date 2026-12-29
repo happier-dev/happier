@@ -110,8 +110,16 @@ async function readReviewCandidatesInTx(tx: Tx, input: ReviewListRequestV1 & { a
     const updatedAt = col('a', 'updatedAt');
     const artifact = name('Artifact');
     const metadata = { projectSourceId: input.projectSourceId, subjectKind: input.subjectKind, sourceKind: input.sourceKind,
-        state: input.state, workflowId: input.workflowId, sourceSessionId: input.sourceSessionId };
+        state: input.state, workflowId: input.workflowId };
     const smart = Object.entries(metadata).flatMap(([key, value]) => value === undefined ? [] : [sql`${col('m', key)} = ${value}`]);
+    const { sourceSessionId, sourceSessionIds } = input;
+    let selectedSessions = sourceSessionIds;
+    if (sourceSessionId !== undefined) {
+        selectedSessions = sourceSessionIds === undefined || sourceSessionIds.includes(sourceSessionId) ? [sourceSessionId] : [];
+    }
+    if (selectedSessions !== undefined) {
+        smart.push(sql`${col('m', 'sourceSessionId')} IN (${sqlTextSetSubquery(provider, selectedSessions, 'utf8mb4_unicode_ci')})`);
+    }
     if (updated?.op === 'between') smart.push(sql`${updatedAt} BETWEEN ${new Date(updated.fromMs)} AND ${new Date(updated.toMs)}`);
     else if (updated?.op === 'before') smart.push(sql`${updatedAt} < ${new Date(updated.atMs)}`);
     else if (updated?.op === 'after') smart.push(sql`${updatedAt} > ${new Date(updated.atMs)}`);

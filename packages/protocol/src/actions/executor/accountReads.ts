@@ -16,6 +16,7 @@ const otherProject = (read: (input: Readonly<Record<string, unknown>>) => unknow
   return typeof named !== 'string' || !context.defaultSessionProjectIds?.includes(named);
 };
 const otherWorkspace = otherProject(input => readRecord(input.workspace).refId);
+const namesNoReviewSourceSession = namesNo('sourceSessionId');
 const otherDiscussion: ReadAnswer = (input, context) => {
   const origin = context.actionRequestAttributionV1?.origin;
   return origin?.kind !== 'discussion' || input.discussionId !== origin.discussion.discussionId;
@@ -47,7 +48,9 @@ const answers: Readonly<Partial<Record<ActionId, ReadAnswer>>> = {
   'media.unsplash.search': false, 'media.unsplash.acquire': false,
   // The Sessions an input names are checked in `sessionListAccess.ts`.
   'session.list': false, 'session.capabilities.get': false, 'session.targets.resolve': false,
-  'reviews.list': namesNo('sourceSessionId'),
+  // Space membership can add Reviews from outside the named Sessions.
+  'reviews.list': input => typeof input.spaceId === 'string'
+    || (namesNoReviewSourceSession(input) && (!Array.isArray(input.sourceSessionIds) || input.sourceSessionIds.length === 0)),
   'workflow.run.list': namesNo('originSessionId', 'targetSessionId', 'underSessionId'),
   'action.operations.list': namesNo('sessionId'),
   'usage.query': input => !Array.isArray(input.queries) || !input.queries.length

@@ -26,6 +26,8 @@ export const ReviewCommentReadErrorV1Schema = lazyZodSchema(() => z.strictObject
 /** Structural selection only. Sealed title/content search stays within demanded results. */
 export const ReviewListRequestV1Schema = z.strictObject({
   ...ReviewListFilterV1Schema.shape,
+  /** Intersect with sourceSessionId when both selectors are present. */
+  sourceSessionIds: z.optional(z.array(ReviewListFilterV1Schema.shape.sourceSessionId._zod.def.innerType).check(z.minLength(1))),
   scope: z.optional(z.enum(['myWork', 'needsYou'])),
   reviewIds: z.optional(z.array(id).check(z.minLength(1))),
   limit: z._default(ordinal, REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1),
