@@ -8,6 +8,7 @@ import { WorkflowFlowView } from '@/components/workflows/flow/WorkflowFlowView';
 import { projectWorkflowFlow } from '@/components/workflows/flow/workflowFlowProjection';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 import { ArtifactProseBody } from './ArtifactProseBody';
 import { resolveArtifactReadOnlyViewer } from './artifactReadOnlyViewer';
@@ -68,6 +69,7 @@ function NativeWorkflowReadOnlyPreview({
     body,
     children,
 }: React.PropsWithChildren<Readonly<{ body: ArtifactReadOnlyPreviewSource['body'] }>>) {
+    const isPhone = useDeviceType() === 'phone';
     const projection = React.useMemo(() => {
         if (typeof body !== 'string') return null;
         let parsedJson: unknown;
@@ -82,7 +84,7 @@ function NativeWorkflowReadOnlyPreview({
     }, [body]);
 
     if (!projection) return children;
-    return <WorkflowFlowView projection={projection} selectedNodeId={null} preview />;
+    return <WorkflowFlowView projection={projection} selectedNodeId={null} preview previewLayout={isPhone ? 'list' : undefined} />;
 }
 
 /** A Design System is its written guidance first; the full studio page needs a browser. */

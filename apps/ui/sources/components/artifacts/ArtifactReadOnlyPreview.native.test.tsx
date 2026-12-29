@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { Dimensions } from 'react-native';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
     DESIGN_PREVIEW_ARTIFACT_KIND_V1,
     DESIGN_SYSTEM_ARTIFACT_KIND_V1,
@@ -30,7 +31,10 @@ vi.mock('@/components/ui/surfaces/framed/HtmlDocumentFrame', () => ({
 }));
 
 describe('ArtifactReadOnlyPreview (native)', () => {
-    it('renders a frozen Workflow through the shared WorkflowFlowView instead of fallback', async () => {
+    it.each([390, 1024])('opens the frozen Workflow on a %s-point native window', async width => {
+        const window = { width, height: 844, scale: 1, fontScale: 1 };
+        const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue(window);
+        onTestFinished(() => dimensions.mockRestore());
         const body = JSON.stringify(WorkflowDefinitionArtifactBodyV1Schema.parse({
             kind: WORKFLOW_DEFINITION_ARTIFACT_KIND_V1,
             definition: {
@@ -38,10 +42,14 @@ describe('ArtifactReadOnlyPreview (native)', () => {
                 inputs: [],
                 defaults: {},
                 blocks: [{
-                    kind: 'wait',
-                    id: 'ship',
-                    name: 'Approve the release',
-                    document: { text: 'Ready to release?', references: [], attachments: [] },
+                    kind: 'parallel', id: 'release', failurePolicy: 'fail_stop',
+                    branches: [{ id: 'approval', blocks: [{
+                        kind: 'wait', id: 'ship', name: 'Approve the release',
+                        document: { text: 'Ready to release?', references: [], attachments: [] },
+                    }] }, { id: 'notes', blocks: [{
+                        kind: 'wait', id: 'publish', name: 'Publish the notes',
+                        document: { text: 'Ready to announce?', references: [], attachments: [] },
+                    }] }],
                 }],
             },
         }));
@@ -62,6 +70,11 @@ describe('ArtifactReadOnlyPreview (native)', () => {
 
         expect(screen.findByTestId('fallback')).toBeNull();
         expect(screen.getTextContent()).toContain('Approve the release');
+        expect(screen.getTextContent()).toContain('Publish the notes');
+        const parallel = screen.findByTestId('workflow-flow-group-release');
+        expect(parallel).not.toBeNull();
+        const firstBranchRail = parallel?.findAll(node => String(node.props.testID).startsWith('workflow-flow-rail-release')).length;
+        expect(Boolean(firstBranchRail)).toBe(width === 390);
     });
 
     it.each([DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1])(

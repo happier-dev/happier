@@ -141,6 +141,7 @@ export function WorkflowFlowView(props: Readonly<{
     canvasEdit?: WorkflowFlowCanvasEdit;
     /** The authoring viewport scales the drawing without reflowing it. */
     intrinsicSpine?: boolean;
+    previewLayout?: 'list';
 }>): React.ReactElement {
     const testIDPrefix = props.testIDPrefix ?? 'workflow-flow';
     const { theme } = useUnistyles();
@@ -310,7 +311,7 @@ export function WorkflowFlowView(props: Readonly<{
     return (
         <WorkMapView<WorkflowFlowNode>
             map={projection}
-            layout={props.intrinsicSpine ? 'intrinsic-spine' : undefined}
+            layout={props.previewLayout ?? (props.intrinsicSpine ? 'intrinsic-spine' : undefined)}
             mode={props.onEditStep === undefined ? 'view' : 'edit'}
             selectedNodeId={props.selectedNodeId}
             testIDPrefix={testIDPrefix}
