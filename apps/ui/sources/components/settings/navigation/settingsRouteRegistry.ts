@@ -242,13 +242,14 @@ export function useSettingsParentBack(tag: string, presentation?: SettingsParent
     const structuralParentHref = pluginPageInHub ? '/settings' : resolveSettingsRouteParentHref(pathname, params,
         presentation ?? { machineAddPushesWays: phoneSettings });
     // A nested page opened from search returns to the search, but it is still nested, so it keeps its Back.
-    const topLevel = structuralParentHref?.split('?')[0] === '/settings';
+    const returnViaHistory = (returnToOrigin || pickerContinuation) && router.canGoBack();
+    const topLevel = !returnViaHistory && structuralParentHref?.split('?')[0] === '/settings';
     const parentHref = searchOrigin === '1' ? '/settings' : structuralParentHref;
     const parentPathname = parentHref?.split('?')[0] ?? null;
     const goToParent = React.useCallback(() => {
         if (!parentHref) return;
         const result = runGuardedNavigation(() => {
-            if ((returnToOrigin || pickerContinuation) && router.canGoBack()) {
+            if (returnViaHistory) {
                 router.back();
             } else {
                 router.dismissTo(parentHref as never);
@@ -257,7 +258,7 @@ export function useSettingsParentBack(tag: string, presentation?: SettingsParent
         if (result !== true) {
             fireAndForget(result, { tag });
         }
-    }, [parentHref, returnToOrigin, pickerContinuation, router, tag]);
+    }, [parentHref, returnViaHistory, router, tag]);
     return { parentPathname, topLevel, goToParent };
 }
 
