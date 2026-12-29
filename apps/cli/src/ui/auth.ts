@@ -412,6 +412,8 @@ export async function doAuth(options: Readonly<{
             if (!current()) return null;
             if (result.kind === 'restore') {
                 console.log(`This account is encrypted. Approve this computer from another device or a browser, or use your recovery key with \`${readCliToolName()} auth recovery-key login\`.`);
+            } else if (result.kind === 'keyless-disabled') {
+                console.log('This Home does not let accounts without encryption sign in this way. Sign in another way, or ask the person who runs this Home.');
             } else if (result.kind === 'signup-disabled') {
                 console.log(result.reason === 'username-required'
                     ? 'This Home needs a username. You can finish signing up in the Happier app or in a browser.'

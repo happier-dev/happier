@@ -225,6 +225,13 @@ export function describeHomeOAuthFinalizeFailure(code: string, status: number, h
     if (code === 'signup-disabled') {
         return { title: t('errors.permissionDenied'), body: t('errors.signupDisabled'), action: { kind: 'leave', label: t('common.done') } } as const;
     }
+    if (code === 'keyless-disabled') {
+        return {
+            title: t('errors.permissionDenied'),
+            body: t('settingsAccount.accountServiceOAuth.keylessDisabled'),
+            action: { kind: 'leave', label: t('common.done') },
+        } as const;
+    }
     if (code === 'not-eligible') {
         return {
             ...oauthError('notAllowed'),

@@ -451,6 +451,7 @@ export async function authenticateCliAccountService(
     }, deps);
     if (result.kind === 'unanswered') return await settleUnansweredSignUp(result.recoveryKey, result.error);
     if (result.kind === 'declined') return { kind: 'cancelled' };
+    if (result.kind === 'keyless-disabled') return { kind: 'account_service_unavailable' };
     if (result.kind !== 'finalized') return result;
     const { token, recoveryKey: createdKey } = result;
     const credential: CliAccountServiceRestrictedCredential | null = result.usedKeyedMode
@@ -479,7 +480,7 @@ type CliOAuthSignInResult = Readonly<{
   recoveryKey: Uint8Array | null;
   usedKeyedMode: boolean;
 }> | Readonly<{ kind: 'unanswered'; recoveryKey: Uint8Array; error: unknown }>
-  | Readonly<{ kind: 'identity_mismatch' | 'destination_mismatch' | 'account_service_unavailable' | 'key_required' }>
+  | Readonly<{ kind: 'identity_mismatch' | 'destination_mismatch' | 'account_service_unavailable' | 'key_required' | 'keyless-disabled' }>
   | Readonly<{ kind: 'signup-disabled'; reason?: 'username-required' }>
   | Readonly<{ kind: 'declined' }>;
 
@@ -653,6 +654,7 @@ export async function executeCliOAuthSignIn(input: Readonly<{
   }
   if (!finalizeResponse.ok) {
     const failure = await finalizeResponse.json().catch(() => null) as { error?: unknown } | null;
+    if (!directory && failure?.error === 'keyless-disabled') return { kind: 'keyless-disabled' };
     const attemptedProvision = input.method.action === 'provision' || homeProvisioningRequired;
     if (attemptedProvision && (
       failure?.error === 'keyed-authentication-required' || failure?.error === 'signup-provider-disabled'

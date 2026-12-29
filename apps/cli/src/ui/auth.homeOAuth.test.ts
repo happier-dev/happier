@@ -36,6 +36,7 @@ vi.mock('ink', () => ({
 
 it.each([
   { name: 'returning GitHub account', providerId: 'github', interactive: true, outcome: 'signed-in' },
+  { name: 'returning plain OpenID account refused by the Home', providerId: 'company', interactive: true, outcome: 'keyless-disabled' },
   { name: 'returning encrypted OpenID account', providerId: 'company', interactive: true, outcome: 'restore' },
   { name: 'no interactive terminal', providerId: 'company', interactive: false, outcome: 'pairing' },
   { name: 'OpenID newcomer accepts', providerId: 'company', interactive: true, outcome: 'signed-in', modes: 'plain', answer: 'yes' },
@@ -114,6 +115,7 @@ it.each([
         provisionPlain: body.provisionPlain,
       });
       if (outcome === 'username') return send({ error: 'username-required' }, 400);
+      if (outcome === 'keyless-disabled') return send({ error: 'keyless-disabled' }, 403);
       if (outcome === 'restore') return send({ error: 'restore-required' }, 409);
       if (outcome === 'disabled') return send({ error: 'not-eligible' }, 403);
       return send({ success: true, token, ...(newcomer ? { accountCreated: true } : {}) });
@@ -140,7 +142,7 @@ it.each([
     const result = await doAuth({ callerIntent: 'setup-managed' }).catch(() => undefined);
     expect(startedWithHomeScope).toBe(true);
     expect(activity).toContain('/browser-callback');
-    const shouldFinalize = outcome === 'signed-in' || outcome === 'restore' || answer === 'yes';
+    const shouldFinalize = outcome === 'signed-in' || outcome === 'restore' || outcome === 'keyless-disabled' || answer === 'yes';
     expect.soft(finalizations).toEqual(shouldFinalize
       ? [{ validProof: true, approved: newcomer, provisionPlain: undefined }] : []);
     if (answer !== undefined) {
@@ -154,6 +156,10 @@ it.each([
       await expect(readStoredCredentials()).resolves.toMatchObject({ token, credentialProvenance: 'stored_session' });
     } else {
       const shown = notice.mock.calls.flat().join(' ');
+      if (outcome === 'keyless-disabled') {
+        expect(shown).toContain('This Home does not let accounts without encryption sign in this way. Sign in another way, or ask the person who runs this Home.');
+        expect(shown).not.toContain('auth recovery-key login');
+      }
       if (outcome === 'restore') expect(shown).toContain('auth recovery-key login');
       if (outcome === 'disabled') {
         expect(shown).toContain("This Home can't create your Account from the terminal with this sign-in method. Choose another way to continue.");

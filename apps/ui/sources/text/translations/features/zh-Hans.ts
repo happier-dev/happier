@@ -3518,6 +3518,7 @@ const zhHans = {
     title: '登录以查找你的 Home',
     cancelNote: '取消不会退出你现有的 Home。', focusedHomePreserved: '当前聚焦的 Home 不会改变。',
     stages: { signingIn: '正在登录', findingHomes: '正在查找你的 Homes', waitingApproval: '正在等待 Home 批准' },
+    keylessDisabled: '此 Home 不允许未加密的账号以这种方式登录。请换一种方式登录，或联系此 Home 的管理者。',
     errors: { notFinished: { title: '登录未完成', body: '请重试。' },
         provider: { title: '提供方未完成登录', body: '请重新开始登录。' }, expired: { title: '此登录请求已过期', body: '请重新开始登录。' }, identityChanged: { title: '登录服务身份已更改', body: '重新连接前，请确认这是你想使用的登录服务。' }, unavailable: { title: '登录服务不可用', body: '检查服务后重试。现有 Homes 不会改变。' }, exchange: { title: '无法完成登录', body: '未保存登录服务凭据。请重新开始登录。' }, storage: { title: '无法保存登录', body: '现有 Home 凭据不会改变。请重新开始登录。' }, homeLink: { title: '已登录，但无法关联此 Home', body: '你的登录已保存。请再次尝试关联此 Home。' }, directoryRefresh: { title: '已登录，但无法刷新 Home 列表', body: '登录服务连接已就绪。请再次尝试刷新 Home 列表。' }, homeEnrollment: { title: '已登录，但无法添加此 Home', body: '你的登录已保存。请再次尝试添加 Home。' }, invalid: { title: '此登录请求已失效', body: '请重新开始登录。' }, notAllowed: { title: '此账户未获准进入', body: '登录成功，但此账户不在允许范围内。请联系管理员添加，或使用其他账户重新开始。' }, accountDisabled: { title: '此账户已被停用', body: '请联系登录服务的管理员。你现有的 Home 不会改变。' } },
     actions: { startAgain: '重新开始', openHome: ({ homeName }: { homeName: string }) => `打开 ${homeName}` },

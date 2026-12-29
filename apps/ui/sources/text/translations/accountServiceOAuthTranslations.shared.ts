@@ -15,6 +15,7 @@ export const en = {
         findingHomes: 'Finding your Homes',
         waitingApproval: 'Waiting for Home approval',
     },
+    keylessDisabled: 'This Home does not let accounts without encryption sign in this way. Sign in another way, or ask the person who runs this Home.',
     errors: {
         notFinished: { title: 'Sign-in didn’t finish', body: 'Try again.' },
         provider: { title: 'The provider did not complete sign-in', body: 'Start the sign-in again.' },

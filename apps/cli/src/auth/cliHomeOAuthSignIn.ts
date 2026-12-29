@@ -18,7 +18,7 @@ type HomeOAuthSignInResult = Readonly<{
   token: string;
   opened: OpenTerminalProvisioningResponseResult;
   createdWith?: Uint8Array;
-}> | Readonly<{ kind: 'restore' | 'refused' | 'declined' }>
+}> | Readonly<{ kind: 'restore' | 'refused' | 'declined' | 'keyless-disabled' }>
   | Readonly<{ kind: 'signup-disabled'; reason?: 'username-required' }>;
 
 export async function signInWithAutomaticCliHomeOAuth(input: Readonly<{
@@ -65,7 +65,7 @@ export async function signInWithAutomaticCliHomeOAuth(input: Readonly<{
     return { kind: 'unavailable' as const };
   });
   if (result.kind === 'key_required') return { kind: 'restore' };
-  if (result.kind === 'declined' || result.kind === 'signup-disabled') return result;
+  if (result.kind === 'declined' || result.kind === 'signup-disabled' || result.kind === 'keyless-disabled') return result;
   if (result.kind !== 'finalized' && result.kind !== 'unanswered') return { kind: 'refused' };
   if (result.kind === 'finalized' && !result.recoveryKey) {
     return result.usedKeyedMode ? { kind: 'restore' } : {
