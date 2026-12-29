@@ -146,7 +146,7 @@ import { WorkflowExamplesSection } from '../library/WorkflowExamplesSection';
 import { WorkflowTriggerSection } from '../triggers/WorkflowTriggerSection';
 import { useWorkflowTriggerEditing, type WorkflowTriggerSaveFailure } from '../triggers/useWorkflowTriggerEditing';
 import { useWorkflowApprovalStarts } from '../triggers/useWorkflowApprovalStarts';
-import { editWorkflowTriggerDraft, EMPTY_WORKFLOW_TRIGGER_DRAFT, isWorkflowTriggerDraftDirty, projectWorkflowTriggerEvents, projectWorkflowTriggerRows, readWorkflowTriggerDispatch, WorkflowTriggerSnapshotRestoreError, type WorkflowTriggerSetContextDraft } from '../triggers/workflowTriggerDraft';
+import { editWorkflowTriggerDraft, EMPTY_WORKFLOW_TRIGGER_DRAFT, isWorkflowTriggerDraftDirty, projectWorkflowTriggerEvents, projectWorkflowTriggerRows, readWorkflowTriggerAddPlacement, readWorkflowTriggerDispatch, WorkflowTriggerSnapshotRestoreError, type WorkflowTriggerSetContextDraft } from '../triggers/workflowTriggerDraft';
 import { formatTriggerResultDecides } from '../triggers/formatTriggerSummary';
 import { useWorkflowEditorHistory, useWorkflowEditorHistoryLabels, workflowEditorSnapshotsEqual } from '../editor/useWorkflowEditorHistory';
 import { createWorkflowEditorReadable, useWorkflowEditorSelector, type WorkflowEditorDraftStore } from '../editor/workflowEditorDraftStore';
@@ -2585,13 +2585,21 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         } }, t('workflows.editor.history.triggers'));
     });
     const readLatestChange = history.readLatestChange;
+    const checkRecoveredTriggerPlacement = sourceKind === 'saved' && saved !== null && hasRecoveredDraft && !recoveryPending
+        && triggerRecoveryIssue === null && canManagePersonalTriggers && triggers.draft.adds.length > 0
+        && saveConflict === null;
+    const triggerDraftProject = triggers.draft.context?.project;
+    const triggerSessionScoped = triggers.lifetimeSession !== undefined;
+    const hasPlacementMachines = machines.length > 0;
     const saveStatus = React.useMemo((): WorkflowSaveStatusState => {
         if (cancelAutomationCheck !== null) return { kind: 'checkingAutomations', onCancel: cancelAutomationCheck };
         if (savePending) return { kind: 'saving' };
+        const missingMachineReason = hasPlacementMachines ? undefined : t('newSession.noMachinesFound');
         if (activeSaveFailure !== undefined && routeDraftDirty) {
             if (activeSaveFailure === null || typeof activeSaveFailure === 'string') return { kind: 'failed', reason: activeSaveFailure };
             if (activeSaveFailure.code === WORKFLOW_TRIGGER_PROJECT_REQUIRED) {
-                return { kind: 'triggerPlacementRequired', reason: activeSaveFailure.message };
+                return { kind: 'triggerPlacementRequired', reason: missingMachineReason === undefined ? activeSaveFailure.message
+                    : t('workflows.triggers.editor.partialSaveBecause', { cause: missingMachineReason }) };
             }
             const recovery = activeSaveFailure.recovery;
             return { kind: 'failed', reason: activeSaveFailure.message, ...(recovery === undefined ? {} : {
@@ -2609,6 +2617,12 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                     },
                 },
             }) };
+        }
+        if (routeDraftDirty && checkRecoveredTriggerPlacement) {
+            const placement = readWorkflowTriggerAddPlacement(triggers.set, projectTarget, triggerSessionScoped, triggerDraftProject);
+            if (placement.kind === 'required') {
+                return { kind: 'triggerPlacementRequired', reason: missingMachineReason ?? formatWorkflowProblemMessage(placement.error) };
+            }
         }
         if (routeDraftDirty) return { kind: 'unsaved' };
         if (saved === null) return { kind: draftIsEmpty ? 'notSaved' : 'unsaved' };
@@ -2630,8 +2644,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         return { kind: 'saved', savedAtMs: saved.savedAt ?? saveTime?.atMs ?? null,
             ...(saved.savedBy === undefined ? {} : { savedBy: saved.savedBy }), ...(savedByAgent ? { byAgent: true } : {}), ...(discarded ? { discarded: true } : {}),
             ...(comparison === undefined ? {} : { agentComparison: comparison }) };
-    }, [activeSaveFailure, agentRevision, cancelAutomationCheck, discardUndoLabel, draftIsEmpty, readLatestChange, routeDraftDirty, savePending,
-        saved, saveTime, savedByAgent, onChangeTriggerDraft]);
+    }, [activeSaveFailure, agentRevision, cancelAutomationCheck, checkRecoveredTriggerPlacement, discardUndoLabel, draftIsEmpty,
+        hasPlacementMachines, onChangeTriggerDraft, projectTarget, readLatestChange, routeDraftDirty, savePending,
+        saved, saveTime, savedByAgent, triggerDraftProject, triggerSessionScoped, triggers.set]);
 
     /**
      * Re-run the edited draft from the debugged occurrence, reusing eligible results through Run admission.

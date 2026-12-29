@@ -41,7 +41,7 @@ import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { readNewSessionDraftProjectionFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
-import { createMachineFixture, createReadyMachineAgentInventoryFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineMetadataFixture, createReadyMachineAgentInventoryFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { refreshMachineAgents } from '@/agents/machineAgents/useMachineAgents';
 import { createCompleteWorkflowDefinitionFixture, createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createSessionMessagesFixture, createToolCallMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
@@ -1696,7 +1696,7 @@ describe('WorkflowEditorHostScreen composition', () => {
             await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
             await waitForHomeGovernance(() => expect(readBodyProps()!.mountedDraftActions!.getSnapshot()!.settings.triggers)
                 .toMatchObject({ rows: [{ trigger: schedule }] }));
-            expect(readBodyProps()?.saveStatus).toMatchObject({ kind: 'unsaved' });
+            expect(readBodyProps()?.saveStatus).toMatchObject({ kind: 'triggerPlacementRequired' });
             expect(boundary.updates).toEqual([]);
             expect(boundary.automationCreates).toEqual([]);
             return;
@@ -9555,6 +9555,10 @@ describe('WorkflowEditorHostScreen trigger save persistence (FIN-1209)', () => {
             expect(pending()).toEqual(expected);
             expect.soft(screen.findByTestId('workflow-editor-save-choose-where')).not.toBeNull();
             expect.soft(screen.findByTestId('workflow-editor-save-retry') !== null).toBe(false);
+            expect(readBodyProps()?.saveStatus).toMatchObject({
+                kind: 'triggerPlacementRequired',
+                reason: t('workflows.triggers.editor.partialSaveBecause', { cause: t('newSession.noMachinesFound') }),
+            });
 
             const definitionId = boundary.creates[0]!.id;
             let closed = false;
@@ -9572,16 +9576,19 @@ describe('WorkflowEditorHostScreen trigger save persistence (FIN-1209)', () => {
             expect(readBodyProps()?.saveConflict).toBeNull();
 
             await act(async () => readBodyProps()!.onChangeView(kind === 'schedule' ? 'steps' : 'flow'));
-            await saveDirectlyFromUi();
+            expect(screen.findByTestId('workflow-editor-save-choose-where')).not.toBeNull();
             await screen.pressByTestIdAsync('workflow-editor-save-choose-where');
             const wherePrefix = kind === 'schedule' ? 'workflow-editor' : 'workflow-editor-settings-drawer';
-            const reason = screen.findByTestId(`${wherePrefix}-how-where-where-save-reason`);
-            expect(reason?.props.children).toBe(t('workflows.triggers.editor.partialSaveBecause', { cause: t('projects.noneOpenDescription') }));
+            const readWhereReason = () => screen.findByTestId(`${wherePrefix}-how-where-where-save-reason`)?.props.children;
+            expect(readWhereReason()).toBe(t('newSession.noMachinesFound'));
             expect(screen.findByTestId('agent-input-machine-chip')).not.toBeNull();
             await act(async () => {
-                setEditorMachines([createMachineFixture({ id: machineId, activeAt: Date.now() })]);
-                readBodyProps()!.onChangeProjectTarget!({ machineId, directory });
+                setEditorMachines([createMachineFixture({
+                    id: machineId, activeAt: Date.now(), metadata: createMachineMetadataFixture({ homeDir: '' }),
+                })]);
             });
+            expect(readWhereReason()).toBe(t('projects.noneOpenDescription'));
+            await act(async () => readBodyProps()!.onChangeProjectTarget!({ machineId, directory }));
             expect(readBodyProps()!.projectTarget).toMatchObject({ machineId, directory });
             await screen.pressByTestIdAsync('workflow-editor-save');
             await vi.waitFor(() => expect(readBodyProps()!.saveStatus.kind).toBe('saved'));

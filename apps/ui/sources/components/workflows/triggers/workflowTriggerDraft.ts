@@ -415,18 +415,31 @@ function triggerSetContextPatch(context: WorkflowTriggerSetContextDraft, workflo
 }
 
 /** An Account addition keeps the trigger set's place, or starts at the Workflow's authored place. */
+export function readWorkflowTriggerAddPlacement(
+    set: WorkflowTriggerSetV1 | null,
+    authoredProject: WorkflowRunsOnTargetV1 | null | undefined,
+    sessionScoped: boolean,
+    draftContextProject?: WorkflowRunsOnTargetV1,
+): Readonly<{ kind: 'resolved'; project: WorkflowRunsOnTargetV1 | undefined }>
+    | Readonly<{ kind: 'required'; error: WorkflowActionError }> {
+    if (sessionScoped) return { kind: 'resolved', project: draftContextProject };
+    const project = set?.project ?? draftContextProject ?? authoredProject;
+    if (project) return { kind: 'resolved', project };
+    return { kind: 'required', error: new WorkflowActionError({
+        message: WORKFLOW_TRIGGER_PROJECT_REQUIRED,
+        rawCode: WORKFLOW_TRIGGER_PROJECT_REQUIRED,
+    }) };
+}
+
 export function resolveWorkflowTriggerAddProject(
     set: WorkflowTriggerSetV1 | null,
     authoredProject: WorkflowRunsOnTargetV1 | null | undefined,
     sessionScoped: boolean,
+    draftContextProject?: WorkflowRunsOnTargetV1,
 ): WorkflowRunsOnTargetV1 | undefined {
-    if (sessionScoped) return authoredProject ?? undefined;
-    const project = set?.project ?? authoredProject;
-    if (!project) throw new WorkflowActionError({
-        message: WORKFLOW_TRIGGER_PROJECT_REQUIRED,
-        rawCode: WORKFLOW_TRIGGER_PROJECT_REQUIRED,
-    });
-    return project;
+    const placement = readWorkflowTriggerAddPlacement(set, authoredProject, sessionScoped, draftContextProject);
+    if (placement.kind === 'required') throw placement.error;
+    return placement.project;
 }
 
 /**
@@ -505,9 +518,8 @@ export async function saveWorkflowTriggerDraft(params: Readonly<{
             environmentTriggerKind(add.trigger, params.scheduleEnvironment, params.shareDeployTrigger);
         for (const add of params.draft.adds) {
             if (params.isCurrent?.() === false) return { kind: 'stale', set };
-            const project = resolveWorkflowTriggerAddProject(set,
-                context?.project ?? (params.lifetimeSession === undefined ? params.project : undefined),
-                params.lifetimeSession !== undefined);
+            const project = resolveWorkflowTriggerAddProject(set, params.project,
+                params.lifetimeSession !== undefined, context?.project);
             const { deploymentEnvironment } = readEnvironmentScheduleAuthoring(params.scheduleEnvironment, sharedKind(add), set,
                 params.draft.adds.some(row => sharedKind(row) !== 'schedule'));
             const firstTests = set === null ? context?.testSelection : undefined;
