@@ -1,5 +1,4 @@
-import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, isRecord } from '@happier-dev/plugin-sdk';
-import type { ManagedServiceNativeInstanceV1 } from '@happier-dev/plugin-sdk/managed-services';
+import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, type ManagedServiceNativeInstanceV1 } from '@happier-dev/plugin-sdk/managed-services';
 
 export const composeAdapterLocalId = 'compose';
 export const listenerAdapter = { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'listener' } as const;
@@ -32,6 +31,10 @@ export function isListenerAdapter(adapter: ManagedServiceNativeInstanceV1['adapt
 
 export function listenerResourceId({ protocol, address, port }: ListenerSocket): string {
     return JSON.stringify([protocol, address, port]);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /** Docker inspect's effective publications, including exposed but unpublished targets. */

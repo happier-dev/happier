@@ -408,6 +408,7 @@ const FEATURE_PROTOCOL_SDK_IMPORT_ALLOWLIST: Readonly<Record<string, ReadonlySet
     [SDK_PROTOCOL_SUBPATH]: FEATURE_PROTOCOL_PROTOCOL_IMPORT_ALLOWLIST,
     [SDK_CONTRIBUTIONS_SUBPATH]: FEATURE_PROTOCOL_CONTRIBUTIONS_IMPORT_ALLOWLIST,
     [`${SDK_PACKAGE_NAME}/deployment-targets`]: new Set([
+        'DeploymentTargetCreateInputV1',
         'DeploymentTargetOwnedVariableV1',
         'DeploymentTargetVariableMetadataV1',
         'DeploymentTargetVariablesSyncInputV1',
@@ -655,6 +656,7 @@ const FEATURE_PROTOCOL_SDK_IMPORT_ALLOWLIST: Readonly<Record<string, ReadonlySet
         'ArtifactRevisionV1',
     ]),
     [`${SDK_PACKAGE_NAME}/managed-services`]: new Set([
+        'HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1',
         'ManagedServiceNativeInstanceV1',
     ]),
     [`${SDK_PACKAGE_NAME}/actions/external-action-limits`]: new Set([
@@ -1675,6 +1677,7 @@ describe('feature-protocol package policy', () => {
                 './ci/v1': { types: './dist/ci/v1.d.ts', default: './dist/ci/v1.js' },
                 './ci/testing/v1': { types: './dist/ci/testing/v1.d.ts', default: './dist/ci/testing/v1.js' },
                 './releases/v1': { types: './dist/releases/v1.d.ts', default: './dist/releases/v1.js' },
+                './v1/releaseTitle': { types: './dist/v1/releaseTitle.d.ts', default: './dist/v1/releaseTitle.js' },
                 './releases/testing/v1': { types: './dist/releases/testing/v1.d.ts', default: './dist/releases/testing/v1.js' },
             },
         };
@@ -1683,7 +1686,8 @@ describe('feature-protocol package policy', () => {
             Object.keys(packageJson.exports).sort((left, right) => left.localeCompare(right))
                 .map((key) => key === '.' ? packageJson.name : packageJson.name + '/' + key.slice(2)),
         );
-        for (const forbidden of ['./ci', './host/v1', './runtime/v1', './private/v1', './ci/private/v1']) {
+        for (const forbidden of ['./ci', './host/v1', './runtime/v1', './private/v1', './ci/private/v1',
+            './v1/runtime', './v1/internal', './v1/testing', './v1/releases/title']) {
             expect(isPublicFeatureProtocolPackageManifest({
                 ...packageJson,
                 exports: { ...packageJson.exports, [forbidden]: {} },

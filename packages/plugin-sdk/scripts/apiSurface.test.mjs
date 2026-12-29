@@ -458,17 +458,19 @@ test('a name two entries share keeps one identical implementation', () => {
     return { ...AUTHOR_ENTRYPOINT, specifier, sourceModule: `src/${directory}index.ts`,
       conditions: { types: `./dist/${directory}index.d.ts`, default: `./dist/${directory}index.js` } };
   };
-  for (const [exportName, sourceModule, specifiers] of [
+  for (const [exportName, sourceModule, specifiers, kind = 'value'] of [
+    ['DeploymentTargetCreateInputV1', 'src/deploymentTargets.ts', ['.', './deployment-targets'], 'type'],
+    ['HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1', 'src/managed-services/builtinPluginId.ts', ['.', './managed-services']],
     ['DeploymentTargetPreparationBaseV1ProtocolSchema', 'src/deploymentTargets.ts', ['.', './protocol']],
     ['computeSha256HexDigest', 'src/identity.ts', ['.', './protocol']],
     ['databaseActionLocalIdV1', 'src/database/identities.ts', ['./actions', './database']],
   ]) {
     const inventory = validInventory({
       entrypoints: specifiers.map(entrypoint),
-      symbols: specifiers.map(specifier => ({ specifier, exportName, sourceExport: exportName, sourceModule, kind: 'value', realm: 'any' })),
+      symbols: specifiers.map(specifier => ({ specifier, exportName, sourceExport: exportName, sourceModule, kind, realm: 'any' })),
     });
     assert.doesNotThrow(() => validateApiSurfaceInventory(inventory));
-    for (const replacement of [{ sourceModule: 'src/otherTargets.ts' }, { sourceExport: 'OtherName' }, { kind: 'type' }]) {
+    for (const replacement of [{ sourceModule: 'src/otherTargets.ts' }, { sourceExport: 'OtherName' }, { kind: kind === 'type' ? 'value' : 'type' }]) {
       assert.throws(() => validateApiSurfaceInventory({ ...inventory, symbols: inventory.symbols.map(symbol => (
         symbol.specifier === specifiers[1] ? { ...symbol, ...replacement } : symbol
       )) }), ApiSurfaceValidationError);

@@ -54,6 +54,8 @@ const LEAF_ENTRY_BARRELS = new Map([
 const SHARED_NAME_ENTRIES = new Map([
   ['PluginError', ['.', './errors']],
   ['isPluginError', ['.', './errors']],
+  ['DeploymentTargetCreateInputV1', ['.', './deployment-targets']],
+  ['HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1', ['.', './managed-services']],
   ['DeploymentTargetPreparationBaseV1ProtocolSchema', ['.', './protocol']],
   ['computeCanonicalDomainSeparatedDigest', ['.', './protocol']],
   ['computeSha256HexDigest', ['.', './protocol']],
