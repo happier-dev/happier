@@ -2,6 +2,17 @@ import { useEffect } from 'react';
 import { onTheme, theme } from '../engines/runtime';
 import { armCopy } from '../engines/lab-shim.js';
 
+const SCENES: Record<string, () => Promise<{ mount: (host: Element) => unknown }>> = {
+    line: () => import('../scenes/agent-class/line.js'),
+    bag: () => import('../scenes/agent-class/bag.js'),
+    forward: () => import('../scenes/agent-class/forward.js'),
+    pocket: () => import('../scenes/agent-class/pocket.js'),
+    'vs-gate': () => import('../scenes/vs/gate.js'),
+    'vs-corridor': () => import('../scenes/vs/corridor.js'),
+    'vs-landline': () => import('../scenes/vs/landline.js'),
+    'vs-jacket': () => import('../scenes/vs/jacket.js'),
+};
+
 /**
  * Lightweight client island for /agents and /agents/<slug>:
  * paints dotted brand marks, dot icons, warm dot-art plates, icon morphs,
@@ -26,6 +37,9 @@ export function R11AgentsIsland() {
         pills.forEach((btn) => btn.addEventListener('click', () => onFilter(btn)));
 
         armCopy(root);
+
+        // The live scenes of /agents and its guides (scenes/agent-class) and of the comparison pages (scenes/vs); everything they show is already in the page.
+        root.querySelectorAll<HTMLElement>('[data-scene]').forEach((host) => void SCENES[host.dataset.scene!]?.().then((m) => m.mount(host)));
 
         // A use case's #journey: the shared walkthrough (editorialRenderer walkHTML), armed by the step rail's owner.
         const cleanups: Array<() => void> = [];
