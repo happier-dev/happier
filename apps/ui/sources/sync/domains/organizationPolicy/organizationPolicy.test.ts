@@ -29,6 +29,17 @@ describe('organization policy setup and feature consumers', () => {
         expect(resolveFeatureToggleSetting('bots')).toBeDefined();
     });
 
+    it.each(['automations', 'workflows'])('explains a managed Workflows denial written as %s', async (spelling) => {
+        desktopPolicy({ supportUrl: 'https://help.example.test', features: { deny: [spelling] } });
+        const { getOrganizationPolicyFeatureDenial } = await import('./organizationPolicy');
+        expect(getFeatureBuildPolicyDecision('workflows')).toBe('deny');
+        for (const feature of ['workflows', 'automations'] as const) {
+            expect(getOrganizationPolicyFeatureDenial(feature)).toEqual({
+                organization: 'Example', supportUrl: 'https://help.example.test',
+            });
+        }
+    });
+
     it('allows an explicit Personal Home choice above a policy default and below a policy lock', () => {
         desktopPolicy({ personalHome: { value: 'offer', locked: false } });
         expect(resolvePersonalHomeAdmission(undefined, { host: true, personalHome: 'auto' })).toBe('auto');
