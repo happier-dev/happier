@@ -41,6 +41,7 @@ import { describeSessionListFilterFacts } from '@/components/sessions/shell/sear
 import { useProjectPickerOptions } from '@/components/projects/useProjectPickerOptions';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { usePlainSessionWaitsForResume } from '@/components/sessions/pending/usePlainSessionWaitsForResume';
 import { useActiveServerAccountScope, useServerScopedMachine, useSessionListRowsByServerId } from '@/sync/domains/state/storage';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -230,6 +231,8 @@ export function SessionFollowSourcesEditor(props: Readonly<{
     const ownFollowing = useSessionFollowing(props.serverId && !props.following ? { serverId: props.serverId, sessionId: props.destination.id } : null, enabled && !props.following);
     const following = props.following ?? ownFollowing;
     const sources = following.projection?.sources ?? EMPTY_SOURCES;
+    const waitsForResume = usePlainSessionWaitsForResume(props.destination.id,
+        sources.some(source => isSessionSource(source) && source.hasPendingUpdates === true) ? accountScope : null);
     // Subscribe only to the exact Session rows referenced by this editor's followed sources
     // so unrelated Session updates elsewhere in the Home cause 0 re-renders.
     const followedSessionIdsKey = React.useMemo(() => {
@@ -906,7 +909,8 @@ export function SessionFollowSourcesEditor(props: Readonly<{
         const presentedRuntimeState = refineSessionFollowSourceStateWithPreparationReason(runtimeState, preparationWaitingReason);
         const canRetryPreparation = canRetrySessionFollowSourceKeyPreparation(presentedRuntimeState, guestDestination);
         return {
-            text: presentedRuntimeState === 'eligible' ? levelText(source.policy.preset) : sessionFollowSourceRuntimeStateLabel(presentedRuntimeState),
+            text: presentedRuntimeState === 'catch_up_pending' && waitsForResume ? t('session.pendingActivation.messageWaitingForResume')
+                : presentedRuntimeState === 'eligible' ? levelText(source.policy.preset) : sessionFollowSourceRuntimeStateLabel(presentedRuntimeState),
             preparing,
             retry: canRetryPreparation ? {
                 disabled: !canPrepareSource || savingId !== null || preparing,

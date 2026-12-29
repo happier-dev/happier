@@ -10174,6 +10174,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       },
     },
         pendingActivation: {
+          messageWaitingForResume: 'Hay un mensaje en espera. Abre la sesión y pulsa Reanudar.',
     held: { title: "Detenida", body: "Alguien detuvo esta sesión. Tu mensaje queda en cola hasta que alguien la reanude.", managerBody: "La sesión que gestiona esta la detuvo. Tu mensaje queda en cola hasta que esa sesión la reanude." },
     held_offline: { title: ({ machine }: { machine: string }) => `Detenida · reanúdala cuando ${machine} vuelva`, body: ({ machine }: { machine: string }) => `${machine} está sin conexión. Tu mensaje no se enviará solo.` },
             waiting_offline: { title: ({ machine }: { machine: string }) => `Continuará cuando ${machine} vuelva`, body: ({ machine }: { machine: string }) => `${machine} está sin conexión.` },

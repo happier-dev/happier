@@ -10827,6 +10827,7 @@ const enSession = {
     },
   },
   pendingActivation: {
+    messageWaitingForResume: 'A message is waiting. Open the session and press Resume.',
     held: { title: "Stopped", body: "A person stopped this session. Your message stays queued until someone resumes it.", managerBody: "The Session that manages this one stopped it. Your message stays queued until that Session resumes it." },
     held_offline: {
       title: ({ machine }: { machine: string }) => `Stopped · resume once ${machine} is back`,

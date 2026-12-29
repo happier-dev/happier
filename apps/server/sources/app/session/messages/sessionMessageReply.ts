@@ -146,6 +146,11 @@ async function readOriginal(tx: Tx, sessionId: string, localId: string): Promise
     return (await readOriginals(tx, [{ sessionId, localId }])).get(replyKey({ sessionId, localId })) ?? null;
 }
 
+function buildReplyPendingHint(original: ReplyKey, workflow?: SessionInputWorkflowV2) {
+    return SessionMessageReplyPendingHintV1Schema.parse({ type: 'session-message-reply-pending-v1', v: 1,
+        sessionId: original.sessionId, requestLocalId: original.localId, ...(workflow ? { workflowRunId: workflow.runId } : {}) });
+}
+
 async function writeOriginal(tx: Tx, original: Original, progress: SessionMessageReplyProgressV1): Promise<SessionMessageReplyProgressV1> {
     if (progress.returnPublication?.kind === 'failed' && progress.returnPublication.failure.retryable
         && original.progress && (progress.acceptedTurnId !== original.progress.acceptedTurnId
@@ -185,9 +190,7 @@ async function writeOriginal(tx: Tx, original: Original, progress: SessionMessag
             try {
                 const session = await db.session.findUnique({ where: { id: original.sessionId }, select: { accountId: true } });
                 if (session) {
-                    const payload = SessionMessageReplyPendingHintV1Schema.parse({ type: 'session-message-reply-pending-v1', v: 1,
-                        sessionId: original.sessionId, requestLocalId: original.localId,
-                        ...(progress.workflow ? { workflowRunId: progress.workflow.runId } : {}) });
+                    const payload = buildReplyPendingHint(original, progress.workflow);
                     await eventRouter.emitEphemeral({ userId: session.accountId, payload,
                         recipientFilter: { type: 'all-interested-in-session', sessionId: original.sessionId } });
                     // A shared Account wait has no source Session socket. Wake the
@@ -245,7 +248,7 @@ async function writeOriginal(tx: Tx, original: Original, progress: SessionMessag
 }
 
 /** Keep UNION ordering and cursor comparison at the database's own identifier collation. */
-async function listOriginalReplyKeysInTx(tx: Tx, scope: Readonly<{ sessionId: string } | { machineId: string; accountId: string }>,
+async function listOriginalReplyKeysInTx(tx: Tx, scope: Readonly<{ sessionId: string } | { machineId: string; accountId: string } | { sourceSessionId: string }>,
     after?: Readonly<{ sessionId: string; localId: string }>): Promise<Array<{ sessionId: string; localId: string }>> {
     const provider = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres'));
     const quote = (identifier: string) => provider === 'mysql' ? `\`${identifier}\`` : `"${identifier}"`;
@@ -254,7 +257,9 @@ async function listOriginalReplyKeysInTx(tx: Tx, scope: Readonly<{ sessionId: st
     const select = (table: 'SessionPendingMessage' | 'SessionMessage') => `SELECT ${quote('sessionId')}, ${quote('localId')} FROM ${quote(table)}
         WHERE ${quote('replyDisposition')} = ${bind('return_pending')} AND ${quote('localId')} IS NOT NULL AND ${'sessionId' in scope
             ? `${quote('sessionId')} = ${bind(scope.sessionId)}`
-            : `((${quote('replyTargetMachineId')} = ${bind(scope.machineId)} AND ${quote('sessionId')} IN (SELECT ${quote('id')} FROM ${quote('Session')} WHERE ${quote('accountId')} = ${bind(scope.accountId)}))
+            : 'sourceSessionId' in scope
+                ? `${quote('replySourceSessionId')} = ${bind(scope.sourceSessionId)}`
+                : `((${quote('replyTargetMachineId')} = ${bind(scope.machineId)} AND ${quote('sessionId')} IN (SELECT ${quote('id')} FROM ${quote('Session')} WHERE ${quote('accountId')} = ${bind(scope.accountId)}))
                 OR (${quote('authorAccountId')} = ${bind(scope.accountId)} AND ${quote('replySourceSessionId')} IN
                     (SELECT ${quote('id')} FROM ${quote('Session')} WHERE ${quote('accountId')} = ${bind(scope.accountId)})))`}`;
     const union = `${select('SessionPendingMessage')} UNION ${select('SessionMessage')}`;
@@ -262,6 +267,58 @@ async function listOriginalReplyKeysInTx(tx: Tx, scope: Readonly<{ sessionId: st
     // Identifiers above are server constants. Every caller value remains a bound parameter.
     return tx.$queryRawUnsafe<Array<{ sessionId: string; localId: string }>>(`SELECT ${quote('sessionId')}, ${quote('localId')} FROM (${union}) ${quote('originals')}
         ${cursor} ORDER BY ${quote('sessionId')}, ${quote('localId')} LIMIT ${bind(SESSION_TRANSCRIPT_MAX_PAGE_ROWS_V1 + 1)}`, ...values);
+}
+
+/** A committed reopen invalidates the existing recovery read for replies waiting on this Session. */
+export async function publishReplyRecoveryForReopenedPlainSession(sessionId: string, accountId: string): Promise<void> {
+    try {
+        const recipients = await inReadSnapshot(async tx => {
+            const source = await tx.session.findFirst({ where: { id: sessionId, accountId, encryptionMode: 'plain',
+                account: { encryptionMode: 'e2ee' } }, select: { id: true } });
+            if (!source) return [];
+            const originalByMachine = new Map<string, ReplyKey>();
+            let humanOriginal: ReplyKey | undefined;
+            let after: ReplyKey | undefined;
+            do {
+                const keys = await listOriginalReplyKeysInTx(tx, { sourceSessionId: sessionId }, after);
+                const page = keys.slice(0, SESSION_TRANSCRIPT_MAX_PAGE_ROWS_V1);
+                const originals = await readOriginals(tx, page);
+                if (page.length === 0) break;
+                const ownedReceivers = new Set((await tx.session.findMany({ where: { accountId,
+                    id: { in: [...new Set(page.map(key => key.sessionId))] } }, select: { id: true } })).map(row => row.id));
+                for (const original of originals.values()) {
+                    const progress = original.progress;
+                    if (progress?.disposition !== 'return_pending' || !progress.outcome || progress.discussion || progress.workflow) continue;
+                    if (progress.humanOrigin?.sessionId === sessionId && original.requesterAccountId === accountId) {
+                        humanOriginal ??= original;
+                    } else if (progress.sourceSession?.sourceSessionId === sessionId && original.targetMachineId
+                        && ownedReceivers.has(original.sessionId)) {
+                        originalByMachine.set(original.targetMachineId, original);
+                    }
+                }
+                after = keys.length > page.length ? page.at(-1) : undefined;
+            } while (after);
+            if (humanOriginal) {
+                const machines = await tx.machine.findMany({ where: { accountId }, select: { id: true } });
+                for (const machine of machines) if (!originalByMachine.has(machine.id)) originalByMachine.set(machine.id, humanOriginal);
+            }
+            if (!originalByMachine.size) return [];
+            const admissions = await resolveMachineAdmissionsInTx(tx, { actorAccountId: accountId, machineIds: [...originalByMachine.keys()] });
+            return [...admissions.values()].flatMap(machine => {
+                if (machine.kind !== 'admitted') return [];
+                const original = originalByMachine.get(machine.machineId);
+                return original ? [{ machine, original }] : [];
+            });
+        });
+        for (const { machine, original } of recipients) {
+            await eventRouter.emitEphemeral({ userId: machine.custodianAccountId,
+                payload: buildReplyPendingHint(original),
+                recipientFilter: { type: 'machine-only', machineId: machine.machineId } });
+        }
+    } catch {
+        log({ module: 'session-message-reply', level: 'warn', event: 'reply-reopen-hint-failed' },
+            'Reply custody is retained after its pending hint could not be published');
+    }
 }
 
 /** The existing admitted Machine is only a recovery executor for its original inputs. */

@@ -147,7 +147,7 @@ import {
 } from './resolveSessionMessageModel';
 import { requestInactiveSessionResume, type InactiveSessionResumeResult } from './requestInactiveSessionResume';
 import { readProtectedSessionDataKeyScope } from '@/api/client/openSessionDataEncryptionKey';
-import { prepareUnattendedOwnSessionStart } from '@/daemon/sessions/ownSessionWakeEvidence';
+import { describeUnattendedSessionStartRefusal, prepareUnattendedOwnSessionStart } from '@/daemon/sessions/ownSessionWakeEvidence';
 import { resolveSessionUserMessageRequestedAction } from './resolveSessionUserMessageRequestedAction';
 import { buildImmutableSessionInputEqualityEnvelopeV1 } from './sessionInputEqualityEnvelope';
 import { decodeTranscriptBody } from './transcript/transcriptBodyDecoder';
@@ -2317,7 +2317,7 @@ export async function sendSessionMessage(
     && !(await prepareUnattendedOwnSessionStart({ credentials: params.credentials, sessionId, rawSession: sessionTarget.rawSession,
       accountEncryptionMode: 'e2ee', buildOptions: () => null })).admitted) {
     return { ok: false, code: 'resume_failed', runtimeFailureReason: 'encryption_material_unavailable',
-      message: 'This Session can only be started by its owner',
+      message: describeUnattendedSessionStartRefusal(sessionTarget.rawSession),
       admissionResult: rejectedProtectedInputBeforeAdmission('encryption_material_unavailable') };
   }
   const content = sealSessionStoredContent({

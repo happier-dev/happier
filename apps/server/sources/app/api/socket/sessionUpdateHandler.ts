@@ -913,7 +913,7 @@ export function sessionUpdateHandler(
                 });
             }));
             if (registrationActiveAt !== null) {
-                publishSessionOnline({ sessionId: sid, accountId: session?.accountId ?? userId, activeAt: registrationActiveAt });
+                await publishSessionOnline({ sessionId: sid, accountId: session?.accountId ?? userId, activeAt: registrationActiveAt });
             }
         }
         if (result.status === "applied" && result.becameIdle === true) {

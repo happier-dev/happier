@@ -18,6 +18,7 @@ import { createSessionMessageFromPending } from '@/app/session/pending/pendingMe
 import { applySessionTurnMutation } from '@/app/session/sessionWriteService';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
+import { publishSessionOnline } from '@/app/presence/publishSessionPublisherReachability';
 import { sessionUpdateHandler } from '@/app/api/socket/sessionUpdateHandler';
 import { createAuthenticatedFakeSocket, getSocketHandler } from '@/app/api/testkit/socketHarness';
 import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SessionMessageReplyMutationResultV1Schema, type SessionMessageReplyMutationResultV1,
@@ -1316,6 +1317,46 @@ describe('original Session input reply custody', () => {
             expect(result.statusCode).toBe(200);
             expect(result.json()).toEqual({ v: 1, status: 'none' });
         });
+    });
+
+    it.each(['plain', 'e2ee'] as const)('wakes only the original reply Machine when its Session opens (%s)', async encryptionMode => {
+        const keys = tweetnacl.box.keyPair();
+        const account = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(keys.publicKey) } });
+        const source = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode, metadata: '{}' } });
+        const receiver = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+        const sockets = await Promise.all([0, 1].map(async () => {
+            const machine = await db.machine.create({ data: { id: randomUUID(), installationId: randomUUID(), accountId: account.id,
+                metadata: 'encrypted-metadata', dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+                    purpose: 'session', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
+                    recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes,
+                })) } });
+            const socket = createAuthenticatedFakeSocket({ id: randomUUID() });
+            const connection = { connectionType: 'machine-scoped' as const, userId: account.id, machineId: machine.id,
+                socket: socket as unknown as Socket };
+            eventRouter.addConnection(account.id, connection);
+            onTestFinished(() => eventRouter.removeConnection(account.id, connection));
+            return { machine, socket };
+        }));
+        const [original, other] = sockets;
+        expect(await inTx(tx => resolveMachineAdmissionInTx(tx, { actorAccountId: account.id, machineId: original!.machine.id })))
+            .toMatchObject({ kind: 'admitted' });
+        const requestLocalId = 'original-ask';
+        const sourceSession = { sourceSessionId: source.id, sourceTurnId: 'original-ask-turn', via: 'action' } as const;
+        const receipt = SessionInputAdmissionReceiptV1Schema.parse({ v: 1, issuer: 'authenticatedMachine',
+            admittedTarget: { homeId: await getOrCreateServerIdentityId(), accountId: account.id, sessionId: receiver.id,
+                machineId: original!.machine.id, installationId: original!.machine.installationId! } });
+        await db.sessionMessage.create({ data: {
+            sessionId: receiver.id, localId: requestLocalId, seq: 1, messageRole: 'user', content: { t: 'plain', v: {} },
+            authorAccountId: account.id, inputAdmissionReceipt: receipt, replyTargetMachineId: original!.machine.id,
+            replySourceSessionId: source.id, replySourceTurnId: sourceSession.sourceTurnId, replyDisposition: 'return_pending',
+            replyProgress: SessionMessageReplyProgressV1Schema.parse({ v: 1, mode: 'return', disposition: 'return_pending',
+                sourceSession, acceptedTurnId: 'reply-turn', outcome: { kind: 'pass' } }),
+        } });
+        await publishSessionOnline({ sessionId: source.id, accountId: account.id, activeAt: Date.now() });
+        const hint = { type: 'session-message-reply-pending-v1', v: 1, sessionId: receiver.id, requestLocalId };
+        if (encryptionMode === 'plain') expect(original!.socket.emit).toHaveBeenCalledWith('ephemeral', hint);
+        else expect(original!.socket.emit).not.toHaveBeenCalledWith('ephemeral', hint);
+        expect(other!.socket.emit).not.toHaveBeenCalledWith('ephemeral', hint);
     });
 
     it('exposes only the owning Machine original-custody recovery page', async () => {

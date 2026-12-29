@@ -418,7 +418,12 @@ async function activateAtAdmittedHome(
       } : undefined,
       verifyLocalNativeResume: evidence.verifyLocalNativeResume,
     });
-    if (!decision) return await rejectUnproved();
+    if (!decision) {
+      if (finalRawSession.encryptionMode === 'plain' && !guestAccountId && !pendingCandidate.sentWithLimitedAccess) {
+        return await holdWithoutStart();
+      }
+      return await rejectUnproved();
+    }
     nativeResume = decision.nativeResume;
     admittedPendingSessionAttach = { sessionId: params.sessionId, context: evidence.attach };
   }

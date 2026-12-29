@@ -10219,6 +10219,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             },
         },
         pendingActivation: {
+          messageWaitingForResume: 'Eine Nachricht wartet. Öffne die Sitzung und drücke auf Fortsetzen.',
     held: { title: "Gestoppt", body: "Jemand hat diese Session gestoppt. Deine Nachricht bleibt in der Warteschlange, bis jemand sie fortsetzt.", managerBody: "Die verwaltende Session hat diese Session gestoppt. Deine Nachricht bleibt in der Warteschlange, bis jene Session sie fortsetzt." },
     held_offline: { title: ({ machine }: { machine: string }) => `Gestoppt · fortsetzen, sobald ${machine} wieder da ist`, body: ({ machine }: { machine: string }) => `${machine} ist offline. Deine Nachricht wird nicht von selbst gesendet.` },
             waiting_offline: { title: ({ machine }: { machine: string }) => `Geht weiter, sobald ${machine} wieder da ist`, body: ({ machine }: { machine: string }) => `${machine} ist offline.` },

@@ -10485,6 +10485,7 @@ localTailscale: {
       },
     },
         pendingActivation: {
+          messageWaitingForResume: 'メッセージが待機中です。セッションを開いて「再開」を押してください。',
     held: { title: "停止済み", body: "このセッションは停止されました。誰かが再開するまで、メッセージはキューに保持されます。", managerBody: "このセッションは管理元のセッションによって停止されました。そのセッションが再開するまで、メッセージはキューに保持されます。" },
     held_offline: { title: ({ machine }: { machine: string }) => `停止済み · ${machine} が戻ったら再開してください`, body: ({ machine }: { machine: string }) => `${machine} はオフラインです。メッセージは自動では送信されません。` },
             waiting_offline: { title: ({ machine }: { machine: string }) => `${machine} が戻ると続行します`, body: ({ machine }: { machine: string }) => `${machine} はオフラインです。` },

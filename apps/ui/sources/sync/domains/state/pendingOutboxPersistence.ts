@@ -19,6 +19,7 @@ import { readBrowserRecord, updateBrowserRecord, updateBrowserRecords } from './
 const PendingEnqueueRequestEnvelopeSchema = z.strictObject({
     v: z.literal(1),
     body: z.string(),
+    wakeProofPending: optional(z.literal(true)),
     recipient: optional(ParticipantExecutionRunRecipientRoutingIdentityV1Schema),
 });
 export type PersistedPendingEnqueueRequestV1 = Readonly<z.infer<typeof PendingEnqueueRequestEnvelopeSchema>>;
@@ -45,7 +46,7 @@ function pendingOutboxKey(scope: ServerAccountScope): string {
     return scopedSessionLocalStateKey('session-pending-outbox-v1', scope);
 }
 
-function isValidPendingEnqueueBody(body: string, localId: string): boolean {
+function isValidPendingEnqueueBody(body: string, localId: string, wakeProofPending?: true): boolean {
     try {
         const parsed = JSON.parse(body) as unknown;
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
@@ -64,7 +65,7 @@ function isValidPendingEnqueueBody(body: string, localId: string): boolean {
             && !Array.isArray(content)
             && (content as Record<string, unknown>).t === 'plain'
             && Object.prototype.hasOwnProperty.call(content, 'v');
-        return (hasCiphertext && !hasContentField) || (hasPlainContent && !hasCiphertextField);
+        return (hasCiphertext && !hasContentField && !wakeProofPending) || (hasPlainContent && !hasCiphertextField);
     } catch {
         return false;
     }
@@ -76,8 +77,11 @@ function parsePendingEnqueueRequest(value: unknown, localId: string, stored = fa
     const input = envelope.data;
     if (input.recipient === undefined) {
         if (Object.prototype.hasOwnProperty.call(input, 'recipient')) return null;
-        return isValidPendingEnqueueBody(input.body, localId) ? { v: 1, body: input.body } : null;
+        return isValidPendingEnqueueBody(input.body, localId, input.wakeProofPending)
+            ? { v: 1, body: input.body, ...(input.wakeProofPending ? { wakeProofPending: true } : {}) }
+            : null;
     }
+    if (input.wakeProofPending) return null;
     try {
         const rawBody: unknown = JSON.parse(input.body);
         const body = (stored ? createStoredReadSchema(SessionExecutionRunPendingEnqueueRequestV1Schema)
@@ -287,6 +291,24 @@ export async function savePendingOutboxMessage(
         };
         outbox[sessionId] = [...rows, next];
         return next;
+    });
+}
+
+/** Persist exactly the body that can now be sent, even when two App tabs resume the same draft. */
+export async function freezePendingOutboxWakeProof(
+    row: PersistedPendingOutboxMessage,
+    body: string,
+    scope: ServerAccountScope,
+): Promise<PersistedPendingOutboxMessage | null> {
+    return updatePendingOutbox(scope, outbox => {
+        const rows = outbox[row.sessionId] ?? [];
+        const index = rows.findIndex(candidate => candidate.localId === row.localId);
+        if (index < 0) return null;
+        const existing = rows[index]!;
+        if (existing.operation !== 'enqueue' || !existing.request.wakeProofPending) return existing;
+        const ready = { ...existing, request: { v: 1 as const, body } };
+        rows[index] = ready;
+        return ready;
     });
 }
 

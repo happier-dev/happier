@@ -10406,6 +10406,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       },
     },
         pendingActivation: {
+          messageWaitingForResume: 'C’è un messaggio in attesa. Apri la sessione e premi Riprendi.',
     held: { title: "Interrotta", body: "Qualcuno ha interrotto questa sessione. Il messaggio resta in coda finché qualcuno non la riprende.", managerBody: "La sessione che gestisce questa l'ha interrotta. Il messaggio resta in coda finché quella sessione non la riprende." },
     held_offline: { title: ({ machine }: { machine: string }) => `Interrotta · riprendila quando ${machine} torna disponibile`, body: ({ machine }: { machine: string }) => `${machine} è offline. Il messaggio non verrà inviato da solo.` },
             waiting_offline: { title: ({ machine }: { machine: string }) => `Continuerà quando ${machine} torna disponibile`, body: ({ machine }: { machine: string }) => `${machine} è offline.` },

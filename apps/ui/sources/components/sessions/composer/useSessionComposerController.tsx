@@ -366,6 +366,7 @@ import { formatActiveStepElapsed } from '@/components/projects/deployments/Deplo
 import { submitPendingActivationRequest } from "@/components/sessions/pending/pendingActivationRequest";
 import { useSessionPendingActivationPresentation } from "@/components/sessions/pending/useSessionPendingActivationPresentation";
 import { pendingActivationLineCopy } from "@/components/sessions/pending/pendingActivationLineCopy";
+import { usePlainSessionWaitsForResume } from "@/components/sessions/pending/usePlainSessionWaitsForResume";
 import { findExchangeCheckInRoot, SessionExchangeCheckInBanner } from "@/components/sessions/pending/ExchangeCheckInBanner";
 import type { SessionManagedWakePresentation } from "@/components/sessions/pending/useSessionManagedWakePresentation";
 import { ManagedWakePopover, describeManagedWakeLabel } from "@/components/sessions/pending/ManagedWakePopover";
@@ -1785,6 +1786,10 @@ export function useSessionComposerController({
         suppressed: isComposerSending,
         machineAccessRemoved: sessionMachineAccessRemoved,
     });
+    const waitsForResume = usePlainSessionWaitsForResume(sessionId,
+        pendingActivationPresentation?.kind === 'queued' && pendingActivationPresentation.primaryAction === 'resume'
+            && !pendingActivationPresentation.holdReason && pendingActivationPresentation.row?.pendingDeliveryStatus === 'server_queued'
+            ? sessionAccountScope : null);
     const waitingForOwner = useProjectDashboardOwner(sessionRouteServerId ?? '',
         pendingActivationPresentation?.kind === 'waiting_for_owner' && !pendingActivationPresentation.holdReason ? session.ownerAccountId ?? null : null);
     const waitingForOwnerName = waitingForOwner?.named ? waitingForOwner.displayName : null;
@@ -6553,6 +6558,10 @@ export function useSessionComposerController({
             const action: SessionViewPendingQueueAction | null = presentation.primaryAction && presentation.row
                 ? presentation.primaryAction
                 : presentation.secondaryAction && presentation.row?.localId ? 'keep_queued' : null;
+            if (waitsForResume) {
+                return { text: t('session.pendingActivation.messageWaitingForResume'), wrapText: true,
+                    action, color: sessionStatus.statusColor };
+            }
             // Offline kinds name the Machine the message waits for.
             const copy = pendingActivationLineCopy(presentation.kind, pendingQueueMachineName, presentation.holdCause, waitingForOwnerName);
             return {
@@ -6564,7 +6573,7 @@ export function useSessionComposerController({
                 color: presentation.kind === 'failed' || presentation.detailKey
                     ? theme.colors.state.attention.textForeground : sessionStatus.statusColor,
             };
-        }, [canOpenSession, connectedServicesAuthRecoveryChip, hasWriteAccess, isMachineReachable, isRuntimeFreshActiveTurn, machinePairingRequired, mainPendingCount, mainQueuedMessages, pendingActivationPresentation, pendingMessages, pendingQueueMachineName, providerLaunchBinding, session.active, sessionDeliveryFailure, sessionMachineRecord, sessionStartApprovalId, sessionStatus.statusColor, theme.colors.state.attention.textForeground, theme.colors.text.tertiary, waitingForOwnerName]);
+        }, [canOpenSession, connectedServicesAuthRecoveryChip, hasWriteAccess, isMachineReachable, isRuntimeFreshActiveTurn, machinePairingRequired, mainPendingCount, mainQueuedMessages, pendingActivationPresentation, pendingMessages, pendingQueueMachineName, providerLaunchBinding, session.active, sessionDeliveryFailure, sessionMachineRecord, sessionStartApprovalId, sessionStatus.statusColor, theme.colors.state.attention.textForeground, theme.colors.text.tertiary, waitingForOwnerName, waitsForResume]);
         // An agent exchange paused for the person (lab T1): the held input carries its exact original root.
         const exchangeCheckInRoot = React.useMemo(() => findExchangeCheckInRoot(pendingMessages), [pendingMessages]);
         // Its first message states the launch outcome (a Bot's quiet first-run seed does not).

@@ -10723,6 +10723,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       },
     },
         pendingActivation: {
+          messageWaitingForResume: 'Сообщение ожидает. Откройте сеанс и нажмите «Возобновить».',
     held: { title: "Остановлено", body: "Кто-то остановил этот сеанс. Сообщение останется в очереди, пока кто-нибудь его не возобновит.", managerBody: "Управляющий сеанс остановил этот сеанс. Сообщение останется в очереди, пока тот сеанс его не возобновит." },
     held_offline: { title: ({ machine }: { machine: string }) => `Остановлено · возобновите, когда ${machine} вернётся`, body: ({ machine }: { machine: string }) => `${machine} не в сети. Сообщение не отправится само.` },
             waiting_offline: { title: ({ machine }: { machine: string }) => `Продолжится, когда ${machine} вернётся`, body: ({ machine }: { machine: string }) => `${machine} не в сети.` },

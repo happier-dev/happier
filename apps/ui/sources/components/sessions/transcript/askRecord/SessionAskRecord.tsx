@@ -26,6 +26,7 @@ import { useSessionReturnedAnswers, useSessionSelector } from '@/sync/store/hook
 import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import type { ReturnedAnswerEntry } from '@/sync/store/sessionReturnedAnswers';
+import { usePlainSessionWaitsForResume } from '@/components/sessions/pending/usePlainSessionWaitsForResume';
 import { readSessionMessageInvocation } from '@/components/sessions/transcript/references/readSessionMessageInvocation';
 import { sessionMessageReplyKey } from '@/sync/api/session/sessionMessageReplyApi';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
@@ -491,7 +492,22 @@ export function SessionAskRecord(props: SessionAskRecordProps) {
   const cancel = scope && record.origin === 'composer' && record.invocation.reply !== 'none' && target?.canWithdraw && target.localId
     ? <CancelQueuedAsk scope={scope} sessionId={target.target.sessionId} localId={target.localId}
         sourceRowId={record.sourceRowId} refresh={record.refresh} /> : null;
-  return <SessionAskRecordContent {...props} record={record} returned={returned} cancel={cancel} />;
+  return <SessionAskRecordContent {...props} record={record} returned={returned} scope={scope} cancel={cancel} />;
+}
+
+function WaitingReturnedAnswerLine(props: Readonly<{
+  scope: ServerAccountScope | null;
+  sessionId: string;
+  style: TextStyle;
+  testID: string;
+  humanAsk: boolean;
+}>) {
+  const { theme } = useUnistyles();
+  const waitsForResume = usePlainSessionWaitsForResume(props.sessionId, props.scope);
+  if (!waitsForResume && !props.humanAsk) return null;
+  return <Text variant="meta" style={[props.style, { color: theme.colors.text.tertiary }]} testID={props.testID}>
+    {waitsForResume ? t('session.pendingActivation.messageWaitingForResume') : t('session.askRecord.answerWaitingForComputer')}
+  </Text>;
 }
 
 function CancelQueuedAsk(props: Readonly<{
@@ -534,6 +550,7 @@ export function SessionAskRecordContent(
     Readonly<{
       record: Extract<SessionMessageInvocationReadState, Readonly<{ status: 'ready' }>>;
       returned: readonly ReturnedAnswerEntry[];
+      scope?: ServerAccountScope | null;
       cancel?: React.ReactNode;
     }>,
 ) {
@@ -739,13 +756,9 @@ export function SessionAskRecordContent(
           </Text>
         ))}
       {targets.some((target) => target.answerWaitingForDelivery) ? (
-        <Text
-          variant="meta"
-          style={[hint, { color: theme.colors.text.tertiary }]}
+        <WaitingReturnedAnswerLine scope={props.scope ?? null} sessionId={props.sessionId} style={hint}
           testID={`session-ask-record-waiting-answer:${record.sourceRowId}`}
-        >
-          {t('session.askRecord.answerWaitingForComputer')}
-        </Text>
+          humanAsk={targets.some((target) => target.answerWaitingForDelivery === 'human')} />
       ) : null}
       {/* Only an Ask that wasn't sent still has its text in the composer; one that arrived has left it. */}
       {record.origin === 'composer' && targets.some((target) => target.status === 'failed' && !target.requestBound) ? (

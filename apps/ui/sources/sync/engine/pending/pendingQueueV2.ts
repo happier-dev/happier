@@ -19,6 +19,7 @@ import {
 } from '@/sync/domains/state/storage';
 import {
     findPendingOutboxMessage,
+    freezePendingOutboxWakeProof,
     isPendingOutboxMessageQuarantined,
     loadPendingOutboxForSession,
     markPendingOutboxMessageCancelRequested,
@@ -129,6 +130,7 @@ import { assertValidPendingMessageId } from '@/sync/domains/pending/pendingMessa
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readSessionStopHoldCauseV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { resolveServerScopedMachineInventory } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { findMachineInCollection } from '@/sync/domains/machines/identity/machineCollection';
 import { resolveSessionMachinesForServerId } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
@@ -1884,35 +1886,62 @@ async function attachPendingWakeProof(params: Readonly<{
     session?: Session | null;
     outboxScope: ServerAccountScope;
     wakeProofCredentials?: AuthCredentials | null;
-}>): Promise<RawRecord> {
+    waitForWakeTarget?: boolean;
+}>): Promise<Readonly<{ record: RawRecord; wakeProofPending?: true }>> {
     const { rawRecord, session, outboxScope, wakeProofCredentials } = params;
+    const unproved = { record: rawRecord };
     const metadata = session ? readSessionOwnerMetadataView(session) : null;
     const machineId = metadata?.machineId;
     const sessionKey = params.sessionEncryptionMode === 'plain' ? null
         : params.sessionEncryption?.deriveInputEqualityTagV1?.bind(params.sessionEncryption);
     if (rawRecord.role !== 'user' || !wakeProofCredentials || sessionKey === undefined
         || !session || session.ownerAccountId !== outboxScope.accountId || session.runtimePlacement?.kind === 'home'
-        || !metadata || !machineId) return rawRecord;
+        || !metadata || !machineId) return unproved;
     const { resolveAccountProofKeys } = await import('@/sync/ops/actions/requesterSessionSpawnPreparation');
     const keys = resolveAccountProofKeys(wakeProofCredentials);
-    if (!keys.contentKey && !keys.contentRoot) return rawRecord;
+    if (!keys.contentKey && !keys.contentRoot) return unproved;
     const homeId = resolvePortableServerIdentityForRoutingId(outboxScope.serverId);
     const state = storage.getState();
     const machines = areServerAccountScopesEqual(getActiveServerAccountScope(), outboxScope)
         ? state.machines : resolveSessionMachinesForServerId(state, outboxScope.serverId);
     const machine = findMachineInCollection(machines, machineId);
     if (!homeId || !machine?.installationId) {
-        // Reading the computer from the Home first would delay or lose a message written offline.
-        log.log(`[pending] sent without an Account proof: ${homeId ? 'computer' : 'Home identity'} not loaded (session ${session.id})`);
-        return rawRecord;
+        if (params.waitForWakeTarget && params.sessionEncryptionMode === 'plain' && !session.active) {
+            const inventory = resolveServerScopedMachineInventory({
+                serverId: outboxScope.serverId, activeServerId: '', activeMachines: [],
+                machineListByServerId: state.machineListByServerId ?? {},
+                machineListStatusByServerId: state.machineListStatusByServerId,
+            });
+            if (inventory.status !== 'idle' || inventory.machines === null) {
+                return { record: rawRecord, wakeProofPending: true };
+            }
+        }
+        return unproved;
     }
-    if (machine.access?.custodian.accountId !== outboxScope.accountId) return rawRecord;
-    return withPendingSessionWakeProofV1(rawRecord, buildPendingSessionWakeBindingV1({
+    if (machine.access?.custodian.accountId !== outboxScope.accountId) return unproved;
+    return { record: withPendingSessionWakeProofV1(rawRecord, buildPendingSessionWakeBindingV1({
         target: { homeId, accountId: outboxScope.accountId, sessionId: session.id, machineId, installationId: machine.installationId },
         localId: params.localId,
         sessionKey,
         launch: projectSessionWakeLaunchFromMetadata(metadata),
-    }), keys);
+    }), keys) };
+}
+
+async function preparePersistedPendingWakeProof(
+    row: PersistedPendingOutboxMessage,
+    outboxScope: ServerAccountScope,
+    session: Session | null | undefined,
+    wakeProofCredentials: AuthCredentials | null | undefined,
+): Promise<PersistedPendingOutboxMessage | null> {
+    if (!row.request.wakeProofPending || !session) return row;
+    const rawRecord = readPendingEnqueuePlainUserRecord(row);
+    if (!rawRecord) throw new Error('Pending wake draft has no plain user record');
+    const proof = await attachPendingWakeProof({ rawRecord, localId: row.localId, session, outboxScope,
+        wakeProofCredentials, sessionEncryptionMode: 'plain', sessionEncryption: null, waitForWakeTarget: true });
+    if (proof.wakeProofPending) return row;
+    const body = proof.record === rawRecord ? row.request.body
+        : JSON.stringify({ ...JSON.parse(row.request.body), content: { t: 'plain', v: proof.record } });
+    return freezePendingOutboxWakeProof(row, body, outboxScope);
 }
 
 async function buildPendingUserMessageWriteBody(params: {
@@ -1921,9 +1950,7 @@ async function buildPendingUserMessageWriteBody(params: {
     rawRecord: RawRecord;
     sessionEncryptionMode: 'e2ee' | 'plain';
     sessionEncryption: PendingQueueSessionEncryption | null | undefined;
-    session?: Session | null;
-    outboxScope: ServerAccountScope;
-    wakeProofCredentials?: AuthCredentials | null;
+    storedRecord: RawRecord;
 }): Promise<Record<string, unknown>> {
     const usageTimingV1 = projectUsageSessionMessageTimingV1({
         sessionId: params.sessionId,
@@ -1932,7 +1959,7 @@ async function buildPendingUserMessageWriteBody(params: {
     if (params.sessionEncryptionMode === 'plain') {
         return {
             localId: params.localId,
-            content: { t: 'plain', v: await attachPendingWakeProof(params) },
+            content: { t: 'plain', v: params.storedRecord },
             messageRole: 'user',
             usageTimingV1,
         };
@@ -1942,7 +1969,7 @@ async function buildPendingUserMessageWriteBody(params: {
     }
     return {
         localId: params.localId,
-        ciphertext: await params.sessionEncryption.encryptRawRecord(await attachPendingWakeProof(params)),
+        ciphertext: await params.sessionEncryption.encryptRawRecord(params.storedRecord),
         messageRole: 'user',
         usageTimingV1,
     };
@@ -2984,6 +3011,12 @@ async function enqueuePendingMessageV2Owned(params: {
             if (existingOutboxRow && !currentExistingOutboxRow) {
                 return { committed: false, cancelled: false, alreadySettled: true };
             }
+            const proof = currentExistingOutboxRow ? null : await attachPendingWakeProof({
+                rawRecord: rawRecord!, localId, sessionEncryptionMode, sessionEncryption, session, outboxScope,
+                wakeProofCredentials: recipient || effectiveDeliveryMode || params.hostAdmissionOrigin === 'file_review_note'
+                    ? undefined : params.wakeProofCredentials,
+                waitForWakeTarget: params.resumeWhenAvailable !== false && effectiveRequestedAction?.kind !== 'reset_start',
+            });
             const savedOutboxRow = currentExistingOutboxRow ?? (await savePendingOutboxMessage({
                 sessionId,
                 localId,
@@ -2994,10 +3027,10 @@ async function enqueuePendingMessageV2Owned(params: {
                 request: {
                     v: 1,
                     ...(recipient ? { recipient } : {}),
+                    ...(proof?.wakeProofPending ? { wakeProofPending: true } : {}),
                     body: JSON.stringify(await buildPendingEnqueueWriteBody({
                         sessionId, localId, rawRecord: rawRecord!, sessionEncryptionMode, sessionEncryption,
-                        session, outboxScope, wakeProofCredentials: recipient || effectiveDeliveryMode
-                            || params.hostAdmissionOrigin === 'file_review_note' ? undefined : params.wakeProofCredentials,
+                        storedRecord: proof!.record,
                         recipient, targetMachineId,
                         deliveryMode: effectiveDeliveryMode,
                         requestedAction: effectiveRequestedAction ?? DEFAULT_PENDING_REQUESTED_ACTION_V1,
@@ -3018,10 +3051,17 @@ async function enqueuePendingMessageV2Owned(params: {
                 return { committed: false, cancelled: true };
             }
 
-            const wireBody = serializePersistedPendingEnqueueForServerWire(
-                outboxRow.request,
-                params.serverWireMode,
-            );
+            if (outboxRow.request.wakeProofPending && currentExistingOutboxRow) {
+                const ready = await preparePersistedPendingWakeProof(outboxRow, outboxScope, session, params.wakeProofCredentials);
+                if (!ready) return { committed: false, cancelled: false, alreadySettled: true };
+                if (ready.operation === 'cancel') {
+                    await completePendingOutboxCancellationIfRequested({ sessionId, localId, outboxScope, request });
+                    return { committed: false, cancelled: true };
+                }
+                outboxRow = ready;
+            }
+            const wireBody = outboxRow.request.wakeProofPending ? null
+                : serializePersistedPendingEnqueueForServerWire(outboxRow.request, params.serverWireMode);
             if (wireBody === null) {
                 return { committed: false, cancelled: false, wireIndeterminate: true };
             }
@@ -3231,6 +3271,8 @@ export async function retryPendingOutboxOperationV2(params: {
     outboxScope: ServerAccountScope;
     serverWireMode: PendingInputServerWireMode;
     isCurrent?: () => boolean;
+    readSession?: () => Session | null;
+    wakeProofCredentials?: AuthCredentials | null;
 }): Promise<Readonly<{
     accepted: boolean;
     /** Home holds this id under another envelope and the text didn't prove arrival: stays unconfirmed, no more retries. */
@@ -3261,7 +3303,10 @@ export async function retryPendingOutboxOperationV2(params: {
             if (isPendingCancellationRequested(outboxScope, sessionId, pendingLocalId)) {
                 (await markPendingOutboxMessageCancelRequested(sessionId, pendingLocalId, outboxScope));
             }
-            const current = (await findPendingOutboxMessage(sessionId, pendingLocalId, outboxScope));
+            const row = await findPendingOutboxMessage(sessionId, pendingLocalId, outboxScope);
+            const current = row?.operation === 'enqueue' && row.request.wakeProofPending
+                ? await preparePersistedPendingWakeProof(row, outboxScope, params.readSession?.(), params.wakeProofCredentials)
+                : row;
             if (current?.operation === 'cancel') {
                 await completePendingOutboxCancellationIfRequested({
                     sessionId,
@@ -3273,10 +3318,8 @@ export async function retryPendingOutboxOperationV2(params: {
             }
             if (!current) return { committed: false, cancelled: false, alreadySettled: true };
 
-            const wireBody = serializePersistedPendingEnqueueForServerWire(
-                current.request,
-                params.serverWireMode,
-            );
+            const wireBody = current.request.wakeProofPending ? null
+                : serializePersistedPendingEnqueueForServerWire(current.request, params.serverWireMode);
             if (wireBody === null) {
                 return { committed: false, cancelled: false, wireIndeterminate: true };
             }
@@ -3552,7 +3595,7 @@ export async function updatePendingMessageV2(params: {
         localId: params.replacementLocalId ?? localId,
         settings: areServerAccountScopesEqual(getActiveServerAccountScope(), params.outboxScope)
             ? storage.getState().settings : settingsParse(loadAccountSettings(params.outboxScope).settings) });
-    const storedRecord = await attachPendingWakeProof({ rawRecord: namedRecord, sessionEncryptionMode, sessionEncryption,
+    const { record: storedRecord } = await attachPendingWakeProof({ rawRecord: namedRecord, sessionEncryptionMode, sessionEncryption,
         localId: params.replacementLocalId ?? localId, session, outboxScope: params.outboxScope,
         wakeProofCredentials: recipient ? undefined : params.wakeProofCredentials });
     const writeBody = {

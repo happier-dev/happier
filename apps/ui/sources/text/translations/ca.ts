@@ -9493,6 +9493,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             },
         },
         pendingActivation: {
+          messageWaitingForResume: 'Hi ha un missatge en espera. Obre la sessió i prem Reprèn.',
     held: { title: "Aturada", body: "Algú ha aturat aquesta sessió. El missatge queda a la cua fins que algú la reprengui.", managerBody: "La sessió que gestiona aquesta l'ha aturada. El missatge queda a la cua fins que aquella sessió la reprengui." },
     held_offline: { title: ({ machine }: { machine: string }) => `Aturada · reprèn-la quan ${machine} torni`, body: ({ machine }: { machine: string }) => `${machine} està fora de línia. El missatge no s’enviarà sol.` },
             waiting_offline: { title: ({ machine }: { machine: string }) => `Continuarà quan ${machine} torni`, body: ({ machine }: { machine: string }) => `${machine} està fora de línia.` },

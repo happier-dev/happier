@@ -25,7 +25,7 @@ export type SessionMessageInvocationTarget = Readonly<{
     resultRef: CoordinationMessageRefV1 | null;
     replyStatus: SessionMessageReplyReadResultV1['status'] | 'not_requested' | 'loading';
     canWithdraw?: true;
-    answerWaitingForDelivery?: true;
+    answerWaitingForDelivery?: 'human' | 'agent';
 }>;
 
 export type InvocationReadState =
@@ -101,11 +101,11 @@ export function useSessionMessageInvocation(input: Readonly<{
     return React.useMemo((): InvocationReadState => {
         if (!input.active) return { status: 'inactive' };
         return projectSessionMessageInvocationRead({
-            entry, homeServerId: input.scope?.serverId ?? null, sourceRowId: input.message.id,
+            entry, homeServerId: input.scope?.serverId ?? null, sourceRowId: input.message.id, sourceSessionId: input.sessionId,
             replies: snapshot?.invocation === invocation && snapshot.scopeKey === scopeKey ? snapshot.replies : null,
             returnedAnswers: returns, refreshing: reading && requests.length > 0, refresh,
         });
-    }, [input.active, invocation, input.scope?.serverId, scopeKey, snapshot, returns, reading, requests, entry, input.message.id]);
+    }, [input.active, invocation, input.scope?.serverId, scopeKey, snapshot, returns, reading, requests, entry, input.message.id, input.sessionId]);
 }
 
 /**
@@ -116,6 +116,7 @@ export function projectSessionMessageInvocationRead(input: Readonly<{
     entry: SessionMessageInvocationEntry | null;
     /** The asker's Home; null means no account scope, so the record is unavailable. */
     homeServerId: string | null;
+    sourceSessionId?: string;
     sourceRowId: string;
     replies: ReadonlyMap<string, SessionMessageReplyReadResultV1> | null;
     returnedAnswers: readonly SessionInputReturnedAnswerV1[];
@@ -148,9 +149,12 @@ export function projectSessionMessageInvocationRead(input: Readonly<{
                 ? { kind: 'session', session: { serverId: row.target.serverId, sessionId: outcome.result.sessionId }, messageId: outcome.result.messageId }
                 : 'publicationRef' in outcome ? outcome.publicationRef : null
             : answer?.sourceMessageRef ?? row.immediate.resultRef ?? null;
+        const pendingAnswer = !answer && outcome?.kind === 'answer' && reply?.status === 'available'
+            && reply.progress.disposition === 'return_pending' ? reply.progress : null;
+        const answerWaitingForDelivery = pendingAnswer?.humanOrigin ? 'human'
+            : pendingAnswer?.sourceSession && pendingAnswer.sourceSession.sourceSessionId === input.sourceSessionId ? 'agent' : undefined;
         return { target: row.target, localId: row.localId ?? null, requestBound, status,
-            ...(!answer && outcome?.kind === 'answer' && reply?.status === 'available' && reply.progress.disposition === 'return_pending'
-                && reply.progress.humanOrigin ? { answerWaitingForDelivery: true as const } : {}),
+            ...(answerWaitingForDelivery ? { answerWaitingForDelivery } : {}),
             ...((status === 'queued' || status === 'held') && reply?.status === 'available' && !reply.progress.acceptedTurnId
                 ? { canWithdraw: true as const } : {}),
             ...(row.immediate.code && !outcome && !answer && !row.immediate.outcome && (admitted || !requestBound) ? { code: row.immediate.code } : {}),

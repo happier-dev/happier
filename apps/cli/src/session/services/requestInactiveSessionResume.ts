@@ -14,7 +14,7 @@ import { parseActionExecuteFailure, projectActionFailureCauseV1, type ActionFail
 import { buildInactiveSessionResumeSpawnOptions, type InactiveSessionResumeRuntimeOptions } from '@/daemon/sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions';
 import type { AccountEncryptionMode } from '@happier-dev/protocol/features/payload/capabilities/encryptionCapabilities';
 import { readProtectedSessionDataKeyScope } from '@/api/client/openSessionDataEncryptionKey';
-import { prepareUnattendedOwnSessionStart } from '@/daemon/sessions/ownSessionWakeEvidence';
+import { describeUnattendedSessionStartRefusal, prepareUnattendedOwnSessionStart } from '@/daemon/sessions/ownSessionWakeEvidence';
 import type { StoredCredentials } from '@/persistence';
 import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { createStableSpawnNonce } from '@/session/shared/spawnNonce';
@@ -388,7 +388,7 @@ export async function requestInactiveSessionResume(params: Readonly<{
       : null;
     if (unattended && !unattended.admitted) {
       return refuse({ ok: false, code: 'resume_failed', runtimeFailureReason: 'encryption_material_unavailable',
-        message: 'This Session can only be started by its owner' }, 'encryption_material_unavailable');
+        message: describeUnattendedSessionStartRefusal(params.rawSession) }, 'encryption_material_unavailable');
     }
     const options = unattended ? unattended.options : buildOptions({ rawSession: params.rawSession, metadata: params.metadata,
       ...(params.incomingOptions ? { incomingOptions: params.incomingOptions } : {}) });

@@ -1,9 +1,13 @@
+import { randomBytes } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
@@ -36,12 +40,21 @@ const credentials: Credentials = {
   token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`,
   encryption: { type: 'dataKey', publicKey, machineKey, contentRoot },
 };
-type Maker = 'the Account' | 'someone with only its public key';
+type Maker = 'the Account' | 'someone with only its public key' | 'plain before encryption';
 let folder: string;
 
 function sessionKeyedBy(maker: Maker, id = sessionId, active = false) {
   const metadata = { machineId: 'machine-1', path: folder, host: 'host', flavor: 'codex', codexSessionId: conversationId,
     runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: {} } };
+  if (maker === 'plain before encryption') {
+    const owner = createSessionOwnerMetadataV1({ metadata });
+    if (!owner.ok) throw new Error('Expected the pre-switch owner document');
+    return { metadata, record: createSessionRecordFixture({ id, active, latestTurnStatus: 'completed', share: null,
+      encryptionMode: 'plain', metadataLayoutVersion: 1, metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata })),
+      ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: owner.ownerMetadata, material: { type: 'dataKey', machineKey },
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), randomBytes }),
+    }) };
+  }
   return { metadata, record: createSessionRecordFixture({ id, active, latestTurnStatus: 'completed',
     ...createEncryptedSessionContentFixture({ sessionId: id, metadata, machineKey, contentRoot, keyMadeByAccount: maker === 'the Account' }) }) };
 }
@@ -132,6 +145,30 @@ describe('a stopped Session of an encrypted Account that only the Home asks to s
     await runtime.dispose();
     vi.unstubAllEnvs();
     await rm(folder, { recursive: true, force: true });
+  });
+
+  it('explains how to continue a Session that stayed plain when a followed worker cannot start it', async () => {
+    const { record, metadata } = sessionKeyedBy('plain before encryption');
+    answerAsHome(record);
+    const spawnSession = vi.fn(async (_options: SpawnSessionOptions) => ({ type: 'success' as const, sessionId }));
+    const result = await requestInactiveSessionResume({ credentials, sessionId, rawSession: record, metadata,
+      sessionEncryptionMode: 'plain', requestId: 'followed-worker', executionAuthority: 'account_automation',
+      unattendedStart: { accountEncryptionMode: 'e2ee' }, spawnSession });
+    expect(spawnSession).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: false, code: 'resume_failed', runtimeFailureReason: 'encryption_material_unavailable',
+      message: expect.stringContaining('press Resume') });
+  });
+
+  it('retains the original answer while a plain Session is stopped, then delivers it when recovery sees it running', async () => {
+    const stopped = await returnAnswer('plain before encryption');
+    expect(stopped.handedToHome).not.toHaveBeenCalled();
+    expect(stopped.start).not.toHaveBeenCalled();
+    expect(stopped.markReturned).not.toHaveBeenCalled();
+
+    const running = await returnAnswer('plain before encryption', true);
+    expect(running.handedToHome).toHaveBeenCalledOnce();
+    expect(running.markReturned).toHaveBeenCalledOnce();
+    expect(running.start).not.toHaveBeenCalled();
   });
 
   it('starts on a Follow wake when the Account made its key', async () => {

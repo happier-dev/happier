@@ -8608,6 +8608,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             },
           },
         pendingActivation: {
+          messageWaitingForResume: '有一則訊息正在等待。請開啟工作階段並按「恢復」。',
     held: { title: "已停止", body: "有人停止了此工作階段。在有人恢復之前，訊息會一直保留在佇列中。", managerBody: "管理此工作階段的工作階段停止了它。在該工作階段恢復之前，訊息會一直保留在佇列中。" },
     held_offline: { title: ({ machine }: { machine: string }) => `已停止 · ${machine} 恢復後請恢復工作階段`, body: ({ machine }: { machine: string }) => `${machine} 已離線。訊息不會自動傳送。` },
             waiting_offline: { title: ({ machine }: { machine: string }) => `${machine} 恢復後將繼續`, body: ({ machine }: { machine: string }) => `${machine} 已離線。` },

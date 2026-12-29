@@ -63,13 +63,28 @@ it.each([
     { entry: 'composer', policy: 'online_only', starts: false },
     { entry: 'composer', policy: 'manual', starts: false },
     { entry: 'another sign-in', policy: 'when_available', starts: true },
+    { entry: 'late inventory', policy: 'when_available', starts: true },
+    { entry: 'missing installation', policy: 'when_available', starts: false },
 ] as const)('handles $entry with an offline reconnect ($policy)', async ({ entry, policy, starts }) => {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     const firstToken = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
+    const upgraded = entry === 'late inventory' || entry === 'missing installation';
+    const makeInstallation = async () => {
+        const installationDir = await mkdtemp(join(tmpdir(), 'happier-plain-wake-'));
+        onTestFinished(() => rm(installationDir, { recursive: true, force: true }));
+        const installation = await installationStore.readOrCreateInstallationIdentity(join(installationDir, 'installation.json'));
+        const readInstallation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installation);
+        onTestFinished(() => readInstallation.mockRestore());
+        return installation;
+    };
+    const installation = upgraded ? await makeInstallation() : null;
+    const machineMetadata = {
+        host: 'browser-wake', platform: 'linux', happyCliVersion: 'test', homeDir: tmpdir(), happyHomeDir: tmpdir(),
+    };
     const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, active: false,
-        lastActiveAt: new Date(), installationId: randomUUID(), metadata: encodePlainMachineStoredContent({
-            host: 'browser-wake', platform: 'linux', happyCliVersion: 'test', homeDir: tmpdir(), happyHomeDir: tmpdir(),
-        }), dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+        lastActiveAt: new Date(), installationId: installation?.installationId ?? randomUUID(),
+        ...(installation ? { installationPublicKey: Buffer.from(installation.publicKey, 'base64url') } : {}),
+        metadata: encodePlainMachineStoredContent(machineMetadata), dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
         operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3] } } } });
     const initialMetadata = createTestMetadata({ machineId: machine.id, path: tmpdir() });
     const metadata = entry === 'Send now' ? initialMetadata : writeSessionExplicitStopV1ToMetadata(initialMetadata,
@@ -83,6 +98,24 @@ it.each([
     await db.session.update({ where: { id: session.id }, data: { runtimeMachineTarget: {
         homeId, accountId: account.id, sessionId: session.id, machineId: machine.id, installationId: machine.installationId!,
     } } });
+    const secret = upgraded ? randomBytes(32) : null;
+    if (secret) {
+        const { Encryption } = await import('@/sync/encryption/encryption');
+        const encryption = await Encryption.create(secret);
+        await db.account.update({ where: { id: account.id }, data: { encryptionMode: 'e2ee',
+            ...createSignedAccountContentBinding(encryption.contentDataKey, tweetnacl.sign.keyPair.fromSeed(secret)) } });
+        // Account migration reseals private owner metadata. The Session's own content stays plain.
+        if (stored.ownerMetadata.t !== 'plain') throw new Error('Expected the pre-switch owner document');
+        await db.session.update({ where: { id: session.id }, data: {
+            ownerMetadata: JSON.stringify(sealSessionOwnerMetadataEnvelopeV1({
+                ownerMetadata: stored.ownerMetadata.v, material: { type: 'legacy', secret }, randomBytes,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            })),
+        } });
+        // The current daemon has published its encrypted machine record.
+        await db.machine.update({ where: { id: machine.id }, data: { dataEncryptionKey: null,
+            metadata: Buffer.from(encrypt(secret, 'legacy', machineMetadata)).toString('base64') } });
+    }
     const token = entry === 'another sign-in'
         ? await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user', signIn: 'new' })
         : firstToken;
@@ -95,26 +128,41 @@ it.each([
     await app.ready();
     onTestFinished(() => app.close());
     const origin = `https://${account.id}.browser-wake.test`;
+    const pendingWrites: Array<{ status: number; error?: string }> = [];
     const homes = await serveActionHomes({ homes: [{ key: 'home', serverUrl: origin, serverIdentityId: homeId, accountId: account.id,
-        accountMode: 'plain', currentAccount: true, credentials: { token }, settings: { sessionInactiveResumePolicy: policy } }], route: async request => {
+        accountMode: upgraded ? 'e2ee' : 'plain', currentAccount: true,
+        credentials: secret ? { token, secret: secret.toString('base64url') } : { token }, settings: { sessionInactiveResumePolicy: policy } }], route: async request => {
         if (request.url.pathname === '/v1/features' || request.url.pathname === '/v1/features/authenticated') {
             const features = createRootLayoutFeaturesResponse();
             features.capabilities.session.pendingInput = { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 };
+            if (upgraded) features.capabilities.serverIdentity = { serverIdentityId: homeId };
             return Response.json(features);
         }
         // The sender closes before its separate metadata update reaches Home. Only the persisted input can release Stop.
         if (request.method === 'PATCH' && request.url.pathname === `/v2/sessions/${session.id}`) return Response.json({}, { status: 503 });
         const response = await app.inject({ method: request.method, url: request.url.pathname + request.url.search,
             headers: Object.fromEntries(request.headers), ...(request.body === undefined ? {} : { payload: request.body }) });
+        if (upgraded && request.method === 'POST' && request.url.pathname === `/v2/sessions/${session.id}/pending`) {
+            pendingWrites.push({ status: response.statusCode,
+                ...(response.statusCode >= 400 ? { error: response.json().admissionRejectionCode ?? response.json().code ?? response.json().error } : {}) });
+        }
         return new Response(response.body, { status: response.statusCode, headers: { 'Content-Type': 'application/json' } });
     } });
     try {
         const serverId = homes.homes.home!.id;
-        await publishMachineInventoryForTest({ serverId, accountId: account.id }, [createMachineFixture({ id: machine.id,
-            active: false, activeAt: Date.now(), presenceProtocolVersion: 1, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
-            ...(entry === 'Send now' ? { access: { custodian: { accountId: account.id, displayName: 'Machine owner' },
-                role: 'manage', resourceMode: 'plain', accessState: 'ready', effectiveAccessClass: 'restricted', sessionStart: 'scoped' } } : {}) })]);
+        const publishInventory = () => publishMachineInventoryForTest({ serverId, accountId: account.id }, [createMachineFixture({ id: machine.id,
+            active: false, activeAt: Date.now(), presenceProtocolVersion: 1,
+            ...(upgraded ? { storageMode: 'e2ee' as const } : { storageMode: 'plain' as const, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }),
+            ...(installation && entry !== 'missing installation' ? { installationId: installation.installationId } : {}),
+            ...(entry === 'Send now' || upgraded ? { access: { custodian: { accountId: account.id, displayName: 'Machine owner' },
+                role: 'manage', resourceMode: upgraded ? 'e2ee' : 'plain', accessState: 'ready', effectiveAccessClass: 'restricted', sessionStart: 'scoped' } } : {}) })]);
+        if (!upgraded) await publishInventory();
         const { sync } = await import('@/sync/sync');
+        if (upgraded) {
+            const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+            storage.getState().applySessions([createSessionFixture({ id: session.id, serverId, ownerAccountId: account.id,
+                encryptionMode: 'plain', metadata, pendingVersion: 0, active: false, activeAt: session.lastActiveAt.getTime() })]);
+        }
         if (entry === 'Send now') {
             const queued = await app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/pending`,
                 headers: { authorization: `Bearer ${token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() },
@@ -133,6 +181,17 @@ it.each([
             await expect(db.session.findUnique({ where: { id: session.id } })).resolves.toMatchObject({
                 pendingActivationStatus: 'waiting', pendingActivationRequestId: 'after-stop', pendingBlockedCount: 0,
             });
+        } else if (upgraded) {
+            await expect(sync.enqueuePendingMessage(session.id, 'Go on', undefined, undefined, {
+                serverId, localId: 'after-stop', resumeWhenAvailable: true,
+            })).resolves.toMatchObject({ accepted: false });
+            const { findPendingOutboxMessage } = await import('@/sync/domains/state/pendingOutboxPersistence');
+            expect(await findPendingOutboxMessage(session.id, 'after-stop', { serverId, accountId: account.id }))
+                .toMatchObject({ text: 'Go on' });
+            expect(pendingWrites).toEqual([]);
+            await publishInventory();
+            expect(await sync.retryPendingMessageSend(session.id, 'after-stop', { serverId })).toBe(true);
+            expect(pendingWrites).toEqual([{ status: 200 }]);
         } else {
             await sync.submitMessage(session.id, 'Go on', undefined, undefined, { serverId, localId: 'after-stop' });
         }
@@ -149,7 +208,8 @@ it.each([
         await runWithServerHttpBaseUrl(origin, () => recoverPendingSessionActivations({
             token: daemonToken, warn: (_message, _input, error) => { throw error; },
             activate: async input => {
-                const outcome = await activatePendingInactiveSession({ ...input, credentials: { token: daemonToken, encryption: null },
+                const outcome = await activatePendingInactiveSession({ ...input, credentials: { token: daemonToken, encryption: secret ? { type: 'legacy', secret } : null },
+                    resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId: machine.id }),
                     machineId: machine.id, spawnSessionForInternalResume: async (options, activation) => {
                         expect(resolveSessionAutoResumeAdmissionV1({ metadata, machineAvailable: true, authorityAvailable: true,
                             personMessageAt: activation?.personMessageAt })).toBe('eligible');
@@ -157,11 +217,11 @@ it.each([
                         return { type: 'success', sessionId: session.id };
                     },
                 });
-                expect(outcome).toEqual({ status: 'activated' });
+                expect(outcome).toEqual(entry === 'missing installation' ? { status: 'not-needed', reason: 'held' } : { status: 'activated' });
             },
         }));
         expect(resumed).toEqual(starts ? [{ sessionId: session.id, personMessageAt: queued[0]!.createdAt.getTime() }] : []);
-        if (entry === 'Send now') {
+        if (upgraded || entry === 'Send now') {
             const { createSessionPublisherPresence } = await import('../../../../../server/sources/app/presence/sessionPublisherPresence');
             const { materializeNextPendingMessage } = await import('../../../../../server/sources/app/session/pending/materializeNextPendingMessage');
             const { resolveAcceptedPendingDelivery } = await import('../../../../../server/sources/app/session/pending/pendingMessageService');

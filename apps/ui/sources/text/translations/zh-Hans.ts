@@ -9865,6 +9865,7 @@ export const zhHans: TranslationStructure = {
       },
     },
         pendingActivation: {
+          messageWaitingForResume: '有一条消息正在等待。请打开会话并按「恢复」。',
     held: { title: "已停止", body: "有人停止了此会话。在有人恢复之前，消息会一直保留在队列中。", managerBody: "管理此会话的会话停止了它。在该会话恢复之前，消息会一直保留在队列中。" },
     held_offline: { title: ({ machine }: { machine: string }) => `已停止 · ${machine} 恢复后请恢复会话`, body: ({ machine }: { machine: string }) => `${machine} 已离线。消息不会自动发送。` },
             waiting_offline: { title: ({ machine }: { machine: string }) => `${machine} 恢复后将继续`, body: ({ machine }: { machine: string }) => `${machine} 已离线。` },

@@ -10272,6 +10272,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       },
     },
         pendingActivation: {
+          messageWaitingForResume: 'Há uma mensagem em espera. Abra a sessão e toque em Retomar.',
     held: { title: "Interrompida", body: "Alguém interrompeu esta sessão. Sua mensagem fica na fila até alguém retomá-la.", managerBody: "A sessão que gerencia esta a interrompeu. Sua mensagem fica na fila até essa sessão retomá-la." },
     held_offline: { title: ({ machine }: { machine: string }) => `Interrompida · retome quando ${machine} voltar`, body: ({ machine }: { machine: string }) => `${machine} está offline. Sua mensagem não será enviada sozinha.` },
             waiting_offline: { title: ({ machine }: { machine: string }) => `Continuará quando ${machine} voltar`, body: ({ machine }: { machine: string }) => `${machine} está offline.` },

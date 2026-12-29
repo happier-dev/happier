@@ -10012,6 +10012,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       },
     },
         pendingActivation: {
+          messageWaitingForResume: 'Wiadomość czeka. Otwórz sesję i naciśnij Wznów.',
     held: { title: "Zatrzymana", body: "Ktoś zatrzymał tę sesję. Wiadomość pozostanie w kolejce, dopóki ktoś jej nie wznowi.", managerBody: "Sesja zarządzająca zatrzymała tę sesję. Wiadomość pozostanie w kolejce, dopóki tamta sesja jej nie wznowi." },
     held_offline: { title: ({ machine }: { machine: string }) => `Zatrzymana · wznów, gdy ${machine} wróci`, body: ({ machine }: { machine: string }) => `${machine} jest offline. Wiadomość nie wyśle się sama.` },
             waiting_offline: { title: ({ machine }: { machine: string }) => `Będzie kontynuowana, gdy ${machine} wróci`, body: ({ machine }: { machine: string }) => `${machine} jest offline.` },

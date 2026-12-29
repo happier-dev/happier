@@ -6392,11 +6392,13 @@ class Sync {
         const run = async (attempt: number): Promise<void> => {
             if (!isCurrent()) { clearRetry(); return; }
             try {
-                const retry = async (request: ServerFetch, serverWireMode: ReturnType<typeof resolvePendingInputServerWireMode>) => {
+                const retry = async (request: ServerFetch, serverWireMode: PendingInputServerWireMode,
+                    wakeProofCredentials?: AuthCredentials | null) => {
                     if (!isCurrent()) { clearRetry(); return; }
                     const result = await retryPendingOutboxOperationV2({
                         sessionId: params.sessionId, localId: params.localId,
-                        request, outboxScope: params.outboxScope, serverWireMode, isCurrent,
+                        request, outboxScope: params.outboxScope, serverWireMode, isCurrent, wakeProofCredentials,
+                        readSession: () => readExactServerScopedSession(params.sessionId, params.outboxScope.serverId),
                     });
                     if (!isCurrent() || result.accepted || result.arrivalUnproven || !shouldSchedulePendingOutboxTransportRetry(serverWireMode)) {
                         clearRetry();
@@ -6406,13 +6408,13 @@ class Sync {
                 };
                 if (embedScope) {
                     await this.withPendingQueueOwnerContext(params.sessionId,
-                        ({ request, serverWireMode }) => retry(request, serverWireMode), params.outboxScope);
+                        ({ request, serverWireMode, wakeProofCredentials }) => retry(request, serverWireMode, wakeProofCredentials), params.outboxScope);
                 } else {
                     await runWithServerRequestAuthorityForServerAccountScope({
                         scope: params.outboxScope, activeRequest: this.createSessionRequest(params.sessionId),
                     }, async (authority) => retry(authority.request, resolvePendingInputServerWireMode(
                         await getServerFeaturesSnapshot({ serverId: params.outboxScope.serverId }),
-                    )));
+                    ), authority.context.credentials));
                 }
             } catch (error) {
                 if (!isCurrent()) { clearRetry(); return; }
@@ -8016,7 +8018,7 @@ class Sync {
     }
 
     async retryPendingMessageSend(sessionId: string, localId: string, options?: PendingQueueOwnerOptions): Promise<boolean> {
-        return await this.withPendingQueueOwnerContext(sessionId, async ({ outboxScope, request, serverWireMode, isCurrent }) => {
+        return await this.withPendingQueueOwnerContext(sessionId, async ({ outboxScope, request, serverWireMode, isCurrent, wakeProofCredentials }) => {
             const pending = storage.getState().sessionPending[sessionId]?.messages?.find((message) =>
                 isPendingOutboxProjectionForIdentity(message, { sessionId, localId, outboxScope })
             );
@@ -8037,6 +8039,8 @@ class Sync {
                     request,
                     outboxScope,
                     serverWireMode,
+                    wakeProofCredentials,
+                    readSession: () => readExactServerScopedSession(sessionId, outboxScope.serverId),
                 });
                 if (await isCurrent() && !result.accepted && !result.arrivalUnproven && shouldSchedulePendingOutboxTransportRetry(serverWireMode)) {
                     this.schedulePendingOutboxOperationRetry({ sessionId, localId, outboxScope });
