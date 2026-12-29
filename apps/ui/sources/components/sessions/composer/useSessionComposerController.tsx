@@ -3598,7 +3598,6 @@ export function useSessionComposerController({
         return next;
     }, [sessionId]);
     const stoppedStartIntentEdit = React.useRef<((text: string) => void) | null>(null);
-    const onUserTextEdit = React.useCallback((text: string) => stoppedStartIntentEdit.current?.(text), []);
     const [voiceSendRefusal, setVoiceSendRefusal] = React.useState<{
         address: typeof sessionComposerAddress; scopeKey: string; message: string;
     } | null>(null);
@@ -6683,10 +6682,14 @@ export function useSessionComposerController({
                 if (!kept.ok) Modal.alert(t('machineGuard.session.keepRunning'), t('machineGuard.session.keepRunningFailed'));
             })(), { tag: 'SessionView.guardKeepRunning' });
         }, [guardMachineId, sessionId, sessionRouteServerId, sessionAccountLifetime]);
-        useSessionGuardDraftActivity({ textStore: composerTextStore, keepRunning: keepGuardedSessionRunning,
+        const keepGuardOnUserTextEdit = useSessionGuardDraftActivity({ keepRunning: keepGuardedSessionRunning,
             active: surfaceFocusSignal,
             warningKey: hasWriteAccess && guardMachineId && guardComposerState?.kind === 'warning'
                 ? JSON.stringify([sessionAccountScopeKey, sessionId, guardMachineId, guardComposerState.countdownTo]) : null });
+        const onUserTextEdit = React.useCallback((text: string) => {
+            stoppedStartIntentEdit.current?.(text);
+            keepGuardOnUserTextEdit();
+        }, [keepGuardOnUserTextEdit]);
         // The approval cards' own source: an open ask there is said by its card, never as "Ready".
         const approvalAskWaiting = approvalRequests.some(request => request.approval.status === 'open');
         const startFailureCandidate = React.useMemo(() => {

@@ -326,7 +326,7 @@ const { SessionComposerAgentInput } = await import('@/components/sessions/compos
 const { SessionModelDiscoveryDetail } = await import('@/components/sessions/modelPicker/SessionModelDiscoveryDetail');
 const { ChatList } = await import('@/components/sessions/transcript/ChatList');
 const { clearSessionDraftValuesForSession } = await import('@/dev/testkit/sessionDraftRepositoryTestkit');
-const { getSessionComposerDraftSnapshot, flushSessionDraft, resetSessionDraftRepositoryForTests } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+const { getSessionComposerDraftSnapshot, flushSessionDraft, resetSessionDraftRepositoryForTests, writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 await loadSyncSingletonForTests();
 const { sync } = await import('@/sync/sync');
 
@@ -1206,10 +1206,25 @@ describe('SessionView composer typing', () => {
       sessionGuardStateV1: { v: 1, kind: 'stopping', rule: 'idle_sessions', stopAt } }));
     const screen = await renderScreen();
     const contentVersion = storage.getState().sessions.s1.metadataVersion;
-    const first = await typeCharacters(screen, '', 'the first real typing burst');
+    const scope = runtime.accountScope;
+    if (!scope) throw new Error('Expected the restored composer Account');
+    const beforeTyping = 'draft adopted by the composer';
+    await renderer.act(async () => {
+      writeExistingSessionDraft({ scope, sessionId: 's1', patch: { text: beforeTyping } });
+    });
+    expect(composerText(findAgentInput(screen))).toBe(beforeTyping);
+    expect(guardKeepRequests).toHaveLength(0);
+    const edit = async (text: string) => {
+      await renderer.act(async () => {
+        findAgentInput(screen).props.onChangeText(text);
+        findAgentInput(screen).props.onUserTextEdit(text);
+      });
+    };
+    const first = beforeTyping + '!';
+    await edit(first);
     await vi.waitFor(() => expect(guardKeepRequests).toHaveLength(1));
     expect(guardKeepRequests[0]).toMatchObject({ targetId: 'm1', input: { machineId: 'm1', sessionId: 's1' } });
-    await typeCharacters(screen, first, ' and another hundred edits'.repeat(5));
+    await edit(first + ' and another edit');
     expect(guardKeepRequests).toHaveLength(1);
     expect(storage.getState().sessions.s1.metadataVersion).toBe(contentVersion);
     await renderer.act(async () => {
@@ -1221,7 +1236,7 @@ describe('SessionView composer typing', () => {
         sessionGuardStateV1: { v: 1, kind: 'stopping', rule: 'idle_sessions', stopAt: stopAt + 300_000 } }));
     });
     expect(guardKeepRequests).toHaveLength(1);
-    await typeCharacters(screen, composerText(findAgentInput(screen)), ' another edit');
+    await edit(composerText(findAgentInput(screen)) + ' another edit');
     await vi.waitFor(() => expect(guardKeepRequests).toHaveLength(2));
     await screen.unmount();
   });
