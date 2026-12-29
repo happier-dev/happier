@@ -433,7 +433,8 @@ async function runExecutableHomeAuthentication(
                             });
                         } catch (error) {
                             // Only a refusal is an answer: a cut body or a gateway's error says nothing about the Account.
-                            if (!sent || (error instanceof HappyError && error.kind === 'auth')) throw error;
+                            // A person who left doesn't want one.
+                            if (!sent || options.signal?.aborted || (error instanceof HappyError && error.kind === 'auth')) throw error;
                             unanswered = true;
                             credentials = await signInWithSentKey(secret);
                             if (!credentials) throw error;
