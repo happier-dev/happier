@@ -145,6 +145,20 @@ function homeData(servers: readonly McpServerCatalogEntryV1[], identity: string 
 }
 
 describe('MCP homepage legend (lab hm-A2)', () => {
+  it('only describes a Saved Secret in the preview when the server uses one', async () => {
+    const screen = await renderScreen(<McpServersHomeView home={homeData([
+      entry('plain', 'remote', 2), entry('brave', 'key'),
+    ], null)} />);
+    const textOf = (node: import('react-test-renderer').ReactTestInstance): string =>
+      node.children.map(child => typeof child === 'string' ? child : textOf(child)).join('');
+    const sentence = () => textOf(screen.findByTestId('mcp.home.sentence')!);
+    await act(async () => setPreviewedMcpServer('plain'));
+    expect(sentence()).not.toContain('saved secret');
+    expect(sentence()).toContain('2 tools');
+    await act(async () => setPreviewedMcpServer('brave'));
+    expect(sentence()).toContain('saved secret');
+  });
+
   it.each(['cantrun', 'error', 'more_access', 'expired'] as const)('previews %s through the canonical status presentation', async kind => {
     const server = entry('docs', kind === 'cantrun' || kind === 'error' ? 'local' : 'oauth');
     const model = buildMcpHome({

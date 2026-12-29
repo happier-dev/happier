@@ -158,6 +158,7 @@ const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { McpSettingsIndex } = await import('./McpSettingsIndex');
 const { McpServerCollection } = await import('./collection/McpServerCollection');
 const { CapabilityDetailHeader } = await import('@/components/capabilities/detail/CapabilityDetailHeader');
+const { CapabilityRow } = await import('@/components/capabilities/row/CapabilityRow');
 const { McpDetectedServersScreen } = await import('./McpDetectedServersScreen');
 const { applyAcknowledgedMcpServerCatalog, getMcpServerCatalogSnapshot, resetMcpServerCatalogSnapshotsForTests } = await import('@/sync/store/settings/mcpServerCatalogSnapshot');
 const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
@@ -880,6 +881,47 @@ describe('MCP servers collection and tools', () => {
         const modal = await renderSettingsView(<McpAddModal params={{}} onClose={() => {}} />);
         await vi.waitFor(() => expect((modal.tree.root.findByType(CapabilityAddModalBody).props.config as CapabilityAddModalConfig<McpAddCatalogRow>)
             .modes.map(mode => mode.key)).toEqual(['catalog', 'paste', 'custom']));
+    });
+
+    it.each(['home', 'found'] as const)('keeps an unsaved endpoint with a saved name available on %s', async surface => {
+        const saved = { id: 'docs', name: 'docs', transport: 'http', env: {}, createdAt: 1, updatedAt: 1,
+            remote: { url: 'https://docs.example.test/mcp', headers: {} } } as const;
+        settingsState.value = { ...settingsState.value, servers: [saved], bindings: [] };
+        catalogRevision += 1;
+        await refreshCatalogFixture();
+        await prepareWarmCacheEncryptionKey();
+        const scope = storage.getState().settingsScope!;
+        const otherUrl = 'https://other-docs.example.test/mcp';
+        const discoveries = { ok: true, servers: [
+            { provider: 'claude', name: saved.name, transport: 'http', remote: { url: saved.remote.url, headers: [] },
+                envKeys: [], enabled: true, source: { kind: 'user', path: '/claude.json' } },
+            { provider: 'codex', name: saved.name, transport: 'http', remote: { url: otherUrl, headers: [] },
+                envKeys: [], enabled: true, source: { kind: 'user', path: '/codex.toml' } },
+        ] } satisfies { ok: true; servers: DetectedMcpServerV1[] };
+        detectedResponse = discoveries;
+        if (surface === 'home') {
+            const { saveFoundWarmCacheEntry } = await import('@/sync/domains/state/warmCachePersistence');
+            saveFoundWarmCacheEntry(scope.serverId, scope.accountId, {
+                kind: 'mcp_server', machineId: 'machine-1', observedAt: Date.now(), result: discoveries,
+            });
+            const screen = await renderInCollectionLayout(<McpServersHome />, 'split');
+            await vi.waitFor(() => {
+                const rows = screen.findAllByType(CapabilityRow).filter(node => node.props.testID === 'mcp.home.found.docs');
+                expect(rows).toHaveLength(1);
+                expect(rows[0]!.props.description).toMatch(/Codex/i);
+            });
+            return;
+        }
+
+        const found = await renderSettingsView(<McpDetectedServersScreen />);
+        await flushHookEffects();
+        await vi.waitFor(() => expect(found.findByTestId('mcp.found.row.machine-1.codex.docs')).not.toBeNull());
+        const add = () => found.find(node => node.props.testID === 'mcp.found.action.machine-1.codex.docs'
+            && typeof node.props.disabled === 'boolean');
+        await vi.waitFor(() => expect(add().props.disabled).toBe(false));
+        await act(async () => { add()!.props.onPress(); });
+        await vi.waitFor(() => expect(settingsState.value.servers.map(server => server.remote?.url))
+            .toEqual(expect.arrayContaining([saved.remote.url, otherUrl])));
     });
 
     it.each(['home', 'empty'] as const)('opens the exact official Playwright shelf choice in real Add (%s)', async surface => {
