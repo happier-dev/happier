@@ -1297,7 +1297,8 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             await act(async () => {
                 if (settlement === 'answered here') {
                     // The permission action has accepted the answer, and Session sync still shows the request.
-                    markSessionPendingAnswer({ serverId: 'srv_session_view', sessionId: 's1' }, 'request-a', undefined, { turnId: 'turn-a' });
+                    markSessionPendingAnswer({ serverId: 'srv_session_view', sessionId: 's1' }, 'request-a', undefined,
+                        { turnId: 'turn-a', requestCreatedAt: redirect.targets[0].requestCreatedAt });
                 } else {
                     permissionResponseBoundary.mockResolvedValueOnce({ ok: false, errorCode: 'permission_request_not_found' });
                 }
@@ -1346,7 +1347,8 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             await vi.waitFor(() => expect(permissionResponseBoundary).toHaveBeenCalledTimes(1));
 
             // Allow settled while the first send was resolving the older prompt projection.
-            markSessionPendingAnswer({ serverId: 'srv_session_view', sessionId: 's1' }, 'request-a', undefined, { turnId: 'turn-a' });
+            markSessionPendingAnswer({ serverId: 'srv_session_view', sessionId: 's1' }, 'request-a', undefined,
+                        { turnId: 'turn-a', requestCreatedAt: redirect.targets[0].requestCreatedAt });
             await changeText(second);
             await act(async () => invokeTestInstanceHandler(readInput(), 'onSend', undefined, 'AgentInput'));
 
