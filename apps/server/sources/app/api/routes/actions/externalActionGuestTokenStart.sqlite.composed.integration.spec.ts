@@ -9,6 +9,9 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT
 import { AutomationActionTriggerSchema, projectAutomationActionTriggerStructuralV1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import type { SessionPendingEnqueueByMachineRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
+import { deriveRestrictedSessionContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions';
@@ -146,14 +149,20 @@ async function createGuestJourney(accessClass: 'full' | 'restricted', options: R
         return signed;
     };
     /** The computer hands a message for the new Session to Home, over its own socket and with the start it holds. */
-    const hand = async (signed: ExternalActionExecutionAuthorizationV1, sessionId: string, localId: string, text: string) => {
+    const hand = async (signed: ExternalActionExecutionAuthorizationV1, sessionId: string, localId: string, text: string,
+        options?: Readonly<{ recovery: SessionPendingEnqueueByMachineRequestV1['recovery']; claimPerson?: true; claimRole?: true }>) => {
         const socket = Object.assign(createAuthenticatedFakeSocket({ nsp: { server: createSocketRoomDiscoveryHarness(async () => []) },
             data: { clientType: 'machine-scoped', machineId, [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: installationId } }),
         { handshake: { auth: { token: await machineBearer() } } });
         machineUpdateHandler(owner.id, socket as unknown as Socket, { operationSocketBatchLimits: { ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 } },
             restrictedInstallationOnly: accessClass === 'restricted', resolveCurrentSessionMachine: async () => machineId });
-        const params = SessionPendingEnqueueByMachineRequestV1Schema.parse({ v: 1, sessionId, targetMachineId: machineId, localId,
-            requestedAction: { v: 1, kind: 'send_now' }, content: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } } });
+        const params = {
+            ...SessionPendingEnqueueByMachineRequestV1Schema.parse({ v: 1, sessionId, targetMachineId: machineId, localId,
+                ...(options?.recovery ? { recovery: options.recovery } : {}),
+                requestedAction: { v: 1, kind: options?.recovery ? 'enqueue' : 'send_now' },
+                content: { t: 'plain', v: { role: options?.claimRole ? 'agent' : 'user', content: { type: 'text', text } } } }),
+            ...(options?.claimPerson ? { verifiedPresentUser: true, actorAccountId: guest.id } : {}),
+        };
         const effect = { effectActionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, installationId, target: { kind: 'session' as const, sessionId } };
         const event = SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1;
         let response: unknown;
@@ -269,6 +278,90 @@ it.each(['full', 'restricted'] as const)('brings the first message of a start by
             where: { sessionId_localId: { sessionId, localId } }, select: { inputAdmissionReceipt: true } });
         // A key sent it: nobody confirmed anything at a screen.
         expect(inputAdmissionReceipt).not.toHaveProperty('verifiedPresentUser');
+    } finally { await j.app.close(); }
+});
+
+it('accepts one automatic account-limit continuation of a Session started by key on a Restricted computer', async () => {
+    const j = await createGuestJourney('restricted');
+    try {
+        const callerInputConstraints = { models: null, permissionModes: ['read-only'] as const };
+        const key = await j.createKey();
+        const begin = async () => {
+            expect((await j.start(key.token, { initialInput: { text: 'Start here' } })).json()).toMatchObject({ execution: { ok: true } });
+            const signed = j.signedStart();
+            const born = await j.bear(signed);
+            expect(born.statusCode, born.body).toBe(200);
+            const sessionId = String(born.json().session.id);
+            await db.session.update({ where: { id: sessionId }, data: { runtimeMachineTarget: {
+                homeId: signed.binding.serverIdentityId, accountId: j.guest.id, sessionId,
+                machineId: j.machineId, installationId: signed.binding.installationId,
+            } } });
+            return { signed, sessionId };
+        };
+        const { signed, sessionId } = await begin();
+        const other = await begin();
+        const originalLocalId = buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: signed.binding.verifiedPresentSessionSpawnCreationTag! });
+        expect(await j.hand(signed, sessionId, originalLocalId, 'Start here')).toEqual({ status: 'accepted', localId: originalLocalId });
+        const original = await db.sessionPendingMessage.delete({ where: { sessionId_localId: { sessionId, localId: originalLocalId } } });
+        expect(original.inputAdmissionReceipt).toMatchObject({ issuer: 'authenticatedMachine' });
+        const originalReceipt = SessionInputAdmissionReceiptV1Schema.parse(original.inputAdmissionReceipt);
+        const turnId = randomUUID();
+        // This Home admission test starts at the completed provider/publisher handoff.
+        const ended = BigInt(Date.now());
+        const usageLimitIssue = (quotaScope: 'account' | 'provider', source: 'usage_limit' | 'stream_error' = 'usage_limit') => JSON.stringify({
+            v: 1, scope: 'primary_session', status: 'failed', code: source === 'usage_limit' ? 'usage_limit' : 'unknown', source,
+            agentId: 'codex', occurredAt: Number(ended),
+            usageLimit: { v: 1, resetAtMs: Number(ended), retryAfterMs: null, quotaScope, recoverability: 'wait' },
+        });
+        await db.session.update({ where: { id: sessionId }, data: {
+            latestTurnId: turnId, latestTurnStatus: 'failed', runtimeActivityState: 'idle',
+        } });
+        await db.sessionTurn.create({ data: {
+            sessionId, turnId, status: 'failed', startedAt: ended - 1n, updatedAt: ended, terminalAt: ended,
+            lastRuntimeIssueJson: usageLimitIssue('provider'),
+        } });
+        await db.sessionMessage.create({ data: {
+            sessionId, localId: originalLocalId, seq: 1, messageRole: 'user', content: original.content,
+            acceptedTurnId: turnId, acceptedTurnKind: 'newTurn',
+            inputAdmissionReceipt: { ...originalReceipt, callerInputConstraints: {
+                ...callerInputConstraints, permissionModes: [...callerInputConstraints.permissionModes],
+            } },
+        } });
+        const localId = deriveRestrictedSessionContinuationLocalId(sessionId, originalLocalId, turnId);
+        const recovery = { kind: 'resume', turnId, originalLocalId } as const;
+        const send = (text: string, retryId = localId) => j.hand(signed, sessionId, retryId, text, { recovery });
+        expect.soft(await send('Continue here')).toMatchObject({ status: 'rejected', code: 'session_input_recovery_stale' });
+        await db.sessionTurn.update({ where: { sessionId_turnId: { sessionId, turnId } },
+            data: { lastRuntimeIssueJson: usageLimitIssue('account', 'stream_error') } });
+        expect.soft(await send('Continue here')).toMatchObject({ status: 'rejected', code: 'session_input_recovery_stale' });
+        await db.sessionTurn.update({ where: { sessionId_turnId: { sessionId, turnId } },
+            data: { lastRuntimeIssueJson: usageLimitIssue('account') } });
+        expect(await j.hand(signed, other.sessionId, deriveRestrictedSessionContinuationLocalId(other.sessionId, originalLocalId, turnId),
+            'Wrong Session', { recovery })).toMatchObject({ status: 'rejected', code: 'session_input_unauthorized' });
+        expect(await j.hand(signed, sessionId, localId, 'Claimed person', { recovery, claimPerson: true }))
+            .toMatchObject({ status: 'rejected', code: 'session_input_invalid' });
+        expect.soft(await j.hand(signed, sessionId, localId, 'Claimed role', { recovery, claimRole: true }))
+            .toMatchObject({ status: 'rejected', code: 'session_input_invalid' });
+        expect.soft(await send('Continue here')).toEqual({ status: 'accepted', localId });
+        expect.soft(await send('Continue here')).toEqual({ status: 'alreadyAccepted', localId });
+        expect.soft(await send('Changed replay')).toMatchObject({ status: 'rejected', code: 'session_input_idempotency_conflict' });
+        expect.soft(await j.hand(signed, sessionId, localId, 'Continue here', { recovery: { ...recovery, turnId: randomUUID() } }))
+            .toMatchObject({ status: 'rejected', code: 'session_input_recovery_stale' });
+        expect(await send('A second continuation', deriveRestrictedSessionContinuationLocalId(sessionId, randomUUID(), turnId)))
+            .toMatchObject({ status: 'rejected' });
+        const queued = await db.sessionPendingMessage.findMany({ where: { sessionId } });
+        expect.soft(queued).toMatchObject([{
+            localId, authorAccountId: null, replyProgress: null, requestedAction: { v: 1, kind: 'send_now' },
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Continue here' } } },
+            inputAdmissionReceipt: { issuer: 'authenticatedMachine', callerInputConstraints },
+        }]);
+        expect(queued[0]?.inputAdmissionReceipt ?? {}).not.toHaveProperty('verifiedPresentUser');
+        expect(queued[0]?.inputAdmissionReceipt ?? {}).not.toHaveProperty('actorAccountId');
+        await db.session.update({ where: { id: sessionId }, data: { latestTurnId: randomUUID(), latestTurnStatus: 'completed' } });
+        expect.soft(await send('Continue here')).toEqual({ status: 'alreadyAccepted', localId });
+        expect(await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: j.owner.id, machineId: j.machineId,
+            principal: { kind: 'account', accountId: j.guest.id } }))).toMatchObject({ kind: 'removed' });
+        expect(await send('Continue here')).toMatchObject({ status: 'rejected', code: 'session_input_unauthorized' });
     } finally { await j.app.close(); }
 });
 

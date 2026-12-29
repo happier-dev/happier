@@ -44,12 +44,7 @@ export function pressedWorkflowRunAssignmentWhere(placement: Readonly<{ machineI
     } satisfies Prisma.AutomationRunAssignmentWhereInput;
 }
 
-/** An already-signed child spends only its unsettled invocation on the held installation. */
-export function readPressedWorkflowStepRecordId(runId: string, creationKey: unknown): string | undefined {
-    const prefix = `workflow:${runId}:`;
-    if (typeof creationKey !== 'string' || !creationKey.startsWith(prefix)) return undefined;
-    return creationKey.slice(prefix.length) || undefined;
-}
+export { readPressedWorkflowStepRecordId } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 export async function readActivePressedWorkflowRunInTx(reader: Pick<Tx, 'automationRun'>, input: Readonly<{
     runId: string; accountId?: string; custodianAccountId: string; machineId: string; installationId: string;

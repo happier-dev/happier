@@ -1,15 +1,24 @@
 import type { ConnectedServiceRuntimeFailureClassification } from './types';
 
-/** A saved account reset cannot authorize a relinked account or another retry owner. */
-export function isCurrentUsageLimitRecoveryAccount(input: Readonly<{
-  classification: ConnectedServiceRuntimeFailureClassification;
+export type UsageLimitRecoveryAccount = Readonly<{
   providerAccountId: string | null;
   providerOrganizationId?: string | null;
   requiresProviderOrganizationId?: boolean;
   credentialRevision: string | null;
-}>): boolean {
+}> | Readonly<{
+  /** The current credential came from the selected account's authenticated Session grant. */
+  scopedCredentialRevision: string;
+}>;
+
+/** A saved account reset cannot authorize a relinked account or another retry owner. */
+export function isCurrentUsageLimitRecoveryAccount(input: Readonly<{
+  classification: ConnectedServiceRuntimeFailureClassification;
+}> & UsageLimitRecoveryAccount): boolean {
   const failure = input.classification;
   if (failure.kind !== 'usage_limit' || failure.groupId !== null || failure.quotaScope !== 'account') return false;
+  if ('scopedCredentialRevision' in input) {
+    return failure.expectedCredentialRevision === input.scopedCredentialRevision;
+  }
   if (failure.sourceProviderAccountId) {
     if (input.providerAccountId !== failure.sourceProviderAccountId) return false;
     if (failure.sourceProviderOrganizationId && input.providerOrganizationId) {

@@ -920,10 +920,14 @@ type CliAssistantTurnTranscript = Readonly<{
 }>;
 
 /** The Agent's process sealed into its answer which Workflow input it worked on. */
-function isWorkflowInputAnswer(content: unknown, localId: string): boolean {
+function isWorkflowInputAnswer(content: unknown, localId: string, acceptedTurnId: string | undefined): boolean {
+    const meta = asRecord(asRecord(content)?.meta);
+    if (!acceptedTurnId || meta?.runtimeTurnId !== acceptedTurnId) return false;
     const invocation = createStoredReadSchema(SessionTurnWorkflowInvocationV1Schema)
-        .safeParse(asRecord(asRecord(content)?.meta)?.[WORKFLOW_ANSWER_META_KEY_V1]);
-    return invocation.success && deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', ...invocation.data }) === localId;
+        .safeParse(meta[WORKFLOW_ANSWER_META_KEY_V1]);
+    if (!invocation.success) return false;
+    const originalLocalId = deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', ...invocation.data });
+    return localId === originalLocalId;
 }
 
 async function readStartupFailureTranscriptMessage(params: CliAssistantTurnTranscript, inputOrTurnId: string): Promise<string | undefined> {
@@ -939,7 +943,9 @@ async function readStartupFailureTranscriptMessage(params: CliAssistantTurnTrans
         ? decodeTranscriptBody(content)?.text : undefined;
 }
 
-async function readOriginalReplyAnswer(params: CliAssistantTurnTranscript, messageId: string): Promise<AssistantTurnOutcome> {
+async function readOriginalReplyAnswer(
+    params: CliAssistantTurnTranscript, messageId: string, acceptedTurnId: string | undefined,
+): Promise<AssistantTurnOutcome> {
     const { token, sessionId, sidechainId, ctx, signal, resolveAuthorizationHeaders } = params;
     const page = await fetchEncryptedTranscriptMessagesPage({
         token, sessionId, signal, resolveAuthorizationHeaders, messageId, limit: 1,
@@ -949,7 +955,7 @@ async function readOriginalReplyAnswer(params: CliAssistantTurnTranscript, messa
     const content = message && decryptTranscriptRowContent({ content: message.content, ctx });
     // In an encrypted Session only a row that opened with its key says who answered; Home can write a plain one itself.
     if (content && params.answerOfInput !== undefined
-        && ((ctx && message.content.t === 'plain') || !isWorkflowInputAnswer(content, params.answerOfInput))) {
+        && ((ctx && message.content.t === 'plain') || !isWorkflowInputAnswer(content, params.answerOfInput, acceptedTurnId))) {
         return { kind: 'failed', message: 'The answer belongs to another input' };
     }
     const decoded = content ? decodeTranscriptBody(content) : null;
@@ -1121,6 +1127,7 @@ async function waitForAssistantCompletionAfterCurrentUserTurn(params: AssistantC
         let originalHasNoReply = false;
         let publishedDiscussionAnswer = false;
         let acceptedTurnId: string | undefined;
+        let replyAcceptedTurnId: string | undefined;
         if (params.reply) {
           const original = await params.reply.read();
           // Historical inputs have no obligation; unavailable custody never
@@ -1129,8 +1136,8 @@ async function waitForAssistantCompletionAfterCurrentUserTurn(params: AssistantC
           params.reply.onRead(original);
           replyOutcome = original.status === 'available' ? original.progress.outcome : undefined;
           publishedDiscussionAnswer = original.status === 'available' && isPublishedWorkflowDiscussionAnswer(original.progress);
-          acceptedTurnId = original.status === 'available' && (!replyOutcome || replyOutcome.kind === 'failed' || publishedDiscussionAnswer)
-            ? original.progress.acceptedTurnId : undefined;
+          replyAcceptedTurnId = original.status === 'available' ? original.progress.acceptedTurnId : undefined;
+          acceptedTurnId = !replyOutcome || replyOutcome.kind === 'failed' || publishedDiscussionAnswer ? replyAcceptedTurnId : undefined;
           if (readPendingSendToolOutcome && original.status === 'available' && original.progress.mode === 'wait'
             && !original.progress.discussion && !original.progress.workflow && original.progress.acceptedTurnId
             && (!replyOutcome || replyOutcome.kind === 'answer' || replyOutcome.kind === 'terminal_no_result')) {
@@ -1177,7 +1184,7 @@ async function waitForAssistantCompletionAfterCurrentUserTurn(params: AssistantC
         const replyMessageId = replyOutcome && 'result' in replyOutcome && replyOutcome.result.sessionId === params.sessionId
           ? replyOutcome.result.messageId : undefined;
         const outcome = awaitingUnsettledReply ? { kind: 'missing' } as const : await (replyMessageId
-          ? readOriginalReplyAnswer(params, replyMessageId)
+          ? readOriginalReplyAnswer(params, replyMessageId, replyAcceptedTurnId)
           : readAssistantTurnOutcomeAfterCurrentUserTurn({ ...params, ...(acceptedTurnId ? { acceptedTurnId } : {}) })).catch(error => {
           // Failed custody is definitive even when its optional diagnostic is unavailable.
           if (replyOutcome?.kind === 'failed') return { kind: 'missing' } as const;
@@ -1680,7 +1687,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       materializedContent: promptDelivery.message.content,
       ...(params.observeReply && promptDelivery.message.sidechainId ? { sidechainId: promptDelivery.message.sidechainId } : {}),
       ctx: sessionTarget.ctx,
-      ...(params.throughSignedStart ? { answerOfInput: localId } : {}),
+      ...(params.throughSignedStart ? { answerOfInput: sessionTarget.signedWorkflowInputLocalId ?? localId } : {}),
       deadlineMs: acceptedDeadlineMs,
       scope: params.scope,
       events,

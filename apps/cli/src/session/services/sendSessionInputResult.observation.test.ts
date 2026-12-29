@@ -590,10 +590,12 @@ it.each(['plain', 'e2ee'] as const)('takes only the answer that names its own Wo
     observeReply: true, throughSignedStart: true, onAttentionRequired: async () => {}, serverId: 'home', observation: { kind: 'absolute_deadline', deadlineMs: Date.now() + 5_000 },
     resolvedSessionTarget: { ok: true, ...(ctx ? { mode: 'e2ee' as const, ctx } : { mode: 'plain' as const, ctx }), sessionId, accountEncryptionCurrentness: null,
       rawSession: createSessionRecordFixture({ id: sessionId, encryptionMode: mode, metadata: '{}', active: true }) } });
-  const right = answerRow({ [WORKFLOW_ANSWER_META_KEY_V1]: invocation('second') });
+  const right = answerRow({ runtimeTurnId: 'answer-turn', [WORKFLOW_ANSWER_META_KEY_V1]: invocation('second') });
   for (const [content, result] of [
     [stored(right), { kind: 'final_text', text: 'An answer' }],
-    [stored(answerRow({ [WORKFLOW_ANSWER_META_KEY_V1]: invocation('first') })), { kind: 'failed' }],
+    [stored(answerRow({ runtimeTurnId: 'answer-turn', [WORKFLOW_ANSWER_META_KEY_V1]: invocation('first') })), { kind: 'failed' }],
+    [stored(answerRow({ runtimeTurnId: 'pre-limit-turn', [WORKFLOW_ANSWER_META_KEY_V1]: invocation('second') })), { kind: 'failed' }],
+    [stored(answerRow({ [WORKFLOW_ANSWER_META_KEY_V1]: invocation('second') })), { kind: 'failed' }],
     [stored(answerRow({})), { kind: 'failed' }],
     // Home knows the Run and its records, so it could write this mark itself into a row nobody sealed.
     ...(ctx ? [[plain(right), { kind: 'failed' }]] as const : []),

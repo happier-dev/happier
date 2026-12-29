@@ -270,6 +270,7 @@ import { initializeServerIdentityCache } from "@/app/serverIdentity/serverIdenti
 import { db } from "@/storage/db";
 import { readManagedCredentialDeliveryAuthorityInTx, readManagedCredentialDeliverySubmittedAuthorityInTx } from '@/app/machines/managed/credentialDeliveryAdmission';
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
+import type { RestrictedMachineSessionPlacement } from "@/app/api/utils/apiTokenRouteAdmission";
 import { enforceLoginEligibility } from "./enforceLoginEligibility";
 import { hasOtherComputerSignIn, isRenewedOtherComputerSignInCurrentInTx, readRestrictedSessionSignInInTx } from "./accountSignIns";
 import { narrowCredentialAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -1878,6 +1879,11 @@ export type VerifiedExternalActionExecutionRequest = Readonly<{
     verifiedPresentSessionSpawnFirstInput?: true;
     /** The computer of an enrolled Run gives a step's Session its task. No person typed it. */
     enrolledWorkflowStepInput?: true;
+    /** Pending owns placement and recovery of this restricted Start's failed turn. */
+    restrictedQuotaContinuation?: Readonly<{
+        placement: RestrictedMachineSessionPlacement;
+        step?: ExternalActionExecutionAuthorizationBindingV1['enrolledWorkflowRunStep'];
+    }>;
     /** Service inventory admitted for this installed runtime Machine. */
     deploymentReferenceServiceList?: Readonly<{ machineId: string; installationId: string }>;
     binding: ExternalActionExecutionAuthorizationBindingV1;
@@ -9322,29 +9328,34 @@ export async function verifyExternalActionMachineRpcExecution(
             || preparePending.data.requestedAction.kind === 'send_now')
         ? { sessionId: preparePending.data.sessionId, targetMachineId: preparePending.data.targetMachineId } : null;
     const spawnCreationTag = binding.verifiedPresentSessionSpawnCreationTag;
-    const firstInput = spawnCreationTag && binding.target.kind === 'machine'
-        && binding.target.machineId === binding.machineId && execution.effectActionId === SESSION_MESSAGE_SEND_ACTION_ID_V1
-        && execution.target.kind === 'session' && request.event === SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1
-        && request.method === request.event ? SessionPendingEnqueueByMachineRequestV1Schema.safeParse(request.params) : null;
-    const spawnInputPurpose = firstInput?.success && spawnCreationTag
-        && execution.target.kind === 'session' && firstInput.data.sessionId === execution.target.sessionId
-        && firstInput.data.targetMachineId === binding.machineId && firstInput.data.requestedAction.kind === 'send_now'
-        && firstInput.data.localId === buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: spawnCreationTag })
-        ? { sessionId: firstInput.data.sessionId, creationTag: spawnCreationTag } : null;
-    // A step's task, from the computer that runs its enrolled Run to the Session it started for that Run.
     const enrolledStep = binding.enrolledWorkflowRunStep;
-    const stepInput = enrolledStep && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
+    const restrictedStart = binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && binding.restrictedTarget === true
+        && !binding.sessionActionOrigin && !binding.workflowActionOrigin && !binding.handoffContinuation && !binding.managedContinuation;
+    const startInput = (spawnCreationTag || enrolledStep || restrictedStart)
+        && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
         && execution.effectActionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && execution.target.kind === 'session'
         && request.event === SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1 && request.method === request.event
         ? SessionPendingEnqueueByMachineRequestV1Schema.safeParse(request.params).data : undefined;
-    const stepInputPurpose = enrolledStep && stepInput?.reply?.workflow?.purpose === 'invocation'
-        && stepInput.reply.workflow.runId === enrolledStep.runId
-        && stepInput.localId === deriveWorkflowSessionInputLocalIdV2(stepInput.reply.workflow)
-        && execution.target.kind === 'session' && stepInput.sessionId === execution.target.sessionId
-        && stepInput.targetMachineId === binding.machineId
-        && (stepInput.requestedAction.kind === 'enqueue' || stepInput.requestedAction.kind === 'send_now')
-        ? { sessionId: stepInput.sessionId, runId: enrolledStep.runId } : null;
-    const messageChildPurpose = prepareInputPurpose || spawnInputPurpose || stepInputPurpose;
+    const localStartInput = startInput && execution.target.kind === 'session' && startInput.sessionId === execution.target.sessionId
+        && startInput.targetMachineId === binding.machineId ? startInput : undefined;
+    const spawnInputPurpose = localStartInput && spawnCreationTag && !localStartInput.recovery
+        && localStartInput.requestedAction.kind === 'send_now'
+        && localStartInput.localId === buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: spawnCreationTag })
+        ? { sessionId: localStartInput.sessionId, creationTag: spawnCreationTag } : null;
+    // A step's task, from the computer that runs its enrolled Run to the Session it started for that Run.
+    const stepInputPurpose = enrolledStep && localStartInput && !localStartInput.recovery
+        && localStartInput.reply?.workflow?.purpose === 'invocation' && localStartInput.reply.workflow.runId === enrolledStep.runId
+        && localStartInput.localId === deriveWorkflowSessionInputLocalIdV2(localStartInput.reply.workflow)
+        && (localStartInput.requestedAction.kind === 'enqueue' || localStartInput.requestedAction.kind === 'send_now')
+        ? { sessionId: localStartInput.sessionId, runId: enrolledStep.runId } : null;
+    const restrictedQuotaContinuation = restrictedStart && localStartInput?.recovery?.kind === 'resume'
+        && localStartInput.requestedAction.kind === 'enqueue' && localStartInput.resumeWhenAvailable === undefined
+        && !localStartInput.reply && !localStartInput.followSources && !localStartInput.followRelations
+        && !localStartInput.followDeliveryV1 && !localStartInput.nextTurnNote
+        ? { placement: { accountId: binding.accountId, homeId: binding.serverIdentityId, machineId: binding.machineId,
+            installationId: binding.installationId, start: readRestrictedSpawnSessionIdentityV1(binding) }, step: enrolledStep }
+        : null;
+    const messageChildPurpose = prepareInputPurpose || spawnInputPurpose || stepInputPurpose || restrictedQuotaContinuation;
     if (pendingEvent && binding.actionId !== 'session.message.send' && !transitionPurpose && !refineInputPurpose && !messageChildPurpose) return refuse('effect_family');
     const projectPrepareReviewPurpose = isProjectPrepareReviewEffect(binding.actionId, execution.effectActionId)
         && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
@@ -9469,7 +9480,9 @@ export async function verifyExternalActionMachineRpcExecution(
             signature: execution.machineSignature,
     })) return refuse('machine_signature');
     const currentPrincipal = workflowStepMessage && prepareInputPurpose && 'grant' in binding
-        ? projectAcceptedDeploymentPrincipal(binding) : await verifyCurrentExternalActionPrincipal(binding);
+        ? projectAcceptedDeploymentPrincipal(binding)
+        : await verifyCurrentExternalActionPrincipalForPurpose(binding, undefined, undefined, undefined,
+            restrictedQuotaContinuation ? { requesterSignInId: claims.requesterSignInId, retainedRestrictedSession: true } : undefined);
     const principal = currentPrincipal && projectVerifiedExternalActionBoundPrincipal(binding, currentPrincipal);
     if (!principal) return refuse('principal');
     const credentialAction = isTransitionRoot || refineInputPurpose || messageChildPurpose || nestedRunStartPurpose || projectPrepareReviewPurpose || reviewScmPreparationPurpose ? parseExternalActionEffectAction(binding, binding.actionId) : binding.handoffContinuation
@@ -9514,6 +9527,7 @@ export async function verifyExternalActionMachineRpcExecution(
         ...(binding.verifiedPresentSessionInput || claims.presentOwnMachineSessionInput ? { verifiedPresentSessionInput: true } : {}),
         ...(spawnInputPurpose ? { verifiedPresentSessionSpawnFirstInput: true } : {}),
         ...(stepInputPurpose ? { enrolledWorkflowStepInput: true } : {}),
+        ...(restrictedQuotaContinuation ? { restrictedQuotaContinuation } : {}),
         ...(managedGuestActivity ? { managedGuestActivity } : {}) };
 }
 

@@ -86,7 +86,7 @@ type FetchEncryptedTranscriptMessagesPageParams = Readonly<{
   token: string;
   resolveAuthorizationHeaders?: (request: Readonly<{
     method: 'GET'; path: string;
-  }>) => Readonly<Record<string, string>> | null;
+  }>) => Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
   sessionId: string;
   limit: number;
   messageId?: string;
@@ -161,7 +161,7 @@ export async function fetchEncryptedTranscriptMessagesPage(params: FetchEncrypte
       ...(params.projection ? { projection: params.projection } : {}),
       ...(params.includeToolOutput ? { includeToolOutput: true } : {}),
     });
-    const authorizationHeaders = params.resolveAuthorizationHeaders?.({ method: 'GET', path })
+    const authorizationHeaders = await params.resolveAuthorizationHeaders?.({ method: 'GET', path })
       ?? (params.resolveAuthorizationHeaders ? null : { Authorization: `Bearer ${params.token}` });
     if (!authorizationHeaders) throw createExternalActionHeaderRefusalError();
     const cacheKey = afterSeq === undefined && !params.resolveAuthorizationHeaders && !params.includeToolOutput

@@ -106,7 +106,7 @@ describe('reading the continuation of an accepted input', () => {
       const dispatcher = createConnectedServiceContinuationMessageDispatcher({
         credentials: { token: 'test', encryption: null },
         sendMessage: async input => {
-          if (!input.localId || !input.beforeContinuationAdmission || !await input.beforeContinuationAdmission()) {
+          if (!input.localId || !input.beforeContinuationAdmission || !await input.beforeContinuationAdmission(input.localId)) {
             throw new Error('Continuation custody must precede sending');
           }
           expect(f.scheduler.readForSession(sessionId).some(intent => intent.inputContinuations
@@ -198,7 +198,7 @@ describe('reading the continuation of an accepted input', () => {
       sendMessage: async input => {
         if (reason === 'session_archived') return { ok: false, code: reason };
         if (reason === 'session_input_invalid') {
-          expect(await input.beforeContinuationAdmission?.()).toBe(true);
+          expect(await input.beforeContinuationAdmission?.(input.localId)).toBe(true);
           return { ok: false, code: 'admission_rejected', message: 'Admission refused',
             admissionResult: { status: 'rejected', code: reason } };
         }
@@ -263,7 +263,7 @@ describe('reading the continuation of an accepted input', () => {
       const dispatch = createConnectedServiceContinuationMessageDispatcher({
         credentials: { token: 'test', encryption: null },
         sendMessage: async input => {
-          expect(await input.beforeContinuationAdmission?.()).toBe(true);
+          expect(await input.beforeContinuationAdmission?.(input.localId)).toBe(true);
           return { ok: true, sessionId, localId: input.localId, waited: false };
         },
       });
@@ -376,7 +376,7 @@ describe('reading the continuation of an accepted input', () => {
     const dispatch = createConnectedServiceContinuationMessageDispatcher({
       credentials: { token: 'test', encryption: null },
       sendMessage: async input => {
-        if (input.beforeContinuationAdmission && !await input.beforeContinuationAdmission()) {
+        if (input.beforeContinuationAdmission && !await input.beforeContinuationAdmission(input.localId)) {
           return { ok: true, sessionId, localId: input.localId, waited: false, suppressed: true };
         }
         expect(input.pendingAdmissionMode).toBe(resumePromptMode === 'off' ? 'queued_user_input_only' : 'continuation_if_no_queued_user_input');
@@ -403,7 +403,7 @@ describe('reading the continuation of an accepted input', () => {
     const dispatch = createConnectedServiceContinuationMessageDispatcher({
       credentials: { token: 'test', encryption: null },
       sendMessage: async input => {
-        admitted = await input.beforeContinuationAdmission?.();
+        admitted = await input.beforeContinuationAdmission?.(input.localId);
         return { ok: true, sessionId, localId: input.localId, waited: false, ...(admitted ? {} : { suppressed: true as const }) };
       },
     });

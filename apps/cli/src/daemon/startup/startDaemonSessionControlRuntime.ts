@@ -1,6 +1,7 @@
 import { isSignedInOnAnotherAccountsMachine } from '../sessionEncryption/ownMachineAccountKeys';
 import { offersModelReasoningEffort } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { createScopedConnectedAccountGrantRefusal, readScopedSessionGrants } from '../spawn/readScopedSessionGrants';
+import { continueSessionGrantUsageLimitReset } from '../connectedServices/sessionGrants/continueSessionGrantUsageLimitReset';
 import { createSessionGrantConnectedAccounts } from '../connectedServices/sessionGrants/sessionGrantConnectedAccounts';
 import { readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnTeamSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { bindRawSpawnStartCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
@@ -231,7 +232,7 @@ import { projectRequesterHomeReadFailure, captureRequesterCurrentnessRefusal, re
   type RequesterSessionCustodyRefusalCode } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { buildRuntimeAuthUsageLimitRecoveryProjection } from '@/daemon/connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryUsageLimitMetadata';
 import { checkRuntimeAuthUsageLimitRecovery } from '@/daemon/connectedServices/runtimeAuth/checkRuntimeAuthUsageLimitRecovery';
-import { continueAccountQualifiedSessionAfterUsageLimitReset } from '@/daemon/connectedServices/continuation/continueSessionAfterUsageLimitReset';
+import { continueSingleAccountUsageLimitReset } from '@/daemon/connectedServices/continuation/continueSessionAfterUsageLimitReset';
 import { readQualifiedConnectedAccountCredentialMaterial, readQualifiedConnectedAccountCredentialIdentity } from '@/daemon/connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { projectTemporaryThrottleRecoveryMetadata } from '@/daemon/connectedServices/runtimeAuth/projection/temporaryThrottleRecoveryMetadata';
 import { resolveConnectedServiceCredentialResolutions } from '@/cloud/connectedServices/resolveConnectedServiceCredentials';
@@ -5661,6 +5662,9 @@ export async function startDaemonSessionControlRuntime(
     createConnectedServiceContinuationMessageDispatcher({
       credentials: params.credentials,
       sendMessage: async (input) => {
+        if (input.continueBeforeQueuedInput && readRestrictedMachineCredentialScope(input.credentials.token) !== undefined) {
+          return await sendSessionContinuationMessage(input);
+        }
         return await withSessionAccountContext(input.idOrPrefix, async (accountContext) =>
           await withSessionAccountHome(accountContext, async () => {
             await assertSessionAccountCurrent(input.idOrPrefix, accountContext);
@@ -10222,22 +10226,30 @@ export async function startDaemonSessionControlRuntime(
           unsubscribeDelete?.();
         };
       },
-      continueAfterUsageLimitReset: async (intent, { probeRequired, requestedResumePromptMode }) => {
+      continueAfterUsageLimitReset: async (intent, { probeRequired, requestedResumePromptMode, signal }) => {
+        const service = resolveQualifiedConnectedAccountServiceForIngressServiceId(intent.serviceId);
+        const profileId = intent.profileId;
+        if (!service || !profileId) return { status: 'recovery_superseded' };
+        const readRuntime = () => connectedServiceRuntimeRegistry.getBySessionId(intent.sessionId);
+        const readActiveBinding = () => readRuntime()?.activeBindings.find((binding) => binding.serviceId === intent.serviceId);
+        const isBindingCurrent = () => {
+          const runtime = readRuntime();
+          if (!runtime) return true;
+          const binding = runtime.activeBindings.find((candidate) => candidate.serviceId === intent.serviceId);
+          return Boolean(binding && binding.profileId === profileId && binding.groupId === null);
+        };
+        const credentials = params.credentials;
+        if (readRestrictedMachineCredentialScope(credentials.token) !== undefined) {
+          return await continueSessionGrantUsageLimitReset({
+            intent, probeRequired, requestedResumePromptMode, credentials, signal,
+            machineId: params.machineId, scheduler: runtimeAuthRecoveryScheduler, readActiveBinding, isBindingCurrent,
+            home: { serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl },
+            reloadController: pluginRuntimeController,
+          });
+        }
         return await withSessionAccountContext(intent.sessionId, async (accountContext) =>
           await withSessionAccountHome(accountContext, async () => {
             const credentials = accountContext?.bootstrap.credentials ?? params.credentials;
-            const isCurrent = async () => {
-              await assertSessionAccountCurrent(intent.sessionId, accountContext);
-              if (!runtimeAuthRecoveryScheduler.isCurrentUsageLimitContinuation(intent)) return false;
-              const runtime = connectedServiceRuntimeRegistry.getBySessionId(intent.sessionId);
-              if (!runtime) return true;
-              const binding = runtime.activeBindings.find((candidate) => candidate.serviceId === intent.serviceId);
-              return Boolean(binding && binding.profileId === intent.profileId && binding.groupId === null);
-            };
-            if (!(await isCurrent())) return { status: 'recovery_superseded' };
-            const service = resolveQualifiedConnectedAccountServiceForIngressServiceId(intent.serviceId);
-            const profileId = intent.profileId;
-            if (!service || !profileId) return { status: 'recovery_superseded' };
             const readAccount = async () => {
               // Current credential resolution is V4-only, including retained native projections.
               // A transport failure must reach the scheduler's retry owner, never a legacy fallback.
@@ -10253,41 +10265,27 @@ export async function startDaemonSessionControlRuntime(
                 requiresProviderOrganizationId: (await resolveConnectedAccountUsageIdentity(intent.serviceId))?.requiredContext === 'organization',
               } : null;
             };
-            const [rawSession, accountEncryptionCurrentness] = await Promise.all([
-              fetchSessionByIdCompat({ reason: 'session-control', token: credentials.token, sessionId: intent.sessionId }),
-              fetchAccountEncryptionCurrentness({ credentials: credentials, token: credentials.token }),
-            ]);
-            if (!rawSession) return { status: 'recovery_superseded' };
-            const metadata = tryReadSessionMetadataRecord({
-              rawSession, credentials, accountEncryptionMode: accountEncryptionCurrentness.mode,
-            });
-            const recovery = buildRuntimeAuthUsageLimitRecoveryProjection(intent);
-            if (!metadata || metadata.machineId !== params.machineId || !recovery) return { status: 'recovery_superseded' };
-            return await continueAccountQualifiedSessionAfterUsageLimitReset({
-              classification: intent.classification, readAccount,
-              readActiveBinding: () => connectedServiceRuntimeRegistry.getBySessionId(intent.sessionId)
-                ?.activeBindings.find((binding) => binding.serviceId === intent.serviceId),
-              continuation: {
-                credentials, sessionId: intent.sessionId, rawSession, metadata, recovery, nowMs: Date.now(),
-                ...(probeRequired ? { checkAccount: async () => await (accountContext
-                  ? accountContext.connectedServiceQuotasCoordinator : params.getConnectedServiceQuotasCoordinator('account_limit_check'))
-                  ?.checkAccountLimit({ account: { service, accountId: profileId },
-                    providerLimitId: intent.classification.providerLimitId ?? null }) ?? 'unavailable' } : {}),
-                requestedResumePromptMode,
-                resolveResumePromptMode: () => resolveContinuationResumePromptMode({
-                  serviceId: intent.serviceId,
-                  groupId: intent.groupId,
-                  readAccountSettings: () => (accountContext?.readAccountSettingsSnapshot() ?? getActiveAccountSettingsSnapshot())?.settings,
-                  loadGroupPolicy: intent.groupId ? async () => (await readQualifiedConnectedServiceAuthGroup({
-                    sessionId: intent.sessionId, serviceId: intent.serviceId, groupId: intent.groupId!,
-                  }))?.policy ?? null : undefined,
-                }),
-                customResumePrompt: (accountContext?.readAccountSettingsSnapshot() ?? getActiveAccountSettingsSnapshot())
-                  ?.settings.usageLimitRecoverySettingsV1?.customResumePrompt ?? null,
-                pendingQueueDeliveryTiming: (accountContext?.readAccountSettingsSnapshot() ?? getActiveAccountSettingsSnapshot())
-                  ?.settings.sessionPendingQueueDeliveryTiming,
-                isCurrent,
-              },
+            return await continueSingleAccountUsageLimitReset({
+              intent, probeRequired, requestedResumePromptMode, credentials,
+              machineId: params.machineId, scheduler: runtimeAuthRecoveryScheduler, readAccount,
+              assertAccountCurrent: () => assertSessionAccountCurrent(intent.sessionId, accountContext),
+              isBindingCurrent, readActiveBinding,
+              checkAccount: async () => await (accountContext
+                ? accountContext.connectedServiceQuotasCoordinator : params.getConnectedServiceQuotasCoordinator('account_limit_check'))
+                ?.checkAccountLimit({ account: { service, accountId: profileId },
+                  providerLimitId: intent.classification.providerLimitId ?? null }) ?? 'unavailable',
+              resolveResumePromptMode: () => resolveContinuationResumePromptMode({
+                serviceId: intent.serviceId,
+                groupId: intent.groupId,
+                readAccountSettings: () => (accountContext?.readAccountSettingsSnapshot() ?? getActiveAccountSettingsSnapshot())?.settings,
+                loadGroupPolicy: intent.groupId ? async () => (await readQualifiedConnectedServiceAuthGroup({
+                  sessionId: intent.sessionId, serviceId: intent.serviceId, groupId: intent.groupId!,
+                }))?.policy ?? null : undefined,
+              }),
+              customResumePrompt: (accountContext?.readAccountSettingsSnapshot() ?? getActiveAccountSettingsSnapshot())
+                ?.settings.usageLimitRecoverySettingsV1?.customResumePrompt ?? null,
+              pendingQueueDeliveryTiming: (accountContext?.readAccountSettingsSnapshot() ?? getActiveAccountSettingsSnapshot())
+                ?.settings.sessionPendingQueueDeliveryTiming,
             });
           }),
         );
@@ -18847,6 +18845,7 @@ export async function startDaemonSessionControlRuntime(
   };
   const sessionInputRecovery = createSessionInputUsageLimitRecovery({
     pool: runtimeAuthRecoveryScheduler,
+    ...(readRestrictedMachineCredentialScope(params.credentials.token) ? { restrictedCredentials: params.credentials } : {}),
     signal: shutdownCancellationDomains.daemonWorkSignal,
     withSession: (sessionId, operation) => withSessionAccountContext(sessionId, async accountContext =>
       await withSessionAccountHome(accountContext, async () => {

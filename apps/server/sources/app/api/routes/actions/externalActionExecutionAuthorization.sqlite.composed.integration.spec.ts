@@ -4466,12 +4466,14 @@ describe("external Action execution authorization", () => {
     async function createApp(teamId: string, semanticWithdraw = false,
         resolveCurrentSessionMachine?: (input: Readonly<{ accountId: string; sessionId: string }>) => Promise<string | null>,
         daemonTransport?: ExternalActionDaemonDispatcher, usageReads = false,
-        configure?: (app: Parameters<typeof artifactsRoutes>[0]) => void, machineReads = false) {
+        configure?: (app: Parameters<typeof artifactsRoutes>[0]) => void, machineReads = false,
+        beforeRoutes?: (app: Parameters<typeof artifactsRoutes>[0]) => void) {
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>() as any;
         // Homes answer through this serializer, not the library's own, which refuses one-way transforms.
         enableSchemaValidation(app);
         if (resolveCurrentSessionMachine) app.decorate('resolveCurrentSessionMachine', resolveCurrentSessionMachine);
         enableAuthentication(app);
+        beforeRoutes?.(app);
         const dispatchedPrincipals: ExternalActionServerPrincipalV1[] = [];
         registerExternalActionRoutes(app, {
             dispatch: async (request, options) => {
@@ -28675,6 +28677,198 @@ describe("external Action execution authorization", () => {
                 .toEqual(unqualified.team.authenticationPolicy);
         } finally {
             await unqualifiedApp.close();
+        }
+    });
+
+    it('reads only its own Workflow invocation Reply in Pending and the transcript', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const { id: accountId, tokenEpoch } = fixture.account;
+        const otherAccount = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const signIn = await db.accountSignIn.create({ data: { accountId, kind: 'terminal' } });
+        const homeId = await getOrCreateServerIdentityId();
+        const machineId = fixture.machine.id;
+        const installationId = fixture.machine.installationId!;
+        const { createSignedAccountContentBinding } = await import('@/testkit/accountEncryption');
+        const { sealSessionDataKeyBundleV0 } = await import('@happier-dev/protocol');
+        const keys = tweetnacl.box.keyPair();
+        await db.account.update({ where: { id: accountId }, data: { encryptionMode: 'e2ee',
+            ...createSignedAccountContentBinding(keys.publicKey) } });
+        const key = createMachineDataEncryptionKeyV1({ material: { type: 'dataKey', machineKey: keys.secretKey },
+            dataKeyPublicKey: keys.publicKey, randomBytes });
+        await db.machine.update({ where: { id: machineId }, data: {
+            metadata: encodeBase64(await sealSessionDataKeyBundleV0(decodePlainMachineStoredContent(fixture.machine.metadata), key.encryptionKey)),
+            dataEncryptionKey: new Uint8Array(key.dataEncryptionKey),
+            accessClass: 'restricted', active: true, signInId: signIn.id, operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] }, sessionInputAdmission: { protocolVersions: [1, 2] } },
+        } });
+        const installedBearer = await auth.createToken(accountId, {
+            restrictedMachine: { v: 1, homeId, machineId, installationId },
+        }, { kind: 'restricted_machine', authority: 'account_automation', signIn: { existing: signIn.id } });
+        const accountBearer = await auth.createToken(accountId, undefined, {
+            signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+        });
+        const { sessionPendingRoutes } = await import('../session/pendingRoutes');
+        let publishBeforeReply: (() => Promise<void>) | undefined;
+        const { app } = await createApp(fixture.team.id, false, undefined, undefined, false, routes => sessionPendingRoutes(routes),
+            false, routes => routes.addHook('onRoute', route => {
+                if (route.method !== 'GET' || route.url !== '/v2/sessions/:sessionId/messages/by-local-id/:localId/reply') return;
+                const handler = route.handler;
+                route.handler = async function (request, reply) {
+                    const publish = publishBeforeReply;
+                    publishBeforeReply = undefined;
+                    await publish?.();
+                    return await handler.call(this, request, reply);
+                };
+            }));
+        const { createContinuationLocalId } = await import('../../../../../../cli/src/daemon/connectedServices/continuation/continuationLocalId');
+        const { bindRestrictedSessionSocketSigningPathV1, deriveRestrictedSpawnSessionCreationTagV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1');
+        const { deriveWorkflowSessionInputLocalIdV2 } = await import('@happier-dev/protocol/sessions/messages/sessionInputAdmission');
+        const { createSessionMessageFromPending } = await import('@/app/session/pending/pendingMessageTranscriptCommit');
+        const { readStoredSessionInputAdmissionReceipt } = await import('@/app/session/messages/sessionInputAdmission');
+        try {
+            const sessionId = crypto.randomUUID();
+            const siblingId = crypto.randomUUID();
+            const runId = crypto.randomUUID();
+            const invocationRecordId = crypto.randomUUID();
+            const requestId = `workflow:${runId}:${invocationRecordId}`;
+            const workflow = { purpose: 'invocation' as const, runId, invocationRecordId };
+            const stepId = deriveWorkflowSessionInputLocalIdV2(workflow);
+            const continuationId = `resumed:${crypto.randomUUID()}`;
+            const otherContinuationId = createContinuationLocalId(sessionId, 'other-step', stepId);
+            const otherActorId = createContinuationLocalId(sessionId, 'other-actor', stepId);
+            const siblingContinuationId = createContinuationLocalId(siblingId, 'next-attempt', stepId);
+            await db.automationRun.create({ data: {
+                id: runId, accountId, originKind: 'direct', causeKind: null, workflowCustodyState: 'pending',
+                workflowAcceptedSnapshotEnvelope: 'sealed', state: 'running', claimedByMachineId: machineId,
+                scheduledAt: new Date(), dueAt: new Date(), leaseExpiresAt: new Date(Date.now() + 60_000),
+            } });
+            // Exercise HTTP ingress with the signed result of an enrolled start.
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(await auth['issueExternalActionExecutionAuthorization']({
+                serverIdentityId: homeId, accountId, custodianAccountId: accountId, machineId, installationId,
+                accountEncryptionMode: 'e2ee', actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch },
+                requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(fixture.envelope),
+                target: { kind: 'machine', machineId }, restrictedTarget: true, restrictedSessionSpawnCodec: true,
+                restrictedSpawnBeforeActionSelection: [], enrolledWorkflowRunStep: { runId, creationKey: requestId },
+            }));
+            authorizationRequests.set(authorization.token, { target: authorization.binding.target, installationId, requestId });
+            const placeSession = async (id: string, tag: string) => {
+                await db.session.create({ data: { id, tag, accountId, encryptionMode: 'e2ee', metadata: '{}', active: true,
+                    runtimeMachineTarget: { homeId, accountId, sessionId: id, machineId, installationId },
+                } });
+                await db.accessKey.create({ data: { accountId, machineId, sessionId: id, data: 'session-key', machineEnvelope: randomBytes(32) } });
+            };
+            await placeSession(sessionId, deriveRestrictedSpawnSessionCreationTagV1(authorization.binding));
+            await placeSession(siblingId, crypto.randomUUID());
+            const call = (method: 'GET' | 'POST', id: string, url: string, payload?: object) => app.inject({ method, url, payload,
+                headers: { authorization: `Bearer ${installedBearer}`, ...machineHeaders({
+                    authorizationToken: authorization.token, effectActionId: 'session.spawn_new', method: 'GET',
+                    path: bindRestrictedSessionSocketSigningPathV1(id), body: undefined, privateKey: fixture.keyPair.secretKey,
+                }) },
+            });
+            const read = (localId: string, id = sessionId) =>
+                call('GET', id, `/v2/sessions/${id}/messages/by-local-id/${encodeURIComponent(localId)}/reply`);
+            const content = { t: 'encrypted' as const, c: 'ciphertext' };
+            await db.sessionMessage.create({ data: { sessionId, localId: 'first:message', seq: 1, messageRole: 'user', content } });
+            const enqueue = async (id: string, localId: string, wait = false) => {
+                const response = await app.inject({ method: 'POST', url: `/v2/sessions/${id}/pending`,
+                    headers: { authorization: `Bearer ${accountBearer}`, ...currentAccountStoredContentCompatibilityHeaders },
+                    payload: { localId, messageRole: 'user', content, ...(wait ? { reply: { mode: 'wait' } } : {}) },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+            };
+            await enqueue(sessionId, continuationId);
+            await enqueue(sessionId, otherContinuationId, true);
+            await enqueue(siblingId, siblingContinuationId);
+            const pending = await db.sessionPendingMessage.findUniqueOrThrow({ where: {
+                sessionId_localId: { sessionId, localId: continuationId },
+            } });
+            const receipt = readStoredSessionInputAdmissionReceipt(pending.inputAdmissionReceipt);
+            expect(receipt).toMatchObject({ issuer: 'authenticatedAccount', actorAccountId: accountId });
+
+            const ordinaryRead = await call('GET', sessionId, `/v2/sessions/${sessionId}/messages/by-local-id/first%3Amessage`);
+            expect(ordinaryRead.statusCode, ordinaryRead.body).toBe(200);
+            const unchanged = await read(createContinuationLocalId(sessionId, 'unsent-attempt', stepId));
+            expect(unchanged.statusCode, unchanged.body).toBe(200);
+            expect(unchanged.json()).toMatchObject({ status: 'unavailable' });
+            const replyProgress = (stepWorkflow: typeof workflow) => createSessionInputReplyProgressInTx(db, {
+                accountId, requestSessionId: sessionId, reply: { mode: 'wait', workflow: stepWorkflow },
+            });
+            const otherWorkflow = { ...workflow, invocationRecordId: crypto.randomUUID() };
+            const otherStepId = deriveWorkflowSessionInputLocalIdV2(otherWorkflow);
+            const missingId = createContinuationLocalId(sessionId, 'absent', stepId);
+            const discardMissing = await call('POST', sessionId,
+                `/v2/sessions/${sessionId}/pending/${encodeURIComponent(missingId)}/discard`, { reason: 'manual' });
+            expect.soft(discardMissing.statusCode, discardMissing.body).toBe(403);
+            const publishedId = createContinuationLocalId(sessionId, 'published-during-read', stepId);
+            publishBeforeReply = async () => {
+                await enqueue(sessionId, publishedId);
+                await db.sessionPendingMessage.update({ where: { sessionId_localId: { sessionId, localId: publishedId } },
+                    data: { replyProgress: await replyProgress(otherWorkflow) ?? undefined } });
+            };
+            const concurrent = await read(publishedId);
+            expect.soft(concurrent.statusCode, concurrent.body).toBe(200);
+            expect.soft(concurrent.json()).toMatchObject({ status: 'unavailable' });
+            expect.soft((await read(publishedId)).statusCode).toBe(403);
+            await db.sessionPendingMessage.delete({ where: { sessionId_localId: { sessionId, localId: publishedId } } });
+
+            await db.sessionMessage.create({ data: {
+                sessionId, localId: stepId, seq: 2, messageRole: 'user', content,
+                replyProgress: await replyProgress(workflow) ?? undefined,
+            } });
+            await db.sessionMessage.create({ data: {
+                sessionId, localId: otherStepId, seq: 3, messageRole: 'user', content,
+                replyProgress: await replyProgress(otherWorkflow) ?? undefined,
+            } });
+            await db.sessionMessage.create({ data: { sessionId, localId: otherActorId, seq: 4, messageRole: 'user', content,
+                authorAccountId: otherAccount.id,
+                inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: otherAccount.id, sessionRelationship: 'sharedEditor' },
+            } });
+            const otherActorMessage = await call('GET', sessionId,
+                `/v2/sessions/${sessionId}/messages/by-local-id/${encodeURIComponent(otherActorId)}`);
+            expect(otherActorMessage.statusCode, otherActorMessage.body).toBe(200);
+            expect(otherActorMessage.json()).toMatchObject({ message: { localId: otherActorId, content } });
+            const original = await read(stepId);
+            expect(original.statusCode, original.body).toBe(200);
+            expect(original.json()).toMatchObject({ status: 'available', progress: { workflow } });
+            const unsignedWait = await read(otherContinuationId);
+            expect.soft(unsignedWait.statusCode, unsignedWait.body).toBe(403);
+            await db.sessionPendingMessage.update({ where: { sessionId_localId: { sessionId, localId: otherContinuationId } },
+                data: { replyProgress: await replyProgress(otherWorkflow) ?? undefined } });
+            await db.sessionPendingMessage.update({ where: { id: pending.id },
+                data: { replyProgress: await replyProgress(workflow) ?? undefined } });
+            for (const response of [
+                await read(otherContinuationId),
+                await read(otherStepId),
+                await read(otherActorId),
+                await read(siblingContinuationId, siblingId),
+                await read('first:message'),
+                await call('POST', sessionId, `/v2/sessions/${sessionId}/pending/${encodeURIComponent(continuationId)}/discard`, { reason: 'manual' }),
+                await call('POST', sessionId, `/v2/sessions/${sessionId}/pending/${encodeURIComponent(otherStepId)}/discard`, { reason: 'manual' }),
+            ]) expect.soft(response.statusCode, response.body).toBe(403);
+
+            const whilePending = await read(continuationId);
+            expect.soft(whilePending.statusCode, whilePending.body).toBe(200);
+            if (whilePending.statusCode === 200) expect(whilePending.json()).toMatchObject({ status: 'available', progress: { workflow } });
+            await db.session.update({ where: { id: sessionId }, data: { seq: 4 } });
+            await inTx(async tx => {
+                const committed = await createSessionMessageFromPending(tx, { sessionId, localId: continuationId,
+                    sessionEncryptionMode: 'e2ee', storagePolicy: 'optional', content, messageRole: 'user', inputAdmissionReceipt: receipt });
+                expect(committed).toMatchObject({ ok: true, didWrite: true });
+                await tx.sessionPendingMessage.delete({ where: { id: pending.id } });
+            });
+            const materialized = await read(continuationId);
+            expect.soft(materialized.statusCode, materialized.body).toBe(200);
+            if (materialized.statusCode === 200) expect(materialized.json()).toMatchObject({ status: 'available', progress: { workflow } });
+
+            const destination = await db.machine.create({ data: { id: crypto.randomUUID(), accountId,
+                installationId: crypto.randomUUID(), metadata: '{}' } });
+            await db.session.update({ where: { id: sessionId }, data: { runtimeMachineTarget: {
+                homeId, accountId, sessionId, machineId: destination.id, installationId: destination.installationId!,
+            } } });
+            const moved = await read(continuationId);
+            expect(moved.statusCode, moved.body).toBe(403);
+        } finally {
+            await app.close();
         }
     });
 

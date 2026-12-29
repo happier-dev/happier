@@ -77,7 +77,8 @@ export type ResolveSessionTransportContextResult<
 
 /** `accountEncryptionCurrentness` is null when the Session was opened through a signed start instead of the Account. */
 export type ResolvedSessionTransportTarget =
-    Extract<ResolveSessionTransportContextResult<AccountEncryptionCurrentnessResponse | null>, { ok: true }>;
+    Extract<ResolveSessionTransportContextResult<AccountEncryptionCurrentnessResponse | null>, { ok: true }>
+    & Readonly<{ signedWorkflowInputLocalId?: string }>;
 
 async function fetchSessionTransportRecord(params: Readonly<{
     reason: SessionSnapshotRefreshReason;

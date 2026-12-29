@@ -538,6 +538,13 @@ export const SessionInputWorkflowV2Schema = lazyZodSchema(() => z.discriminatedU
 ]));
 export type SessionInputWorkflowV2 = z.infer<typeof SessionInputWorkflowV2Schema>;
 
+/** The invocation named by an enrolled Workflow step's signed start. */
+export function readPressedWorkflowStepRecordId(runId: string, creationKey: unknown): string | undefined {
+  const prefix = `workflow:${runId}:`;
+  if (typeof creationKey !== 'string' || !creationKey.startsWith(prefix)) return undefined;
+  return creationKey.slice(prefix.length) || undefined;
+}
+
 /** Durable Pending identity for an exact Workflow invocation. */
 export function deriveWorkflowSessionInputLocalIdV2(workflow: SessionInputWorkflowV2): string {
   const parsed = SessionInputWorkflowV2Schema.parse(workflow);

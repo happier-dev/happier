@@ -72,7 +72,8 @@ export type RestrictedMachineSessionAdmission =
     | Readonly<{ kind: "envelope" | "selected_grants"; custodianAccountId: string; installationId: string;
         /** A start by API key that names saved secrets, which the Home itself seals. */
         apiTokenStart?: VerifiedExternalActionExecutionRequest["binding"] }>
-    | Readonly<{ kind: "runtime-detail" | "runtime-socket" | "runtime-call" } & RestrictedMachineSessionPlacement>;
+    | Readonly<{ kind: "runtime-detail" | "runtime-socket" } & RestrictedMachineSessionPlacement>
+    | Readonly<{ kind: "runtime-call"; stepReplyUnavailable?: true } & RestrictedMachineSessionPlacement>;
 
 export type RestrictedMachineSessionRoute = RestrictedMachineSessionAdmission["kind"];
 
@@ -249,10 +250,17 @@ export async function admitRestrictedMachineActionRoute(
         // The route's own Session access check still runs, as this Session's owner.
         const call = readRestrictedSessionRuntimeCallV1(request.method ?? "", request.routeOptions?.url ?? "");
         if (!call || call.bodyMode !== undefined && body?.mode !== call.bodyMode) return false;
-        if (call.enrolledStepInput && !await isEnrolledStepInput(binding, sessionId, params.localId)) return false;
         const scope = { accountId: binding.accountId, homeId: binding.serverIdentityId, machineId, installationId, start };
-        return await inReadSnapshot(tx => readRunningRestrictedMachineSessionInTx(tx, scope, sessionId, { admittedWork: true }))
-            ? { kind: sessionRoute, ...scope } : false;
+        return await inReadSnapshot(async tx => {
+            if (!await readRunningRestrictedMachineSessionInTx(tx, scope, sessionId, { admittedWork: true })) return false;
+            const stepInput = call.enrolledStepInput
+                ? await admitEnrolledStepInput(tx, binding, sessionId, params.localId, call.method === "GET")
+                : true;
+            if (stepInput === false) return false;
+            return stepInput === "reply-unavailable"
+                ? { kind: sessionRoute, ...scope, stepReplyUnavailable: true }
+                : { kind: sessionRoute, ...scope };
+        });
     }
     if (sessionRoute === "session_key") {
         // Everybody else's key comes from their own device. A cold computer made this Session for its enrolled Run itself.
@@ -277,17 +285,23 @@ export async function admitRestrictedMachineActionRoute(
         installationId, ...(binding.startSavedSecrets ? { apiTokenStart: binding } : {}) };
 }
 
-/** The signed start names one Run, which this computer must be running. An input nobody sent has no row; the route itself says so. */
-async function isEnrolledStepInput(binding: VerifiedExternalActionExecutionRequest["binding"], sessionId: string, localId: unknown): Promise<boolean> {
+const storedStepReplyProgress = createStoredReadSchema(SessionMessageReplyProgressV1Schema);
+
+/** The signed start names the invocation the input must have been admitted for. */
+async function admitEnrolledStepInput(tx: Tx, binding: VerifiedExternalActionExecutionRequest["binding"], sessionId: string,
+    localId: unknown, readsReply: boolean): Promise<boolean | "reply-unavailable"> {
     const step = binding.enrolledWorkflowRunStep;
     if (!step || typeof localId !== "string") return false;
+    const invocationRecordId = readPressedWorkflowStepRecordId(step.runId, step.creationKey);
+    if (!invocationRecordId) return false;
+    if (!readsReply && localId !== deriveWorkflowSessionInputLocalIdV2({ purpose: "invocation", runId: step.runId, invocationRecordId })) return false;
     if (!step.pressed && !await isWorkflowRunHeldByMachine({ accountId: binding.accountId, runId: step.runId,
-        machineId: binding.machineId })) return false;
+        machineId: binding.machineId }, tx)) return false;
     const address = { where: { sessionId_localId: { sessionId, localId } }, select: { replyProgress: true } };
-    const original = await db.sessionPendingMessage.findUnique(address) ?? await db.sessionMessage.findUnique(address);
-    if (!original) return true;
-    const workflow = createStoredReadSchema(SessionMessageReplyProgressV1Schema).safeParse(original.replyProgress).data?.workflow;
-    return workflow?.runId === step.runId && localId === deriveWorkflowSessionInputLocalIdV2(workflow);
+    const input = await tx.sessionPendingMessage.findUnique(address) ?? await tx.sessionMessage.findUnique(address);
+    if (!input) return readsReply ? "reply-unavailable" : true;
+    const workflow = storedStepReplyProgress.safeParse(input.replyProgress).data?.workflow;
+    return workflow?.runId === step.runId && workflow.invocationRecordId === invocationRecordId;
 }
 
 export const PRESENT_USER_REQUIRED_ERROR = "present_user_required" as const;

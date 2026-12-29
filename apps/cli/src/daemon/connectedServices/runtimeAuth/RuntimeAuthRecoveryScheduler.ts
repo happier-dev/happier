@@ -1148,6 +1148,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     }>) => Promise<unknown>;
     continueAfterUsageLimitReset?: (intent: RuntimeAuthRecoveryIntent, context: {
       probeRequired: boolean;
+      signal: AbortSignal;
       /** The choice given with the Check now that runs this attempt. */
       requestedResumePromptMode?: 'standard' | 'off' | 'custom';
     }) => Promise<unknown>;
@@ -1260,7 +1261,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
           const result = continueAfterReset
             ? alreadyAwaitingContinuationProof
               ? { status: 'continuation_enqueued' }
-              : await continueAfterReset(intent, { probeRequired, requestedResumePromptMode })
+              : await continueAfterReset(intent, { probeRequired, requestedResumePromptMode, signal: context.signal })
             : await deps.recover({
                 sessionId: intent.sessionId,
                 classification: {
@@ -2775,7 +2776,8 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
       recoveryKey,
     });
     const poolUsageLimit = classification.kind === 'usage_limit' && groupId !== null;
-    const inputLocalId = poolUsageLimit ? classification.rejectedInput?.localId ?? input.inputLocalId : undefined;
+    const canContinueUsageLimitInput = poolUsageLimit || (classification.kind === 'usage_limit' && classification.quotaScope === 'account');
+    const inputLocalId = canContinueUsageLimitInput ? classification.rejectedInput?.localId ?? input.inputLocalId : undefined;
     const inputKey = inputLocalId ? inputFailureKey({
       inputLocalId,
       failureOccurredAt: classification.rejectedInput?.occurredAt ?? readRuntimeAuthUsageLimitFailureAtMs(classification.runtimeIssueFingerprint),

@@ -453,10 +453,16 @@ export function registerSessionMessageRoutes(app: Fastify) {
             querystring: z.looseObject({ wait: z.optional(z.unknown()) }),
             response: { 200: z.union([SessionMessageReplyReadResultV1Schema, SessionMessageReplyWaitResultV1Schema]) } },
     }, async (request, reply) => {
+        const waits = request.query.wait === SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1;
+        const admission = request.restrictedMachineSessionAdmission;
+        if (admission?.kind === 'runtime-call' && admission.stepReplyUnavailable) {
+            const unavailable = { v: 1, status: 'unavailable' } as const;
+            return waits ? reply.send({ v: 1, settled: 'reply', reply: unavailable }) : reply.send(unavailable);
+        }
         const params = { accountId: request.userId, sessionId: request.params.sessionId, localId: request.params.localId,
             authentication: readSessionAccessAuthenticationFromRequest(request),
             observePublisherLoss: request.query.observe === SESSION_MESSAGE_REPLY_OBSERVE_PUBLISHER_LOSS_QUERY_V1 };
-        if (request.query.wait !== SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1) {
+        if (!waits) {
             return reply.send(await captureReadSnapshot(tx => readSessionMessageReplyInTx(tx, { ...params,
                 includePublicationFacts: request.query.include === SESSION_MESSAGE_REPLY_PUBLICATION_QUERY_V1 })));
         }

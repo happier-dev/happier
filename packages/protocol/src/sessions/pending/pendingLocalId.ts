@@ -1,4 +1,7 @@
+import { sha256 } from '@noble/hashes/sha2.js';
+
 import { ExternalActionRequestIdV1Schema } from '../../actions/externalActionRequestId.js';
+import { encodeBase64 } from '../../crypto/base64.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -45,6 +48,12 @@ export const PendingLocalIdSchema = lazyZodSchema(() => z.string().apply((base) 
 export type PendingLocalId = z.infer<typeof PendingLocalIdSchema>;
 
 export const CONTINUATION_LOCAL_ID_PREFIX = 'connected-service-continuation:';
+
+/** One restricted recovery input for each ended turn. Replays use the same local ID. */
+export function deriveRestrictedSessionContinuationLocalId(sessionId: string, originalLocalId: string, endedTurnId: string): PendingLocalId {
+  const identity = new TextEncoder().encode(JSON.stringify([sessionId, originalLocalId, endedTurnId]));
+  return PendingLocalIdSchema.parse(`${CONTINUATION_LOCAL_ID_PREFIX}resume:${encodeBase64(sha256(identity), 'base64url')}`);
+}
 
 /** "Continue where you left off": nobody typed it, and it goes on for whomever the stopped turn worked. */
 export function isContinuationLocalId(localId: string | null | undefined): boolean {

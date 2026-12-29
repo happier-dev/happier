@@ -1,3 +1,4 @@
+import { deriveWorkflowSessionInputLocalIdV2, readPressedWorkflowStepRecordId } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { configuration } from '@/configuration';
@@ -64,6 +65,10 @@ export async function openEnrolledStepSession(input: StepSession): Promise<Enrol
   const start = kept?.scopedSessionRequester.start;
   if (!kept || !start) return { ok: false as const, reason: 'machine_mismatch' as const };
   const unavailable = { ok: false as const, reason: 'session_unavailable' as const };
+  const step = start.binding.enrolledWorkflowRunStep;
+  const invocationRecordId = step && readPressedWorkflowStepRecordId(step.runId, step.creationKey);
+  if (!step || !invocationRecordId) return unavailable;
+  const signedWorkflowInputLocalId = deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', runId: step.runId, invocationRecordId });
   const signed = await signStepSessionCalls(input, kept);
   if (!signed) return unavailable;
   const { openRestrictedDaemonSession } = await import('@/daemon/spawn/resolveRestrictedDaemonSessionAttach');
@@ -73,5 +78,5 @@ export async function openEnrolledStepSession(input: StepSession): Promise<Enrol
   const crypto = resolveSessionTransportContextFromMaterial(session);
   if (!crypto.ok) return unavailable;
   return { ok: true as const, session, authorization: signed.authorization,
-    target: { ...crypto, sessionId, rawSession: session.rawSession, accountEncryptionCurrentness: null } };
+    target: { ...crypto, sessionId, rawSession: session.rawSession, accountEncryptionCurrentness: null, signedWorkflowInputLocalId } };
 }

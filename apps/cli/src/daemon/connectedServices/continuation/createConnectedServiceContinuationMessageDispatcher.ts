@@ -47,14 +47,14 @@ export function createConnectedServiceContinuationMessageDispatcher(
       prompt: string;
       localId: string;
       isCurrent?: Parameters<typeof sendSessionMessage>[0]['canAdmitPendingInput'];
-      beforeContinuationAdmission?: () => Promise<boolean>;
+      beforeContinuationAdmission?: (localId: string) => Promise<boolean>;
       onContinuationSuppressed?: () => Promise<void>;
       onContinuationRejected?: (reason: string) => Promise<void>;
       /** Resume prompts are off: only a message that is already queued goes on. */
       queuedInputOnly?: boolean;
       continueBeforeQueuedInput?: boolean;
       pendingQueueDeliveryTiming?: SessionPendingQueueDeliveryTiming;
-    }>): Promise<Readonly<{ suppressed: boolean }>> {
+    }>): Promise<Readonly<{ suppressed: boolean; localId: string }>> {
       const sent = await sendMessage({
         credentials: deps.credentials,
         idOrPrefix: input.sessionId,
@@ -63,6 +63,7 @@ export function createConnectedServiceContinuationMessageDispatcher(
         pendingAdmissionMode: input.queuedInputOnly ? 'queued_user_input_only'
           : input.continueBeforeQueuedInput ? undefined : 'continuation_if_no_queued_user_input',
         ...(input.isCurrent ? { canAdmitPendingInput: input.isCurrent } : {}),
+        ...(input.continueBeforeQueuedInput && !input.queuedInputOnly ? { continueBeforeQueuedInput: true as const } : {}),
         ...(input.beforeContinuationAdmission ? { beforeContinuationAdmission: input.beforeContinuationAdmission } : {}),
         ...(input.onContinuationSuppressed ? { onContinuationSuppressed: input.onContinuationSuppressed } : {}),
         ...(input.pendingQueueDeliveryTiming ? { pendingQueueDeliveryTiming: input.pendingQueueDeliveryTiming } : {}),
@@ -76,7 +77,7 @@ export function createConnectedServiceContinuationMessageDispatcher(
         await input.onContinuationRejected?.(sent.admissionResult?.status === 'rejected' ? sent.admissionResult.code : sent.code);
         throw new Error(`continuation_prompt_send_failed:${sent.code}`);
       }
-      return { suppressed: sent.suppressed === true };
+      return { suppressed: sent.suppressed === true, localId: sent.localId };
     },
 
     async enqueueInterruptedOriginContinuation(input: Readonly<{
@@ -100,8 +101,9 @@ export function createConnectedServiceContinuationMessageDispatcher(
         const localId = createContinuationLocalId(input.sessionId, input.attemptId, input.interruptedOriginId);
         const recovery = input.runtimeAuthRecovery;
         const write = recovery?.recordLocalId;
+        let recordedLocalId = localId;
         const record = write && ((reason?: string) =>
-          recordContinuationBestEffort(() => write(localId, reason), input.sessionId));
+          recordContinuationBestEffort(() => write(recordedLocalId, reason), input.sessionId));
         const canContinue: typeof input.isCurrent = recovery ? async context => {
           const session = context.rawSession;
           if (input.isCurrent && !(await input.isCurrent(context))) return false;
@@ -125,7 +127,11 @@ export function createConnectedServiceContinuationMessageDispatcher(
           sessionId: input.sessionId, prompt, localId, isCurrent: canContinue,
           ...(!queuedInputOnly && record ? {
             // Cancel can win while the record is being written.
-            beforeContinuationAdmission: async () => { await record(); return recovery?.isCurrent() !== false; },
+            beforeContinuationAdmission: async admittedLocalId => {
+              recordedLocalId = admittedLocalId;
+              await record();
+              return recovery?.isCurrent() !== false;
+            },
             onContinuationSuppressed: () => record('suppressed_newer_user_input'),
             onContinuationRejected: record,
           } : {}),
@@ -133,7 +139,7 @@ export function createConnectedServiceContinuationMessageDispatcher(
           continueBeforeQueuedInput: input.recoveryKind === 'usage_limit' && input.interruption === 'provider_failed_turn',
           ...(input.pendingQueueDeliveryTiming ? { pendingQueueDeliveryTiming: input.pendingQueueDeliveryTiming } : {}),
         });
-        return sent.suppressed ? { status: 'suppressed_newer_user_input' as const } : { status: 'enqueued' as const, localId };
+        return sent.suppressed ? { status: 'suppressed_newer_user_input' as const } : { status: 'enqueued' as const, localId: sent.localId };
       };
       const continuation = await continueConnectedServiceRecoveryForScope({
         scope: { kind: 'session', sessionId: input.sessionId },

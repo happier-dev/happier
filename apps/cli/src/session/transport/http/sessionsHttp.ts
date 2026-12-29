@@ -172,7 +172,7 @@ export async function fetchSessionTurnsProjection(params: Readonly<{
   recentCommittedTurns?: number;
   turnIds?: readonly string[];
   signal?: AbortSignal;
-  resolveAuthorizationHeaders?: (request: Readonly<{ method: 'GET'; path: string }>) => Readonly<Record<string, string>> | null;
+  resolveAuthorizationHeaders?: (request: Readonly<{ method: 'GET'; path: string }>) => Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
 }>): Promise<SessionTurnsProjectionV1 | null> {
   const resourcePath = `/v1/sessions/${encodeSessionIdPathSegment(params.sessionId)}/turns`;
   const query = new URLSearchParams();
@@ -181,7 +181,7 @@ export async function fetchSessionTurnsProjection(params: Readonly<{
   for (const turnId of params.turnIds ?? []) query.append('turnIds', turnId);
   const search = query.toString();
   const path = search ? `${resourcePath}?${search}` : resourcePath;
-  const authorizationHeaders = params.resolveAuthorizationHeaders?.({ method: 'GET', path })
+  const authorizationHeaders = await params.resolveAuthorizationHeaders?.({ method: 'GET', path })
     ?? (params.resolveAuthorizationHeaders ? null : { Authorization: `Bearer ${params.token}` });
   if (!authorizationHeaders) throw createExternalActionHeaderRefusalError();
   const response = await axios.get(`${resolveServerHttpBaseUrl()}${path}`, {

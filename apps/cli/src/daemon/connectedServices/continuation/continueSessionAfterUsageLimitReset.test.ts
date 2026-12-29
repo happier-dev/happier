@@ -23,7 +23,7 @@ import type { SessionRuntimeIssueV1, SessionUsageLimitRecoveryV1 } from '@happie
 import { answerLatestTurnInputsRead, createTurnFailureMarkerFixture, createTurnInputFixture } from '@/testkit/backends/latestTurnInputs';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
-import { continueAccountQualifiedSessionAfterUsageLimitReset, continueSessionAfterUsageLimitReset } from './continueSessionAfterUsageLimitReset';
+import { continueAccountQualifiedSessionAfterUsageLimitReset, continueSessionAfterUsageLimitReset, continueSingleAccountUsageLimitReset } from './continueSessionAfterUsageLimitReset';
 import { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 import { createSessionConnectedServiceRuntimeAuthRefreshHandler } from '../sessionRuntimeAuthRefresh';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from '../connectedServiceChildEnvironment';
@@ -362,6 +362,48 @@ describe('continueSessionAfterUsageLimitReset', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     http.post.mockResolvedValue({ status: 200, data: { didWrite: true, terminal: false } });
+  });
+
+  it('records the accepted Pending local ID for a failed input waiting on a single account reset', async () => {
+    const { rawSession, metadata } = fixture({ latestTurnId: 'interrupted-turn' });
+    const classification: ConnectedServiceRuntimeFailureClassification = {
+      kind: 'usage_limit', limitCategory: 'usage_limit', serviceId, profileId: 'account-1', groupId: null,
+      resetsAtMs: 200, retryAfterMs: null, quotaScope: 'account', providerLimitId: null,
+      action: null, planType: null, rateLimits: null, source: 'structured_provider_error',
+      sourceProviderAccountId: 'quota-subject', runtimeIssueFingerprint: 'usage-limit:claude:interrupted-turn:100:200',
+    };
+    let now = 110;
+    const scheduler: RuntimeAuthRecoveryScheduler = new RuntimeAuthRecoveryScheduler({
+      nowMs: () => now,
+      recover: async () => ({ status: 'waiting' }),
+      continueAfterUsageLimitReset: (intent, context) => continueSingleAccountUsageLimitReset({
+        intent, ...context, credentials, machineId: 'this-machine', scheduler, nowMs: () => now,
+        readAccount: async () => ({ providerAccountId: 'quota-subject', credentialRevision: null }),
+        readActiveBinding: () => undefined,
+      }),
+    });
+    try {
+      await scheduler.beginClassifiedFailure({ sessionId, classification, inputLocalId: 'failed-input',
+        reportId: 'failed-input:100', usageLimitContinuation: true });
+      const intent = scheduler.readForSession(sessionId)[0]!;
+      expect(intent.inputContinuations).toHaveLength(1);
+      await scheduler.settleResultByKey({
+        sessionId, serviceId, profileId: classification.profileId, groupId: null,
+        expectedAttemptId: intent.attemptId, classificationFailureKind: 'usage_limit', classificationResetsAtMs: 200,
+        result: { status: 'recovery_action_required', action: { kind: 'profile_action_required', reason: 'usage_limit' } },
+      });
+      Object.assign(metadata.sessionUsageLimitRecoveryV1, {
+        issueFingerprint: classification.runtimeIssueFingerprint, runtimeAuthRecoveryAttemptId: intent.attemptId,
+      });
+      rawSession.metadata = JSON.stringify(metadata);
+      now = 250;
+      await scheduler.wake({ sessionId, reason: 'timer' });
+      expect(http.post).toHaveBeenCalledOnce();
+      const acceptedLocalId = http.post.mock.calls[0]?.[1]?.localId;
+      expect(acceptedLocalId).toEqual(expect.any(String));
+      expect(scheduler.readForSession(sessionId)[0]).toMatchObject({ status: 'resumed_awaiting_proof',
+        inputContinuations: [{ localId: acceptedLocalId }] });
+    } finally { scheduler.dispose(); }
   });
 
   it.each([true, false])('admits an ordinary send-now continuation with active projection=%s', async (active) => {

@@ -238,13 +238,13 @@ export function registerSessionPendingEnqueueHandler(
                     resolveCurrentSessionMachine: options.resolveCurrentSessionMachine,
                     onRefusal: phase => { refusalPhase ??= phase; },
                 }) : null;
+            const restrictedQuotaContinuation = verifiedInvocation?.restrictedQuotaContinuation;
             // The custodian's socket carries its hosted requester's verified Action as
             // it carries the unsigned hosted tuple; Pending admission owns the Session.
-            // A Restricted connection carries only the first message its guest signed with the Start,
-            // and the tasks of the Run the computer is enrolled for.
             const proofRefused = options.restrictedInstallationOnly === true
                 && verifiedInvocation?.verifiedPresentSessionSpawnFirstInput !== true
                 && verifiedInvocation?.enrolledWorkflowStepInput !== true
+                && !restrictedQuotaContinuation
                 || externalAction !== undefined && (!verifiedInvocation
                 || verifiedInvocation.principal.accountId !== userId
                     && (verifiedInvocation.binding.custodianAccountId !== userId
@@ -269,11 +269,12 @@ export function registerSessionPendingEnqueueHandler(
             const driveReach = verifiedInvocation
                 ? readVerifiedBindingDriveCaller(verifiedInvocation.binding) ?? null
                 : { callerMachineId: sourceMachineId };
-            const embedVisitor = verifiedInvocation && 'embedConfig' in verifiedInvocation.principal
+            const embedVisitor = !restrictedQuotaContinuation && verifiedInvocation && 'embedConfig' in verifiedInvocation.principal
                 ? readEmbedVisitorSender(verifiedInvocation.principal) : undefined;
             const result = await enqueuePendingMessageByAuthenticatedMachine({
+                ...(restrictedQuotaContinuation ? { restrictedQuotaContinuation } : {}),
                 // The first message of a start by API key comes from the person, but nobody was present for it.
-                ...(verifiedInvocation && verifiedInvocation.binding.startedByApiTokenId === undefined
+                ...(!restrictedQuotaContinuation && verifiedInvocation && verifiedInvocation.binding.startedByApiTokenId === undefined
                     && (verifiedInvocation.verifiedPresentSessionSpawnFirstInput === true
                         || verifiedInvocation.verifiedPresentSessionInput === true)
                     ? { verifiedSignedSenderAccountId: verifiedInvocation.principal.accountId } : {}),
@@ -301,7 +302,7 @@ export function registerSessionPendingEnqueueHandler(
                 content: parsed.data.content,
                 usageTimingV1: parsed.data.usageTimingV1,
                 requestedAction: parsed.data.requestedAction,
-                ...(verifiedInvocation && 'grant' in verifiedInvocation.binding ? { callerInputConstraints: {
+                ...(!restrictedQuotaContinuation && verifiedInvocation && 'grant' in verifiedInvocation.binding ? { callerInputConstraints: {
                     models: verifiedInvocation.binding.grant.models,
                     permissionModes: verifiedInvocation.binding.grant.permissionModes,
                 } } : {}),
