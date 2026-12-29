@@ -277,6 +277,33 @@ describe('RegistrySourcesView through real registry Actions', () => {
         await waitForHomeGovernance(() => expect(readRegistrySourcesRecordV1(home.read().record.value).sources.some(source => source.url === url)).toBe(true));
     });
 
+    it('shows the Home revision conflict when adding a detected source', async () => {
+        const url = 'https://index.acme.test/v1/community-index/catalog.json';
+        let writes = 0;
+        const { home } = await createRegistrySourcesUiHome('add-conflict', {
+            handleRequest: async (path, init) => {
+                if (path !== '/v1/account/entity-rows/prompt-library/registry-sources' || init?.method !== 'POST') return null;
+                writes++;
+                return Response.json({ status: 'conflict', revision: 5 });
+            },
+            external: async candidate => candidate === url
+                ? Response.json({ v: 1, kind: 'happier-catalog', items: [] }) : null,
+        });
+        const screen = await renderScreen(<RegistrySourcesView initialIntent="add" testID="registries" />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('registries:add:link')).not.toBeNull());
+        vi.useFakeTimers();
+        try {
+            await React.act(async () => { screen.changeTextByTestId('registries:add:link', url); });
+            await React.act(async () => { await vi.runOnlyPendingTimersAsync(); });
+        } finally { vi.useRealTimers(); }
+        await waitForHomeGovernance(() => expect(screen.findByTestId('registries:add:submit')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('registries:add:submit');
+        await waitForHomeGovernance(() => expect(writes).toBeGreaterThan(0));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('approvals.conflictFailure'));
+        expect(writes).toBe(1);
+        expect(readRegistrySourcesRecordV1(home.read().record.value).sources.some(source => source.url === url)).toBe(false);
+    });
+
     it('keeps the catalog rate-limit reason when Add rechecks a detected source', async () => {
         const url = 'https://github.com/acme/skills';
         let limited = false;

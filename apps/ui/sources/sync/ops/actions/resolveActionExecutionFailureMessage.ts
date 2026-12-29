@@ -690,6 +690,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         || code === 'account_settings_mutation_conflict' || code === 'space_not_found') return t('settings.writeContextChanged');
     if (code === 'settings-conflict') return t('settings.writeConcurrentChange');
     if (code === 'mcp_catalog_conflict' || code === 'acp_catalog_conflict' || code === 'revision_conflict'
+        || code === 'registry_revision_conflict'
         || code === 'resource_changed' || code === 'settings_conflict' || code === 'references_conflict'
         || code === 'currentness_conflict' || code === 'coach_remedy_unavailable' || code === 'coach_evidence_not_current') {
         return t('approvals.conflictFailure');

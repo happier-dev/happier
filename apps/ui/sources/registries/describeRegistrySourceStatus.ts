@@ -10,21 +10,23 @@ export function describeRegistrySourceInputFailure(error: unknown): string {
         case 'registry_url_web_required': return t('capabilities.registries.add.webLinkRequired');
         case 'registry_url_credentials_forbidden': return t('capabilities.registries.add.credentialsInLink');
     }
-    const status = readRegistrySourceActionFailure(error);
+    const { status } = readRegistrySourceActionFailure(error);
     return status ? describeRegistrySourceStatus(status) : t('capabilities.registries.add.unreachable');
 }
 
 export function describeRegistrySourceSubmitFailure(error: unknown): string {
-    const status = readRegistrySourceActionFailure(error);
+    const { result, status } = readRegistrySourceActionFailure(error);
     if (status?.state === 'auth_failed') return t('capabilities.registries.add.tokenRejected');
-    return status ? describeRegistrySourceStatus(status) : t('capabilities.registries.add.failed');
+    if (status) return describeRegistrySourceStatus(status);
+    return resolveActionExecutionErrorMessage(result ?? error, t('capabilities.registries.add.failed'), { closedCodesOnly: true });
 }
 
-function readRegistrySourceActionFailure(error: unknown): RegistryFailureStatus | null {
+function readRegistrySourceActionFailure(error: unknown) {
     const result = error && typeof error === 'object' && 'result' in error ? error.result : null;
-    if (!result || typeof result !== 'object') return null;
-    return readRegistryFailureStatus('details' in result ? result.details : null,
+    if (!result || typeof result !== 'object') return { result: null, status: null };
+    const status = readRegistryFailureStatus('details' in result ? result.details : null,
         'errorCode' in result && typeof result.errorCode === 'string' ? result.errorCode : undefined);
+    return { result, status };
 }
 
 /** One status line shared by registry consumers and the Add-modal source failures. */
