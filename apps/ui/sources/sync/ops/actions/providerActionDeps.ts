@@ -64,7 +64,7 @@ export function createUiProviderActionExecuteV1(account: LazyActionAccountContex
       });
     }),
     setDefault: (input, context) => account.mutateRawSettings(raw => applyProviderDefaultModelSelectionV1(raw, input),
-      { signal: context.signal, observeOutcome: true }),
+      { signal: context.signal, observeOutcome: true, confirmOnReadback: true }),
     enablesWithoutMachine: true,
     account: (request, context, machineGrant) => {
       const machineId = 'machineId' in request.input ? request.input.machineId : null;

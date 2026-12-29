@@ -176,6 +176,26 @@ describe('Account Provider UI actions without a machine', () => {
         expect(persisted.favoriteModelSelectionsV1).toEqual([opaque]);
         expect(machineRpcWithServerScope).not.toHaveBeenCalled();
     });
+    it('removes a favorite when the Home saved it but the reply was lost', async () => {
+        const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const selection = { selection: { v: 1, ref: {
+            agentTargetKey, providerConnectionId: accountConnectionId, modelId: 'favorite-a',
+        }, updatedAt: 1 } };
+        const { serverId, accountId } = await account.restore({
+            machines: [],
+            settings: { favoriteModelSelectionsV1: [selection] },
+            loseAccountSettingsReply: method => method === 'POST',
+        });
+        const writes = () => account.home.requestsFor('/v2/account/settings').filter(request => request.method === 'POST').length;
+        const before = writes();
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        expect(await createDefaultActionExecutor().execute('models.favorite.set', { selection, favorite: false },
+            { serverId, expectedAccountId: accountId, surface: 'ui' }))
+            .toEqual({ ok: true, result: { status: 'updated' } });
+        const { storage } = await import('@/sync/domains/state/storage');
+        expect(storage.getState().settings.currentFavoriteModelSelectionsV1).toEqual([]);
+        expect(writes()).toBe(before + 1);
+    });
     it('reads Provider approval operands by their Account names without exposing ids or boolean literals', async () => {
         const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
             connections: [{ v: 1, id: 'pc_approval_view', source: { kind: 'custom', template: customTemplate() },

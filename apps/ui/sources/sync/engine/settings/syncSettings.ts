@@ -238,6 +238,8 @@ export type SyncSettingsParams<TOneShotMutationValue = never> = {
         expectedProfileTransferRevision?: number | 'absent';
         /** Replay a deterministic field-level intent against the latest CAS winner. */
         rebaseOnConflict?: boolean;
+        /** Pure, idempotent intent whose presence in readback is sufficient for success. */
+        readbackIntent?: (raw: Readonly<Record<string, unknown>>) => Record<string, unknown> | Promise<Record<string, unknown>>;
         /** The person's own direct edit, reportable only after the Home accepts it. */
         analyticsSource?: SettingsAnalyticsSource;
         /** The explicit Refresh intent and the observed policy version for Homes without status headers. */
@@ -693,11 +695,12 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
 
     async function recoverOneShotOutcomeUnknown(
         lastKnownSettingsVersion: number,
+        attempt?: Readonly<{ value: TOneShotMutationValue }>,
     ): Promise<OneShotAccountSettingsMutationResult<TOneShotMutationValue>> {
+        let safeSnapshotVersion: number | undefined;
         try {
-            // The POST may have committed even though its acknowledgement was
-            // lost. Re-enter the existing canonical reader once; never replay
-            // the one-shot callback against a later baseline.
+            // The POST may have committed even though its acknowledgement was lost.
+            // Read once through the canonical reader and compare the admitted intent locally.
             const readback = await fetchAccountSettingsBaseline();
             applyRawSettingsProjection({
                 raw: readback.raw,
@@ -705,17 +708,20 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                 remoteAlertPolicyStatus: readback.remoteAlertPolicyStatus,
                 remoteAlertPolicyWriteSupported: readback.remoteAlertPolicyWriteSupported,
             });
-            return Object.freeze({
-                status: 'outcomeUnknown' as const,
-                lastKnownSettingsVersion: readback.version,
-                safeSnapshotVersion: readback.version,
-            });
+            safeSnapshotVersion = readback.version;
+            const intent = params.oneShotServerSettingsMutation?.readbackIntent;
+            const raw = readback.raw ?? {};
+            if (attempt && intent && areAccountSettingsRawObjectsEqual(raw, await intent(raw))) {
+                return Object.freeze({ status: 'applied', settingsVersion: readback.version, value: attempt.value });
+            }
         } catch {
-            return Object.freeze({
-                status: 'outcomeUnknown' as const,
-                lastKnownSettingsVersion,
-            });
+            // The outcome stays unknown if the Settings could not be read or compared.
         }
+        return Object.freeze({
+            status: 'outcomeUnknown',
+            lastKnownSettingsVersion: safeSnapshotVersion ?? lastKnownSettingsVersion,
+            ...(safeSnapshotVersion === undefined ? {} : { safeSnapshotVersion }),
+        });
     }
 
     type ClearPendingOptions = Readonly<{ preserveMigratedSessionOrganizationSettings?: boolean }>;
@@ -1126,9 +1132,9 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                         : await updateSettingsV1({ settings: v1Settings, expectedVersion: version });
                 }
             } catch (error) {
-                if (params.oneShotServerSettingsMutation) {
+                if (oneShotMutation) {
                     if (!oneShotWriteIssued) throw error;
-                    return await recoverOneShotOutcomeUnknown(version);
+                    return await recoverOneShotOutcomeUnknown(version, oneShotMutation);
                 }
                 if (isAccountSettingsDocumentRefused(error)) withdrawRefusedPendingSettings(baseline.raw, version);
                 throw error;

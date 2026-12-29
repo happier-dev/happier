@@ -6325,7 +6325,7 @@ function deferActionPort<T>(create: () => T): () => T {
       return transition;
     },
     ...(accountContext ? { modelFavoriteSet: (input, context) => accountContext.mutateRawSettings(
-      raw => setModelFavoriteV1(raw, input), { signal: context.signal, observeOutcome: true }),
+      raw => setModelFavoriteV1(raw, input), { signal: context.signal, observeOutcome: true, confirmOnReadback: true }),
     } : {}),
     sessionModelSet: async (args) => {
       const { sessionId, modelId, providerConnectionId, modelSelection, connectedAccountBinding, serverId } = args;

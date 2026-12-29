@@ -718,6 +718,8 @@ export function createProviderSettingsAccountHarness() {
             features?: ReturnType<typeof createRootLayoutFeaturesResponse>;
             /** Genuine Home HTTP overrides installed before the first Account bootstrap read. */
             httpAnswers?: Readonly<Record<string, HomeDomainAnswer>>;
+            /** Drop the reply after the Settings boundary serves the read or commits the write. */
+            loseAccountSettingsReply?: (method: 'GET' | 'POST') => boolean;
             captureSocket?: (socket: Socket) => void;
             /** Explicit synthetic E2EE Account fixture, not a key-presence mode decision. */
             e2eeSecret?: Uint8Array;
@@ -785,7 +787,12 @@ export function createProviderSettingsAccountHarness() {
             home.answer(serverId, '/v2/account/settings', { select: async (_input, request) => {
                 const response = settingsHttp.handle(request.url, request.init);
                 if (!response) throw new Error('Missing Provider Account settings HTTP fixture');
-                return { status: response.status, body: await response.json() };
+                const body = await response.json();
+                const method = request.init?.method === 'POST' ? 'POST' : 'GET';
+                if (response.ok && (method === 'GET' || body.success === true) && options.loseAccountSettingsReply?.(method)) {
+                    return { dispatchThenFail: true };
+                }
+                return { status: response.status, body };
             } });
             home.answer(serverId, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, { select: () => ({ body: row.revision === null
                 ? { status: 'absent' } : {

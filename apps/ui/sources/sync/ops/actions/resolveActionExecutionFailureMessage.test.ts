@@ -963,11 +963,11 @@ describe('Action failure presentation', () => {
         expect(resolveActionExecutionErrorMessage({ code: 'outcome_unknown' }, 'Fallback', { safeToRetry: true }))
             .toBe(t('errors.tryAgain'));
     });
-    it('asks for another try when an Account Settings write gets no answer, never the engine text', () => {
+    it('reports uncertainty when an Account Settings write gets no answer', () => {
         const unsettled = { ok: false, errorCode: 'account_settings_mutation_outcome_unknown',
             error: 'Account Settings mutation did not settle: outcomeUnknown' };
-        expect(resolveActionExecutionErrorMessage(unsettled, 'Fallback')).toBe(t('errors.tryAgain'));
-        expect(resolveActionExecutionFailureMessage(unsettled, 'Fallback')).toBe(t('errors.tryAgain'));
+        expect(resolveActionExecutionErrorMessage(unsettled, 'Fallback')).toBe(t('settingsProviders.errors.mutationOutcomeUnknownDescription'));
+        expect(resolveActionExecutionFailureMessage(unsettled, 'Fallback')).toBe(t('settingsProviders.errors.mutationOutcomeUnknownDescription'));
     });
     it('asks for another try when a computer was still taking over the Account and nothing started', () => {
         const refused = { ok: false, errorCode: 'requester_account_context_unavailable', error: 'requester_account_context_retired' };

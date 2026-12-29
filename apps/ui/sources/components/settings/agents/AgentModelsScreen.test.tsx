@@ -20,7 +20,6 @@ import {
   openProviderConnectionsContentV1,
 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { PROVIDER_MODEL_SETTINGS_ACTION_ID_BY_OPERATION_V1 } from '@happier-dev/protocol/providers/providerActionsV1';
-import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import {
   CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1,
   ConnectedAccountCatalogRowMutationV1Schema,
@@ -538,6 +537,7 @@ describe('AgentModelsScreen provider settings safety', () => {
           favoriteModelSelectionsV1: [{ selection }],
         },
         waivedActions: ['providers.defaults.set'],
+        loseAccountSettingsReply: method => method === 'POST' && response === 'lost',
       })
     ).serverId;
     await account.home.selectHomes([serverId]);
@@ -565,28 +565,10 @@ describe('AgentModelsScreen provider settings safety', () => {
     expect(
       storage.getState().settings.currentFavoriteModelSelectionsV1,
     ).toHaveLength(1);
-    let settingsVersion = 1;
     const writes = () => account.home.requestsFor('/v2/account/settings').filter(request => request.method === 'POST');
     const before = writes().length;
     const { Modal } = await import('@/modal');
     const alert = response === 'lost' ? vi.spyOn(Modal, 'alert').mockImplementation(() => undefined) : null;
-    account.home.answer(serverId, 'POST /v2/account/settings', {
-      select: (input) => {
-        const mutation = AccountSettingsV2UpdateRequestSchema.parse(input);
-        expect(mutation.expectedVersion).toBe(settingsVersion);
-        expect(mutation.content?.t).toBe('plain');
-        settingsVersion += 1;
-        account.home.answer(serverId, 'GET /v2/account/settings', {
-          body: {
-            version: settingsVersion,
-            content: mutation.content,
-          },
-        });
-        return response === 'lost'
-          ? { dispatchThenFail: true }
-          : { body: { success: true, version: settingsVersion } };
-      },
-    });
     const { AgentModelsScreen } = await import('./AgentModelsScreen');
     const screen = await renderScreen(
       <AgentModelsScreen
@@ -639,9 +621,8 @@ describe('AgentModelsScreen provider settings safety', () => {
     );
     expect(writes()).toHaveLength(before + 1);
     if (alert) {
-      const { t } = await import('@/text');
       try {
-        expect(alert).toHaveBeenCalledWith(t('common.error'), t('errors.tryAgain'));
+        expect(alert).not.toHaveBeenCalled();
       } finally {
         alert.mockRestore();
       }

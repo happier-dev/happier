@@ -21,6 +21,8 @@ export type RawSettingsMutationOptions = Readonly<{
     rebaseOnConflict?: boolean;
     repairRemoteAlertPolicy?: Readonly<{ observedStaleVersion: number }>;
     observeOutcome?: boolean;
+    /** For pure, idempotent intents that need only confirm the current preference. */
+    confirmOnReadback?: boolean;
     /** Existing Action invocation identity, used in local diagnostics. */
     actionRequestId?: string;
     analyticsSource?: SettingsAnalyticsSource;
@@ -90,6 +92,7 @@ export function createAccountSettingsMutation(params: Readonly<{
                 pendingSettings: {}, clearPendingSettings: () => {},
                 oneShotServerSettingsMutation: { expectedSettingsVersion: options?.expectedSettingsVersion ?? baseline.version,
                     rebaseOnConflict: options?.rebaseOnConflict ?? true,
+                    ...(options?.confirmOnReadback ? { readbackIntent: mutate } : {}),
                     analyticsSource: options?.analyticsSource,
                     repairRemoteAlertPolicy: options?.repairRemoteAlertPolicy,
                     ...(actionRequestId ? { capture: (transition: AccountSettingsMutationCapture) => {
