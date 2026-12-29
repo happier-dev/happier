@@ -2813,7 +2813,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         }
         const launched = await readChild();
         expect(launched?.status).toBe('running');
-        expect(launched?.display.subtitle).toBeUndefined();
+        expect(launched?.display.subtitle).toBe('general-purpose');
 
         // Claude Code 2.1.358 emitted a tool-only assistant before the foreground child finished.
         // The short foreground run exposed the assistant record only in the native child journal.
@@ -2834,18 +2834,18 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
                 { type: 'tool_use', id: 'toolu_child_read', name: 'Read', input: { file_path: 'probe.txt' } },
               ] },
           });
-          expect(await readChild()).toMatchObject({ status: 'running', display: { subtitle: model } });
+          expect(await readChild()).toMatchObject({ status: 'running', display: { subtitle: `${model} · general-purpose` } });
           expect(readChildTool()?.tool).toMatchObject({ state: 'running', completedAt: null });
           expect(JSON.stringify(readChildTool()?.tool.result ?? null)).not.toContain('Async agent launched');
           expect(readChildTool()?.children).toContainEqual(expect.objectContaining({ kind: 'agent-text', text: 'I am checking the source.' }));
         }
         await exec.emit({ type: 'system', subtype: 'task_notification', status: 'completed', task_id: nativeChildId,
           tool_use_id: childToolId, summary: 'Child result.', uuid: 'child-complete', session_id: nativeSessionId });
-        await vi.waitFor(async () => expect(await readChild()).toMatchObject({ status: 'succeeded', display: { subtitle: model } }));
+        await vi.waitFor(async () => expect(await readChild()).toMatchObject({ status: 'succeeded', display: { subtitle: `${model} · general-purpose` } }));
         expect(readChildTool()?.tool).toMatchObject({ state: 'completed', result: 'Child result.' });
         const reopened = reducer(createReducer(), [...stored.values()]).messages;
         expect(deriveSubAgentSidechainSubagents({ messages: reopened })[0])
-          .toMatchObject({ status: 'succeeded', display: { subtitle: model } });
+          .toMatchObject({ status: 'succeeded', display: { subtitle: `${model} · general-purpose` } });
         expect(reopened).toContainEqual(expect.objectContaining({
           kind: 'tool-call', tool: expect.objectContaining({ id: childToolId, state: 'completed', result: 'Child result.' }),
         }));
