@@ -354,8 +354,10 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
                 ? undefined
                 : readSep3415SubscriptionExpiryMs(subscription.expiresAt);
             // A lapsed grant can still be renewed. Keep the expiry-derived status out of the stored delivery policy.
-            const webhookDeliveryAttention = readStoredSep3415DeliveryAttention(endpoint.routingPolicy)
-                ?? (expiry !== undefined && expiry <= now ? "terminated" : undefined);
+            const storedAttention = readStoredSep3415DeliveryAttention(endpoint.routingPolicy);
+            const lapsed = expiry !== undefined && expiry <= now;
+            const webhookDeliveryAttention = lapsed && (storedAttention === undefined || storedAttention === "historyGap")
+                ? "terminated" : storedAttention;
             if (webhookRenewalWarning || webhookDeliveryAttention) {
                 webhookHealthByTrigger.set(trigger.id, {
                     webhookRenewalWarning,

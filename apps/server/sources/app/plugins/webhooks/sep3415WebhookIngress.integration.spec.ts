@@ -1778,6 +1778,45 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         expect(renewSubscription).not.toHaveBeenCalled();
     });
 
+    it("shows a lapsed grant ahead of a history gap and reveals the gap again after renewal", async () => {
+        const fixture = await seedOfflineAutomationTriggerFixture();
+        const now = Date.now();
+        const expiry = now + 300_000;
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(now);
+        let endpointId: string | undefined;
+        try {
+            const endpoint = await setupSep3415WebhookSubscriptionV1({
+                accountId: fixture.account.id, automationId: fixture.automation.id, triggerId: fixture.triggerId,
+                triggerRevision: 1, serverId: "linear-server", eventName: "issues.opened", publicBaseUrl: "https://home.happier.example",
+                subscribe: async () => ({
+                    subscription: { id: "with-gap", refreshBefore: new Date(expiry).toISOString(), cursor: "gap-cursor", truncated: true },
+                    requiresMachineOnlySecret: false, homeRenewalUrl: "https://events.example/mcp",
+                }),
+            });
+            endpointId = endpoint.endpointId;
+            await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+                const readTrigger = () => readWebhookTriggerFromAutomationList(app, fixture);
+                vi.setSystemTime(expiry - 1);
+                expect(await readTrigger()).toHaveProperty("webhookDeliveryAttention", "historyGap");
+                vi.setSystemTime(expiry);
+                expect(await readTrigger()).toHaveProperty("webhookDeliveryAttention", "terminated");
+                await sweepSep3415WebhookSubscriptionRenewalsV1({
+                    now: new Date(), batchSize: 1 + await db.pluginWebhookEndpoint.count(),
+                    renewSubscription: async ({ endpointId }) => endpointId === endpoint.endpointId
+                        ? { expiresAt: new Date(expiry + 300_000).toISOString() } : { skipped: true },
+                });
+                expect(await readTrigger()).toHaveProperty("webhookDeliveryAttention", "historyGap");
+            });
+            await expect(db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: endpoint.endpointId } })).resolves.toMatchObject({
+                routingPolicy: { sep3415ReplayCursor: "gap-cursor" },
+            });
+        } finally {
+            vi.useRealTimers();
+            if (endpointId) await db.pluginWebhookEndpoint.update({ where: { id: endpointId }, data: { enabled: false } });
+        }
+    });
+
     it("MCP round two: truncated initial setup shows Trigger Health history gap without admitting a Run", async () => {
         const fixture = await seedOfflineAutomationTriggerFixture();
         await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
