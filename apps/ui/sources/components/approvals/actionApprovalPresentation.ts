@@ -821,6 +821,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         ...(governanceSummary !== null ? { governance: true } : {}),
         // Archiving a Team ends members' access, so its verb is destructive; a manager restores it, so it is not
         // irreversible and never says it can't be undone. Uninstalling a plugin keeps its data, so neither is that.
-        ...(spec.irreversible || spec.id === 'teams.archive' || spec.id === 'plugins.uninstall' ? { destructive: true } : {}),
+        // Deleting a preset is drawn like deleting a Role or a Crew, and like the menu entry that opens the question.
+        ...(spec.irreversible || spec.id === 'teams.archive' || spec.id === 'plugins.uninstall' || spec.id === 'launch_profiles.delete' ? { destructive: true } : {}),
     };
 }

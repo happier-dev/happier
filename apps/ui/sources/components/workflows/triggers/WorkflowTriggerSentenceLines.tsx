@@ -156,7 +156,7 @@ export function WorkflowTriggerSentenceLines(
         <View style={workflowSentenceStyles.line}>
           {/* As labelled rows (the phone builder sheet) "Run now" sits on the When row like every other slot. */}
           <WorkflowSentenceUnit rowLabel={t('workflows.sentence.rows.when')}>
-            <View style={workflowSentenceStyles.line}>
+            <View style={[workflowSentenceStyles.line, workflowSentenceStyles.lineInUnit]}>
               <WorkflowSentenceWord>
                 {rows
                   ? t('workflows.editor.runNow')

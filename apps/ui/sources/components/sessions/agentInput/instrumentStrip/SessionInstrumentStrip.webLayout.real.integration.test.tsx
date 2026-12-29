@@ -565,6 +565,24 @@ describe('work items on the status line (owner 2026-11-11, as 0.2)', () => {
 });
 
 describe('the status line right edge (owner 2026-11-11)', () => {
+  it('gives a work item without a status the whole line, not half of it', async () => {
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    const label = 'Dev crew \u00b7 Orchestrator starts Builder';
+    await act(async () => {
+      root!.render(
+        <View testID="frame" style={{ width: 358 }}>
+          <SessionInstrumentStrip statusBadges={[{ key: 'crew', label, testID: 'crew', placement: 'withStatus', emphasis: 'quiet' }]} />
+        </View>,
+      );
+    });
+    const layout = await measureWebLayout(host, {
+      viewport: { width: 390, height: 300 }, texts: [label], settle: (replay) => act(replay),
+    });
+    expect(layout.rect('crew').width).toBeGreaterThan(layout.rect('frame').width / 2);
+  });
+
   it('ends the last visible instrument on the composer content edge when a plugin region renders nothing', async () => {
     // A plugin region with nothing to say (a Session with no pull request) must take no slot or gap.
     function EmptyRegion() {

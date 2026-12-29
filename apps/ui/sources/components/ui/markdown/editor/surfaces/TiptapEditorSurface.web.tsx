@@ -750,7 +750,7 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
         // F10: resolve the prose tokens from the SAME shared resolver the native
         // surface uses, so web + native never drift apart.
         const canvas = props.presentation === 'canvas';
-        const editorTheme = resolveMarkdownEditorTheme(theme, canvas ? 'canvas' : 'framed');
+        const editorTheme = resolveMarkdownEditorTheme(theme, props.presentation);
         const proseLayout = resolveMarkdownRichProseLayout(props.presentation);
         const prosePadding = { paddingHorizontal: proseLayout.prose.horizontal, paddingVertical: proseLayout.prose.vertical };
         const backgroundColor = editorTheme.backgroundColor;

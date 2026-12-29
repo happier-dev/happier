@@ -108,6 +108,7 @@ type MarkdownEditorThemeInput = {
     dark?: boolean;
     colors: {
         surface: { inset: string; elevated: string; base: string };
+        input: { background: string };
         text: { primary: string; secondary: string; link: string };
         border: { default: string };
         state: { active: { background: string; foreground: string } };
@@ -127,8 +128,10 @@ export function resolveMarkdownEditorTheme(theme: MarkdownEditorThemeInput, pres
     const colors = theme.colors;
     return {
         isDark: Boolean(theme.dark),
-        // A canvas editor sits on the page's own surface; a boxed one on the inset well.
-        backgroundColor: presentation === 'canvas' ? colors.surface.base : colors.surface.inset,
+        // A canvas editor sits on the page's own surface, a form field on the ground of the text fields beside it,
+        // a boxed one on the inset well.
+        backgroundColor: presentation === 'canvas' ? colors.surface.base
+            : presentation === 'field' ? colors.input.background : colors.surface.inset,
         textColor: colors.text.primary,
         secondaryTextColor: colors.text.secondary,
         dividerColor: colors.border.default,

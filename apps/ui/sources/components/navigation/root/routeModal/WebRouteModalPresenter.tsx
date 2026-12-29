@@ -4,6 +4,8 @@ import { Drawer } from 'vaul';
 
 import { readDocumentFocusReturnRef, readDocumentFocusReturnTarget, restoreFocusToBestTarget } from '@/keyboard/focusReturn';
 
+import { AppShellContentPaneContext } from '@/components/navigation/shell/appShellContentPane';
+
 import { isTransparentRoutePresentation } from './routeModalPresentation';
 
 type CssLength = number | string;
@@ -34,7 +36,7 @@ export type WebRouteModalPresenterProps = Readonly<{
   options: WebRouteModalOptions;
   /** `false` while the route prevents its removal; otherwise the route's `gestureEnabled` decides. */
   dismissible?: boolean;
-  /** The card's ground (the navigation theme background). */
+  /** The card's ground: solid, because a page lies behind it. The navigation theme's background clears for the atmosphere. */
   background: string;
   renderScreen: () => React.ReactNode;
   /** Called once the presentation has closed (scrim, Escape, drag); the caller pops the route. */
@@ -304,7 +306,10 @@ function WebRouteModalCard(props: WebRouteModalLayerProps) {
             <Drawer.Title className="happier-route-modal-hidden">
               {resolveAccessibilityTitle(options)}
             </Drawer.Title>
-            <div className="happier-route-modal-body" style={bodyStyle}>{props.renderScreen()}</div>
+            <div className="happier-route-modal-body" style={bodyStyle}>
+              {/* The card is its own sheet: what its screen paints must not measure the shell's page behind it. */}
+              <AppShellContentPaneContext.Provider value={null}>{props.renderScreen()}</AppShellContentPaneContext.Provider>
+            </div>
           </div>
         </Drawer.Content>
       </Drawer.Portal>

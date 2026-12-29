@@ -863,6 +863,12 @@ describe('the shared Action approval presentation owner', () => {
         expect(presentActionApproval({ actionId: 'teams.restore', kind: 'confirmation' }).destructive).toBeFalsy();
     });
 
+    it('deletes a preset with a destructive verb, like a Role', () => {
+        for (const actionId of ['launch_profiles.delete', 'roles.delete'] as const) {
+            expect(presentActionApproval({ actionId, kind: 'confirmation' }).destructive, actionId).toBe(true);
+        }
+    });
+
     it('says what Resume brings back and Refresh changes, in the reader language, without a destructive confirm', async () => {
         for (const language of ['en', 'fr'] as const) {
             await preloadTranslations(language);

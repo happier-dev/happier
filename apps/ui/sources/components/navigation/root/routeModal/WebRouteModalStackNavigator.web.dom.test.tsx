@@ -50,6 +50,8 @@ const { WebRouteModalPresenter } = await import('./WebRouteModalPresenter');
 const { createNewSessionStackScreenOptions, createRootStackRouteOptions } = await import('../rootStackRouteOptions');
 const { useMachinePickerRouteOptions } = await import('@/components/sessions/new/navigation/machinePickerRouteOptions');
 const { t } = await import('@/text');
+const { lightTheme } = await import('@/theme');
+const { AppShellContentPaneContext, useAppShellContentPane } = await import('@/components/navigation/shell/appShellContentPane');
 
 function MachinePickerRoute() {
   const navigation = useNavigation();
@@ -277,6 +279,10 @@ describe('web route-modal stack', () => {
     const card = dialog?.querySelector<HTMLElement>('[data-presentation]');
     expect(card?.getAttribute('data-presentation')).toBe('modal');
     expect(card?.querySelector('[data-testid="picker-search"]')).not.toBeNull();
+    // A page lies behind the card, so its ground is the theme's solid canvas, also while the page's own ground is clear.
+    const ground = document.createElement('div');
+    ground.style.backgroundColor = lightTheme.colors.background.canvas;
+    expect(card?.style.backgroundColor).toBe(ground.style.backgroundColor);
     expect(card?.style.getPropertyValue('--expo-router-modal-height')).toBe(
       'var(--happier-route-modal-max-height)',
     );
@@ -314,6 +320,18 @@ describe('web route-modal stack', () => {
       renderScreen={() => <button>Close</button>} onDismiss={() => {}}
     />));
     expectNamedDialogWithValidReferences(name);
+  });
+
+  it.each([['modal', null], ['transparentModal', 'shell']] as const)('tells the screen of a %s route whose sheet it is on', async (presentation, expected) => {
+    installViewport(1440);
+    const shellPane = { ref: { current: null }, radius: 12, subscribeLayout: () => () => {} };
+    let seen: string | null = 'unread';
+    function Probe() { seen = useAppShellContentPane() === null ? null : 'shell'; return <button>Content</button>; }
+    await act(async () => root.render(<AppShellContentPaneContext.Provider value={shellPane}>
+      <WebRouteModalPresenter routeKey="new" options={{ presentation, title: 'New' }} background="white"
+        onDismiss={() => {}} renderScreen={() => <Probe />} />
+    </AppShellContentPaneContext.Provider>));
+    expect(seen).toBe(expected);
   });
 
   it('names the real machine picker from its mounted route options and keeps aria references valid', async () => {

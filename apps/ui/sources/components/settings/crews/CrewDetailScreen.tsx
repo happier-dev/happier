@@ -130,7 +130,7 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, c
         }} onClose={close} /> : null;
     const refused = opened && !opened.ok && locked !== undefined ? opened : null;
     const closed = locked ?? (refused && isCrewGone(refused) ? presentArtifactGone() : null);
-    const failure = refused && !closed ? presentActionExecutionFailure(refused, t('crews.loadFailed')) : null;
+    const failure = refused && !closed ? presentActionExecutionFailure(refused, t('crews.loadFailed'), { transportTarget: 'home' }) : null;
     return <>
         {editor ? <RetainedPanelSurface testID="settings.crews.detail.editor" isActive={!lastReadable} hiddenMode="activity">
             {editor}

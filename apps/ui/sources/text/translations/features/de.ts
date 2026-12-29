@@ -23707,7 +23707,7 @@ const de: WorkflowEditorPageTranslations = {
         saving: 'Wird gespeichert…',
         saved: 'Gespeichert',
         savedJustNow: 'Gerade gespeichert',
-        savedAge: ({ age }: { age: string }) => `Gespeichert ${age}`,
+        savedAge: ({ age }: { age: string }) => `Gespeichert · ${age}`,
         failed: 'Speichern fehlgeschlagen',
         discarded: 'Änderungen verworfen',
         yourEdits: 'Deine Änderungen',
@@ -24967,7 +24967,7 @@ const de: WorkflowTriggersCopy = {
     card: {
         when: "Wann",
         schedule: "Nach Zeitplan",
-        sessionStart: { turnStarts: "Eine Session beginnt einen Zug", turnEnds: "Eine Session beendet einen Turn", needsYou: "Eine Session braucht dich", sessionArchived: "Eine Session wird archiviert", contextNearLimit: "Kontext nähert sich dem Limit", usageLimitOrAuthFailed: "Nutzungslimit erreicht oder Authentifizierung fehlgeschlagen", sessionIdle: "Eine Session antwortet nicht mehr", costThresholdReached: "Kosten erreichen die Schwelle", sessionPrUpdated: "Ein Session-PR wird aktualisiert", turnCommitted: "Ein Zug endet mit einem Commit", turnTestsFailed: "Tests eines Zugs schlagen fehl", planProposed: "Ein Plan wird vorgeschlagen", sessionStarts: "Eine Session startet" },
+        sessionStart: { turnStarts: "Eine Session beginnt einen Zug", turnEnds: "Eine Session beendet einen Zug", needsYou: "Eine Session braucht dich", sessionArchived: "Eine Session wird archiviert", contextNearLimit: "Kontext nähert sich dem Limit", usageLimitOrAuthFailed: "Nutzungslimit erreicht oder Authentifizierung fehlgeschlagen", sessionIdle: "Eine Session antwortet nicht mehr", costThresholdReached: "Kosten erreichen die Schwelle", sessionPrUpdated: "Ein Session-PR wird aktualisiert", turnCommitted: "Ein Zug endet mit einem Commit", turnTestsFailed: "Tests eines Zugs schlagen fehl", planProposed: "Ein Plan wird vorgeschlagen", sessionStarts: "Eine Session startet" },
         groupTime: "Zeit",
         groupSessions: "Sessions",
         groupDeployments: "Deployments",

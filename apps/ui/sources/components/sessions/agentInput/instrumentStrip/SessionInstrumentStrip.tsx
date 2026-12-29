@@ -502,7 +502,7 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                 <View style={instrumentStripStyles.connectionGroup}>{workBadges.map(renderBadge)}</View>
             ) : null}
 
-            <View style={[instrumentStripStyles.spacer, props.connectionStatus ? instrumentStripStyles.spacerBesideLine : null]} />
+            <View style={[instrumentStripStyles.spacer, props.connectionStatus || workBadges.length > 0 ? instrumentStripStyles.spacerBesideLine : null]} />
 
             <View style={instrumentStripStyles.cluster}>
                 <SurfaceStateSummaryTextStyleContext.Provider value={failureSummaryTextStyle}>

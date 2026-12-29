@@ -725,10 +725,12 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     // A raw fetch rejection only identifies a Home when the caller supplied that context.
     const fetchMessage = code == null || code === 'action_failed'
         ? record instanceof TypeError ? record.message
-            : cause?.errorClass === 'TypeError' && cause.errorCode == null && cause.httpStatus == null && typeof record.error === 'string'
+            : cause?.errorCode == null && cause?.httpStatus == null && typeof record.error === 'string'
                 ? record.error : null
         : null;
-    const fetchTransportFailed = fetchMessage !== null && isFetchTransportFailure(fetchMessage, true);
+    // A failure can arrive without its cause; a browser's "Failed to fetch" is still told by its text.
+    const fetchTransportFailed = fetchMessage !== null
+        && isFetchTransportFailure(fetchMessage, record instanceof TypeError || cause?.errorClass === 'TypeError');
     if (isHomeUnreachableFailureCode(code) || (fetchTransportFailed && options?.transportTarget === 'home')) {
         return options?.retryIntent === 'send-question-answer'
             ? t('tools.askUserQuestion.offlineRetry')

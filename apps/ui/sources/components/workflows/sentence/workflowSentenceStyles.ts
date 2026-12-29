@@ -16,6 +16,10 @@ export const workflowSentenceStyles = StyleSheet.create((theme) => ({
     rowGap: theme.space.s8,
     minWidth: 0,
   },
+  /** A line inside a `WorkflowSentenceUnit` gives way to the card's width, so a longer language wraps instead of leaving the card. */
+  lineInUnit: {
+    flexShrink: 1,
+  },
   /** A clock time typed inside the sentence (`FieldTextInput` `presentation="inline"`): as wide as its five digits. */
   timeField: {
     width: 72,

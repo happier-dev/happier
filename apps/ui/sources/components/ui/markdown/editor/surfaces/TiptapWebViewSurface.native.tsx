@@ -323,9 +323,10 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
         const canvas = props.presentation === 'canvas';
         const proseLayout = resolveMarkdownRichProseLayout(props.presentation);
         const webViewTheme = React.useMemo(
-            () => resolveMarkdownEditorTheme(theme, canvas ? 'canvas' : 'framed'),
+            () => resolveMarkdownEditorTheme(theme, props.presentation),
             [
-                canvas,
+                props.presentation,
+                theme.colors.input.background,
                 theme.colors.surface.base,
                 theme.dark,
                 theme.colors.surface.inset,

@@ -58,7 +58,7 @@ function Crews({ serverId, children }: React.PropsWithChildren<{ serverId: strin
 }
 
 async function openCrews(rows: readonly Readonly<{ id: string; access: 'owner' | 'view'; crew: CrewArtifactV1 }>[], onNew = () => {}, teams = false,
-    presets: readonly LaunchProfileV2[] = [], lockedItem?: Readonly<{ id: string; kindHint: string }>, preferredLanguage?: SupportedLanguage) {
+    presets: readonly LaunchProfileV2[] = [], lockedItem?: Readonly<{ id: string; kindHint: string }>, preferredLanguage?: SupportedLanguage, homeDown = false) {
     onTestFinished(await installRealActionExecutorModuleLoader());
     const store = createArtifactStoreBoundary({ ownerAccountId: () => 'account', encryptionMode: 'plain' });
     rows.forEach(({ id, access, crew }, index) => store.replaceStoredRow({
@@ -83,6 +83,8 @@ async function openCrews(rows: readonly Readonly<{ id: string; access: 'owner' |
                 approvalWaivedSurfaces: { [CREW_CREATE_ACTION_ID_V1]: ['ui'] },
             }) } : {}) } }],
         route: async request => {
+            // What a browser's fetch throws while the Home restarts.
+            if (homeDown && request.path === '/v1/artifacts') throw new TypeError('Failed to fetch');
             if (lists.held && request.method === 'GET' && request.path === '/v1/artifacts') await lists.held;
             // Role overrides, without which no Role is known.
             if (request.path.startsWith('/v1/account/entity-rows/prompt-library')) return await promptLibrary.handle(request.path) ?? undefined;
@@ -329,6 +331,12 @@ it('draws the Agent a listed crew starts on from its presets, on the home and th
         const marks = screen.findAllByType(CrewMark).filter(mark => mark.props.agentIds.length === 2 && mark.props.agentIds.includes('codex'));
         expect(marks.map(mark => mark.props.agentIds)).toEqual([['codex', 'codex'], ['codex', 'codex']]);
     });
+});
+
+it('says that the Home can’t be reached when the list gets no answer', async () => {
+    const { screen } = await openCrews([], undefined, false, [], undefined, undefined, true);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('settingsPlugins.targetSelection.unreachableThisHome')));
+    expect(screen.getTextContent()).not.toContain('Failed to fetch');
 });
 
 it('names the page when there are no crews, and Describe goes to Machine setup when nothing can run it', async () => {
