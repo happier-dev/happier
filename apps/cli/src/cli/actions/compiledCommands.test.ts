@@ -686,6 +686,8 @@ describe('compileActionCliCommands', () => {
       ['description', '--description', 'string'],
       ['audience', '--audience', 'json'],
       ['routing', '--routing', 'enum'],
+      ['maximumCpuBusyPercent', '--maximum-cpu-busy-percent', 'integer'],
+      ['minimumFreeMemoryPercent', '--minimum-free-memory-percent', 'integer'],
       ['members', '--members', 'json'],
     ]);
   });
