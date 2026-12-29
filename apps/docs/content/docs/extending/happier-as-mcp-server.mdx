@@ -672,8 +672,8 @@ In 0.3 development, the direct defaults include discovery, describe, execute,
 Session list, activity, status, transcript, wait for idle, send, set tasks, and request
 attention, plus Machine list, Project list, and approval list and decide. Availability
 depends on where you connect and what you can access. The in-Session stdio server can
-also offer `change_title`. Use **Direct tool** to add eligible Actions to the initial
-list. It includes input schemas. Describe also includes output schemas by default.
+also offer `change_title`. Detached Runs without a Session omit this tool.
+Use **Direct tool** to add eligible Actions to the initial list. It includes input schemas. Describe also includes output schemas by default.
 For a discoverable-only Action, use `action_execute` with the Action id from
 discovery and put the arguments in `input`.
 

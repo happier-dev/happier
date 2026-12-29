@@ -32,6 +32,7 @@ const serverId = 'run-settings-home';
 async function withRun(actionsSettings: unknown, use: (run: {
     tools(): Promise<string[]>;
     call(toolName: string, args: unknown): ReturnType<typeof callSessionMcpTool>;
+    callRaw(toolName: string, args: Record<string, unknown>): Promise<unknown>;
 }) => Promise<void>, profile?: ApprovalProfileArtifactV1) {
     const settings = ActionsSettingsV1Schema.parse({ v: 1, ...actionsSettings as object });
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'run-action-settings-'));
@@ -81,11 +82,13 @@ async function withRun(actionsSettings: unknown, use: (run: {
                 snapshot: getActiveAccountSettingsSnapshot(), isCurrent: async () => true }),
             ...(readApprovalProfileSelection ? { readApprovalProfileSelection } : {}) });
         const sessionContext = mcp.readContext();
+        const withClient = async <Result,>(operation: (client: Awaited<ReturnType<typeof connectSessionMcpClient>>['client']) => Promise<Result>) => {
+            const { client, close } = await connectSessionMcpClient(sessionContext);
+            try { return await operation(client); } finally { await close(); }
+        };
         await use({
-            async tools() {
-                const { client, close } = await connectSessionMcpClient(sessionContext);
-                try { return (await client.listTools()).tools.map(tool => tool.name); } finally { await close(); }
-            },
+            tools: () => withClient(async client => (await client.listTools()).tools.map(tool => tool.name)),
+            callRaw: (name, args) => withClient(client => client.callTool({ name, arguments: args })),
             call: (toolName, args) => callSessionMcpTool({ source: 'happier', toolName, args, sessionContext }),
         });
     } finally {
@@ -105,6 +108,15 @@ const profileWith = (row: object, approvalWaivedSurfaces: object = {}) => Approv
     kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: { name: 'Documents', actions: { 'artifact.create': row }, approvalWaivedSurfaces },
 });
 const allowed = { approvalWaivedSurfaces: { 'artifact.create': ['agent'] } };
+
+it('only advertises callable tools on a Run without a Session', async () => {
+    await withRun(allowed, async run => {
+        const tools = await run.tools();
+        expect(tools).toContain('action_execute');
+        expect.soft(tools).not.toContain('change_title');
+        await expect(run.callRaw('change_title', { title: 'Run title' })).rejects.toMatchObject({ code: -32602 });
+    });
+}, 60_000);
 
 it('follows Off, Ask first and Allowed when a Run calls an Action', async () => {
     await withRun({ ...allowed, actions: { 'artifact.create': { disabledSurfaces: ['agent'] } } }, async run => {

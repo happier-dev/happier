@@ -3285,6 +3285,7 @@ describe('createHappierMcpServer', () => {
       'session.title.set': { disabledSurfaces: ['mcp'] },
     } } });
     await withTitleHost('c111111111111111111111114', () => settings, async fixture => withMcpClient(fixture.runtime, async client => {
+      expect((await client.listTools()).tools.map(tool => tool.name)).toContain('change_title');
       const accepted = CallToolResultSchema.parse(await client.callTool({ name: 'change_title', arguments: { title: 'Agent title' } }));
       expect(accepted.isError, JSON.stringify(accepted)).not.toBe(true);
       expect(fixture.readSharedMetadata()).toMatchObject({ summary: { text: 'Agent title' } });

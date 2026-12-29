@@ -157,6 +157,7 @@ export function prepareHappierMcpToolInventory(params: Readonly<{
     sessionWorkspace?: WorkspaceAddressV1 | null;
 }>): HappierMcpToolInventory {
     const registrations = params.inventory.tools.flatMap(tool => {
+        if (tool.name === 'change_title' && !params.sessionId) return [];
         try {
             const actionId = params.inventory.actionToolNameToId.get(tool.name) ?? null;
             const pluginToolMcpMeta = buildPluginToolMcpMeta(tool);
