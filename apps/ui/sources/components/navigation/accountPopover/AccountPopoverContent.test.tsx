@@ -59,6 +59,31 @@ describe('AccountPopoverContent pairing entry', () => {
         expect(rows.every((row) => Boolean(row.props.subtitle))).toBe(true);
     });
 
+    it('offers Retry for the displayed Home only when a switch is no longer pending', async () => {
+        const servers: ServerProfile[] = ['home-a', 'home-b'].map((id) => ({
+            id, name: id, serverUrl: `https://${id}.example.test`, createdAt: 0, updatedAt: 0, lastUsedAt: 0,
+        }));
+        const retry = vi.fn(async () => {});
+        const render = (pendingServerId: string | null) => <AccountPopoverContent
+            step="root" onStepChange={() => {}}
+            servers={servers} targets={listServerSelectionTargets({ serverProfiles: servers, groupProfiles: [] })}
+            activeGroupId={null} activeServerId="home-a" displayServerId="home-a"
+            displayServerProfile={servers[0]!} displayHomeLabel="Home A" pendingServerId={pendingServerId}
+            homeSummary={resolveHomeConnectionSummary({ healthKind: 'server_unreachable' })}
+            machineSummary={{ kind: 'unknown' }} showsMachineGuidance={false}
+            runtimeOrigin={null} homeCarrier={null}
+            switchServer={async () => 'switched'} onRetry={retry} retryBusy={false}
+            onRestore={() => {}} onAddHome={() => {}} onManageHomes={() => {}} onOpenSettings={() => {}}
+            onClose={() => {}} renderDetails={() => null}
+        />;
+        const screen = await renderScreen(render('home-b'));
+        const retryId = 'connection-popover-home-server-home-a-fix';
+        expect(screen.findHostByTestId(retryId)).toBeNull();
+        await screen.update(render(null));
+        await screen.pressByTestIdAsync(retryId);
+        expect(retry).toHaveBeenCalledOnce();
+    });
+
     it.each([
         { view: 'one Home', activeGroupId: null, selected: ['connection-popover-home-server-home-a'] },
         { view: 'All Homes', activeGroupId: ALL_HOMES_SELECTION_TARGET_ID, selected: [`connection-popover-home-group-${ALL_HOMES_SELECTION_TARGET_ID}`] },

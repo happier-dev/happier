@@ -528,7 +528,8 @@ function useAccountPopoverHomeRows(props: React.ComponentProps<typeof AccountPop
                 ? resolveCurrentHomeHealth(summary, props.machineSummary)
                 : resolveOtherHomeHealth(summary);
             const color = toneColor(health, summary);
-            const fix = isCurrent && props.retryBusy ? 'retry' : health.fix;
+            const recovery = isCurrent && props.retryBusy ? 'retry' : health.fix;
+            const fix = isCurrent && props.pendingServerId !== null && recovery === 'retry' ? null : recovery;
             const fixPress = fix === 'retry' ? props.onRetry : fix === 'restore' ? props.onRestore : onPress;
             const disambiguator = (nameCounts.get(label.trim().toLocaleLowerCase()) ?? 0) > 1
                 ? getServerSelectionTargetSubtitle(target)
