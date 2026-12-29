@@ -1139,7 +1139,11 @@ describe('deployment role host admission', () => {
                     } }, parentRevision: 1 },
         }));
         const request = { ...fixture.request, input: { ...fixture.input, ...child, correlation } };
-        const caller = (runId: string) => ({ kind: 'workflowRun' as const, runId, authorization: { principal: { kind: 'host' as const } } });
+        const caller = (runId: string) => ({
+            kind: 'workflowRun' as const,
+            runId,
+            authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const },
+        });
         const context = (runId: string) => ({ ...request.context, surface: 'agent' as const,
             actionCaller: caller(runId), executionRunWorkflowRunId: runId, readWorkflowInvocation });
         await expect(admitDeploymentTargetRoleForHost({ ...request, context: { ...context('run-A'),
