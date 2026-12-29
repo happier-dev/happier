@@ -1249,12 +1249,12 @@ export async function prepareForegroundAgentRuntimeAdmission(
         ...(admittedPreset ? { admittedPresetSecretBindingsV1: admittedPreset } : {}),
       }, initialTriggerDrafts: start.fields.initialTriggers,
         ...(start.role ? projectSessionBirthRole(start.role) : {}) }
-        // The first queued prompt reads the birth before the native runner can publish its identity.
-        : request.sessionBirth && !retainedRecipe && routing && request.selection ? {
+        // The Session client and first queued prompt read the admitted Agent before the runner publishes metadata.
+        : request.sessionBirth && !retainedRecipe && routing ? {
             startRecipe: {
               agentTarget: routing.target,
               profileId: request.profileId ?? null,
-              modelSelection: request.selection,
+              modelSelection: request.selection ?? null,
               connectedServices: request.connectedServices ?? null,
               requestedPermissionMode: permissionMode ?? null,
               agentModeId: request.sessionBirth.agentModeId ?? null,

@@ -23,6 +23,7 @@ import { withRealForegroundAdmissionFixture } from './foregroundAdmission.testki
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
 import { bindRawSpawnStartCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { resolveSessionMessageModel } from '@/session/services/resolveSessionMessageModel';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -130,6 +131,26 @@ function launchMemberCli() {
 afterEach(() => vi.restoreAllMocks());
 
 describe('foreground admission composed real Provider authorization seam', () => {
+  it.each([undefined, 'default'] as const)('names the Agent in a raw terminal birth before the runner starts (permission mode: %s)', async permissionMode => {
+    await withRealForegroundAdmissionFixture({ runtimeOptions: { pluginIds: ['happier.agent.claude'] } }, async fixture => {
+      const admission = await fixture.prepare({
+        agentId: 'claude',
+        backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+        sessionBirth: {},
+        permissionMode,
+      });
+      if (!admission.ok) throw new Error(JSON.stringify(admission.error));
+      const { startRecipe } = admission.prepared;
+      const sessionCreationCorrespondence = startRecipe ? bindRawSpawnStartCorrespondence({
+        execution: { machineId: 'machine-1', directory: { kind: 'path', path: fixture.directory } },
+        recipe: startRecipe,
+      }) : undefined;
+      const metadata = buildCommittedLaunchMetadata({ directory: fixture.directory, options: { sessionCreationCorrespondence } });
+
+      expect(resolveAgentIdFromSessionMetadata(metadata)).toBe('claude');
+    });
+  });
+
   it.each([
     { agentId: 'ohMyPi', pluginId: 'happier.agent.ohmypi' },
     { agentId: 'pi', pluginId: 'happier.agent.pi' },
