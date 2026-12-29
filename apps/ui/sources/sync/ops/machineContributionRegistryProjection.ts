@@ -264,7 +264,8 @@ export type MachinePluginUiResourceTransportReason = MachinePluginTransportReaso
 /** Home refusals that settle a Resource read or watch. */
 export function classifyMachinePluginUiResourceRefusal(code: string): 'target_unavailable' | 'denied' | undefined {
     if (code === 'target_unavailable') return 'target_unavailable';
-    if (code === 'credential_scope_denied' || code === RPC_ERROR_CODES.FORBIDDEN) return 'denied';
+    if (code === 'credential_scope_denied' || code === RPC_ERROR_CODES.FORBIDDEN
+        || code === 'deployment_access_denied' || code === 'access_denied') return 'denied';
     return undefined;
 }
 

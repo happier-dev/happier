@@ -461,7 +461,7 @@ export { COPIED_STOCK_MEDIA_ACTION_IDS_V1 } from './copiedStockMediaActionIdsV1.
 import { UNSPLASH_MEDIA_ACTION_ID_LIST_V1 } from './actionIdsUnsplash.js';
 export { UNSPLASH_MEDIA_ACTION_IDS_V1 } from './actionIdsUnsplash.js';
 import { MACHINE_ACCESS_ACTION_IDS, MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1, MACHINE_WORK_SUMMARY_ACTION_IDS } from './specs/machine/accessActionIdsV1.js';
-import { MACHINE_VITALS_ACTION_IDS } from './specs/machineVitalsActionIdsV1.js';
+import { MACHINE_VITALS_ACTION_IDS, MACHINE_VITALS_HISTORY_GET_ACTION_ID_V1 } from './specs/machineVitalsActionIdsV1.js';
 import { MACHINE_SCHEDULED_ACTION_IDS } from '../machines/scheduled/actionIdsV1.js';
 import { MACHINE_PROCESSES_ACTION_IDS } from './specs/machineProcessesActionIdsV1.js';
 import { MACHINE_STORAGE_ACTION_IDS } from './specs/storageActionIdsV1.js';
@@ -1679,6 +1679,7 @@ export const ACTION_IDS: readonly ActionFamilyId[] = Object.freeze(Object.values
 const MACHINE_DEPLOYMENT_ENVIRONMENT_ACCESS_ACTION_IDS_V1: readonly string[] = [
   'machines.services.list', 'machines.services.detail', 'machines.services.logs.read', 'machines.services.control',
   'machines.services.exec', 'machines.reboot', 'machines.processes.list', 'machines.processes.get', 'machines.processes.check',
+  MACHINE_VITALS_HISTORY_GET_ACTION_ID_V1,
 ] as const satisfies readonly ActionFamilyId[];
 
 export function isMachineDeploymentEnvironmentAccessActionIdV1(value: string): boolean {

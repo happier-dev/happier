@@ -72,6 +72,7 @@ export type RpcLocalActionContext = Readonly<Partial<Pick<
     setupAutostart?: import('@/workspaces/projectSetup/projectSetupAutostart').ProjectSetupAutostartContext;
     /** Captured Account Environment read; never serialized or accepted from a Process DTO. */
     processEnvironmentRead?: (target: Readonly<{ serverId: string; environmentId: string }>) => Promise<boolean>;
+    serviceHistoryEnvironmentRead?: (environmentIds: readonly string[]) => Promise<ReadonlySet<string>>;
     /** Home-resolved access to the exact Session supplying this SCM workspace. */
     scmSessionWorkspace?: Readonly<{ sessionId: string; access: 'edit' | 'owner' }>;
     /** The accepted Review capture's exact location, retained only across a local SCM invocation. */

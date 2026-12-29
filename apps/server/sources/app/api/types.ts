@@ -274,6 +274,7 @@ declare module 'fastify' {
         disconnectAccountSockets: (accountId: string) => void;
         machineDaemonPresence: MachineDaemonPresenceSocketServer;
         publishHostedAnalyticsChange?: (environmentId: string) => void;
+        bindMachineServiceWatchAccess?: ReturnType<typeof import('./socket/machineServiceWatchAccess').createMachineServiceWatchAccess>['bind'];
         createPeerTcpTunnelRelayTransport?: PeerTcpTunnelRelayTransportFactory;
         peerMediationObservability?: PeerMediationObservabilityEmitter;
         verifyPeerMediationViewerSocketOwnership?: PeerMediationViewerSocketOwnershipVerifier;

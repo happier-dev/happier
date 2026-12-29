@@ -909,6 +909,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
     io: Server;
     sessionPublisherPresence?: SessionPublisherPresenceForRpc;
     forwardExternalActionToMachine?: ExternalActionDaemonDispatcher;
+    sharedServiceWatchAccess?: Parameters<typeof forwardHostResourceWatch>[0]['sharedServiceWatchAccess'];
     ephemeralRunnerAdmission?: RestrictedSocketAdmission | null;
     observeHomeCloudTranscript?: (request: AdmittedHomeCloudSessionRpc) => Promise<SessionCloudTranscriptObservationResultV1>;
     cancelHomeCloudTurn?: (request: AdmittedHomeCloudSessionRpc) => Promise<
@@ -1488,6 +1489,8 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 const response = await forwardHostResourceWatch({
                     actorAccountId: params.userId, socket: params.socket, forward,
                     machineId: method.slice(0, -RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW.length - 1), request: callParams,
+                    sharedServiceWatchAccess: params.sharedServiceWatchAccess,
+                    cancel: () => cancelActiveSocketRpcCall({ io: params.io, active, retireAck: true }),
                     continuation: { returnTo: { socketId: params.socket.id, requestId },
                         cancellation: { targetRequestId: active.targetRequestId, signal: active.controller.signal,
                             onTargetSelected(target) {

@@ -96,6 +96,7 @@ function acceptedEnvironmentRead(read: AcceptedDeploymentRead, environmentId: st
 /** Source rights only: private Artifact availability and native effects retain their own admission. */
 export async function readDeploymentEnvironmentAccessInTx(tx: Tx, actorAccountId: string,
     input: DeploymentEnvironmentAccessInputV1, authentication: DeploymentAuthentication = {},
+    onRead?: (environmentId: string, projectSourceId: string) => void,
 ): Promise<DeploymentEnvironmentAccessResultV1> {
     const environmentIds = [...new Set(input.environmentIds)];
     if (!environmentIds.length) return { ok: true, items: [] };
@@ -120,6 +121,7 @@ export async function readDeploymentEnvironmentAccessInTx(tx: Tx, actorAccountId
         const source = environment ? sources.get(environment.projectSourceId) : undefined;
         // Missing, malformed and unreadable records disclose the same absence.
         if (!environment || (!source?.ok && !(environment.runtimeTargetLinkId && sharedRuntimeLinks.has(environment.runtimeTargetLinkId)))) continue;
+        onRead?.(environmentId, environment.projectSourceId);
         const collectorMachineId = environment.deletedAt === null ? environment.telemetryMachineId : null;
         items.push({ environmentId, read: true,
             deploy: source?.ok === true && canDeployDeploymentEnvironment(projectDeploymentSourceAdmission(source), environment),

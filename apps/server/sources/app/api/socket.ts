@@ -18,6 +18,7 @@ import { registerMcpEventNoticeHandler } from '@/app/events/mcpEventNotice';
 import { registerSessionInputReplyChangedHandler } from '@/app/session/messages/sessionInputReplyWake';
 import { registerClusterPushReconcile } from '@/app/events/clusterPushReconcile';
 import { createHostedAnalyticsWatch } from './socket/hostedAnalyticsWatch';
+import { createMachineServiceWatchAccess } from './socket/machineServiceWatchAccess';
 import { evictSignInIneligibleSockets, recheckSocketAdmittedUnderOlderSignInPolicy, registerAccountSignInRevocation,
     registerSignInPolicyEviction } from '@/app/auth/signInPolicyEviction';
 import { buildMachineOwnerConflictSocketPayload, readMachineDaemonOwnershipMetadataFromSocketAuth } from '@happier-dev/protocol/machines/ownership/daemonOwnership';
@@ -446,6 +447,8 @@ export function startSocket(app: Fastify, options: Readonly<{
     });
     const hostedAnalyticsWatch = createHostedAnalyticsWatch(io, shouldEnableRedisAdapter);
     app.publishHostedAnalyticsChange = hostedAnalyticsWatch.publish;
+    const machineServiceWatchAccess = createMachineServiceWatchAccess(io, shouldEnableRedisAdapter);
+    app.bindMachineServiceWatchAccess = machineServiceWatchAccess.bind;
     const releasePresenceDeadlineNotifications = registerPresenceDeadlineNotifications(io, schedulePresenceDeadline);
     const releaseMachineAccessLoss = registerMachineAccessLossHandler(io, input => eventRouter.receiveMachineAccessLoss(input));
     const releaseSignInPolicyChange = registerSignInPolicyChangeHandler(io, () => eventRouter.receiveSignInPolicyChange());
@@ -462,6 +465,7 @@ export function startSocket(app: Fastify, options: Readonly<{
             humanPresence.reconcileArtifactRooms();
             eventRouter.receiveSessionInputReplyChange(null);
             hostedAnalyticsWatch.reconcile();
+            machineServiceWatchAccess.reconcile();
             void reconfirmSessionScopedMachineAccess(io.of('/').sockets.values());
             void reconfirmMachineScopedSocketAdmissions(io.of('/').sockets.values());
             void evictSignInIneligibleSockets(io.of('/').sockets.values()).catch(error => {
@@ -1281,6 +1285,7 @@ export function startSocket(app: Fastify, options: Readonly<{
         rpcHandler(userId, socket, {
             io,
             forwardExternalActionToMachine: app.forwardExternalActionToMachine,
+            sharedServiceWatchAccess: machineServiceWatchAccess.open,
             sessionPublisherPresence,
             observeHomeCloudTranscript: homeCloudPublisherHost.observeAdmittedTranscript,
             cancelHomeCloudTurn: homeCloudPublisherHost.cancelAdmittedTurn,

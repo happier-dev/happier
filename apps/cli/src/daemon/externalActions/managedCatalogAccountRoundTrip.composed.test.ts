@@ -3,6 +3,13 @@ import { registerDaemonMachineVitalsRpcHandlers } from '@/rpc/handlers/daemonMac
 import { createMachineVitalsSampler } from '@/daemon/vitals/createMachineVitalsSampler';
 import { createLinuxMachineVitalsReader } from '@/daemon/vitals/readers/linux';
 import { createMinuteHistoryStore } from '@/daemon/vitals/history/minuteHistoryStore';
+import { createDeploymentSourceMaterializationPort } from '@/deployments/targets/ownServer/exactCommitRelease';
+import { createScmBackendRegistry } from '@/scm/registry';
+import { createHash } from 'node:crypto';
+import { registerDeploymentRoutes } from '../../../../server/sources/app/api/routes/deployments/deploymentRoutes';
+import { createMachineServiceWatchAccess } from '../../../../server/sources/app/api/socket/machineServiceWatchAccess';
+import { forwardHostResourceWatch } from '../../../../server/sources/app/api/socket/forwardHostResourceWatch';
+import { createProjectSourceInTx, updateProjectSourceInTx } from '../../../../server/sources/app/projects/sources/projectSourceService';
 import { MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import { createEnrolledE2eeFixtureAccount } from '../../../../server/sources/testkit/accountEncryption';
 import { readCurrentAccountResourceRecipientsInTx } from '../../../../server/sources/app/encryption/accountContentKeyAdmission';
@@ -67,12 +74,13 @@ import { wrapApiTokenEncryptionAccessV1, wrapApiTokenEncryptionAccessV2 } from '
 import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { connect } from '@happier-dev/sdk';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
-import { createExternalActionDaemonDispatchResponse, ExternalActionRequestEnvelopeSchema, normalizeActionsSettingsV1,
+import { createExternalActionDaemonDispatchResponse, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, normalizeActionsSettingsV1,
   parseExternalActionDaemonDispatchResult,
   sealExternalActionRequestV2, openExternalActionRequestV2, openExternalActionResponseV2, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
   EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions';
-import { openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1,
+import { openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1, sealManagedControllerActionCodecV1,
   isReviewedMachineSetupCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { readAuthorizationRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/bots/templates/botTemplateActionIdsV1';
 import { EXTERNAL_ACTION_REVIEWED_CHILD_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
@@ -3911,7 +3919,7 @@ describe('managed catalog original Account transport', () => {
     expect(await read(attach())).toContain(cwd);
   }, 120_000);
 
-  it.each(['plain', 'e2ee'] as const)('reads shared service inventory through the real UI Resource and Home codec without requester credentials (%s)', async mode => {
+  it.each(['plain', 'e2ee'] as const)('follows shared service inventory through Home and the installed daemon without requester credentials (%s)', async mode => {
     const secret = new Uint8Array(32).fill(mode === 'plain' ? 71 : 74);
     const machineKey = deriveAccountMachineKeyFromRecoverySecret(secret);
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
@@ -3972,7 +3980,8 @@ describe('managed catalog original Account transport', () => {
       captureMetadataPort: () => ({ read: async () => metadata, compareAndSwap: async () => ({ status: 'unavailable' }) }) });
     const executor = createCliActionExecutorHarness({ credentials: installedCredentials, token: installedCredentials.token,
       mode: mode === 'plain' ? 'plain' : 'dataKey', ctx: mode === 'plain' ? null : ownerMachineKey,
-      sessionId: 'cli-global', serverId: target.serverId, serverHttpBaseUrl: serverUrl,
+      sessionId: 'cli-global', serverId: target.serverId, serverHttpBaseUrl: serverUrl, serverIdentityId: homeId,
+      externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: installation.secretKey,
       actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(undefined) },
       machineActionDirectTargetTransport: { machineId: target.machineId, machineServiceAction: runtime.execute,
         invoke: async () => { throw new Error('Inventory must execute through the local service owner'); } },
@@ -3983,6 +3992,13 @@ describe('managed catalog original Account transport', () => {
     } }, { resolveHostActionExecutor: () => executor, readHostResourceAccountId: () => owner.id });
     const app = Fastify().withTypeProvider<ZodTypeProvider>();
     const io = new Server(createServer());
+    const watchAccess = createMachineServiceWatchAccess(io, false);
+    app.bindMachineServiceWatchAccess = watchAccess.bind;
+    const demand = new AbortController();
+    const renewedDemand = new AbortController();
+    const opening = Promise.withResolvers<unknown>();
+    const update = Promise.withResolvers<unknown>();
+    let sawInitialPage = false;
     const resourceRequesters: string[] = [];
     let admissions = 0;
     let restoreHttp = () => {};
@@ -4006,9 +4022,10 @@ describe('managed catalog original Account transport', () => {
       app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
       enableErrorHandlers(app); enableAuthentication(app);
       registerAccountEncryptionRoutes(app); registerAccountSettingsRoutes(app); registerAccountProfileRoute(app); machinesRoutes(app);
+      registerDeploymentRoutes(app);
       app.get('/v1/features', async () => FeaturesResponseSchema.parse({ features: {},
         capabilities: { serverIdentity: { serverIdentityId: homeId } } }));
-      registerExternalActionRoutes(app, { dispatch: createExternalActionDaemonDispatcher({ io, forwardRpc: async request => {
+      const dispatch = createExternalActionDaemonDispatcher({ io, forwardRpc: async request => {
         const { ExternalActionDaemonDispatchRequestSchema } = await import('@happier-dev/protocol/actions');
         const admitted = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
         expect(admitted.executionAuthorization.binding).toMatchObject({ accountId: requester.id, custodianAccountId: owner.id,
@@ -4025,7 +4042,9 @@ describe('managed catalog original Account transport', () => {
         const result = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: admitted.actionId, envelope: admitted.envelope, principal: admitted.principal,
           executionAuthorization: admitted.executionAuthorization, currentMachineId: target.machineId,
           currentInstallationId: installationId, currentServerId: target.serverId, currentServerHttpBaseUrl: serverUrl,
-          currentAccountId: owner.id, signal: new AbortController().signal,
+          currentAccountId: owner.id, machineAdmission: request.machineAdmission,
+          signal: request.cancellation?.signal ?? new AbortController().signal,
+          ...(request.continuationReturn ? { sendHostResourceWatchFrame: async () => {} } : {}),
           externalActionMachineRequestPrivateKey: installation.secretKey,
           verifyExecutionAuthorization: input => verifyExternalActionExecutionAuthorizationCurrent({ ...input, installationId,
             privateKey: installation.secretKey, serverHttpBaseUrl: serverUrl }),
@@ -4036,11 +4055,24 @@ describe('managed catalog original Account transport', () => {
             resourceRequesters.push(context.callerInputAuthorization!.binding.accountId);
             const handler = handlers.get(method);
             if (!handler) throw new Error(`Missing registered Resource handler: ${method}`);
-            return handler(params, context);
+            const follow = context.followHostResource;
+            return handler(params, follow ? { ...context, followHostResource: {
+              async onOpen(value, readInitialContent) { await follow.onOpen(value, readInitialContent); },
+              async onEvent(value) {
+                await follow.onEvent(value);
+                if (value.kind !== 'pages') return;
+                if (sawInitialPage) update.resolve(value);
+                else {
+                  sawInitialPage = true;
+                  opening.resolve(value);
+                }
+              },
+            } } : context);
           },
         });
         return { ok: true, result: result.kind === 'response' ? createExternalActionDaemonDispatchResponse(result.prepared) : result };
-      } }) });
+      } });
+      registerExternalActionRoutes(app, { dispatch });
       restoreHttp = installAxiosFastifyAdapter({ app, origin: serverUrl });
       vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
         const url = new URL(input instanceof Request ? input.url : String(input));
@@ -4075,12 +4107,107 @@ describe('managed catalog original Account transport', () => {
       expect(disclosed).not.toContain(fixture.happyHomeDir);
       expect(resourceRequesters).toEqual([requester.id]);
       expect(admissions).toBe(2);
+
+      const releaseFor = async (label: string, shared: boolean) => {
+        const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+          serverId: homeId, requestKey: crypto.randomUUID(), name: label,
+          audience: shared ? [{ principal: { kind: 'account', accountId: requester.id }, level: 'view' }] : [],
+        }));
+        if (!source.ok) throw new Error(source.error);
+        const env = await db.deploymentEnvironment.create({ data: {
+          projectSourceId: source.source.id, createdByAccountId: owner.id, controllerMachineId: target.machineId,
+          purpose: 'standard', protection: 'nonProduction', deployerMode: 'managers', contentHeaderVersion: 1, contentBodyVersion: 1,
+        } });
+        const document = 'services:\n  web:\n    image: example/web\n  worker:\n    image: example/web\n';
+        const deploymentId = crypto.randomUUID();
+        const materializer = createDeploymentSourceMaterializationPort({ registry: createScmBackendRegistry([]), async admit() {
+          return { environmentId: env.id, environmentInstanceId: env.id, deploymentId, machineId: target.machineId,
+            installationId, deploymentRoot: join(fixture.happyHomeDir, label, 'deployments'),
+            artifactDirectory: join(fixture.happyHomeDir, label, 'artifacts'),
+            definition: { kind: 'stored' as const, contentRevision: 1, document,
+              composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`, profiles: [], services: ['web', 'worker'] },
+            async assertCurrent() {} };
+        } });
+        const release = await materializer.materialize({ environmentId: env.id, deploymentId });
+        await release.commit();
+        return { source: source.source, env, async observe(composeService: string) {
+          const serviceId = `${env.id}/${composeService}`;
+          handles.push(await services.superviseProject({ kind: 'environment', serverId: homeId, machineId: target.machineId,
+            environmentId: env.id, environmentInstanceId: env.id, deploymentId, release, composeService, serviceId,
+            specIdentity: serviceId, isCurrent: () => true, releaseObservation: async () => {}, nativeEffects: { keys: [] },
+            processSpec: { mode: { kind: 'native', observationOnly: true, builtinLifecycle: {
+              async inspect() { return { phase: 'running', readiness: 'not_reported', endpoint: null }; },
+              async stop() { throw new Error('Inventory must not stop a service'); },
+            } } } }));
+          return serviceId;
+        } };
+      };
+      const shared = await releaseFor('shared', true);
+      const visible = await shared.observe('web');
+      const hidden = await (await releaseFor('private', false)).observe('web');
+      const credential = await auth.verifyToken(token);
+      if (credential?.tokenEpoch === undefined) throw new Error('Expected the requester Account token epoch');
+      const tokenEpoch = credential.tokenEpoch;
+      const socket = { connected: true, data: { clientType: 'user-scoped', userId: requester.id,
+        authTokenKind: credential.authTokenKind, authAuthority: credential.authority,
+        tokenEpoch, signIn: credential.signIn,
+        authTokenLegacy: credential.legacy,
+        authTokenAuthenticationEvidence: credential.authenticationEvidence,
+      } } as import('socket.io').Socket;
+      const follow = async (controller: AbortController, environmentId?: string) => {
+        const requestId = crypto.randomUUID();
+        const actionId = 'machines.services.list' as const;
+        const selected = { ...input, ...(environmentId ? { environmentId } : {}) };
+        const machine = { kind: 'machine' as const, machineId: target.machineId };
+        const resourceContinuation = { method: RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN,
+          params: { machineId: target.machineId, subscriptionId: requestId, resource: { hostRead: actionId, input: selected } } } as const;
+        const binding = { serverIdentityId: homeId, accountId: requester.id, actionId, requestId, target: machine,
+          authentication: { kind: 'account' as const, tokenEpoch } };
+        const material = { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) };
+        const envelope = sealExternalActionRequestV2({ writePolicy: 'invocation',
+          projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material, input: selected,
+          resourceContinuation, randomBytes: tweetnacl.randomBytes });
+        const request = { v: 1, machineId: target.machineId, envelope };
+        const minted = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}/execution-authorization`,
+          headers: { authorization: `Bearer ${token}` }, payload: request });
+        expect(minted.statusCode, minted.body).toBe(200);
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+        const recipient = await readAuthorizationRecipientV1(authorization);
+        if (!recipient) throw new Error('Expected the installed daemon recipient');
+        const { installationRecipient: _recipient, ...signed } = authorization;
+        const answer = await forwardHostResourceWatch({ actorAccountId: requester.id, socket, machineId: target.machineId,
+          request: { ...request, executionAuthorization: sealManagedControllerActionCodecV1({ ...recipient,
+            authorization: signed, material, randomBytes: tweetnacl.randomBytes }) }, forward: dispatch,
+          sharedServiceWatchAccess: watchAccess.open, cancel: () => controller.abort(),
+          continuation: { returnTo: { socketId: 'requester-socket', requestId },
+            cancellation: { targetRequestId: crypto.randomUUID(), signal: controller.signal, onTargetSelected: () => {} } },
+        });
+        if (!answer.ok) return answer;
+        return openExternalActionResponseV2({ envelope: answer.result, binding, material, request: envelope });
+      };
+      const active = follow(demand);
+      const opened = await Promise.race([opening.promise, active.then(result => { throw new Error(JSON.stringify(result)); })]);
+      const servicesFrom = (value: unknown) => JSON.stringify(value, (key, entry) =>
+        key === 'bytesBase64' && typeof entry === 'string' ? Buffer.from(entry, 'base64').toString('utf8') : entry);
+      expect(servicesFrom(opened)).toContain(visible);
+      expect(servicesFrom(opened)).not.toContain(hidden);
+      const later = await shared.observe('worker');
+      const changed = await Promise.race([update.promise, active.then(result => { throw new Error(JSON.stringify(result)); })]);
+      expect(servicesFrom(changed)).toContain(later);
+      expect(servicesFrom(changed)).not.toContain(hidden);
+      expect(await inTx(tx => updateProjectSourceInTx(tx, owner.id, { serverId: homeId,
+        sourceId: shared.source.id, expectedRevision: shared.source.revision, patch: { audience: [] },
+      }))).toMatchObject({ ok: true });
+      await active;
+      expect(demand.signal.aborted).toBe(true);
+      expect(await follow(renewedDemand, shared.env.id)).toMatchObject({ ok: false, errorCode: 'deployment_access_denied' });
     } finally {
+      demand.abort(); renewedDemand.abort();
       captured?.dispose(); restoreHttp(); await app.close(); await io.close();
       for (const handle of handles) await handle.dispose();
       await runtime.dispose(); await fixture.dispose();
     }
-  });
+  }, 30_000);
 
   it.each(['account', 'terminal'] as const)('round-trips the real provisioner catalog through Home minting and installed daemon admission with recovery-key crypto for %s credentials', async kind => {
     const secret = new Uint8Array(32).fill(kind === 'account' ? 29 : 30);

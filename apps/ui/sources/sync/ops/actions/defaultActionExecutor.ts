@@ -7791,7 +7791,7 @@ function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
       }
       return readSyncedMachineIsolationPolicy(resolveServerScopedMachine(storage.getState(), account.serverId, input.machineId));
     },
-    machineVitalsAction: async ({ actionId, input, signal }) => {
+    machineVitalsAction: async ({ actionId, input, context, signal }) => {
       account.assertCurrent();
       if (input.serverId && !areServerProfileIdentifiersEquivalent(input.serverId, account.serverId)) return { ok: false as const, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
       const read = async (machineId: string, method: string, payload: unknown) => {
@@ -7805,6 +7805,12 @@ function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
         const target = actionId === 'machines.vitals.get'
           ? MACHINE_VITALS_ACTION_INPUT_SCHEMAS['machines.vitals.get'].parse(input)
           : MACHINE_VITALS_ACTION_INPUT_SCHEMAS['machines.vitals.history.get'].parse(input);
+        if ('serviceId' in target && target.serviceId !== undefined && isUiAccountActionForeignMachine(account, target.machineId)) {
+          const result = await executeOriginalAccountMachineAction({ account, actionId, machineId: target.machineId,
+            input: { ...target, serverId: account.serverIdentityId ?? account.serverId },
+            requestId: context.actionRequestId ?? randomUUID(), authority: context.authority, actionCaller: context.actionCaller, signal });
+          return result.ok ? result.result : result;
+        }
         return await read(target.machineId, getActionSpec(actionId).bindings!.rpcMethod!, { ...target, serverId: account.serverId });
       }
       const inventory = storage.getState().machineListByServerId;

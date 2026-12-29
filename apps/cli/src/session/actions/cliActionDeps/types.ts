@@ -159,6 +159,7 @@ export type CliReceivingMachineSetupPlan = Readonly<{ machineId: string; plan: N
 export type MachineServiceActionDirectTargetInvocation = Parameters<NonNullable<ActionExecutorDeps['machineServiceAction']>>[0] & Readonly<{
   /** Captured requester read fact; never a serialized Action operand. */
   canReadEnvironments(environmentIds: readonly string[]): Promise<ReadonlySet<string>>;
+  admitEnvironmentWatch?: (environmentIds: readonly string[]) => Promise<ReadonlySet<string>>;
   observeEnvironmentAccessChanges: (listener: Parameters<import('@/deployments/createCliDeploymentActionDeps').CliDeploymentEnvironmentAccessObserve>[2]) => ReturnType<import('@/deployments/createCliDeploymentActionDeps').CliDeploymentEnvironmentAccessObserve>;
   requesterAccountId: string | null;
 }>;

@@ -841,6 +841,8 @@ export type ActionExecutorContext = Readonly<{
   }>;
   /** Host-only dependency of the SAME admitted list Action; no serialized caller authority. */
   machineServicesListResource?: Readonly<{
+    /** The signed Home continuation owns withdrawal for this foreign list. */
+    homeOwnsEnvironmentWatch?: true;
     /** Resource reads project retained facts; only a watch additionally establishes observation. */
     observation?: Readonly<{
       signal: AbortSignal;

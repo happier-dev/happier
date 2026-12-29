@@ -108,7 +108,7 @@ export function createDaemonHostResourceRead(input: Readonly<{
         return actorAccountId;
     };
     const readAdmitted = async (reference: LogsReference, machineId: string, context?: RpcHandlerContext,
-        observation?: ReadObservation) => {
+        observation?: ReadObservation, homeOwnsEnvironmentWatch?: true) => {
         // Declared Resource references are unwrapped at RPC ingress.
         if (reference.hostRead === 'database.connection' || reference.hostRead === 'telemetry.capture' || reference.hostRead === 'database.insightSource')
             throw new PluginError({ code: 'plugin_resource_service_unavailable' });
@@ -131,6 +131,7 @@ export function createDaemonHostResourceRead(input: Readonly<{
                     ...(observation ? { observation } : {}) },
             } : reference.hostRead === 'machines.services.list' ? { machineServicesListResource: {
                 ...(observation ? { observation } : {}),
+                ...(homeOwnsEnvironmentWatch ? { homeOwnsEnvironmentWatch } : {}),
             } } : {}),
         });
         await current(context);
@@ -163,8 +164,11 @@ export function createDaemonHostResourceRead(input: Readonly<{
             const authorization = context?.callerInputAuthorization;
             const requester = readRequesterAccountActionContext(authorization);
             const original = readRetainedVerifiedExternalActionRequester(authorization);
+            const homeOwnsEnvironmentWatch = reference.hostRead === 'machines.services.list' && context?.followHostResource && original
+                && original.authorization.binding.accountId !== original.authorization.binding.custodianAccountId ? true as const : undefined;
             const isAdmittedCurrent = async (): Promise<boolean> => {
                 if (signal.aborted || context?.signal.aborted) return false;
+                if (homeOwnsEnvironmentWatch) return true;
                 if (original && !await original.isCurrent()) return false;
                 if (requester && !await requester.isCurrent()) return false;
                 return true;
@@ -263,7 +267,7 @@ export function createDaemonHostResourceRead(input: Readonly<{
                             if (delivery === 'pages') throw error;
                             unavailable(error);
                         }
-                    }, accept(value) { subscription = value; } });
+                    }, accept(value) { subscription = value; } }, homeOwnsEnvironmentWatch);
                 if (!subscription || signal.aborted) throw new PluginError({ code: 'service_unavailable' });
                 const held = subscription;
                 return {

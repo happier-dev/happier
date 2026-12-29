@@ -257,7 +257,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
     const selected = new Set(input.environmentIds);
     const result = await readStoragePost<DeploymentEnvironmentAccessResultV1>({
       serverId: input.serverId, path: '/v1/deployments/environments/access', effectActionId, context,
-      ...(selected.size === 0 ? { emptyResult: { ok: true as const, items: [] } } : {}),
+      ...(selected.size === 0 && !input.bindServiceWatch ? { emptyResult: { ok: true as const, items: [] } } : {}),
       buildBody(serverId) {
         const parsed = DeploymentEnvironmentAccessInputV1Schema.safeParse({ ...input, serverId, environmentIds: [...selected] });
         return parsed.success ? parsed.data : undefined;

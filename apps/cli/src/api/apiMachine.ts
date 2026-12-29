@@ -4238,7 +4238,8 @@ export class ApiMachineClient {
                 requesterAccountId: admitted.accountId,
                 context: admitted.context.localActionContext,
                 machineAdmission: admitted,
-                canReadEnvironments: environmentIds => this.selectReadableServiceEnvironments(environmentIds, admitted.context),
+                canReadEnvironments: admitted.context.localActionContext?.serviceHistoryEnvironmentRead
+                    ?? (environmentIds => this.selectReadableServiceEnvironments(environmentIds, admitted.context)),
             }),
         });
     }

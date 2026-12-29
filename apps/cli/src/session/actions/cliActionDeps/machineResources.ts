@@ -127,8 +127,8 @@ export function createCliMachineResourceActionDeps(
       root?.admittedMachineRole) ? null : refused();
   };
   const canReadServiceEnvironments = async (serverId: string, environmentIds: readonly string[],
-    context: ActionExecutorContext, actionId: string): Promise<ReadonlySet<string>> => {
-    const result = await readEnvironmentAccess({ serverId, environmentIds }, context, actionId);
+    context: ActionExecutorContext, actionId: string, bindServiceWatch?: true): Promise<ReadonlySet<string>> => {
+    const result = await readEnvironmentAccess({ serverId, environmentIds, ...(bindServiceWatch ? { bindServiceWatch } : {}) }, context, actionId);
     if (result.ok) return new Set(result.items.map(item => item.environmentId));
     // Genuine forbidden membership is empty; a failed access read is not an authoritative empty list.
     if ('errorCode' in result) throw result;
@@ -293,6 +293,9 @@ export function createCliMachineResourceActionDeps(
         return executeCapturedMachineAction({ actionId, assertCurrent,
           invoke: options => callMachineAction({ machineId, serverId, method, request, authority: context.authority,
             context, effectActionId, exactMachine: true, workflowActionInput,
+            ...(method === RPC_METHODS.MACHINES_VITALS_HISTORY_GET ? {
+              serviceHistoryEnvironmentRead: (environmentIds: readonly string[]) => canReadServiceEnvironments(serverId, environmentIds, context, effectActionId),
+            } : {}),
             ...(signal ? { signal } : {}), ...options }) });
       };
       const execute = async () => {
@@ -378,6 +381,9 @@ export function createCliMachineResourceActionDeps(
             ? direct.machineServiceAction({ actionId, input, context, ...(signal ? { signal } : {}),
               requesterAccountId: readServiceRequesterAccountId(context),
               canReadEnvironments: environmentIds => canReadServiceEnvironments(input.serverId, environmentIds, context, actionId),
+              ...(context.machineServicesListResource?.homeOwnsEnvironmentWatch ? {
+                admitEnvironmentWatch: (environmentIds: readonly string[]) => canReadServiceEnvironments(input.serverId, environmentIds, context, actionId, true),
+              } : {}),
               observeEnvironmentAccessChanges: listener => observeEnvironmentAccessChanges({ serverId: input.serverId }, context, listener) })
             : machineServiceAdmissionFailure('service.runtime.port');
         }

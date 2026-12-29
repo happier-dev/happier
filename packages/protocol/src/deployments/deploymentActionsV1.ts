@@ -832,6 +832,7 @@ export const DeploymentEnvironmentGetInputV1Schema = lazyZodSchema(() => z.stric
 /** Host-private authority projection; no content availability or native-effect authority is implied. */
 export const DeploymentEnvironmentAccessInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...home, environmentIds: z.array(DeploymentIdentifierV1Schema), includeTelemetryRoute: z.optional(z.literal(true)),
+  bindServiceWatch: z.optional(z.literal(true)),
 }));
 export const DeploymentEnvironmentAccessResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), items: z.array(z.strictObject({

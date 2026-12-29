@@ -70,3 +70,14 @@ export const MachineVitalsHistoryV1Schema = lazyZodSchema(() => z.strictObject({
   today: z.strictObject({ rxBytes: z.number().check(z.nonnegative()), txBytes: z.number().check(z.nonnegative()) }),
 }));
 export type MachineVitalsHistoryV1 = z.infer<typeof MachineVitalsHistoryV1Schema>;
+
+/** A shared service read conveys no Machine-wide counters or history. */
+export const MachineServiceHistoryV1Schema = lazyZodSchema(() => z.required(
+  z.pick(MachineVitalsHistoryV1Schema, { range: true, bucketMs: true, service: true }),
+  { service: true },
+));
+export type MachineServiceHistoryV1 = z.infer<typeof MachineServiceHistoryV1Schema>;
+export const MachineVitalsHistoryResultV1Schema = lazyZodSchema(() => z.union([
+  MachineVitalsHistoryV1Schema, MachineServiceHistoryV1Schema,
+]));
+export type MachineVitalsHistoryResultV1 = z.infer<typeof MachineVitalsHistoryResultV1Schema>;

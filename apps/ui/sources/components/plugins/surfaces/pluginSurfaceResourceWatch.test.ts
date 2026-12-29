@@ -582,6 +582,68 @@ it('settles an established connection when reconnect refuses the saved reader', 
     } finally { release(); store.dispose(); }
 });
 
+it.each([
+    ['Environment', 'deployment_access_denied'],
+    ['Machine', 'access_denied'],
+])('ends an open service list after %s access is withdrawn', async (_scope, code) => {
+    const reference = { hostRead: 'machines.services.list' as const,
+        input: { serverId: 'home', machineId: 'machine', environmentId: 'environment' } };
+    const bytes = new TextEncoder().encode(JSON.stringify({ kind: 'snapshot', services: [] }));
+    const digest = `sha256:${computeSha256HexDigest(bytes)}` as const;
+    const value = { contentType: 'application/json', digest, bytes };
+    const interrupted = createDeferred<void>();
+    const admitted = createDeferred<void>();
+    const settled = createDeferred<'terminal' | 'retry'>();
+    const listen = vi.fn();
+    let refused = false;
+    const follow = vi.fn<NonNullable<PluginSurfaceResourceWatchTransport['follow']>>()
+        .mockImplementationOnce(async (_machine, request) => {
+            request.onEvent({ version: 1, subscriptionId: request.subscriptionId, kind: 'pages',
+                pages: [{ contentType: value.contentType, digest, bytesBase64: encodeBase64(bytes) }] });
+            request.onOpen(digest);
+            await interrupted.promise;
+            return { supported: false, reason: 'error' };
+        })
+        .mockImplementation(async () => {
+            refused = true;
+            return { supported: true, result: { ok: false, code, reason: 'unavailable' } };
+        });
+    const client = createPluginContextualResourceWatchClient({
+        resource: { machineId: 'machine', serverId: 'home', hostResource: reference },
+        subscriptionIdPrefix: 'services', transport: { follow },
+        async delayMs(_delay, signal) {
+            if (!refused) return;
+            settled.resolve('retry');
+            await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+        },
+    });
+    const store = createPluginUiResourceStore({ client: {
+        ...client, skipInitialReadOnLiveWatch: true,
+        async readResource() { throw new Error('Expected the service list admission baseline'); },
+        watchResource: (resource, listener, options) => client.watchResource(resource, event => {
+            listen(event);
+            listener(event);
+            settled.resolve('terminal');
+        }, options),
+    } });
+    const entry = store.getEntry(reference);
+    const release = entry.subscribe(() => {
+        const snapshot = entry.getSnapshot();
+        if (snapshot.subscription === 'live' && snapshot.value) admitted.resolve(undefined);
+    }, true);
+    try {
+        await admitted.promise;
+        expect(entry.getSnapshot()).toMatchObject({ subscription: 'live', freshness: 'fresh', value });
+        interrupted.resolve(undefined);
+        expect(await settled.promise).toBe('terminal');
+        expect(listen.mock.calls).toEqual([[expect.objectContaining({ kind: 'error', code: 'denied', diagnostics: [code] })]]);
+        expect(follow).toHaveBeenCalledTimes(2);
+        expect(entry.getSnapshot()).toMatchObject({ subscription: 'ended', freshness: 'unknown',
+            error: { code: 'denied', diagnostics: [code] } });
+        expect(entry.getSnapshot().value).toBeUndefined();
+    } finally { interrupted.resolve(undefined); release(); store.dispose(); }
+});
+
 /**
  * The daemon machine RPC is a genuine process boundary, so it is the only thing
  * substituted here. It answers with the exact

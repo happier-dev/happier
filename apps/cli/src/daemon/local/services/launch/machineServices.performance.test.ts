@@ -165,7 +165,9 @@ describe('Machine Services exact demand cost', () => {
             observation: { signal: demand.signal, invalidate() {}, retire() { retired++; demand.abort(); },
                 accept(subscription) { held = subscription; } },
         } };
-        const list = (input: typeof target & { environmentId?: string } = target) => runtime.execute({ actionId: 'machines.services.list', input, context,
+        const list = (input: typeof target & { environmentId?: string } = target,
+            admitEnvironmentWatch?: (ids: readonly string[]) => Promise<ReadonlySet<string>>) => runtime.execute({ actionId: 'machines.services.list', input, context,
+            ...(admitEnvironmentWatch ? { admitEnvironmentWatch } : {}),
             canReadEnvironments: async ids => new Set(ids),
             // The credentialed Account feed is unavailable; the native producer and disclosure remain real.
             observeEnvironmentAccessChanges: async () => ({ ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' }),
@@ -198,6 +200,13 @@ describe('Machine Services exact demand cost', () => {
                 accept(subscription) { held = subscription; } } } };
             expect(await list(), 'an Environment row still needs its live access observer').toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
             nextDemand.abort();
+            const homeDemand = new AbortController();
+            context = { ...context, machineServicesListResource: { observation: { signal: homeDemand.signal,
+                invalidate() {}, retire() { homeDemand.abort(); }, accept(subscription) { held = subscription; } } } };
+            try {
+                expect(await list({ ...target, environmentId: 'environment' }, async ids => new Set(ids)))
+                    .toMatchObject({ kind: 'snapshot', services: [{ serviceId: 'instance/web' }] });
+            } finally { homeDemand.abort(); }
         } finally {
             demand.abort(); await held?.dispose(); await runtime.dispose(); await fixture.dispose();
         }

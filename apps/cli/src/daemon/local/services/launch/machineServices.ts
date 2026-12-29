@@ -411,6 +411,11 @@ export function createMachineServicesRuntime(input: Readonly<{
                 let environmentObservationUnavailable: ActionExecuteFailure | undefined;
                 const matchesPreflight = createMachineServicePreflightMatcher(preflight);
                 const observation = request.actionId === 'machines.services.list' ? request.context.machineServicesListResource?.observation : undefined;
+                let admittedEnvironments: ReadonlySet<string> | undefined;
+                const admitEnvironmentWatch = observation ? request.admitEnvironmentWatch : undefined;
+                const disclosure = admitEnvironmentWatch ? { ...request,
+                    admitEnvironmentWatch: async (ids: readonly string[]) => admittedEnvironments ??= await admitEnvironmentWatch(ids),
+                } : request;
                 let nativeMatches: Awaited<ReturnType<typeof readMachineServicePreflightNativeMatches>> | undefined;
                 const listSnapshot = (services: MachineServiceRowV1[]): MachineServicesListResultV1 => {
                     if (!preflight) {
@@ -453,7 +458,7 @@ export function createMachineServicesRuntime(input: Readonly<{
                                     usageDirty = false;
                                     if (pushDirty) {
                                         pushDirty = false;
-                                        const next = await projectServices(request, serviceId, selection);
+                                        const next = await projectServices(disclosure, serviceId, selection);
                                         if (isClosed()) return;
                                         projection = next;
                                     }
@@ -505,6 +510,7 @@ export function createMachineServicesRuntime(input: Readonly<{
                         const selectedPreflightHandles = preflight ? new Set(initial) : null;
                         const subscription = owner.machineServiceRows.subscribe(target.machineId, initial, change => {
                             if (change.handle.kind === 'infrastructure' && !includesInfrastructure) return;
+                            if (change.handle.kind === 'environment' && admittedEnvironments && !admittedEnvironments.has(change.handle.environmentId)) return;
                             const wasSelected = selectedPreflightHandles?.has(change.handle) === true;
                             const selected = matchesServiceSelection(change.handle, selection) && matchesPreflight(change.row, readContainerNames(change.handle));
                             if (selected) selectedPreflightHandles?.add(change.handle);
@@ -547,7 +553,7 @@ export function createMachineServicesRuntime(input: Readonly<{
                         };
                         observation.signal.addEventListener('abort', dispose, { once: true });
                         observation.accept({ dispose });
-                        if (request.observeEnvironmentAccessChanges) {
+                        if (!admitEnvironmentWatch && request.observeEnvironmentAccessChanges) {
                             // Subscribe before the initial ACL read. Its initial reset is covered by that read;
                             // subsequent authority changes retire this open disclosure, never grant access.
                             let establishing = true;
@@ -583,7 +589,7 @@ export function createMachineServicesRuntime(input: Readonly<{
                         if (observation.signal.aborted) { await dispose(); return machineServiceAdmissionFailure('service.observation.closed'); }
                     } finally { await lease.release(); }
                 }
-                projection ??= await projectServices(request, serviceId, selection);
+                projection ??= await projectServices(disclosure, serviceId, selection);
                 if (preflight && !environmentId) {
                     // This point-in-time advisory observation is reused by managed-row pushes. Refresh reads it anew.
                     nativeMatches = await readMachineServicePreflightNativeMatches(preflight,

@@ -69,6 +69,7 @@ import { isPresentUserAuthTokenKind, PRESENT_USER_REQUIRED_ERROR } from '../../u
 import { deploymentLinkValidationFailure } from './deploymentValidation';
 import { PluginInstallationPublisherProofError, verifyPluginInstallationPublisherHeader } from '@/app/plugins/installations/publisherProof';
 import { deploymentFailure } from '@/app/deployments/deploymentAdmission';
+import { isSharedMachineServiceWatchRoot } from '@/app/api/socket/machineServiceWatchAccess';
 import { DeploymentBrokerGrantCloseV1Schema, SignedDeploymentBrokerGrantMutationV1Schema } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import { DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { admitHostedDeploymentGrantMutationInTx } from '@/app/deployments/deploymentHostedOperation';
@@ -291,8 +292,20 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
         schema: { body: DeploymentEnvironmentAccessInputV1Schema, response: responses(DeploymentEnvironmentAccessResultV1Schema) },
     }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send(invalid);
-        const result = await inReadSnapshot(tx => readDeploymentEnvironmentAccessInTx(tx, request.userId, request.body,
-            readTeamOperationAuthenticationFromRequest(request)));
+        const watch = request.body.bindServiceWatch ? readDeploymentExecutionBindingFromRequest(request) : null;
+        if (request.body.bindServiceWatch && (!watch || !isSharedMachineServiceWatchRoot(watch) || request.body.includeTelemetryRoute))
+            return reply.code(403).send(deploymentFailure('deployment_access_denied'));
+        const { result, scope } = await inReadSnapshot(async tx => {
+            const scope: { environmentId: string; projectSourceId: string }[] = [];
+            const result = await readDeploymentEnvironmentAccessInTx(tx, request.userId, request.body,
+                readTeamOperationAuthenticationFromRequest(request), watch
+                    ? (environmentId, projectSourceId) => scope.push({ environmentId, projectSourceId }) : undefined);
+            return { result, scope };
+        });
+        if (watch && result.ok && !await app.bindMachineServiceWatchAccess?.(watch, scope)) {
+            const failure = deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.access.watch', causeKind: 'binding_missing' });
+            return reply.code(status(failure)).send(failure);
+        }
         return reply.code(status(result)).send(result);
     });
     // A scoped CI token needs this one content-free routing read before it seals
