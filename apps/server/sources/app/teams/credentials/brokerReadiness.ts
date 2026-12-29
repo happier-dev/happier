@@ -32,7 +32,7 @@ export async function readTeamCredentialBrokerSourceEligibility(
     input: Readonly<{
         custodianAccountId: string;
         machineIds: readonly string[];
-        teamId: string;
+        teamId: string | null;
         resourceId: string;
         resourceRevision: number;
         source: TeamCredentialSourceBindingV1;

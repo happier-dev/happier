@@ -64,6 +64,9 @@ import { readTeamCredentialActivityInTx } from "./resourceActivity";
 import { projectTeamCredentialResourceDisplayNameForRecipient } from "./privateLabels";
 import { readTeamCredentialCatalogInTx } from './resourceRead';
 import { updateTeamCredentialResourceInTx } from './resourceUpdate';
+import { createTeamCredentialResourceInTx } from './resourceCreate';
+import { setTeamCredentialAudienceInTx } from './resourceAudience';
+import { writeSessionTeamCredentialBindingsInTx } from './sessionBinding';
 
 
 function createE2eeAccountMaterial(
@@ -138,6 +141,82 @@ describe("Team credential recipient material", () => {
         await expect(fixture.readCurrent({ recipientAccountId: foreign.id }))
             .resolves.toEqual({ ok: false, outcome: "unavailable", reason: "access_removed" });
 
+    });
+
+    it.each(["plain", "e2ee"] as const)("hands direct material to a %s Account grant's own Session after friendship ends", async (mode) => {
+        const homeId = await getOrCreateServerIdentityId();
+        const fixture = await createTeamDirectActionMaterialFixture({ homeServerIdentityId: homeId });
+        const { custodian, recipient, sourceAccount, sourceMemberKey, sourceVersion } = fixture;
+        const rotated = mode === "e2ee" ? await createRotatedE2eeAccount({ seed: 72, existingAccountId: recipient.id }) : null;
+        await db.teamMembership.deleteMany({ where: { teamId: fixture.team.id } });
+        await db.userRelationship.createMany({ data: [
+            { fromUserId: custodian.id, toUserId: recipient.id, status: "friend" },
+            { fromUserId: recipient.id, toUserId: custodian.id, status: "friend" },
+        ] });
+        const resourceId = crypto.randomUUID();
+        const shared = await inTx(tx => createTeamCredentialResourceInTx(tx, {
+            teamId: null, resourceId, actorAccountId: custodian.id, authentication: fixture.input.authentication,
+            displayName: { content: { t: "plain", v: "Account credential" }, recipients: [] },
+            deliveryPolicy: { preferredAllowedModes: ["direct"] }, brokerPlacement: null, sessionUsePolicy: "personal_allowed",
+            source: { v: 1, kind: "connected_account", target: { kind: "account", account: sourceAccount },
+                credentialIncarnation: fixture.primary.incarnation },
+            requestPolicy: null, allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [], usageLimits: [],
+            accountGrants: [{ accountId: recipient.id, allowedRoutes: ["direct"] }],
+        }));
+        if (!shared.ok) throw new Error(shared.error);
+        await db.userRelationship.deleteMany({ where: { OR: [
+            { fromUserId: custodian.id, toUserId: recipient.id }, { fromUserId: recipient.id, toUserId: custodian.id },
+        ] } });
+
+        const preparation = await inTx(tx => prepareTeamCredentialRecipientMaterialInTx(tx, {
+            teamId: null, resourceId, actorAccountId: custodian.id, sourceMemberKey, cursor: null,
+        }));
+        expect(preparation).toMatchObject({ ok: true, teamId: null,
+            recipients: [{ recipientAccountId: recipient.id, recipientMode: mode }], nextCursor: null });
+        if (!preparation.ok || !preparation.recipients[0]) throw new Error("Missing prepared Account recipient");
+        const prepared = preparation.recipients[0];
+        const payload = { ...fixture.payload, teamId: null, resourceId, resourceRevision: shared.revision };
+        const kem = rotated && await loadXWingDraft11();
+        const verified = kem && await resolveVerifiedResourceRecipientV1({ ...prepared, homeId, accountId: recipient.id });
+        if (rotated && !verified) throw new Error("Missing independently verified Account key");
+        const stored = kem && verified
+            ? createTeamCredentialDirectMaterialOtherV1({ payload, recipientPublicKey: verified.publicKey, kem, randomBytes: tweetnacl.randomBytes })
+            : createTeamCredentialDirectMaterialStoredV1({ payload, recipientMode: "plain" });
+        await expect(inTx(tx => upsertTeamCredentialRecipientMaterialInTx(tx, {
+            actorAccountId: custodian.id, resourceId, recipientAccountId: recipient.id, sourceMemberKey, sourceVersion,
+            recipientMode: mode, recipientContentPublicKeyFingerprint: prepared.recipientContentPublicKeyFingerprint,
+            expectedResourceRevision: shared.revision, expectedStoredSourceVersion: prepared.expectedStoredSourceVersion,
+            expectedPublishedSourceVersion: preparation.publishedSourceVersion, stored,
+        }))).resolves.toMatchObject({ ok: true, changed: true });
+        const session = await db.session.create({ data: { accountId: recipient.id, tag: crypto.randomUUID(), metadata: "{}" } });
+        await expect(inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, {
+            accountId: recipient.id, sessionId: session.id, authentication: fixture.input.sessionAuthentication,
+            intents: [{ v: 1, slot: fixture.input.slot, resourceId, expectedResourceRevision: shared.revision,
+                deliveryMode: "direct", teamId: null }],
+        }))).resolves.toEqual({ ok: true });
+        const open = (recipientAccountId = recipient.id) => inTx(tx => readCurrentTeamCredentialRecipientMaterialInTx(tx, {
+            teamId: null, resourceId, recipientAccountId, slot: fixture.input.slot, disclosedMember: sourceAccount,
+            consumer: { kind: "session", sessionId: session.id }, sessionAuthentication: fixture.input.sessionAuthentication,
+            authentication: fixture.input.authentication,
+        }));
+        await expect(open(custodian.id)).resolves.toEqual({ ok: false, outcome: "unavailable", reason: "access_removed" });
+        const read = await open();
+        expect(read).toMatchObject({ ok: true, recipientMode: mode, admittedResource: { teamId: null } });
+        if (!read.ok) throw new Error("Account material was not returned");
+        const expected = { ...payload, sourceMemberKey };
+        const materialized = (teamId: string | null) => materializeTeamCredentialDirectMaterialV1({
+            stored: read.stored, recipientMode: read.recipientMode, expected: { ...expected, teamId },
+            ...(rotated && kem ? { other: { recipient: rotated.currentRecipient, kem } } : {}),
+        });
+        expect(materialized(null)).toEqual(payload);
+        expect(materialized(fixture.team.id)).toBeNull();
+
+        await expect(inTx(tx => setTeamCredentialAudienceInTx(tx, {
+            actorAccountId: custodian.id, authentication: fixture.input.authentication,
+            input: { resourceId, expectedRevision: shared.revision,
+                allMembersAllowedRoutes: null, memberGrants: [], groupGrants: [], accountGrants: [] },
+        }))).resolves.toMatchObject({ ok: true });
+        await expect(open()).resolves.toEqual({ ok: false, outcome: "unavailable", reason: "access_removed" });
     });
 
     it('admits another Account’s declared finite Action once and applies direct grant withdrawal at the next admission', async () => {

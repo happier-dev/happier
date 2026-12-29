@@ -46,7 +46,7 @@ export async function readRunnerBrokerReadinessProjectionInTx(
     // established target: current resource, source, Machine and endpoint
     // authority are revalidated below, but Pool membership edits after the
     // freeze do not revoke it.
-    if (!resource || resource.revision !== input.selection.revision
+    if (!resource || resource.teamId === null || resource.revision !== input.selection.revision
         || !await isTeamCredentialBrokerPlacementBoundToMachineInTx(tx, {
             resource,
             machineId: input.selection.brokerMachineId,
@@ -118,7 +118,7 @@ export async function authorizeRunnerBrokerReadiness(input: Readonly<{
                 brokerPoolId: true,
             },
         });
-        if (!resource || resource.custodianAccountId !== input.custodianAccountId) return null;
+        if (!resource || resource.teamId === null || resource.custodianAccountId !== input.custodianAccountId) return null;
         const actor = await resolveTeamActorContextInTx(tx, {
             teamId: resource.teamId,
             actorAccountId: activation.creatorAccountId,

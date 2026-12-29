@@ -171,7 +171,7 @@ export type ConnectedAccountPurposeBindingOwnerDependencies = Readonly<{
     existingFiles?: Readonly<Record<string, Uint8Array>>;
     sourceFiles?: Readonly<Record<string, Uint8Array>>;
     signal: AbortSignal;
-    captureAdmittedResource?(resource: Readonly<{ teamId: string; displayName: string | null; resourceRevision: number }>): void;
+    captureAdmittedResource?(resource: Readonly<{ teamId: string | null; displayName: string | null; resourceRevision: number }>): void;
   }>): Promise<PluginConnectedAccountMaterialization>;
   /**
    * Credential-free projection from one exact binding target. The runtime owns
@@ -1539,7 +1539,7 @@ export function createConnectedAccountPurposeBindingOwner(
     account: QualifiedConnectedAccountRef;
     resolved: ConnectedAccountPurposeResolvedTarget;
     isTeamResource?: boolean;
-    teamResource?: Readonly<{ teamId: string; displayName: string | null; resourceRevision: number }> | null;
+    teamResource?: Readonly<{ teamId: string | null; displayName: string | null; resourceRevision: number }> | null;
   }>): ActionOperationCredentialUseV1 => {
     const profile = input.resolved.observation?.profiles.find(candidate => sameQualifiedConnectedAccountRef(candidate.ref, input.account));
     const label = input.isTeamResource
@@ -1551,7 +1551,7 @@ export function createConnectedAccountPurposeBindingOwner(
       kind: input.isTeamResource ? 'team_resource' : 'connected_account',
       label: label?.trim() ? label : null,
       owner: input.isTeamResource
-        ? input.teamResource ? { kind: 'team', teamId: input.teamResource.teamId } : null
+        ? input.teamResource?.teamId ? { kind: 'team', teamId: input.teamResource.teamId } : null
         : dependencies.credentialOwnerAccountId ? { kind: 'account', accountId: dependencies.credentialOwnerAccountId } : null,
       service: { ...input.account.service },
       why: { kind: 'purpose_binding', purpose: { consumer: { ...input.purpose.consumer }, purpose: input.purpose.purpose }, target: input.target },
@@ -1635,7 +1635,7 @@ export function createConnectedAccountPurposeBindingOwner(
       throw resourceNotSelected(input.purpose);
     }
     let materializedCredentialRevision: ConnectedServiceCredentialRevisionV1 | null = null;
-    let admittedTeamResource: Readonly<{ teamId: string; displayName: string | null; resourceRevision: number }> | null = null;
+    let admittedTeamResource: Readonly<{ teamId: string | null; displayName: string | null; resourceRevision: number }> | null = null;
     const credentialRevisionBasis = input.credentialRevisionBasis
       ? Object.freeze({
           expectedCredentialRevision:

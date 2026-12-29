@@ -5,7 +5,7 @@ export const TeamCredentialDirectMaterialIdentityV1Schema = lazyZodSchema(() => 
 
 /** Material-safe source-owner census used by the Access surface. */
 export const TeamCredentialDirectMaterialCensusInputV1Schema = lazyZodSchema(() => z.strictObject({
-  teamId: TeamCredentialDirectMaterialIdentityV1Schema,
+  teamId: z.nullable(TeamCredentialDirectMaterialIdentityV1Schema),
   resourceId: TeamCredentialDirectMaterialIdentityV1Schema,
   cursor: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(512))),
 }));

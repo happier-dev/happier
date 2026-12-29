@@ -169,7 +169,7 @@ export async function prepareCliPrivateLabels(input: Omit<PrepareCliPrivateLabel
         const prepared = await sealSavedSecretResourceRecipientEnvelopesV1({
           recipients: census.recipients, homeId, purpose: 'private-label', freshKey: true,
           actor: input.accountId ? { accountId: input.accountId, readXWingPublicKey: input.readXWingPublicKey } : null,
-          admits: admitPrivateLabelRecipientsV1(input.owner),
+          admits: admitPrivateLabelRecipientsV1(input.owner, input.accountId),
           resourceDataKey: dataKey,
           randomBytes: tweetnacl.randomBytes,
         });

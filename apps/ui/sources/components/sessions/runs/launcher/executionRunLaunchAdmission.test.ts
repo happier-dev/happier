@@ -953,8 +953,9 @@ describe('real execution Run launch admission', () => {
                 encryptionMode: 'plain', revision: 1, materialStatus: 'ready',
                 capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
         }] });
+        const teamId = 'review-team';
         const teamModel = TeamCredentialProviderModelSelectionV1Schema.parse({
-            kind: 'team_credential_provider_model', teamId: 'review-team', resourceId: 'review-resource',
+            kind: 'team_credential_provider_model', teamId, resourceId: 'review-resource',
             expectedResourceRevision: 3, deliveryMode: 'brokered', agentTargetKey: buildBackendTargetKeyV2({ kind: 'backend', backendId: 'claude' }), modelId: 'shared-review-model',
         });
         const teamResource = TeamCredentialResourceCatalogEntryV1Schema.parse({
@@ -1016,7 +1017,7 @@ describe('real execution Run launch admission', () => {
                 ? FeaturesResponseSchema.parse(createRootLayoutFeaturesResponse({ features: { teams: FeatureGatesSchema.shape.teams.parse({
                     enabled: true, credentialResources: { enabled: true } }) } }))
                 : path === '/v1/teams/list'
-                    ? { items: [teamSummaryFixture({ id: teamModel.teamId, capabilities: teamCapabilitiesFixture({}) })], nextCursor: null }
+                    ? { items: [teamSummaryFixture({ id: teamId, capabilities: teamCapabilitiesFixture({}) })], nextCursor: null }
                     : path === '/v1/teams/credential-resources/entitled/list'
                         ? { resources: [teamResource], nextCursor: null } : null;
             return Response.json(body, { status: body ? 200 : 404 });

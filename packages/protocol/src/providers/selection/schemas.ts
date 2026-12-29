@@ -58,7 +58,7 @@ export type PersonalSessionModelRef = z.infer<typeof PersonalSessionModelRefSche
 export const TeamResourceSessionModelRefV2Schema = lazyZodSchema(() => z.strictObject({
   source: z.literal('team_resource'),
   resourceId: z.string().check(z.minLength(1)),
-  teamId: z.string().check(z.minLength(1)),
+  teamId: z.nullable(z.string().check(z.minLength(1))),
   expectedResourceRevision: z.number().check(z.int(), z.nonnegative()),
   deliveryMode: TeamCredentialRouteV1Schema,
   nativeDelivery: z.optional(SessionTeamCredentialNativeDeliveryV1Schema),

@@ -8,6 +8,7 @@ type AdministrationCapabilityInput = Readonly<{
     isSourceCustodian: boolean;
     isQualifiedTeamManager: boolean;
     isQualifiedTeamMember: boolean;
+    isAccountCustodian?: boolean;
     readsOwnExternalApiKeys?: boolean;
 }>;
 
@@ -22,7 +23,8 @@ type AdministrationCapabilityInput = Readonly<{
 export function projectTeamCredentialResourceAdministrationCapabilities(
     input: AdministrationCapabilityInput,
 ): TeamCredentialResourceAdministrationCapabilitiesV1 {
-    const manager = input.isQualifiedTeamManager;
+    const manager = input.isQualifiedTeamManager || input.isAccountCustodian === true;
+    const mayActAsCustodian = input.isQualifiedTeamMember || input.isAccountCustodian === true;
     const custodian = input.isSourceCustodian;
     return TeamCredentialResourceAdministrationCapabilitiesV1Schema.parse({
         manageAudience: manager,
@@ -30,14 +32,14 @@ export function projectTeamCredentialResourceAdministrationCapabilities(
         manageLimits: manager,
         // Retargeting and widening are current custodian consent; withdrawal
         // stays with the source custodian after leaving the Team.
-        updateBrokerPlacement: custodian && input.isQualifiedTeamMember,
+        updateBrokerPlacement: custodian && mayActAsCustodian,
         updateDeliveryPolicy: custodian,
         narrowDisclosure: custodian && input.resource.deliveryPolicy.preferredAllowedModes.some(route => route !== 'brokered'),
         widenDisclosure: custodian
-            && input.isQualifiedTeamMember
+            && mayActAsCustodian
             && !input.resource.deliveryPolicy.preferredAllowedModes.includes('direct'),
         refreshDirectMaterial: custodian
-            && input.isQualifiedTeamMember
+            && mayActAsCustodian
             && input.resource.enabled
             && input.resource.deliveryPolicy.preferredAllowedModes.includes('direct'),
         disable: input.resource.enabled && (manager || custodian),

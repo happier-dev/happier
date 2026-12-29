@@ -122,6 +122,7 @@ export async function eraseRetainedAccountContentInTx(
     await tx.savedSecretTeamGrant.deleteMany({ where: { createdByAccountId: accountId } });
     await tx.savedSecretResourceKeyEnvelope.deleteMany({ where: { recipientAccountId: accountId } });
     await tx.teamCredentialRecipientMaterial.deleteMany({ where: { recipientAccountId: accountId } });
+    await tx.teamCredentialAccountGrant.deleteMany({ where: { accountId } });
     await tx.teamCredentialActivityEvent.deleteMany({ where: { ownerAccountId: accountId } });
     await tx.teamCredentialActivityEvent.updateMany({ where: { actorAccountId: accountId }, data: { actorAccountId: null } });
     await tx.teamProvisionedIdentity.updateMany({ where: { boundAccountId: accountId }, data: { boundAccountId: null } });

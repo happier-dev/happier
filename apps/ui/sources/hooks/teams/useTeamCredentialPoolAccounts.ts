@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { compareConnectedServicePoolMemberOrderV1 } from '@happier-dev/protocol/connect/configurationActionsV1';
+import type { TeamCredentialResourceRefV1 } from '@happier-dev/protocol/teams/credentials/resourceRefV1';
 import type { TeamCredentialSourceLocatorV1 } from '@happier-dev/protocol/teams';
 
 import {
@@ -14,7 +15,7 @@ export type TeamCredentialPoolAccount = Readonly<{
     /** `null` for an account somebody shared with this person: it stays in the Pool but isn't theirs to share. */
     accountId: string | null;
     /** The share such an account comes from, which names it. */
-    borrowedFrom: Readonly<{ teamId: string; resourceId: string }> | null;
+    borrowedFrom: TeamCredentialResourceRefV1 | null;
     name: string | null;
     detail: string | null;
     enabled: boolean;

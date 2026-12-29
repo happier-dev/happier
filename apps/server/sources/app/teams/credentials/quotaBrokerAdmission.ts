@@ -147,7 +147,7 @@ export async function admitTeamCredentialQuotaRead(input: Readonly<{
         const root = entitled[0]!;
         if (!root.ok) return root;
         const byId = new Map(resourceIds.map((resourceId, index) => [resourceId, entitled[index]!]));
-        const sources: Readonly<{ teamId: string; resourceId: string; source: Source }>[] = [];
+        const sources: Readonly<{ teamId: string | null; resourceId: string; source: Source }>[] = [];
         for (const { resourceId, revision } of witness.sources) {
             const source = byId.get(resourceId)!;
             if (!source.ok) return source;

@@ -42,7 +42,7 @@ import { verifyRunnerBrokerOpenSelectionInTx } from '@/app/ephemeralRunner/runne
 import { acquireProviderBrokerConsumerAdmissionInTx, admitProviderBrokerConsumerInTx, admitProviderBrokerTopology, classifyProviderBrokerSessionPresence, readProviderBrokerInitiatorEndpointInTx } from '@/app/providers/brokerConsumerAdmission';
 
 type ProviderProjectionReader = (input: Readonly<{
-    teamId: string;
+    teamId: string | null;
     resourceId: string;
     custodianAccountId: string;
     brokerMachineId: string;
@@ -56,7 +56,7 @@ type ProviderProjectionReader = (input: Readonly<{
 type PoolSourceEligibilityReader = (input: Readonly<{
     custodianAccountId: string;
     machineIds: readonly string[];
-    teamId: string;
+    teamId: string | null;
     resourceId: string;
     resourceRevision: number;
     source: TeamCredentialSourceBindingV1;
@@ -365,7 +365,7 @@ type BrokerOpenPreparation = Readonly<{
     sessionId: string | null;
     executionRunOccurrenceId: string | null;
     resource: Readonly<{
-        teamId: string;
+        teamId: string | null;
         custodianAccountId: string;
         brokerMachineId: string | null;
         brokerPoolId: string | null;

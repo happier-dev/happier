@@ -134,7 +134,7 @@ export type DaemonProviderModelsRequestV1 = z.infer<typeof DaemonProviderModelsR
  */
 export const DaemonProviderTeamCredentialResourceTestCandidateRequestV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: ProviderMachineIdSchema,
-  teamId: z.string().check(z.minLength(1), z.maxLength(256)),
+  teamId: z.nullable(z.string().check(z.minLength(1), z.maxLength(256))),
   resourceId: z.string().check(z.minLength(1), z.maxLength(256)),
   expectedResourceRevision: z.number().check(z.int(), z.nonnegative()),
   source: TeamCredentialSourceBindingV1Schema,
@@ -171,7 +171,7 @@ export type DaemonProviderTeamCredentialResourceTestCandidateResponseV1 = z.infe
  * credentials, endpoint details, model catalog, or application bytes. */
 const DaemonProviderTeamCredentialBrokerEligibilityRequestBaseV1Schema = lazyZodSchema(() => z.object({
   machineId: ProviderMachineIdSchema,
-  teamId: z.string().check(z.minLength(1), z.maxLength(256)),
+  teamId: z.nullable(z.string().check(z.minLength(1), z.maxLength(256))),
   resourceId: z.string().check(z.minLength(1), z.maxLength(256)),
   expectedResourceRevision: z.number().check(z.int(), z.nonnegative()),
   source: TeamCredentialSourceBindingV1Schema,

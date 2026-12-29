@@ -6,6 +6,7 @@ import {
   SessionTeamCredentialBindingIntentsV1Schema,
   SessionTeamCredentialBindingMetadataPatchV1Schema,
 } from './sessionBindingV1.js';
+import { mergeSessionTeamCredentialBindingIntents } from './sessionBindingIntentV1.js';
 
 const purpose = { consumer: { pluginId: 'example.plugin', localId: 'consumer' }, purpose: 'search' };
 
@@ -24,6 +25,22 @@ describe('Session team credential binding contract', () => {
     const resource = { v: 1, slot: { kind: 'provider_model' }, resourceId: 'resource-1', expectedResourceRevision: 2, deliveryMode: 'brokered' };
     expect(SessionTeamCredentialBindingIntentV1Schema.parse(resource)).toEqual(resource);
     expect(SessionTeamCredentialBindingIntentsV1Schema.safeParse([resource, resource]).success).toBe(false);
+  });
+
+  it('carries the exact Account share and its Direct model choice into the same Session binding', () => {
+    const intent = SessionTeamCredentialBindingIntentV1Schema.parse({
+      v: 1, slot: { kind: 'provider_model' }, resourceId: 'account-share', expectedResourceRevision: 2,
+      deliveryMode: 'direct', providerModelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'shared-model' },
+    });
+    const admitted = SessionTeamCredentialBindingIntentV1Schema.parse({
+      ...intent, teamId: null, providerModelSelection: {
+        agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'shared-model', requestedReasoningEffort: 'high',
+      },
+    });
+    expect(mergeSessionTeamCredentialBindingIntents({ explicit: [intent], admitted: [admitted] })).toEqual([admitted]);
+
+    const changed = SessionTeamCredentialBindingIntentV1Schema.parse({ ...intent, expectedResourceRevision: 3 });
+    expect(mergeSessionTeamCredentialBindingIntents({ explicit: [changed], admitted: [admitted] })).toEqual([{ ...changed, teamId: null }]);
   });
 
   it('does not impose a credential-specific cap on distinct Session slots', () => {

@@ -35,7 +35,7 @@ export function projectTeamCredentialNativeProviderSourceAuthority(
   resource: TeamCredentialResourceSummaryV1,
   controllerAccountId: string,
 ): Omit<TeamCredentialNativeProviderSourceAuthority, 'sourceRevision'> | null {
-  if (resource.custodianAccountId !== controllerAccountId || resource.source?.kind !== 'provider_connection'
+  if (resource.teamId === null || resource.custodianAccountId !== controllerAccountId || resource.source?.kind !== 'provider_connection'
     || !resource.deliveryPolicy) return null;
   return { teamId: resource.teamId, resourceId: resource.id, resourceRevision: resource.revision,
     custodianAccountId: resource.custodianAccountId, enabled: resource.enabled,

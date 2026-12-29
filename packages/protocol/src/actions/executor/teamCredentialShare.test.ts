@@ -183,6 +183,22 @@ describe('recording a Team share', () => {
     }
   });
 
+  it.each([true, false])('recovers Direct after a definite refusal only for an Account still in the current offer (%s)', async stillGranted => {
+    let refused = false;
+    const w = world({ home: () => refused ? refusal('resource_changed') : { resourceId: 'share', revision: 1 } });
+    const accountGrants = [{ accountId: 'friend', allowedRoutes: ['brokered', 'direct'] }];
+    const deliveryPolicy = { preferredAllowedModes: ['brokered', 'direct'] };
+    await w.create({ teamId: null, accountGrants, deliveryPolicy });
+    const before = w.shares();
+    expect(before).toHaveLength(1);
+    Object.assign(w.resource, { id: 'share', teamId: null, revision: 2, deliveryPolicy,
+      accountGrants: stillGranted ? accountGrants : [{ accountId: 'another-friend', allowedRoutes: ['direct'] }] });
+    refused = true;
+    await expect(w.update({ replacement: { accountGrants: [{ accountId: 'friend', allowedRoutes: ['brokered'] }] } }))
+      .resolves.toMatchObject({ errorCode: 'resource_changed' });
+    expect(w.shares()).toEqual(stillGranted ? before : []);
+  });
+
   it.each([true, false])('does not revive a share another device ended meanwhile (Home refuses: %s)', async refuses => {
     let duringHome: (() => Promise<void>) | undefined;
     const w = world({ home: async () => { await duringHome?.(); return refuses && duringHome ? refusal('resource_changed') : { resourceId: 'share', revision: 1 }; } });

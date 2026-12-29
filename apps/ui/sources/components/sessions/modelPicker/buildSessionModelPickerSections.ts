@@ -494,10 +494,10 @@ export function buildSessionModelPickerSections(input: Readonly<{
             ?? retainedProviderSelection?.descriptor.name
             ?? teamModel?.descriptor.name
             ?? selectedValue.modelId;
-        const teamName = teamResource
+        const teamName = teamResource?.teamId != null
             ? input.teamNameById?.[teamResource.teamId] ?? t('teams.title')
             : null;
-        const homeName = teamResource ? input.homeNameByTeamId?.[teamResource.teamId] : null;
+        const homeName = teamResource?.teamId != null ? input.homeNameByTeamId?.[teamResource.teamId] : null;
         const sharer = teamResource ? resourceSharerLabel(teamResource) : null;
         const teamDelivery = isTeamCredentialProviderModelPickerValue(selectedValue) && selectedValue.deliveryMode !== 'brokered'
             ? teamCredentialDeliveryLabel(selectedValue.deliveryMode)

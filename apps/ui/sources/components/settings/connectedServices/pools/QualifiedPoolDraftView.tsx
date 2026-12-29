@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
-import type { TeamCredentialResourceRefV1 } from '@happier-dev/protocol/teams/credentials/resourceRefV1';
+import type { QualifiedConnectedAccountPoolCredentialRef } from '@/sync/domains/connectedServices/qualifiedConnectedAccountUiSource';
 
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
@@ -30,7 +30,7 @@ export type QualifiedPoolDraftAccount = Readonly<{
 }>;
 
 export type QualifiedPoolSharedCandidate = Readonly<{
-    teamCredential: TeamCredentialResourceRefV1;
+    teamCredential: QualifiedConnectedAccountPoolCredentialRef;
     title: string;
     subtitle?: string;
     eligible: boolean;
@@ -39,7 +39,7 @@ export type QualifiedPoolSharedCandidate = Readonly<{
 export type QualifiedPoolDraftSubmission = Readonly<{
     displayName: string;
     accountIds: readonly string[];
-    teamCredentials?: readonly TeamCredentialResourceRefV1[];
+    teamCredentials?: readonly QualifiedConnectedAccountPoolCredentialRef[];
 }>;
 
 /**

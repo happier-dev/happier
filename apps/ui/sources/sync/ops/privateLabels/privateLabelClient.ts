@@ -165,7 +165,7 @@ export function createPrivateLabelClientForAccountContext(context: PrivateLabelA
                     const prepared = await sealSavedSecretResourceRecipientEnvelopesV1({
                         recipients: census.recipients, purpose: 'private-label', homeId: context.homeId, freshKey: true,
                         actor: { accountId: context.accountId, readXWingPublicKey: async () => context.readXWingPublicKey?.(input.signal) },
-                        admits: admitPrivateLabelRecipientsV1(input.owner),
+                        admits: admitPrivateLabelRecipientsV1(input.owner, context.accountId),
                         resourceDataKey: dataKey,
                         randomBytes: getRandomBytes,
                     });
@@ -262,7 +262,7 @@ export function createPrivateLabelClientForAccountContext(context: PrivateLabelA
         }
     }
 
-    return { seal, sealWithRefusal, sealMany, open, rewrap };
+    return { requestRecipientCensus, seal, sealWithRefusal, sealMany, open, rewrap };
 }
 
 /**

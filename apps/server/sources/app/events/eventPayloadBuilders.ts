@@ -724,8 +724,8 @@ export function buildUsageEphemeral(
     };
 }
 
-export function buildTeamCredentialUsageChangedEphemeral(resourceId: string, teamId: string): EphemeralPayload {
-    return { type: 'team-credential-usage-changed', resourceId, teamId };
+export function buildTeamCredentialUsageChangedEphemeral(resourceId: string, teamId: string | null): EphemeralPayload {
+    return { type: 'team-credential-usage-changed', resourceId, ...(teamId === null ? {} : { teamId }) };
 }
 
 export function buildMachineStatusEphemeral(machineId: string, online: boolean): EphemeralPayload {

@@ -1,12 +1,11 @@
 import { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID, type BuiltInLegacyConnectedAccountOperation } from '@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility';
 import { type ConnectedServiceAuthGroupMemberStateV1, type ConnectedServiceAuthGroupPolicyPatchV2, type ConnectedServiceAuthGroupPolicyV2 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { CONNECTED_SERVICE_POOL_MEMBER_PRIORITY_STEP, type ConnectedServiceConfigurationActionIdV1 } from '@happier-dev/protocol/connect/configurationActionsV1';
-import { QualifiedConnectedAccountGroupResponseV4Schema, sameQualifiedConnectedAccountGroupRef, type QualifiedConnectedAccountGroupV4, type QualifiedConnectedAccountGroupMemberSelectorV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { QualifiedConnectedAccountGroupResponseV4Schema, sameQualifiedConnectedAccountGroupRef, type QualifiedConnectedAccountGroupV4, type QualifiedConnectedAccountGroupMemberV4, type QualifiedConnectedAccountGroupMemberSelectorV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type { UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import type { TeamCredentialResourceRefV1 } from '@happier-dev/protocol/teams/credentials/resourceRefV1';
 
 export type QualifiedConnectedAccountUiSource = Readonly<{ protocol: 'v4' }>;
 
@@ -40,15 +39,18 @@ export type QualifiedConnectedAccountUiGroupRevision = Readonly<{
     runtimeStateRevision: number;
 }>;
 
+export type QualifiedConnectedAccountPoolCredentialRef =
+    Extract<QualifiedConnectedAccountGroupMemberV4, { teamCredential: unknown }>['teamCredential'];
+
 export type QualifiedConnectedAccountUiGroupMember = Readonly<{
     priority: number;
     enabled: boolean;
     state: ConnectedServiceAuthGroupMemberStateV1;
-} & ({ ref: QualifiedConnectedAccountRef } | { teamCredential: TeamCredentialResourceRefV1; memberKey: string })>;
+} & ({ ref: QualifiedConnectedAccountRef } | { teamCredential: QualifiedConnectedAccountPoolCredentialRef; memberKey: string })>;
 
 export type QualifiedConnectedAccountUiPoolMemberAdd =
     | Readonly<{ account: QualifiedConnectedAccountRef }>
-    | Readonly<{ teamCredential: TeamCredentialResourceRefV1 }>;
+    | Readonly<{ teamCredential: QualifiedConnectedAccountPoolCredentialRef }>;
 
 export type QualifiedConnectedAccountUiPoolMemberTarget =
     | Readonly<{ account: QualifiedConnectedAccountRef }>

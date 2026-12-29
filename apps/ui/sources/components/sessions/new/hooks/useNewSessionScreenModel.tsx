@@ -8,7 +8,9 @@ import { Text } from '@/components/ui/text/Text';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { resolveSessionOwnerContentForWrite } from '@/sync/encryption/sessionDisplayCrypto';
 import { getConnectedAccountFavoriteModels, getV1FavoriteModelRefs } from '@/sync/domains/models/favoriteModelSelections';
+import { resourceSharerLabel } from '@/sync/domains/teams/teamCredentialSharerPresentation';
 import { presentMachineAddSheet } from '@/components/machines/add/presentMachineAddSheet';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { resolveSessionSpawnIsolationWorkKind } from '@happier-dev/protocol/actions/executor/sessionSpawn';
 import { useMachineFavorites } from '@/sync/store/settingsWriters';
 import { useModelCatalogMachineId } from '@/components/sessions/modelPicker/useModelCatalogMachineId';
@@ -1838,9 +1840,13 @@ export function useNewSessionScreenModel(input?: Readonly<{
         enabled: backgroundDetailsReady && credentialResourcesEnabled,
         agentTargetKey: selectedBackendTargetKey,
     });
-    const teamCredentialPresentation = React.useMemo(() => targetServerId ? {
+    const teamCredentialPresentation = React.useMemo<ActionExecutorContext['teamCredentialPresentation']>(() => targetServerId ? {
         serverId: targetServerId,
-        sources: teamCredentialCatalog.resources.flatMap(resource => {
+        sources: teamCredentialCatalog.resources.flatMap<NonNullable<ActionExecutorContext['teamCredentialPresentation']>['sources'][number]>(resource => {
+            if (resource.teamId === null) {
+                return resource.sourceOwnerDisplayName ? [{ teamId: null, resourceId: resource.id,
+                    teamName: resource.sourceOwnerDisplayName, accountName: '' }] : [];
+            }
             const teamName = teamCredentialCatalog.teamNameById[resource.teamId];
             return teamName ? [{ teamId: resource.teamId, resourceId: resource.id,
                 teamName, accountName: teamCredentialCatalog.displayNames[resource.id] ?? t('common.unavailable') }] : [];
@@ -2522,7 +2528,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         };
     }, [cliAvailabilityProbePhase, refreshCliAvailability, selectedMachineId]);
     const applyTeamCredentialPolicy = React.useCallback((resource: TeamCredentialResourceCatalogEntryV1) => {
-        if (resource.sessionUsePolicy === 'personal_allowed') return;
+        if (resource.teamId === null || resource.sessionUsePolicy === 'personal_allowed') return;
         accessDraftState.applyTeamCredentialPolicy(
             resource.teamId,
             resource.sessionUsePolicy === 'team_visibility_required',
@@ -2560,7 +2566,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
         providerSourcesPending: selectedRouteProjection.status === 'pending',
         providerSettings: providerSettingsForProfileIntent,
         providerProjection: currentProjectionInputs?.pluginProjectionV2,
-        modelRouteTeamSources: teamCredentialCatalog.resources.map(resource => ({ teamId: resource.teamId, resourceId: resource.id, displayName: teamCredentialCatalog.displayNames[resource.id] ?? t('common.unavailable') })),
+        modelRouteTeamSources: teamCredentialCatalog.resources.map(resource => ({
+            teamId: resource.teamId, resourceId: resource.id, displayName: teamCredentialCatalog.displayNames[resource.id] ?? t('common.unavailable'),
+            sharerLabel: resource.teamId === null ? resourceSharerLabel(resource) : null,
+        })),
         staticAgentId,
         runtimeCarrierAgentId: selectedRuntimeCarrierAgentId,
         selectedMachineId,

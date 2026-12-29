@@ -19950,8 +19950,8 @@ const shareSheetTranslations = { ja: {
             title: '使える人',
             levels: { canUse: "使用を許可", giveValue: "値を渡す" },
             help: { use: 'エージェントは、これを保持しているマシン経由で使います。値は渡りません', value: '値のコピーもできます。アクセスを削除してもコピーは消えません' },
-            description: "チームを追加します。自分が管理しているチームなら、メンバーのエージェントはすぐに使えます。それ以外のチームでは、使える人をチーム管理者が選びます。",
-            searchPlaceholder: 'チームを追加',
+            description: "友達またはチームを選びます。自分が管理しているチームなら、メンバーのエージェントはすぐに使えます。それ以外のチームでは、使える人をチーム管理者が選びます。",
+            searchPlaceholder: "友達またはチームを追加",
             reasons: { choosePlacement: "利用を通すマシンを選んでください。", adminChooses: "チーム内で使える人はチーム管理者が選びます。", alreadyShared: "このチームとはすでに共有しています。", openShared: "開く", sourceUnavailable: "このチームは現在この認証情報を受け取れません。" },
         },
         folders: {

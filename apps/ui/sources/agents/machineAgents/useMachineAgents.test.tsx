@@ -1213,8 +1213,9 @@ describe('machine inventory lifecycle boundary', () => {
             });
             await vi.waitFor(() => { for (const row of rows()) expect(row).toMatchObject({ state: 'needsSignIn',
                 signIn: { status: 'signedOut', connectedAccountFailure: { code: 'connected_service_credential_reconnect_required', profileId: 'work' } } }); });
+            const teamId = 'team-one';
             const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
-                id: 'shared-codex', teamId: 'team-one', displayName: teamCredentialDisplayNameFixture('Shared account'), resourceRevision: 1,
+                id: 'shared-codex', teamId, displayName: teamCredentialDisplayNameFixture('Shared account'), resourceRevision: 1,
                 readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
                 directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
                 connectedServiceSelections: [{ source: 'team_resource', resourceId: 'shared-codex', deliveryMode: 'brokered' }],
@@ -1228,7 +1229,7 @@ describe('machine inventory lifecycle boundary', () => {
                 });
                 if (path === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) {
                     const { teamIds } = TeamCredentialResourceDiscoverInputV1Schema.parse(JSON.parse(String(init?.body)));
-                    return Response.json({ resources: teamIds.includes(resource.teamId) ? [resource] : [], nextCursor: null, failures: [] });
+                    return Response.json({ resources: teamIds.includes(teamId) ? [resource] : [], nextCursor: null, failures: [] });
                 }
                 return null;
             });

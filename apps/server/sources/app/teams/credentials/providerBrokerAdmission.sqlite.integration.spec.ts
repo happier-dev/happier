@@ -318,6 +318,7 @@ async function createBrokerFixture(
             sessionId: string,
             resource: FixtureResource,
             authentication: OpenInput['authentication'],
+            scopeTeamId: string | null = team.id,
         ) => {
             await expect(inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, {
                 sessionId,
@@ -328,7 +329,7 @@ async function createBrokerFixture(
                     resourceId: resource.id,
                     expectedResourceRevision: resource.revision,
                     deliveryMode: 'brokered',
-                    teamId: team.id,
+                    teamId: scopeTeamId,
                 }],
                 authentication,
             }))).resolves.toEqual({ ok: true });
@@ -388,6 +389,7 @@ async function createBrokerFixture(
             modelId?: string;
             sourceMemberKey?: string;
             brokerAccountId?: string;
+            observedAt?: Date;
             resolveExecutionRunCurrentness?: OpenInput['resolveExecutionRunCurrentness'];
         }>) => await admitTeamCredentialProviderBrokerRequest({
             authenticatedBrokerAccountId: input.brokerAccountId ?? custodian.id,
@@ -404,7 +406,7 @@ async function createBrokerFixture(
                     reasoningEffort: null,
                 },
             },
-            observedAt: new Date(Date.UTC(2026, 8, 23, 10, 0, 0, requestSequence += 1)),
+            observedAt: input.observedAt ?? new Date(Date.UTC(2026, 8, 23, 10, 0, 0, requestSequence += 1)),
             verifyAuthority: candidate => candidate.payload.grantId === input.authority.payload.grantId,
             ...(input.resolveExecutionRunCurrentness
                 ? { resolveExecutionRunCurrentness: input.resolveExecutionRunCurrentness }
@@ -857,6 +859,63 @@ describe('Team credential Provider broker admission', () => {
             expect(stored).toMatchObject({ payloadMode: 'sealed_account_scoped_v1', snapshot: null });
             expect(JSON.stringify(stored)).not.toContain(String(sentinel));
         }
+    });
+
+    it.each(['resource', 'team_member'] as const)('opens a brokered Account grant on the exact recipient Session and enforces a %s limit and withdrawal', async (subjectKind) => {
+        const fixture = await createBrokerFixture('account-grant');
+        const teamResource = await fixture.createResource('account-grant-source');
+        const session = await fixture.createSession();
+        const resource = await db.teamCredentialResource.create({ data: {
+            custodianAccountId: fixture.custodian.id,
+            displayName: 'Account grant',
+            enabled: true,
+            disclosureCeiling: 'brokered_only',
+            sessionUsePolicy: 'personal_allowed',
+            sourceBindingJson: teamResource.sourceBindingJson,
+            brokerMachineId: fixture.broker.id,
+        } });
+        await db.teamCredentialAccountGrant.create({ data: {
+            resourceId: resource.id, accountId: fixture.requester.id, deliveryMode: 'brokered',
+        } });
+        await db.teamMembership.deleteMany({ where: { teamId: fixture.team.id } });
+
+        const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const otherSession = await db.session.create({ data: { accountId: other.id, tag: other.id, metadata: '{}' } });
+        await expect(inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, {
+            sessionId: otherSession.id, accountId: other.id, authentication: TEST_AUTHENTICATION,
+            intents: [{ v: 1, slot: { kind: 'provider_model' }, resourceId: resource.id,
+                expectedResourceRevision: resource.revision, deliveryMode: 'brokered', teamId: null }],
+        }))).resolves.toEqual({ ok: false, reason: 'access_removed' });
+        await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION, null);
+        const opened = await fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION });
+        if (!opened.ok) throw new Error(opened.reasonCode);
+        expect(opened.authority.payload).toMatchObject({
+            teamId: null, target: { custodianAccountId: fixture.custodian.id, machineId: fixture.broker.id },
+        });
+        await expect(inTx(tx => upsertTeamCredentialUsageLimitInTx(tx, {
+            actorAccountId: fixture.custodian.id,
+            body: { resourceId: resource.id, expectedRevision: resource.revision, limit: {
+                subjectKind, subjectId: subjectKind === 'team_member' ? fixture.requester.id : '',
+                period: 'day', metric: 'inference_requests', maximum: '1', enabled: true,
+            } },
+            authentication: { authenticationAuthority: 'present_user', authenticationEvidence: [] },
+        }))).resolves.toMatchObject({ ok: true });
+        const observedAt = new Date();
+        await expect(fixture.admit({ resource, authority: opened.authority, requestId: 'live', generation: true, observedAt }))
+            .resolves.toMatchObject({ ok: true });
+        await expect(fixture.admit({ resource, authority: opened.authority, requestId: 'limited', generation: true, observedAt }))
+            .resolves.toMatchObject({ ok: false, reasonCode: 'team_credential_usage_limit',
+                usageLimit: { metric: 'inference_requests', remaining: '0' } });
+
+        await expect(inTx(tx => setTeamCredentialAudienceInTx(tx, {
+            actorAccountId: fixture.custodian.id,
+            input: { resourceId: resource.id, expectedRevision: resource.revision,
+                allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [], accountGrants: [] },
+            authentication: { authenticationAuthority: 'present_user', authenticationEvidence: [] },
+        }))).resolves.toMatchObject({ ok: true });
+        const withdrawn = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } });
+        await expect(fixture.admit({ resource: withdrawn, authority: opened.authority, requestId: 'withdrawn', generation: true }))
+            .resolves.toEqual({ ok: false, reasonCode: 'operation_not_current' });
     });
 
     it('admits first and second Pi broker generations before turn publication and still refuses withdrawal', async () => {

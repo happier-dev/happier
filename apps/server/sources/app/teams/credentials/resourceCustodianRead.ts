@@ -9,6 +9,7 @@ export async function readTeamCredentialCustodianResourcePageInTx(tx: Tx, input:
     authentication: TeamOperationAuthenticationContext;
     cursor?: string;
     limit?: number;
+    includeAccountShares?: true;
     projection?: 'sources';
 }>) {
     const result = await readTeamCredentialSourceResourceAdministrationInTx(tx, { ...input, scope: 'custodian' });

@@ -14,10 +14,10 @@ import { teamCredentialDisplayNameBinding } from '@/sync/ops/teams/teamCredentia
 
 export type TeamCredentialOfferInput = Readonly<{
     scope: ServerAccountScope;
-    address: TeamAddress;
+    address: TeamAddress | null;
     /** The caller's retry identity: a repeated offer with identical content returns the same resource. */
     resourceId: string;
-    /** The plain name; it is sealed to the Team before it leaves this device. */
+    /** The name is sealed to the selected audience before it leaves this device. */
     name: string;
     confirmedByPresentUser?: true;
     /** The Pool's accounts as the person saw them, and whether people without encryption get a readable copy. */
@@ -31,13 +31,15 @@ export type TeamCredentialOfferOutcome =
     | Readonly<{ kind: 'name_unsealed' }>;
 
 /**
- * The one write that offers a credential to a Team, shared by the Team's own "Share a credential"
- * page and the credential's Share sheet: the name is sealed to the Team, then `teams.credentials.create`
- * runs once. A pending approval still throws to the caller, which owns where that approval is shown.
+ * Seals the credential name to its audience, then submits the existing create Action.
+ * The caller owns where any pending approval is shown.
  */
 export async function submitTeamCredentialOffer(input: TeamCredentialOfferInput): Promise<TeamCredentialOfferOutcome> {
     const displayName = await createPrivateLabelClient(input.scope).sealWithRefusal({
-        owner: { kind: 'team', teamId: input.address.teamId },
+        owner: input.address ? { kind: 'team', teamId: input.address.teamId } : {
+            kind: 'account_audience', resourceId: input.resourceId,
+            accountIds: (input.accountGrants ?? []).map(({ accountId }) => accountId),
+        },
         binding: teamCredentialDisplayNameBinding(input.resourceId),
         value: input.name.trim(),
     });
@@ -59,6 +61,7 @@ export async function submitTeamCredentialOffer(input: TeamCredentialOfferInput)
         allMembersAllowedRoutes: input.allMembersAllowedRoutes,
         groupGrants: input.groupGrants,
         memberGrants: input.memberGrants,
+        ...(input.accountGrants ? { accountGrants: input.accountGrants } : {}),
         usageLimits: input.usageLimits,
         ...(input.share ? { share: input.share } : {}),
         ...(input.handlers ? { handlers: input.handlers } : {}),

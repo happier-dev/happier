@@ -43,6 +43,7 @@ import { describePoolNextMove, getPoolStrategyPresentation, resolveRecoveryModeL
 import {
     poolMemberSelector,
     poolMemberTarget,
+    type QualifiedConnectedAccountPoolCredentialRef,
     type QualifiedConnectedAccountUiGroup,
     type QualifiedConnectedAccountUiGroupMember,
 } from '@/sync/domains/connectedServices/qualifiedConnectedAccountUiSource';
@@ -85,7 +86,6 @@ import type { usePoolGatewayChoices } from './usePoolGatewayChoices';
 import { CredentialShareButton, useCredentialShareAction } from '@/components/sharing/credentials/CredentialShareSheet';
 import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import type { TeamCredentialSourceHint } from '@/components/settings/teams/teamsRoutes';
-import type { TeamCredentialResourceRefV1 } from '@happier-dev/protocol/teams/credentials/resourceRefV1';
 import type { QualifiedPoolSharedCandidate } from './QualifiedPoolDraftView';
 import { PoolGatewaySection, type PoolGatewaySectionProps } from './PoolGatewaySection';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
@@ -166,7 +166,7 @@ export type QualifiedPoolDetailViewProps = Readonly<{
     onOpenGateway?: PoolGatewaySectionProps['onOpenGateway'];
     onOpenAccount?: (account: QualifiedConnectedAccountRef) => void;
     sharedCandidates?: readonly QualifiedPoolSharedCandidate[];
-    onOpenSharedAccount?: (teamCredential: TeamCredentialResourceRefV1) => void;
+    onOpenSharedAccount?: (teamCredential: QualifiedConnectedAccountPoolCredentialRef) => void;
     /** Latest failure reported by the mutation owner; a rejected change must not fail silently. */
     error?: string | null;
     /** Where this pool is shared from: the Share action opens the one credential share sheet. */

@@ -73,6 +73,7 @@ model Account {
     teamCredentialActivityEvents TeamCredentialActivityEvent[] @relation("CredentialActivityActor")
     ownedCredentialActivityEvents TeamCredentialActivityEvent[] @relation("CredentialActivityOwner")
     custodiedTeamCredentialResources TeamCredentialResource[]
+    teamCredentialAccountGrants TeamCredentialAccountGrant[]
     ownedSavedSecretResources SavedSecretResource[] @relation("SavedSecretResourceOwner")
     savedSecretAccountGrants SavedSecretAccountGrant[] @relation("SavedSecretAccountGrantRecipient")
     savedSecretAccountGrantCreations SavedSecretAccountGrant[] @relation("SavedSecretAccountGrantCreator")
@@ -807,7 +808,7 @@ model TeamGroup {
 // Provider Connections are non-relational and revalidated by id/fingerprint/slot.
 model TeamCredentialResource {
     id                     String   @id @default(cuid())
-    teamId                 String
+    teamId                 String?
     custodianAccountId     String
     displayName            String
     enabled                Boolean  @default(true)
@@ -825,12 +826,13 @@ model TeamCredentialResource {
     createdAt              DateTime @default(now())
     updatedAt              DateTime @updatedAt
 
-    team             Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+    team             Team?    @relation(fields: [teamId], references: [id], onDelete: Cascade)
     custodianAccount Account  @relation(fields: [custodianAccountId], references: [id], onDelete: Cascade)
     brokerMachine    Machine? @relation(fields: [brokerMachineId], references: [id], onDelete: SetNull)
     brokerPool       MachinePool? @relation(fields: [brokerPoolId], references: [id], onDelete: SetNull)
     groupGrants      TeamCredentialGroupGrant[]
     memberGrants     TeamCredentialMemberGrant[]
+    accountGrants    TeamCredentialAccountGrant[]
     sessionBindings  SessionTeamCredentialBinding[]
     externalApiKeys  TeamCredentialExternalApiKey[]
     usageLimits      TeamCredentialUsageLimit[]
@@ -944,6 +946,18 @@ model TeamCredentialMemberGrant {
 
     @@id([resourceId, teamMembershipId])
     @@index([teamMembershipId, resourceId])
+}
+
+model TeamCredentialAccountGrant {
+    resourceId   String
+    accountId    String
+    deliveryMode String
+
+    resource TeamCredentialResource @relation(fields: [resourceId], references: [id], onDelete: Cascade)
+    account  Account                @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+    @@id([resourceId, accountId])
+    @@index([accountId, resourceId])
 }
 
 // Accepted durable Session selection intent; only the canonical configuration transaction writes it.

@@ -100,7 +100,7 @@ export function useExecutionRunTeamCredentialModel(params: Readonly<{
             isCurrent: isStillOffered,
         });
         if (!admitted) return;
-        const teamVisible = admitted.consequence.visibilityRequirement === 'team_visibility_required';
+        const teamId = admitted.consequence.visibilityRequirement === 'team_visibility_required' ? selection.teamId : null;
         onSelectionChange?.();
         setActionInput((previous) => {
             const { sessionConfigOptionOverrides: _previousModelOptions, ...kept } = previous;
@@ -108,19 +108,19 @@ export function useExecutionRunTeamCredentialModel(params: Readonly<{
                 ...kept,
                 teamCredentialModel: selection,
                 modelId: selection.modelId,
-                ...(teamVisible && sessionId
+                ...(teamId !== null && sessionId
                     ? {
                         teamCredentialSessionBindingConsent: {
                             v: 1,
                             sessionId,
-                            teamId: selection.teamId,
+                            teamId,
                             resourceId: selection.resourceId,
                             expectedResourceRevision: selection.expectedResourceRevision,
                         },
                     }
                     : {}),
             };
-            if (!teamVisible || !sessionId) delete next.teamCredentialSessionBindingConsent;
+            if (teamId === null || !sessionId) delete next.teamCredentialSessionBindingConsent;
             delete next.modelSelection;
             return next;
         });

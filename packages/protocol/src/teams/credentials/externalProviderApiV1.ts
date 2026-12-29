@@ -124,7 +124,7 @@ export const TeamCredentialResourceTestApplicationRequestV1Schema = lazyZodSchem
   v: z.literal(1),
   kind: z.literal('resource_test'),
   requestId: ExternalProviderIdentityV1Schema,
-  teamId: ExternalProviderIdentityV1Schema,
+  teamId: z.nullable(ExternalProviderIdentityV1Schema),
   resourceId: ExternalProviderIdentityV1Schema,
   route: z.enum(TeamCredentialExternalProviderRouteV1Schema.options.filter((value): value is Exclude<(typeof TeamCredentialExternalProviderRouteV1Schema.options)[number], 'models'> => !(['models'] as readonly string[]).includes(value))),
   method: z.literal('POST'),

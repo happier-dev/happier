@@ -6,7 +6,7 @@ import { TeamCredentialSourceCandidateListInputV1Schema, TeamCredentialSourceCan
 import { readTeamCredentialActionDeclaration } from './actionDeclarationAdmission';
 import { RunnerBrokerReadinessRequestV1Schema } from '@happier-dev/protocol/ephemeralRunner/brokerReadinessRequestV1';
 import { RunnerBrokerReadinessResponseV1Schema } from '@happier-dev/protocol/teams/credentials/readinessV1';
-import { TeamCredentialDirectMaterialRouteParamsV1Schema, TeamCredentialDirectMaterialReadQueryV1Schema, TeamCredentialDirectMaterialMineResponseV1Schema, TeamCredentialDirectMaterialOpenRequestV1Schema, TeamCredentialDirectMaterialPreparationResponseV1Schema, TeamCredentialDirectMaterialUpsertRequestV1Schema, TeamCredentialDirectMaterialUpsertResponseV1Schema, TeamCredentialDirectMaterialWithdrawRequestV1Schema, TeamCredentialDirectMaterialWithdrawResponseV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import { ACCOUNT_CREDENTIAL_DIRECT_MATERIAL_HTTP_PATH_V1, TEAM_CREDENTIAL_DIRECT_MATERIAL_HTTP_PATH_V1, AccountCredentialDirectMaterialRouteParamsV1Schema, TeamCredentialDirectMaterialRouteParamsV1Schema, TeamCredentialDirectMaterialReadQueryV1Schema, TeamCredentialDirectMaterialMineResponseV1Schema, TeamCredentialDirectMaterialOpenRequestV1Schema, TeamCredentialDirectMaterialPreparationResponseV1Schema, TeamCredentialDirectMaterialUpsertRequestV1Schema, TeamCredentialDirectMaterialUpsertResponseV1Schema, TeamCredentialDirectMaterialWithdrawRequestV1Schema, TeamCredentialDirectMaterialWithdrawResponseV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { TeamCredentialNativeBindingReadRequestV1Schema, TeamCredentialNativeBindingReadResponseV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { readManagedNativeCredentialBindingForGuestInTx } from '@/app/machines/managed/credentialDeliveryAdmission';
 import { TeamCredentialDirectMaterialCensusOutputV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialCensusV1';
@@ -425,17 +425,28 @@ export function registerTeamCredentialResourceRoutes(
         resolveServerIdentityId: () => getOrCreateServerIdentityId(env),
         createNonce: () => crypto.randomUUID(),
     });
-    const directMaterialPath = "/v2/teams/:teamId/credential-resources/:resourceId/direct-material";
-    routes.delete(directMaterialPath, {
+    const directMaterialRoutes = [
+        [TEAM_CREDENTIAL_DIRECT_MATERIAL_HTTP_PATH_V1, TeamCredentialDirectMaterialRouteParamsV1Schema],
+        [ACCOUNT_CREDENTIAL_DIRECT_MATERIAL_HTTP_PATH_V1, AccountCredentialDirectMaterialRouteParamsV1Schema],
+    ] as const;
+    function parseDirectMaterialParams(schema: typeof directMaterialRoutes[number][1], input: unknown) {
+        const params = schema.safeParse(input);
+        if (!params.success) return params;
+        return { success: true as const, data: {
+            resourceId: params.data.resourceId,
+            teamId: 'teamId' in params.data ? params.data.teamId : null,
+        } };
+    }
+    for (const [directMaterialPath, directMaterialParamsSchema] of directMaterialRoutes) routes.delete(directMaterialPath, {
         preHandler: app.authenticate,
         attachValidation: true,
         schema: {
-            params: TeamCredentialDirectMaterialRouteParamsV1Schema,
+            params: directMaterialParamsSchema,
             body: TeamCredentialDirectMaterialWithdrawRequestV1Schema,
             response: { 200: TeamCredentialDirectMaterialWithdrawResponseV1Schema, ...errors },
         },
     }, async (request, reply) => {
-        const params = TeamCredentialDirectMaterialRouteParamsV1Schema.safeParse(request.params);
+        const params = parseDirectMaterialParams(directMaterialParamsSchema, request.params);
         const body = TeamCredentialDirectMaterialWithdrawRequestV1Schema.safeParse(request.body);
         if (request.validationError || !params.success || !body.success) return fail(reply, 'invalid_resource_input');
         const result = await inTx(async tx => {
@@ -443,18 +454,22 @@ export function registerTeamCredentialResourceRoutes(
                 ...params.data, ...body.data, actorAccountId: request.userId,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
             });
-            if (withdrawn.ok && withdrawn.changed) await publishTeamCredentialMaterialChangedInTx(tx, { teamId: params.data.teamId });
+            if (withdrawn.ok && withdrawn.changed) {
+                await publishTeamCredentialMaterialChangedInTx(tx, params.data.teamId === null
+                    ? { teamId: null, custodianAccountId: request.userId, recipientAccountIds: withdrawn.accountRecipientIds }
+                    : { teamId: params.data.teamId });
+            }
             return withdrawn;
         }, { transactionClass: "teams.credentials.direct-material.withdraw", isolationLevel: "ReadCommitted" /* Exclusive complete Account admission precedes withdrawal's Team/resource and source-version checks. */ });
         if (!result.ok) return fail(reply, result.reason === 'source_changed' || result.reason === 'resource_changed'
             ? 'source_replaced_or_missing' : result.reason);
         return reply.send(TeamCredentialDirectMaterialWithdrawResponseV1Schema.parse({ status: 'withdrawn' }));
     });
-    routes.get(directMaterialPath, {
+    for (const [directMaterialPath, directMaterialParamsSchema] of directMaterialRoutes) routes.get(directMaterialPath, {
         preHandler: app.authenticate,
         attachValidation: true,
         schema: {
-            params: TeamCredentialDirectMaterialRouteParamsV1Schema,
+            params: directMaterialParamsSchema,
             querystring: TeamCredentialDirectMaterialReadQueryV1Schema,
             response: {
                 200: z.union([
@@ -466,7 +481,7 @@ export function registerTeamCredentialResourceRoutes(
             },
         },
     }, async (request, reply) => {
-        const params = TeamCredentialDirectMaterialRouteParamsV1Schema.safeParse(request.params);
+        const params = parseDirectMaterialParams(directMaterialParamsSchema, request.params);
         const query = TeamCredentialDirectMaterialReadQueryV1Schema.safeParse(request.query);
         if (request.validationError || !params.success || !query.success) return fail(reply, "invalid_resource_input");
         const queryData = query.data;
@@ -525,20 +540,20 @@ export function registerTeamCredentialResourceRoutes(
         }));
     });
 
-    routes.post(directMaterialPath, {
+    for (const [directMaterialPath, directMaterialParamsSchema] of directMaterialRoutes) routes.post(directMaterialPath, {
         preHandler: app.authenticate,
         attachValidation: true,
         schema: {
-            params: TeamCredentialDirectMaterialRouteParamsV1Schema,
+            params: directMaterialParamsSchema,
             body: z.union([TeamCredentialDirectMaterialOpenRequestV1Schema, TeamCredentialNativeBindingReadRequestV1Schema]),
             response: { 200: z.union([TeamCredentialDirectMaterialMineResponseV1Schema, TeamCredentialNativeBindingReadResponseV1Schema]), ...errors },
         },
     }, async (request, reply) => {
-        const params = TeamCredentialDirectMaterialRouteParamsV1Schema.safeParse(request.params);
+        const params = parseDirectMaterialParams(directMaterialParamsSchema, request.params);
         const native = TeamCredentialNativeBindingReadRequestV1Schema.safeParse(request.body);
         if (native.success) {
             if (request.validationError || !params.success || native.data.resourceId !== params.data.resourceId
-                || native.data.teamId !== params.data.teamId) return fail(reply, 'invalid_resource_input');
+                || params.data.teamId === null || native.data.teamId !== params.data.teamId) return fail(reply, 'invalid_resource_input');
             const homeId = await getOrCreateServerIdentityId(env);
             const result = await inTx(tx => readManagedNativeCredentialBindingForGuestInTx(tx, {
                 actorAccountId: request.userId, homeId, request: native.data,
@@ -664,16 +679,16 @@ export function registerTeamCredentialResourceRoutes(
         }));
     });
 
-    routes.put(directMaterialPath, {
+    for (const [directMaterialPath, directMaterialParamsSchema] of directMaterialRoutes) routes.put(directMaterialPath, {
         preHandler: app.authenticate,
         attachValidation: true,
         schema: {
-            params: TeamCredentialDirectMaterialRouteParamsV1Schema,
+            params: directMaterialParamsSchema,
             body: TeamCredentialDirectMaterialUpsertRequestV1Schema,
             response: { 200: TeamCredentialDirectMaterialUpsertResponseV1Schema, ...errors },
         },
     }, async (request, reply) => {
-        const params = TeamCredentialDirectMaterialRouteParamsV1Schema.safeParse(request.params);
+        const params = parseDirectMaterialParams(directMaterialParamsSchema, request.params);
         const body = TeamCredentialDirectMaterialUpsertRequestV1Schema.safeParse(request.body);
         if (request.validationError || !params.success || !body.success) return fail(reply, "invalid_resource_input");
         const results = await inTx(async tx => {
@@ -709,7 +724,9 @@ export function registerTeamCredentialResourceRoutes(
             // Only changed material is news to its readers. It does not change
             // source authority and must not start another source census.
             if (batch.changedAnyTuple) {
-                await publishTeamCredentialMaterialChangedInTx(tx, { teamId: params.data.teamId });
+                await publishTeamCredentialMaterialChangedInTx(tx, params.data.teamId === null
+                    ? { teamId: null, custodianAccountId: request.userId, recipientAccountIds: batch.accountRecipientIds ?? [] }
+                    : { teamId: params.data.teamId });
             }
             return { ok: true as const, results: itemResults };
         }, { transactionClass: "teams.credentials.direct-material.upsert", isolationLevel: "ReadCommitted" /* Complete batch Account admission precedes the Team guard and fresh tuple currentness checks. */ });
@@ -770,6 +787,7 @@ export function registerTeamCredentialResourceRoutes(
             if ('scope' in selection) {
                 const custodian = await readTeamCredentialCustodianResourcePageInTx(tx, {
                     actorAccountId: request.userId, authentication, cursor: selection.cursor, limit: selection.limit, projection: selection.projection,
+                    includeAccountShares: selection.includeAccountShares,
                 });
                 return { custodian, result: custodian };
             }
@@ -871,6 +889,7 @@ export function registerTeamCredentialResourceRoutes(
         const sourceRows = await inReadSnapshot(tx => readTeamCredentialSourceResourceAdministrationInTx(tx, {
             actorAccountId: request.userId,
             source: body.data.source,
+            includeAccountShares: body.data.includeAccountShares,
             ...(body.data.cursor ? { cursor: body.data.cursor } : {}),
             limit: body.data.limit,
             authentication: readTeamOperationAuthenticationFromRequest(request),
@@ -884,22 +903,27 @@ export function registerTeamCredentialResourceRoutes(
         );
         const rowsById = new Map(sourceRows.page.resources.map(row => [row.id, row] as const));
         return reply.send(TeamCredentialSourceResourceListOutputV1Schema.parse({
-            resources: enriched.map(resource => ({
-                id: resource.id,
-                team: rowsById.get(resource.id)?.team ?? null,
-                displayName: resource.displayName,
-                enabled: resource.enabled,
-                revision: resource.revision,
-                deliveryPolicy: resource.deliveryPolicy,
-                ...(resource.directExportFailure ? { directExportFailure: resource.directExportFailure } : {}),
-                brokerPlacement: resource.brokerPlacement,
-                brokerPresentation: resource.brokerPresentation,
-                readiness: resource.readiness,
-                recoveryAction: resource.recoveryAction,
-                capabilities: rowsById.get(resource.id)?.capabilities ?? resource.capabilities,
-                createdAt: resource.createdAt,
-                updatedAt: resource.updatedAt,
-            })),
+            resources: enriched.map(resource => {
+                const row = rowsById.get(resource.id);
+                return {
+                    id: resource.id,
+                    team: row?.team ?? null,
+                    ...(resource.accountGrants === undefined ? {} : { accountGrants: resource.accountGrants }),
+                    ...(row?.accountGrantProfiles === undefined ? {} : { accountGrantProfiles: row.accountGrantProfiles }),
+                    displayName: resource.displayName,
+                    enabled: resource.enabled,
+                    revision: resource.revision,
+                    deliveryPolicy: resource.deliveryPolicy,
+                    ...(resource.directExportFailure ? { directExportFailure: resource.directExportFailure } : {}),
+                    brokerPlacement: resource.brokerPlacement,
+                    brokerPresentation: resource.brokerPresentation,
+                    readiness: resource.readiness,
+                    recoveryAction: resource.recoveryAction,
+                    capabilities: row?.capabilities ?? resource.capabilities,
+                    createdAt: resource.createdAt,
+                    updatedAt: resource.updatedAt,
+                };
+            }),
             nextCursor: sourceRows.page.nextCursor,
         }));
     });

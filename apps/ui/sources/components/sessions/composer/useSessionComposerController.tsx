@@ -148,7 +148,8 @@ import { useSessionAgentInputComposerPersistence } from "@/hooks/session/useSess
 import { useSessionGuardDraftActivity } from "@/hooks/session/useSessionGuardDraftActivity";
 import { useFeatureEnabled } from "@/hooks/server/useFeatureEnabled";
 import { useHomeTeamCredentialModelCatalog } from "@/hooks/teams/useHomeTeamCredentialModelCatalog";
-import { teamCredentialDetailPath } from "@/components/settings/teams/teamsRoutes";
+import { credentialShareRecoveryPath } from "@/components/settings/teams/credentials/credentialShareRecoveryPath";
+import { resourceSharerLabel } from "@/sync/domains/teams/teamCredentialSharerPresentation";
 import type { TeamCredentialProviderModelSelectionV1 } from "@happier-dev/protocol/teams";
 import { useFeatureDecision } from "@/hooks/server/useFeatureDecision";
 import { useMaterializedTemporaryComputerSessionRecovery } from "@/components/sessions/shell/useMaterializedTemporaryComputerSessionRecovery";
@@ -4659,7 +4660,7 @@ export function useSessionComposerController({
             const result = await actionExecutor.execute('session.model.set', buildExistingSessionModelActionInput({
                 sessionId,
                 teamCredentialModel,
-                ...(admitted?.consequence.visibilityRequirement === 'team_visibility_required'
+                ...(teamCredentialModel.teamId !== null && admitted?.consequence.visibilityRequirement === 'team_visibility_required'
                     ? { teamVisibilityGrantConsent: { teamId: teamCredentialModel.teamId } }
                     : {}),
             }), {
@@ -4983,10 +4984,10 @@ export function useSessionComposerController({
                             return publishTeamCredentialModelSelection(selection);
                         }}
                         onRecoverTeamCredentialResource={(resource) => {
-                            router.push(admitInternalRouteHref(teamCredentialDetailPath({
+                            router.push(admitInternalRouteHref(credentialShareRecoveryPath({
                                 serverId: sessionRouteServerId,
                                 teamId: resource.teamId,
-                            }, resource.id)));
+                            }, resource.id, resource.sourcePresentation?.kind)));
                         }}
                     />
                 );
@@ -6270,6 +6271,7 @@ export function useSessionComposerController({
                 sources: providerModelProjection.data?.groups,
                 teamSources: teamCredentialCatalog.resources.map(resource => ({
                     teamId: resource.teamId, resourceId: resource.id, displayName: teamCredentialCatalog.displayNames[resource.id] ?? t('common.unavailable'),
+                    sharerLabel: resource.teamId === null ? resourceSharerLabel(resource) : null,
                 })),
         }), [session.active, modelSelectionDisposition, requestedRouteSelection, providerLaunchBinding, appliedConnectedAccountBindings, confirmedProviderRoute,
             visibleLocalModelTransitionActionRequired?.connectedAccountBinding,

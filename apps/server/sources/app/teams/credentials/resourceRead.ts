@@ -1,6 +1,6 @@
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { computeTeamCredentialSourceMemberKeyV1, matchesTeamCredentialSourceVersionBasisV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
-import { TeamCredentialDeliveryModeV1Schema, TeamCredentialDisclosureCeilingV1Schema, TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceAudienceGrantV1Schema, TeamCredentialResourceMemberGrantV1Schema, TeamCredentialResourceSummaryV1Schema, TeamCredentialSessionUsePolicyV1Schema, decodeTeamCredentialResourcesCursorV1, encodeTeamCredentialResourcesCursorV1, teamCredentialResourcesQueryKeyV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TeamCredentialDeliveryModeV1Schema, TeamCredentialDisclosureCeilingV1Schema, TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceAudienceGrantV1Schema, TeamCredentialResourceMemberGrantV1Schema, TeamCredentialResourceAccountGrantV1Schema, TeamCredentialResourceSummaryV1Schema, TeamCredentialSessionUsePolicyV1Schema, decodeTeamCredentialResourcesCursorV1, encodeTeamCredentialResourcesCursorV1, teamCredentialResourcesQueryKeyV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { TeamCredentialSourceBindingV1Schema, type TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { readTeamCredentialPoolMemberService, readTeamCredentialSourceBinding } from './sourceBindingRead';
 import { readSelectedTeamCredentialResourceIdentitiesInTx, readTeamCredentialResourceCandidatesInTx, teamCredentialAudienceDeliveryWhere } from './resourceCandidateRead';
@@ -26,7 +26,10 @@ import { resolveTeamCredentialCapabilities } from "../capabilities";
 import { readsWholeTeamCredentialUsage } from '@/app/usage/teamCredentialUsageInvalidation';
 import { readTeamCredentialBrokerPlacement } from "./brokerPlacementResolver";
 import {
+    admitAccountCredentialResourceCustodianInTx,
     projectTeamCredentialEntitlement,
+    TEAM_CREDENTIAL_ACCOUNT_GRANT_ENTITLEMENT_SELECT,
+    type TeamCredentialEntitlementInput,
     mayUseTeamCredentialExternalApiKey,
     resolveTeamCredentialEntitlementInTx,
     isTeamCredentialEntitlementCatalogVisible,
@@ -65,9 +68,10 @@ import {
 type ResourceAudience = Readonly<{
     groupGrants: readonly { teamGroupId: string; deliveryMode: string; allowTeamAutomations?: boolean }[];
     memberGrants: readonly { teamMembershipId: string; deliveryMode: string; allowTeamAutomations?: boolean }[];
+    accountGrants: NonNullable<TeamCredentialEntitlementInput['resource']['accountGrants']>;
 }>;
 
-const NO_AUDIENCE: ResourceAudience = { groupGrants: [], memberGrants: [] };
+const NO_AUDIENCE: ResourceAudience = { groupGrants: [], memberGrants: [], accountGrants: [] };
 
 /**
  * The candidate window the external-API listing walks, in rows.
@@ -81,26 +85,38 @@ const NO_AUDIENCE: ResourceAudience = { groupGrants: [], memberGrants: [] };
 const EXTERNAL_API_CANDIDATE_WINDOW = 100;
 
 async function readAudiencesInTx(
-    tx: Tx, resourceIds: readonly string[], includeAutomationScopes = false,
+    tx: Tx, resources: readonly Pick<ResourceRow, 'id' | 'teamId'>[], includeAutomationScopes = false,
 ): Promise<Map<string, ResourceAudience>> {
     const audiences = new Map<string, {
         groupGrants: ResourceAudience['groupGrants'][number][];
         memberGrants: ResourceAudience['memberGrants'][number][];
+        accountGrants: ResourceAudience['accountGrants'][number][];
     }>();
-    if (resourceIds.length === 0) return audiences;
-    for (const id of resourceIds) audiences.set(id, { groupGrants: [], memberGrants: [] });
-    const [groups, members] = await Promise.all([
-        tx.teamCredentialGroupGrant.findMany({
+    if (resources.length === 0) return audiences;
+    const resourceIds: string[] = [];
+    const accountResourceIds: string[] = [];
+    for (const { id, teamId } of resources) {
+        audiences.set(id, { groupGrants: [], memberGrants: [], accountGrants: [] });
+        (teamId === null ? accountResourceIds : resourceIds).push(id);
+    }
+    const [groups, members, accounts] = await Promise.all([
+        resourceIds.length === 0 ? [] : tx.teamCredentialGroupGrant.findMany({
             where: { resourceId: { in: [...resourceIds] } },
             select: { resourceId: true, teamGroupId: true, deliveryMode: true, allowTeamAutomations: includeAutomationScopes },
             orderBy: { teamGroupId: "asc" },
         }),
-        tx.teamCredentialMemberGrant.findMany({
+        resourceIds.length === 0 ? [] : tx.teamCredentialMemberGrant.findMany({
             where: { resourceId: { in: [...resourceIds] } },
             select: { resourceId: true, teamMembershipId: true, deliveryMode: true, allowTeamAutomations: includeAutomationScopes },
             orderBy: { teamMembershipId: "asc" },
         }),
+        accountResourceIds.length === 0 ? [] : tx.teamCredentialAccountGrant.findMany({
+            where: { resourceId: { in: accountResourceIds } },
+            select: { resourceId: true, ...TEAM_CREDENTIAL_ACCOUNT_GRANT_ENTITLEMENT_SELECT },
+            orderBy: { accountId: 'asc' },
+        }),
     ]);
+    for (const { resourceId, ...grant } of accounts) audiences.get(resourceId)?.accountGrants.push(grant);
     for (const grant of groups) audiences.get(grant.resourceId)?.groupGrants.push({
         teamGroupId: grant.teamGroupId,
         deliveryMode: grant.deliveryMode,
@@ -116,7 +132,7 @@ async function readAudiencesInTx(
 
 type ResourceRow = Readonly<{
     id: string;
-    teamId: string;
+    teamId: string | null;
     custodianAccountId: string;
     displayName: string;
     enabled: boolean;
@@ -188,7 +204,7 @@ function projectExternalKeyGroupMemberships(row: ExternalKeyMembershipRow): read
 
 async function retainResourcesWithCurrentExternalApiKeyInTx(
     tx: Tx,
-    rows: readonly ResourceRow[],
+    rows: readonly (ResourceRow & { teamId: string })[],
     now: Date,
 ): Promise<Readonly<{ rows: readonly ResourceRow[]; audiences: Map<string, ResourceAudience> }>> {
     const resourceIds = rows.map((row) => row.id);
@@ -216,7 +232,7 @@ async function retainResourcesWithCurrentExternalApiKeyInTx(
         },
     } as const;
     const [audiences, keys, custodianMembershipRows, teams] = await Promise.all([
-        readAudiencesInTx(tx, resourceIds),
+        readAudiencesInTx(tx, rows),
         tx.teamCredentialExternalApiKey.findMany({
             where: {
                 resourceId: { in: resourceIds },
@@ -412,6 +428,7 @@ async function resolveProjectionStatusInTx(
 type ResourceAdministrationAuthority = Readonly<{
     isQualifiedTeamManager: boolean;
     isQualifiedTeamMember: boolean;
+    isAccountCustodian?: boolean;
     readsOwnExternalApiKeys?: boolean;
 }>;
 
@@ -482,6 +499,17 @@ async function projectSummary(
         }
         return [parsed.data];
     });
+    const accountGrants = audience.accountGrants.flatMap(({ accountId, deliveryMode }) => {
+        const routes = readTeamCredentialAllowedRoutes(deliveryMode);
+        const parsed = TeamCredentialResourceAccountGrantV1Schema.safeParse({
+            accountId, allowedRoutes: routes.success ? routes.data : null,
+        });
+        if (!parsed.success) {
+            corrupt = true;
+            return [];
+        }
+        return [parsed.data];
+    });
     corrupt ||= !parsedSource.success
         || !parsedRequestPolicy.success
         || !parsedCeiling.success
@@ -537,7 +565,7 @@ async function projectSummary(
         revision: row.revision,
         ...(sourceOwnerView ? { quotaVisible: row.quotaVisible } : {}),
         deliveryPolicy: parsedCeiling.success ? parsedCeiling.data.policy : { preferredAllowedModes: ['brokered'] },
-        sessionUsePolicy: authority.isQualifiedTeamManager && parsedSessionPolicy.success
+        sessionUsePolicy: (authority.isQualifiedTeamManager || authority.isAccountCustodian) && parsedSessionPolicy.success
             ? parsedSessionPolicy.data
             : "personal_allowed",
         source: sourceOwnerView ? source : null,
@@ -550,7 +578,7 @@ async function projectSummary(
         directExportSupport,
         ...(sourceOwnerView && sourceResolution?.status === 'current' && sourceResolution.directExportFailure
             ? { directExportFailure: sourceResolution.directExportFailure } : {}),
-        requestPolicy: authority.isQualifiedTeamManager && parsedRequestPolicy.success
+        requestPolicy: (authority.isQualifiedTeamManager || authority.isAccountCustodian) && parsedRequestPolicy.success
             ? parsedRequestPolicy.data
             : null,
         brokerPlacement: sourceOwnerView ? placement : null,
@@ -559,7 +587,10 @@ async function projectSummary(
             : null,
         groupGrants: authority.isQualifiedTeamManager ? groupGrants : [],
         memberGrants: authority.isQualifiedTeamManager ? memberGrants : [],
+        ...(authority.isAccountCustodian ? { accountGrants } : {}),
         usageCapabilities: resolveCurrentTeamCredentialUsageCapabilitiesForResource({
+            teamId: row.teamId,
+            accountGrants: audience.accountGrants,
             allMembersDeliveryMode: row.allMembersDeliveryMode,
             groupGrants: audience.groupGrants,
             memberGrants: audience.memberGrants,
@@ -582,6 +613,7 @@ async function projectSummary(
             isSourceCustodian: sourceOwnerView,
             isQualifiedTeamManager: authority.isQualifiedTeamManager,
             isQualifiedTeamMember: authority.isQualifiedTeamMember,
+            isAccountCustodian: authority.isAccountCustodian,
             readsOwnExternalApiKeys: authority.readsOwnExternalApiKeys,
         }),
         createdAt: row.createdAt.toISOString(),
@@ -595,9 +627,14 @@ export async function projectTeamCredentialResourceSummaryInTx(
 ) {
     const row = await tx.teamCredentialResource.findUnique({ where: { id: resourceId } });
     if (!row) return { ok: false as const, error: "resource_not_found" as const };
-    const audience = (await readAudiencesInTx(tx, [resourceId])).get(resourceId) ?? NO_AUDIENCE;
-    const actor = await resolveTeamActorContextInTx(tx, { teamId: row.teamId, actorAccountId: viewerAccountId });
+    const isAccountCustodian = row.teamId === null && await admitAccountCredentialResourceCustodianInTx(tx, {
+        custodianAccountId: row.custodianAccountId, actorAccountId: viewerAccountId,
+    });
+    if (row.teamId === null && !isAccountCustodian) return { ok: false as const, error: 'resource_not_found' as const };
+    const audience = (await readAudiencesInTx(tx, [row])).get(resourceId) ?? NO_AUDIENCE;
+    const actor = row.teamId === null ? null : await resolveTeamActorContextInTx(tx, { teamId: row.teamId, actorAccountId: viewerAccountId });
     const projected = await projectSummary(tx, row, audience, viewerAccountId, {
+        isAccountCustodian,
         isQualifiedTeamManager: actor !== null
             && resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt }).manageCredentials,
         isQualifiedTeamMember: actor?.capabilities.viewTeam === true,
@@ -609,7 +646,7 @@ export async function projectTeamCredentialResourceSummaryInTx(
 
 export type TeamCredentialCatalogProjectionRequest = Readonly<{
     resourceId: string;
-    teamId: string;
+    teamId: string | null;
     resourceRevision: number;
     custodianAccountId: string;
     brokerMachineId: string | null;
@@ -685,6 +722,8 @@ function projectCatalogEntry(
         recipientAccountId: actorAccountId,
     });
     const usageCapabilities = resolveCurrentTeamCredentialUsageCapabilitiesForResource({
+        teamId: row.teamId,
+        accountGrants: audience.accountGrants,
         allMembersDeliveryMode: row.allMembersDeliveryMode,
         groupGrants: audience.groupGrants,
         memberGrants: audience.memberGrants,
@@ -826,7 +865,7 @@ function projectCatalogEntry(
         // and an unavailable broker must not erase direct authority.
         mayBroker: entitlement.mayBroker,
         mayReceiveDirect: entitlement.mayReceiveDirect,
-        ...(entitlement.mayBroker && readTeamCredentialPoolMemberService(source) ? { poolMemberEligible: true } : {}),
+        ...(row.teamId !== null && entitlement.mayBroker && readTeamCredentialPoolMemberService(source) ? { poolMemberEligible: true } : {}),
         deliveryPolicy: entitlement.deliveryPolicy,
         allowedRoutes: entitlement.allowedRoutes,
         directMaterialState,
@@ -900,11 +939,21 @@ async function qualifyTeamCredentialOperationsInTx(
  * but no longer reads what its members do with it.
  */
 export async function admitTeamCredentialResourceReaderInTx(tx: Tx, input: Readonly<{
-    resource: Readonly<{ id: string; teamId: string; custodianAccountId: string }>;
+    resource: Readonly<{ id: string; teamId: string | null; custodianAccountId: string }>;
     actorAccountId: string;
     authentication: TeamOperationAuthenticationContext;
 }>) {
     const { resource, actorAccountId } = input;
+    if (resource.teamId === null) {
+        const manager = await admitAccountCredentialResourceCustodianInTx(tx, {
+            custodianAccountId: resource.custodianAccountId, actorAccountId,
+        });
+        if (manager) return { ok: true as const, manager, actor: null, allowedRoutes: [] };
+        const entitlement = await resolveTeamCredentialEntitlementInTx(tx, { resourceId: resource.id, accountId: actorAccountId });
+        return entitlement.ok
+            ? { ok: true as const, manager: false, actor: null, allowedRoutes: entitlement.allowedRoutes }
+            : { ok: false as const, error: 'not_found_or_not_visible' as const };
+    }
     const actor = await resolveTeamActorContextInTx(tx, { teamId: resource.teamId, actorAccountId });
     if (!actor?.capabilities.viewTeam || actor.accountStatus !== 'active') {
         return { ok: false as const, error: 'not_found_or_not_visible' as const };
@@ -957,8 +1006,13 @@ export async function countTeamCredentialResourcesInTx(tx: Tx, input: Credential
     return { ok: true as const, count };
 }
 
-export async function readTeamCredentialCatalogInTx(tx: Tx, input: CredentialReadInput) {
-    const actor = await resolveTeamActorContextInTx(tx, input);
+export async function readTeamCredentialCatalogInTx(tx: Tx, input: Omit<CredentialReadInput, 'teamId'> & Readonly<{ teamId: string | null }>) {
+    if (input.teamId === null) {
+        const queryKey = `v1:credential-account-recipient:${input.application ? JSON.stringify(input.application) : ''}`
+            + (input.resourceId ? `:resource:${JSON.stringify(input.resourceId)}` : '');
+        return readAdmittedTeamCredentialCatalogInTx(tx, { ...input, teamIds: [], includeAccountShares: true, queryKey });
+    }
+    const actor = await resolveTeamActorContextInTx(tx, { ...input, teamId: input.teamId });
     if (!actor?.capabilities.viewTeam) return { ok: false as const, error: "not_found_or_not_visible" as const };
     const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, input.authentication);
     if (!qualification.ok) return qualification;
@@ -970,18 +1024,20 @@ export async function readTeamCredentialCatalogInTx(tx: Tx, input: CredentialRea
 export async function readTeamCredentialDiscoveryInTx(tx: Tx, input: Omit<CredentialReadInput, 'teamId'> & Readonly<{
     teamIds: readonly string[];
     resourceIds?: readonly string[];
+    includeAccountShares?: true;
     applications?: readonly TeamCredentialProviderApplicationQueryV1[];
 }>) {
     const requestedTeams = new Set(input.teamIds);
     const selectedResources = input.resourceIds === undefined ? undefined
         : await readSelectedTeamCredentialResourceIdentitiesInTx(tx, input.resourceIds);
     const teamIds = requestedTeams.size > 0 || selectedResources === undefined ? [...requestedTeams]
-        : [...new Set(selectedResources.map(row => row.teamId))];
+        : [...new Set(selectedResources.flatMap(row => row.teamId === null ? [] : [row.teamId]))];
     const teamKey = JSON.stringify([...requestedTeams].sort());
     const legacyApplicationKey = input.application ? JSON.stringify(input.application) : '';
     const queryKey = `v1:credential-discovery:${teamKey}:${legacyApplicationKey}`
         + (input.applications ? `:applications:${JSON.stringify(input.applications)}` : '')
-        + (input.resourceIds ? `:resources:${JSON.stringify([...new Set(input.resourceIds)].sort())}` : '');
+        + (input.resourceIds ? `:resources:${JSON.stringify([...new Set(input.resourceIds)].sort())}` : '')
+        + (input.includeAccountShares ? ':account-shares' : '');
     // For inferred Teams, audience eligibility must precede qualification
     // failures so a guessed resource ID doesn't expose an unrelated Team.
     let selectedWindow: Awaited<ReturnType<typeof readTeamCredentialResourceCandidatesInTx>> | undefined;
@@ -989,14 +1045,14 @@ export async function readTeamCredentialDiscoveryInTx(tx: Tx, input: Omit<Creden
         const decoded = input.cursor ? decodeTeamCredentialResourcesCursorV1(input.cursor, queryKey) : null;
         if (decoded?.status === 'invalid') return { ok: false as const, error: 'invalid_resource_input' as const };
         selectedWindow = await readTeamCredentialResourceCandidatesInTx(tx, {
-            selection: { kind: 'recipient', accountId: input.actorAccountId, teamIds, selectedResources },
+            selection: { kind: 'recipient', accountId: input.actorAccountId, teamIds, selectedResources, includeAccountShares: input.includeAccountShares },
             after: decoded?.status === 'ok' ? decoded.cursor : null,
             limit: input.limit ?? 50,
         });
     }
     const qualificationTeamIds = [...new Set([
         ...requestedTeams,
-        ...(selectedWindow?.slice(0, input.limit ?? 50).map(row => row.teamId) ?? []),
+        ...(selectedWindow?.slice(0, input.limit ?? 50).flatMap(row => row.teamId === null ? [] : [row.teamId]) ?? []),
     ])];
     const actors = await resolveTeamActorContextsInTx(tx, { teamIds: qualificationTeamIds, actorAccountId: input.actorAccountId });
     const visible = qualificationTeamIds.flatMap(teamId => {
@@ -1030,6 +1086,7 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
     teamIds: readonly string[];
     queryKey: string;
     selectedTeamScope?: true;
+    includeAccountShares?: true;
     selectedWindow?: Awaited<ReturnType<typeof readTeamCredentialResourceCandidatesInTx>>;
     applications?: readonly TeamCredentialProviderApplicationQueryV1[];
 }>) {
@@ -1041,16 +1098,16 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
     const projected: Array<{ row: ResourceRow; resource: NonNullable<ReturnType<typeof projectCatalogEntry>> }> = [];
     const projectionFactsByResourceId = new Map<string, Parameters<Parameters<typeof projectCatalogEntry>[6]>[0]>();
     const candidateWindow = input.selectedWindow ?? await readTeamCredentialResourceCandidatesInTx(tx, {
-        selection: { kind: 'recipient', accountId: input.actorAccountId, teamIds: input.teamIds, resourceId: input.resourceId }, after, limit,
+        selection: { kind: 'recipient', accountId: input.actorAccountId, teamIds: input.teamIds, resourceId: input.resourceId, includeAccountShares: input.includeAccountShares }, after, limit,
     });
     const hasMoreCandidates = candidateWindow.length > limit;
     const candidatePage = candidateWindow.slice(0, limit);
     const candidates = input.selectedWindow ? (() => {
         const admittedTeams = new Set(input.teamIds);
-        return candidatePage.filter(row => admittedTeams.has(row.teamId));
+        return candidatePage.filter(row => row.teamId === null ? input.includeAccountShares : admittedTeams.has(row.teamId));
     })() : candidatePage;
     if (candidates.length > 0) {
-        const audiences = await readAudiencesInTx(tx, candidates.map(row => row.id));
+        const audiences = await readAudiencesInTx(tx, candidates);
         const candidateSources = candidates.map(row => {
             const parsed = readTeamCredentialSourceBinding(row.sourceBindingJson);
             return parsed.success ? parsed.data : null;
@@ -1059,12 +1116,18 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
             custodianAccountId: row.custodianAccountId, source: candidateSources[index],
         })));
         const membershipAccountsByTeam = new Map<string, Set<string>>();
+        const accountCustodianIds = new Set<string>();
         for (const row of candidates) {
+            if (row.teamId === null) {
+                accountCustodianIds.add(row.custodianAccountId);
+                continue;
+            }
             const accounts = membershipAccountsByTeam.get(row.teamId) ?? new Set([input.actorAccountId]);
             accounts.add(row.custodianAccountId);
             membershipAccountsByTeam.set(row.teamId, accounts);
         }
-        const [membershipRows, materialRows, recipientRow, deliveryActivityRows, teams] = await Promise.all([tx.teamMembership.findMany({
+        const [membershipRows, materialRows, recipientRow, deliveryActivityRows, teams, accountCustodians] = await Promise.all([
+            membershipAccountsByTeam.size === 0 ? [] : tx.teamMembership.findMany({
             // At most one Team and actor bind per candidate, plus its custodian:
             // the existing 100-candidate page keeps this below the portable ceiling.
             where: { OR: [...membershipAccountsByTeam].map(([teamId, accountIds]) => ({
@@ -1088,10 +1151,14 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
         }), tx.teamCredentialActivityEvent.findMany({
             where: { resourceId: { in: candidates.map(row => row.id) }, actorAccountId: input.actorAccountId, kind: 'direct_delivered' },
             select: { resourceId: true },
-        }), tx.team.findMany({
-            where: { id: { in: [...new Set(candidates.map(row => row.teamId))] } },
+        }), membershipAccountsByTeam.size === 0 ? [] : tx.team.findMany({
+            where: { id: { in: [...membershipAccountsByTeam.keys()] } },
             select: { id: true, paidSeats: true, planEndsAt: true },
+        }), accountCustodianIds.size === 0 ? [] : tx.account.findMany({
+            where: { id: { in: [...accountCustodianIds] } },
+            select: { id: true, status: true, name: true, username: true },
         })]);
+        const accountCustodianById = new Map(accountCustodians.map(account => [account.id, account]));
         const teamPlans = new Map(teams.map(team => [team.id, team]));
         const membershipByTeamAndAccount = new Map(membershipRows.map(row => [JSON.stringify([row.teamId, row.accountId]), row]));
         const recipientBinding = recipientRow === null ? undefined
@@ -1109,14 +1176,16 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
             const actorMembership = actorMembershipRow ? projectExternalKeyMembership(actorMembershipRow) : null;
             const actorGroups = actorMembershipRow ? projectExternalKeyGroupMemberships(actorMembershipRow) : [];
             const custodianRow = membershipByTeamAndAccount.get(JSON.stringify([row.teamId, row.custodianAccountId]));
+            const accountCustodian = accountCustodianById.get(row.custodianAccountId);
             const entitlement = projectTeamCredentialEntitlement({
-                resource: { ...row, team: teamPlans.get(row.teamId)!,
-                    groupGrants: audience.groupGrants, memberGrants: audience.memberGrants },
+                resource: { ...row, ...audience, team: row.teamId === null ? null : teamPlans.get(row.teamId)!,
+                    custodianAccount: accountCustodian },
+                accountId: input.actorAccountId,
                 membership: actorMembership,
                 custodianMembership: custodianRow ? projectExternalKeyMembership(custodianRow) : null,
                 groupMemberships: actorGroups,
             });
-            const scopeContributions = input.selectedTeamScope ? resolveTeamResourceGrantMatchedContributionsFromFacts({
+            const scopeContributions = input.selectedTeamScope && row.teamId !== null ? resolveTeamResourceGrantMatchedContributionsFromFacts({
                 teamId: row.teamId, membership: actorMembership, groupMemberships: actorGroups,
                 grants: [
                     ...(row.allMembersDeliveryMode === null ? [] : [{ principal: { kind: 'team' as const }, contribution: 'team' as const }]),
@@ -1127,8 +1196,9 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
             const sharedWithTeamScope = input.selectedTeamScope ? resourceTeamShareScopeV1({
                 team: scopeContributions.includes('team'), group: scopeContributions.includes('group'),
             }) : undefined;
+            const sourceOwner = row.teamId === null ? accountCustodian : custodianRow?.account;
             return { row, index, audience, entitlement, sharedWithTeamScope,
-                sourceOwnerDisplayName: custodianRow ? resolveAccountDisplayLabelV1(custodianRow.account) : null };
+                sourceOwnerDisplayName: sourceOwner ? resolveAccountDisplayLabelV1(sourceOwner) : null };
         });
         const usageEvaluations = await evaluateTeamCredentialUsageAdmissionLimitsForResourcesInTx(tx, {
             resourceIds: candidateProjectionInputs.flatMap(({ row, entitlement }) => (
@@ -1333,7 +1403,7 @@ export async function readTeamCredentialResourcePageInTx(tx: Tx, input: Credenti
             moreCandidates = candidates.length > EXTERNAL_API_CANDIDATE_WINDOW;
             const processed = candidates.slice(0, EXTERNAL_API_CANDIDATE_WINDOW);
             if (processed.length === 0) break;
-            const current = await retainResourcesWithCurrentExternalApiKeyInTx(tx, processed, now);
+            const current = await retainResourcesWithCurrentExternalApiKeyInTx(tx, processed.filter((row): row is typeof row & { teamId: string } => row.teamId !== null), now);
             for (const [key, value] of current.audiences) retainedAudiences.set(key, value);
             const retainedIds = new Set(current.rows.map((row) => row.id));
             let consumed = 0;
@@ -1363,7 +1433,7 @@ export async function readTeamCredentialResourcePageInTx(tx: Tx, input: Credenti
     const resourceIds = administrationRows.map(row => row.id);
     const custodianAccountIds = [...new Set(administrationRows.map(row => row.custodianAccountId))];
     const [audiences, sourceOwners, activeLimits] = await Promise.all([
-        externalApiAudiences ?? readAudiencesInTx(tx, resourceIds),
+        externalApiAudiences ?? readAudiencesInTx(tx, administrationRows),
         tx.account.findMany({
             where: { id: { in: custodianAccountIds } },
             select: { id: true, name: true, username: true },
@@ -1480,41 +1550,53 @@ export async function readTeamCredentialResourceAdministrationInTx(tx: Tx, input
 }>) {
     const row = await tx.teamCredentialResource.findUnique({ where: { id: input.resourceId } });
     if (!row) return { ok: false as const, error: "not_found_or_not_visible" as const };
-    const account = await tx.account.findUnique({
-        where: { id: input.actorAccountId },
-        select: { status: true },
+    const isAccountResource = row.teamId === null;
+    const isAccountCustodian = isAccountResource && await admitAccountCredentialResourceCustodianInTx(tx, {
+        custodianAccountId: row.custodianAccountId, actorAccountId: input.actorAccountId,
     });
-    if (account?.status !== "active") return { ok: false as const, error: "not_found_or_not_visible" as const };
-    const actor = await resolveTeamActorContextInTx(tx, {
-        teamId: row.teamId,
-        actorAccountId: input.actorAccountId,
-    });
-    if (!actor?.capabilities.viewTeam) {
-        return { ok: false as const, error: "not_found_or_not_visible" as const };
+    let authority: ResourceAdministrationAuthority;
+    if (row.teamId === null) {
+        if (!isAccountCustodian) return { ok: false as const, error: 'not_found_or_not_visible' as const };
+        authority = { isAccountCustodian, isQualifiedTeamManager: false, isQualifiedTeamMember: false };
+    } else {
+        const account = await tx.account.findUnique({
+            where: { id: input.actorAccountId },
+            select: { status: true },
+        });
+        if (account?.status !== 'active') return { ok: false as const, error: 'not_found_or_not_visible' as const };
+        const actor = await resolveTeamActorContextInTx(tx, {
+            teamId: row.teamId,
+            actorAccountId: input.actorAccountId,
+        });
+        if (!actor?.capabilities.viewTeam) {
+            return { ok: false as const, error: 'not_found_or_not_visible' as const };
+        }
+        const viewer = resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt });
+        const isSourceCustodian = row.custodianAccountId === input.actorAccountId;
+        if (!viewer.manageCredentials && !isSourceCustodian) {
+            return { ok: false as const, error: 'not_found_or_not_visible' as const };
+        }
+        const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, input.authentication);
+        if (!qualification.ok) return qualification;
+        authority = {
+            isQualifiedTeamManager: viewer.manageCredentials,
+            isQualifiedTeamMember: true,
+            // Managers read every key already; only the source custodian needs their own use right here.
+            readsOwnExternalApiKeys: !viewer.manageCredentials && mayUseTeamCredentialExternalApiKey(
+                await resolveTeamCredentialEntitlementInTx(tx, { resourceId: row.id, accountId: input.actorAccountId })),
+        };
     }
-    const viewer = resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt });
-    const isSourceCustodian = row.custodianAccountId === input.actorAccountId;
-    if (!viewer.manageCredentials && !isSourceCustodian) {
-        return { ok: false as const, error: "not_found_or_not_visible" as const };
-    }
-    const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, input.authentication);
-    if (!qualification.ok) return qualification;
+    const includeAutomationScopes = !isAccountResource && input.includeAutomationScopes;
     const [audiences, brokerPresentation] = await Promise.all([
-        readAudiencesInTx(tx, [row.id], input.includeAutomationScopes),
+        readAudiencesInTx(tx, [row], includeAutomationScopes),
         projectTeamCredentialBrokerPresentationInTx(tx, row.custodianAccountId),
     ]);
     const audience = audiences.get(row.id) ?? NO_AUDIENCE;
-    const projected = await projectSummary(tx, row, audience, input.actorAccountId, {
-        isQualifiedTeamManager: viewer.manageCredentials,
-        isQualifiedTeamMember: true,
-        // Managers read every key already; only the source custodian needs their own use right here.
-        readsOwnExternalApiKeys: !viewer.manageCredentials && mayUseTeamCredentialExternalApiKey(
-            await resolveTeamCredentialEntitlementInTx(tx, { resourceId: row.id, accountId: input.actorAccountId })),
-    }, { brokerPresentation });
+    const projected = await projectSummary(tx, row, audience, input.actorAccountId, authority, { brokerPresentation });
     if (!projected.ok) return { ok: false as const, error: "resource_corrupt" as const };
     const source = readTeamCredentialSourceBinding(row.sourceBindingJson);
     let resource: TeamCredentialResourceSummaryV1 = projected.resource;
-    if (input.includeAutomationScopes) {
+    if (includeAutomationScopes) {
         const automationScopes: TeamCredentialAutomationScopeV1[] = [];
         const allMembers = row.allMembersDeliveryMode === null ? null : readTeamCredentialAllowedRoutes(row.allMembersDeliveryMode);
         if (allMembers?.success && allMembers.data.includes('brokered')) {
@@ -1554,6 +1636,7 @@ export async function readTeamCredentialSourceResourceAdministrationInTx(tx: Tx,
     authentication: TeamOperationAuthenticationContext;
     cursor?: string;
     limit?: number;
+    includeAccountShares?: true;
 }> & Readonly<{ source: TeamCredentialSourceLocatorV1; scope?: never } | { scope: 'custodian'; source?: never; projection?: 'sources' }>) {
     const account = await tx.account.findUnique({
         where: { id: input.actorAccountId },
@@ -1564,8 +1647,9 @@ export async function readTeamCredentialSourceResourceAdministrationInTx(tx: Tx,
     }
     const locatorKey = input.source ? teamCredentialSourceLocatorKeyV1(input.source) : null;
     const limit = input.limit ?? 50;
-    const queryKey = input.scope === 'custodian' ? `v1:credential-direct-custodian:${input.actorAccountId}`
-        : `v1:credential-source-resources:${input.actorAccountId}:${locatorKey}`;
+    const queryKey = (input.scope === 'custodian' ? `v1:credential-direct-custodian:${input.actorAccountId}`
+        : `v1:credential-source-resources:${input.actorAccountId}:${locatorKey}`)
+        + (input.includeAccountShares ? ':account-shares' : '');
     const decoded = input.cursor ? decodeTeamCredentialResourcesCursorV1(input.cursor, queryKey) : null;
     if (decoded?.status === 'invalid') return { ok: false as const, error: 'invalid_resource_input' as const };
     const after = decoded?.status === 'ok' ? decoded.cursor : null;
@@ -1576,21 +1660,20 @@ export async function readTeamCredentialSourceResourceAdministrationInTx(tx: Tx,
             && teamCredentialSourceLocatorKeyV1(teamCredentialSourceLocatorV1(source.data)) === locatorKey;
     };
     const candidateWindow = await readTeamCredentialResourceCandidatesInTx(tx, {
-        selection: { kind: 'custodian', accountId: input.actorAccountId, source: input.source,
+        selection: { kind: 'custodian', accountId: input.actorAccountId, source: input.source, includeAccountShares: input.includeAccountShares,
             ...(input.scope === 'custodian' ? { directOnly: true as const } : {}) }, after, limit,
     });
     const processedCandidates = candidateWindow.slice(0, limit);
     const pageRows = processedCandidates.filter(matchesSource);
     const lastProcessedCandidate = processedCandidates.at(-1) ?? null;
-    const actorContexts = await resolveTeamActorContextsInTx(tx, {
-        teamIds: pageRows.map(row => row.teamId), actorAccountId: input.actorAccountId,
-    });
-    const viewableActors = [...new Set(pageRows.map(row => row.teamId))].flatMap((teamId) => {
+    const teamIds = [...new Set(pageRows.flatMap(row => row.teamId === null ? [] : [row.teamId]))];
+    const actorContexts = await resolveTeamActorContextsInTx(tx, { teamIds, actorAccountId: input.actorAccountId });
+    const viewableActors = teamIds.flatMap((teamId) => {
         const actor = actorContexts.get(teamId) ?? null;
         return actor?.capabilities.viewTeam ? [actor] : [];
     });
     const qualifications = await qualifyTeamCredentialOperationsInTx(tx, viewableActors, input.authentication);
-    const actors = new Map([...new Set(pageRows.map(row => row.teamId))].map((teamId) => {
+    const actors = new Map(teamIds.map((teamId) => {
         const actor = actorContexts.get(teamId) ?? null;
         return [teamId, {
             actor,
@@ -1602,7 +1685,7 @@ export async function readTeamCredentialSourceResourceAdministrationInTx(tx: Tx,
     }) : null;
     if (input.scope === 'custodian' && input.projection === 'sources') {
         const directSources = pageRows.flatMap(row => {
-            if (!actors.get(row.teamId)?.qualification.ok) return [];
+            if (row.teamId !== null && !actors.get(row.teamId)?.qualification.ok) return [];
             const source = readTeamCredentialSourceBinding(row.sourceBindingJson);
             const delivery = readTeamCredentialDeliveryConfiguration(row.disclosureCeiling);
             return source.success && delivery.success && delivery.data.policy.preferredAllowedModes.includes('direct')
@@ -1618,18 +1701,35 @@ export async function readTeamCredentialSourceResourceAdministrationInTx(tx: Tx,
     const sourceResolutions = await resolveTeamCredentialResourceSourcesInTx(tx, pageRows.map((row, index) => ({
         custodianAccountId: row.custodianAccountId, source: parsedSources[index],
     })));
-    const brokerPresentations = await projectTeamCredentialBrokerPresentationsInTx(tx, [input.actorAccountId]);
+    const [brokerPresentations, accountAudiences] = await Promise.all([
+        projectTeamCredentialBrokerPresentationsInTx(tx, [input.actorAccountId]),
+        readAudiencesInTx(tx, pageRows.filter(row => row.teamId === null)),
+    ]);
+    const profiles = new Map<string, string | null>();
+    if (input.source) {
+        const ids = [...new Set([...accountAudiences.values()].flatMap(({ accountGrants }) =>
+            accountGrants.map(({ accountId }) => accountId)))];
+        for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1 })) {
+            const grants = await tx.account.findMany({
+                where: { id: { in: [...chunk] } },
+                select: { id: true, name: true, username: true },
+            });
+            for (const grant of grants) profiles.set(grant.id, resolveAccountDisplayLabelV1(grant));
+        }
+    }
     const projected = await Promise.all(pageRows.map(async (row, index) => {
-        const context = actors.get(row.teamId);
+        const isAccountCustodian = row.teamId === null;
+        const context = row.teamId === null ? undefined : actors.get(row.teamId);
         const actor = context?.actor ?? null;
         const qualification = context?.qualification ?? { ok: false as const };
         const isQualifiedTeamMember = qualification.ok && actor?.capabilities.viewTeam === true;
-        if (input.scope === 'custodian' && !isQualifiedTeamMember) return null;
+        if (input.scope === 'custodian' && !isAccountCustodian && !isQualifiedTeamMember) return null;
         const isQualifiedTeamManager = qualification.ok && actor !== null
             && resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt }).manageCredentials;
-        const summary = await projectSummary(tx, row, NO_AUDIENCE, input.actorAccountId, {
+        const summary = await projectSummary(tx, row, accountAudiences.get(row.id) ?? NO_AUDIENCE, input.actorAccountId, {
             isQualifiedTeamManager,
             isQualifiedTeamMember,
+            isAccountCustodian,
         }, {
             sourceOwnerDisplayName: resolveAccountDisplayLabelV1(account),
             brokerPresentation: brokerPresentations.get(input.actorAccountId),
@@ -1642,7 +1742,15 @@ export async function readTeamCredentialSourceResourceAdministrationInTx(tx: Tx,
         return {
             resource: TeamCredentialSourceResourceAdministrationV1Schema.parse({
                 id: resource.id,
-                team: isQualifiedTeamMember && actor !== null ? { id: row.teamId, name: actor.team.name } : null,
+                team: isQualifiedTeamMember && actor !== null && row.teamId !== null ? { id: row.teamId, name: actor.team.name } : null,
+                ...(resource.accountGrants === undefined ? {} : {
+                    accountGrants: resource.accountGrants,
+                    ...(input.source ? {
+                        accountGrantProfiles: resource.accountGrants.map(({ accountId }) => ({
+                            accountId, displayName: profiles.get(accountId) ?? null,
+                        })),
+                    } : {}),
+                }),
                 displayName: resource.displayName,
                 enabled: resource.enabled,
                 revision: resource.revision,

@@ -199,7 +199,7 @@ export const ConnectedServicesAgentSignInView = React.memo(function ConnectedSer
                             teamNameById={teamCredentialCatalog.teamNameById}
                             teamCredentialResourceStatusByKey={teamCredentialCatalog.resourceStatusByKey}
                             onRecoverTeamCredentialResource={(resource) => {
-                                if (!activeAccountScope) return;
+                                if (!activeAccountScope || resource.teamId === null) return;
                                 router.push(teamCredentialDetailPath({
                                     serverId: activeAccountScope.serverId,
                                     teamId: resource.teamId,

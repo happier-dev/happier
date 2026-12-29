@@ -29,6 +29,7 @@ import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/
 import { t } from '@/text';
 
 import { ShareSheet } from '@happier-dev/plugin-ui/components';
+import { sharePrincipalKey } from '../sharePrincipalPresentation';
 import { presentShareSheet, type ShareSheetAnchor } from '../presentShareSheet';
 import type {
   ShareGrantRowModel,
@@ -37,11 +38,12 @@ import type {
   ShareSheetModel,
   ShareSheetSectionContext,
 } from '../shareSheetTypes';
+import { CredentialAccountShareLimits } from './CredentialAccountShareLimits';
 import { CredentialTeamOfferResolver, useCredentialTeamShareController } from './useCredentialTeamShareController';
 
 const EMPTY: readonly [] = [];
 const NO_OPERATIONS = Object.freeze({});
-const TEAM_ONLY_PRINCIPAL_KINDS = Object.freeze(['team'] as const);
+const CREDENTIAL_PRINCIPAL_KINDS = Object.freeze(['account', 'team'] as const);
 const MEMBERS_ONLY = Object.freeze(['member'] as const);
 
 /**
@@ -82,10 +84,6 @@ function createCredentialShareAdapter(
   };
 }
 
-function teamIdOf(grant: Readonly<{ kind: string }>): string | null {
-  return grant.kind === 'team' ? (grant as Readonly<{ kind: 'team'; teamId: string }>).teamId : null;
-}
-
 /** A Team row's broker choice. The sheet opens the Pools' names, as each page that mounts this choice does. */
 function TeamShareBrokerPlacement(
   props: Omit<React.ComponentProps<typeof TeamCredentialBrokerPlacementSection>, 'poolDisplayNames'>,
@@ -97,10 +95,6 @@ function TeamShareBrokerPlacement(
   return <TeamCredentialBrokerPlacementSection {...props} poolDisplayNames={poolDisplayNames} />;
 }
 
-/**
- * The Team scopes the People picker. Saved individual grants are managed in the Team's
- * credential access editor.
- */
 function CredentialShareModal(
   props: CustomModalInjectedProps &
     Readonly<{ scope: ServerAccountScope; source: TeamCredentialSourceHint }>,
@@ -113,7 +107,7 @@ function CredentialShareModal(
     availability: 'available',
     contextTeams: EMPTY,
     operations: NO_OPERATIONS,
-    principalKinds: TEAM_ONLY_PRINCIPAL_KINDS,
+    principalKinds: CREDENTIAL_PRINCIPAL_KINDS,
     revision: 0,
     enabled: true,
   });
@@ -129,21 +123,23 @@ function CredentialShareModal(
   const controller = useCredentialTeamShareController({ scope, source, openResource, pool, ownLoginOnly });
   const details = React.useRef<((row: ShareGrantRowModel, context: ShareSheetSectionContext) => React.ReactNode) | null>(null);
   details.current = (row) => {
-    const teamId = teamIdOf(row.grant);
-    const broker = teamId === null ? undefined : controller.placementRows.get(teamId);
-    const copies = teamId === null ? undefined : controller.readableCopies.get(teamId);
-    if (teamId === null) return null;
-    const audience = controller.audienceDrafts.get(teamId);
-    if (audience === undefined && broker === undefined && copies === undefined) return null;
+    const { grant, principal } = row;
+    const { key } = principal;
+    const teamId = grant.kind === 'team' ? grant.teamId : null;
+    const broker = controller.placementRows.get(key);
+    const copies = controller.readableCopies.get(key);
+    const audience = controller.audienceDrafts.get(key);
+    const account = controller.managedAccounts.get(key);
+    if (audience === undefined && broker === undefined && copies === undefined && account === undefined) return null;
     return (
       <>
-      {audience !== undefined ? (
+      {audience !== undefined && teamId !== null ? (
         <>
           {audience === null || audience.length === 0 ? <Item title={t('teams.credentials.audience.everyone')}
-            showChevron={false} onPress={audience === null ? undefined : () => controller.chooseEveryone(teamId)} />
+            showChevron={false} onPress={audience === null ? undefined : () => controller.chooseEveryone(key)} />
             : audience.map(({ id, name }) => <Item key={id} title={name}
               detail={t('teams.credentials.audience.remove')} showChevron={false}
-              testID={`credential-share-remove-member:${id}`} onPress={() => controller.removeMember(teamId, id)} />)}
+              testID={`credential-share-remove-member:${id}`} onPress={() => controller.removeMember(key, id)} />)}
           <TeamCredentialAudiencePicker
             scope={scope}
             address={{ serverId: scope.serverId, teamId }}
@@ -152,14 +148,14 @@ function CredentialShareModal(
             excludedMemberIds={audience?.map(({ id }) => id) ?? EMPTY}
             label={t('shareSheet.browsePeople')}
             disabled={false}
-            onChoose={(principal) => { if (principal.kind === 'member') controller.chooseMember(teamId, principal); }}
+            onChoose={(principal) => { if (principal.kind === 'member') controller.chooseMember(key, principal); }}
             testID={`credential-share-people:${teamId}`}
           />
         </>
       ) : null}
       {broker ? <TeamShareBrokerPlacement
         scope={scope}
-        testIDPrefix={`credential-share-placement:${teamId}`}
+        testIDPrefix={`credential-share-placement:${teamId ?? key}`}
         // Inside the Team's row: one labelled field on the row's text edge, with the row's hint under it.
         presentation="field"
         // Members' agents reach the credential through this machine, so it can move but not go away.
@@ -168,14 +164,20 @@ function CredentialShareModal(
         savedPlacement={broker.placement}
         placement={broker.placement}
         disabled={!broker.editable}
-        onChange={(placement) => controller.choosePlacement(teamId, placement)}
+        onChange={(placement) => controller.choosePlacement(key, placement)}
       /> : null}
       {copies ? <TeamCredentialReadableCopiesSection
         recipients={copies.recipients}
         value={copies.value}
         disabled={!copies.editable}
-        onChange={(value) => controller.setReadableCopies(teamId, value)}
-        testIDPrefix={`credential-share:${teamId}`}
+        onChange={(value) => controller.setReadableCopies(key, value)}
+        testIDPrefix={`credential-share:${teamId ?? key}`}
+      /> : null}
+      {account && grant.kind === 'account' ? <CredentialAccountShareLimits
+        scope={scope}
+        resourceId={account.resourceId}
+        resourceRevision={account.revision}
+        recipient={{ accountId: grant.accountId, name: principal.displayName }}
       /> : null}
       </>
     );
@@ -190,37 +192,36 @@ function CredentialShareModal(
     borrowed > 0 ? `${t('teams.credentials.create.poolAccounts', { count: borrowed })}: ${t('teams.credentials.share.accountBorrowed')}` : null,
   ].filter(Boolean).join('\n');
   const adapter = React.useMemo(() => createCredentialShareAdapter(source, accountNames, ownLoginOnly, details), [accountNames, ownLoginOnly, source]);
-  const sectionsRef = React.useRef(sections);
-  sectionsRef.current = sections;
-  const actions = React.useMemo<ShareSheetActions>(() => {
-    const withTeam = (grant: Readonly<{ kind: string }>, run: (teamId: string) => void) => {
-      const teamId = teamIdOf(grant);
-      if (teamId !== null) run(teamId);
-    };
-    return {
+  const directoryRef = React.useRef(directory);
+  directoryRef.current = directory;
+  const actions = React.useMemo<ShareSheetActions>(() => ({
+
       setQuery,
       retryDirectory: directory.retry,
       loadMore: directory.loadMore,
-      addPrincipal: (principal) => withTeam(principal, (teamId) => {
-        const presentation = sectionsRef.current.flatMap((section) => section.candidates)
-          .find((candidate) => teamIdOf(candidate.principal.ref) === teamId)?.principal;
+      addPrincipal: (principal) => {
+        const key = sharePrincipalKey(principal);
+        const { sections, accountSearchPage } = directoryRef.current;
+        const candidates = principal.kind === 'account'
+          ? accountSearchPage?.rows
+          : sections.flatMap((section) => section.candidates);
+        const presentation = candidates?.find((candidate) => candidate.principal.key === key)?.principal;
         if (presentation) controller.add(presentation);
-      }),
-      retryMutation: (grant) => withTeam(grant, controller.retry),
-      setAccessLevel: (grant, level) => withTeam(grant, (teamId) => {
-        if (level === 'view' || level === 'edit') void controller.setLevel(teamId, level);
-      }),
-      requestRemove: (grant) => withTeam(grant, (teamId) => controller.requestRemove(teamId)),
-      confirmRemove: (grant) => withTeam(grant, (teamId) => void controller.remove(teamId)),
-      cancelRemove: (grant) => withTeam(grant, (teamId) => controller.setConfirmingRemove(teamId, false)),
+      },
+      retryMutation: (grant, rowKey) => controller.retry(rowKey ?? sharePrincipalKey(grant)),
+      setAccessLevel: (grant, level, rowKey) => {
+        if (level === 'view' || level === 'edit') void controller.setLevel(rowKey ?? sharePrincipalKey(grant), level);
+      },
+      requestRemove: (grant, rowKey) => controller.requestRemove(rowKey ?? sharePrincipalKey(grant)),
+      confirmRemove: (grant, rowKey) => void controller.remove(rowKey ?? sharePrincipalKey(grant)),
+      cancelRemove: (grant, rowKey) => controller.setConfirmingRemove(rowKey ?? sharePrincipalKey(grant), false),
       explain: (reason) => {
         const action = reason.action;
         Modal.alert(t('shareSheet.credentials.title'), reason.message, action
           ? [{ text: t('common.cancel'), style: 'cancel' }, { text: action.label, onPress: action.onPress }]
           : undefined);
       },
-    };
-  }, [controller, directory.loadMore, directory.retry]);
+  }), [controller, directory.loadMore, directory.retry]);
   const model = React.useMemo<ShareSheetModel>(
     () => ({
       revision: 0,
@@ -234,10 +235,11 @@ function CredentialShareModal(
   );
   return (
     <>
-      {controller.resolving.map(({ teamId, heldResourceId }) => (
+      {controller.resolving.map(({ key, teamId, heldResourceId }) => (
         <CredentialTeamOfferResolver
-          key={teamId}
+          key={key}
           scope={scope}
+          rowKey={key}
           teamId={teamId}
           source={source}
           heldResourceId={heldResourceId}

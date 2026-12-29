@@ -38,6 +38,7 @@ import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { useMachineListForServer, useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
+import { credentialShareApprovalLabel } from '@/sync/domains/teams/teamCredentialSharerPresentation';
 import { t } from '@/text';
 import { builtInApprovalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
 
@@ -108,7 +109,7 @@ function SpawnTeamCredentialSources(props: Readonly<{ preview: unknown }>) {
     usePreferredLanguage();
     return readTeamCredentialApprovalSources(props.preview).map(source => (
         <AttentionBanner key={source.resourceId} testID={`approvals.preview.team-credential-source:${source.resourceId}`} tone="neutral"
-            title={t('actionConfirmations.spawnTeamCredentialSource', { team: source.teamName, account: source.accountName })} />
+            title={credentialShareApprovalLabel(source)} />
     ));
 }
 

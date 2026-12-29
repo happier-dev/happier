@@ -1,3 +1,4 @@
+import { makeShareEligibleForTest } from "@/testkit/shareEligibility.testkit";
 import { createEncryptionFixtureAccount } from "@/app/deployments/deploymentAccountRecipient.testkit";
 import { plainPrivateLabel, prepareCurrentE2eePrivateLabelForAccount, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { projectTeamCredentialResourceDisplayNameForRecipient } from "./privateLabels";
@@ -323,6 +324,83 @@ describe("Team credential resource routes (SQLite integration)", () => {
     async function createAccount() {
         return await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
     }
+
+    it('shares a connected Account with a friend who belongs to no Team', async () => {
+        const [owner, recipient, unrelated] = await Promise.all([createAccount(), createAccount(), createAccount()]);
+        await makeShareEligibleForTest(owner.id, recipient.id);
+        const account = { service: { pluginId: 'test.connected-account', localId: 'subscription' }, accountId: 'source' };
+        const written = await mutateQualifiedConnectedServiceCredential({
+            accountId: owner.id, ref: account, authenticationModeId: 'import', expectedCredentialRevision: null,
+            content: { t: 'plain', v: { accessToken: 'synthetic-credential' } }, metadata: { kind: 'oauth', scopes: [] },
+        });
+        expect(written.status).toBe('written');
+        const source = await db.serviceAccountToken.findFirstOrThrow({ where: { accountId: owner.id } });
+        const broker = await db.machine.create({ data: {
+            id: crypto.randomUUID(), accountId: owner.id, metadata: '{}', kind: 'persistent',
+            operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1,
+        } });
+        const resourceId = crypto.randomUUID();
+        const draft = {
+            teamId: null, resourceId, displayName: plainPrivateLabel('Personal share'),
+            source: { v: 1, kind: 'connected_account', target: { kind: 'account', account }, credentialIncarnation: source.id },
+            deliveryPolicy: { preferredAllowedModes: ['brokered'] }, sessionUsePolicy: 'personal_allowed',
+            brokerPlacement: { kind: 'machine', machineId: broker.id }, requestPolicy: null, allMembersAllowedRoutes: null,
+            groupGrants: [], memberGrants: [], usageLimits: [],
+        };
+        const create = (accountId: string) => post('/v1/teams/credential-resources/create', owner.id, {
+            ...draft, accountGrants: [{ accountId, allowedRoutes: ['brokered'] }],
+        });
+        const list = (accountId: string, includeAccountShares = true) => post(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, accountId, {
+            teamIds: [], ...(includeAccountShares ? { includeAccountShares: true } : {}),
+        });
+        const refused = await create(unrelated.id);
+        expect(refused.json()).toMatchObject({ error: 'invalid_audience' });
+        const retiredResourceId = crypto.randomUUID();
+        await inTx(tx => recordTeamCredentialDirectDeliveryActivityInTx(tx, {
+            teamId: null, ownerAccountId: unrelated.id, resourceId: retiredResourceId,
+            recipientAccountId: recipient.id, subjectDisplayName: plainPrivateLabel('Earlier delivery'),
+        }));
+        const retired = await post('/v1/teams/credential-resources/create', owner.id, {
+            ...draft, resourceId: retiredResourceId,
+            accountGrants: [{ accountId: recipient.id, allowedRoutes: ['brokered'] }],
+        });
+        expect(retired.statusCode, retired.body).toBe(404);
+        expect(retired.json()).toEqual({ error: 'not_found_or_not_visible' });
+        const shared = await create(recipient.id);
+        expect(shared.statusCode, shared.body).toBe(200);
+        expect(shared.json()).toMatchObject({ id: resourceId, teamId: null, accountGrants: [{ accountId: recipient.id }] });
+        expect((await list(unrelated.id)).json()).toMatchObject({ resources: [] });
+        expect((await list(recipient.id, false)).json()).toMatchObject({ resources: [] });
+        const received = await list(recipient.id);
+        expect(received.statusCode, received.body).toBe(200);
+        expect(received.json()).toMatchObject({ resources: [{ id: resourceId, teamId: null, mayBroker: true }] });
+        expect(received.json().resources[0]).not.toHaveProperty('poolMemberEligible');
+
+        await db.userRelationship.deleteMany({ where: { fromUserId: owner.id, toUserId: recipient.id } });
+        await db.account.update({ where: { id: recipient.id }, data: { name: 'Former friend' } });
+        const held = await post('/v1/teams/credential-resources/source-resources/list', owner.id, {
+            source: { v: 1, kind: 'connected_account', target: { kind: 'account', account } }, includeAccountShares: true,
+        });
+        expect(held.statusCode, held.body).toBe(200);
+        expect(held.json().resources).toContainEqual(expect.objectContaining({
+            id: resourceId, accountGrantProfiles: [{ accountId: recipient.id, displayName: 'Former friend' }],
+        }));
+        const changed = await post('/v1/teams/credential-resources/update', owner.id, {
+            resourceId, expectedRevision: shared.json().revision, displayName: plainPrivateLabel('Edited share'),
+        });
+        expect(changed.statusCode, changed.body).toBe(200);
+        expect((await list(recipient.id)).json()).toMatchObject({
+            resources: [{ id: resourceId, mayBroker: true, displayName: { content: { t: 'plain', v: 'Edited share' } } }],
+        });
+
+        const withdrawn = await post('/v1/teams/credential-resources/audience/set', owner.id, {
+            resourceId, expectedRevision: changed.json().revision, allMembersAllowedRoutes: null,
+            groupGrants: [], memberGrants: [], accountGrants: [],
+        });
+        expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+        expect((await list(recipient.id)).json()).toMatchObject({ resources: [] });
+    });
 
     it('reports the saved access-only expiry failure on an existing share', async () => {
         const owner = await createAccount();

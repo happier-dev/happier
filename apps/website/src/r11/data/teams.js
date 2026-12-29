@@ -482,6 +482,10 @@ export default {
           'Yes, if your Team’s external-sharing policy allows it. You can share directly with accepted Friends (@username) or create a read-only public link with expiry, max uses, consent logging, and a no-network view.',
         ],
         [
+          'Can I share a connected account with a friend?',
+          'In unreleased 0.3 development, open Share on a connected account you own and pick an accepted friend alongside Teams. Choose Let them use it or, when supported, Give them the value. The account appears in their catalog with Shared by and your name. The share stays active after unfriending. Remove the person in the same Share sheet to stop new requests and delivery through Happier. They can still read a copy they already received.',
+        ],
+        [
           'What does a new Team member see from before they joined?',
           'Your Team’s history policy decides whether new members see Sessions From joining or Earlier too. An authorized online keyholder prepares encrypted Team access after the invite is accepted.',
         ],

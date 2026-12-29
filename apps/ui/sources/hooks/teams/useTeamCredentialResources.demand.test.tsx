@@ -1,6 +1,6 @@
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourcePageV1Schema } from '@happier-dev/protocol/teams';
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceEntitledPageV1Schema, TeamCredentialResourcePageV1Schema } from '@happier-dev/protocol/teams';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 
@@ -104,6 +104,34 @@ describe('Team credential resource demand', () => {
         await act(async () => { publishHomeAccountChange(serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]); });
         await waitForHomeGovernance(() => expect(home.requestsFor(list.path)).toHaveLength(2));
         await waitForHomeGovernance(() => expect(second.getCurrent().isCurrent).toBe(true));
+    });
+
+    it('reads the exact borrowed credential shared by a person when there is no Team', async () => {
+        const serverId = await home.addHome({ name: 'Credential Home', serverUrl: 'https://borrowed-credential.example.test',
+            accountId: 'recipient', teamsEnabled: true, credentialResourcesEnabled: true });
+        const { displayName, sourcePresentation } = teamCredentialResourceFixture();
+        const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+            id: 'borrowed-account', teamId: null, displayName,
+            resourceRevision: 1, readiness: { kind: 'available' }, recoveryAction: null,
+            mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered',
+            sessionUsePolicy: 'personal_allowed', providerModels: [], connectedServiceSelections: [],
+            sourcePresentation,
+        });
+        const exactRead = bindHomeDomainActionHttpRequestV1('teams.credentials.entitled.list', {
+            teamId: null, resourceId: resource.id,
+        });
+        home.answer(serverId, 'POST ' + exactRead.path, { select: input => ({
+            body: TeamCredentialResourceEntitledPageV1Schema.parse({
+                resources: typeof input === 'object' && input !== null
+                    && 'teamId' in input && input.teamId === null
+                    && 'resourceId' in input && input.resourceId === resource.id ? [resource] : [],
+            }),
+        }) });
+        const recipient = await renderHook(() => useTeamCredentialResourceCatalog({
+            scope: { serverId, accountId: 'recipient' }, address: { serverId, teamId: null },
+            resourceId: resource.id, enabled: true,
+        }));
+        await waitForHomeGovernance(() => expect(recipient.getCurrent().resources).toEqual([resource]));
     });
 
     it('shares administration reads without loading the recipient catalog until its own consumer mounts', async () => {

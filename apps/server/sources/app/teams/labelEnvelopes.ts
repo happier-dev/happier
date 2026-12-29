@@ -198,7 +198,7 @@ async function readStoredTeamLabelsInTx(
         field: 'displayName' as const,
         id: row.id,
       },
-      teamId: row.teamId,
+      teamId: row.teamId!,
       serialized: row.displayName,
     })),
     ...keys.map((row) => ({
@@ -207,7 +207,7 @@ async function readStoredTeamLabelsInTx(
         field: 'label' as const,
         id: row.id,
       },
-      teamId: row.resource.teamId,
+      teamId: row.resource.teamId!,
       serialized: row.label,
     })),
     ...pools.flatMap((row) =>

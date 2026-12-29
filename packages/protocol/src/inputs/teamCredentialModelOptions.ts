@@ -77,24 +77,31 @@ export async function resolveTeamCredentialModelOptionsV1(params: Readonly<{
     for (const team of page.data.items) teamIds.push(team.id);
     cursor = page.data.nextCursor;
   } while (cursor);
-  if (teamIds.length === 0) return firstFailure ?? { ok: true, result: [] };
 
+  let includeAccountShares = true;
   const pages = demand.applications.map((): TeamCredentialResourceCatalogEntryV1[] => []);
   type Application = (typeof demand.applications)[number];
   const readSelection = async (
     selection: Readonly<{ application: Application }> | Readonly<{ applications: readonly Application[] }>,
     firstApplicationIndex: number,
   ): Promise<ActionExecuteFailure | 'use_legacy_discovery' | undefined> => {
+    if (!includeAccountShares && !teamIds.length) return;
     let pageCursor: string | null = null;
-    do {
+    while (true) {
       const result = await home('teams.credentials.entitled.list', {
-        teamIds, ...selection, executionMachineId: machineId, ...(pageCursor ? { cursor: pageCursor } : {}),
+        teamIds, ...(includeAccountShares ? { includeAccountShares: true } : {}),
+        ...selection, executionMachineId: machineId, ...(pageCursor ? { cursor: pageCursor } : {}),
       });
       ctx.signal?.throwIfAborted();
       const page = TeamCredentialResourceDiscoveryPageV1Schema.safeParse(result);
       if (!page.success) {
         const refusal = params.readFailure(result) ?? INVALID_HOME_PAGE;
         if (refusal.errorCode === 'cancelled') return refusal;
+        if (pageCursor === null && includeAccountShares && refusal.errorCode === 'invalid_resource_input') {
+          includeAccountShares = false;
+          if (!teamIds.length) return;
+          continue;
+        }
         if ('applications' in selection && pageCursor === null
           && (refusal.errorCode === 'invalid_resource_input' || refusal.errorCode === 'unsupported_action')) {
           return 'use_legacy_discovery';
@@ -118,7 +125,8 @@ export async function resolveTeamCredentialModelOptionsV1(params: Readonly<{
       const failureCode = page.data.failures[0]?.error;
       if (failureCode) firstFailure ??= { ok: false, errorCode: failureCode, error: failureCode };
       pageCursor = nextCursor;
-    } while (pageCursor);
+      if (!pageCursor) break;
+    }
   };
   const batch = demand.applications.length > 1
     ? await readSelection({ applications: demand.applications }, 0)

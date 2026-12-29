@@ -135,7 +135,7 @@ export async function openTeamCredentialActionBroker(input: TeamCredentialAction
         if (!admitted.ok) return { ok: false as const, reasonCode: brokerFailureForBindingRejection(admitted.reason),
             refusalReason: admitted.reason };
         const resource = { id: admitted.binding.resourceId, ...admitted.resource };
-        if (resource.custodianAccountId !== hint.custodianAccountId
+        if (resource.teamId === null || resource.custodianAccountId !== hint.custodianAccountId
             || resource.custodianAccountId === input.actorAccountId) return { ok: false as const, reasonCode: 'resource_unavailable' as const };
         // Source availability was observed outside the transaction. Consume
         // that observation only for the same source and placement admitted here.

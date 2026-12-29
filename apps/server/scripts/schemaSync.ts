@@ -317,7 +317,7 @@ function annotateMySqlTeamFields(schemaBody: string): string {
                 .replace(/^([ \t]*(?:displayName|sourceBindingJson|directSourceVersionsJson|requestPolicyJson|disclosureCeiling)\s+String\??)(?![^\n]*@db\.)/gm, "$1 @db.LongText"),
         )
         .replace(
-            /^model\s+(?:TeamCredentialExternalApiKey|TeamCredentialRecipientMaterial|TeamCredentialActivityEvent|TeamCredentialGroupGrant|TeamCredentialMemberGrant|SessionTeamCredentialBinding)\s+\{[\s\S]*?^\}\s*$/gm,
+            /^model\s+(?:TeamCredentialExternalApiKey|TeamCredentialRecipientMaterial|TeamCredentialActivityEvent|TeamCredentialGroupGrant|TeamCredentialMemberGrant|TeamCredentialAccountGrant|SessionTeamCredentialBinding)\s+\{[\s\S]*?^\}\s*$/gm,
             (model) => model.replace(/^([ \t]*resourceId\s+String)(?![^\n]*@db\.)/m, "$1 @db.VarChar(256)"),
         )
         .replace(

@@ -12,12 +12,15 @@ import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { publishTeamChangedInTx } from "../teamChanges";
 import { recordTeamCredentialResourceActivitiesInTx, recordTeamCredentialResourceActivityInTx, type TeamCredentialActivityActor } from "./resourceActivity";
 import { readTeamCredentialBrokerPlacement, validateTeamCredentialBrokerPlacementForSaveInTx } from "./brokerPlacementResolver";
+import { areTeamCredentialAccountGrantSubjectsEligibleInTx } from './resourceAccountGrantEligibility';
+import { admitTeamCredentialAccountResourceMutationInTx, publishTeamCredentialResourceChangedInTx } from './resourcePublication';
+import { teamCredentialResourceActivityScope } from './resourceActivity';
 import { qualifyTeamCredentialOperationInTx } from "./resourceRead";
 import { retainEntitledTeamCredentialRecipientMaterialInTx } from "./recipientMaterial";
 import { resolveTeamCredentialResourceSourceInTx } from "./resourceSourceResolver";
 import { advanceBrokerJobRevisionsForMembershipsInTx } from './brokerJobWithdrawal';
 import { publishNativeCredentialPolicyChangesInTx, readNativeCredentialPolicyPublicationAccountIdsInTx } from './nativePolicyChanges';
-import { readTeamCredentialResourceDisplayNameStored } from './privateLabels';
+import { prepareTeamCredentialResourceDisplayNameForWriteInTx, readTeamCredentialResourceDisplayNameStored } from './privateLabels';
 import { findTeamCredentialUsageLimitCapabilityRefusal, resolveCurrentTeamCredentialUsageCapabilitiesForResource } from './usageCapabilities';
 
 export type TeamCredentialAudienceInput = Readonly<{
@@ -27,6 +30,7 @@ export type TeamCredentialAudienceInput = Readonly<{
     allMembersAllowedRoutes: TeamCredentialAllowedRoutesV1 | null;
     groupGrants: readonly Readonly<{ teamGroupId: string; allowedRoutes: TeamCredentialAllowedRoutesV1 }>[];
     memberGrants: readonly Readonly<{ teamMembershipId: string; allowedRoutes: TeamCredentialAllowedRoutesV1 }>[];
+    accountGrants?: readonly Readonly<{ accountId: string; allowedRoutes: TeamCredentialAllowedRoutesV1 }>[];
 }>;
 
 export type TeamCredentialAudienceResult =
@@ -34,24 +38,56 @@ export type TeamCredentialAudienceResult =
     | Readonly<{ ok: true; resourceId: string; revision: number }>
     | Readonly<{ ok: false; error: "resource_not_found" | "resource_forbidden" | "resource_changed" | "invalid_audience" | "disclosure_not_allowed" | "token_limit_unavailable" | "cost_limit_unavailable" | "broker_unavailable" | "update_required" | "resource_corrupt" | "team_authentication_required" | "team_authentication_policy_unavailable" }>;
 
+type StoredAccountGrant = Readonly<{ accountId: string; deliveryMode: string }>;
+
+export async function readTeamCredentialAccountGrantsInTx(
+    tx: Tx, resource: Readonly<{ id: string; teamId: string | null }>,
+): Promise<StoredAccountGrant[]> {
+    if (resource.teamId !== null) return [];
+    return await tx.teamCredentialAccountGrant.findMany({
+        where: { resourceId: resource.id }, select: { accountId: true, deliveryMode: true },
+    });
+}
+
+export async function writeTeamCredentialAccountGrantsInTx(tx: Tx, input: Readonly<{
+    resourceId: string;
+    grants: readonly StoredAccountGrant[];
+    replace?: boolean;
+}>): Promise<void> {
+    if (input.replace) await tx.teamCredentialAccountGrant.deleteMany({ where: { resourceId: input.resourceId } });
+    for (const grants of portableQueryChunks({ values: input.grants, bindingsPerValue: 3 })) {
+        await tx.teamCredentialAccountGrant.createMany({ data: grants.map(grant => ({ ...grant, resourceId: input.resourceId })) });
+    }
+}
+
 export async function validateTeamCredentialAudienceDraftInTx(
     tx: Tx,
     input: Readonly<{
-        teamId: string;
+        existingAccountGrants?: readonly Readonly<{ accountId: string }>[];
+        sessionUsePolicy?: string;
         deliveryPolicy: TeamCredentialDeliveryPolicyV1;
         brokerPlacement: TeamCredentialBrokerPlacementV1 | null;
         audience: Omit<TeamCredentialAudienceInput, 'resourceId' | 'expectedRevision'>;
-    }>,
+    }> & (Readonly<{ teamId: string }> | Readonly<{ teamId: string | null; custodianAccountId: string }>),
 ): Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; error: 'invalid_audience' | 'disclosure_not_allowed' | 'broker_unavailable' }>> {
-    const { audience } = input;
+    const { audience, teamId } = input;
+    const accountGrants = audience.accountGrants ?? [];
+    if (teamId === null ? (audience.allMembersAllowedRoutes !== null || audience.groupGrants.length > 0
+        || audience.memberGrants.length > 0 || audience.automationScope !== undefined
+        || accountGrants.some(grant => grant.allowedRoutes.some(route => route !== 'brokered' && route !== 'direct'))
+        || (input.sessionUsePolicy !== undefined && input.sessionUsePolicy !== 'personal_allowed')) : accountGrants.length > 0) {
+        return { ok: false, error: 'invalid_audience' };
+    }
     const modes = [
         ...(audience.allMembersAllowedRoutes === null ? [] : [audience.allMembersAllowedRoutes]),
         ...audience.groupGrants.map(grant => grant.allowedRoutes),
         ...audience.memberGrants.map(grant => grant.allowedRoutes),
+        ...accountGrants.map(grant => grant.allowedRoutes),
     ];
     if (modes.some(mode => !TeamCredentialAllowedRoutesV1Schema.safeParse(mode).success)
         || new Set(audience.groupGrants.map(grant => grant.teamGroupId)).size !== audience.groupGrants.length
-        || new Set(audience.memberGrants.map(grant => grant.teamMembershipId)).size !== audience.memberGrants.length) {
+        || new Set(audience.memberGrants.map(grant => grant.teamMembershipId)).size !== audience.memberGrants.length
+        || new Set(accountGrants.map(grant => grant.accountId)).size !== accountGrants.length) {
         return { ok: false, error: 'invalid_audience' };
     }
     if (modes.some(routes => routes.some(route => !input.deliveryPolicy.preferredAllowedModes.includes(route)))) {
@@ -59,6 +95,15 @@ export async function validateTeamCredentialAudienceDraftInTx(
     }
     if (modes.some(routes => routes.includes('brokered')) && input.brokerPlacement === null) {
         return { ok: false, error: 'broker_unavailable' };
+    }
+    if (input.teamId === null) {
+        if (!('custodianAccountId' in input)) return { ok: false, error: 'invalid_audience' };
+        const eligible = await areTeamCredentialAccountGrantSubjectsEligibleInTx(tx, {
+            custodianAccountId: input.custodianAccountId,
+            accountIds: accountGrants.map(grant => grant.accountId),
+            existingAccountGrants: input.existingAccountGrants,
+        });
+        return eligible ? { ok: true } : { ok: false, error: 'invalid_audience' };
     }
     if (audience.groupGrants.length > 0) {
         let matchedGroupCount = 0;
@@ -227,20 +272,28 @@ export async function setTeamCredentialAudienceInTx(
     params: Readonly<{ actorAccountId: string; input: TeamCredentialAudienceInput; authentication: TeamOperationAuthenticationContext }>,
 ): Promise<TeamCredentialAudienceResult> {
     const { input } = params;
-    const resourceIdentity = await tx.teamCredentialResource.findUnique({ where: { id: input.resourceId }, select: { custodianAccountId: true, teamId: true } });
-    if (!resourceIdentity) return { ok: false, error: "resource_not_found" };
+    const resourceIdentity = await tx.teamCredentialResource.findUnique({ where: { id: input.resourceId }, select: { id: true, custodianAccountId: true, teamId: true } });
+    if (!resourceIdentity || (resourceIdentity.teamId === null && input.accountGrants === undefined)) {
+        return { ok: false, error: "resource_not_found" };
+    }
     const materializedRecipients = await tx.teamCredentialRecipientMaterial.findMany({
         where: { resourceId: input.resourceId }, select: { recipientAccountId: true }, distinct: ["recipientAccountId"],
     });
-    const recheckAdmission = await acquireTeamMembershipAccountAdmissionInTx(tx, {
-        discussions: 'unchanged',
-        teamId: resourceIdentity.teamId,
-        accountIds: [params.actorAccountId, resourceIdentity.custodianAccountId, ...materializedRecipients.map(row => row.recipientAccountId),
-            ...await readNativeCredentialPolicyPublicationAccountIdsInTx(tx, { resourceIds: [input.resourceId] })],
-        membershipIds: input.memberGrants.map(grant => grant.teamMembershipId),
-    });
-    await acquireTeamMutationLockInTx(tx, resourceIdentity.teamId);
-    await recheckAdmission();
+    const admittedAccountGrants = await readTeamCredentialAccountGrantsInTx(tx, resourceIdentity);
+    const accountIds = [params.actorAccountId, resourceIdentity.custodianAccountId,
+        ...materializedRecipients.map(row => row.recipientAccountId),
+        ...await readNativeCredentialPolicyPublicationAccountIdsInTx(tx, { resourceIds: [input.resourceId] }),
+        ...admittedAccountGrants.map(grant => grant.accountId), ...(input.accountGrants ?? []).map(grant => grant.accountId)];
+    if (resourceIdentity.teamId === null) {
+        await admitTeamCredentialAccountResourceMutationInTx(tx, { custodianAccountId: resourceIdentity.custodianAccountId, accountIds });
+    } else {
+        const recheckAdmission = await acquireTeamMembershipAccountAdmissionInTx(tx, {
+            discussions: 'unchanged', teamId: resourceIdentity.teamId, accountIds,
+            membershipIds: input.memberGrants.map(grant => grant.teamMembershipId),
+        });
+        await acquireTeamMutationLockInTx(tx, resourceIdentity.teamId);
+        await recheckAdmission();
+    }
     const resource = await tx.teamCredentialResource.findUnique({
         where: { id: input.resourceId },
         select: {
@@ -262,7 +315,7 @@ export async function setTeamCredentialAudienceInTx(
     if (resource.custodianAccountId !== resourceIdentity.custodianAccountId) {
         throw new TransactionReplayRequiredError("transaction-account-audience-changed");
     }
-    const actor = await resolveTeamActorContextInTx(tx, { teamId: resource.teamId, actorAccountId: params.actorAccountId });
+    const actor = resource.teamId === null ? null : await resolveTeamActorContextInTx(tx, { teamId: resource.teamId, actorAccountId: params.actorAccountId });
     const canManageStructurally = actor !== null
         && resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt }).manageCredentials;
     const isCustodian = resource.custodianAccountId === params.actorAccountId;
@@ -280,13 +333,14 @@ export async function setTeamCredentialAudienceInTx(
         ? await qualifyTeamCredentialOperationInTx(tx, actor, params.authentication)
         : { ok: false as const, error: "team_authentication_required" as const };
     if (!isActiveCustodian && !qualification.ok) return qualification;
-    const canManage = canManageStructurally && qualification.ok;
+    const canManage = (resource.teamId === null && isActiveCustodian) || (canManageStructurally && qualification.ok);
     // Stored-row state is disclosed only to the authorized, qualified actor.
     if (resource.revision !== input.expectedRevision) return { ok: false, error: "resource_changed" };
     const displayName = readTeamCredentialResourceDisplayNameStored(resource.displayName);
     if (displayName === null) return { ok: false, error: 'resource_corrupt' };
     if (input.automationScope) {
-        if (input.allMembersAllowedRoutes !== null || input.groupGrants.length !== 0 || input.memberGrants.length !== 0) {
+        if (resource.teamId === null || input.allMembersAllowedRoutes !== null || input.groupGrants.length !== 0
+            || input.memberGrants.length !== 0 || (input.accountGrants?.length ?? 0) > 0) {
             return { ok: false, error: 'invalid_audience' };
         }
         const { grant, allowed } = input.automationScope;
@@ -322,6 +376,7 @@ export async function setTeamCredentialAudienceInTx(
         ...(input.allMembersAllowedRoutes === null ? [] : [input.allMembersAllowedRoutes]),
         ...input.groupGrants.map(grant => grant.allowedRoutes),
         ...input.memberGrants.map(grant => grant.allowedRoutes),
+        ...(input.accountGrants ?? []).map(grant => grant.allowedRoutes),
     ];
     if (modes.some(routes => routes.includes('direct'))) {
         const source = readTeamCredentialSourceBinding(resource.sourceBindingJson);
@@ -348,9 +403,14 @@ export async function setTeamCredentialAudienceInTx(
         where: { resourceId: resource.id },
         select: { teamMembershipId: true, deliveryMode: true, allowTeamAutomations: true },
     });
+    const currentAccountGrants = await readTeamCredentialAccountGrantsInTx(tx, resource);
+    const admittedAccountIds = new Set(accountIds);
+    if (currentAccountGrants.some(grant => !admittedAccountIds.has(grant.accountId))) {
+        throw new TransactionReplayRequiredError('transaction-account-audience-changed');
+    }
     if (!canManage) {
         const current = readTeamCredentialAudience({ allMembersDeliveryMode: resource.allMembersDeliveryMode,
-            groupGrants: currentGroupGrants, memberGrants: currentMemberGrants });
+            groupGrants: currentGroupGrants, memberGrants: currentMemberGrants, accountGrants: currentAccountGrants });
         if (!current.success) return { ok: false, error: 'resource_corrupt' };
         if (!isTeamCredentialAudienceNarrowing(current.data, input)) return { ok: false, error: "resource_forbidden" };
     }
@@ -358,15 +418,29 @@ export async function setTeamCredentialAudienceInTx(
     if (!storedPlacement.ok) return { ok: false, error: "resource_corrupt" };
     const validation = await validateTeamCredentialAudienceDraftInTx(tx, {
         teamId: resource.teamId,
+        custodianAccountId: resource.custodianAccountId,
+        existingAccountGrants: currentAccountGrants,
+        sessionUsePolicy: resource.sessionUsePolicy,
         deliveryPolicy: ceiling.data.policy,
         brokerPlacement: storedPlacement.placement,
         audience: input,
     });
     if (!validation.ok) return validation;
+    if (resource.teamId === null) {
+        const existing = new Set(currentAccountGrants.map(grant => grant.accountId));
+        const recipients = (input.accountGrants ?? []).map(grant => grant.accountId);
+        if (recipients.some(accountId => !existing.has(accountId))) {
+            const label = await prepareTeamCredentialResourceDisplayNameForWriteInTx({
+                tx, ownerAccountId: resource.custodianAccountId, teamId: null, recipientAccountIds: recipients, label: displayName,
+            });
+            if (label.kind !== 'ready') return { ok: false, error: 'invalid_audience' };
+        }
+    }
     const storedAudience = serializeTeamCredentialAudienceWithAutomationScopes({
         allMembersAllowedRoutes: input.allMembersAllowedRoutes,
         groupGrants: [...input.groupGrants],
         memberGrants: [...input.memberGrants],
+        accountGrants: input.accountGrants ? [...input.accountGrants] : undefined,
     }, { ...resource, groupGrants: currentGroupGrants, memberGrants: currentMemberGrants });
     // An audience-only withdrawal does not select a new location. Retain its
     // repair path; an audience that still grants brokerage validates the saved location.
@@ -376,7 +450,7 @@ export async function setTeamCredentialAudienceInTx(
             select: { metric: true, enabled: true },
         });
         const limitRefusal = findTeamCredentialUsageLimitCapabilityRefusal(limits,
-            resolveCurrentTeamCredentialUsageCapabilitiesForResource({ ...storedAudience, sessionUsePolicy: resource.sessionUsePolicy }));
+            resolveCurrentTeamCredentialUsageCapabilitiesForResource({ ...storedAudience, teamId: resource.teamId, sessionUsePolicy: resource.sessionUsePolicy }));
         if (limitRefusal) return { ok: false, error: limitRefusal };
         const placement = await validateTeamCredentialBrokerPlacementForSaveInTx(tx, {
             custodianAccountId: resource.custodianAccountId,
@@ -405,6 +479,9 @@ export async function setTeamCredentialAudienceInTx(
             await tx.teamCredentialMemberGrant.createMany({ data: [...batch] });
         }
     }
+    if (resource.teamId === null) {
+        await writeTeamCredentialAccountGrantsInTx(tx, { resourceId: resource.id, grants: storedAudience.accountGrants, replace: true });
+    }
     // Recipient material is a projection of who may receive directly, per
     // recipient — not of the audience as a whole. Replacing the audience ends
     // it for exactly the recipients the new audience no longer entitles, and
@@ -414,9 +491,11 @@ export async function setTeamCredentialAudienceInTx(
     await retainEntitledTeamCredentialRecipientMaterialInTx(tx, { resourceId: resource.id });
     await publishNativeCredentialPolicyChangesInTx(tx, { resourceIds: [resource.id] });
     await recordTeamCredentialResourceActivityInTx(tx, {
-        teamId: resource.teamId, resourceId: resource.id, kind: "audience_changed",
+        ...teamCredentialResourceActivityScope(resource), resourceId: resource.id, kind: "audience_changed",
         actor: { kind: "account", accountId: params.actorAccountId }, subjectDisplayName: displayName,
     });
-    await publishTeamChangedInTx(tx, { teamId: resource.teamId, additionalAccountIds: [resource.custodianAccountId], discussions: 'unchanged' });
+    await publishTeamCredentialResourceChangedInTx(tx, { ...resource,
+        accountIds: [...currentAccountGrants, ...storedAudience.accountGrants].map(grant => grant.accountId),
+    });
     return { ok: true, resourceId: resource.id, revision: resource.revision + 1 };
 }

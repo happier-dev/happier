@@ -35,21 +35,21 @@ type AuthenticationObservation = Pick<MachineAgentInventoryObservation, 'connect
 /** The Machine whose Agents are projected. Another person's Machine uses an own connection only after a yes for it. */
 export type MachineAgentAuthenticationMachine = Readonly<{ machineId: string; isShared: boolean }>;
 
-export function readMachineAgentAuthenticationTeamIds(input: Readonly<{
+export function readMachineAgentAuthenticationCredentialAudiences(input: Readonly<{
     purposeBindings: ConnectedAccountCatalogValue<'purposes'> | null;
     groups: Profile['connectedAccountGroupsV4'];
     accountGroupsEnabled: boolean;
-}>): string[] {
-    const teamIds = new Set(input.purposeBindings?.teamResourceSelections?.map(selection => selection.teamId));
+}>): (string | null)[] {
+    const audienceTeamIds = new Set<string | null>(input.purposeBindings?.teamResourceSelections?.map(selection => selection.teamId));
     if (input.accountGroupsEnabled) {
         for (const { target } of input.purposeBindings?.bindings ?? []) {
             if (target.kind !== 'group') continue;
             const group = input.groups.find(candidate => sameQualifiedConnectedAccountGroupRef(candidate.ref, target));
             const share = group && readActiveSharedPoolMember(group)?.teamCredential;
-            if (share) teamIds.add(share.teamId);
+            if (share) audienceTeamIds.add(share.teamId);
         }
     }
-    return [...teamIds];
+    return [...audienceTeamIds];
 }
 
 /** One authentication projection for mounted inventory and imperative consumers. */
@@ -158,8 +158,8 @@ export function readMachineAgentAuthentication(input: Readonly<{
     const features = getCachedServerFeaturesSnapshot({ serverId: input.scope.serverId }) ?? { status: 'loading' as const };
     const accountGroupsEnabled = resolveRuntimeFeatureDecisionFromSnapshot({ featureId: 'connectedServices.accountGroups',
         settings: state.settings, snapshot: features, scope: { scopeKind: 'spawn', serverId: input.scope.serverId } })?.state === 'enabled';
-    const teamIds = readMachineAgentAuthenticationTeamIds({ purposeBindings, groups: profile.connectedAccountGroupsV4, accountGroupsEnabled });
-    const teamCatalogs = teamIds.map(teamId => {
+    const audienceTeamIds = readMachineAgentAuthenticationCredentialAudiences({ purposeBindings, groups: profile.connectedAccountGroupsV4, accountGroupsEnabled });
+    const teamCatalogs = audienceTeamIds.map(teamId => {
         const { address, application, executionMachineId } = homeTeamCredentialCatalogSelection({
             serverId: input.scope.serverId, teamId,
         });

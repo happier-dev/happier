@@ -35,7 +35,8 @@ const { t } = await import('@/text');
 const agentTargetKey = 'agent:happier.agent.codex/codex';
 const modelId = 'gpt-6.1-sol';
 const nativeRef = { agentTargetKey, providerConnectionId: null, modelId };
-const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'shared-codex', teamId: 'team-1', displayName: teamCredentialDisplayNameFixture('Shared Codex'),
+const teamId = 'team-1';
+const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'shared-codex', teamId, displayName: teamCredentialDisplayNameFixture('Shared Codex'),
     resourceRevision: 3, readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
     directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed', connectedServiceSelections: [],
     sourcePresentation: { kind: 'connected_service', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } },
@@ -49,7 +50,7 @@ const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'shared-
 function answerTeamModels(home: HomeGovernanceHarness, serverId: string) {
     answerTeamCredentialDiscoveryForTests(home, serverId, ({ teamIds, executionMachineId, application, applications }) => {
         const page = (requestedApplication: typeof application) => ({
-            resources: teamIds.includes(resource.teamId)
+            resources: teamIds.includes(teamId)
                 ? [{ ...resource, providerModels: resource.providerModels.filter(model => executionMachineId === 'machine-5964'
                     && isDeepStrictEqual(model.application, requestedApplication)) }]
                 : [],

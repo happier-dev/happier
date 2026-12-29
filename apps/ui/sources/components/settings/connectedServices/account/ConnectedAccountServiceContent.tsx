@@ -200,13 +200,12 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
     const sharedPoolCandidates = React.useMemo<readonly QualifiedPoolSharedCandidate[]>(() =>
         sharedCatalog.resources.flatMap(resource => {
             const source = resource.sourcePresentation;
-            if (source?.kind !== 'connected_service' || source.service.pluginId !== service.pluginId
+            if (resource.teamId === null || source?.kind !== 'connected_service' || source.service.pluginId !== service.pluginId
                 || source.service.localId !== service.localId) return [];
             const key = `${resource.teamId}:${resource.id}`;
             return [{
                 teamCredential: { teamId: resource.teamId, resourceId: resource.id },
                 title: sharedCatalog.displayNames[resource.id] || lockedLabel(resource.displayName)?.title || t('teams.credentials.title'),
-                // Without its name, a share says who shared it.
                 subtitle: [sharedCatalog.teamNameById[resource.teamId], sharedCatalog.displayNames[resource.id] === null ? resourceSharerLabel(resource) : null]
                     .filter(Boolean).join(' · ') || undefined,
                 eligible: resource.poolMemberEligible === true && sharedCatalog.resourceStatusByKey.get(key)?.kind === 'current',

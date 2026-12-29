@@ -20042,8 +20042,8 @@ const shareSheetTranslations = { pl: {
             title: 'Kto może go używać',
             levels: { canUse: "Pozwól używać", giveValue: "Przekaż wartość" },
             help: { use: 'ich agenci używają go przez maszynę, która go przechowuje; nie dostają wartości', value: 'mogą też skopiować wartość; odebranie dostępu nie usuwa kopii' },
-            description: "Dodaj zespół. Jeśli nim zarządzasz, agenci jego członków mogą od razu z niego korzystać. W przeciwnym razie administrator zespołu wybiera, kto może z niego korzystać.",
-            searchPlaceholder: 'Dodaj zespół',
+            description: "Wybierz znajomego lub zespół. Jeśli zarządzasz zespołem, agenci jego członków mogą od razu z niego korzystać. W przeciwnym razie administrator zespołu wybiera, kto może z niego korzystać.",
+            searchPlaceholder: "Dodaj znajomego lub zespół",
             reasons: { choosePlacement: "Wybierz maszynę, przez którą idzie użycie.", adminChooses: "Administrator zespołu wybiera, kto w zespole może go używać.", alreadyShared: "Już udostępnione temu zespołowi.", openShared: "Otwórz", sourceUnavailable: "Ten zespół nie może teraz przyjąć tych danych logowania." },
         },
         folders: {

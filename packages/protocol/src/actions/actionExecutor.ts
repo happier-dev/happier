@@ -40,11 +40,11 @@ import {
   type TeamCredentialCreateActionInputV1, type TeamCredentialExternalKeyCreateActionInputV1,
 } from '../teams/credentials/actionsV1.js';
 import {
-  TeamCredentialResourceSummaryV1Schema, type TeamCredentialResourceDeleteInputV1Schema, type TeamCredentialUpdateActionInputV1,
+  TeamCredentialResourceSummaryV1Schema, type TeamCredentialResourceAudienceInputV1, type TeamCredentialResourceDeleteInputV1Schema, type TeamCredentialUpdateActionInputV1,
 } from '../teams/credentials/resourceV1.js';
 import {
   TEAM_CREDENTIAL_CREATE_ACTION_ID_V1, TEAM_CREDENTIAL_DELETE_ACTION_ID_V1, TEAM_CREDENTIAL_GET_ACTION_ID_V1, TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1,
-  TEAM_CREDENTIAL_EXTERNAL_KEY_CREATE_ACTION_ID_V1,
+  TEAM_CREDENTIAL_EXTERNAL_KEY_CREATE_ACTION_ID_V1, TEAM_CREDENTIAL_AUDIENCE_SET_ACTION_ID_V1,
 } from '../teams/credentials/actionIdsV1.js';
 import { carryOwnTeamSharesV1, executeTeamCredentialShareAction } from './executor/teamCredentialShare.js';
 import { executeItemShareActionV1, type ItemShareRecordHost } from './executor/itemShares.js';
@@ -8504,7 +8504,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               homeInput = await prepareTeamCredentialCreateActionInput(homeActionInput as TeamCredentialCreateActionInputV1, deps.privateLabelPrepare, ctx);
               break;
             case TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1:
-              homeInput = await prepareTeamCredentialUpdateActionInput(homeActionInput as TeamCredentialUpdateActionInputV1, deps.privateLabelPrepare, ctx, readCredentialTeam);
+              homeInput = await prepareTeamCredentialUpdateActionInput(homeActionInput as TeamCredentialUpdateActionInputV1, deps.privateLabelPrepare, ctx, readCredentialResource);
               break;
             case TEAM_CREDENTIAL_EXTERNAL_KEY_CREATE_ACTION_ID_V1:
               homeInput = await prepareTeamCredentialExternalKeyCreateActionInput(homeActionInput as TeamCredentialExternalKeyCreateActionInputV1, deps.privateLabelPrepare, ctx, readCredentialTeam);
@@ -8531,7 +8531,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           : actionId === TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1
             ? { kind: 'update' as const, input: parsed.data as TeamCredentialUpdateActionInputV1, callHome }
             : actionId === TEAM_CREDENTIAL_DELETE_ACTION_ID_V1
-              ? { kind: 'delete' as const, input: parsed.data as z.infer<typeof TeamCredentialResourceDeleteInputV1Schema>, callHome } : null;
+              ? { kind: 'delete' as const, input: parsed.data as z.infer<typeof TeamCredentialResourceDeleteInputV1Schema>, callHome }
+              : actionId === TEAM_CREDENTIAL_AUDIENCE_SET_ACTION_ID_V1
+                ? { kind: 'audience' as const, input: parsed.data as TeamCredentialResourceAudienceInputV1, callHome } : null;
         const itemShare: { mode?: ItemShareRecordHost['mode'] } = {};
         const result = share ? await executeTeamCredentialShareAction({ ...share, readResource: readCredentialResource,
           openRecord: async () => await deps.teamCredentialShareRecord?.({ actionId }, ctx) ?? { mode: 'needs_key' },

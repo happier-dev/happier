@@ -304,6 +304,7 @@ describe("schemaSync", () => {
             "TeamCredentialActivityEvent",
             "TeamCredentialGroupGrant",
             "TeamCredentialMemberGrant",
+            "TeamCredentialAccountGrant",
             "SessionTeamCredentialBinding",
             "TeamCredentialUsageLimit",
         ]) {

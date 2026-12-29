@@ -15,7 +15,7 @@ import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { resolveAccountDisplayLabelV1 } from "@/app/account/profile/accountDisplayProfile";
 import { resolveTeamActorContextInTx, type TeamOperationAuthenticationContext } from "../actorContext";
-import { isTeamCredentialResourceOutsider } from "./resourceAccess";
+import { admitAccountCredentialResourceCustodianInTx, isTeamCredentialResourceOutsider } from "./resourceAccess";
 import { resolveTeamCredentialCapabilities } from "../capabilities";
 import { qualifyTeamCredentialOperationInTx } from "./resourceRead";
 import { admitSavedSecretDisclosureInTx as admitSavedSecretResourceDisclosureInTx,
@@ -104,11 +104,22 @@ function decodeActivityCursor(value: string, resourceId: string, ownerAccountId?
     return createdAt === null || id === null ? null : { createdAt, id };
 }
 
+type TeamCredentialActivityScope =
+    | Readonly<{ teamId: string; ownerAccountId?: never }>
+    | Readonly<{ teamId: null; ownerAccountId: string }>;
+
+export function teamCredentialResourceActivityScope(resource: Readonly<{
+    teamId: string | null;
+    custodianAccountId: string;
+}>): TeamCredentialActivityScope {
+    return resource.teamId === null ? { teamId: null, ownerAccountId: resource.custodianAccountId } : { teamId: resource.teamId };
+}
+
 export type ReadTeamCredentialActivityResult =
     | Readonly<{ ok: true; page: { items: readonly TeamCredentialResourceActivityEventV1[]; nextCursor: string | null } }>
     | Readonly<{ ok: false; error: "resource_not_found" | "resource_forbidden" | "invalid_resource_input" | "resource_corrupt" | "team_authentication_required" | "team_authentication_policy_unavailable" }>;
 
-/** Reads the narrow metadata history through the same Team capability owner as mutations. */
+/** Reads retained activity for a Team manager or the Account custodian. */
 export async function readTeamCredentialActivityInTx(
     tx: Tx,
     input: Readonly<{ resourceId: string; actorAccountId: string; cursor?: string; limit?: number; authentication: TeamOperationAuthenticationContext }>,
@@ -122,25 +133,37 @@ export async function readTeamCredentialActivityInTx(
         select: { teamId: true, custodianAccountId: true },
     });
     const historical = live ? null : await tx.teamCredentialActivityEvent.findFirst({
-        where: { subjectKind: 'team_credential', resourceId: input.resourceId }, orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-        select: { teamId: true },
+        where: { subjectKind: 'team_credential', resourceId: input.resourceId,
+            OR: [{ teamId: { not: null } }, { teamId: null, ownerAccountId: input.actorAccountId }],
+        },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        select: { teamId: true, ownerAccountId: true },
     });
-    const teamId = live?.teamId ?? historical?.teamId;
-    if (!teamId) return { ok: false, error: "resource_not_found" };
-    const actor = await resolveTeamActorContextInTx(tx, { teamId, actorAccountId: input.actorAccountId });
-    if (!actor || !resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt }).manageCredentials) {
-        return { ok: false, error: isTeamCredentialResourceOutsider({
-            actor, custodianAccountId: live?.custodianAccountId ?? null, actorAccountId: input.actorAccountId,
-        }) ? "resource_not_found" : "resource_forbidden" };
+    const scope = live ? teamCredentialResourceActivityScope(live) : historical;
+    if (!scope) return { ok: false, error: "resource_not_found" };
+    if (scope.teamId === null) {
+        if (!await admitAccountCredentialResourceCustodianInTx(tx, {
+            custodianAccountId: scope.ownerAccountId,
+            actorAccountId: input.actorAccountId,
+        })) return { ok: false, error: "resource_not_found" };
+    } else {
+        const actor = await resolveTeamActorContextInTx(tx, { teamId: scope.teamId, actorAccountId: input.actorAccountId });
+        if (!actor || !resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt }).manageCredentials) {
+            return { ok: false, error: isTeamCredentialResourceOutsider({
+                actor, custodianAccountId: live?.custodianAccountId ?? null, actorAccountId: input.actorAccountId,
+            }) ? "resource_not_found" : "resource_forbidden" };
+        }
+        const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, input.authentication);
+        if (!qualification.ok) return qualification;
     }
-    const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, input.authentication);
-    if (!qualification.ok) return qualification;
     const cursor = input.cursor === undefined ? null : decodeActivityCursor(input.cursor, input.resourceId);
     if (input.cursor !== undefined && cursor === null) return { ok: false, error: "invalid_resource_input" };
     const rows = await tx.teamCredentialActivityEvent.findMany({
         where: {
             subjectKind: 'team_credential',
             resourceId: input.resourceId,
+            teamId: scope.teamId,
+            ...(scope.teamId === null ? { ownerAccountId: input.actorAccountId } : {}),
             ...(cursor ? {
                 OR: [
                     { createdAt: { lt: new Date(cursor.createdAt) } },
@@ -196,8 +219,7 @@ export type TeamCredentialActivityActor =
 /** Writes an already-serialized opaque subject snapshot for the activity wrappers below. */
 async function recordTeamCredentialActivitySerializedSubjectInTx(
     tx: Tx,
-    input: Readonly<{
-        teamId: string;
+    input: TeamCredentialActivityScope & Readonly<{
         resourceId: string;
         kind: TeamCredentialActivityKindV1;
         actor: TeamCredentialActivityActor;
@@ -207,6 +229,7 @@ async function recordTeamCredentialActivitySerializedSubjectInTx(
     await tx.teamCredentialActivityEvent.create({ data: {
         subjectKind: 'team_credential',
         teamId: input.teamId,
+        ...(input.teamId === null ? { ownerAccountId: input.ownerAccountId } : {}),
         resourceId: input.resourceId,
         kind: TeamCredentialActivityKindSchema.parse(input.kind),
         actorAccountId: input.actor.kind === "account" ? input.actor.accountId : null,
@@ -217,8 +240,7 @@ async function recordTeamCredentialActivitySerializedSubjectInTx(
 /** Resource events store a sealed display-name snapshot bound to the resource. */
 export async function recordTeamCredentialResourceActivityInTx(
     tx: Tx,
-    input: Readonly<{
-        teamId: string;
+    input: TeamCredentialActivityScope & Readonly<{
         resourceId: string;
         kind: Exclude<TeamCredentialActivityKindV1, 'external_key_created' | 'external_key_revoked'>;
         actor: TeamCredentialActivityActor;
@@ -309,6 +331,24 @@ export async function recordTeamCredentialExternalApiKeyActivitiesInTx(
     }
 }
 
+/** Team attribution survives resource deletion in credential Activity. */
+export async function readRetainedTeamCredentialResourceIdsInTx(
+    tx: Tx,
+    scope: Readonly<{ teamId: string } | { resourceIds: readonly string[] }>,
+): Promise<string[]> {
+    const rows = await tx.teamCredentialActivityEvent.findMany({
+        where: {
+            subjectKind: 'team_credential',
+            ...('teamId' in scope
+                ? { teamId: scope.teamId }
+                : { teamId: { not: null }, resourceId: { in: [...scope.resourceIds] } }),
+        },
+        select: { resourceId: true },
+        distinct: ['resourceId'],
+    });
+    return rows.map(({ resourceId }) => resourceId);
+}
+
 /**
  * Records the first irreversible disclosure for one resource recipient.
  * The existing Activity primary key is the idempotency owner, so concurrent
@@ -316,8 +356,7 @@ export async function recordTeamCredentialExternalApiKeyActivitiesInTx(
  */
 export async function recordTeamCredentialDirectDeliveryActivityInTx(
     tx: Tx,
-    input: Readonly<{
-        teamId: string;
+    input: TeamCredentialActivityScope & Readonly<{
         resourceId: string;
         recipientAccountId: string;
         subjectDisplayName: PrivateLabelStoredV1;
@@ -330,6 +369,7 @@ export async function recordTeamCredentialDirectDeliveryActivityInTx(
             subjectKind: 'team_credential',
             id: directDeliveryActivityId(input.resourceId, input.recipientAccountId),
             teamId: input.teamId,
+            ...(input.teamId === null ? { ownerAccountId: input.ownerAccountId } : {}),
             resourceId: input.resourceId,
             kind: "direct_delivered",
             actorAccountId: input.recipientAccountId,

@@ -44,7 +44,7 @@ import { NewSessionConnectedServicesSelectionContent } from '@/components/sessio
 import { useNewSessionConnectedServiceOptions } from './useNewSessionConnectedServiceOptions';
 import type { SessionRouteSources } from '@/components/sessions/new/components/useSessionRouteSourceSections';
 import { admitTeamCredentialSelection } from '@/components/sessions/teamCredentials/teamCredentialSelection';
-import { teamCredentialDetailPath } from '@/components/settings/teams/teamsRoutes';
+import { credentialShareRecoveryPath } from '@/components/settings/teams/credentials/credentialShareRecoveryPath';
 import {
   resolveQualifiedConnectedServiceRegistryDisplayName,
 } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
@@ -652,7 +652,7 @@ export function useNewSessionConnectedServices(params: Readonly<{
       directDelivery={directDelivery}
       onRecoverTeamCredentialResource={(resource) => {
         if (!targetServerId) return;
-        router.push(teamCredentialDetailPath({ serverId: targetServerId, teamId: resource.teamId }, resource.id));
+        router.push(credentialShareRecoveryPath({ serverId: targetServerId, teamId: resource.teamId }, resource.id));
       }}
       setBindingForService={setBindingForService}
       routeSources={routeSources}

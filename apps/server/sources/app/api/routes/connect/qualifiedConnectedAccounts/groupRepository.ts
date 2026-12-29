@@ -51,7 +51,7 @@ type QualifiedGroupRow = Readonly<{
         id?: string;
         credentialId?: string | null;
         teamCredentialResourceId?: string | null;
-        teamCredentialResource?: Readonly<{ teamId: string }> | null;
+        teamCredentialResource?: Readonly<{ teamId: string | null }> | null;
         profileId?: string | null;
         accountId: string;
         qualifiedServiceDigest: string;
@@ -153,13 +153,14 @@ export function toQualifiedConnectedAccountGroup(
         };
         const credential = member.credential;
         if (member.teamCredentialResourceId != null) {
-            if (credential || member.qualifiedIdentityDigest !== null || !member.id || !member.teamCredentialResource) {
+            const teamId = member.teamCredentialResource?.teamId;
+            if (credential || member.qualifiedIdentityDigest !== null || !member.id || teamId == null) {
                 throw new Error("Qualified Connected Account group shared member identity mismatch");
             }
             return {
                 ...details,
                 memberKey: member.id,
-                teamCredential: { teamId: member.teamCredentialResource.teamId, resourceId: member.teamCredentialResourceId },
+                teamCredential: { teamId, resourceId: member.teamCredentialResourceId },
             };
         }
         if (

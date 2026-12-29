@@ -1,8 +1,9 @@
-import { TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1, mergeTeamCredentialCatalogResourcesV1, type TeamAddressV1, type TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
+import { TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1, mergeTeamCredentialCatalogResourcesV1, type TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
 import type { PlannedSessionTeamCredentialContextV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { TeamCredentialProviderApplicationQueryV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import { resolveAccountAgentTeamCredentialDemand, type ProviderDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { TeamCredentialCatalogAddress } from '@/sync/domains/teams/teamCredentialCatalogAddress';
 import { resolveRuntimeFeatureDecisionFromSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { storage } from '@/sync/domains/state/storage';
@@ -14,7 +15,7 @@ import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 const EMPTY_RESOURCES: readonly TeamCredentialResourceCatalogEntryV1[] = Object.freeze([]);
 
 export function homeTeamCredentialCatalogSelection(
-    address: TeamAddressV1,
+    address: TeamCredentialCatalogAddress,
     application?: TeamCredentialProviderApplicationQueryV1,
     executionMachineId?: string,
     plannedSession?: PlannedSessionTeamCredentialContextV1,
@@ -42,7 +43,8 @@ export function projectHomeCatalogSnapshots(
     let current = true;
     for (const snapshot of snapshots) {
         // The snapshot owner retains admitted choices through a transient read failure.
-        const status: TeamCredentialResourceStatus = homeUnreachable || snapshot?.error?.kind === 'unreachable'
+        const status: TeamCredentialResourceStatus = (homeUnreachable && snapshot?.address.teamId != null)
+            || snapshot?.error?.kind === 'unreachable'
             ? { kind: 'homeUnreachable' }
             : snapshot?.selectionCurrent ? { kind: 'current' }
                 : snapshot?.error ? { kind: 'failed', code: snapshot.error.code ?? snapshot.error.kind, reason: snapshot.error.kind }
@@ -92,8 +94,9 @@ export async function loadHomeTeamCredentialModelCatalog(input: Readonly<{
     input.assertCurrent();
     const demand = resolveAccountAgentTeamCredentialDemand(input.agentTargetKey, input.declarationContext);
     const applications: readonly (TeamCredentialProviderApplicationQueryV1 | undefined)[] = [undefined, ...demand.applications];
-    const targets = (directory?.data ?? []).flatMap(team => applications.map(application =>
-        homeTeamCredentialCatalogSelection({ serverId: input.scope.serverId, teamId: team.id }, application, input.machineId)));
+    const audienceIds = [null, ...(directory?.data ?? []).map(team => team.id)];
+    const targets = audienceIds.flatMap(teamId => applications.map(application =>
+        homeTeamCredentialCatalogSelection({ serverId: input.scope.serverId, teamId }, application, input.machineId)));
     await Promise.all(targets.map(async ({ address, application, executionMachineId }) => {
         const held = getTeamCredentialResourceCatalogSnapshot(input.scope, address, application, executionMachineId);
         if (held?.status !== 'ready' || held.stale || !held.selectionCurrent) {

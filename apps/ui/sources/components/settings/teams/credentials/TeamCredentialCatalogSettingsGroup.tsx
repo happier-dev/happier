@@ -98,8 +98,8 @@ export const TeamCredentialCatalogSettingsGroup = React.memo(function TeamCreden
         // destination here — owner handoff, app update, choosing another
         // resource — keep the row visible and say what to do instead.
         const recovery = isTeamCredentialSourceUnobserved(resource) ? null : teamCredentialRecoveryPresentation(resource.recoveryAction);
-        const canOpen = resourceCurrent;
-        const teamName = props.catalog.teamNameById[resource.teamId] ?? t('teams.title');
+        const canOpen = resourceCurrent && resource.teamId !== null;
+        const teamName = resource.teamId === null ? null : props.catalog.teamNameById[resource.teamId] ?? t('teams.title');
         const state = teamCredentialCatalogStatusLabel(status)
             // A list asks no computer, so a connection nobody was asked about has no state to report.
             ?? (isTeamCredentialSourceUnobserved(resource) ? null : resourceStateLabel(resource.readiness));
@@ -113,8 +113,7 @@ export const TeamCredentialCatalogSettingsGroup = React.memo(function TeamCreden
         const delivery = mode ? deliveryModeLabel(mode) : null;
         const confidence = resource.providerModels.some(row => row.confidence === 'account_unverified')
             ? teamCredentialCatalogConfidenceLabel({ confidence: 'account_unverified' }) : null;
-        // Without its name, a row says who shared it.
-        const sharer = displayNames[resource.id] === null ? resourceSharerLabel(resource) : null;
+        const sharer = resource.teamId === null || displayNames[resource.id] === null ? resourceSharerLabel(resource) : null;
         // One message per state: a recovery its state sentence already says is not said twice.
         const subtitle = [teamName, sharer, delivery, state, confidence, recoveryLabel && state?.includes(recoveryLabel) ? null : recoveryLabel]
             .filter((part): part is string => Boolean(part)).join(' · ');
@@ -141,7 +140,7 @@ export const TeamCredentialCatalogSettingsGroup = React.memo(function TeamCreden
                     confidence,
                     recoveryLabel,
                 ].filter((part): part is string => Boolean(part)).join(', ')}
-                disabled={!canOpen}
+                disabled={!resourceCurrent}
                 onPress={canOpen ? () => props.onOpen(resource) : undefined}
             />
         );

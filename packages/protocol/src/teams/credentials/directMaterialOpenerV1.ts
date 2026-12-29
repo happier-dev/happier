@@ -54,7 +54,7 @@ export type TeamCredentialDirectMaterialCurrentRead =
 
 /** One open request; `TOptions` carries host-only fetch options through to `fetchCurrent`. */
 export type TeamCredentialDirectMaterialOpenInput<TOptions extends object = Record<never, never>> =
-  TeamCredentialDirectMaterialOpenRequestV1 & Readonly<{ teamId?: string; signal?: AbortSignal }> & TOptions;
+  TeamCredentialDirectMaterialOpenRequestV1 & Readonly<{ teamId?: string | null; signal?: AbortSignal }> & TOptions;
 
 export type TeamCredentialDirectMaterialOpenResult =
   | Readonly<{ ok: true; payload: TeamCredentialDirectMaterialPayloadV1; admittedResource?: AdmittedResource }>

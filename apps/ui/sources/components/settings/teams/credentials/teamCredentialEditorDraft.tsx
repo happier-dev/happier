@@ -377,13 +377,24 @@ export function useTeamCredentialResourceDraft(input: Readonly<{
     } as const;
 }
 
-export function confirmTeamCredentialDisclosure(recipients: readonly string[]): Promise<boolean> {
+export function confirmTeamCredentialDisclosure(
+    recipients: readonly string[],
+    readableCopyRecipients: readonly string[] = [],
+): Promise<boolean> {
+    const disclosure = recipients.length > 0
+        ? t('teams.credentials.audience.directRecipients', { names: recipients.join(', ') })
+        : t('teams.credentials.audience.directRecipientsUnset');
+    const readableCopies = readableCopyRecipients.length > 0
+        ? t('teams.credentials.share.copiesBody', { names: readableCopyRecipients.join(', '), count: readableCopyRecipients.length })
+        : null;
     return Modal.confirm(
         t('teams.credentials.audience.directTitle'),
-        recipients.length > 0
-            ? t('teams.credentials.audience.directRecipients', { names: recipients.join(', ') })
-            : t('teams.credentials.audience.directRecipientsUnset'),
-        { confirmText: t('teams.credentials.audience.directConfirm'), cancelText: t('common.cancel'), destructive: true },
+        readableCopies === null ? disclosure : [disclosure, readableCopies].join('\n\n'),
+        {
+            confirmText: t(readableCopies === null ? 'teams.credentials.audience.directConfirm' : 'teams.credentials.share.copiesAllow'),
+            cancelText: t('common.cancel'),
+            destructive: true,
+        },
     );
 }
 

@@ -1,9 +1,15 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { projectPrivateLabelForRecipientV1 } from '@happier-dev/protocol/crypto/privateLabelSchemaV1';
 import { PrivateLabelRecipientCensusResponseV1Schema } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
-import { TeamCredentialResourceCreateInputV1Schema, TeamCredentialResourceGetInputV1Schema, TeamCredentialResourceUpdateInputV1Schema, TeamMembersListInputV1Schema, type TeamCredentialSourceCandidateV1 } from '@happier-dev/protocol/teams';
+import { TeamCredentialResourceCreateInputV1Schema, TeamCredentialResourceGetInputV1Schema, TeamCredentialResourceSummaryV1Schema, TeamCredentialResourceUpdateInputV1Schema, type TeamCredentialResourceSummaryV1, TeamMembersListInputV1Schema, type TeamCredentialSourceCandidateV1 } from '@happier-dev/protocol/teams';
 import { TEAM_CREDENTIAL_ACTION_PATHS_V1 } from '@happier-dev/protocol/teams/credentials/actionsV1';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { encodeBase64 } from '@/encryption/base64';
+import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { addSealingAccountHomeForTests } from '@/dev/testkit/harness/accountResourceRecipient';
 import type { TeamCredentialSourceHint } from '@/components/settings/teams/teamsRoutes';
 
 import {
@@ -106,6 +112,7 @@ async function useEncryptedShareRecord() {
     });
     record.availability = 'ready';
     record.host = { mode: 'e2ee', accountId: HOME_A.accountId, store };
+    return store;
 }
 
 function createdCredential(input: unknown, fixtureId?: string) {
@@ -216,6 +223,200 @@ afterEach(async () => {
 });
 
 describe('Credential Share sheet', () => {
+    it.each(['name', 'duplicate', 'conflict'] as const)('maintains a friend outside any Team in an open sheet: %s', async scenario => {
+        const serverId = await addHome();
+        const friend = { kind: 'account', accountId: 'account-grace' } as const;
+        const candidates = '/v1/user/search';
+        const sourceResources = TEAM_CREDENTIAL_ACTION_PATHS_V1['teams.credentials.sourceResources.list'];
+        const listLimits = TEAM_CREDENTIAL_ACTION_PATHS_V1['teams.credentials.limits.list'];
+        let eligible = true;
+        let resource: TeamCredentialResourceSummaryV1 | null = null;
+        let duplicate: TeamCredentialResourceSummaryV1 | null = null;
+        harness.answer(serverId, TEAMS_LIST_PATH, { body: { items: [], nextCursor: null } });
+        harness.answer(serverId, candidates, { select: (_input, request) => ({
+            body: { users: eligible && new URL(request.url).searchParams.get('purpose') === 'collaboration'
+                ? [{ id: friend.accountId, firstName: 'Grace', lastName: null, username: 'grace', avatar: null, bio: null, status: 'friend', publicKey: null }] : [],
+                nextCursor: null },
+        }) });
+        answerTeam(serverId, { viewer: MANAGER, secondComputer: 'offline' });
+        harness.answer(serverId, sourceResources, { select: () => ({ body: {
+            resources: [resource, duplicate].flatMap(resource => resource === null ? [] : [{
+                id: resource.id, team: null, accountGrants: resource.accountGrants,
+                ...(scenario === 'name' ? { accountGrantProfiles: [{ accountId: friend.accountId, displayName: 'Grace' }] } : {}),
+                displayName: resource.displayName, enabled: resource.enabled, revision: resource.revision,
+                deliveryPolicy: resource.deliveryPolicy, brokerPlacement: resource.brokerPlacement,
+                brokerPresentation: resource.brokerPresentation, readiness: resource.readiness, recoveryAction: resource.recoveryAction,
+                capabilities: resource.capabilities, createdAt: resource.createdAt, updatedAt: resource.updatedAt,
+            }]), nextCursor: null,
+        } }) });
+        harness.answer(serverId, CREATE_PATH, { select: input => {
+            const created = TeamCredentialResourceCreateInputV1Schema.parse(input);
+            resource = TeamCredentialResourceSummaryV1Schema.parse({
+                ...teamCredentialResourceFixture(),
+                id: created.resourceId, teamId: null, revision: 1, custodianAccountId: HOME_A.accountId,
+                source: created.source,
+                displayName: projectPrivateLabelForRecipientV1({ stored: created.displayName, recipientAccountId: HOME_A.accountId }),
+                deliveryPolicy: created.deliveryPolicy,
+                brokerPlacement: created.brokerPlacement, allMembersAllowedRoutes: null, accountGrants: created.accountGrants,
+            });
+            return { body: resource };
+        } });
+        const limitWindow = { recorded: '0', resetsAtUtc: '2026-01-02T00:00:00.000Z' };
+        harness.answer(serverId, listLimits, { body: { limits: [
+            { id: 'resource-limit', subjectKind: 'resource', subjectId: '', metric: 'inference_requests',
+                period: 'day', maximum: '25', enabled: true, currentWindow: limitWindow },
+            { id: 'grace-limit', subjectKind: 'team_member', subjectId: friend.accountId, metric: 'inference_requests',
+                period: 'day', maximum: '5', enabled: true, currentWindow: limitWindow },
+        ], nextCursor: null } });
+        harness.answer(serverId, '/v1/teams/credential-resources/get', { select: input => {
+            const { resourceId } = TeamCredentialResourceGetInputV1Schema.parse(input);
+            return { body: [resource, duplicate].find(row => row?.id === resourceId) };
+        } });
+        harness.answer(serverId, DELETE_PATH, { select: input => {
+            const { resourceId, expectedRevision } = input as { resourceId: string; expectedRevision: number };
+            const saved = [resource, duplicate].find(row => row?.id === resourceId);
+            if (!saved) throw new Error('expected a saved share');
+            if (saved.revision !== expectedRevision) return { status: 409, body: { error: 'resource_changed' } };
+            if (resource?.id === resourceId) resource = null;
+            else duplicate = null;
+            return { body: { resourceId, revision: expectedRevision + 1 } };
+        } });
+
+        const { screen, sheet } = await openSheet(serverId);
+        const rows = () => sheet().model.grants.filter(({ grant }) => grant.kind === 'account' && grant.accountId === friend.accountId);
+        const row = () => rows()[0];
+        const press = async (id: string) => {
+            await vi.waitFor(() => expect(screen.findAllByTestId(id).length, id).toBeGreaterThan(0));
+            await screen.pressByTestIdAsync(id);
+        };
+        await act(async () => screen.changeTextByTestId('credential-share:credential-share-search', 'Grace'));
+        await press('credential-share:credential-share-candidate-account:account-grace');
+        await vi.waitFor(() => expect(row()?.level.kind).toBe('editable'));
+        await press(`credential-share:credential-share-level:${row()!.principal.key}:view`);
+        await vi.waitFor(() => expect(harness.requestsFor(CREATE_PATH)).toHaveLength(1));
+        await vi.waitFor(() => expect(row()?.operation.kind).toBe('idle'));
+        expect(row()?.level).toMatchObject({ value: 'view' });
+        expect(harness.requestsFor(CREATE_PATH)[0]?.input).toMatchObject({
+            teamId: null, allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [],
+            accountGrants: [{ accountId: friend.accountId, allowedRoutes: ['brokered'] }],
+        });
+
+        eligible = false;
+        expect(resource).not.toBeNull();
+        if (scenario === 'duplicate') duplicate = TeamCredentialResourceSummaryV1Schema.parse({ ...resource!, id: 'second-offer' });
+        await act(async () => Modal.hideAll());
+        await act(async () => openShare!());
+        await vi.waitFor(() => expect(rows()).toHaveLength(scenario === 'duplicate' ? 2 : 1));
+        if (scenario === 'name') expect(row()?.principal.displayName).toBe('Grace');
+        const firstKey = row()!.principal.key;
+        await press(`credential-share:credential-share-grant-${firstKey}`);
+        await vi.waitFor(() => {
+            expect(screen.findAllByTestId('credential-account-share-limit:resource-limit').length).toBeGreaterThan(0);
+            expect(screen.findAllByTestId('credential-account-share-limit:grace-limit').length).toBeGreaterThan(0);
+        });
+        expect(harness.requestsFor(listLimits).at(-1)?.input).toMatchObject({
+            resourceId: TeamCredentialResourceCreateInputV1Schema.parse(harness.requestsFor(CREATE_PATH)[0]?.input).resourceId,
+        });
+        const remove = async (key: string) => {
+            const removeId = `credential-share:credential-share-remove:${key}`;
+            if (!screen.findAllByTestId(removeId).length) await press(`credential-share:credential-share-grant-${key}`);
+            await press(removeId);
+            await press(`credential-share:credential-share-remove-confirm:${key}`);
+        };
+        if (scenario === 'conflict') {
+            resource = TeamCredentialResourceSummaryV1Schema.parse({ ...resource!, revision: 5 });
+            await remove(firstKey);
+            await vi.waitFor(() => expect(harness.requestsFor('/v1/teams/credential-resources/get')).toHaveLength(1));
+            await vi.waitFor(() => expect(row()?.removal.kind).toBe('allowed'));
+            expect(harness.requestsFor(DELETE_PATH)).toHaveLength(1);
+        }
+        await remove(firstKey);
+        if (scenario === 'duplicate') {
+            await vi.waitFor(() => expect(rows()).toHaveLength(1));
+            await remove(row()!.principal.key);
+            expect(harness.requestsFor(DELETE_PATH).at(-1)?.input).toMatchObject({ resourceId: 'second-offer', expectedRevision: 1 });
+        } else {
+            expect(harness.requestsFor(DELETE_PATH).at(-1)?.input).toMatchObject({ expectedRevision: scenario === 'conflict' ? 5 : 1 });
+        }
+        await vi.waitFor(() => expect(rows()).toHaveLength(0));
+    });
+
+    it('names the friend before giving a readable copy and retries the same consent', async () => {
+        const store = await useEncryptedShareRecord();
+        const credentials = { token: createAccountTokenForTests(HOME_A.accountId, { currentAccount: true }),
+            secret: encodeBase64(new Uint8Array(32).fill(52), 'base64url') };
+        const encryption = await createEncryptionFromAuthCredentials(credentials);
+        if (!encryption) throw new Error('Expected the Home encryption fixture to open');
+        const { serverId, currentness } = await addSealingAccountHomeForTests(harness, {
+            ...HOME_A, name: 'Direct share Home', serverUrl: 'https://direct-share.example',
+            teamsEnabled: true, credentialResourcesEnabled: true, currentAccount: true,
+            serverIdentityId: 'srv_credential_grace', credentials,
+        });
+        administrationTarget.controller.setMachines([{ machineId: 'machine-broker', displayName: 'Office Mac', serverId }]);
+        await harness.selectHomes([serverId]);
+        const accountId = 'account-copy-recipient';
+        harness.answer(serverId, TEAMS_LIST_PATH, { body: { items: [], nextCursor: null } });
+        harness.answer(serverId, '/v1/user/search', { select: (_input, request) => ({
+            body: { users: new URL(request.url).searchParams.get('purpose') === 'collaboration'
+                ? [{ id: accountId, firstName: 'Grace', lastName: null, username: 'grace', avatar: null, bio: null, status: 'friend', publicKey: null }] : [],
+                nextCursor: null },
+        }) });
+        const source = {
+            v: 1, kind: 'connected_account', credentialIncarnation: 'personal-account-incarnation',
+            target: { kind: 'account', account: { service: POOL_SOURCE.target.service, accountId: 'owner-provider-account' } },
+        } as const;
+        answerTeam(serverId, { viewer: MANAGER, secondComputer: 'offline', candidate: { source, directExportSupport: 'supported' } });
+        harness.answer(serverId, '/v1/account/private-labels/recipient-census', { body:
+            PrivateLabelRecipientCensusResponseV1Schema.parse({
+                contentEncryptionMode: 'e2ee', unencryptedAccountIds: [accountId],
+                recipients: [{
+                    account: { kind: 'account', accountId: HOME_A.accountId, firstName: null, lastName: null, username: null, avatarUrl: null },
+                    readiness: { status: 'available', contentPublicKey: encodeBase64(encryption.contentDataKey),
+                        contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption.contentDataKey) },
+                    envelopeStatus: 'missing', recipientEd25519Pk: currentness.recipientEd25519Pk, signedXWingRecipient: currentness.signedXWingRecipient,
+                }],
+            }),
+        });
+        let fail = true;
+        harness.answer(serverId, CREATE_PATH, { select: input => {
+            if (fail) return { status: 400, body: { error: 'invalid_resource_input' } };
+            const created = TeamCredentialResourceCreateInputV1Schema.parse(input);
+            return { body: teamCredentialResourceFixture({
+                id: created.resourceId, teamId: null, revision: 1, custodianAccountId: HOME_A.accountId,
+                source: created.source, displayName: projectPrivateLabelForRecipientV1({ stored: created.displayName, recipientAccountId: HOME_A.accountId }),
+                deliveryPolicy: created.deliveryPolicy,
+                brokerPlacement: created.brokerPlacement, allMembersAllowedRoutes: null, accountGrants: created.accountGrants,
+            }) };
+        } });
+        const { screen, sheet } = await openSheet(serverId, { kind: 'connected_account', serverId, account: source.target.account });
+        const row = () => sheet().model.grants.find(({ grant }) => grant.kind === 'account' && grant.accountId === accountId);
+        const press = async (id: string) => {
+            await vi.waitFor(() => expect(screen.findAllByTestId(id).length, id).toBeGreaterThan(0));
+            await screen.pressByTestIdAsync(id);
+        };
+        await act(async () => screen.changeTextByTestId('credential-share:credential-share-search', 'Grace'));
+        await press(`credential-share:credential-share-candidate-account:${accountId}`);
+        await vi.waitFor(() => expect(row()?.level).toMatchObject({ kind: 'editable', unchosen: true }));
+        const key = row()!.principal.key;
+        confirm.mockImplementationOnce(async () => false);
+        await press(`credential-share:credential-share-level:${key}:edit`);
+        await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+        expect(confirm).toHaveBeenLastCalledWith(expect.anything(), expect.stringContaining('teams.credentials.share.copiesBody'), expect.anything());
+        expect(confirm).toHaveBeenLastCalledWith(expect.anything(), expect.stringContaining('Grace'), expect.anything());
+        expect(harness.requestsFor(CREATE_PATH)).toHaveLength(0);
+        await press(`credential-share:credential-share-level:${key}:edit`);
+        await vi.waitFor(() => expect(row()?.operation.kind).toBe('error'));
+        expect(confirm).toHaveBeenCalledTimes(2);
+        expect(harness.requestsFor(CREATE_PATH)).toHaveLength(1);
+        fail = false;
+        await press(`credential-share:credential-share-retry:${key}`);
+        await vi.waitFor(() => expect(harness.requestsFor(CREATE_PATH)).toHaveLength(2));
+        await vi.waitFor(() => expect(row()?.operation.kind).toBe('idle'));
+        expect(confirm).toHaveBeenCalledTimes(2);
+        expect((await store.read()).shares).toMatchObject([{ unencryptedRecipients: true,
+            accountGrants: [{ accountId, allowedRoutes: ['brokered', 'direct'] }] }]);
+    });
+
     it.each(['view', 'edit'] as const)('offers the connected credential to selected Team members without granting it to the Team (%s)', async (mode) => {
         const serverId = await addHome();
         answerTeam(serverId, { viewer: MANAGER, secondComputer: 'offline', candidate: { directExportSupport: 'supported' } });
@@ -273,7 +474,7 @@ describe('Credential Share sheet', () => {
         expect(routerPush).toHaveBeenCalledWith(expect.stringContaining('/team-1/credentials/resource-created/edit?section=access'));
     });
 
-    it('reopens the Team holding a Provider slot and can offer a distinct slot', async () => {
+    it('reopens a saved Team share on an older Home and can offer a distinct Provider slot', async () => {
         const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
         const { TeamCredentialSourceBindingV1Schema, teamCredentialSourceCandidateIdV1 } = await import('@happier-dev/protocol/teams');
         const { TEAM_CREDENTIAL_ACTION_PATHS_V1 } = await import('@happier-dev/protocol/teams/credentials/actionsV1');
@@ -326,12 +527,22 @@ describe('Credential Share sheet', () => {
         const { id, displayName, enabled, revision, deliveryPolicy, brokerPlacement, brokerPresentation,
             readiness, recoveryAction, capabilities, createdAt, updatedAt } = resource;
         harness.answer(serverId, TEAM_CREDENTIAL_ACTION_PATHS_V1['teams.credentials.sourceResources.list'], {
-            select: input => ({ body: {
-                resources: (input as { source: { connectionId?: string } }).source.connectionId !== shared.connectionId ? [] : [{
+            select: input => {
+                if (typeof input !== 'object' || input === null || 'includeAccountShares' in input) {
+                    return { status: 400, body: { error: 'invalid_resource_input' } };
+                }
+                const request = input as { source: { connectionId?: string }; cursor?: string };
+                if (request.source.connectionId !== shared.connectionId) {
+                    return { body: { resources: [], nextCursor: null } };
+                }
+                if (request.cursor !== 'legacy-next') {
+                    return { body: { resources: [], nextCursor: 'legacy-next' } };
+                }
+                return { body: { resources: [{
                     id, team: { id: 'team-1', name: 'Team' }, displayName, enabled, revision, deliveryPolicy,
                     brokerPlacement, brokerPresentation, readiness, recoveryAction, capabilities, createdAt, updatedAt,
-                }], nextCursor: null,
-            } }),
+                }], nextCursor: null } };
+            },
         });
         function ProviderShareProbe({ source }: { source: typeof shared }) {
             openShare = useCredentialShareAction({

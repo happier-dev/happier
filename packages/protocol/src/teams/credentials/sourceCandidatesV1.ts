@@ -8,6 +8,7 @@ import {
   TeamCredentialBrokerPlacementV1Schema,
   TeamCredentialBrokerPresentationV1Schema,
   TeamCredentialDeliveryPolicyV1Schema,
+  TeamCredentialResourceAccountGrantV1Schema,
   TeamCredentialResourceAdministrationCapabilitiesV1Schema,
   TeamCredentialResourceRecoveryActionV1Schema,
 } from './resourceV1.js';
@@ -45,6 +46,7 @@ export type TeamCredentialSourceLocatorV1 = z.infer<typeof TeamCredentialSourceL
 
 export const TeamCredentialSourceResourceListInputV1Schema = lazyZodSchema(() => z.strictObject({
   source: TeamCredentialSourceLocatorV1Schema,
+  includeAccountShares: z.optional(z.literal(true)),
   cursor: z.optional(z.string().check(z.minLength(1), z.maxLength(512))),
   limit: z._default(z.number().check(z.int(), z.minimum(1), z.maximum(100)), 50),
 }));
@@ -54,14 +56,20 @@ export type TeamCredentialSourceResourceListInputV1 = z.infer<
 
 /**
  * Least-privilege source-detail administration row. It names the Team the offer
- * went to only while the source owner can still see that Team. Team directory,
- * audience, policy, limits, source binding, and custodian identity never cross
- * this seam.
+ * went to only while the source owner can still see that Team. A personal
+ * offer includes its exact Account grants and their display labels.
  */
 export const TeamCredentialSourceResourceAdministrationV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.string().check(z.minLength(1), z.maxLength(256)),
   /** Absent on an older Home is read as null. */
   team: z._default(z.nullable(z.strictObject({ id: z.string().check(z.minLength(1)), name: z.string() })), null),
+  /** Present for an Account offer, even after its last grant was removed. */
+  accountGrants: z.optional(z.array(TeamCredentialResourceAccountGrantV1Schema)),
+  /** Display labels for exact held grants, from this resource's source owner read. */
+  accountGrantProfiles: z.optional(z.array(z.strictObject({
+    accountId: TeamCredentialResourceAccountGrantV1Schema.shape.accountId,
+    displayName: z.nullable(z.string()),
+  }))),
   displayName: PrivateLabelReadV1Schema,
   enabled: z.boolean(),
   revision: z.number().check(z.int(), z.nonnegative()),
@@ -173,7 +181,7 @@ export const TeamCredentialSourceCandidateV1Schema = lazyZodSchema(() => z.stric
 export type TeamCredentialSourceCandidateV1 = z.infer<typeof TeamCredentialSourceCandidateV1Schema>;
 
 export const TeamCredentialSourceCandidateListInputV1Schema = lazyZodSchema(() => z.strictObject({
-  teamId: z.string().check(z.minLength(1)),
+  teamId: z.nullable(z.string().check(z.minLength(1))),
 }));
 
 export type TeamCredentialSourceCandidateListInputV1 = z.infer<

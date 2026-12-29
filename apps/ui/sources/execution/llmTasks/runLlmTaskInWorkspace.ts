@@ -97,7 +97,7 @@ function waitObservationFailure(code: string, runId: string): LlmTaskRunResult {
 
 function readStandaloneRunnerTeamCredentialRefusal(host: LlmTaskHostV1, choice: LlmTaskRunnerChoiceV1 | null) {
     const model = choice && 'modelSelection' in choice ? choice.modelSelection : null;
-    if (host.kind !== 'workspace' || host.projectContext?.sourceRef || !model || !('source' in model) || model.source !== 'team_resource') return null;
+    if (host.kind !== 'workspace' || host.projectContext?.sourceRef || !model || !('source' in model) || model.source !== 'team_resource' || model.teamId === null) return null;
     const scope = readCurrentServerCredentialAccountScopeLifetime(host.workspace.serverId)?.scope;
     const { expectedAccountId } = llmTaskActionContext(host);
     if (!scope || (expectedAccountId && scope.accountId !== expectedAccountId)) return null;

@@ -7,7 +7,7 @@ import { ProviderErrorCodeV1Schema } from '../../providers/errors.js';
 import { TeamCredentialErrorCodeV1Schema } from './resourceV1.js';
 
 export const TeamCredentialDirectMaterialReconcileInputV1Schema = lazyZodSchema(() => z.strictObject({
-  teamId: TeamCredentialDirectMaterialIdentityV1Schema,
+  teamId: z.nullable(TeamCredentialDirectMaterialIdentityV1Schema),
   resourceId: TeamCredentialDirectMaterialIdentityV1Schema,
 }));
 export type TeamCredentialDirectMaterialReconcileInputV1 = z.infer<

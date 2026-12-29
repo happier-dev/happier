@@ -76,16 +76,16 @@ export function ShareGrantRow<TRow extends ShareGrantRowModel>(props: Readonly<{
             testID: `${id('level')}:${level}`,
             selected: !choice?.unchosen && row.level.value === level, disabled: choice?.blocked?.includes(level) === true,
             accessibilityLabel: `${row.principal.accessibilityLabel}, ${presentation.label}`,
-            onPress: () => actions.setAccessLevel(row.grant, level) }] : [];
+            onPress: () => actions.setAccessLevel(row.grant, level, row.principal.key) }] : [];
     }) : undefined;
     let removal: HappierShareGrantRemoval | undefined;
     if (editable && row.removal.kind === 'allowed') removal = { kind: 'allowed', request: {
-        testID: id('remove'), label: removalLabels?.request ?? presentation.remove, onPress: () => actions.requestRemove(row.grant),
+        testID: id('remove'), label: removalLabels?.request ?? presentation.remove, onPress: () => actions.requestRemove(row.grant, row.principal.key),
     } };
     if (editable && row.removal.kind === 'confirming') removal = { kind: 'confirming', consequences: row.removal.consequences,
         consequenceTestID: id('remove-consequence'), confirm: { testID: id('remove-confirm'),
-            label: removalLabels?.confirm ?? presentation.confirmRemove, onPress: () => actions.confirmRemove(row.grant) },
-        cancel: { testID: id('remove-cancel'), label: presentation.cancel, onPress: () => actions.cancelRemove(row.grant) } };
+            label: removalLabels?.confirm ?? presentation.confirmRemove, onPress: () => actions.confirmRemove(row.grant, row.principal.key) },
+        cancel: { testID: id('remove-cancel'), label: presentation.cancel, onPress: () => actions.cancelRemove(row.grant, row.principal.key) } };
     // A removal held for the level's own reason is already said, with its way out, on the locked line.
     if (row.removal.kind === 'blocked' && !(row.level.kind === 'locked' && row.level.reason === row.removal.reason)) { const reason = row.removal.reason; removal = { kind: 'blocked', explain: {
         testID: id('remove-reason'), label: reason.message, onPress: () => actions.explain(reason),
@@ -98,6 +98,6 @@ export function ShareGrantRow<TRow extends ShareGrantRowModel>(props: Readonly<{
         error={row.operation.kind === 'error' ? row.operation.error.message : undefined}
         retry={editable && !props.retryAtRest && row.operation.kind === 'error' && row.operation.error.retryable ? {
             testID: id('retry'), label: presentation.retry, accessibilityLabel: `${row.principal.accessibilityLabel}, ${presentation.retry}`,
-            onPress: () => actions.retryMutation(row.grant),
+            onPress: () => actions.retryMutation(row.grant, row.principal.key),
         } : undefined} />;
 }

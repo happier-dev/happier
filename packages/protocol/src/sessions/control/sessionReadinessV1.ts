@@ -48,7 +48,7 @@ export const SessionCredentialReadinessV1Schema = lazyZodSchema(() => z.discrimi
   z.strictObject({ kind: z.literal('unknown') }),
   z.strictObject({ kind: z.literal('unselected') }),
   z.strictObject({ kind: z.literal('team'), resourceId: z.string().check(z.minLength(1)),
-    teamId: z.string().check(z.minLength(1)), readiness: z.nullable(TeamCredentialResourceReadinessV1Schema),
+    teamId: z.nullable(z.string().check(z.minLength(1))), readiness: z.nullable(TeamCredentialResourceReadinessV1Schema),
     recoveryAction: z.nullable(TeamCredentialResourceRecoveryActionV1Schema) }),
   z.strictObject({ kind: z.literal('personal'), purpose: QualifiedConnectedAccountPurposeV1Schema,
     usable: z.nullable(z.boolean()), repair: z.nullable(SessionReadinessRepairV1Schema) }),
@@ -57,7 +57,7 @@ export type SessionCredentialReadinessV1 = z.infer<typeof SessionCredentialReadi
 
 /** Exact recipient selection; preserve the resource owner's readiness/recovery vocabulary. */
 export function readSessionTeamCredentialReadiness(input: Readonly<{
-  teamId: string;
+  teamId: string | null;
   selection: TeamResourceConnectedServiceSelectionV2;
   resource: TeamCredentialResourceCatalogEntryV1 | null;
 }>): SessionCredentialReadinessV1 {

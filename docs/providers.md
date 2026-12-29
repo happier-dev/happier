@@ -3652,6 +3652,20 @@ the Provider Connections its daemon can offer. The editor keeps the Home's
 other computers available for selection and uses the chosen offer's exact
 Machine when reading its model catalog.
 
+In unreleased 0.3, a `TeamCredentialResource` with a null `teamId` belongs to
+its source custodian and has `TeamCredentialAccountGrant` entries for eligible
+Accounts. The grant writer checks new recipients through the shared eligibility
+owner and reserves Account grants for resources without a Team. Team audiences
+and external Team API keys require a Team-owned resource. The credential access
+owner uses the stored grants for recipient catalog reads, broker admission and
+Direct acquisition. Ending a friendship leaves its existing grant in effect.
+Withdrawal takes effect at the next request or acquisition. Copies already
+received remain usable outside Happier.
+
+Team resources retain their existing Team association and grants. Once a Home
+stores its first resource without a Team, it cannot roll back to a server that
+requires a Team on every resource.
+
 The custodian controls whether recipients can see quota for a Team resource. A change
 applies at the next brokered inference request, including requests made with a Team
 external API key. Home returns the disclosure decision with admission. The broker uses

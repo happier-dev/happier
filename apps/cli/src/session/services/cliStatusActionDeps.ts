@@ -155,10 +155,13 @@ export function createCliSessionStatusActionDeps(
           readReadinessTeamProviderResources: async ({ teamId, resourceId }) => {
             const homeDomainAction = readHomeDomainAction();
             if (!homeDomainAction) return [];
-            const { readSpawnConnectedServicesTeamResources } = await import('./sessionTeamCredentialCatalog');
-            return readSpawnConnectedServicesTeamResources({
-              homeDomainAction: request => homeDomainAction({ ...request, context: context ?? request.context }),
-              teamIds: [teamId], resourceId, serverId: serverId ?? undefined, signal: operationSignal,
+            const { readSessionTeamCredentialResourceCatalog, readSpawnConnectedServicesTeamResources } = await import('./sessionTeamCredentialCatalog');
+            const readResource: Parameters<typeof readSessionTeamCredentialResourceCatalog>[0]['homeDomainAction'] = request =>
+              homeDomainAction({ ...request, context: context ?? request.context });
+            return teamId === null ? readSessionTeamCredentialResourceCatalog({
+              homeDomainAction: readResource, resourceIds: [resourceId], applications: [], signal: operationSignal,
+            }) : readSpawnConnectedServicesTeamResources({
+              homeDomainAction: readResource, teamIds: [teamId], resourceId, serverId: serverId ?? undefined, signal: operationSignal,
             });
           },
           readReadinessCredential: async ({ machineId, purpose, machineAccess, teamSelection }) => {

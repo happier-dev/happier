@@ -29,7 +29,7 @@ export type SessionReadinessInventoryReader = (
   input: MachinesAgentsListInput, providerIsolation?: MachineInventoryProviderIsolationObserver,
 ) => Promise<unknown>;
 export type SessionReadinessTeamProviderResourcesReader = (input: Readonly<{
-  teamId: string; resourceId: string;
+  teamId: string | null; resourceId: string;
 }>) => Promise<readonly TeamCredentialResourceCatalogEntryV1[]>;
 export type SessionReadinessCredentialReader = (input: Readonly<{
   machineId: string; purpose: QualifiedConnectedAccountPurposeV1; machineAccess: AccessibleMachineAccessV1 | null;

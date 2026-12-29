@@ -118,7 +118,7 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
             row?.operation.kind === 'error' ? row.operation.error.message : undefined].filter(Boolean).join(', ');
     const visual = (principal: SharePrincipalPresentation) => () => <SharePrincipalVisual host={host} principal={principal}
         testID={`${idPrefix}${ns}-principal-visual:${principal.key}`} />;
-    const excluded = new Set(model.grants.map((row) => row.principal.key));
+    const excluded = new Set(model.grants.map(({ principal }) => principal.directoryKey ?? principal.key));
     if (model.owner) excluded.add(model.owner.principal.key);
 
     // A sheet with one level for everyone (every level reads the same) says it once, in its description;
@@ -152,14 +152,14 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
             ? () => <ShareRowAction useHost={host.useGrantRowPresentation} label={retryLabel} endsRow
                 testID={`${idPrefix}${ns}-retry:${row.principal.key}`}
                 accessibilityLabel={`${row.principal.accessibilityLabel}, ${retryLabel}`}
-                onPress={() => actions.retryMutation(row.grant)} />
+                onPress={() => actions.retryMutation(row.grant, row.principal.key)} />
             : removeOnRow
             ? () => <ShareRowAction useHost={host.useGrantRowPresentation} label={removeLabel} tone="destructive" endsRow
                 testID={`${idPrefix}${ns}-remove:${row.principal.key}`}
                 accessibilityLabel={`${row.principal.accessibilityLabel}, ${removeLabel}`}
                 disabled={row.operation.kind === 'saving' || row.operation.kind === 'removing'}
                 // Open the row so a removal that asks for confirmation shows it in place.
-                onPress={() => { input.onExpand(row.principal.key); actions.requestRemove(row.grant); }} />
+                onPress={() => { input.onExpand(row.principal.key); actions.requestRemove(row.grant, row.principal.key); }} />
             : () => <ShareLevelControl useHost={host.useGrantRowPresentation} row={row} adapter={adapter} actions={actions} editable={model.editable}
                 onExpand={() => input.onExpand(row.principal.key)} testID={`${idPrefix}${ns}-level:${row.principal.key}`} />,
         expandedContentInset: 'text',

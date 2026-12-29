@@ -256,6 +256,10 @@ const groupMemberBorrowedSelector = () => ({
   memberKey: z.string().check(z.minLength(1)),
 });
 
+const TeamCredentialPoolMemberRefV1Schema = lazyZodSchema(() => z.extend(TeamCredentialResourceRefV1Schema, {
+  teamId: TeamCredentialResourceRefV1Schema.shape.teamId._zod.def.innerType,
+}));
+
 export const QualifiedConnectedAccountGroupBorrowedMemberSelectorV4Schema = lazyZodSchema(() => z.strictObject(groupMemberBorrowedSelector()));
 
 export const QualifiedConnectedAccountGroupMemberSelectorV4Schema = lazyZodSchema(() => z.union([
@@ -304,7 +308,7 @@ export const QualifiedConnectedAccountGroupMemberV4Schema = lazyZodSchema(() => 
     z.strictObject({
       ...shape,
       ...groupMemberBorrowedSelector(),
-      teamCredential: TeamCredentialResourceRefV1Schema,
+      teamCredential: TeamCredentialPoolMemberRefV1Schema,
     }),
   ]);
 });
@@ -427,7 +431,7 @@ function groupMemberAddSchema(includeState: boolean) {
   const fields = groupMemberMutationFields(includeState);
   return z.union([
     z.strictObject({ ...fields, ...groupMemberOwnedSelector() }),
-    z.strictObject({ ...fields, teamCredential: TeamCredentialResourceRefV1Schema }),
+    z.strictObject({ ...fields, teamCredential: TeamCredentialPoolMemberRefV1Schema }),
   ]);
 }
 

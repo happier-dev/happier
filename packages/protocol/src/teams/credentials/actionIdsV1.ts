@@ -2,6 +2,7 @@ export const TEAM_CREDENTIAL_CREATE_ACTION_ID_V1 = 'teams.credentials.create';
 export const TEAM_CREDENTIAL_GET_ACTION_ID_V1 = 'teams.credentials.get';
 export const TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 = 'teams.credentials.entitled.list';
 export const TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1 = 'teams.credentials.update';
+export const TEAM_CREDENTIAL_AUDIENCE_SET_ACTION_ID_V1 = 'teams.credentials.audience.set';
 export const TEAM_CREDENTIAL_DELETE_ACTION_ID_V1 = 'teams.credentials.delete';
 export const TEAM_CREDENTIAL_USAGE_QUERY_ACTION_ID_V1 = 'teams.credentials.usage.query';
 export const TEAM_CREDENTIAL_EXTERNAL_KEY_CREATE_ACTION_ID_V1 = 'teams.credentials.externalKeys.create';
@@ -23,7 +24,7 @@ export const TEAM_CREDENTIAL_HOME_ACTION_IDS_V1 = [
   TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1,
   TEAM_CREDENTIAL_CREATE_ACTION_ID_V1,
   TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1,
-  'teams.credentials.audience.set',
+  TEAM_CREDENTIAL_AUDIENCE_SET_ACTION_ID_V1,
   TEAM_CREDENTIAL_DELETE_ACTION_ID_V1,
   'teams.credentials.test',
   'teams.credentials.preparation.get',
@@ -52,7 +53,7 @@ export type TeamCredentialActionIdV1 = typeof TEAM_CREDENTIAL_ACTION_IDS_V1[numb
 const TEAM_CREDENTIAL_DEFERRED_APPROVAL_ACTION_IDS_V1: ReadonlySet<TeamCredentialHomeActionIdV1> = new Set([
   TEAM_CREDENTIAL_CREATE_ACTION_ID_V1,
   TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1,
-  'teams.credentials.audience.set',
+  TEAM_CREDENTIAL_AUDIENCE_SET_ACTION_ID_V1,
   TEAM_CREDENTIAL_DELETE_ACTION_ID_V1,
   'teams.credentials.limits.upsert',
   'teams.credentials.limits.delete',
@@ -70,7 +71,7 @@ const TEAM_CREDENTIAL_DIRECT_CONFIRMATION_ACTION_IDS_V1: ReadonlySet<TeamCredent
 const TEAM_CREDENTIAL_NATIVE_DISCLOSURE_ACTION_IDS_V1: ReadonlySet<TeamCredentialHomeActionIdV1> = new Set([
   TEAM_CREDENTIAL_CREATE_ACTION_ID_V1,
   TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1,
-  'teams.credentials.audience.set',
+  TEAM_CREDENTIAL_AUDIENCE_SET_ACTION_ID_V1,
 ]);
 
 export function isTeamCredentialDeferredApprovalActionIdV1(id: TeamCredentialHomeActionIdV1): boolean {

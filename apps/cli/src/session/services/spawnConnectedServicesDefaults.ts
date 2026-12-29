@@ -500,7 +500,7 @@ function normalizeBindingForSpawn(
  */
 function resolveCurrentTeamResourceDefault(params: Readonly<{
   serviceId: string | readonly string[];
-  teamId: string;
+  teamId: string | null;
   selection: TeamResourceConnectedServiceSelectionV2;
   catalog: Pick<SpawnConnectedServicesTeamResourceCatalog, 'resources'> | undefined;
 }>): Readonly<{
@@ -526,7 +526,7 @@ function resolveCurrentTeamResourceDefault(params: Readonly<{
  */
 export type PurposeTeamResourceSelectionForSession = Readonly<{
   purpose: QualifiedConnectedAccountPurposeV1;
-  teamId: string;
+  teamId: string | null;
   selection: TeamResourceConnectedServiceSelectionV2;
   services: readonly Readonly<{ pluginId: string; localId: string }>[];
 }>;
@@ -607,7 +607,7 @@ export async function resolveTeamConnectedAccountGroupMemberForSession(input: Re
 }
 
 export async function resolvePurposeTeamCredentialBindingIntentsFromHome(params: Readonly<{
-  teamResourceSelections: readonly PurposeTeamResourceSelectionForSession[];
+  teamResourceSelections: readonly (PurposeTeamResourceSelectionForSession & { teamId: string })[];
   resolveTeamCredentialResourceCatalog: ResolveSpawnConnectedServicesTeamResourceCatalog | undefined;
   signal?: AbortSignal;
 }>): Promise<SessionTeamCredentialBindingIntentListV1> {

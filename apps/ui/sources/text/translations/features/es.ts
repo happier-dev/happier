@@ -19949,8 +19949,8 @@ const shareSheetTranslations = { es: {
             title: 'Quién puede usarlo',
             levels: { canUse: "Dejar que lo usen", giveValue: "Darles el valor" },
             help: { use: 'sus agentes lo usan a través de la máquina que lo guarda; no reciben el valor', value: 'también pueden copiar el valor; quitar el acceso no borra las copias' },
-            description: "Añade un equipo. Si lo administras, los agentes de sus miembros pueden usarlo enseguida. Si no, uno de sus administradores elige quién puede usarlo.",
-            searchPlaceholder: 'Añadir un equipo',
+            description: "Elige un amigo o un equipo. Si administras el equipo, los agentes de sus miembros pueden usarlo enseguida. Si no, uno de sus administradores elige quién puede usarlo.",
+            searchPlaceholder: "Añadir un amigo o un equipo",
             reasons: { choosePlacement: "Elige la máquina por la que pasa el uso.", adminChooses: "Un administrador del equipo elige quién del equipo puede usarlo.", alreadyShared: "Ya está compartido con este equipo.", openShared: "Abrir", sourceUnavailable: "Este equipo no puede recibir esta credencial ahora." },
         },
         folders: {

@@ -200,7 +200,7 @@ export const TeamCredentialDirectMaterialPayloadV1Schema = lazyZodSchema(() => z
   v: z.literal(1),
   domain: z.literal('happier.team-credential-direct-material'),
   homeServerIdentityId: BoundedIdentitySchema,
-  teamId: BoundedIdentitySchema,
+  teamId: z.nullable(BoundedIdentitySchema),
   resourceId: BoundedIdentitySchema,
   resourceRevision: z.number().check(z.int(), z.nonnegative()),
   recipientAccountId: BoundedIdentitySchema,
@@ -245,10 +245,24 @@ export const TeamCredentialDirectMaterialStoredV1Schema = lazyZodSchema(() => z.
 ]));
 export type TeamCredentialDirectMaterialStoredV1 = z.infer<typeof TeamCredentialDirectMaterialStoredV1Schema>;
 
+export const TEAM_CREDENTIAL_DIRECT_MATERIAL_HTTP_PATH_V1 = '/v2/teams/:teamId/credential-resources/:resourceId/direct-material';
+export const ACCOUNT_CREDENTIAL_DIRECT_MATERIAL_HTTP_PATH_V1 = '/v2/credential-resources/:resourceId/direct-material';
+
 export const TeamCredentialDirectMaterialRouteParamsV1Schema = lazyZodSchema(() => z.strictObject({
   teamId: BoundedIdentitySchema,
   resourceId: BoundedIdentitySchema,
 }));
+
+export const AccountCredentialDirectMaterialRouteParamsV1Schema = lazyZodSchema(() => z.strictObject({
+  resourceId: BoundedIdentitySchema,
+}));
+
+export function teamCredentialDirectMaterialPathV1(params: Readonly<{ teamId: string | null; resourceId: string }>): string {
+  const resourceId = encodeURIComponent(params.resourceId);
+  return params.teamId === null
+    ? ACCOUNT_CREDENTIAL_DIRECT_MATERIAL_HTTP_PATH_V1.replace(':resourceId', resourceId)
+    : TEAM_CREDENTIAL_DIRECT_MATERIAL_HTTP_PATH_V1.replace(':resourceId', resourceId).replace(':teamId', encodeURIComponent(params.teamId));
+}
 
 export const TeamCredentialDirectMaterialReadQueryV1Schema = lazyZodSchema(() => z.discriminatedUnion('view', [
   z.strictObject({ view: z.literal('readiness') }),
@@ -311,7 +325,7 @@ export type TeamCredentialDirectMaterialOpenRequestV1 = z.infer<
 
 const TeamCredentialDirectMaterialExpectedV1Schema = lazyZodSchema(() => z.strictObject({
   homeServerIdentityId: BoundedIdentitySchema,
-  teamId: BoundedIdentitySchema,
+  teamId: z.nullable(BoundedIdentitySchema),
   resourceId: BoundedIdentitySchema,
   resourceRevision: z.number().check(z.int(), z.nonnegative()),
   recipientAccountId: BoundedIdentitySchema,
@@ -327,7 +341,7 @@ export const TeamCredentialDirectMaterialMineResponseV1Schema = lazyZodSchema(()
     expected: TeamCredentialDirectMaterialExpectedV1Schema,
     /** Admission-owned structural identity only; private labels never enter direct-material delivery. */
     admittedResource: z.optional(z.strictObject({
-      teamId: BoundedIdentitySchema,
+      teamId: z.nullable(BoundedIdentitySchema),
     })),
   }),
   z.strictObject({
@@ -358,7 +372,7 @@ export const TeamCredentialDirectMaterialPreparationRecipientV1Schema = lazyZodS
 
 export const TeamCredentialDirectMaterialPreparationResponseV1Schema = lazyZodSchema(() => z.strictObject({
   homeServerIdentityId: BoundedIdentitySchema,
-  teamId: BoundedIdentitySchema,
+  teamId: z.nullable(BoundedIdentitySchema),
   resourceId: BoundedIdentitySchema,
   resourceRevision: z.number().check(z.int(), z.nonnegative()),
   source: TeamCredentialSourceBindingV1Schema,

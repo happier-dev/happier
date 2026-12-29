@@ -319,7 +319,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
                 installationId: string;
                 resourceId?: string;
                 resourceRevision?: number;
-                teamId?: string;
+                teamId?: string | null;
                 teamCredentialResourceId?: string;
                 providerPluginId?: string;
                 providerLocalId?: string;

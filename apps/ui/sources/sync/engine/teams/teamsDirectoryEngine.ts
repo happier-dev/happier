@@ -30,6 +30,7 @@ import {
     serverAccountScopedTeamKey,
     type TeamAddress,
 } from '@/sync/domains/teams/teamAddress';
+import type { TeamCredentialCatalogAddress } from '@/sync/domains/teams/teamCredentialCatalogAddress';
 import {
     createScopedSnapshotLoader,
     type ScopedLoadTarget,
@@ -760,13 +761,13 @@ function teamCredentialResourcesMatchWake({ entityIds }: { entityIds?: readonly 
 
 function teamCredentialResourcesPrepareWake(
     event: HomeAccountChangeEvent,
-    target: Readonly<{ address: TeamAddress }>,
+    target: Readonly<{ address: TeamCredentialCatalogAddress }>,
 ): boolean {
     return event.entityIds === undefined
         || event.entityIds.some(entityId =>
             entityId === TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1
             || readConnectedServicesAccountChangeV1({ kind: 'account', entityId })?.sharedSource === true)
-        || isTeamHomeAccountChange(event, target.address.teamId);
+        || (target.address.teamId !== null && isTeamHomeAccountChange(event, target.address.teamId));
 }
 
 const credentialResourcesLoader = createScopedSnapshotLoader<TeamCredentialResourcesTarget>({
@@ -915,7 +916,7 @@ const credentialResourceLoader = createScopedSnapshotLoader<TeamCredentialResour
 
 type TeamCredentialResourceCatalogTarget = ScopedLoadTarget & Readonly<{
     scope: ServerAccountScope;
-    address: TeamAddress;
+    address: TeamCredentialCatalogAddress;
     application?: TeamCredentialProviderApplicationQueryV1;
     executionMachineId?: string;
     resourceId?: string;
@@ -924,7 +925,7 @@ type TeamCredentialResourceCatalogTarget = ScopedLoadTarget & Readonly<{
 
 function credentialResourceCatalogTargetFor(
     scope: ServerAccountScope,
-    address: TeamAddress,
+    address: TeamCredentialCatalogAddress,
     application?: TeamCredentialProviderApplicationQueryV1,
     executionMachineId?: string,
     resourceId?: string,
@@ -953,7 +954,7 @@ async function loadCredentialCatalogWave(
     const projections = new Map<string | null, {
         application: TeamCredentialProviderApplicationQueryV1 | undefined;
         loads: CredentialCatalogLoad[];
-        resourcesByTeam: Map<string, TeamCredentialResourceCatalogEntryV1[]>;
+        resourcesByTeam: Map<string | null, TeamCredentialResourceCatalogEntryV1[]>;
     }>();
     for (const load of group) {
         const application = load.target.application;
@@ -966,7 +967,9 @@ async function loadCredentialCatalogWave(
         projection.application ? [{ ...projection, application: projection.application }] : []);
     const generic = projections.get(null);
     const batch = projections.size > 1;
-    const teamIds = [...new Set(group.map(load => load.target.address.teamId))];
+    const audience = new Set(group.map(load => load.target.address.teamId));
+    const teamIds = [...audience].filter(teamId => teamId !== null);
+    let includeAccountShares: true | undefined = audience.has(null) ? true : undefined;
     const { scope, plannedSession } = group[0]!.target;
     const failures = new Map<string, HomeDomainFailure>();
     const shouldContinue = () => group.some(load => load.context.isCurrent());
@@ -977,7 +980,7 @@ async function loadCredentialCatalogWave(
             if (!shouldContinue()) return;
             const application = applicationProjections[0]?.application;
             const outcome = await discoverEntitledTeamCredentialResources({
-                scope, teamIds, signal, shouldContinue,
+                scope, teamIds, includeAccountShares, signal, shouldContinue,
                 ...(executionMachineId ? { executionMachineId } : {}),
                 ...(plannedSession ? { plannedSession } : {}),
                 ...(batch ? { applications: applicationProjections.map(projection => projection.application) }
@@ -993,6 +996,7 @@ async function loadCredentialCatalogWave(
                 failure = outcome.failure;
                 break;
             }
+            includeAccountShares = outcome.includeAccountShares;
             const { applicationPages, resources, failures: refusals, nextCursor } = outcome.value;
             if (batch && (applicationPages?.length !== applicationProjections.length
                 || applicationPages.some(page => page.nextCursor !== nextCursor))) {
@@ -1016,7 +1020,7 @@ async function loadCredentialCatalogWave(
     applyTeamCredentialResourceCatalogWave([...projections.values()].flatMap(({ loads, resourcesByTeam }) =>
         loads.filter(load => load.context.isCurrent()).map(({ target }) => {
             const teamId = target.address.teamId;
-            const refused = failures.get(teamId) ?? failure;
+            const refused = teamId === null ? failure : failures.get(teamId) ?? failure;
             return refused
                 ? { ...target, kind: 'failure' as const, error: toSnapshotError(refused) }
                 : { ...target, kind: 'success' as const, resources: resourcesByTeam.get(teamId) ?? [], observedAt };
@@ -1024,7 +1028,7 @@ async function loadCredentialCatalogWave(
 }
 
 function appendCredentialCatalogRows(
-    byTeam: Map<string, TeamCredentialResourceCatalogEntryV1[]>,
+    byTeam: Map<string | null, TeamCredentialResourceCatalogEntryV1[]>,
     rows: readonly TeamCredentialResourceCatalogEntryV1[],
 ): void {
     for (const row of rows) {
@@ -1100,7 +1104,7 @@ const credentialResourceCatalogLoader = createScopedSnapshotLoader<TeamCredentia
             if (wave) wave.loads.push(...loads);
             else waves.set(key, { teamSet, machine: executionMachineId, loads: [...loads] });
         }
-        // Only equal Team sets share an application projection. Generic rows
+        // Only equal audience sets share an application projection. Generic rows
         // have no placement demand and may share any one matching wave.
         if (generic) {
             const { teamSet, loads } = generic;
@@ -1159,10 +1163,10 @@ export async function refreshTeamCredentialResource(
     await credentialResourceLoader.refresh(target);
 }
 
-/** Observes a filter-independent recipient catalog for an exact Team/application. */
+/** Observes the recipient catalog for one Account or Team audience and application. */
 export function observeTeamCredentialResourceCatalog(
     scope: ServerAccountScope,
-    address: TeamAddress,
+    address: TeamCredentialCatalogAddress,
     application?: TeamCredentialProviderApplicationQueryV1,
     executionMachineId?: string,
     resourceId?: string,
@@ -1175,7 +1179,7 @@ export function observeTeamCredentialResourceCatalog(
 /** Explicitly retries only the recipient catalog, without taking list ownership. */
 export async function refreshTeamCredentialResourceCatalog(
     scope: ServerAccountScope,
-    address: TeamAddress,
+    address: TeamCredentialCatalogAddress,
     application?: TeamCredentialProviderApplicationQueryV1,
     executionMachineId?: string,
     resourceId?: string,

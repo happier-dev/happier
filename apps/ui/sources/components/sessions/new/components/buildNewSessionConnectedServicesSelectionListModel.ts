@@ -124,7 +124,7 @@ export type BuildNewSessionConnectedServicesSelectionListModelParams = Readonly<
     /** Runs through browses one native model source for the exact selected Agent. */
     nativeRoute?: Readonly<{ agentTargetKey: string; active: boolean; onBrowse?: () => void; onSelect?: () => void }>;
     /** The Team source the Session's applied route runs through; it follows the model selection, so the Session may carry no binding for it. */
-    appliedTeamRoute?: Readonly<{ teamId: string; resourceId: string; deliveryMode: TeamCredentialRouteV1 }>;
+    appliedTeamRoute?: Readonly<{ teamId: string | null; resourceId: string; deliveryMode: TeamCredentialRouteV1 }>;
     /** Exact-binding consumers can prevent stale selections from visually adopting a different default profile. */
     allowDefaultProfileFallback?: boolean;
     quotaSnapshotsByKey?: Readonly<Record<string, PoolQuotaSnapshot | null | undefined>>;
@@ -403,7 +403,7 @@ export function buildNewSessionConnectedServicesSelectionListModel(
                     optionId,
                     binding: selection,
                 }) : {};
-                const teamName = params.teamNameById?.[resource.teamId]?.trim();
+                const teamName = resource.teamId === null ? null : params.teamNameById?.[resource.teamId]?.trim();
                 const sharer = resourceSharerLabel(resource);
                 if (!selectable) markUnavailable(optionId, resourceShortUnavailableLabel(readiness, resourceStatus));
                 // What choosing this row means, said here because nothing asks again afterwards.
@@ -453,7 +453,7 @@ export function buildNewSessionConnectedServicesSelectionListModel(
             markUnavailable(optionId, retainedReadiness
                 ? resourceShortUnavailableLabel(retainedReadiness, retainedStatus)
                 : params.translate('common.unavailable'));
-            const retainedTeamName = retainedResource
+            const retainedTeamName = retainedResource?.teamId != null
                 ? params.teamNameById?.[retainedResource.teamId]?.trim()
                 : undefined;
             options.push({

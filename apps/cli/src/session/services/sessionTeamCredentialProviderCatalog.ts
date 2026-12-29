@@ -24,7 +24,7 @@ export async function readSessionTeamCredentialProviderModels(input: Readonly<{
   resourceId: string;
   executionMachineId?: string;
   sessionId?: string;
-  teamId: string;
+  teamId: string | null;
   deliveryMode: TeamCredentialRouteV1;
   application?: TeamCredentialProviderApplicationV1;
   brokerModelId?: string;
@@ -48,7 +48,8 @@ export async function readSessionTeamCredentialProviderModels(input: Readonly<{
     throw new SessionTeamCredentialLaunchUnavailableError('provider_incompatible_with_agent', 'agent_requirements');
   }
   const resources = await readSessionTeamCredentialResourceCatalog({
-    homeDomainAction: input.homeDomainAction, applications, teamIds: [input.teamId], resourceId: input.resourceId, signal: input.signal,
+    homeDomainAction: input.homeDomainAction, applications, signal: input.signal,
+    ...(input.teamId === null ? { resourceIds: [input.resourceId] } : { teamIds: [input.teamId], resourceId: input.resourceId }),
     ...(input.executionMachineId ? { executionMachineId: input.executionMachineId } : {}),
     ...(input.sessionId ? { sessionId: input.sessionId } : {}),
     ...(input.brokerModelId ? { brokerModel: { resourceId: input.resourceId, modelId: input.brokerModelId } } : {}),

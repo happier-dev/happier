@@ -22,7 +22,7 @@ export type TeamCredentialPoolSourceEligibility = Readonly<{
 export type TeamCredentialPoolSourceEligibilityReader = (input: Readonly<{
     custodianAccountId: string;
     machineIds: readonly string[];
-    teamId: string;
+    teamId: string | null;
     resourceId: string;
     resourceRevision: number;
     source: TeamCredentialSourceBindingV1;

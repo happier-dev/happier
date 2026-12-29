@@ -169,7 +169,7 @@ export function buildTeamCredentialModelPickerSections(
         const displayName = presentTeamCredentialPickerName(resource, input.teamCredentialDisplayNames);
         const eligibleModels = resource.providerModels.filter(modelEligible);
         if (resource.providerModels.length > 0 && eligibleModels.length === 0) return [];
-        const requirement = input.teamCredentialUsePrimaryTeamId !== undefined && resource.sessionUsePolicy
+        const requirement = resource.teamId !== null && input.teamCredentialUsePrimaryTeamId !== undefined && resource.sessionUsePolicy
             ? readTeamCredentialSessionUseRequirementV1({ policy: resource.sessionUsePolicy, teamId: resource.teamId, primaryTeamId: input.teamCredentialUsePrimaryTeamId })
             : null;
         const status: TeamCredentialResourceStatus = input.teamCredentialResourceStatusByKey?.get(`${resource.teamId}:${resource.id}`)
@@ -182,10 +182,11 @@ export function buildTeamCredentialModelPickerSections(
             ?? (current && input.scopedGuestDirectResourceId !== undefined
                 && row.selection.deliveryMode === 'direct' && row.selection.resourceId !== input.scopedGuestDirectResourceId
                 ? presentRunTeamCredentialRejection('restricted_direct_new_session_required') : null);
-        const teamName = input.teamNameById?.[resource.teamId] ?? t('teams.title');
-        const homeName = input.homeNameByTeamId?.[resource.teamId];
+        const teamName = resource.teamId === null ? null : input.teamNameById?.[resource.teamId] ?? t('teams.title');
+        const homeName = resource.teamId === null ? undefined : input.homeNameByTeamId?.[resource.teamId];
         const sharer = resourceSharerLabel(resource);
-        const accountName = [displayName, teamName, sharer].filter(Boolean).join(' · ');
+        const sharedFrom = [teamName, sharer].filter(Boolean).join(' · ');
+        const accountName = [displayName, sharedFrom].filter(Boolean).join(' · ');
         const isAvailable = (row: (typeof eligibleModels)[number]) => !readPolicyReason(row) && current
             && readTeamCredentialDeliveryReadinessV1(resource.readiness, row.selection.deliveryMode).kind === 'available'
             && row.availability === 'available';
@@ -242,7 +243,7 @@ export function buildTeamCredentialModelPickerSections(
                 ...(!available && !policyReason && input.onRecoverTeamCredentialResource
                     ? { onActivate: () => input.onRecoverTeamCredentialResource?.(resource) } : {}),
                 accessibilityLabel: [
-                    input.teamNameById?.[resource.teamId] ?? t('teams.title'), input.homeNameByTeamId?.[resource.teamId],
+                    teamName, homeName,
                     displayName, sharer, row.descriptor.name || row.selection.modelId,
                     row.selection.deliveryMode === 'direct' && available ? undefined : way, confidence, experimental, consequence,
                     available ? undefined : unavailableReason, available ? undefined : recovery,
@@ -268,7 +269,7 @@ export function buildTeamCredentialModelPickerSections(
                 value: null,
                 key: `team-resource:${resource.teamId}:${resource.id}`,
                 label: displayName,
-                ...(sharer ? { source: { label: `${teamName} · ${sharer}`, native: false, inDescription: true } } : {}),
+                ...(sharer ? { source: { label: sharedFrom, native: false, inDescription: true } } : {}),
                 description: [unavailableReason, recovery]
                     .filter((value): value is string => Boolean(value)).join(' · '),
                 disabled: policyDenied || !input.onRecoverTeamCredentialResource,

@@ -58,16 +58,22 @@ export async function readCustodianTeamCredentialDirectResources(input: Readonly
 }>): Promise<NonNullable<TeamCredentialResourcePageV1['directSources']>> {
   const resources: NonNullable<TeamCredentialResourcePageV1['directSources']> = [];
   let useSourcesProjection = true;
+  let includeAccountShares = true;
   let cursor: string | null = null;
   do {
     input.signal?.throwIfAborted();
     const read = (lean: boolean): Promise<unknown> => readCatalogPage({
       ...input, phase: 'resource_catalog', request: {
         actionId: 'teams.credentials.list', input: { scope: 'custodian', filter: 'direct',
-          ...(lean ? { projection: 'sources' } : {}), ...(cursor ? { cursor } : {}) },
+          ...(lean ? { projection: 'sources' } : {}), ...(includeAccountShares ? { includeAccountShares: true } : {}),
+          ...(cursor ? { cursor } : {}) },
         context: { surface: 'cli' }, ...(input.signal ? { signal: input.signal } : {}),
       },
-      ...(lean && !cursor ? { onUnsupported: () => {
+      ...(!cursor && (includeAccountShares || lean) ? { onUnsupported: () => {
+        if (includeAccountShares) {
+          includeAccountShares = false;
+          return read(lean);
+        }
         useSourcesProjection = false;
         return read(false);
       } } : {}),
@@ -166,15 +172,19 @@ type CatalogInput = Readonly<{
   signal?: AbortSignal;
 }> & Pick<TeamCredentialResourceDiscoverInputV1, 'brokerModel' | 'sessionId'>;
 
-async function readSelectedSessionTeamCredentialResources(input: CatalogInput, resourceIds: readonly string[]) {
+async function readDiscoveredSessionTeamCredentialResources(
+  input: CatalogInput, teamIds: readonly string[], resourceIds?: readonly string[],
+): Promise<readonly TeamCredentialResourceCatalogEntryV1[]> {
   const pages: TeamCredentialResourceCatalogEntryV1[][] = [];
-  const selectedIds = new Set(resourceIds);
+  const selectedIds = resourceIds ? new Set(resourceIds) : null;
+  const legacyDiscovery = Symbol('legacy_team_discovery');
+  let includeAccountShares = !resourceIds || teamIds.length === 0;
   let cursor: string | null = null;
   do {
     input.signal?.throwIfAborted();
-    const raw = await readCatalogPage({ ...input, phase: 'resource_catalog', request: {
+    const read = (): Promise<unknown> => readCatalogPage({ ...input, phase: 'resource_catalog', request: {
       actionId: 'teams.credentials.entitled.list', input: {
-        teamIds: input.teamIds ?? [], resourceIds,
+        teamIds, ...(resourceIds ? { resourceIds } : {}), ...(includeAccountShares ? { includeAccountShares: true } : {}),
         ...(input.applications.length === 1 ? { application: input.applications[0] }
           : input.applications.length > 1 ? { applications: input.applications } : {}),
         ...(input.brokerModel && input.applications.length ? { brokerModel: input.brokerModel } : {}),
@@ -183,7 +193,14 @@ async function readSelectedSessionTeamCredentialResources(input: CatalogInput, r
         ...(cursor ? { cursor } : {}),
       },
       context: { surface: 'cli' }, ...(input.signal ? { signal: input.signal } : {}),
-    } });
+    }, ...(!cursor && includeAccountShares ? { onUnsupported: async () => {
+      if (!resourceIds) return legacyDiscovery;
+      // Preserve the exact batch and its typed refusals on a Home predating this opt-in.
+      includeAccountShares = false;
+      return await read();
+    } } : {}) });
+    const raw = await read();
+    if (raw === legacyDiscovery) return await readSessionTeamCredentialApplicationPages({ ...input, teamIds });
     const parsed = TeamCredentialResourceDiscoveryPageV1Schema.safeParse(raw);
     if (!parsed.success || (input.applications.length > 1
       && (parsed.data.applicationPages?.length !== input.applications.length
@@ -203,21 +220,23 @@ async function readSelectedSessionTeamCredentialResources(input: CatalogInput, r
       });
     }
     for (const [index, page] of (parsed.data.applicationPages ?? [parsed.data]).entries()) {
-      (pages[index] ??= []).push(...page.resources.filter(row => selectedIds.has(row.id)));
+      (pages[index] ??= []).push(...(selectedIds ? page.resources.filter(row => selectedIds.has(row.id)) : page.resources));
     }
     cursor = parsed.data.nextCursor;
   } while (cursor);
   return [...mergeTeamCredentialCatalogResourcesV1(pages, null, { requireProviderModels: input.applications.length > 0 }).values()];
 }
 
-/** One recipient lookup for the selected resources and their requested applications. */
+/** One recipient lookup for the requested applications, scoped to a selection when supplied. */
 export async function readSessionTeamCredentialResourceCatalog(input: CatalogInput): Promise<readonly TeamCredentialResourceCatalogEntryV1[]> {
   const exactOffer = input.teamIds?.length === 1 && input.applications.length > 0 ? input.resourceId : undefined;
   const exactBatchId = input.applications.length > 1 ? exactOffer : undefined;
   const resourceIds = input.resourceIds?.length ? [...new Set(input.resourceIds)] : exactBatchId ? [exactBatchId] : undefined;
   const resources = resourceIds
-    ? await readSelectedSessionTeamCredentialResources(input, resourceIds)
-    : await readSessionTeamCredentialApplicationPages(input);
+    ? await readDiscoveredSessionTeamCredentialResources(input, input.teamIds ?? [], resourceIds)
+    : input.teamIds === undefined && !input.resourceId
+      ? await readDiscoveredSessionTeamCredentialResources(input, await readSessionMemberTeamIds(input))
+      : await readSessionTeamCredentialApplicationPages(input);
 
   // The merged catalog retains visible offers even when no application exposes a usable model.
   if (exactOffer && !input.resourceIds?.length && !resources.some(row => row.id === exactOffer)) {

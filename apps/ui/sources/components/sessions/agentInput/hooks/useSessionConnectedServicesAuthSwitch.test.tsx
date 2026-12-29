@@ -463,7 +463,7 @@ function useSessionConnectedServicesAuthSwitch(params: Omit<AuthSwitchParams, 'r
                         teamCredentialBindings: [{ v: 1, slot, resourceId: resource.id,
                             expectedResourceRevision: resource.resourceRevision, deliveryMode: selection.deliveryMode }],
                         previousTeamCredentialBindings: [{ v: 1, slot, resourceId: null }],
-                        ...(resource.sessionUsePolicy === 'team_visibility_required' ? {
+                        ...(resource.teamId !== null && resource.sessionUsePolicy === 'team_visibility_required' ? {
                             teamVisibilityGrantConsent: { teamId: resource.teamId },
                         } : {}),
                     } : {});

@@ -25,7 +25,7 @@ export type TeamCredentialDirectMaterialClient = TeamCredentialDirectMaterialOpe
 /** Authenticated HTTP adapter for the one canonical recipient opener. */
 export function createHttpTeamCredentialDirectMaterialClient(params: Readonly<{
   token: string;
-  teamId?: string;
+  teamId?: string | null;
   serverUrl?: string;
   resolvePlatformOperationRequestHeaders?: Parameters<typeof fetchTeamCredentialDirectMaterial>[0]['resolvePlatformOperationRequestHeaders'];
   readRecipientEncryptionMaterial(signal?: AbortSignal, format?: TeamCredentialDirectMaterialStoredV1['t']): Promise<TeamCredentialDirectMaterialRecipientEncryption>;
@@ -33,8 +33,8 @@ export function createHttpTeamCredentialDirectMaterialClient(params: Readonly<{
   return createTeamCredentialDirectMaterialClient<DaemonOpenOptions>({
     readRecipientEncryptionMaterial: params.readRecipientEncryptionMaterial,
     async fetchCurrent(input) {
-      const teamId = input.teamId ?? params.teamId;
-      if (!teamId) return { ok: false, reason: 'access_removed' };
+      const teamId = input.teamId === undefined ? params.teamId : input.teamId;
+      if (teamId === undefined) return { ok: false, reason: 'access_removed' };
       try {
         const result = await fetchTeamCredentialDirectMaterial({
           token: params.token,

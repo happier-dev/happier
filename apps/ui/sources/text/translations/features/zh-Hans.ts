@@ -19890,8 +19890,8 @@ const shareSheetTranslations = { 'zh-Hans': {
             title: '谁可以使用',
             levels: { canUse: "让他们使用", giveValue: "给他们值" },
             help: { use: '他们的代理通过保存它的机器使用它，不会拿到值', value: '他们还可以复制该值；移除访问权限不会删除副本' },
-            description: "添加一个团队。如果由你管理，其成员的代理可以立即使用；否则由团队管理员选择谁可以使用。",
-            searchPlaceholder: '添加团队',
+            description: "选择好友或团队。如果由你管理该团队，其成员的代理可以立即使用；否则由团队管理员选择谁可以使用。",
+            searchPlaceholder: "添加好友或团队",
             reasons: { choosePlacement: "选择通过哪台机器使用。", adminChooses: "由团队管理员选择团队中谁可以使用。", alreadyShared: "已与此团队共享。", openShared: "打开", sourceUnavailable: "此团队暂时无法接收此凭据。" },
         },
         folders: {

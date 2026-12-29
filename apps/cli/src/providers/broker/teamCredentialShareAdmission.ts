@@ -1,4 +1,4 @@
-import { admitTeamCredentialShareV1, teamCredentialShareNamesAccountV1, type TeamCredentialShareRefusalV1,
+import { admitTeamCredentialShareV1, teamCredentialShareAllowsAccountRecipientV1, teamCredentialShareNamesAccountV1, type TeamCredentialShareRefusalV1,
   type TeamCredentialSharesV1, type TeamCredentialShareSourceV1 } from '@happier-dev/protocol/teams/credentials/shareRecordV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
@@ -27,11 +27,14 @@ export interface AdmittedTeamCredentialSource<T extends TeamCredentialSourceBind
   readonly poolShareResourceId?: string;
   /** Whether the owner allowed a readable copy for recipients whose Account is Plain. */
   readonly unencryptedRecipients: boolean;
+  /** Whether privately recorded Account consent covers this route to this recipient. */
+  allowsRecipient?(accountId: string): boolean;
   readonly [admittedSource]: true;
 }
 
 export type TeamCredentialShareRequest<T extends TeamCredentialSourceBindingV1 = TeamCredentialSourceBindingV1> = Readonly<{
-  teamId: string;
+  teamId: string | null;
+  recipientAccountId?: string;
   resourceId: string;
   source: T;
   /** Null for a question about the share itself; every opener names its route. */
@@ -170,6 +173,9 @@ export function createTeamCredentialShareAdmission(input: Readonly<{
         binding: request.source,
         ...(admitted && request.source.kind === 'connected_pool' ? { poolShareResourceId: request.resourceId } : {}),
         unencryptedRecipients: !admitted || admitted.share.unencryptedRecipients,
+        ...(admitted && request.teamId === null ? {
+          allowsRecipient: (accountId: string) => teamCredentialShareAllowsAccountRecipientV1(admitted.share, accountId, request.route),
+        } : {}),
         names,
         requireAccount,
         requireMember(member: TeamCredentialSourceMemberV1) {

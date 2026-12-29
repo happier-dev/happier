@@ -19,6 +19,7 @@ import {
     type TeamCredentialResourceActivityPageV1,
     type TeamCredentialResourceEntitledPageV1,
     type TeamCredentialResourceAudienceGrantV1,
+    type TeamCredentialResourceAccountGrantV1,
     type TeamCredentialResourceMemberGrantV1,
     type TeamCredentialResourceMutationResultV1,
     type TeamCredentialResourcePageV1,
@@ -66,6 +67,7 @@ import type { PlannedSessionTeamCredentialContextV1 } from '@happier-dev/protoco
 import type { TeamCredentialProviderApplicationQueryV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import type { PrivateLabelStoredV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
+import type { TeamCredentialCatalogAddress } from '@/sync/domains/teams/teamCredentialCatalogAddress';
 import type { TeamCredentialReshareInput, TeamCredentialShareInput } from '@/sync/domains/teams/teamCredentialShareContract';
 import { invalidateTeamCredentialResources } from '@/sync/store/teams/teamsSnapshots';
 import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
@@ -187,10 +189,10 @@ export function getTeamCredentialResource(params: Readonly<{
     });
 }
 
-/** Finite recipient probes retain their exact Team and page. */
+/** Finite recipient probes retain their exact scope and page. */
 export function listEntitledTeamCredentialResources(params: Readonly<{
     scope: ServerAccountScope;
-    address: TeamAddress;
+    address: TeamCredentialCatalogAddress;
     resourceId?: string;
     application?: TeamCredentialProviderApplicationQueryV1;
     executionMachineId?: string;
@@ -209,10 +211,15 @@ export function listEntitledTeamCredentialResources(params: Readonly<{
     });
 }
 
-/** One known catalog set receives one admission under the existing read Action. */
-export function discoverEntitledTeamCredentialResources(params: Readonly<{
+type CredentialDiscoveryOutcome =
+    | Extract<TeamCredentialOutcome<TeamCredentialResourceDiscoveryPageV1>, { kind: 'failed' }>
+    | Readonly<{ kind: 'succeeded'; value: TeamCredentialResourceDiscoveryPageV1; includeAccountShares?: true }>;
+
+/** Team and Account shares use the same recipient discovery Action. */
+export async function discoverEntitledTeamCredentialResources(params: Readonly<{
     scope: ServerAccountScope;
     teamIds: readonly string[];
+    includeAccountShares?: true;
     resourceIds?: readonly string[];
     application?: TeamCredentialProviderApplicationQueryV1;
     applications?: readonly TeamCredentialProviderApplicationQueryV1[];
@@ -222,11 +229,12 @@ export function discoverEntitledTeamCredentialResources(params: Readonly<{
     shouldContinue: () => boolean;
     actionContext?: Pick<ActionExecutorContext, 'surface' | 'authority' | 'actionCaller'>;
     signal?: AbortSignal;
-}>): Promise<TeamCredentialOutcome<TeamCredentialResourceDiscoveryPageV1>> {
-    return runTeamAction({
+}>): Promise<CredentialDiscoveryOutcome> {
+    const read = (includeAccountShares?: true) => runTeamAction({
         scope: params.scope,
         actionId: 'teams.credentials.entitled.list',
-        input: { teamIds: params.teamIds, ...(params.resourceIds ? { resourceIds: params.resourceIds } : {}),
+        input: { teamIds: params.teamIds, ...(includeAccountShares ? { includeAccountShares } : {}),
+            ...(params.resourceIds ? { resourceIds: params.resourceIds } : {}),
             ...(params.application ? { application: params.application } : {}),
             ...(params.applications ? { applications: params.applications } : {}),
             ...(params.executionMachineId ? { executionMachineId: params.executionMachineId } : {}),
@@ -237,6 +245,20 @@ export function discoverEntitledTeamCredentialResources(params: Readonly<{
         actionContext: params.actionContext,
         signal: params.signal,
     });
+    let includeAccountShares = params.includeAccountShares;
+    let outcome = await read(includeAccountShares);
+    // Older Homes reject the opt-in. Settle Account discovery empty and
+    // preserve any Team demand before receiving a cursor for either query.
+    if (includeAccountShares && !params.cursor && outcome.kind === 'failed' && outcome.failure.code === 'invalid_resource_input') {
+        includeAccountShares = undefined;
+        outcome = params.teamIds.length > 0 || params.resourceIds?.length
+            ? await read()
+            : succeeded({
+                resources: [], failures: [], nextCursor: null,
+                ...(params.applications ? { applicationPages: params.applications.map(() => ({ resources: [], nextCursor: null })) } : {}),
+            });
+    }
+    return outcome.kind === 'succeeded' && includeAccountShares ? { ...outcome, includeAccountShares } : outcome;
 }
 
 function readOptionalCredentialCatalogPage<T>(actionId: string, outcome: TeamCredentialOutcome<T>): T | null {
@@ -278,19 +300,20 @@ export async function readEntitledTeamCredentialCatalog(params: Readonly<{
         signal.throwIfAborted();
         assertCurrent();
         const page: TeamsPageV1 | null = readOptionalCredentialCatalogPage(TEAM_LIST_ACTION_ID_V1, outcome);
-        if (!page) return [];
+        if (!page) { cursor = null; break; }
         for (const team of page.items) teamIds.push(team.id);
         cursor = page.nextCursor;
     } while (cursor);
-    if (!teamIds.length) return [];
     const resources: TeamCredentialResourceCatalogEntryV1[] = [];
+    let includeAccountShares: true | undefined = true;
     do {
-        const outcome = await discoverEntitledTeamCredentialResources({ ...params, teamIds, cursor: cursor ?? undefined });
+        const outcome = await discoverEntitledTeamCredentialResources({ ...params, teamIds, includeAccountShares, cursor: cursor ?? undefined });
         signal.throwIfAborted();
         assertCurrent();
         const page = readOptionalCredentialCatalogPage('teams.credentials.entitled.list', outcome);
         if (!page) return [];
         for (const resource of page.resources) resources.push(resource);
+        includeAccountShares = outcome.kind === 'succeeded' ? outcome.includeAccountShares : undefined;
         cursor = page.nextCursor;
     } while (cursor);
     return resources;
@@ -330,7 +353,7 @@ export async function listTeamCredentialActivity(params: Readonly<{
  */
 export function listTeamCredentialSourceCandidates(params: Readonly<{
     scope: ServerAccountScope;
-    address: TeamAddress;
+    address: Readonly<{ serverId: string; teamId: string | null }>;
     signal?: AbortSignal;
 }>): Promise<TeamCredentialOutcome<TeamCredentialSourceCandidateListOutputV1>> {
     return runTeamAction({
@@ -358,19 +381,32 @@ export function getTeamCredentialRequestPolicySupport(params: Readonly<{
 }
 
 /** Source-scoped administration remains reachable after Team membership ends. */
-export function listTeamCredentialSourceResources(params: Readonly<{
+type CredentialSourceResourceListOutcome =
+    | Extract<TeamCredentialOutcome<TeamCredentialSourceResourceListOutputV1>, { kind: 'failed' }>
+    | Readonly<{ kind: 'succeeded'; value: TeamCredentialSourceResourceListOutputV1; includeAccountShares?: true }>;
+
+export async function listTeamCredentialSourceResources(params: Readonly<{
     scope: ServerAccountScope;
     source: TeamCredentialSourceLocatorV1;
+    includeAccountShares?: true;
     signal?: AbortSignal;
     cursor?: string | null;
-}>): Promise<TeamCredentialOutcome<TeamCredentialSourceResourceListOutputV1>> {
-    return runTeamAction({
+}>): Promise<CredentialSourceResourceListOutcome> {
+    const read = (includeAccountShares?: true) => runTeamAction({
         scope: params.scope,
         actionId: 'teams.credentials.sourceResources.list',
-        input: { source: params.source, ...(params.cursor ? { cursor: params.cursor } : {}) },
+        input: { source: params.source, ...(includeAccountShares ? { includeAccountShares } : {}),
+            ...(params.cursor ? { cursor: params.cursor } : {}) },
         parse: (value) => TeamCredentialSourceResourceListOutputV1Schema.parse(value),
         ...(params.signal ? { signal: params.signal } : {}),
     });
+    const outcome = await read(params.includeAccountShares);
+    if (outcome.kind === 'failed') {
+        // Older Homes reject the opt-in. Choose the legacy query before either query returns a cursor.
+        if (params.includeAccountShares && !params.cursor && outcome.failure.code === 'invalid_resource_input') return read();
+        return outcome;
+    }
+    return params.includeAccountShares ? { ...outcome, includeAccountShares: params.includeAccountShares } : outcome;
 }
 
 export function poolTeamCredentialSource(pool: QualifiedConnectedAccountGroupRef): TeamCredentialSourceLocatorV1 {
@@ -491,7 +527,7 @@ async function resourceMutation<TValue>(params: Readonly<{
  */
 export function createTeamCredentialResource(params: Readonly<{
     scope: ServerAccountScope;
-    address: TeamAddress;
+    address: TeamAddress | null;
     confirmedByPresentUser?: true;
     share?: TeamCredentialShareInput;
     handlers?: TeamCredentialApprovalHandlers<TeamCredentialResourceSummaryV1>;
@@ -504,11 +540,12 @@ export function createTeamCredentialResource(params: Readonly<{
         resourceId: params.resourceId,
         parse: (value) => TeamCredentialCreateActionOutputV1Schema.parse(value),
         ...(params.handlers ? { handlers: params.handlers } : {}),
-        input: { teamId: params.address.teamId, resourceId: params.resourceId, displayName: params.displayName,
+        input: { teamId: params.address?.teamId ?? null, resourceId: params.resourceId, displayName: params.displayName,
             source: params.source, deliveryPolicy: params.deliveryPolicy, sessionUsePolicy: params.sessionUsePolicy,
             brokerPlacement: params.brokerPlacement, requestPolicy: params.requestPolicy,
             allMembersAllowedRoutes: params.allMembersAllowedRoutes, groupGrants: params.groupGrants,
             memberGrants: params.memberGrants, usageLimits: params.usageLimits,
+            ...(params.accountGrants ? { accountGrants: params.accountGrants } : {}),
             ...(params.share ? { share: params.share } : {}) },
     });
 }
@@ -570,7 +607,9 @@ export function updateTeamCredentialResource(params: Readonly<{
  */
 export function setTeamCredentialAudience(params: Readonly<{
     scope: ServerAccountScope;
-    address: TeamAddress;
+    address?: TeamAddress;
+    accountGrants?: readonly TeamCredentialResourceAccountGrantV1[];
+    confirmedByPresentUser?: true;
     resourceId: string;
     expectedRevision: number;
     allMembersAllowedRoutes: readonly TeamCredentialRouteV1[] | null;
@@ -581,7 +620,8 @@ export function setTeamCredentialAudience(params: Readonly<{
 }>): Promise<TeamCredentialOutcome<TeamCredentialResourceMutationResultV1>> {
     return resourceMutation({
         scope: params.scope,
-        address: params.address,
+        ...(params.address ? { address: params.address } : {}),
+        ...(params.confirmedByPresentUser ? { approval: 'surface_confirmed' } : {}),
         actionId: 'teams.credentials.audience.set',
         resourceId: params.resourceId,
         parse: (value) => TeamCredentialResourceMutationResultV1Schema.parse(value),
@@ -592,6 +632,7 @@ export function setTeamCredentialAudience(params: Readonly<{
             allMembersAllowedRoutes: params.allMembersAllowedRoutes,
             groupGrants: [...params.groupGrants],
             memberGrants: [...params.memberGrants],
+            ...(params.accountGrants ? { accountGrants: [...params.accountGrants] } : {}),
             ...(params.automationScope ? { automationScope: params.automationScope } : {}),
         },
     });

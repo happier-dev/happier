@@ -48,7 +48,7 @@ export const ProviderBrokerExternalApiKeyRelayBindingV1Schema = lazyZodSchema(()
 export const ProviderBrokerResourceTestRelayBindingV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   kind: z.literal('resource_test'),
-  teamId: z.string().check(z.minLength(1)),
+  teamId: z.nullable(z.string().check(z.minLength(1))),
   resourceId: z.string().check(z.minLength(1)),
   requestId: z.string().check(z.minLength(1)),
   actorAccountId: z.string().check(z.minLength(1)),

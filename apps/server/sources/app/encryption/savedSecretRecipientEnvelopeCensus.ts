@@ -299,13 +299,26 @@ export async function readPrivateLabelRecipientEnvelopeCensusInTx(
     tx: Tx,
     input: SavedSecretAudience & Readonly<{ purpose: PrivateLabelRecipientCensusPurpose }>,
 ): Promise<SavedSecretResourceEnvelopeCensusRecipientV1[]> {
+    return (await projectPrivateLabelRecipientCensusInTx(tx, input)).recipients;
+}
+
+export async function projectPrivateLabelRecipientCensusInTx(
+    tx: Tx,
+    input: SavedSecretAudience & Readonly<{ purpose: PrivateLabelRecipientCensusPurpose; includeUnencryptedAccountIds?: true }>,
+) {
     const readinessPurpose = input.purpose === 'classical' ? 'classical' : 'seal';
     const { accountsById, recipients } = await readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, input, readinessPurpose);
-    return recipients.filter(({ account: { accountId } }) => {
-        const account = accountsById.get(accountId);
-        return isResourceEnvelopeRecipientCandidate(account)
-            && (input.purpose !== 'team-seal' || requiresTeamResourceRecipientEnvelope(account, accountId === input.ownerAccountId));
-    });
+    return {
+        recipients: recipients.filter(({ account: { accountId } }) => {
+            const account = accountsById.get(accountId);
+            return isResourceEnvelopeRecipientCandidate(account)
+                && (input.purpose !== 'team-seal' || requiresTeamResourceRecipientEnvelope(account, accountId === input.ownerAccountId));
+        }),
+        ...(input.includeUnencryptedAccountIds ? {
+            unencryptedAccountIds: [...new Set(input.accountIds ?? [])].filter(accountId =>
+                accountId !== input.ownerAccountId && accountsById.get(accountId)?.encryptionMode === 'plain'),
+        } : {}),
+    };
 }
 
 export function readResourceRecipientEnvelopeBinding(account: ResourceRecipientAccountRow) {

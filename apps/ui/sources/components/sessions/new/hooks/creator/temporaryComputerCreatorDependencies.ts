@@ -52,7 +52,7 @@ export type TemporaryComputerCreatorComposition = Readonly<{
     readGaps: () => readonly TemporaryComputerCreatorProducerGap[];
 }>;
 
-function resourceKey(resource: Readonly<{ teamId: string; id: string }>): string {
+function resourceKey(resource: Readonly<{ teamId: string | null; id: string }>): string {
     return `${resource.teamId}:${resource.id}`;
 }
 

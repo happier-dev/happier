@@ -66,7 +66,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces';
 import type { ConnectedServicesProfileOption } from '@happier-dev/agents';
 import { buildConnectedAccountPurposeTargetChoices } from '@/sync/domains/connectedServices/connectedAccountPurposeTargetChoices';
 import { getConnectedAccountAuthentication } from '@/sync/domains/connectedServices/connectedServiceRegistry';
-import { teamCredentialDetailPath } from '@/components/settings/teams/teamsRoutes';
+import { credentialShareRecoveryPath } from '@/components/settings/teams/credentials/credentialShareRecoveryPath';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { Modal } from '@/modal';
 import {
@@ -1067,7 +1067,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
             onRecoverTeamCredentialResource={(resource) => {
                 requestClose();
                 if (!params.serverId) return;
-                router.push(teamCredentialDetailPath({ serverId: params.serverId, teamId: resource.teamId }, resource.id));
+                router.push(credentialShareRecoveryPath({ serverId: params.serverId, teamId: resource.teamId }, resource.id));
             }}
             setBindingForService={(serviceId, binding) => {
                 requestClose();

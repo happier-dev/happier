@@ -651,6 +651,48 @@ describe('ConnectedServicesDefaultAuthRow', () => {
         }));
     });
 
+    it('offers Team defaults while keeping a personal share out of the default picker', async () => {
+        const { ConnectedServicesDefaultAuthRow } = await import('./ConnectedServicesDefaultAuthRow');
+        const personalShare: TeamCredentialResourceCatalogEntryV1 = {
+            ...TEAM_RESOURCE,
+            id: 'resource-personal',
+            teamId: null,
+            sourceOwnerDisplayName: 'Ada',
+            connectedServiceSelections: [{
+                source: 'team_resource',
+                resourceId: 'resource-personal',
+                deliveryMode: 'brokered',
+            }],
+        };
+        const { tree } = await renderScreen(
+            <ConnectedServicesDefaultAuthRow
+                labelsByKey={{}}
+                purposeBindings={{ v: 1, bindings: [] }}
+                agentId="codex"
+                agentIdentity={CODEX_IDENTITY}
+                agentTitle="Codex"
+                connectedAccountPurposes={CODEX_ACCOUNT_PURPOSES}
+                connectedAccountServiceKeys={[CODEX_SERVICE_KEY]}
+                accountGroupsEnabled={true}
+                teamCredentialResources={[TEAM_RESOURCE, personalShare]}
+                teamNameById={{ 'team-a': 'Acme' }}
+                teamCredentialResourceStatusByKey={new Map([
+                    ['team-a:resource-a', { kind: 'current' }],
+                    ['null:resource-personal', { kind: 'current' }],
+                ])}
+                settings={{ connectedServicesDefaultProfileByServiceId: {} }}
+                setDefaultAuthSettings={vi.fn(async () => {})}
+                onOpenConnectedServicesSettings={vi.fn()}
+            />,
+        );
+
+        const modalTree = await openPickerModal(tree, 'codex');
+        const optionIds = findSelectionListProps(modalTree).rootStep.sections
+            .flatMap((section) => section.options.map((option) => option.id));
+        expect(optionIds).toContain('connected-service:team-resource:resource-a:brokered:brokered');
+        expect(optionIds).not.toContain('connected-service:team-resource:resource-personal:brokered:brokered');
+    });
+
     it.each(['brokered', 'direct'] as const)(
         'persists and reloads an exact Team-qualified %s Team resource default',
         async (deliveryMode) => {

@@ -23,6 +23,8 @@ export type ShareAvatarPresentation = Readonly<{ id: string; imageUrl?: string }
 export type SharePrincipalPresentation = Readonly<{
     ref: PrincipalRefV1;
     key: string;
+    /** The directory identity when several independent grants name this principal. */
+    directoryKey?: string;
     displayName: string;
     secondaryLabel?: string;
     /** The person looking at the sheet; a tabbed sheet marks them "you" beside the name. */
@@ -101,11 +103,11 @@ export type ShareSheetActions<TLevel extends ShareAccessLevel = ShareAccessLevel
     loadMore(kind: ShareDirectoryKind): void;
     addPrincipal(principal: PrincipalRefV1): void;
     /** Retries the exact mutation this row represents. */
-    retryMutation(grant: PrincipalRefV1): void;
-    setAccessLevel(grant: PrincipalRefV1, level: TLevel): void;
-    requestRemove(grant: PrincipalRefV1): void;
-    confirmRemove(grant: PrincipalRefV1): void;
-    cancelRemove(grant: PrincipalRefV1): void;
+    retryMutation(grant: PrincipalRefV1, rowKey?: string): void;
+    setAccessLevel(grant: PrincipalRefV1, level: TLevel, rowKey?: string): void;
+    requestRemove(grant: PrincipalRefV1, rowKey?: string): void;
+    confirmRemove(grant: PrincipalRefV1, rowKey?: string): void;
+    cancelRemove(grant: PrincipalRefV1, rowKey?: string): void;
     explain(reason: ShareUiReason): void;
 }>;
 

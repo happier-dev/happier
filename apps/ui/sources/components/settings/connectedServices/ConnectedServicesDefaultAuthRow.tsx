@@ -20,6 +20,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { ConnectedServicesBindingRow } from './ConnectedServicesBindingRow';
+import { isAgentPurposeDefaultResource } from '@/sync/domains/connectedServices/connectedAccountPurposeTargetEligibility';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import type { ConnectedAccountPurposeDefaultsIntent } from '@/hooks/server/connectedServices/useConnectedAccountPurposeDefaults';
 import {
@@ -183,6 +184,10 @@ export function ConnectedServicesDefaultAuthRow(props: ConnectedServicesDefaultA
         ? undefined
         : t(props.purposeBindingsLoading ? 'common.loading' : 'common.unavailable');
 
+    const teamDefaultResources = React.useMemo(
+        () => props.teamCredentialResources?.filter(isAgentPurposeDefaultResource),
+        [props.teamCredentialResources],
+    );
     const setBindingForService = React.useCallback((serviceId: string, binding: ConnectedServicesServiceBinding) => {
         const nextBindingsByServiceId: Record<string, ConnectedServicesServiceBinding | undefined> = {
             ...bindingsByServiceId,
@@ -193,13 +198,14 @@ export function ConnectedServicesDefaultAuthRow(props: ConnectedServicesDefaultA
         const selection = parseConnectedServicesServiceBinding(binding);
         if (!selection) return;
         const teamId = selection.source === 'team_resource'
-            ? (props.teamCredentialResources ?? []).find((candidate) => (
+            ? teamDefaultResources?.find((candidate) => (
                 candidate.id === selection.resourceId
                 && candidate.connectedServiceSelections.some((offered) => (
                     areTeamResourceConnectedServiceSelectionsEqual(offered, selection)
                 ))
             ))?.teamId
             : undefined;
+        if (selection.source === 'team_resource' && teamId === undefined) return;
         const groupId = selection.source === 'connected' ? selection.groupId?.trim() ?? '' : '';
         const profileId = selection.source === 'connected' ? selection.profileId?.trim() ?? '' : '';
         const service = parseQualifiedPluginContributionKey(serviceId);
@@ -232,7 +238,7 @@ export function ConnectedServicesDefaultAuthRow(props: ConnectedServicesDefaultA
         props.agentIdentity,
         props.connectedAccountPurposes,
         props.setDefaultAuthSettings,
-        props.teamCredentialResources,
+        teamDefaultResources,
     ]);
 
     const poolAdoptionSuggestions = React.useMemo((): ReadonlyArray<PoolAdoptionSuggestion> => {
@@ -293,7 +299,7 @@ export function ConnectedServicesDefaultAuthRow(props: ConnectedServicesDefaultA
             accountGroupsEnabled={props.accountGroupsEnabled}
             setBindingForService={setBindingForService}
             onOpenSettings={props.onOpenConnectedServicesSettings}
-            teamCredentialResources={props.teamCredentialResources}
+            teamCredentialResources={teamDefaultResources}
             teamCredentialDisplayNames={props.teamCredentialDisplayNames}
             teamCredentialResourceStatusByKey={props.teamCredentialResourceStatusByKey}
             teamNameById={props.teamNameById}

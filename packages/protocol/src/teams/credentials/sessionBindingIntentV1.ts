@@ -108,7 +108,7 @@ export const SessionTeamCredentialBindingIntentV1Schema = lazyZodSchema(() => z.
     resourceId: z.string().check(z.minLength(1)), expectedResourceRevision: z.number().check(z.int(), z.nonnegative()),
     deliveryMode: TeamCredentialRouteV1Schema,
     /** Exact Team route for Provider-model bindings; retained inputs may omit it. */
-    teamId: z.optional(z.string().check(z.minLength(1))),
+    teamId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
     providerModelSelection: z.optional(SessionTeamCredentialProviderModelSelectionV1Schema),
     nativeDelivery: z.optional(SessionTeamCredentialNativeDeliveryV1Schema),
   }).check(z.superRefine((intent, context) => {
@@ -192,7 +192,7 @@ export function mergeSessionTeamCredentialBindingIntents(params: Readonly<{
       if (intent.teamId !== undefined && !isDirectModel) return intent;
       const matching = admitted.find(({ intent: candidate, key: admittedKey }) => admittedKey === key
         && candidate.resourceId === intent.resourceId && candidate.deliveryMode === intent.deliveryMode)?.intent;
-      const merged = intent.teamId === undefined && matching?.resourceId && matching.teamId
+      const merged = intent.teamId === undefined && matching?.resourceId && matching.teamId !== undefined
         ? { ...intent, teamId: matching.teamId } : intent;
       const observed = isDirectModel ? readExactTeamDirectModelSelection(merged, matching) : undefined;
       if (!selection || !observed) return merged;
@@ -208,13 +208,13 @@ export function mergeSessionTeamCredentialBindingIntents(params: Readonly<{
   ]);
 }
 
-/** Carry an observation only with the same Direct Team model at the same share revision. */
+/** Carry an observation only with the same Direct model at the same share revision. */
 function readExactTeamDirectModelSelection(
   target: SessionTeamCredentialBindingIntentV1,
   source: SessionTeamCredentialBindingIntentV1 | null | undefined,
 ): SessionTeamCredentialProviderModelSelectionV1 | undefined {
   if (target.resourceId === null || target.slot.kind !== 'provider_model' || target.deliveryMode !== 'direct'
-    || !target.teamId || source?.resourceId !== target.resourceId || source.slot.kind !== 'provider_model'
+    || target.teamId === undefined || source?.resourceId !== target.resourceId || source.slot.kind !== 'provider_model'
     || source.deliveryMode !== 'direct' || source.teamId !== target.teamId
     || source.expectedResourceRevision !== target.expectedResourceRevision) return undefined;
   const selection = target.providerModelSelection;
@@ -257,7 +257,7 @@ export function readTeamCredentialProviderModelSelection(
   const binding = findAssignedProviderModelCredentialBinding(input?.teamCredentialBindings);
   const legacyRef = input?.modelSelection?.ref;
   const ref = legacyRef ?? binding?.providerModelSelection;
-  if (!binding?.teamId || !ref || (legacyRef && legacyRef.providerConnectionId !== null)) return null;
+  if (binding?.teamId === undefined || !ref || (legacyRef && legacyRef.providerConnectionId !== null)) return null;
   return {
     kind: 'team_credential_provider_model', teamId: binding.teamId, resourceId: binding.resourceId,
     expectedResourceRevision: binding.expectedResourceRevision, deliveryMode: binding.deliveryMode,

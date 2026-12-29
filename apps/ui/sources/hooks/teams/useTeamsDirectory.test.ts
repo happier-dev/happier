@@ -573,6 +573,9 @@ describe('useTeamsDirectory', () => {
         const rendered = await renderHook(() => useHomeTeamCredentialModelCatalog({ serverId: home, enabled: true }));
         await waitForHomeGovernance(() => expect(rendered.getCurrent().condition).toEqual({ reason: 'offline', retryable: true }));
         expect(rendered.getCurrent().resources).toEqual([]);
+        directoryHome.answer(home, TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, {
+            body: TeamCredentialResourceDiscoveryPageV1Schema.parse({ resources: [], failures: [], nextCursor: null }),
+        });
         runtimeFetchMock.mockResolvedValue(new Response(JSON.stringify({ items: [], nextCursor: null }), { status: 200 }));
         await act(async () => { await rendered.getCurrent().reload(); });
         await waitForHomeGovernance(() => expect(rendered.getCurrent().current).toBe(true));

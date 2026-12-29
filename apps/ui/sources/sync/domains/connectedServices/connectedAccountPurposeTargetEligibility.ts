@@ -11,6 +11,12 @@ import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol
 import { resolveTeamResourceConnectedServiceSelectionV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { readTeamCredentialDeliveryReadinessV1 } from '@happier-dev/protocol/teams/credentials/readinessV1';
 
+/** Agent-purpose defaults persist an exact selection in a Team. */
+export function isAgentPurposeDefaultResource(resource: TeamCredentialResourceCatalogEntryV1):
+  resource is TeamCredentialResourceCatalogEntryV1 & { teamId: string } {
+  return resource.teamId !== null;
+}
+
 /** The account shared by a Team that a pool runs on now, if one is active. */
 export function readActiveSharedPoolMember(group: QualifiedConnectedAccountGroupV4) {
   const member = group.members.find(candidate => 'memberKey' in candidate && candidate.enabled

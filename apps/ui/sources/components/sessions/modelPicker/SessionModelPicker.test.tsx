@@ -297,6 +297,27 @@ describe('SessionModelPicker', () => {
         await screen.pressByTestIdAsync(`model-picker-overlay-option:${sessionModelSelectionKey(selected)}`);
         expect(onSelect).toHaveBeenCalledExactlyOnceWith(selected);
     });
+    it('shows the friend who shared a model and selects it for a personal Session', async () => {
+        const { selection, active, resource } = brokeredTeamModelFixture();
+        const sharedModel = { ...active.teamCredentialModel, teamId: null };
+        const friendShare = TeamCredentialResourceCatalogEntryV1Schema.parse({
+            ...resource,
+            teamId: null,
+            sourceOwnerDisplayName: 'Grace Hopper',
+            providerModels: resource.providerModels.map(row => ({ ...row, selection: sharedModel })),
+        });
+        const onSelectSharedModel = vi.fn();
+        const screen = await renderScreen(<SessionModelPicker agentTargetKey={selection.agentTargetKey}
+            declarationContext={{ kind: 'account' }} nativeModels={[]} providerGroups={[]} providerProjectionAuthoritative
+            teamCredentialResources={[friendShare]} teamNameById={{}} selected={null}
+            onSelectTeamCredentialModel={onSelectSharedModel} onSelect={() => {}} />);
+        const row = screen.findByTestId(`model-picker-overlay-option:${sessionModelSelectionKey(sharedModel)}`);
+        expect(row?.props.accessibilityLabel).toContain(t('session.sharing.sharedBy', { name: 'Grace Hopper' }));
+        expect(row?.props.accessibilityLabel).not.toContain(t('teams.title'));
+        await screen.pressByTestIdAsync(`model-picker-overlay-option:${sessionModelSelectionKey(sharedModel)}`);
+        expect(onSelectSharedModel).toHaveBeenCalledExactlyOnceWith(sharedModel);
+    });
+
     it('stars and selects a brokered Team model and retains its withdrawal reason', async () => {
         const { selection, active, resource } = brokeredTeamModelFixture();
         const backend = { backendTargetKey: selection.agentTargetKey };
@@ -352,7 +373,7 @@ describe('SessionModelPicker', () => {
             teamCredentialResources={[{ ...resource, allowedRoutes: ['direct'], mayReceiveDirect: true,
                 mayBroker: false, directMaterialState: 'current', readiness, providerModels: [], recoveryAction: null }]}
             onRecoverTeamCredentialResource={vi.fn()}
-            teamCredentialDisplayNames={{ [resource.id]: 'Shared connection' }} teamNameById={{ [resource.teamId]: 'Studio' }}
+            teamCredentialDisplayNames={{ [resource.id]: 'Shared connection' }} teamNameById={{ team: 'Studio' }}
             selected={null} onSelect={() => {}} />);
         await screen.pressByTestIdAsync('selection-list-section-disclosure:unavailable');
         expect(screen.getTextContent()).toContain(t(messageKey));

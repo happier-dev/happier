@@ -256,10 +256,11 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
         ? t('settingsProvidersCollection.onMachine', { machine: machineLabel })
         : t('settingsProvidersCollection.foundOnThisMachine');
 
-    const openTeamResource = React.useCallback((resource: Readonly<{ teamId: string; id: string }>) => {
-        if (!serverId) return;
+    const openTeamResource = React.useCallback((resource: Readonly<{ teamId: string | null; id: string }>) => {
+        if (!serverId || resource.teamId === null) return;
+        const { teamId } = resource;
         captureNavigationFocusReturn(() => {
-            router.push(teamCredentialDetailPath({ serverId, teamId: resource.teamId }, resource.id) as never);
+            router.push(teamCredentialDetailPath({ serverId, teamId }, resource.id) as never);
         });
     }, [captureNavigationFocusReturn, router, serverId]);
 

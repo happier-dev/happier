@@ -1,12 +1,14 @@
 import { isRecord } from '../../common/records.js';
+import { ProviderConnectionIdSchema } from '../../providers/ids.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { sameQualifiedConnectedAccountGroupRef, type QualifiedConnectedAccountGroupRef } from '../../connect/qualifiedConnectedAccountsV4.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
+import { readHomeDomainActionErrorV1 } from '../homeDomainActionFamily.js';
 import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure } from '../actionExecutionResult.js';
 import { TEAM_CREDENTIAL_GET_ACTION_ID_V1, TEAM_CREDENTIAL_UPDATE_ACTION_ID_V1 } from '../../teams/credentials/actionIdsV1.js';
 import { TeamCredentialSourceResourceListOutputV1Schema, type TeamCredentialSourceResourceListInputV1, type TeamCredentialSourceResourceListOutputV1 } from '../../teams/credentials/sourceCandidatesV1.js';
 import type { TeamCredentialCreateActionInputV1 } from '../../teams/credentials/actionsV1.js';
-import { TeamCredentialResourceSummaryV1Schema, type TeamCredentialResourceSummaryV1, type TeamCredentialUpdateActionInputV1 } from '../../teams/credentials/resourceV1.js';
+import { TeamCredentialResourceSummaryV1Schema, type TeamCredentialResourceAccountGrantV1, type TeamCredentialResourceAudienceInputV1, type TeamCredentialResourceSummaryV1, type TeamCredentialUpdateActionInputV1 } from '../../teams/credentials/resourceV1.js';
 import { addRecipientsToShareStatementV1 } from '../../teams/shareStatementV1.js';
 import { admitTeamCredentialShareV1, projectTeamCredentialShareSourceV1, type createTeamCredentialShareStoreV1, type TeamCredentialShareEntryV1 } from '../../teams/credentials/shareRecordV1.js';
 
@@ -27,11 +29,15 @@ type Input = Readonly<{
 }> & (
   | Readonly<{ kind: 'create'; input: TeamCredentialCreateActionInputV1; callHome(input: Omit<TeamCredentialCreateActionInputV1, 'share'>): Promise<unknown> }>
   | Readonly<{ kind: 'update'; input: TeamCredentialUpdateActionInputV1; callHome(input: Omit<TeamCredentialUpdateActionInputV1, 'share'>): Promise<unknown> }>
+  | Readonly<{ kind: 'audience'; input: TeamCredentialResourceAudienceInputV1; callHome(input: unknown): Promise<unknown> }>
   | Readonly<{ kind: 'delete'; input: Readonly<{ resourceId: string; expectedRevision: number }>; callHome(input: unknown): Promise<unknown> }>
 );
 
-/** One share belongs to one Team. */
-const statementFor = (teamId: string) => addRecipientsToShareStatementV1(null, [{ kind: 'team', teamId }])!;
+function statementFor(teamId: string | null, accountGrants: readonly TeamCredentialResourceAccountGrantV1[] = []) {
+  return addRecipientsToShareStatementV1(null, teamId === null
+    ? accountGrants.map(({ accountId }) => ({ kind: 'account' as const, accountId }))
+    : [{ kind: 'team', teamId }]);
+}
 
 const refuse = (errorCode: string, error: string, details?: Record<string, string>): ActionExecuteFailure =>
   ({ ok: false, errorCode, error, ...(details ? { details } : {}) });
@@ -46,10 +52,28 @@ const unrecorded = (resourceId: string, result: unknown) => readActionFailureEnv
 const teamChanged = () => refuse('resource_changed', 'This share belongs to another Team than the one you chose. Nothing changed. Open it again and check the Team.');
 const poolAccountsRequired = () => refuse('share_pool_accounts_required', 'Name every account of the pool in share.poolAccountIds.');
 
+type SourceListPageInput = Omit<TeamCredentialSourceResourceListInputV1, 'limit'>;
+
+/** Read the first page without the new opt-in when an older Home rejects it. Its cursor stays in that scope. */
+function readSourceSharePages(read: (input: SourceListPageInput) => Promise<unknown>) {
+  let includeAccountShares = true;
+  const rejectedOptIn = (raw: unknown) => includeAccountShares
+    && (readActionFailureEnvelope(raw)?.errorCode ?? readHomeDomainActionErrorV1(raw)?.code) === 'invalid_resource_input';
+  return async (input: SourceListPageInput): Promise<unknown> => {
+    const raw = await read({ ...input, ...(includeAccountShares ? { includeAccountShares: true } : {}) }).catch(error => {
+      if (input.cursor || !rejectedOptIn(error)) throw error;
+      return error;
+    });
+    if (input.cursor || !rejectedOptIn(raw)) return raw;
+    includeAccountShares = false;
+    return await read(input);
+  };
+}
+
 /** Adding an account to a shared Pool renews the recorded agreement for that account alone. */
 export async function renewTeamCredentialPoolSharesForAccountV1(input: Readonly<{
   openRecord(): Promise<TeamCredentialShareRecordHost>;
-  readSharePage(input: Omit<TeamCredentialSourceResourceListInputV1, 'limit'>): Promise<unknown>;
+  readSharePage(input: SourceListPageInput): Promise<unknown>;
   pool: QualifiedConnectedAccountGroupRef;
   accountId: string;
 }>): Promise<ActionExecuteFailure | null> {
@@ -59,9 +83,10 @@ export async function renewTeamCredentialPoolSharesForAccountV1(input: Readonly<
   try {
     const active = new Set<string>();
     const source = { v: 1, kind: 'connected_pool', target: { kind: 'group', ...input.pool } } as const;
+    const readSharePage = readSourceSharePages(input.readSharePage);
     let cursor: string | null = null;
     do {
-      const raw = await input.readSharePage({ source, ...(cursor ? { cursor } : {}) });
+      const raw = await readSharePage({ source, ...(cursor ? { cursor } : {}) });
       const failure = readActionFailureEnvelope(raw);
       if (failure) return failure;
       const page = TeamCredentialSourceResourceListOutputV1Schema.parse(raw);
@@ -96,10 +121,12 @@ export async function carryOwnTeamSharesV1(moved: Readonly<{ connectionId: strin
     input: unknown) => Promise<unknown>): Promise<void> {
   if (host.mode !== 'plain' && host.mode !== 'e2ee') return;
   const record = host.mode === 'e2ee' ? await host.store.read() : null;
+  const readSharePage = readSourceSharePages(input => execute('teams.credentials.sourceResources.list', input));
+  const source = { v: 1, kind: 'provider_connection', connectionId: ProviderConnectionIdSchema.parse(moved.connectionId) } as const;
   let cursor: string | null = null;
   do {
-    const page: TeamCredentialSourceResourceListOutputV1 = TeamCredentialSourceResourceListOutputV1Schema.parse(await execute('teams.credentials.sourceResources.list',
-      { source: { v: 1, kind: 'provider_connection', connectionId: moved.connectionId }, ...(cursor ? { cursor } : {}) }));
+    const page: TeamCredentialSourceResourceListOutputV1 = TeamCredentialSourceResourceListOutputV1Schema.parse(
+      await readSharePage({ source, ...(cursor ? { cursor } : {}) }));
     for (const { id: resourceId } of page.resources) {
       try {
         const { teamId, source, revision, deliveryPolicy, brokerPlacement } = TeamCredentialResourceSummaryV1Schema.parse(
@@ -122,8 +149,18 @@ function narrow(recorded: TeamCredentialShareEntryV1, next: TeamCredentialShareE
   const { source } = recorded;
   const pool = source.kind === 'connected_pool' && next.source.kind === 'connected_pool'
     && sameStrictJsonValue(source.pool, next.source.pool) ? next.source.accountIds : null;
-  if (!routes.length || !sameStrictJsonValue(recorded.statement, next.statement) || !(pool || sameStrictJsonValue(source, next.source))) return null;
-  return { ...recorded, routes, unencryptedRecipients: recorded.unencryptedRecipients && next.unencryptedRecipients,
+  if (!routes.length || !(pool || sameStrictJsonValue(source, next.source))) return null;
+  const accountGrants = next.accountGrants === undefined ? undefined : (recorded.accountGrants ?? []).flatMap(grant => {
+    const nextGrant = next.accountGrants?.find(candidate => candidate.accountId === grant.accountId);
+    const allowedRoutes = grant.allowedRoutes.filter(route => nextGrant?.allowedRoutes.includes(route));
+    return allowedRoutes.length ? [{ accountId: grant.accountId, allowedRoutes }] : [];
+  });
+  const statement = accountGrants === undefined
+    ? sameStrictJsonValue(recorded.statement, next.statement) ? recorded.statement : null
+    : statementFor(null, accountGrants);
+  if (!statement) return null;
+  return { ...recorded, statement, routes, ...(accountGrants === undefined ? {} : { accountGrants }),
+    unencryptedRecipients: recorded.unencryptedRecipients && next.unencryptedRecipients,
     source: pool && source.kind === 'connected_pool' ? { ...source, accountIds: source.accountIds.filter(id => pool.includes(id)) } : source };
 }
 
@@ -157,14 +194,10 @@ async function execute(request: Input): Promise<unknown> {
       if (resource.custodianAccountId === host.accountId) return recordUnavailable();
     }
     const result = await request.callHome(request.input);
-    const failure = readActionFailureEnvelope(result);
-    if (removed && failure && !isActionOutcomeUnknownErrorCodeV1(failure.errorCode)) {
-      await host.store.replace(null, removed).catch(() => undefined);
-    }
-    return result;
+    return await settle(host.store, { resourceId, previous: removed, seen: null, next: null }, result,
+      () => request.readResource(resourceId), host.accountId);
   }
 
-  let next: TeamCredentialShareEntryV1;
   let host: TeamCredentialShareRecordHost;
   if (request.kind === 'create') {
     const { share, ...home } = request.input;
@@ -174,32 +207,41 @@ async function execute(request: Input): Promise<unknown> {
     if (host.mode === 'no_record') return unrecorded(home.resourceId, await request.callHome(home));
     if (home.source.kind === 'connected_pool' && !share?.poolAccountIds?.length) return poolAccountsRequired();
     try { await host.store.read(); } catch { return recordUnavailable(); }
-    next = { statement: statementFor(home.teamId), resourceId: home.resourceId,
+    const statement = statementFor(home.teamId, home.accountGrants);
+    const next = statement && { statement, resourceId: home.resourceId,
+      ...(home.teamId === null ? { accountGrants: home.accountGrants ?? [] } : {}),
       source: projectTeamCredentialShareSourceV1(home.source, share?.poolAccountIds),
       routes: home.deliveryPolicy.preferredAllowedModes, unencryptedRecipients: share?.unencryptedRecipients ?? false };
     const result = await request.callHome(home);
-    const settled = await settle(host.store, { previous: null, seen: null, next }, result);
-    if (!next.unencryptedRecipients && next.routes.includes('direct') && isRecord(settled) && !readActionFailureEnvelope(settled)) {
-      return { ...settled, readableCopiesNotice: 'Members without encryption can use this share via Direct only while your computer is online unless you allow a readable copy by setting share.unencryptedRecipients to true.' };
+    const settled = await settle(host.store, { resourceId: home.resourceId, previous: null, seen: null, next }, result);
+    if (next && !next.unencryptedRecipients && next.routes.includes('direct') && isRecord(settled) && !readActionFailureEnvelope(settled)) {
+      return { ...settled, readableCopiesNotice: 'Recipients without encryption can use this share via Direct only while your computer is online unless you allow a readable copy by setting share.unencryptedRecipients to true.' };
     }
     return settled;
   }
 
-  const { share, ...home } = request.input;
-  const { resourceId } = home;
-  const custodian = home.replacement?.custodian;
-  const requestedRoutes = (custodian?.deliveryPolicy ?? home.deliveryPolicy)?.preferredAllowedModes;
-  if (!share && !requestedRoutes) return await request.callHome(home);
+  const { resourceId } = request.input;
+  const update = request.kind === 'update' ? request.input : undefined;
+  const share = update?.share;
+  const custodian = update?.replacement?.custodian;
+  const requestedRoutes = (custodian?.deliveryPolicy ?? update?.deliveryPolicy)?.preferredAllowedModes;
+  const accountGrants = request.kind === 'audience' ? request.input.accountGrants : update?.replacement?.accountGrants;
+  const callHome = async () => {
+    if (request.kind === 'audience') return await request.callHome(request.input);
+    const { share: _share, ...home } = request.input;
+    return await request.callHome(home);
+  };
+  if (!share && !requestedRoutes && accountGrants === undefined) return await callHome();
   const resource = await request.readResource(resourceId);
   // The recorded share already covers an unchanged one.
-  if (!share && sameStrictJsonValue(requestedRoutes, resource.deliveryPolicy.preferredAllowedModes)
-    && (!custodian || sameStrictJsonValue(custodian.source, resource.source))) return await request.callHome(home);
+  if (accountGrants === undefined && !share && sameStrictJsonValue(requestedRoutes, resource.deliveryPolicy.preferredAllowedModes)
+    && (!custodian || sameStrictJsonValue(custodian.source, resource.source))) return await callHome();
   host = await openHost(request);
-  if (host.mode === 'plain') return await request.callHome(home);
+  if (host.mode === 'plain') return await callHome();
   if (host.mode === 'needs_key') return keyRequired();
   if (host.mode === 'no_record') {
-    const result = await request.callHome(home);
-    const wider = share || custodian && !sameStrictJsonValue(custodian.source, resource.source)
+    const result = await callHome();
+    const wider = accountGrants?.length || share || custodian && !sameStrictJsonValue(custodian.source, resource.source)
       || requestedRoutes?.some(route => !resource.deliveryPolicy.preferredAllowedModes.includes(route));
     return wider ? unrecorded(resourceId, result) : result;
   }
@@ -211,33 +253,62 @@ async function execute(request: Input): Promise<unknown> {
   const poolAccountIds = share?.poolAccountIds ?? keptAccounts;
   if ((custodian?.source.kind === 'connected_pool' || !custodian && recordedPool) && !poolAccountIds?.length) return poolAccountsRequired();
   // The Team is the one the person chose or recorded; the Home's answer can only disagree with it.
-  if (share?.teamId && share.teamId !== resource.teamId) return teamChanged();
-  const statement = share?.teamId ? statementFor(share.teamId) : recorded?.statement;
+  if (share?.teamId !== undefined && share.teamId !== resource.teamId) return teamChanged();
+  const grants = accountGrants ?? recorded?.accountGrants;
+  const statement = grants !== undefined ? statementFor(null, grants)
+    : share?.teamId !== undefined && share.teamId !== null ? statementFor(share.teamId) : recorded?.statement;
+  if (grants?.length === 0) {
+    if (recorded && !await host.store.removeIfCurrent(recorded).catch(() => false)) return recordUnavailable();
+    return await settle(host.store, { resourceId, previous: recorded, seen: null, next: null }, await callHome(),
+      () => request.readResource(resourceId), host.accountId);
+  }
   const source = custodian ? projectTeamCredentialShareSourceV1(custodian.source, poolAccountIds)
     : recordedPool ? { ...recordedPool, accountIds: [...poolAccountIds!] } : recorded?.source;
   const routes = requestedRoutes ?? recorded?.routes;
   if (!statement || !source || !routes) return shareAgain(resourceId);
-  next = { statement, resourceId, source, routes,
+  const next = { statement, resourceId, source, routes, ...(grants === undefined ? {} : { accountGrants: grants }),
     unencryptedRecipients: share?.unencryptedRecipients ?? recorded?.unencryptedRecipients ?? false };
   const kept = recorded && narrow(recorded, next);
-  if (recorded) {
-    try { await (kept ? host.store.put(kept) : host.store.remove(resourceId)); } catch { return recordUnavailable(); }
-  }
-  return await settle(host.store, { previous: recorded, seen: kept, next }, await request.callHome(home));
+  if (recorded && !await (kept ? host.store.replace(recorded, kept)
+    : host.store.removeIfCurrent(recorded)).catch(() => false)) return recordUnavailable();
+  return await settle(host.store, { resourceId, previous: recorded, seen: kept, next }, await callHome(),
+    () => request.readResource(resourceId), host.accountId);
+}
+
+function recoverAccountShare(previous: TeamCredentialShareEntryV1, current: TeamCredentialResourceSummaryV1,
+  accountId: string): TeamCredentialShareEntryV1 | null {
+  if (current.id !== previous.resourceId || current.teamId !== null || current.custodianAccountId !== accountId
+    || !current.source || !current.accountGrants) return null;
+  return narrow(previous, {
+    ...previous,
+    source: projectTeamCredentialShareSourceV1(current.source,
+      previous.source.kind === 'connected_pool' ? previous.source.accountIds : undefined),
+    routes: current.deliveryPolicy.preferredAllowedModes,
+    accountGrants: current.accountGrants,
+  });
 }
 
 async function settle(store: ReturnType<typeof createTeamCredentialShareStoreV1>, entry: Readonly<{
-  previous: TeamCredentialShareEntryV1 | null; seen: TeamCredentialShareEntryV1 | null; next: TeamCredentialShareEntryV1;
-}>, result: unknown) {
+  resourceId: string; previous: TeamCredentialShareEntryV1 | null; seen: TeamCredentialShareEntryV1 | null; next: TeamCredentialShareEntryV1 | null;
+}>, result: unknown, readCurrent?: () => Promise<TeamCredentialResourceSummaryV1>, accountId?: string) {
   const failure = readActionFailureEnvelope(result);
   if (failure) {
     // An unknown outcome may have changed the share, so only what both versions allow stays.
     if (entry.previous && !isActionOutcomeUnknownErrorCodeV1(failure.errorCode)) {
-      // The Home's refusal is the answer; an entry that cannot come back shows as "share again".
-      await store.replace(entry.seen, entry.previous).catch(() => undefined);
+      let recovered: TeamCredentialShareEntryV1 | null = entry.previous;
+      if (entry.previous.accountGrants !== undefined && failure.errorCode === 'resource_changed') {
+        // A definite refusal did not write the attempted change. Restore only prior consent
+        // still covered by the current offer, and keep the conservative record if it cannot be read.
+        const current = await readCurrent?.().catch(() => undefined);
+        if (!current || accountId === undefined) return result;
+        recovered = recoverAccountShare(entry.previous, current, accountId);
+      }
+      if (recovered) await store.replace(entry.seen, recovered).catch(() => undefined);
+      else if (entry.seen) await store.removeIfCurrent(entry.seen).catch(() => undefined);
     }
     return result;
   }
+  if (!entry.next) return result;
   const written = await store.replace(entry.seen, entry.next).catch(() => false);
-  return written ? result : shareAgain(entry.next.resourceId);
+  return written ? result : shareAgain(entry.resourceId);
 }

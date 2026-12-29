@@ -1,3 +1,5 @@
+import { eventRouter } from '@/app/events/eventRouter';
+import { publishTeamCredentialUsageChangedInTx } from '@/app/usage/teamCredentialUsageInvalidation';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { db } from '@/storage/db';
@@ -184,6 +186,47 @@ describe('Team and Home subjects through the credential usage HTTP query', () =>
         }
     });
 
+    it('wakes only the personal share audience', async () => {
+        const f = await fixture(false);
+        const resource = await db.teamCredentialResource.create({ data: {
+            teamId: null, custodianAccountId: f.member.id, displayName: 'Personal offer',
+            disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed', sourceBindingJson: '{}',
+            accountGrants: { create: [{ accountId: f.outsider.id, deliveryMode: 'brokered' }] },
+        } });
+        const emit = vi.spyOn(eventRouter, 'emitEphemeral');
+        try {
+            await inTx(tx => publishTeamCredentialUsageChangedInTx(tx, { resourceId: resource.id, actorAccountId: f.outsider.id }));
+            expect(emit.mock.calls.map(([event]) => event.userId).sort()).toEqual([f.member.id, f.outsider.id].sort());
+        } finally { emit.mockRestore(); }
+    });
+
+    it('counts personal credential usage in Home totals and shows identifying rows only to the share audience', async () => {
+        const f = await fixture(false);
+        const recipient = await db.account.create({ data: { encryptionMode: 'plain', homeRole: 'admin' } });
+        const resource = await db.teamCredentialResource.create({ data: {
+            teamId: null, custodianAccountId: f.member.id, displayName: 'Personal offer',
+            disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed', sourceBindingJson: '{}',
+            accountGrants: { create: [{ accountId: recipient.id, deliveryMode: 'brokered' }] },
+        } });
+        await db.usageEvent.createMany({ data: [
+            { accountId: f.member.id, teamCredentialActorAccountId: f.member.id,
+                teamCredentialResourceId: f.resources[0]!.id, totalTokens: 7 },
+            { accountId: f.member.id, teamCredentialActorAccountId: recipient.id,
+                teamCredentialResourceId: resource.id, totalTokens: 13 },
+        ].map(row => ({ ...row, agentId: 'codex', observedAt: new Date(f.startMs),
+            source: 'codex_app_server', scope: 'turn_delta', credentialDeliveryMode: 'brokered' })) });
+        const payload = { subject: { kind: 'home' }, startMs: f.startMs, endMs: f.endMs, breakdown: 'member' };
+        const response = await query(f.admin.id, payload);
+        expect(response.statusCode, response.body).toBe(200);
+        const redacted = TeamCredentialUsageQueryResultV1Schema.parse(response.json());
+        expect(redacted.totals.tokens.total).toBeGreaterThanOrEqual(20);
+        expect(redacted.breakdown?.map(row => row.key)).toContain(f.member.id);
+        expect(redacted.breakdown?.map(row => row.key)).not.toContain(recipient.id);
+        const shared = await query(recipient.id, payload);
+        expect(shared.statusCode, shared.body).toBe(200);
+        expect(TeamCredentialUsageQueryResultV1Schema.parse(shared.json()).breakdown?.map(row => row.key)).toContain(recipient.id);
+    });
+
     it('preserves measured token totals for Home usage with unreported raw totals', async () => {
         const f = await fixture();
         await db.account.update({ where: { id: f.admin.id }, data: { homeRole: 'owner' } });
@@ -208,6 +251,7 @@ describe('Team and Home subjects through the credential usage HTTP query', () =>
         const f = await fixture(false);
         const resource = f.resources[0]!;
         const teamId = resource.teamId;
+        if (teamId === null) throw new Error('Expected a Team credential fixture');
         const membership = await db.teamMembership.findFirstOrThrow({ where: { teamId, accountId: f.member.id } });
         const group = await db.teamGroup.create({ data: { teamId, name: 'Direct recipients' } });
         const direct = await db.teamCredentialResource.create({ data: {
@@ -258,17 +302,41 @@ describe('Team and Home subjects through the credential usage HTTP query', () =>
         expect(result.json()).toMatchObject({ error: 'team_authentication_required' });
     });
 
-    it('retains the Team attribution of recorded use after a credential is deleted', async () => {
+    it('keeps deleted Team usage in Home breakdowns and deleted personal usage in totals only', async () => {
         const f = await fixture();
-        const resource = f.resources[0]!;
-        await db.teamCredentialActivityEvent.create({ data: { subjectKind: 'team_credential',
-            teamId: resource.teamId, resourceId: resource.id, kind: 'resource_deleted',
-            actorAccountId: f.member.id, subjectDisplayName: resource.displayName } });
-        await db.teamCredentialResource.delete({ where: { id: resource.id } });
-        const response = await query(f.member.id, { subject: { kind: 'team', teamId: resource.teamId },
-            startMs: f.startMs, endMs: f.endMs });
-        expect(response.statusCode).toBe(200);
-        expect(TeamCredentialUsageQueryResultV1Schema.parse(response.json()).totals.tokens.total).toBe(3);
+        const teamResource = f.resources[0]!;
+        const personal = await db.teamCredentialResource.create({ data: {
+            teamId: null, custodianAccountId: f.member.id, displayName: 'Personal offer',
+            disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed', sourceBindingJson: '{}',
+            accountGrants: { create: [{ accountId: f.admin.id, deliveryMode: 'brokered' }] },
+        } });
+        await db.usageEvent.create({ data: {
+            accountId: f.admin.id, teamCredentialActorAccountId: f.admin.id,
+            teamCredentialResourceId: personal.id, totalTokens: 13, agentId: 'codex',
+            observedAt: new Date(f.startMs), source: 'codex_app_server', scope: 'turn_delta',
+            credentialDeliveryMode: 'brokered',
+        } });
+        const range = { startMs: f.startMs, endMs: f.endMs };
+        const home = async () => {
+            const response = await query(f.admin.id, { ...range, subject: { kind: 'home' }, breakdown: 'member' });
+            expect(response.statusCode, response.body).toBe(200);
+            return TeamCredentialUsageQueryResultV1Schema.parse(response.json());
+        };
+        const before = await home();
+        expect(before.breakdown).toContainEqual(expect.objectContaining({ key: f.admin.id }));
+        for (const resource of [teamResource, personal]) {
+            const deleted = await app.inject({ method: 'POST', url: '/v1/teams/credential-resources/delete',
+                headers: { 'x-test-user-id': f.member.id },
+                payload: { resourceId: resource.id, expectedRevision: resource.revision } });
+            expect(deleted.statusCode, deleted.body).toBe(200);
+        }
+        const team = await query(f.member.id, { ...range, subject: { kind: 'team', teamId: teamResource.teamId } });
+        expect(team.statusCode).toBe(200);
+        expect(TeamCredentialUsageQueryResultV1Schema.parse(team.json()).totals.tokens.total).toBe(3);
+        const after = await home();
+        expect(after.totals).toEqual(before.totals);
+        expect(after.breakdown).toContainEqual(before.breakdown?.find(row => row.key === f.member.id));
+        expect(after.breakdown).not.toContainEqual(expect.objectContaining({ key: f.admin.id }));
     });
 
     it('rejects ambiguous subjects instead of widening a resource query', async () => {

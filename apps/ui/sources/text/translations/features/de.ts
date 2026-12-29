@@ -19813,8 +19813,8 @@ const shareSheetTranslations = { de: {
             title: 'Wer es nutzen kann',
             levels: { canUse: "Nutzen lassen", giveValue: "Wert weitergeben" },
             help: { use: 'ihre Agenten nutzen es über den Rechner, auf dem es liegt; den Wert erhalten sie nicht', value: 'sie können den Wert auch kopieren; den Zugriff zu entfernen löscht keine Kopien' },
-            description: "Füge ein Team hinzu. Wenn du es verwaltest, können die Agenten seiner Mitglieder es sofort nutzen. Sonst wählt einer seiner Admins, wer es nutzen kann.",
-            searchPlaceholder: 'Team hinzufügen',
+            description: "Wähle einen Freund oder ein Team. Wenn du das Team verwaltest, können die Agenten seiner Mitglieder es sofort nutzen. Sonst wählt einer seiner Admins, wer es nutzen kann.",
+            searchPlaceholder: "Freund oder Team hinzufügen",
             reasons: { choosePlacement: "Wähle den Rechner, über den die Nutzung läuft.", adminChooses: "Ein Team-Admin wählt, wer im Team es nutzen kann.", alreadyShared: "Bereits mit diesem Team geteilt.", openShared: "Öffnen", sourceUnavailable: "Dieses Team kann diese Zugangsdaten gerade nicht übernehmen." },
         },
         folders: {

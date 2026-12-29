@@ -1198,6 +1198,7 @@ describe('SessionView (direct sessions)', () => {
     }
     homes.answer(canonicalDraftScope.serverId, '/v1/features', { body: features });
     homes.answer(canonicalDraftScope.serverId, '/v1/features/authenticated', { body: features });
+    if (selection.teamId === null) throw new Error('Expected a Team model selection');
     homes.answer(canonicalDraftScope.serverId, '/v1/teams/list', { body: {
       items: [teamSummaryFixture({ id: selection.teamId, capabilities: teamCapabilitiesFixture({}) })], nextCursor: null,
     } });
@@ -1237,7 +1238,7 @@ describe('SessionView (direct sessions)', () => {
     answerTeamCredentialDiscoveryForTests(homes, canonicalDraftScope.serverId, request => {
       const projectFor = (requested: typeof request.application) => {
         const matches = requested && matchesTeamCredentialProviderApplicationV1(requested, application);
-        return { resources: resources.filter(resource => request.teamIds.includes(resource.teamId))
+        return { resources: resources.filter(resource => resource.teamId !== null && request.teamIds.includes(resource.teamId))
           .map(resource => ({ ...resource, providerModels: matches ? resource.providerModels : [] })), nextCursor: null };
       };
       return request.applications

@@ -14,7 +14,7 @@ import type { BrokeredActionExecutionInput, ExecuteTeamCredentialBrokerAction as
 import { logger } from '@/ui/logger';
 
 export type TeamCredentialBrokerActionInput = Readonly<{
-  teamId: string;
+  teamId: string | null;
   selection: Extract<TeamResourceConnectedServiceSelectionV2, { deliveryMode: 'brokered' }>;
   action: Readonly<{ pluginId: string; localId: string }>;
   purpose: QualifiedConnectedAccountPurposeV1;

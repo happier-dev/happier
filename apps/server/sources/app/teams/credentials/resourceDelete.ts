@@ -5,8 +5,8 @@ import { admitTeamCredentialWithdrawalInTx } from "./resourceWithdrawalAdmission
 import { AccountStatus } from "@/storage/enums.generated";
 import { resolveTeamActorContextInTx, type TeamOperationAuthenticationContext } from "../actorContext";
 import { resolveTeamCredentialCapabilities } from "../capabilities";
-import { publishTeamChangedInTx } from "../teamChanges";
-import { recordTeamCredentialResourceActivityInTx } from "./resourceActivity";
+import { publishTeamCredentialResourceChangedInTx } from "./resourcePublication";
+import { recordTeamCredentialResourceActivityInTx, teamCredentialResourceActivityScope } from "./resourceActivity";
 import { qualifyTeamCredentialOperationInTx } from "./resourceRead";
 import { prepareNativeCredentialPolicyChangesInTx, readNativeCredentialPolicyPublicationAccountIdsInTx } from './nativePolicyChanges';
 import { readTeamCredentialResourceDisplayNameStored } from './privateLabels';
@@ -26,7 +26,7 @@ export async function deleteTeamCredentialResourceInTx(
     const isCustodian = resource.custodianAccountId === input.actorAccountId;
     const account = await tx.account.findUnique({ where: { id: input.actorAccountId }, select: { status: true } });
     if (account?.status !== AccountStatus.active) return { ok: false, error: "forbidden" };
-    const actor = isCustodian ? null : await resolveTeamActorContextInTx(tx, { teamId: resource.teamId, actorAccountId: input.actorAccountId });
+    const actor = isCustodian || resource.teamId === null ? null : await resolveTeamActorContextInTx(tx, { teamId: resource.teamId, actorAccountId: input.actorAccountId });
     if (!isCustodian && (!actor || !resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt }).manageCredentials)) {
         return { ok: false, error: "not_found_or_not_visible" };
     }
@@ -47,14 +47,19 @@ export async function deleteTeamCredentialResourceInTx(
         resource.id,
     );
     const publishNativePolicyChanges = await prepareNativeCredentialPolicyChangesInTx(tx, { resourceIds: [resource.id] });
+    const accountRecipients = resource.teamId === null ? await tx.teamCredentialAccountGrant.findMany({
+        where: { resourceId: resource.id }, select: { accountId: true },
+    }) : [];
     const deleted = await tx.teamCredentialResource.deleteMany({ where: { id: resource.id, revision: input.expectedRevision } });
     if (deleted.count !== 1) return { ok: false, error: "resource_changed" };
     await deleteTeamCredentialResourceUsageCountersInTx(tx, resource.custodianAccountId, resource.id);
     await publishNativePolicyChanges();
     await recordTeamCredentialResourceActivityInTx(tx, {
-        teamId: resource.teamId, resourceId: resource.id, kind: "resource_deleted",
+        ...teamCredentialResourceActivityScope(resource), resourceId: resource.id, kind: "resource_deleted",
         actor: { kind: "account", accountId: input.actorAccountId }, subjectDisplayName: displayName,
     });
-    await publishTeamChangedInTx(tx, { teamId: resource.teamId, additionalAccountIds: [resource.custodianAccountId, input.actorAccountId], discussions: 'unchanged' });
+    await publishTeamCredentialResourceChangedInTx(tx, { ...resource,
+        accountIds: [input.actorAccountId, ...accountRecipients.map(grant => grant.accountId)],
+    });
     return { ok: true };
 }

@@ -29,7 +29,7 @@ export type TeamCredentialDirectMaterialProducerInput = Readonly<{
   sourceSnapshot: TeamCredentialSourceSnapshot;
   expected: DirectMaterialPreparation;
   homeServerIdentityId: string;
-  teamId: string;
+  teamId: string | null;
   resourceId: string;
   recipientAccountId: string;
   actor?: OwnAccountSealActorV1;

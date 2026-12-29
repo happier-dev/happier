@@ -146,9 +146,11 @@ export const CURRENT_TEAM_CREDENTIAL_USAGE_CAPABILITIES = resolveTeamCredentialU
 });
 
 type ResourceUsageRouteFacts = Readonly<{
+    teamId?: string | null;
     allMembersDeliveryMode: unknown;
     groupGrants: readonly Readonly<{ deliveryMode: unknown }>[];
     memberGrants: readonly Readonly<{ deliveryMode: unknown }>[];
+    accountGrants?: readonly Readonly<{ deliveryMode: unknown }>[];
     sessionUsePolicy: unknown;
 }>;
 
@@ -159,7 +161,8 @@ type ResourceUsageRouteFacts = Readonly<{
  * Sessions and their attached Runs, whose Agent observations are complete, so
  * its token ceiling covers every path; a `personal_allowed` resource can also
  * be spent by a detached Run or the external API and stays request-count-only
- * (§11.3). Missing or malformed facts fail closed; a direct-only resource never
+ * (§11.3). Account shares can be spent in a recipient's own Session or an
+ * attached Run. Missing or malformed facts fail closed; a direct-only resource never
  * inherits broker capabilities from an unrelated resource. */
 export function resolveCurrentTeamCredentialUsageCapabilitiesForResource(
     resource: ResourceUsageRouteFacts,
@@ -168,6 +171,7 @@ export function resolveCurrentTeamCredentialUsageCapabilitiesForResource(
         ...(resource.allMembersDeliveryMode === null ? [] : [resource.allMembersDeliveryMode]),
         ...resource.groupGrants.map((grant) => grant.deliveryMode),
         ...resource.memberGrants.map((grant) => grant.deliveryMode),
+        ...(resource.accountGrants ?? []).map((grant) => grant.deliveryMode),
     ];
     const modes = values.map(value => typeof value === 'string'
         ? readTeamCredentialAllowedRoutes(value) : TeamCredentialAllowedRoutesV1Schema.safeParse(value));
@@ -180,7 +184,7 @@ export function resolveCurrentTeamCredentialUsageCapabilitiesForResource(
     return resolveTeamCredentialUsageCapabilities({
         routes: hasBrokeredRoute
             ? CURRENT_TEAM_CREDENTIAL_USAGE_ROUTES.filter((route) => (
-                !route.personalUseOnly || sessionUsePolicy.data === 'personal_allowed'
+                !route.personalUseOnly || (resource.teamId !== null && sessionUsePolicy.data === 'personal_allowed')
             ))
             : [],
     });

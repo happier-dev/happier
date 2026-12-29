@@ -32,7 +32,7 @@ import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { useProjectedConnectedServicesRegistry } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { resolveQualifiedConnectedServiceRegistryDisplayName } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { teamCredentialDetailPath } from '@/components/settings/teams/teamsRoutes';
+import { credentialShareRecoveryPath } from '@/components/settings/teams/credentials/credentialShareRecoveryPath';
 import { useDirectDeliveryDisclosure } from '@/components/sessions/teamCredentials/directDeliveryDisclosure';
 
 const EMPTY_RECORD: Readonly<Record<string, never>> = Object.freeze({});
@@ -54,7 +54,7 @@ function VoiceConnectedServicesSelectionContent(props: Readonly<{
     teamCredentialResources={catalog.resources} teamCredentialDisplayNames={catalog.displayNames} teamCredentialResourceStatusByKey={catalog.resourceStatusByKey}
     teamNameById={catalog.teamNameById} directDelivery={directDelivery}
     onRecoverTeamCredentialResource={resource => {
-      if (props.teamCatalogInput?.serverId) router.push(teamCredentialDetailPath({ serverId: props.teamCatalogInput.serverId, teamId: resource.teamId }, resource.id));
+      if (props.teamCatalogInput?.serverId) router.push(credentialShareRecoveryPath({ serverId: props.teamCatalogInput.serverId, teamId: resource.teamId }, resource.id));
     }}
     setBindingForService={(serviceId, binding) => {
       if (binding.source !== 'team_resource') return props.content.setBindingForService(serviceId, binding);

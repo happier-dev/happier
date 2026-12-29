@@ -19,7 +19,7 @@ import { t } from '@/text';
 import type { DaemonMergedProjectionInputsState } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { useProviderCatalogSelection } from '@/sync/store/useProviderCatalog';
 import type { ProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
-import { projectMachineAgentAuthentication, readMachineAgentAuthenticationTeamIds, type MachineAgentAuthenticationMachine } from './machineAgentAuthentication';
+import { projectMachineAgentAuthentication, readMachineAgentAuthenticationCredentialAudiences, type MachineAgentAuthenticationMachine } from './machineAgentAuthentication';
 
 const selectProviderCatalogData = (snapshot: ProviderCatalogSnapshot | null) => snapshot?.data ?? null;
 
@@ -59,12 +59,12 @@ export function useMachineAgentAuthentication(input: Readonly<{
     const accountGroupsEnabled = useFeatureEnabled(enabled ? 'connectedServices.accountGroups' : null, { scopeKind: 'spawn', serverId });
     const localize = useProjectedPluginLocalizedTextResolver();
     const { present } = useConnectedAccountIdentityPrivacy();
-    const teamIds = React.useMemo(() => readMachineAgentAuthenticationTeamIds({
+    const audienceTeamIds = React.useMemo(() => readMachineAgentAuthenticationCredentialAudiences({
         purposeBindings: purposeCatalog.value, groups: profile.connectedAccountGroupsV4, accountGroupsEnabled,
     }), [accountGroupsEnabled, profile.connectedAccountGroupsV4, purposeCatalog.value]);
     const teamCatalog = useHomeTeamCredentialModelCatalog({ serverId,
         machineId: input.sourceMachineId,
-        enabled: enabled && teamIds.length > 0 });
+        enabled: enabled && audienceTeamIds.length > 0 });
     const teamCredentialResources = teamCatalog.current ? teamCatalog.resources : undefined;
     return React.useCallback((projection: DaemonMergedProjectionInputsState, machine: MachineAgentAuthenticationMachine) => projectMachineAgentAuthentication({
         projection, machine, providerCatalog, scope: lifetime?.scope ?? null, profile, purposeBindings: purposeCatalog.value, features,

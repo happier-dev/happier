@@ -161,6 +161,7 @@ export function resolveSessionSetupTeamConnectedServiceSelectionV1(
   service: StartPurpose['service'],
   choice: Extract<Choice, { account: 'team' }>,
 ): TeamResourceConnectedServiceSelectionV2 | null {
+  if (resource.teamId === null) return null;
   return resolveResourceSelection(resource, service, resource.connectedServiceSelections
     .filter(({ deliveryMode }) => choice.deliveryMode === undefined || choice.deliveryMode === deliveryMode));
 }
@@ -222,7 +223,7 @@ export function resolveSessionSetupConnectedServicesV1(input: Readonly<{
     const refusal = resource && (selection || resource.connectedServiceSelections.length === 0)
       ? readTeamCredentialLaunchReadinessRefusal(resource, selection?.deliveryMode)
       : !resource ? readSelectedResourceDiscoveryRefusal(facts?.resourceDiscovery, resourceId, purpose.teamResource) : undefined;
-    if (resource && selection && !refusal) {
+    if (resource?.teamId != null && selection && !refusal) {
       revisions.set(key, resource);
       resolved.push({ ...native, teamResource: { teamId: resource.teamId, selection } });
     } else {
