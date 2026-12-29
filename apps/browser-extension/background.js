@@ -1107,6 +1107,11 @@ export function createExtensionController(chromeApi) {
     }
   }
 
+  async function readActiveTab() {
+    const [tab] = await chromeApi.tabs.query({ active: true, currentWindow: true });
+    return typeof tab?.id === 'number' ? tab : undefined;
+  }
+
   function triggerActiveTabCapture(options) {
     return runPopupOperation(() => captureActiveTab(options));
   }
@@ -1114,9 +1119,8 @@ export function createExtensionController(chromeApi) {
   async function captureActiveTab({ mode, destination, sessionId, newSideChat }) {
     const connection = connect();
     if (!connection.ok) return connection;
-    const tabs = await chromeApi.tabs.query({ active: true, currentWindow: true });
-    const activeTab = tabs[0];
-    if (!activeTab || typeof activeTab.id !== 'number') {
+    const activeTab = await readActiveTab().catch(() => undefined);
+    if (!activeTab) {
       return { ok: false, errorCode: 'no_active_tab', error: 'No active tab available.' };
     }
     if (!chromeApi.scripting?.executeScript) {
@@ -1149,8 +1153,14 @@ export function createExtensionController(chromeApi) {
         const pageErrors = Array.isArray(payload.errors) ? payload.errors : [];
         // Leave room for both sources when present, within the existing attachment budget.
         const httpBudget = MAX_CONSOLE_ERRORS_PER_TAB - (cdpErrors.length > 0 ? 1 : 0);
-        const recentHttpErrors = pageErrors.slice(-httpBudget);
-        const combinedErrors = [...cdpErrors, ...recentHttpErrors].slice(-MAX_CONSOLE_ERRORS_PER_TAB);
+        const recentHttpErrors = pageErrors.slice(-httpBudget).reverse();
+        const consoleBudget = MAX_CONSOLE_ERRORS_PER_TAB - recentHttpErrors.length;
+        const recentConsoleErrors = cdpErrors.slice(-consoleBudget).reverse();
+        // Keep the newest signal from each source ahead of the history that may be cut to fit.
+        const combinedErrors = [
+          ...recentConsoleErrors.slice(0, 1), ...recentHttpErrors.slice(0, 1),
+          ...recentConsoleErrors.slice(1), ...recentHttpErrors.slice(1),
+        ];
         payload = {
           ...payload,
           kind: 'console',
@@ -1206,8 +1216,8 @@ export function createExtensionController(chromeApi) {
     if (!supportsCdpAutomation || !connected) {
       return { ok: false, errorCode: 'adapter_unavailable', error: 'Connect a Chromium browser to Happier.' };
     }
-    const [activeTab] = await chromeApi.tabs.query({ active: true, currentWindow: true });
-    if (!activeTab || typeof activeTab.id !== 'number') {
+    const activeTab = await readActiveTab();
+    if (!activeTab) {
       return { ok: false, errorCode: 'no_active_tab', error: 'No active tab available.' };
     }
     return submitPopupRequest({
@@ -1493,7 +1503,7 @@ export function createExtensionController(chromeApi) {
         popupPorts.add(port);
         connect();
         followGroupColors();
-        void chromeApi.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
+        void readActiveTab().catch(() => undefined).then((tab) => {
           popupTabId = tab?.id;
           publishPopupStatus();
         });

@@ -2,6 +2,8 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildBrowserCaptureComposerAttachment } from '@happier-dev/protocol/browser/context/composerAttachment';
+import { captureBrowserContext } from './captureBrowserContext';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createMockChrome } from './extension.testkit';
@@ -1026,7 +1028,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     expect(submit).toBeDefined();
     const payload = submit.payload as { errors: Array<{ text: string }> };
     expect(payload.errors).toHaveLength(50);
-    expect(payload.errors[payload.errors.length - 1]?.text).toContain('ReferenceError: boom');
+    expect(payload.errors[0]?.text).toContain('ReferenceError: boom');
     expect(payload.errors.some((e) => e.text.includes('ignored info log'))).toBe(false);
 
     // Navigation clears stored errors
@@ -1101,7 +1103,11 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     }).not.toThrow();
   });
 
-  it.each([49, 50])('keeps the latest attached console error beside %i HTTP failures in one capture', async (failures) => {
+  it.each([
+    { failures: 49, olderErrors: 0 },
+    { failures: 50, olderErrors: 0 },
+    { failures: 1, olderErrors: 20 },
+  ])('keeps the latest console and HTTP failures with $failures HTTP failures and $olderErrors older errors', async ({ failures, olderErrors }) => {
     const vm = await import('node:vm');
     const mock = createMockChrome();
     const tab = { id: 30, url: 'https://example.com/broken', title: 'Broken page', groupId: -1, windowId: 1 };
@@ -1122,6 +1128,11 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     await controller.init();
     try {
       await controller.handleNativeMessage({ kind: 'attach_tab', requestId: 'attach-console', tabId: tab.id });
+      for (let i = 0; i < olderErrors; i += 1) {
+        mock.emitDebuggerEvent(tab.id, 'Runtime.consoleAPICalled', {
+          type: 'error', args: [{ type: 'string', value: `Older failure ${i} ${'x'.repeat(980)}` }],
+        });
+      }
       mock.emitDebuggerEvent(tab.id, 'Runtime.consoleAPICalled', {
         type: 'error', args: [{ type: 'string', value: 'Latest failure' }],
       });
@@ -1129,9 +1140,25 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
         .resolves.toEqual({ ok: true });
       const submitted = mock.postedNativeMessages.find((message): message is { kind: string; payload: { errors: { text: string; source: string }[] } } =>
         !!message && typeof message === 'object' && 'kind' in message && message.kind === 'capture_submit');
-      expect(submitted?.payload.errors).toHaveLength(50);
+      expect(submitted?.payload.errors).toHaveLength(Math.min(50, failures + olderErrors + 1));
       expect(submitted?.payload.errors).toContainEqual(expect.objectContaining({ source: 'console', text: 'Latest failure' }));
       expect(submitted?.payload.errors).toContainEqual(expect.objectContaining({ source: 'resource', text: expect.stringContaining(`failure-${failures - 1}`) }));
+      if (olderErrors) {
+        const bridge = createExtensionCdpControlTransport();
+        try {
+          bridge.subscribeCaptures(capture => {
+            const context = captureBrowserContext(capture);
+            const portable = buildBrowserCaptureComposerAttachment(context, 'console-test', 'Browser capture');
+            expect(portable.value).toMatchObject({ contexts: expect.arrayContaining([
+              expect.objectContaining({
+                kind: 'browserConsoleSummary', truncated: true,
+                summary: expect.stringContaining('Latest failure\nHTTP 500 loading fetch: https://example.com/failure-0'),
+              }),
+            ]) });
+          });
+          await expect(bridge.handleCaptureSubmit(submitted)).resolves.toEqual({ captured: true });
+        } finally { bridge.dispose(); }
+      }
     } finally { controller.disconnect(); }
   });
 

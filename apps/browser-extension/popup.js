@@ -605,6 +605,7 @@ async function initPopup() {
   const connectOrRefresh = async () => {
     setMenuOpen(false);
     if (!uiState.lastStatus?.connected) {
+      setFeedback('');
       await chrome.runtime.sendMessage({ kind: 'popup_connect' }).catch(() => null);
     }
     await refreshStatus();

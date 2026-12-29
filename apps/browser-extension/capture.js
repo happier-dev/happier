@@ -400,7 +400,7 @@ export function runActiveTabCapture(mode, requestId) {
 
   function startElementPicker() {
     return new Promise((resolve) => {
-      // A pick the person left open for another destination ends here, or one click would answer both.
+      // Replace the previous picker or its feedback before intercepting page clicks.
       globalThis.__happierCancelElementPick?.();
       const host = document.createElement('div');
       host.setAttribute('data-happier-element-picker', '1');
@@ -471,7 +471,7 @@ export function runActiveTabCapture(mode, requestId) {
         const dismiss = document.createElement('button');
         dismiss.type = 'button';
         dismiss.textContent = 'Dismiss';
-        dismiss.addEventListener('click', () => host.remove());
+        dismiss.addEventListener('click', () => cleanup());
         result.append(status, dismiss);
         shadow.replaceChildren(result);
         return false;
@@ -483,11 +483,11 @@ export function runActiveTabCapture(mode, requestId) {
       }
 
       function cleanup(removeHost = true) {
-        delete globalThis.__happierCancelElementPick;
         document.removeEventListener('mousemove', onMove, true);
         document.removeEventListener('click', onClick, true);
         document.removeEventListener('keydown', onKeyDown, true);
         if (removeHost) {
+          if (globalThis.__happierCancelElementPick === cancel) delete globalThis.__happierCancelElementPick;
           host.remove();
           if (requestId) globalThis.chrome.runtime.onMessage.removeListener(onResult);
         }
@@ -523,7 +523,8 @@ export function runActiveTabCapture(mode, requestId) {
           ? createBrowserTextMasker(expandHtmlEscapedSensitiveValues(sensitiveValues), '[REDACTED]')
           : null;
         const sanitizedClone = createSanitizedClone(target, maskHtml);
-        const rawHtml = (sanitizedClone ?? target).outerHTML || '';
+        const html = redactTextBeforeTruncate((sanitizedClone ?? target).outerHTML, maskHtml ?? maskText);
+        const maxDomLength = 8000;
         const rawElementText = ((sanitizedClone ? sanitizedClone.textContent : target.textContent) || '').trim();
         resolve({
           kind: 'element',
@@ -533,7 +534,8 @@ export function runActiveTabCapture(mode, requestId) {
           id: target.id || undefined,
           className: typeof target.className === 'string' ? target.className : undefined,
           text: redactTextBeforeTruncate(rawElementText, maskText, 4000),
-          outerHTML: redactTextBeforeTruncate(rawHtml, maskHtml ?? maskText, 8000),
+          outerHTML: html.slice(0, maxDomLength),
+          outerHtmlTruncated: html.length > maxDomLength,
           sensitiveValues,
           capturedAt: Date.now(),
         });

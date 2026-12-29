@@ -38,11 +38,18 @@ export function captureBrowserContext(capture: Capture): BrowserContextMessagePa
   const url = text(capture.url);
   if (url) page.url = url;
 
-  function summary(kind: 'browserPageTextSummary' | 'browserDomSnapshotSummary' | 'browserConsoleSummary', value: string) {
+  function summary(
+    kind: 'browserPageTextSummary' | 'browserDomSnapshotSummary' | 'browserConsoleSummary',
+    value: string,
+    alreadyTruncated = false,
+  ) {
     if (!value) return;
     const item = { ...itemBase(), kind, summary: '', truncated: true };
     contexts.push(item);
-    fields.push({ value, set: (content, truncated) => { item.summary = content; item.truncated = truncated; } });
+    fields.push({ value, set: (content, truncated) => {
+      item.summary = content;
+      item.truncated = alreadyTruncated || truncated;
+    } });
   }
 
   switch (capture.mode) {
@@ -66,7 +73,7 @@ export function captureBrowserContext(capture: Capture): BrowserContextMessagePa
         contexts.push(item);
         if (name) fields.push({ value: name, set: (value) => { item.accessibleName = value; } });
       }
-      summary('browserDomSnapshotSummary', text(facts.outerHTML) || name);
+      summary('browserDomSnapshotSummary', text(facts.outerHTML) || name, facts.outerHtmlTruncated === true);
       break;
     }
     case 'console': {
