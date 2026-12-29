@@ -232,6 +232,7 @@ export function createAgentSessionsInventory(deps: Readonly<{
             hydrate: boolean; annotate?: boolean; signal?: AbortSignal; records?: readonly KeptSession[];
             dates?: ReadonlyMap<LocalHistorySource, ReadLeavesAt>;
             onSourceFailure?: (outcome: SourceFailure) => void;
+            searchHydration?: ReadonlyMap<IndexedExternalSessionCandidate, IndexedExternalSessionCandidate>;
         }>,
     ): Promise<readonly AgentSessionInventoryItem[]> {
         if (!selected.length) return [];
@@ -245,9 +246,12 @@ export function createAgentSessionsInventory(deps: Readonly<{
                 options.signal?.throwIfAborted();
                 const rows = sourceRows.slice(offset, offset + pageLimit);
                 const original = rows.map(row => row.candidate);
+                const { searchHydration } = options;
+                const unread = searchHydration ? original.filter(candidate => !searchHydration.has(candidate)) : original;
                 const outcome = await readLocalHistorySource(source, () => Promise.all([
                     source.describe(original.map(candidateLocator), options.signal),
-                    options.hydrate || options.annotate ? source.hydrate?.(original, options.signal) ?? original : original,
+                    (options.hydrate || options.annotate) && unread.length
+                        ? source.hydrate?.(unread, options.signal) ?? unread : unread,
                 ]), options.signal);
                 if ('failure' in outcome) {
                     if (!options.onSourceFailure) throw outcome.failure;
@@ -256,9 +260,10 @@ export function createAgentSessionsInventory(deps: Readonly<{
                 }
                 const [logs, hydrated] = outcome.value;
                 const descriptions = new Map(logs.map(log => [log.remoteSessionId, log]));
-                for (const [index, entry] of rows.entries()) {
+                let hydrationIndex = 0;
+                for (const entry of rows) {
                     const key = localHistoryEntryKey(entry);
-                    const candidate = hydrated[index] ?? entry.candidate;
+                    const candidate = searchHydration?.get(entry.candidate) ?? hydrated[hydrationIndex++] ?? entry.candidate;
                     const log = descriptions.get(candidate.remoteSessionId);
                     const retained = records.get(key);
                     if (!log?.exists) {
@@ -295,7 +300,8 @@ export function createAgentSessionsInventory(deps: Readonly<{
     /** The census names files only. A search also looks in the title and project that the page shows. */
     async function readSearchDetails(
         entries: readonly InventoryEntry[], onSourceFailure: (outcome: SourceFailure) => void, signal?: AbortSignal,
-    ): Promise<void> {
+    ): Promise<ReadonlyMap<IndexedExternalSessionCandidate, IndexedExternalSessionCandidate>> {
+        const searchHydration = new Map<IndexedExternalSessionCandidate, IndexedExternalSessionCandidate>();
         const unread = entries.filter(({ source, candidate }) => source.hydrate && !searchDetails.has(candidate));
         await Promise.all([...bySource(unread)].map(async ([source, rows]) => {
             for (let offset = 0; offset < rows.length; offset += pageLimit) {
@@ -303,9 +309,14 @@ export function createAgentSessionsInventory(deps: Readonly<{
                 const candidates = rows.slice(offset, offset + pageLimit).map(row => row.candidate);
                 const outcome = await readLocalHistorySource(source, () => source.hydrate!(candidates, signal), signal);
                 if ('failure' in outcome) return onSourceFailure(outcome);
-                for (const [index, candidate] of candidates.entries()) searchDetails.set(candidate, outcome.value[index] ?? candidate);
+                for (const [index, candidate] of candidates.entries()) {
+                    const hydrated = outcome.value[index];
+                    if (hydrated) searchHydration.set(candidate, hydrated);
+                    searchDetails.set(candidate, hydrated ?? candidate);
+                }
             }
         }));
+        return searchHydration;
     }
 
     async function findWithin(
@@ -406,9 +417,9 @@ export function createAgentSessionsInventory(deps: Readonly<{
                 dates.get(entry.source), now + (deps.noticeMs ?? 0));
             return input.leavingSoon && !soon ? [] : [{ entry, ...facts }];
         });
-        if (search || project) {
-            await readSearchDetails(inventoried.flatMap(({ entry }) => matches(entry) ? [] : [entry]), noteFailure, signal);
-        }
+        const searchHydration = search || project
+            ? await readSearchDetails(inventoried.flatMap(({ entry }) => matches(entry) ? [] : [entry]), noteFailure, signal)
+            : undefined;
         const rows = inventoried.filter(({ entry }) => matches(entry));
         rows.sort((a, b) => {
             switch (input.sort) {
@@ -426,7 +437,7 @@ export function createAgentSessionsInventory(deps: Readonly<{
         }
         const end = offset + Math.min(input.pageSize ?? pageLimit, pageLimit);
         const page = await enrich(rows.slice(offset, end).map(row => row.entry), {
-            hydrate: true, records: kept, signal, dates, onSourceFailure: noteFailure,
+            hydrate: true, records: kept, signal, dates, onSourceFailure: noteFailure, searchHydration,
         });
         return {
             rows: page, nextCursor: end < rows.length ? String(end) : null, totalCount: rows.length,
