@@ -130,6 +130,43 @@ const lifetime = () => {
 };
 
 describe('session.authoring.open: one owner reads and presents the result', () => {
+  it('composes an admitted handoff when the Session uses another identifier for the mounted Home', async () => {
+    const accountId = 'drawings-account';
+    const homeIdentity = 'srv_drawings_home';
+    const serverUrl = 'https://drawings.test';
+    const profileId = await homes.addHome({
+      name: 'Drawings', serverUrl, serverIdentityId: homeIdentity, accountId, currentAccount: true,
+    });
+    expect(profileId).not.toBe(homeIdentity);
+    const scope = { serverId: homeIdentity, accountId };
+    publishAppliedActiveServerSnapshot({ serverId: homeIdentity, serverUrl, generation: 2 });
+    storage.getState().activateProfileScope(scope);
+    const ref = { kind: 'session', sessionId: 'approved-studio-handoff' } as const;
+    const owner = createExistingSessionComposerDocumentOwner({ scope, ref });
+    owner.replaceDocument({ text: '', structuredInputMentions: [], composerAttachments: [] });
+    onTestFinished(registerSessionComposerPresentationTarget({ serverId: homeIdentity, sessionId: ref.sessionId }, {
+      readScope: () => scope, readRevision: () => owner.read().revision, replace: () => owner.read().revision,
+      readSnapshot: () => projectComposerDocumentSnapshot({ owner, attachmentCatalog: { entriesById: null },
+        presentation: { layout: 'wrap', focused: true, editable: true, submittable: true, submitting: false, running: false } }),
+      commitDocument: ({ expectedRevision, mutation }) => owner.apply(expectedRevision, mutation),
+      commitDocumentEmitsChange: true,
+    }));
+    const { composeSessionInputHandoff } = await import('./sessionInputHandoffCompose');
+    const handoff = {
+      session: { serverId: profileId, sessionId: ref.sessionId },
+      input: { text: 'Follow the approved sketch.' },
+      context: { surface: 'ui', authority: 'present_user', runtimeAccountId: accountId },
+    } as const;
+    await expect(composeSessionInputHandoff({
+      ...handoff, context: { ...handoff.context, runtimeAccountId: 'another-account' },
+    })).resolves.toBe('composerUnavailable');
+    await expect(composeSessionInputHandoff({
+      ...handoff, session: { ...handoff.session, serverId: homeIdentity }, input: { text: 'Prior notes' },
+    })).resolves.toBe('composed');
+    await expect(composeSessionInputHandoff(handoff)).resolves.toBe('composed');
+    expect(owner.read().document.text).toBe('Prior notes\n\nFollow the approved sketch.');
+  });
+
   it.each([
     { source: 'url', text: 'Redesign https://example.com/pricing as editable frames.', draftName: undefined },
     { source: 'supplied', text: 'Change Work work-1, frame pricing-page, revision 7.', draftName: 'design-markup.png' },

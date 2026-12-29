@@ -13,6 +13,10 @@ import {
     requestRegisteredSessionComposerFocus,
 } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import {
+    getActiveServerAccountScope,
+    selectActiveServerAccountScopeForServer,
+} from '@/sync/domains/scope/activeServerAccountScope';
 import { presentSideChatSessionComposer } from '@/components/sessions/sideChat/sideChatActionOwner';
 import { HappyError } from '@/utils/errors/errors';
 
@@ -21,8 +25,12 @@ export const composeSessionInputHandoff: NonNullable<ActionExecutorDeps['session
     // Generic plugin-authored attachments need their actual caller's contribution
     // admission. Never silently drop them or credit them to the native evidence owner.
     if (input.attachments?.length) return 'composerUnavailable';
-    const scope = createServerAccountScope(session.serverId, context.runtimeAccountId);
+    // The mounted composer is known by the active scope's own Home identifier.
+    const active = selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), session.serverId);
+    const scope = active?.accountId === context.runtimeAccountId
+        ? active : createServerAccountScope(session.serverId, context.runtimeAccountId);
     if (!scope) return 'composerUnavailable';
+    const mountedAddress = { serverId: scope.serverId, sessionId: session.sessionId };
     const ref = { kind: 'session' as const, sessionId: session.sessionId };
     let snapshot = readMountedComposerPresentationSnapshot({ ref, scope });
     let opened = false;
@@ -44,7 +52,7 @@ export const composeSessionInputHandoff: NonNullable<ActionExecutorDeps['session
                 ...admission, items: [{ text: input.text }, ...admission.items],
             });
             if (result.status === 'applied') {
-                if (opened) requestRegisteredSessionComposerFocus(session);
+                if (opened) requestRegisteredSessionComposerFocus(mountedAddress);
                 return 'composed';
             }
             const code = result.status === 'invalidOperation' ? result.reason : result.status;
@@ -70,7 +78,7 @@ export const composeSessionInputHandoff: NonNullable<ActionExecutorDeps['session
         ...(input.forgeEvidence ? { attachmentContributor: SESSION_INPUT_FORGE_EVIDENCE_ATTACHMENT_IDENTITY_V1 } : {}),
     });
     if (result.status === 'applied') {
-        if (opened) requestRegisteredSessionComposerFocus(session);
+        if (opened) requestRegisteredSessionComposerFocus(mountedAddress);
         return 'composed';
     }
     const code = result.status === 'invalidOperation' ? result.reason : result.status;
