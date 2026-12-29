@@ -760,7 +760,11 @@ describe('createLocalServicePreviewRoutes lifecycle', () => {
 
     it.each(['http', 'websocket'] as const)('rejects a malformed absolute %s request target and keeps the native adapter live', async (kind) => {
         let upstreamRequests = 0;
-        const target = createServer((_request, response) => { upstreamRequests += 1; response.end('alive'); });
+        const target = createServer((_request, response) => {
+            upstreamRequests += 1;
+            response.setHeader('Set-Cookie', 'sid=native; SameSite=Strict; HttpOnly');
+            response.end('alive');
+        });
         target.listen(0, '127.0.0.1');
         await once(target, 'listening');
         const address = target.address();
@@ -793,8 +797,19 @@ describe('createLocalServicePreviewRoutes lifecycle', () => {
             malformed?.destroy();
             expect(outcome).toEqual({ status: 400 });
             expect(upstreamRequests).toBe(0);
-            expect(await (await fetch(`http://127.0.0.1:${adapter.port}/`)).text()).toBe('alive');
-            expect(upstreamRequests).toBe(1);
+            const request = async (headers: Record<string, string>) => new Promise<readonly string[]>((resolve, reject) => {
+                const probe = httpRequest({ host: '127.0.0.1', port: adapter.port, headers }, (response) => {
+                    response.resume();
+                    response.once('end', () => resolve(response.headers['set-cookie'] ?? []));
+                    response.once('error', reject);
+                });
+                probe.once('error', reject);
+                probe.end();
+            });
+            expect(await request({ 'sec-fetch-dest': 'document' })).toEqual(['sid=native; SameSite=Lax; HttpOnly']);
+            expect(await request({ 'sec-fetch-dest': 'empty', 'sec-fetch-storage-access': 'none' }))
+                .toEqual(['sid=native; SameSite=None; Secure; Partitioned; HttpOnly']);
+            expect(upstreamRequests).toBe(2);
         } finally {
             if (onUncaught) process.off('uncaughtExceptionMonitor', onUncaught);
             malformed?.destroy();

@@ -144,7 +144,10 @@ under another site retain its admission. Browsers that support
 [partitioned cookies](https://privacysandbox.google.com/cookies/chips) keep that admission
 scoped to the top-level viewer site; opening under another site needs a fresh admission.
 Older browsers that block cross-site cookies and do not support partitioning may still
-refuse the embedded preview.
+refuse the embedded preview. Signing in to a service inside the Browser pane creates a session
+separate from signing in to the service in its own tab. Safari and older browsers don't tell the
+preview that it is embedded, so sign-ins inside the pane may not last there; open the service in
+its own tab instead.
 
 Unreleased 0.3 local-service previews also accept plain HTTP when the Home and its
 isolated preview domain are `localhost` or subdomains of it. The preview retains the

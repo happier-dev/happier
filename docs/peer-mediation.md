@@ -1202,7 +1202,12 @@ Partitioned, so native WebKit can retain the cookie. Configured HTTPS terminatio
 the secure defaults. This context selects delivery attributes only; the token, admission,
 registration binding and access checks are unchanged. API token exchanges retain the
 secure defaults.
-Those default attributes also apply to embedded loopback HTTP previews: Chromium's
+The shared response rewriter gives service cookies `SameSite=None; Secure; Partitioned`
+when the browser sends `Sec-Fetch-Storage-Access`, which it does only inside a page of another
+site. Every other request keeps `SameSite=Lax`, including a frame in the preview's own tab that
+returns through another site. Safari doesn't send that header, so sign-ins inside the frame
+don't stick there.
+Those default admission attributes also apply to embedded loopback HTTP previews: Chromium's
 [cookie access policy](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/net/cookies/cookie_util.cc)
 treats localhost names as trustworthy, including subdomains, and its
 [partitioned-cookie change](https://chromium.googlesource.com/chromium/src/+/0f684d1f369ddfaa15266b233cf13e138cddc0c0%5E%21/)
