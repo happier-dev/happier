@@ -23,7 +23,7 @@ import { readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { readDeploymentTargetV1 } from './targets/deploymentTargetCatalog';
 import { preparePreviewWatchEndForHost } from './previewEnrollment';
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
-import { startsOnlyPreviewDatabase } from './previewDataProvision';
+import { startsOnlyPreviewDatabase } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import { openDeploymentReceiptForHost, readDeploymentReceiptHistoryHeadersForHost } from './readReceiptForHost';
 import { resolvePreviewWorkflowForHost, type PreviewTemplateRefForHost, type PreviewWorkflowForHostInput } from './previewWorkflowForHost';
 import { readPreviewCloseWorkflowForHost } from './previewCloseWorkflowForHost';

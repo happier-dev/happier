@@ -871,7 +871,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
         acquire,
         acquireRetention: acquireNative,
         acquireTeardown: acquireNative,
-        acquireTeardownReview: acquireNative,
+        acquireNativeRead: acquireNative,
         acquireCandidate(request, environment) {
             return acquire({ actionId: 'deployments.deploy', context: request.context, executionRole: 'build',
                 input: { serverId: host.serverId, environmentId: request.environmentId, targetLinkId: request.targetLinkId },

@@ -12668,6 +12668,7 @@ const machineDetailPageTranslations = { pt: translated({
                 savedNotEnforced: ({ machine }) => `As definições de SSH de ${machine} foram guardadas. A firewall mantém-se inalterada.`,
                 applyFirewallRecipe: "Primeiro ativa a firewall e depois fecha o SSH aqui.",
                 credentialCleanup: ({ path }: { path: string }) => `Peça a um administrador que remova o ficheiro de chave de configuração que ficou em ${path}.`,
+                publicationUnavailable: "O Happier não conseguiu partilhar esta alteração com o teu Home. Inspeciona a máquina para atualizar o estado.",
                 providersUnread: ({ providers }: { providers: string }) => `O Happier não conseguiu ler ${providers}.`,
                 firewallOff: ({ machine }) => `A firewall do Happier está desligada em ${machine}`,
                 turnOnFirewall: "Ligar firewall",

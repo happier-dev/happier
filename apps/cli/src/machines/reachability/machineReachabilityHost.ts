@@ -17,7 +17,7 @@ import { accessProviderRefsEqualV1, type AccessProviderMembershipFactsV1 } from 
 import { MachineRecipeSelectionV1Schema, type MachineRecipeStepV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import { selectPublicSshEndpointsV1 } from '@happier-dev/protocol/machines/setup/machineFirewallV1';
 import { machineSetupRecipeInputsAcceptedV1 } from '@happier-dev/protocol/machines/setup/machineSetupPreparationV1';
-import { buildMachineReachabilityConfigureInput, MachineReachabilityConfigureFailureDetailsV1Schema, MachineReachabilityPlanV1Schema, type MachineReachabilityChangeV1, type MachineReachabilityInspectInputV1, type MachineReachabilityConfigureInputV1, type MachineReachabilityConfigureResultV1, type MachineReachabilityPlanBasisV1, type MachineReachabilityPlanV1 } from '@happier-dev/protocol/machines/reachability/actionsV1';
+import { buildMachineReachabilityConfigureInput, MACHINE_REACHABILITY_PUBLICATION_UNAVAILABLE, MachineReachabilityConfigureFailureDetailsV1Schema, MachineReachabilityPlanV1Schema, type MachineReachabilityChangeV1, type MachineReachabilityInspectInputV1, type MachineReachabilityConfigureInputV1, type MachineReachabilityConfigureResultV1, type MachineReachabilityPlanBasisV1, type MachineReachabilityPlanV1 } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import type { MachineReachabilityObservationV1 } from '@happier-dev/protocol/machines/reachability/machineReachabilityPostureV1';
 import { captureNativeCaddyFirewallScope, checkMachineSetupEffectPlan, createMachineSetupEffectPlan, createMachineSetupNativeBackend, findMachineSetupBlockingObservationV1,
   materializeMachineFirewallTransitionV1, type MachineSetupNativeCommand, type MachineSetupNativeCommandResult } from '@happier-dev/cli-common/machineSetup';
@@ -875,13 +875,13 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
           sourceRanges: [], magicDnsEnabled: null, state: 'unknown' as const })),
       };
     });
-    let observation: MachineReachabilityObservationV1 = observed;
     const settled = verifiedPublicSsh
       ? { ...observed, management: { ...observed.management, publicSsh: verifiedPublicSsh } }
       : plan.basis.nativeFirewall && !plan.basis.firewallTransition
         ? { ...observed, nativeFirewall: prepared.observation.nativeFirewall,
           management: { ...observed.management, publicSsh: prepared.observation.management.publicSsh } }
         : observed;
+    let observation = settled;
     try {
       observation = await deps.publish(settled).catch(async (error: unknown) => {
         // The changed membership can take the Home connection with it only now; the same observation goes out once more.
@@ -890,11 +890,12 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
       });
     } catch (error) {
       if (knownFailure) return knownFailure;
-      // An admitted Join or Leave can move Home's route. Keep its native
-      // observation and any file recovery in the unknown receipt when publication fails.
-      if (cleanupConfirmed && (!roleMayHaveChangedMembership || status !== 'outcome_unknown')) {
+      // Publishing the native result is separate from changing membership.
+      if (confirmedMembership && status === 'applied') {
+        failureCode = MACHINE_REACHABILITY_PUBLICATION_UNAVAILABLE;
+      } else if (cleanupConfirmed && (!roleMayHaveChangedMembership || status !== 'outcome_unknown')) {
         const code = status === 'outcome_unknown' ? failureCode ?? 'outcome_unknown'
-          : 'machine_reachability_publication_unavailable';
+          : MACHINE_REACHABILITY_PUBLICATION_UNAVAILABLE;
         return { ok: false as const, errorCode: code, error: code,
           failureCause: projectActionFailureCauseV1(error, 'machines.reachability.publication'),
           effectAttempted: anyNativeEffectPossible || roleMayHaveChangedMembership || metadataOutcomeUnknown
@@ -903,10 +904,6 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
             ...(setupApplied ? { setupOutcome: 'applied' as const } : {}),
             remedy: 'Use the independent administrator console to inspect the saved firewall state before restoring access.' } }
             : setupApplied ? { details: { setupOutcome: 'applied' } } : {}) };
-      }
-      if (status === 'applied') {
-        status = 'outcome_unknown';
-        failureCode = 'machine_reachability_publication_unavailable';
       }
     } finally { tailnetReconnect?.dispose(); }
     if (knownFailure) return knownFailure;

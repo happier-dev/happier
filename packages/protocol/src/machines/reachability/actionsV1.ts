@@ -88,6 +88,8 @@ export const MachineReachabilityInspectResultV1Schema = lazyZodSchema(() => z.st
   relayAccess: z.optional(RelayAccessTaskSnapshotV1Schema),
 }));
 export type MachineReachabilityInspectResultV1 = z.infer<typeof MachineReachabilityInspectResultV1Schema>;
+export const MACHINE_REACHABILITY_PUBLICATION_UNAVAILABLE = 'machine_reachability_publication_unavailable';
+
 export const MachineReachabilityConfigureResultV1Schema = lazyZodSchema(() => z.strictObject({
   status: z.enum(['applied', 'unchanged', 'outcome_unknown', 'saved_not_enforced']), machineId: text(), metadataVersion: revision(),
   posture: z.nullable(MachineReachabilityPostureV1Schema), selections: z.array(AccessProviderSelectionV1Schema),
@@ -98,8 +100,9 @@ export const MachineReachabilityConfigureResultV1Schema = lazyZodSchema(() => z.
   relayAccess: z.optional(RelayAccessTaskSnapshotV1Schema),
   nextStep: z.optional(z.literal('apply_firewall_recipe')),
 }).check(
-  z.refine(result => result.errorCode === undefined || result.status === 'outcome_unknown',
-    { message: 'Role errors are supplied only for an unknown reachability outcome.' }),
+  z.refine(result => result.errorCode === undefined || result.status === 'outcome_unknown'
+    || result.status === 'applied' && result.errorCode === MACHINE_REACHABILITY_PUBLICATION_UNAVAILABLE,
+    { message: 'Only a publication error can accompany an applied reachability change.' }),
   z.refine(result => result.credentialCleanup === undefined
     ? result.credentialCleanupPath === undefined
     : result.status === 'outcome_unknown' || result.status === 'applied' && result.credentialCleanupPath !== undefined,
@@ -114,7 +117,8 @@ export function readMachineReachabilityResultWarnings(result: MachineReachabilit
   const unavailableProviders = (result.status === 'applied' ? [...management.providers, ...privateNetworks, ...ingress] : [])
     .filter(row => row.state === 'unavailable').map(row => row.provider)
     .filter((provider, index, providers) => providers.findIndex(candidate => accessProviderRefsEqualV1(candidate, provider)) === index);
-  return { credentialCleanupPath: result.credentialCleanupPath, unavailableProviders };
+  return { credentialCleanupPath: result.credentialCleanupPath, unavailableProviders,
+    publicationUnavailable: result.status === 'applied' && result.errorCode === MACHINE_REACHABILITY_PUBLICATION_UNAVAILABLE };
 }
 /** Configure alone may report an earlier setup effect. */
 export const MachineReachabilityConfigureFailureDetailsV1Schema = lazyZodSchema(() => z.union([

@@ -458,7 +458,7 @@ function createSettlementNoticeHttpBoundary(serverHttpBaseUrl: string) {
     } };
 }
 
-it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retained rollback without build',
+it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retired secret on an unchanged Machine', 'retained rollback without build',
     'plain value edit on one Machine', 'plain value edit on two Machines',
     'reference edit on one Machine', 'reference edit on two Machines',
     'secret replacement on one Machine', 'secret replacement on two Machines',
@@ -494,7 +494,8 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retain
     const reference = createDeploymentVariableBindingV1({ name: 'REFERENCE_SETTING', phase: 'runtime',
         source: { kind: 'reference', environmentId: environment.environment.id, export: 'original', via: 'auto' } });
     const secret = createDeploymentSecretVariableBindingV1({ name: 'SECRET_SETTING', phase: 'runtime', resourceId: 'rollout-secret', resourceRevision: 1 });
-    if (bindingEdit) {
+    const retiredSecret = scenario === 'retired secret on an unchanged Machine';
+    if (bindingEdit || retiredSecret) {
         environment.content.bindings = [plain, reference, secret];
         environment.content.ownServer = { rollout: 'recreate', autoRestorePreviousRelease: true, serviceExports: [
             { key: 'original', service: 'app', containerPort: 8080, scheme: 'http', exposure: 'loopback' },
@@ -551,7 +552,7 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retain
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(() => identities.get(selectedMachine) ?? null);
     vi.spyOn(axios, 'request').mockImplementation(async request => {
         if (request.url?.endsWith('/secret-launch-admission')) {
-            if (!bindingEdit) return { status: 200, data: { ok: true, grants: [] } };
+            if (!bindingEdit && !retiredSecret) return { status: 200, data: { ok: true, grants: [] } };
             const identity = identities.get(selectedMachine)!;
             const { xWingPublicKey } = await machineSecretGrantTestKeysForIdentity(identity);
             const machine = { v: 1 as const, machineId: selectedMachine, installationId: identity.installationId,
@@ -665,6 +666,11 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retain
                         expect(await readFile(join(await environmentRoot('machine-a'),
                             'releases', 'v1', 'compose.yaml'), 'utf8')).toContain('v1');
                     }
+                    if (retiredSecret && input.request.receipt.deploymentId === 'v2' && input.phase === 'activate'
+                        && input.machineId === 'machine-b' && !result.ok && result.errorCode === 'native_failed') {
+                        environment.content.bindings = [plain, reference];
+                        environment.environment.revision++;
+                    }
                     if (!result.ok) dispatchErrors.push(`${input.phase}:${input.machineId}:${result.errorCode}`);
                     stages.push(`${input.phase}:${input.machineId}:end`);
                     return unhealthyFirstDeploy ? readDeploymentChildResult(JSON.parse(JSON.stringify(result))) : result;
@@ -678,7 +684,7 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retain
         const candidate = async (version: string, onFailure: 'rollbackAll' | 'keepPartial', previous?: OwnServerDeploymentReceipt) => {
             const images = await Promise.all(machineIds.map(machineId => tools.get(machineId)!.registerImage('app', version)));
             const document = JSON.stringify({ services: { app: { image: images[0].registryReference, environment: { VERSION: version,
-                ...(bindingEdit ? { PLAIN_SETTING: '${PLAIN_SETTING}', REFERENCE_SETTING: '${REFERENCE_SETTING}', SECRET_SETTING: '${SECRET_SETTING:-unset}' } : {}) },
+                ...(bindingEdit || retiredSecret ? { PLAIN_SETTING: '${PLAIN_SETTING}', REFERENCE_SETTING: '${REFERENCE_SETTING}', SECRET_SETTING: '${SECRET_SETTING:-unset}' } : {}) },
                 ...(unverified ? { healthcheck: { disable: true } } : {}) } } });
             const sourceIntent = { kind: 'stored' as const, document, contentRevision: ++sourceRevision,
                 composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`, services: ['app'], profiles: [] };
@@ -922,6 +928,27 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retain
                         currentDeploymentId: 'v1', restoration: 'succeeded' }));
                 }
             }
+            return;
+        }
+        if (retiredSecret) {
+            const first = await candidate('v1', 'rollbackAll');
+            expect(await onMachine('machine-a', () => targets.get('machine-a')!.execute(first.request)), JSON.stringify(dispatchErrors))
+                .toMatchObject({ ok: true, state: 'succeeded' });
+            const unchanged = tools.get('machine-c')!;
+            const containers = await unchanged.readContainerIds();
+            expect(containers).toHaveLength(1);
+            const next = await candidate('v2', 'rollbackAll', first.receipt);
+            const firstRolloutStages = stages.length;
+            await tools.get('machine-b')!.failImageHealth(next.image.configDigest);
+            expect(await onMachine('machine-a', () => targets.get('machine-a')!.execute(next.request)), JSON.stringify(dispatchErrors))
+                .toMatchObject({ ok: false, errorCode: 'native_failed' });
+            expect(environment.content.bindings).toEqual([plain, reference]);
+            expect(stages.slice(firstRolloutStages)).not.toContain('activate:machine-c:start');
+            expect(await unchanged.readContainerIds()).toEqual(containers);
+            expect(await unchanged.readRunningImageConfig('app')).toBe(first.image.configDigest);
+            expect(next.receipt.content.machineResults, JSON.stringify(dispatchErrors)).toContainEqual(expect.objectContaining({
+                machineId: 'machine-c', currentDeploymentId: first.receipt.deployment.id, restoration: 'succeeded',
+            }));
             return;
         }
         if (scenario === 'mid-rollout bindings edit') {

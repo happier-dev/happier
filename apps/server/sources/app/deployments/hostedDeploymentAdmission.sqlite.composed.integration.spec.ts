@@ -28,7 +28,7 @@ import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { DeploymentActionInputSchemasV1, DeploymentBrokerCredentialResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentActionInputSchemasV1, DeploymentBrokerCredentialResultV1Schema, DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { prepareHostedDeploymentTargetRead } from '@/app/workers/hostedDeploymentTargetRead';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, DeploymentEnvironmentCreateResultV1Schema,
     buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
@@ -2107,7 +2107,7 @@ describe('hosted deployment admission', () => {
             const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(randomBytes(32));
             const key = { keyId: 'isolated-broker-test-key', publicKey, privateKey };
             const preview = mode === 'plain';
-            const selectedBranch = preview ? 'reviewed-preview' : 'reviewed-branch';
+            const selectedBranch = preview ? 'release' : 'reviewed-branch';
             let providerBranch = 'reviewed-branch';
             let projectReadsDenied = false;
             let deploymentReady = false;
@@ -2245,7 +2245,16 @@ describe('hosted deployment admission', () => {
                     await expect(readGrantStorage()).resolves.toEqual({ withdrawn: false, has_envelope: true });
                     expect(DeploymentBrokerCredentialResultV1Schema.parse(enrolled.json())).toEqual({ ok: true, resourceRevision: 1 });
                     expect((await post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, enrollment, other)).statusCode).toBe(403);
-                    const intent = { serverId, environmentId: env.environmentId, targetLinkId, hostedCredential, requestKey: randomUUID() };
+                    const reopened = await app.inject({
+                        method: 'GET', url: `${path}?serverId=${encodeURIComponent(serverId)}`,
+                        headers: { authorization: `Bearer ${originalDevice}` },
+                    });
+                    expect(reopened.statusCode, reopened.body).toBe(200);
+                    const saved = DeploymentEnvironmentGetResultV1Schema.parse(reopened.json());
+                    if (!saved.ok || !saved.environment.runtimeTargetLinkId) throw new Error('Expected the reopened Environment to have its linked target');
+                    expect(saved.environment.runtimeTargetLinkId).toBe(targetLinkId);
+                    const intent = { serverId, environmentId: saved.environment.id,
+                        targetLinkId: saved.environment.runtimeTargetLinkId, hostedCredential, requestKey: randomUUID() };
                     const url = `${path}/deploy`;
                     const refused = await post(url, intent, other);
                     expect([403, 404], refused.body).toContain(refused.statusCode);

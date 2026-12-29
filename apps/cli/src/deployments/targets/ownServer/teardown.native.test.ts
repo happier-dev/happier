@@ -494,7 +494,7 @@ it.skipIf(process.platform === 'win32').each((['local-remove-environment', 'loca
                 async findReceipt() { return null; },
                 async createCandidate() { throw new Error('Native child cannot create a candidate'); } });
             if (scenario === 'never-deployed') {
-                const { acquireTeardownReview: _review, ...withoutVolumeReview } = host.runtime;
+                const { acquireNativeRead: _review, ...withoutVolumeReview } = host.runtime;
                 const neverDeployed = createOwnServerTeardownForHost({ ...host, ...headers, runtime: withoutVolumeReview,
                     async findReceipt() { return null; },
                     async createCandidate() { throw new Error('Preview must not create a candidate'); } });

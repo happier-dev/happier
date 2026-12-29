@@ -12718,6 +12718,7 @@ const machineDetailPageTranslations = { ru: translated({
                 savedNotEnforced: ({ machine }) => `Настройки SSH для ${machine} сохранены. Межсетевой экран не изменился.`,
                 applyFirewallRecipe: "Сначала включите межсетевой экран, затем закройте SSH здесь.",
                 credentialCleanup: ({ path }: { path: string }) => `Попросите администратора удалить оставшийся файл ключа настройки по пути ${path}.`,
+                publicationUnavailable: "Happier не удалось передать это изменение в ваш Home. Проверьте компьютер, чтобы обновить его состояние.",
                 providersUnread: ({ providers }: { providers: string }) => `Happier не удалось прочитать данные ${providers}.`,
                 firewallOff: ({ machine }) => `Межсетевой экран Happier на ${machine} выключен`,
                 turnOnFirewall: "Включить межсетевой экран",

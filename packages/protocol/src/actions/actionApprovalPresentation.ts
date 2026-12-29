@@ -1562,10 +1562,11 @@ export function describeMachineReachabilityActionWarning(actionId: unknown, resu
   if (reachability === null) return null;
   const parsed = MachineReachabilityConfigureResultV1Schema.safeParse(reachability);
   if (!parsed.success) return null;
-  const { credentialCleanupPath, unavailableProviders } = readMachineReachabilityResultWarnings(parsed.data);
+  const { credentialCleanupPath, unavailableProviders, publicationUnavailable } = readMachineReachabilityResultWarnings(parsed.data);
   const names = unavailableProviders.map(provider => 'kind' in provider ? provider.id : buildQualifiedPluginContributionKey(provider));
   return [
     credentialCleanupPath && `Ask an administrator to remove the leftover setup key file at ${credentialCleanupPath}.`,
+    publicationUnavailable && 'Happier could not share this change with your Home. Inspect the machine to refresh it.',
     names.length ? `Happier couldn't read ${names.join(', ')}.` : null,
   ].filter(Boolean).join(' ') || null;
 }

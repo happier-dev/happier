@@ -35,6 +35,8 @@ import { selectEnvironmentVariableBindingsForPhaseV1 } from '@happier-dev/protoc
 import type { NativeComposeRouteSwitchResult } from '@/daemon/local/services/launch/nativeComposeStartFirst';
 import { createNativeComposeLifecycle, type NativeComposeActivatedProject, type NativeComposeEnvironmentProject, type NativeComposeProjectRender } from '@/daemon/local/services/launch/nativeComposeLifecycle';
 import { NATIVE_COMPOSE_BINDING_LOOKUP } from '@/daemon/local/services/launch/nativeComposeEngine';
+import { readColdNativeComposeTargetsForHost } from '@/daemon/local/services/launch/nativeComposeDiscovery';
+import { authorizePluginExecLaunchForHost } from '@/plugins/runtime/invocation/services/exec';
 import { resolveNativeBackupProjectKeys, withNativeBackupRepositoryForHost } from '@/daemon/local/services/launch/nativeResticCommand';
 import {
     nativeComposeActivationPhases,
@@ -1531,6 +1533,40 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             refusedRevision = receipt.deployment.revision;
         }
     }
+    async function observeUntouchedMember(projection: Pick<OwnServerDeploymentInputBasisV1, 'physicalProjectName' | 'services'>,
+        selected: OwnServerDeploymentReceipt, request: OwnServerDeploymentRequest, installationId: string, signal: AbortSignal) {
+        if (!host.runtime.acquireNativeRead || !projection.services.length) return undefined;
+        try {
+            const runtime = await host.runtime.acquireNativeRead({ machineId: host.machineId, installationId, request },
+                async () => signal.throwIfAborted());
+            let launch: Awaited<ReturnType<typeof authorizePluginExecLaunchForHost>> | undefined;
+            try {
+                const identity = await resolveOwnServerDeploymentIdentityForHost({ happierHomeDir: cliConfiguration.happyHomeDir,
+                    serverId: host.serverId, environmentId: selected.deployment.environmentId });
+                const tool = await runtime.exec.systemTools.resolve({ toolId: 'docker', purpose: 'deployment-native-compose',
+                    cwd: runtime.deploymentRoot, signal });
+                const tuple = launch = await authorizePluginExecLaunchForHost(runtime.exec, { executable: tool.executable,
+                    args: [], cwd: runtime.deploymentRoot }, { agentIsolation: null, signal });
+                const targets = await readColdNativeComposeTargetsForHost({ ...identity, projectName: projection.physicalProjectName,
+                    candidateForDeploymentId: selected.deployment.id, composeServices: projection.services,
+                    run: args => runtime.nativeIo.run({ command: tuple.command, args: [...tuple.args, ...args],
+                        cwd: tuple.cwd!, env: tuple.env, signal }) });
+                if (!targets?.every(target => target?.deploymentId === selected.deployment.id
+                    && target.containers.every(row => row.state === 'running' && (row.health === 'healthy' || row.health === '')))) return undefined;
+                await runtime.assertCurrent();
+                return targets.every(target => target?.containers.every(row => row.health === 'healthy'))
+                    ? 'healthy' as const : 'unverified' as const;
+            } finally {
+                await settleCleanup('Deployment serving observation launch release', () => launch?.release());
+                await settleCleanup('Deployment serving observation runtime release', () => runtime.release());
+            }
+        } catch (error) {
+            signal.throwIfAborted();
+            logger.warnLocalFile('[Deployment] Serving generation could not be observed before restoration',
+                projectActionFailureCauseV1(error, 'deployment.own_server.restore_observation'));
+            return undefined;
+        }
+    }
     async function executeMember(input: OwnServerDeploymentMemberRequest): Promise<OwnServerDeploymentResult> {
         const { request } = input;
         try {
@@ -1561,15 +1597,16 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             const parentApproval = receipt.content.ownServer?.approvedInputBasis;
             if (!parentApproval || snapshot.link.members.length > 1 && !parentApproval.runtimeProjections) refuse('invalid_parameters');
             const previous = receipt.content.machineResults.find(row => row.machineId === host.machineId);
+            const hasCandidateSource = receipt.content.ownServer?.sources?.some(source => source.role === 'runtime'
+                && source.machineId === host.machineId && source.installationId === input.installationId
+                && source.deploymentId === receipt.deployment.id && !source.restorationForDeploymentId);
             if (input.phase === 'cleanup') {
                 if (input.selectedDeploymentId !== receipt.deployment.id || snapshot.link.activeDeploymentId
                     || receipt.content.onFailure !== 'rollbackAll' || !previous || previous.activation === 'outcome_unknown') refuse('target_mismatch');
                 if (previous.steps.some(step => step.id === OWN_SERVER_CANDIDATE_CLEANUP_STEP_ID && step.state === 'succeeded')) return stageMember(request, previous, undefined, undefined, undefined, undefined, receipt);
                 // Runtime source custody is published before entering native effects.
                 // A preparation refusal before that publication created no candidate.
-                if (!receipt.content.ownServer?.sources?.some(source => source.role === 'runtime'
-                    && source.machineId === host.machineId && source.installationId === input.installationId
-                    && source.deploymentId === receipt.deployment.id && !source.restorationForDeploymentId)) {
+                if (!hasCandidateSource) {
                     return stageMember(request, recordOwnServerCandidateCleanup(previous, 'succeeded'), undefined, undefined, undefined, undefined, receipt);
                 }
                 const runtime = await host.runtime.acquire({ ...request, materialization: { kind: 'deployment', deploymentId: receipt.deployment.id } }, { ...snapshot,
@@ -1649,6 +1686,69 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 domainUrlFacts: selected.content.domainUrlFacts,
                 services: selected.content.services,
                 images: selected.content.images, ownServer: selected.content.ownServer } };
+            const publicationConfiguration = selectedSnapshot.environment.content.ownServer;
+            const publicationServices = selected.content.services;
+            const appliedServiceExports = publicationServices ? publicationConfiguration?.serviceExports
+                ?.filter(exported => publicationServices.includes(exported.service)) : publicationConfiguration?.serviceExports;
+            const publicationEnvironment = publicationServices && publicationConfiguration ? { ...selectedSnapshot.environment,
+                content: { ...selectedSnapshot.environment.content, ownServer: { ...publicationConfiguration,
+                    serviceExports: appliedServiceExports } } } : selectedSnapshot.environment;
+            const needsPrivatePublicationSettlement = async () => {
+                if (appliedServiceExports
+                    ?.some(exported => exported.exposure === 'privateNetwork')) return true;
+                const hadPrivatePublications = (value: OwnServerDeploymentReceipt) => {
+                    const approval = value.content.ownServer?.approvedInputBasis;
+                    return approval?.members.some(member => member.machineId === host.machineId
+                        && member.installationId === input.installationId) === true
+                        && approval.ownServer?.serviceExports?.some(exported => exported.exposure === 'privateNetwork'
+                            && (!value.content.services || value.content.services.includes(exported.service))) === true;
+                };
+                // A failed candidate may have applied permits before activation;
+                // restoration's current receipt is excluded from history below.
+                if (restored && hadPrivatePublications(receipt)) return true;
+                const serving = restored ? selected : snapshot.servingReceipt;
+                if (serving && serving.deployment.id === snapshot.link.activeDeploymentId
+                    && hadPrivatePublications(serving)) return true;
+                const servingBoundsHistory = serving !== null && serving !== undefined
+                    && serving.deployment.id === snapshot.link.activeDeploymentId
+                    && (serving.deployment.state === 'succeeded' || serving.deployment.state === 'running_unverified')
+                    && serving.content.machineResults.some(member => member.machineId === host.machineId
+                        && member.installationId === input.installationId && member.activation === 'succeeded');
+                if (!host.readBuildHistory) refuse('deployment_executor_unavailable');
+                for await (const value of host.readBuildHistory({ environmentId: receipt.deployment.environmentId,
+                    targetLinkId: snapshot.link.id, environment: snapshot.environment, context: request.context,
+                    settledBatchSize: 4,
+                    skip: header => header.id === receipt.deployment.id,
+                    ...(servingBoundsHistory ? { stopBefore: header => header.id === snapshot.link.activeDeploymentId } : {}) })) {
+                    if (value.deployment.id === receipt.deployment.id) continue;
+                    if (hadPrivatePublications(value)) return true;
+                    // The exact successful serving member bounds prior attempts.
+                    // An unshared baseline means older permits already settled.
+                    if (value.deployment.id === snapshot.link.activeDeploymentId
+                        && (value.deployment.state === 'succeeded' || value.deployment.state === 'running_unverified')
+                        && value.content.machineResults.some(member => member.machineId === host.machineId
+                            && member.installationId === input.installationId && member.activation === 'succeeded')) break;
+                }
+                return false;
+            };
+            let privatePublicationSettlement: boolean | undefined;
+            // An untouched member can settle against its running generation without opening the old inputs.
+            const activeMember = snapshot.link.members.find(member => member.machineId === host.machineId
+                && member.installationId === input.installationId);
+            if (input.phase === 'restore' && activeMember?.state === 'active' && !hasCandidateSource
+                && previous?.installationId === input.installationId && !previous.incumbentStopped
+                && previous.currentDeploymentId === selected.deployment.id && selectedBasis) {
+                const projection = selectedBasis.runtimeProjections?.find(value => value.machineId === host.machineId
+                    && value.installationId === input.installationId) ?? selectedBasis;
+                const health = await observeUntouchedMember(projection, selected, request, input.installationId, snapshot.signal);
+                if (health) {
+                    privatePublicationSettlement = await needsPrivatePublicationSettlement();
+                    if (!privatePublicationSettlement) {
+                        return stageMember(request, { ...previous, health, incumbentStopped: false, restoration: 'succeeded',
+                            actionOperationId: receipt.deployment.actionOperationId }, undefined, undefined, undefined, undefined, receipt);
+                    }
+                }
+            }
             const prepared = await prepare({ ...request, materialization: restored ? { kind: 'restoration',
                 deploymentId: receipt.deployment.id, sourceDeploymentId: selected.deployment.id }
                 : { kind: 'deployment', deploymentId: receipt.deployment.id } }, selectedSnapshot,
@@ -1751,56 +1851,13 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     purpose: 'serviceCommand', service: migration.service }) : undefined;
                 if (migration && !firstRuntime && !receipt.content.steps.some(step => step.id === MIGRATION_STEP
                     && (step.state === 'succeeded' || step.state === 'skipped'))) refuse('outcome_unknown');
-                const publicationConfiguration = selectedSnapshot.environment.content.ownServer;
-                const publicationServices = selected.content.services;
-                const appliedServiceExports = publicationServices ? publicationConfiguration?.serviceExports
-                    ?.filter(exported => publicationServices.includes(exported.service)) : publicationConfiguration?.serviceExports;
-                const publicationEnvironment = publicationServices && publicationConfiguration ? { ...selectedSnapshot.environment,
-                    content: { ...selectedSnapshot.environment.content, ownServer: { ...publicationConfiguration,
-                        serviceExports: appliedServiceExports } } } : selectedSnapshot.environment;
                 if (input.phase !== 'observe') assertIrohServicePublications({
                     exports: appliedServiceExports ?? [],
                     services: activationRender.review.services,
                     risks: activationRender.review.risks,
                 });
-                const settlePrivatePublications = input.phase !== 'observe' && await (async () => {
-                    if (appliedServiceExports
-                        ?.some(exported => exported.exposure === 'privateNetwork')) return true;
-                    const hadPrivatePublications = (value: OwnServerDeploymentReceipt) => {
-                        const approval = value.content.ownServer?.approvedInputBasis;
-                        return approval?.members.some(member => member.machineId === host.machineId
-                            && member.installationId === input.installationId) === true
-                            && approval.ownServer?.serviceExports?.some(exported => exported.exposure === 'privateNetwork'
-                                && (!value.content.services || value.content.services.includes(exported.service))) === true;
-                    };
-                    // A failed candidate may have applied permits before activation;
-                    // restoration's current receipt is excluded from history below.
-                    if (restored && hadPrivatePublications(receipt)) return true;
-                    const serving = restored ? selected : snapshot.servingReceipt;
-                    if (serving && serving.deployment.id === snapshot.link.activeDeploymentId
-                        && hadPrivatePublications(serving)) return true;
-                    const servingBoundsHistory = serving !== null && serving !== undefined
-                        && serving.deployment.id === snapshot.link.activeDeploymentId
-                        && (serving.deployment.state === 'succeeded' || serving.deployment.state === 'running_unverified')
-                        && serving.content.machineResults.some(member => member.machineId === host.machineId
-                            && member.installationId === input.installationId && member.activation === 'succeeded');
-                    if (!host.readBuildHistory) refuse('deployment_executor_unavailable');
-                    for await (const value of host.readBuildHistory({ environmentId: receipt.deployment.environmentId,
-                        targetLinkId: snapshot.link.id, environment: snapshot.environment, context: request.context,
-                        settledBatchSize: 4,
-                        skip: header => header.id === receipt.deployment.id,
-                        ...(servingBoundsHistory ? { stopBefore: header => header.id === snapshot.link.activeDeploymentId } : {}) })) {
-                        if (value.deployment.id === receipt.deployment.id) continue;
-                        if (hadPrivatePublications(value)) return true;
-                        // The exact successful serving member bounds prior attempts.
-                        // An unshared baseline means older permits already settled.
-                        if (value.deployment.id === snapshot.link.activeDeploymentId
-                            && (value.deployment.state === 'succeeded' || value.deployment.state === 'running_unverified')
-                            && value.content.machineResults.some(member => member.machineId === host.machineId
-                                && member.installationId === input.installationId && member.activation === 'succeeded')) break;
-                    }
-                    return false;
-                })();
+                const settlePrivatePublications = input.phase !== 'observe'
+                    && (privatePublicationSettlement ?? await needsPrivatePublicationSettlement());
                 const nativeEffectAdmission = { operation: { operationId: receipt.deployment.actionOperationId,
                     kind: request.actionId, signal: snapshot.signal },
                     keys: settlePrivatePublications ? [...activationRender.keys, { kind: 'machineSetup' as const }] : activationRender.keys,

@@ -148,7 +148,7 @@ export type OwnServerDeploymentRuntime = Readonly<{
                 keys: readonly MachineNativeEffectKey[]): Promise<void>;
             retireEnvironmentObservers(scope: Readonly<{ homeServerIdentityId: string; environmentId: string }>): Promise<void>;
         }>>;
-    acquireTeardownReview?(request: Readonly<{ machineId: string; installationId: string;
+    acquireNativeRead?(request: Readonly<{ machineId: string; installationId: string;
         request: Readonly<{ input: Readonly<{ serverId: string }>; context: ActionExecutorContext }> }>, assertCurrent: () => Promise<void>):
         ReturnType<NonNullable<OwnServerDeploymentRuntime['acquireRetention']>>;
     acquireCandidate?(request: Readonly<{ environmentId: string; targetLinkId: string;

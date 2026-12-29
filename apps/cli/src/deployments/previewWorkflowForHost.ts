@@ -25,7 +25,7 @@ import { admitPreviewEnvironmentForHost, admitPreviewManagedDataForHost, type Pr
 import type { readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import type { PreviewNativeDataPlacementForHost } from './templates/previewCreate';
 import type { readPreviewDomainForHost } from './previewDomainForHost';
-import { PREVIEW_DATA_PROVISION_REQUEST } from './previewDataProvision';
+import { PREVIEW_DATA_PROVISION_REQUEST } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import type { DeploymentTargetProviderNativeBranchV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 
 /** Admitted Forge lifecycle facts; generic deployment code carries no plugin event ids. */

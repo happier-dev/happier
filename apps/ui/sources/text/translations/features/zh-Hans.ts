@@ -12569,6 +12569,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 savedNotEnforced: ({ machine }) => `已保存 ${machine} 的 SSH 设置，防火墙未更改。`,
                 applyFirewallRecipe: "请先开启防火墙，再在此处关闭 SSH。",
                 credentialCleanup: ({ path }: { path: string }) => `请让管理员删除残留在 ${path} 的设置密钥文件。`,
+                publicationUnavailable: "Happier 无法将此更改同步到你的 Home。请检查机器以刷新其状态。",
                 providersUnread: ({ providers }: { providers: string }) => `Happier 无法读取 ${providers}。`,
                 firewallOff: ({ machine }) => `${machine} 上的 Happier 防火墙已关闭`,
                 turnOnFirewall: "开启防火墙",

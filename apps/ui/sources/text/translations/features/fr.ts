@@ -12707,6 +12707,7 @@ const machineDetailPageTranslations = { fr: translated({
                 savedNotEnforced: ({ machine }) => `Les réglages SSH de ${machine} ont été enregistrés. Le pare-feu reste inchangé.`,
                 applyFirewallRecipe: "Activez d’abord le pare-feu, puis fermez SSH ici.",
                 credentialCleanup: ({ path }: { path: string }) => `Demandez à un administrateur de supprimer le fichier de clé de configuration resté à l’emplacement ${path}.`,
+                publicationUnavailable: "Happier n’a pas pu transmettre cette modification à votre Home. Inspectez la machine pour actualiser son état.",
                 providersUnread: ({ providers }: { providers: string }) => `Happier n’a pas pu lire ${providers}.`,
                 firewallOff: ({ machine }) => `Le pare-feu de Happier est désactivé sur ${machine}`,
                 turnOnFirewall: "Activer le pare-feu",

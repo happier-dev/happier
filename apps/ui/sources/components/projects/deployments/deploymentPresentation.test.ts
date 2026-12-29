@@ -394,6 +394,15 @@ it('a catch-all deployment failure says the step it failed at, not the generic r
     });
 });
 
+it('explains that the computer is busy when a deployment is refused during its build step', () => {
+    const receipt = createDeploymentReceiptHeaderV1({ state: 'failed' });
+    const recovery = readDeploymentRefusalRecovery('effect_in_progress');
+    expect(recovery?.nextAction.destination).toBe('review');
+    expect(deploymentHistoryLead(receipt, { code: 'effect_in_progress', phase: 'build' })).toEqual({
+        tone: 'danger', text: recovery?.remedy,
+    });
+});
+
 describe('readDeploymentReadRefusalRecovery (R7 #8)', () => {
   it('never answers a failed read with a change outcome: a read changed nothing, so it is retried', () => {
     expect(readDeploymentRefusalRecovery('outcome_unknown')?.nextAction.destination).toBe('history');

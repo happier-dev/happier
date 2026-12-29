@@ -11,7 +11,7 @@ import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLO
 import { runCheckpointedPluginEventObserverV1, type BackgroundServiceContext,
     type PluginCheckpointedEventSourceAdapterV1, type PluginCheckpointedEventSourceDefinitionV1 } from '@happier-dev/plugin-sdk/background-services';
 import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
-import { classifyAcceptedDeploymentObservationFailureV1, deploymentSettledReceiptStateV1, isOwnServerPreviewTargetV1, projectDeploymentPreviewDomainStateV1, projectDeploymentPreviewPublicationStatusV1, type AcceptedDeploymentObservationFailureInputV1 } from '@happier-dev/plugin-sdk/protocol';
+import { classifyAcceptedDeploymentObservationFailureV1, deploymentSettledReceiptStateV1, isOwnServerPreviewTargetV1, projectDeploymentPreviewDomainStateV1, projectDeploymentPreviewPublicationStatusV1, startsOnlyPreviewDatabase, type AcceptedDeploymentObservationFailureInputV1 } from '@happier-dev/plugin-sdk/protocol';
 import { admitNativeActionCompletionObservation } from './eventCompletion.js';
 
 const pluginId = DEPLOYMENT_RECEIPT_EVENT_REFS_V1.failed.pluginId;
@@ -584,6 +584,7 @@ async function mapWithConcurrency<TInput, TOutput>(
                     let previewStatus: ReturnType<typeof projectDeploymentPreviewPublicationStatusV1> = null;
                     let domainless: true | undefined;
                     if (event === changedEvent && source.previewChildren) {
+                        if (startsOnlyPreviewDatabase(receipt)) return null;
                         let serving: PreviewServing | null = 'pending';
                         if (receipt.operation !== 'teardown' && deploymentSettledReceiptStateV1(receipt.state) === 'succeeded') {
                             if (receipt.previewServing === undefined) {

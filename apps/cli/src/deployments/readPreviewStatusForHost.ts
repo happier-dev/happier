@@ -22,7 +22,7 @@ import { isOwnServerPreviewTargetV1, isReadyDeploymentPreviewDomainV1, projectDe
 import type { z } from 'zod/mini';
 import { readDeploymentEnvironmentContentForHost, type readDeploymentEnvironmentForHost, type readRetainedDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { openDeploymentReceiptForHost } from './readReceiptForHost';
-import { startsOnlyPreviewDatabase } from './previewDataProvision';
+import { startsOnlyPreviewDatabase } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 
 type Receipt = Extract<z.infer<typeof DeploymentReceiptGetResultV1Schema>, { ok: true }>;
 type EnvironmentListPage = Extract<z.infer<typeof DeploymentEnvironmentListResultV1Schema>, { ok: true }>;

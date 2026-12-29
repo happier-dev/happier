@@ -39,7 +39,8 @@ const receipt = { v: 1, id: 'receipt-a', environmentId: config.environmentId, ta
 
 function fixture(periodMs?: number, eventId = 'deployment-failed', kindWide = false, targetKind = 'vercel', omitFailureSummary = false,
     investigationSource?: 'repository' | 'stored', previewChildren = false) {
-    let current: Omit<typeof receipt, 'id' | 'state' | 'revision' | 'operation' | 'targetLinkId' | 'environmentId' | 'acceptedExecution'> & {
+    let current: Omit<typeof receipt, 'id' | 'state' | 'revision' | 'operation' | 'targetLinkId' | 'environmentId' | 'acceptedExecution' | 'requestKey'> & {
+        requestKey: string;
         acceptedExecution?: typeof receipt.acceptedExecution;
         id: string;
         state: 'running' | 'running_unverified' | 'failed' | 'succeeded' | 'cancelled' | 'outcome_unknown'; revision: number; settledAtMs?: number;
@@ -688,6 +689,24 @@ it('keeps standard companion receipts out of preview status on adoption and tear
         h.controller.abort();
         await running;
     }
+});
+
+it('wakes for the preview application and skips the database provision receipt', async () => {
+    const h = fixture(undefined, DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1.localId, false, 'ownServer', false, undefined, true);
+    h.setReceipt({ requestKey: 'preview-42-provision-ownServer' });
+    const adapter = createDeploymentReceiptEventSourceAdapter(h.context.services.events.host, () => 1200);
+    const running = runCheckpointedPluginEventObserverV1({ context: h.context, source: adapter, now: () => 1200 });
+    try {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect.soft(h.admittedPreviewOccurrences.size).toBe(0);
+        h.setReceipt({ state: 'succeeded', revision: 3, settledAtMs: 1100 });
+        await h.previewReceiptChanged();
+        expect.soft(h.admittedPreviewOccurrences.size).toBe(0);
+        h.setReceipt({ id: 'preview-app', requestKey: 'preview-42-app', revision: 1 });
+        h.setDomain(2, 'active');
+        await h.previewReceiptChanged();
+        expect(h.admittedPreviewOccurrences.size).toBe(1);
+    } finally { h.controller.abort(); await running; }
 });
 
 it.each(['absent', 'failed', 'pending'] as const)('admits one preview occurrence per milestone when the domain is %s', async initialDomain => {

@@ -58,7 +58,7 @@ const unsupported = (reason: DeploymentTeardownRefusalDetailsV1['reason'], remed
 });
 const inventory = (environmentId: string, machineId: string) => [{ id: environmentId, kind: 'workload' as const,
     machineId, ownership: 'owned' as const, disposition: 'remove' as const }];
-type NativeRuntime = Awaited<ReturnType<NonNullable<OwnServerDeploymentTargetHostInput['runtime']['acquireTeardownReview']>>>;
+type NativeRuntime = Awaited<ReturnType<NonNullable<OwnServerDeploymentTargetHostInput['runtime']['acquireNativeRead']>>>;
 function createNativeDockerResolver(runtime: NativeRuntime) {
     let resolvedTool: Promise<Awaited<ReturnType<NativeRuntime['exec']['systemTools']['resolve']>>> | undefined;
     return () => (resolvedTool ??= runtime.exec.systemTools.resolve({
@@ -219,13 +219,13 @@ export function createOwnServerTeardownForHost(host: Host) {
                     kind: 'data', machineId: volume.machineId, ownership: 'owned', disposition: 'retain',
                     ...(volume.anonymous ? { anonymous: true as const } : {}) }));
             } else {
-                if (!host.runtime.acquireTeardownReview) throw createActionExecuteFailureError({ ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' });
+                if (!host.runtime.acquireNativeRead) throw createActionExecuteFailureError({ ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' });
                 const identity = await resolveOwnServerDeploymentIdentityForHost({ happierHomeDir: configuration.happyHomeDir,
                     serverId: host.serverId, environmentId: input.environmentId });
                 const { projectName, expectedEngineId, adopted } = readNativeProject(environment, link.id, member.installationId, identity);
                 const projects = new Set([projectName,
                     ...[...deployments].map(id => resolveNativeComposeCandidateProjectName(projectName, id))]);
-                const runtime = await host.runtime.acquireTeardownReview({ ...member, request: { input, context } }, async () => {});
+                const runtime = await host.runtime.acquireNativeRead({ ...member, request: { input, context } }, async () => {});
                 try {
                     const resolveDocker = createNativeDockerResolver(runtime);
                     if (expectedEngineId !== undefined) await readTeardownEngine(runtime, context, resolveDocker, expectedEngineId);
