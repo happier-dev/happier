@@ -981,14 +981,14 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
     || SELECTION_CURSOR_ROW.test(text)
     || (SELECTION_LIST_HINT.test(text) && !hasComposer);
 
-  // The mode line is the first non-empty row after the composer frame.
+  // The mode row follows the composer frame, below the person's own status line if there is one.
   const closingRuleIndex = composer?.framedContinuation?.closingRuleIndex;
   const modeFooter = activeScrolledMatch
     ? currentFooter
     : closingRuleIndex != null
       ? text.slice(closingRuleIndex).replace(/^[^\n]*/u, '')
       : composer?.framedContinuation === null ? currentFooter : '';
-  const modeLine = modeFooter.trimStart().split('\n', 1)[0] ?? '';
+  const modeLine = modeFooter.split('\n').map(row => row.trim()).find(row => resolveModeMarker(row, true)) ?? '';
   const completeModeMarker = resolveModeMarker(modeLine);
   const modeMarker = completeModeMarker ?? resolveModeMarker(modeLine, true);
   const modelConfirmations = readConfirmationRows(MODEL_CONFIRMATION, text);

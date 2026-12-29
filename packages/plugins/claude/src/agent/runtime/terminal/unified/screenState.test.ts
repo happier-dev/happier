@@ -42,6 +42,8 @@ describe('recorded Claude mode line', () => {
     ['  ⏸ plan mode on', 'Accept edits on', 'plan'],
     ['  ? for shortcuts', 'Accept edits on', 'default'],
     ['  Custom status line', 'Auto mode on', null],
+    ['  Opus 5.6\n  \u23f8 manual mode on', 'Auto mode on', 'default'],
+    ['  Opus 5.6\n  \u23f8 plan mode on', 'Accept edits on', 'plan'],
   ])('reads only the mode line (%s)', (line, title, expected) => {
     const screen = parseClaudeScreenState([
       ...rows.slice(0, mode), line, `  ◯ general-purpose  ${title}`, ...rows.slice(mode + 1),
@@ -54,12 +56,12 @@ describe('recorded Claude mode line', () => {
 
 describe('parseClaudeScreenState — scrolled composer draft', () => {
 
-  it('preserves the visible rows of a scrolled CJK draft', () => {
+  it('preserves the visible rows and footer mode of a scrolled CJK draft', () => {
     const state = parseClaudeScreenState(scrolledCjkScreenText);
     expect(state.composerContent).toBe(scrolledCjkVisibleRows.join('\n'));
     expect(state.userDraftPresent).toBe(true);
-    expect(state.modeMarker).toBeNull();
-    expect(state.completeModeMarker).toBeNull();
+    expect(state.modeMarker).toBe('bypassPermissions');
+    expect(state.completeModeMarker).toBe('bypassPermissions');
   });
   const clipped = [
     '❯ An earlier submitted prompt',
