@@ -47,6 +47,7 @@ export type RequestPlannedRunnerRestartParams = Readonly<{
   /** Receiving creation admission remains closed through activity/capture checks and the signal. */
   prepareSignal?: (signal: AbortSignal) => Promise<SessionRunnerRestartAdmissionRelease | null>;
   reason?: string;
+  hasKnownRuntimeAuthRecovery?: () => boolean;
   isShuttingDown?: () => boolean;
   isProcessSafeToSignal?: (params: Readonly<{
     pid: number;
@@ -263,6 +264,12 @@ export async function requestPlannedRunnerRestart(
             ? resolveTrackedSessionRunnerActivity(params.tracked) : null;
           if (foreground) {
             notSignaledReason = foreground.reasonCode;
+            return false;
+          }
+          // Recovery can take custody while a precautionary switch waits to signal.
+          if (params.deferral.kind === 'connected_service_switch' && params.deferral.source === 'automatic'
+            && params.reason === 'soft_threshold' && params.hasKnownRuntimeAuthRecovery?.()) {
+            notSignaledReason = 'activity_in_progress';
             return false;
           }
           params.tracked.plannedRestartReason = plannedReason;

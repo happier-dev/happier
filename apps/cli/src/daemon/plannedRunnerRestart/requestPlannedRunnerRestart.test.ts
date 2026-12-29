@@ -34,6 +34,29 @@ function makeTracked(overrides: Partial<TrackedSession> = {}): TrackedSession {
 
 describe('requestPlannedRunnerRestart', () => {
   it.each([
+    { source: 'automatic', hasRecovery: false },
+    { source: 'manual', hasRecovery: true },
+  ] as const)('signals a $source switch when recovery is $hasRecovery', async ({ source, hasRecovery }) => {
+    const sessionId = 'sess-1';
+    const tracked = makeTracked();
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => true);
+    try {
+      await expect(requestPlannedRunnerRestart({
+        sessionId, tracked, reason: 'soft_threshold',
+        deferral: { kind: 'connected_service_switch', source, policy: 'defer_until_turn_boundary',
+          target: { serviceId: 'svc', profileId: 'profile', groupId: 'pool', generation: 1 },
+          turnDeferralQueue: createConnectedServiceSwitchDeferralQueue({ disableDeferral: false }) },
+        restartRequestedSessions: new Set(), trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+        isProcessSafeToSignal: async () => true,
+        hasKnownRuntimeAuthRecovery: () => hasRecovery,
+        requestSignal: input => requestConnectedServiceSessionRestartSignal({ pid: tracked.pid, delayMs: 0,
+          shouldSignal: input.shouldSignal, onSignalFailure: input.onSignalFailure }),
+      })).resolves.toEqual({ signaled: true });
+      expect(kill).toHaveBeenCalledExactlyOnceWith(tracked.pid, 'SIGTERM');
+    } finally { kill.mockRestore(); }
+  });
+
+  it.each([
     { field: 'activeTurnId', boundary: 'activity' },
     { field: 'reattachedInterruptedTurnId', boundary: 'process_identity' },
   ] as const)('keeps refresh custody when $field appears during the awaited $boundary probe', async ({ field, boundary }) => {

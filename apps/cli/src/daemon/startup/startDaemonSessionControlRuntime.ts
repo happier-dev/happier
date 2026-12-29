@@ -6547,6 +6547,7 @@ export async function startDaemonSessionControlRuntime(
       restartSignalDelayMs: number;
       beforeReplacementLaunch?: () => Promise<boolean>;
       restartDiagnostic: ConnectedServiceDaemonRestartDiagnosticInput;
+      hasKnownRuntimeAuthRecovery?: () => boolean;
       onSignalFailureLogMessage: string;
     }>,
     holdInput?: () => Promise<void>,
@@ -6565,6 +6566,7 @@ export async function startDaemonSessionControlRuntime(
     return await withSessionAccountContext(input.sessionId, async (accountContext) =>
       await requestPlannedRunnerRestart({
         reason: input.restartDiagnostic.reason ?? input.restartDiagnostic.trigger,
+        hasKnownRuntimeAuthRecovery: input.hasKnownRuntimeAuthRecovery,
         prepareSignal: signal => prepareSessionRunnerSignal(input.sessionId, input.tracked.sessionRunnerPid ?? input.tracked.pid,
           AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal])),
         sessionId: input.sessionId,
@@ -6963,7 +6965,21 @@ export async function startDaemonSessionControlRuntime(
             // The FSM's restart-resume fallback when hot-apply is ineligible is
             // gated through deferral and spawn-time reachability.
             const beforeReplacementLaunch = builderInput.beforeReplacementLaunch;
+            const sourceProfileId = applicationState?.childSelection?.kind === 'group'
+              && applicationState.childSelection.groupId === restartInput.groupId
+              ? applicationState.childSelection.activeProfileId
+              : binding?.source === 'connected' && binding.selection === 'group'
+                && binding.groupId === restartInput.groupId ? binding.profileId : undefined;
+            const recoveryScope = sourceProfileId && restartInput.groupId ? {
+              sessionId: builderInput.sessionId,
+              serviceId: restartInput.serviceId,
+              groupId: restartInput.groupId,
+              activeProfileId: sourceProfileId,
+            } : undefined;
             return await requestConnectedServiceRestartWithDeferral({
+              ...(recoveryScope ? {
+                hasKnownRuntimeAuthRecovery: () => runtimeAuthRecoveryScheduler.isHandlingRefusalFor(recoveryScope),
+              } : {}),
               sessionId: builderInput.sessionId,
               tracked,
               source: 'automatic',
