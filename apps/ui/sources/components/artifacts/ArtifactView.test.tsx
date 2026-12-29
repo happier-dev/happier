@@ -1061,8 +1061,28 @@ describe('Artifact composed view reads', () => {
         } finally { await screen.unmount(); }
     });
     it.each([
-        { access: 'owner', canEdit: true, canManage: true, canShare: true },
-        { access: 'admin', canEdit: true, canManage: true, canShare: true },
+        { access: 'owner', canDelete: true },
+        { access: 'admin', canDelete: false },
+    ] as const)('shows document editing and sharing for $access access, with Delete available: $canDelete', async ({ access, canDelete }) => {
+        const { head, row } = await setup('document');
+        const ownerAccountId = access === 'owner' ? row.ownerAccountId : 'colleague';
+        head.access = access;
+        head.ownerAccountId = ownerAccountId;
+        const artifact = { ...row, access, ownerAccountId, body: 'The garden keeps one cedar tree.' };
+        getStorage().getState().addArtifact(artifact);
+        const screen = await renderScreen(<ArtifactView artifactId={row.id} artifact={artifact} presentation="page" />);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('artifact:body')).not.toBeNull());
+            expect(screen.findByTestId('artifact:edit')).not.toBeNull();
+            expect(screen.findByTestId('artifact:share')).not.toBeNull();
+            // The document has only Delete in its overflow menu.
+            expect(screen.findByTestId('artifact:more.trigger') !== null).toBe(canDelete);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it.each([
         { access: 'edit', canEdit: true, canManage: false, canShare: false },
         { access: 'view', canEdit: false, canManage: false, canShare: false },
         { access: undefined, canEdit: true, canManage: true, canShare: false },
