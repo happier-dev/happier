@@ -2,7 +2,7 @@ import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/acco
 import { clearRecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { openAdmittedSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { StoredSessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { isTokenOnlyAuthCredentials, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import type { Encryption } from './encryption';
 
@@ -24,7 +24,8 @@ export async function openOwnSessionOwnerMetadata({ envelope, credentials, encry
     try {
         signal?.throwIfAborted();
         const material = !parsed.data.c.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)
-            ? resolveAccountScopedCryptoMaterialFromCredentials(credentials)
+            // A token alone, as in an Embed, opens nothing. A device with only the current key goes on to the kept earlier keys.
+            ? isTokenOnlyAuthCredentials(credentials) ? null : resolveAccountScopedCryptoMaterialFromCredentials(credentials, true, true)
             : contentRoot ? { type: 'contentRoot' as const, contentRoot } : null;
         const input = { accountMode: 'e2ee' as const, envelope: parsed.data, material };
         const opened = openAdmittedSessionOwnerMetadataEnvelopeV1(input);
