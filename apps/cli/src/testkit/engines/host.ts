@@ -408,7 +408,7 @@ type EngineSessionConversation = EngineConversation & {
   sendWhileBusy(text: string, choice: BusyChoice, requestedPermission?: PermissionMode): Promise<void>;
   chooseTeamModel(selection: SessionModelSelectionV2, model: AgentSessionProviderBinding['model']): Promise<void>;
   chooseMode(modeId: string, updatedAt?: number): Promise<void>;
-  choosePermission(permissionMode: PermissionMode): Promise<void>;
+  choosePermission(permissionMode: PermissionMode, updatedAt?: number): Promise<void>;
   answerNativeChoice(choiceId: string): Promise<void>;
   updateConfiguration: HostSessionRuntimeHookRuntime['updateSessionRuntimeConfig'];
   openTerminal(): Promise<void>;
@@ -417,7 +417,10 @@ type EngineSessionConversation = EngineConversation & {
 
 /** The ordinary Session path: authored declaration, real plugin runtime, the host's Session owner, message queue and turn loop. Without a text it only opens, as for a turn that goes on. */
 export async function openSession(
-  engine: SimulatedEngine & { onAgentState?(state: AgentState): void },
+  engine: SimulatedEngine & {
+    onAgentState?(state: AgentState): void;
+    beforeInputMetadataRefresh?(): Promise<void>;
+  },
   text: string | null,
   stored?: Metadata,
   authorizeNewTurn?: Parameters<typeof createNativeAgentRuntimeSessionPlanFixture>[0]['authorizeNewTurn'],
@@ -488,6 +491,10 @@ export async function openSession(
         return { accepted: true, epoch: 0 };
       },
       settleExplicitStopTurn: ApiSessionClient.prototype.settleExplicitStopTurn,
+      ...(engine.beforeInputMetadataRefresh ? { refreshScopedModelBindingBeforeInput: async () => {
+        await engine.beforeInputMetadataRefresh!();
+        return false;
+      } } : {}),
       // The offline Home fixture has no archived pending input.
       hasArchivedPendingProviderInput: () => false,
       // On resume, Home supplies the existing committed identities before native notifications arrive.
@@ -760,11 +767,11 @@ export async function openSession(
       });
       if (!result.ok) throw new Error(`Session state metadata update failed: ${result.reason}`);
     },
-    choosePermission: async permissionMode => {
+    choosePermission: async (permissionMode, updatedAt = Date.now()) => {
       const result = await state.engine.writeHappierField({
         sessionId: session.sessionId,
         fieldId: 'intent.permissionMode',
-        value: { v: 1, permissionMode, updatedAt: Date.now() },
+        value: { v: 1, permissionMode, updatedAt },
         reason: 'user-mutation',
         metadataReason: 'ui-permission-mode',
       });

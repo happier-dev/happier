@@ -188,6 +188,62 @@ it('returns to Build after the person allows a plan once', () => withClaudeEngin
 }));
 
 it.each([
+  { permissionMode: 'read-only', nextPermission: undefined, expected: 'plan' },
+  { permissionMode: 'yolo', nextPermission: undefined, expected: 'bypassPermissions' },
+  { permissionMode: 'yolo', nextPermission: 'read-only', expected: 'plan' },
+] as const)('applies the permission in the SDK after Allow once with $permissionMode and next input $nextPermission',
+  ({ permissionMode, nextPermission, expected }) => withClaudeEngine(async engine => {
+    const { vendor } = engine;
+    const session = await openSession({ ...engine, acpSessionModeId: 'plan' }, 'Plan the draft',
+      undefined, undefined, undefined, permissionMode);
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      expect(vendor.readEffectivePermissionMode()).toBe('plan');
+      const exit = vendor.askForTool({ name: 'ExitPlanMode', input: { plan: 'Revise the draft' } });
+      void exit.catch(() => undefined);
+      await session.answerNativeChoice('allow');
+      await exit;
+      expect(session.readMetadata()).toMatchObject({ permissionMode, sessionModeOverrideV1: { modeId: null } });
+      await vendor.finishTurn();
+      await session.outcome();
+
+      await session.send('Continue with the draft', nextPermission);
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+      expect(vendor.readEffectivePermissionMode()).toBe(expected);
+      await vendor.finishTurn();
+      await session.outcome();
+    } finally { await session.dispose(); }
+  }));
+
+it('uses saved Yolo when the SDK Session reopens after Allow once during a turn', () =>
+  withClaudeEngine(async engine => {
+    const { vendor } = engine;
+    let session = await openSession({ ...engine, acpSessionModeId: 'plan' }, 'Plan the draft',
+      undefined, undefined, undefined, 'yolo');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]).toBeDefined());
+      const exit = vendor.askForTool({ name: 'ExitPlanMode', input: { plan: 'Revise the draft' } });
+      void exit.catch(() => undefined);
+      await session.answerNativeChoice('allow');
+      await exit;
+      expect(vendor.readEffectivePermissionMode()).toBe('default');
+      expect(session.readMetadata()).toMatchObject({
+        claudeSessionId: vendor.prompts[0].conversation,
+        permissionMode: 'yolo', sessionModeOverrideV1: { modeId: null },
+      });
+      expect(session.working).toBe(true);
+
+      session = await session.reopen('Continue with the draft');
+      await vi.waitFor(() => expect(vendor.prompts[1]).toMatchObject({
+        text: expect.stringContaining('Continue with the draft'), resumed: vendor.prompts[0].conversation,
+      }));
+      expect(vendor.readEffectivePermissionMode()).toBe('bypassPermissions');
+      await vendor.finishTurn();
+      await session.outcome();
+    } finally { await session.dispose(); }
+  }));
+
+it.each([
   { initialPermission: 'default' as const, choiceId: 'approve:acceptEdits', nativeMode: 'acceptEdits', savedPermission: 'safe-yolo' },
   { initialPermission: 'default' as const, choiceId: 'approve:default', nativeMode: 'default', savedPermission: 'default' },
   { initialPermission: 'default' as const, choiceId: 'approve:bypassPermissions', nativeMode: 'bypassPermissions', savedPermission: 'yolo' },
@@ -672,23 +728,29 @@ it('names an unrequested tool abort in the Claude Run and its parent report', ()
   } finally { await run.dispose(); }
 }));
 
-it('offers a Claude plan approval in a kept Run without requiring a Session mode change', () => withClaudeEngine(async engine => {
-  const { vendor } = engine;
-  const run = await startRun({ ...engine, acpSessionModeId: 'plan' }, 'Plan the draft revision');
-  try {
-    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
-    const approval = vendor.readToolApproval('ExitPlanMode', { plan: 'Revise the draft' });
-    void approval.catch(() => undefined);
-    await vi.waitFor(() => expect(run.openAsks).toBe(1));
-    const [request] = Object.values(run.pendingAsks);
-    expect(request?.nativeChoices?.choices.map(choice => choice.id)).toEqual(['allow', 'deny', 'stop']);
+it.each(['default', 'yolo'] as const)('applies the admitted %s permission to a kept Claude Run after plan approval',
+  permissionMode => withClaudeEngine(async engine => {
+    const { vendor } = engine;
+    const run = await startRun({ ...engine, acpSessionModeId: 'plan' }, 'Plan the draft revision', { permissionMode });
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      const approval = vendor.readToolApproval('ExitPlanMode', { plan: 'Revise the draft' });
+      void approval.catch(() => undefined);
+      await vi.waitFor(() => expect(run.openAsks).toBe(1));
+      const [request] = Object.values(run.pendingAsks);
+      expect(request?.nativeChoices?.choices.map(choice => choice.id)).toEqual(['allow', 'deny', 'stop']);
 
-    await run.answer('approved');
-    expect(await approval).toMatchObject({ behavior: 'allow' });
-    await vendor.finishTurn();
-    expect(await run.outcome()).toMatchObject({ status: 'completed' });
-  } finally { await run.dispose(); }
-}));
+      await run.answer('approved');
+      expect(await approval).toMatchObject({ behavior: 'allow' });
+      await vendor.finishTurn();
+      expect(await run.outcome()).toMatchObject({ status: 'completed' });
+      await run.send('Continue with the draft');
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+      expect(vendor.readEffectivePermissionMode()).toBe(permissionMode === 'yolo' ? 'bypassPermissions' : 'default');
+      await vendor.finishTurn();
+      expect(await run.outcome()).toMatchObject({ status: 'completed' });
+    } finally { await run.dispose(); }
+  }));
 
 const startupRefusal = 'The Agent launcher refused to initialize';
 

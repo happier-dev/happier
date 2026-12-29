@@ -97,6 +97,37 @@ describe('createRuntimeOverrideSynchronizers', () => {
     expect(setPermissionMode).toHaveBeenCalledWith('yolo');
   });
 
+  it('does not send an already applied Mode clear with a later permission choice', async () => {
+    let metadata = createTestMetadata({
+      flavor: 'claude',
+      sessionModeOverrideV1: { v: 1, modeId: 'plan', updatedAt: 40 },
+    });
+    const updateSessionRuntimeConfig = vi.fn(async () => {});
+    const sync = createRuntimeOverrideSynchronizers({
+      agentTargetKey: 'backend:claude',
+      session: { getMetadataSnapshot: () => metadata },
+      runtime: createRuntimeOverrideTarget({
+        runtime: { updateSessionRuntimeConfig },
+        transitionModelSelection: async () => { throw new Error('This test does not change models'); },
+      }),
+      isStarted: () => true,
+    });
+
+    sync.syncFromMetadata();
+    await sync.flushPendingAfterStart();
+    expect(updateSessionRuntimeConfig).toHaveBeenLastCalledWith({ modeId: 'plan' });
+
+    metadata = { ...metadata, sessionModeOverrideV1: { v: 1, modeId: null, updatedAt: 41 } };
+    sync.syncFromMetadata();
+    await sync.flushPendingAfterStart();
+    expect(updateSessionRuntimeConfig).toHaveBeenLastCalledWith({ modeId: null });
+
+    metadata = { ...metadata, permissionMode: 'yolo', permissionModeUpdatedAt: 42 };
+    sync.syncFromMetadata();
+    await sync.flushPendingAfterStart();
+    expect(updateSessionRuntimeConfig).toHaveBeenLastCalledWith({ permissionMode: 'yolo' });
+  });
+
   it('applies the saved permission together with the ACP Mode clear when both are pending', async () => {
     const calls: unknown[] = [];
     const session = { getMetadataSnapshot: () => createTestMetadata({

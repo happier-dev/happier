@@ -72,6 +72,7 @@ export function createRuntimeOverrideTarget(params: Readonly<{
 function createPermissionModeOverrideSynchronizer(params: Readonly<{
   session: { getMetadataSnapshot: () => Metadata | null };
   readConfigurationMetadata: () => Metadata | null;
+  hasPendingModeClearAt: (updatedAt: number) => boolean;
   runtime: Pick<RuntimeOverrideTarget, 'setPermissionMode'>;
   isStarted: () => boolean;
   onPermissionModeApplied?: (permissionMode: PermissionMode) => void;
@@ -100,8 +101,12 @@ function createPermissionModeOverrideSynchronizer(params: Readonly<{
 
     const metadata = params.readConfigurationMetadata();
     const mode = metadata && readAcpSessionModeIntentFromMetadata(metadata);
-    // A native approval that completes a Mode saves both intents with the same timestamp.
-    const update = clearMode || (mode?.modeId === null && mode.updatedAt === next.updatedAt)
+    // A native approval can save both intents together. A later choice carries the clear while it is pending.
+    const clearsMode = mode?.modeId === null && (
+      mode.updatedAt === next.updatedAt
+      || (mode.updatedAt < next.updatedAt && params.hasPendingModeClearAt(mode.updatedAt))
+    );
+    const update = clearMode || clearsMode
       ? params.runtime.setPermissionMode(next.permissionMode, null)
       : params.runtime.setPermissionMode(next.permissionMode);
     applyingPromise = update.then((outcome) => {
@@ -162,6 +167,7 @@ export function createRuntimeOverrideSynchronizers(params: Readonly<{
   isStarted: () => boolean;
   /** Tells the prompt loop which mode the running Agent now has. */
   onPermissionModeApplied?: (permissionMode: PermissionMode) => void;
+  hasActiveTurn?: () => boolean;
   capabilitySelection?: CapabilitySelectionSynchronizerInput;
   models?: Pick<AgentSessionModelsSource, 'read'>;
   configOptionRejectionTranscript?: Readonly<{ session: RuntimeTranscriptProjectionSession; provider: ACPProvider }>;
@@ -174,6 +180,7 @@ export function createRuntimeOverrideSynchronizers(params: Readonly<{
   const permissionModeSync = createPermissionModeOverrideSynchronizer({
     session: params.session,
     readConfigurationMetadata: configurationSession.getMetadataSnapshot,
+    hasPendingModeClearAt: updatedAt => modeSync.hasPendingClearAt(updatedAt),
     runtime: params.runtime,
     isStarted: params.isStarted,
     onPermissionModeApplied: params.onPermissionModeApplied,
@@ -182,12 +189,12 @@ export function createRuntimeOverrideSynchronizers(params: Readonly<{
     session: configurationSession,
     runtime: params.runtime,
     isStarted: params.isStarted,
-    applyModeClear: (updatedAt) => {
+    applyModeClear: (updatedAt, previousModeId) => {
       const agentId = resolveAgentIdFromSessionMetadata(configurationSession.getMetadataSnapshot());
       if (!agentId) return undefined;
-      const runtimeSwitch = getAgentSessionModeDescriptor(normalizeBundledAgentRoutingId(agentId))?.runtimeSwitch;
+      const descriptor = getAgentSessionModeDescriptor(normalizeBundledAgentRoutingId(agentId));
       const clearSessionMode = params.runtime.clearSessionMode?.bind(params.runtime);
-      if (runtimeSwitch === 'acp-setSessionMode' && clearSessionMode) {
+      if (descriptor?.runtimeSwitch === 'acp-setSessionMode' && clearSessionMode) {
         // The ACP session owns the mapping from the saved permission to a native mode.
         return permissionModeSync.applyWithModeClear(clearSessionMode).then(outcome => {
           // ACP providers with neither a mapping nor a workflow default own their native mode.
@@ -196,8 +203,12 @@ export function createRuntimeOverrideSynchronizers(params: Readonly<{
         });
       }
       // The permission synchronizer sends a clear saved with the same permission stamp.
-      if (runtimeSwitch === 'provider-native' && !permissionModeSync.hasPendingPermissionAt(updatedAt)) {
-        return params.runtime.setSessionMode('default');
+      if (descriptor?.runtimeSwitch === 'provider-native' && !permissionModeSync.hasPendingPermissionAt(updatedAt)) {
+        if (previousModeId !== descriptor.planModeId) return params.runtime.setSessionMode('default');
+        // Claude applies the approval response while the turn is still running.
+        // Clear Plan after that response so the runtime reapplies its current permission.
+        if (params.hasActiveTurn?.()) return false;
+        return clearSessionMode?.();
       }
       return undefined;
     },

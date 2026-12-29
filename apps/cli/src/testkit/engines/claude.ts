@@ -89,6 +89,7 @@ export const withClaudeEngine = (
   let recordedStop: ((requestId: string | undefined) => Promise<void>) | undefined;
   let recordedPermission: string | undefined;
   let started = false;
+  let firstProcessWrite = 0;
   let refusal: string | null = null;
   let initializationRefusal: string | null = null;
   let answerLost = false;
@@ -212,6 +213,7 @@ export const withClaudeEngine = (
   async function spawn(request: PluginProtocolClientSpec, options?: Parameters<typeof base.clients.spawn>[1]) {
     if (request.kind !== 'jsonStream') throw new Error('Expected Claude to launch with stream JSON');
     args = request.launch.args ?? [];
+    firstProcessWrite = sdk.written.length;
     sessionId = flag(args, '--resume') ?? flag(args, '--session-id') ?? randomUUID();
     turnRunning = started = false;
     const client = await base.clients.spawn<'jsonStream'>(request, options);
@@ -230,7 +232,7 @@ export const withClaudeEngine = (
   const unreadEvents = createUnreadEventReport('Claude');
   const readEffectivePermissionMode = () => {
     let currentMode = flag(args, '--permission-mode');
-    for (const { request, response } of sdk.written as WireRecord[]) {
+    for (const { request, response } of sdk.written.slice(firstProcessWrite) as WireRecord[]) {
       if (request?.subtype === 'set_permission_mode' && request.mode) currentMode = request.mode;
       for (const update of response?.response?.updatedPermissions ?? []) {
         const nativeUpdate = update as { type?: string; mode?: string; destination?: string };

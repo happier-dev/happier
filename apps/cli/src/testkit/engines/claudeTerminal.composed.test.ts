@@ -643,6 +643,7 @@ const withTerminal = (
           async complete(decision) {
             permissionScreen = undefined;
             if (decision === 'yes') {
+              if (name === 'ExitPlanMode') permissionMode = 'default';
               await hook({ hook_event_name: 'PostToolUse', ...tool, tool_use_id: requestId, tool_response: { stdout: 'SOURCE_PERMISSION_REPROMPT_671' } });
             } else if (decision === 'no') {
               await row({ type: 'declined-call', call: {
@@ -1485,6 +1486,172 @@ it.each([false, true])('restores App Ask after terminal Shift+Tab (previously se
       expect(vendor.readPermissionMode()).toBe('acceptEdits');
       await expect(session.updateConfiguration({ permissionMode: 'default' })).resolves.toMatchObject({ status: 'applied' });
       expect(vendor.readPermissionMode()).toBe('default');
+    } finally { await session.dispose(); }
+  }, true, 'app_only', false, true));
+
+it.each(['idle', 'starting'] as const)('leaves Plan before sending a message when the Session is %s', phase =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const refreshing = Promise.withResolvers<void>();
+    const refreshed = Promise.withResolvers<void>();
+    let holdRefresh = phase === 'starting';
+    const session = await openSession({
+      ...engine, acpSessionModeId: 'plan',
+      async beforeInputMetadataRefresh() {
+        if (!holdRefresh) return;
+        refreshing.resolve();
+        await refreshed.promise;
+      },
+    }, phase === 'idle' ? 'Plan the draft' : null);
+    try {
+      if (phase === 'idle') {
+        await vi.waitFor(() => expect(vendor.prompts[0]?.terminalMode).toBe('plan'));
+        await vendor.finishTurn();
+        await session.outcome();
+        holdRefresh = true;
+      }
+
+      await session.send('Revise the draft');
+      await refreshing.promise;
+      expect(session.working).toBe(false);
+      await session.chooseMode('');
+      refreshed.resolve();
+
+      const index = phase === 'idle' ? 1 : 0;
+      await vi.waitFor(() => expect(vendor.prompts[index]).toMatchObject({
+        text: expect.stringContaining('Revise the draft'),
+        terminalMode: 'default',
+      }));
+      await vendor.finishTurn();
+      await session.outcome();
+    } finally {
+      refreshed.resolve();
+      await session.dispose();
+    }
+  }, true, 'app_only', false, true));
+
+it.each(['completion', 'Stop'] as const)('restores the saved mode after terminal Plan approval and %s', ending =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const screen = await readFile(new URL(
+      '../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/tuiControls/__fixtures__/claude-2.1.304-plan-feedback.txt',
+      import.meta.url,
+    ), 'utf8');
+    const session = await openSession({ ...engine, acpSessionModeId: 'plan' }, 'Prepare the draft',
+      undefined, undefined, undefined, 'yolo');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]?.terminalMode).toBe('plan'));
+      await vendor.finishTurn();
+      await session.outcome();
+
+      const promptId = await vendor.submitTerminalPrompt('Plan the revision');
+      const { complete } = await vendor.showToolPermission(screen, 'ExitPlanMode', { plan: 'Revise the draft' });
+      expect(session.working).toBe(true);
+      await complete('yes');
+      await vi.waitFor(() => expect(session.readMetadata()).toMatchObject({ sessionModeOverrideV1: { modeId: null } }));
+      expect(vendor.readPermissionMode()).toBe('default');
+
+      vendor.setGenerating(false);
+      if (ending === 'Stop') {
+        await session.stop();
+      } else {
+        await vendor.say('Ready to revise the draft');
+        await vendor.emitStop(promptId, 'Ready to revise the draft');
+      }
+      expect(await session.outcome()).toMatchObject({ status: ending === 'Stop' ? 'cancelled' : 'completed' });
+      await vi.waitFor(() => expect(vendor.readPermissionMode()).toBe('bypassPermissions'));
+    } finally { await session.dispose(); }
+  }, true, 'app_and_terminal', false, true, 'default', ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions']));
+
+it.each([
+  { permissionMode: 'read-only', expected: 'plan' },
+  { permissionMode: 'yolo', expected: 'bypassPermissions' },
+] as const)('applies the saved permission in the terminal after Allow once with $permissionMode',
+  ({ permissionMode, expected }) => withTerminal(async engine => {
+    const { vendor } = engine;
+    const session = await openSession({ ...engine, acpSessionModeId: 'plan' }, 'Plan the draft',
+      undefined, undefined, undefined, permissionMode);
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]?.terminalMode).toBe('plan'));
+      const exit = vendor.askForTool({ name: 'ExitPlanMode', input: { plan: 'Revise the draft' } });
+      void exit.catch(() => undefined);
+      await session.answerNativeChoice('allow');
+      await exit;
+      expect(session.readMetadata()).toMatchObject({ permissionMode, sessionModeOverrideV1: { modeId: null } });
+      await vendor.say('Ready to revise the draft');
+      await vendor.finishTurn();
+      await session.outcome();
+
+      await session.send('Continue with the draft');
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+      expect(vendor.prompts[1]?.terminalMode).toBe(expected);
+      await vendor.finishTurn();
+      await session.outcome();
+    } finally { await session.dispose(); }
+  }, true, 'app_only', false, true, 'default', ['default', 'acceptEdits', 'bypassPermissions', 'plan', 'auto']));
+
+it('applies a permission chosen after Allow once during the same terminal input', () =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const session = await openSession({ ...engine, acpSessionModeId: 'plan' }, 'Plan the draft');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]?.terminalMode).toBe('plan'));
+      const exit = vendor.askForTool({ name: 'ExitPlanMode', input: { plan: 'Revise the draft' } });
+      void exit.catch(() => undefined);
+      await session.answerNativeChoice('allow');
+      await exit;
+      const mode = readAcpSessionModeIntentFromMetadata(session.readMetadata()!);
+      expect(mode).toMatchObject({ modeId: null });
+
+      await session.choosePermission('yolo', mode!.updatedAt + 1);
+      await vi.waitFor(() => expect(vendor.readPermissionMode()).toBe('bypassPermissions'));
+      await vendor.say('Ready to revise the draft');
+      await vendor.finishTurn();
+      await session.outcome();
+      await session.send('Continue with the draft');
+      await vi.waitFor(() => expect(vendor.prompts[1]?.terminalMode).toBe('bypassPermissions'));
+      await vendor.finishTurn();
+      await session.outcome();
+    } finally { await session.dispose(); }
+  }, true, 'app_only', false, true, 'default', ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions']));
+
+it.each(['acceptEdits', 'plan'] as const)('handles App Build during a terminal turn in %s', modeId =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const session = await openSession(engine, 'Start');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]?.terminalMode).toBe('default'));
+      await vendor.finishTurn();
+      await session.outcome();
+      await vendor.pressShiftTab();
+      if (modeId === 'plan') await vendor.pressShiftTab();
+      await vendor.repaintAfterCompaction();
+      await vi.waitFor(() => expect(readAcpSessionModeIntentFromMetadata(session.readMetadata()!)?.modeId).toBe(modeId));
+
+      await session.send('Revise the draft');
+      await vi.waitFor(() => expect(vendor.prompts[1]?.terminalMode).toBe(modeId));
+      expect(session.working).toBe(true);
+      await session.chooseMode('');
+      if (modeId === 'acceptEdits') {
+        await vi.waitFor(() => expect(vendor.readPermissionMode()).toBe('default'));
+        const draft = join(engine.cwd, 'draft.txt');
+        await writeFile(draft, 'First draft');
+        const edit = vendor.askForTool({ name: 'Edit', input: {
+          file_path: draft, old_string: 'First draft', new_string: 'Revised draft',
+        } }, () => writeFile(draft, 'Revised draft'));
+        void edit.catch(() => undefined);
+        await vi.waitFor(() => expect(session.openAsks).toBe(1));
+        await session.answerNativeChoice('allow');
+        expect(await edit).toBe('allowed');
+        expect(await readFile(draft, 'utf8')).toBe('Revised draft');
+      } else {
+        await vendor.say('The draft is ready to revise');
+        expect(vendor.readPermissionMode()).toBe('plan');
+      }
+      expect(session.working).toBe(true);
+      await vendor.finishTurn();
+      await session.outcome();
+      await vi.waitFor(() => expect(vendor.readPermissionMode()).toBe('default'));
     } finally { await session.dispose(); }
   }, true, 'app_only', false, true));
 
