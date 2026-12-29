@@ -229,14 +229,19 @@ describe('WALK19 failed tools', () => {
     expect(screen.getTextContent()).not.toContain('tool_use_result');
   });
 
-  it.each(['feed', 'card'] as const)('shows one Bash exit reason beside stderr in the open %s', async (surface) => {
+  it.each([
+    { surface: 'feed', prefix: '' },
+    { surface: 'card', prefix: '' },
+    { surface: 'feed', prefix: 'diagnostic\n'.repeat(600) },
+  ] as const)('shows one Bash exit reason beside stderr in the open $surface', async ({ surface, prefix }) => {
     const stderr = 'sample command could not read its input';
     const reason = 'Exit code 2';
+    const output = `Error: ${reason}\n${prefix}${stderr}`;
     const tool = makeToolCall({
       name: 'Bash',
       state: 'error',
       input: { command: 'sh sample.sh' },
-      result: { output: `Error: ${reason}\n${stderr}`, errorMessage: reason },
+      result: { output, errorMessage: reason },
     });
     const props = {
       tool,
@@ -246,11 +251,10 @@ describe('WALK19 failed tools', () => {
     const screen = await renderScreen(surface === 'feed' ? <ToolTimelineRow {...props} /> : <ToolView {...props} />);
     expect(screen.getTextContent().split(reason)).toHaveLength(2);
     await screen.pressByTestIdAsync(surface === 'feed' ? 'tool-timeline-row' : 'tool-view-header-primary');
-    expect(screen.getTextContent()).toContain(`Error: ${reason}\n${stderr}`);
-    // The title retains its compact status. The command body and its Find projection each show it once.
-    expect.soft(screen.getTextContent().split(reason)).toHaveLength(3);
+    expect(screen.getTextContent()).toContain(stderr);
+    expect(screen.getTextContent().split(reason)).toHaveLength(2);
     expect(projectToolFindText(tool).filter(({ text }) => text.includes(reason)).map(({ text }) => text))
-      .toEqual([`Error: ${reason}\n${stderr}`]);
+      .toEqual([output]);
   });
 });
 

@@ -33,6 +33,7 @@ export type ToolInlineErrorDisplay = Readonly<{
     override: string | null;
     append: string | null;
     reasonOnly?: true;
+    reasonInRenderer?: true;
 }>;
 
 export function resolveToolInlineErrorDisplay(params: Readonly<{
@@ -45,16 +46,20 @@ export function resolveToolInlineErrorDisplay(params: Readonly<{
     const override = resolveToolPermissionTerminalErrorMessage(params);
     if (override) return { override: resolveToolErrorDisplay(override).text, append: null };
     const result = params.tool.result;
-    if (resolveToolStatusIndicatorKind(params.tool) !== 'error' || !result) {
+    if (resolveToolStatusIndicatorKind(params.tool) !== 'error') {
         return { override: null, append: null };
     }
+    // A typed Action failure is said by its own presenter (sentence, code under Technical details), never as raw JSON.
+    if (resolveToolActionFailure(params.tool)) return { override: null, append: null };
+    if (params.normalizedToolName === 'Bash' && params.tool.state === 'error') {
+        return { override: null, append: null, reasonInRenderer: true };
+    }
+    if (!result) return { override: null, append: null };
     const parsedError = parseToolUseError(result);
     if (parsedError.isToolUseError || params.normalizedToolName === 'SubAgentRun' || params.tool.name === 'SubAgentRun'
         || isSubAgentRunErrorResult(result)) {
         return { override: null, append: null };
     }
-    // A typed Action failure is said by its own presenter (sentence, code under Technical details), never as raw JSON.
-    if (resolveToolActionFailure(params.tool)) return { override: null, append: null };
     const failure = readToolFailure(result, parsedError);
     const known: KnownToolDefinition | undefined = knownTools[params.normalizedToolName as keyof typeof knownTools];
     const append = known?.hideDefaultError === true ? null : resolveToolErrorDisplay(
@@ -65,5 +70,5 @@ export function resolveToolInlineErrorDisplay(params: Readonly<{
 
 /** Whether the open body states the failure and the header can stay quiet. */
 export function doesToolInlineBodyStateError(display: ToolInlineErrorDisplay): boolean {
-    return display.override !== null || display.append !== null;
+    return display.override !== null || display.append !== null || display.reasonInRenderer === true;
 }

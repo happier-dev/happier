@@ -355,7 +355,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         : undefined,
         [historicalAgentId, interaction.permissionDisabledReason, isBodyVisible, normalizedToolName, props.metadata, shouldHideBodyPermanently, statusKind, toolForRendering],
     );
-    const bodyShowsReason = errorDisplay?.reasonOnly && errorDisplay.append !== null;
+    const bodyShowsReason = errorDisplay?.reasonInRenderer || (errorDisplay?.reasonOnly && errorDisplay.append !== null);
     const terminalStatusSummary =
         statusKind === 'error'
             ? (bodyShowsReason ? null : resolveToolErrorSummary(toolForRendering) ?? t('common.error'))
