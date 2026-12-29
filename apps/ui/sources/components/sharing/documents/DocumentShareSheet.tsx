@@ -20,6 +20,7 @@ import { useDocumentPublicLinkController } from './useDocumentPublicLinkControll
 import { designRepoPreviewShareSource, designWorkPreviewShareSource, prepareDesignStorePreview, updateDesignPreviewLink, type DesignRepoShareIntent } from './designPreviewShareSubject';
 import { DocumentPublicLinkSection } from './DocumentPublicLinkSection';
 import { useDocumentSharedFolderSections } from './DocumentSharedFolderSection';
+import type { SharedFolderShareRequest } from '../folders/showSharedFolderShareSheet';
 import { DocumentSignedInLinkDetails, useSignedInLinkOperation } from './DocumentSignedInLinkSection';
 import { Switch } from '@/components/ui/forms/Switch';
 import { useShareGrantRowPresentation } from '@/components/sharing/sharePresentationHost';
@@ -59,6 +60,8 @@ export type DocumentShareSheetProps = Readonly<{
     sealed?: boolean;
     /** The presenting card's head takes Copy link and the level meanings (see `ShareSheetProps.publishHeaderActions`). */
     publishHeaderActions?: (actions: React.ReactNode) => void;
+    /** The presenting card shows the item's folder in this sheet's place (see `DocumentSharedFolderSectionProps`). */
+    openFolderSharing?: (request: SharedFolderShareRequest) => void;
 }>;
 
 function useDocumentStorePublication({ scope, name, artifactId, design, enabled }: Readonly<{
@@ -171,6 +174,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
             cloudSelected && cloud ? { destination: cloud.destination, shareId: existingPreviewShareId } : undefined) : undefined;
     const { sections: folderSections, confirmedOutsideSharedFolder } = useDocumentSharedFolderSections({ scope: props.scope, artifactId: props.artifactId, kind: props.kind,
         editable: controller.model.editable, onRemovedFromSharedFolder: controller.onRemovedFromSharedFolder,
+        ...(props.openFolderSharing ? { openFolderSharing: props.openFolderSharing } : {}),
         ...(props.projectKey ? { projectKey: props.projectKey } : {}) });
     const now = Date.now();
     const publicLinkActive = isStoredContentPublicShareActiveV1(publicLink.publication, now);

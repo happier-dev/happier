@@ -1,4 +1,7 @@
 import * as React from 'react';
+import { View } from 'react-native';
+import { restoreFocusToBestTarget } from '@/keyboard/focusReturn';
+import { ModalBackButton } from '@/modal/components/card/ModalBackButton';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { t } from '@/text';
 import { classifyArtifactViewKind } from '@/components/artifacts/artifactBrowserModel';
@@ -8,6 +11,7 @@ import { describeBoardItemCount } from '@/components/boards/model/boardCards';
 import { useBoardLiveSummary } from '@/components/boards/model/useBoardContent';
 import type { WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { presentShareSheet, type ShareSheetAnchor } from '../presentShareSheet';
+import { SharedFolderShareSheet, sharedFolderShareHead, type SharedFolderShareRequest } from '../folders/showSharedFolderShareSheet';
 import { DocumentShareSheet, type DocumentShareSheetProps } from './DocumentShareSheet';
 import type { DesignRepoShareIntent } from './designPreviewShareSubject';
 import { DocumentSignedInLinkSection } from './DocumentSignedInLinkSection';
@@ -17,13 +21,52 @@ import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/use
 
 type DocumentShareModalProps = CustomModalInjectedProps & Omit<DocumentShareSheetProps, 'onRequestClose' | 'presentation'>;
 
+const SHOWN = { display: 'contents' } as const;
+const HIDDEN = { display: 'none' } as const;
+
 function DocumentShareModal(props: DocumentShareModalProps): React.ReactElement {
     const { onClose, setChrome, ...sheet } = props;
+    // "Change on folder" shows the folder in this sheet's place, on a phone and on desktop alike. The item stays mounted
+    // beneath, so a half-made link or a typed name is still there on the way back.
+    const [folder, setFolder] = React.useState<SharedFolderShareRequest | null>(null);
+    const headerActions = React.useRef<React.ReactNode>(null);
+    const folderShown = React.useRef(false);
+    const returnTo = React.useRef<ShareSheetAnchor | undefined>(undefined);
     // The card's head carries Copy link and the level meanings, beside the title (lab two-tab sheet).
-    const publishHeaderActions = React.useCallback((actions: React.ReactNode) =>
-        setChrome?.({ kind: 'card', actions, actionsFit: 'icons' }), [setChrome]);
-    return <DocumentShareSheet {...sheet} presentation="full" onRequestClose={onClose}
-        {...(setChrome ? { publishHeaderActions } : {})} />;
+    const publishHeaderActions = React.useCallback((actions: React.ReactNode) => {
+        headerActions.current = actions;
+        if (!folderShown.current) setChrome?.({ kind: 'card', actions, actionsFit: 'icons' });
+    }, [setChrome]);
+    const leaveFolder = React.useCallback(() => {
+        returnTo.current = folder?.anchor;
+        folder?.onClosed?.();
+        setFolder(null);
+    }, [folder]);
+    React.useLayoutEffect(() => {
+        if (!folder) {
+            const control = returnTo.current;
+            returnTo.current = undefined;
+            if (control?.kind === 'view') restoreFocusToBestTarget(control.ref);
+            return undefined;
+        }
+        folderShown.current = true;
+        setChrome?.({ kind: 'card', ...sharedFolderShareHead(folder.folder), actions: null,
+            leading: <ModalBackButton onPress={leaveFolder} />, back: { onPress: leaveFolder } });
+        return () => {
+            folderShown.current = false;
+            // Null brings back the title the sheet opened with; its own actions follow.
+            setChrome?.(null);
+            setChrome?.({ kind: 'card', actions: headerActions.current, actionsFit: 'icons' });
+        };
+    }, [folder, leaveFolder, setChrome]);
+    return <>
+        <View style={folder ? HIDDEN : SHOWN}>
+            <DocumentShareSheet {...sheet} presentation="full" onRequestClose={onClose}
+                {...(setChrome ? { publishHeaderActions, openFolderSharing: setFolder } : {})} />
+        </View>
+        {folder ? <SharedFolderShareSheet scope={folder.scope} folderId={folder.folder.id} onRequestClose={leaveFolder}
+            {...(folder.onFolderChanged ? { onFolderChanged: folder.onFolderChanged } : {})} /> : null}
+    </>;
 }
 
 /** The Project a Source-scoped item belongs to, read through the Source name owner; nothing until it is known. */

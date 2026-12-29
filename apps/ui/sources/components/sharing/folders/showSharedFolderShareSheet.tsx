@@ -277,16 +277,25 @@ function SharedFolderShareModal(
   return <SharedFolderShareSheet {...sheet} onRequestClose={onClose} />;
 }
 
+export type SharedFolderShareRequest = Readonly<{
+  scope: ServerAccountScope;
+  folder: Pick<ArtifactSharedFolderV1, 'id' | 'name'>;
+  /** The control it was opened from. */
+  anchor?: ShareSheetAnchor;
+  onFolderChanged?: () => void;
+  onClosed?: () => void;
+}>;
+
+/** What the folder's sheet is about, whether it stands alone or takes the place of an item's sheet. */
+export function sharedFolderShareHead(folder: SharedFolderShareRequest['folder']) {
+  return {
+    title: t('shareSheet.documents.shareTitle', { name: folder.name }),
+    subtitle: t('shareSheet.folders.section'),
+  };
+}
+
 /** Opens the folder's share sheet, hung from the control that opened it on wide layouts. */
-export function showSharedFolderShareSheet(
-  params: Readonly<{
-    scope: ServerAccountScope;
-    folder: Pick<ArtifactSharedFolderV1, 'id' | 'name'>;
-    anchor?: ShareSheetAnchor;
-    onFolderChanged?: () => void;
-    onClosed?: () => void;
-  }>,
-): string {
+export function showSharedFolderShareSheet(params: SharedFolderShareRequest): string {
   return presentShareSheet({
     component: SharedFolderShareModal,
     props: {
@@ -296,8 +305,7 @@ export function showSharedFolderShareSheet(
         ? { onFolderChanged: params.onFolderChanged }
         : {}),
     },
-    title: t('shareSheet.documents.shareTitle', { name: params.folder.name }),
-    subtitle: t('shareSheet.folders.section'),
+    ...sharedFolderShareHead(params.folder),
     testID: 'shared-folder-share-modal',
     onDismissRequest: params.onClosed,
     ...(params.anchor ? { anchor: params.anchor } : {}),

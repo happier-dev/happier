@@ -14,7 +14,7 @@ import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { InlineAddExpander } from '@/components/ui/forms/InlineAddExpander';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { sharedFolderGrantLevelLabel, sharedFolderKeyPreparationOption, showSharedFolderShareSheet } from '@/components/sharing/folders/showSharedFolderShareSheet';
+import { sharedFolderGrantLevelLabel, sharedFolderKeyPreparationOption, showSharedFolderShareSheet, type SharedFolderShareRequest } from '@/components/sharing/folders/showSharedFolderShareSheet';
 import { confirmSharedFolderAccessChange, presentSharedFolderDestinations, presentSharedFolderFailure, useSharedFolderKeyPreparationNotice, useSharedFolderMoveNotice } from '@/components/sharing/folders/useSharedFolderShareController';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import {
@@ -37,6 +37,9 @@ export type DocumentSharedFolderSectionProps = Readonly<{
   onRemovedFromSharedFolder?(): void;
   /** Where a new folder starts; every folder the person can use stays a destination. */
   projectKey?: string;
+  /** The sheet this section stands in shows the folder in its own place: nothing opens a dialog over a panel. A section
+   * on a page has no such sheet, so the folder's opens from it. */
+  openFolderSharing?(request: SharedFolderShareRequest): void;
 }>;
 
 /**
@@ -48,7 +51,7 @@ export type DocumentSharedFolderSectionProps = Readonly<{
  * - Owners make the first shared folder here, and open the folder's own share sheet ("Change on folder").
  */
 export function useDocumentSharedFolderSections(props: DocumentSharedFolderSectionProps) {
-  const { scope, artifactId, editable, onRemovedFromSharedFolder, projectKey } = props;
+  const { scope, artifactId, editable, onRemovedFromSharedFolder, projectKey, openFolderSharing = showSharedFolderShareSheet } = props;
   const offersFolders = getArtifactKindPolicyV1(props.kind).peopleSharingAllowed;
   const { theme } = useUnistyles();
   const { serverId, accountId } = scope;
@@ -197,14 +200,14 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
   const openCurrentFolderSharing = React.useCallback((event?: unknown) => {
     if (!currentFolder) return;
     const anchor = resolvePressTriggerAnchor(event);
-    showSharedFolderShareSheet({
+    openFolderSharing({
       scope,
       folder: currentFolder,
       ...(anchor ? { anchor } : {}),
       onFolderChanged: readPlacement,
       onClosed: readPlacement,
     });
-  }, [currentFolder, readPlacement, scope]);
+  }, [currentFolder, openFolderSharing, readPlacement, scope]);
 
   const sharedFolderTitle = t('shareSheet.folders.section');
   const folderMark = React.useCallback(() => <Icon name="folder" size={ICON_SIZE.lg} color={theme.colors.text.secondary} />,

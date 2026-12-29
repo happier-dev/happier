@@ -24,6 +24,7 @@ import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/act
 import { getStorage } from '@/sync/domains/state/storage';
 import { DocumentShareSheet } from './DocumentShareSheet';
 import { showDocumentShareSheet } from './showDocumentShareSheet';
+import type { CustomModalChromeCardConfig } from '@/modal/types';
 import { artifactHtmlBundleFromBodyV1, ARTIFACT_HTML_BUNDLE_MIME_V1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { hashArtifactBinaryContent } from '@/sync/domains/artifacts/artifactBinaryContent';
 import { encodeBase64 } from '@/encryption/base64';
@@ -2304,6 +2305,52 @@ describe('DocumentShareSheet', () => {
             expect.soft(screen.getTextContent()).not.toContain(t('shareSheet.documents.audience', { people: 1, teams: 0 }));
             expect.soft(screen.getTextContent(row!)).not.toContain(t('shareSheet.documents.signedInLink.off'));
             expect.soft(screen.getTextContent(row!)).toContain(t('common.off'));
+        } finally { await screen.unmount(); }
+    });
+
+    it('shows the folder in the place of the item sheet, and Back or Done returns to the control that opened it', async () => {
+        host.audienceFolder = 'audience-folder';
+        const screen = await renderScreen(<ModalProvider />);
+        try {
+            showModal.mockClear();
+            await act(async () => showDocumentShareSheet({ artifactId: 'wf-1', kind: 'workflow-definition.v1', name: 'Release review',
+                scope: { serverId: host.serverId, accountId: 'owner' } }));
+            await settle();
+            const chrome = () => screen.root.findByType('ModalChromeFacts' as never).props.chrome as CustomModalChromeCardConfig;
+            const itemActions = chrome().actions;
+            expect(itemActions).toBeTruthy();
+            // Hidden with `display: none` counts as gone: nobody sees or reaches it.
+            const onScreen = (testID: string) => screen.root.findAll(node => node.props.testID === testID).some(node => {
+                for (let at: typeof node | null = node; at; at = at.parent) {
+                    if (at.props.style?.display === 'none') return false;
+                }
+                return true;
+            });
+            for (const way of ['done', 'back'] as const) {
+                const focus = vi.fn();
+                const control = { getBoundingClientRect: () => ({ left: 900, top: 320, width: 80, height: 32 }), focus };
+                const open = screen.root.findAll(node => node.props.testID === 'document-shared-folder.change-on-folder'
+                    && typeof node.props.onPress === 'function')[0]!;
+                await act(async () => open.props.onPress({ currentTarget: control }));
+                await settle();
+                // One sheet, one Done: the folder took the item's place and the head says so.
+                expect(showModal).toHaveBeenCalledOnce();
+                expect(onScreen('shared-folder-share:shared-folder-share-done')).toBe(true);
+                expect(onScreen('document-share-done')).toBe(false);
+                expect(chrome()).toMatchObject({ title: t('shareSheet.documents.shareTitle', { name: 'Team drafts' }), actions: null });
+                expect(focus).not.toHaveBeenCalled();
+                const reads = host.placementReads;
+                if (way === 'back') await act(async () => chrome().back?.onPress());
+                else await screen.pressByTestIdAsync('shared-folder-share:shared-folder-share-done');
+                await settle();
+                expect(onScreen('document-share-done')).toBe(true);
+                expect(screen.findByTestId('shared-folder-share:shared-folder-share-done')).toBeNull();
+                expect(chrome().actions).toBe(itemActions);
+                expect(chrome().back).toBeUndefined();
+                // The folder may have changed: the item reads its placement again.
+                expect(host.placementReads).toBe(reads + 1);
+                expect(focus).toHaveBeenCalledOnce();
+            }
         } finally { await screen.unmount(); }
     });
 
