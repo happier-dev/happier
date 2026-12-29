@@ -1708,6 +1708,9 @@ export type WorkflowsActionResultById = {
             event: {
                 kind: 'action';
                 phase: 'after' | 'before';
+            } | {
+                kind: 'sessionLifecycle';
+                event: 'userActionRequired';
             } | ActionDtoShape_ced0351403049665;
             path: (number | string)[];
             value: JsonValue;
