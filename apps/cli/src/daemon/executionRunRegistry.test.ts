@@ -330,6 +330,57 @@ describe('executionRunRegistry', () => {
     expect(await registry.readPendingExecutionRunWorkerUpdates()).toEqual([neighbor]);
   });
 
+  it('lets a Run append while a retained steps page is paused and excludes an incomplete row', async () => {
+    const registry = executionRunRegistry;
+    const runId = 'running-steps';
+    await registry.retainExecutionRunState({
+      runId, callId: 'call', sidechainId: 'side', sessionId: null, depth: 0,
+      intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      backendId: 'codex', instructions: 'Review', permissionMode: 'read_only',
+      retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+      status: 'running', startedAtMs: 1,
+    });
+    const append = registry.createRetainedExecutionRunTranscriptAppender(runId);
+    const step = (id: string, createdAt: number) => append({
+      id, createdAt, messageRole: 'agent',
+      content: { t: 'plain', v: { type: 'text', text: id } },
+    });
+    await step('first', 1);
+    await step('incomplete', 2);
+    const journal = join(happyHomeDir, 'tmp', 'daemon-execution-runs',
+      `transcript-${createHash('sha256').update(JSON.stringify([runId])).digest('hex')}.sealed.jsonl`);
+    const bytes = readFileSync(journal);
+    writeFileSync(journal, bytes.subarray(0, -1));
+
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    filesystemBoundary.afterProtectedRead = async (path) => {
+      if (path !== journal) return;
+      filesystemBoundary.afterProtectedRead = null;
+      entered.resolve();
+      await release.promise;
+    };
+    const pendingPage = registry.readRetainedExecutionRunTranscript(runId);
+    let pendingAppend: Promise<void> | undefined;
+    try {
+      await Promise.race([
+        entered.promise,
+        pendingPage.then(() => { throw new Error('The retained journal read did not pause'); }),
+      ]);
+      let appended = false;
+      pendingAppend = step('new', 3).then(() => { appended = true; });
+      await vi.waitFor(() => expect(appended).toBe(true));
+      release.resolve();
+      expect((await pendingPage)?.messages.map((row) => row.id)).toEqual(['first']);
+      expect((await registry.readRetainedExecutionRunTranscript(runId))?.messages.map((row) => row.id))
+        .toEqual(['first', 'new']);
+    } finally {
+      filesystemBoundary.afterProtectedRead = null;
+      release.resolve();
+      await Promise.allSettled([pendingPage, pendingAppend]);
+    }
+  });
+
   it('retains and lists state and visibility markers for long Run identities', async () => {
     const registry = executionRunRegistry;
     const runId = `run_${'x'.repeat(220)}`;

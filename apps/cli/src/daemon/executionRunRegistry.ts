@@ -437,7 +437,8 @@ export function createRetainedExecutionRunTranscriptAppender(runId: string) {
 }
 
 export async function readRetainedExecutionRunTranscript(runId: string, beforeSeq?: number) {
-  const records = await serializeRetainedStateWrite(runId, () => readProtectedJsonl(retainedTranscriptPath(runId)));
+  // Protected JSONL only returns complete, newline-terminated records.
+  const records = await readProtectedJsonl(retainedTranscriptPath(runId));
   if (!records?.length) return;
   const storage = await readExistingDeviceLocalSecretStorage(configuration.deviceLocalSecretKeyFile);
   const byId = new Map<string, SessionStoredTranscriptRowV1>();
