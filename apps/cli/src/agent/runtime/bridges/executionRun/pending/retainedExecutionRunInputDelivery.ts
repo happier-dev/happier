@@ -296,7 +296,13 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
             if (activeTurnId === event.turnId) {
                 activeTurnId = null;
                 controller.turnInFlight = false;
-                if (event.kind === 'turn-complete' && acceptedInput) controller.boundedInput?.keepFinishedAnswer();
+                const bounded = controller.boundedInput;
+                if (event.kind === 'turn-complete' && acceptedInput && bounded) {
+                    // The accepted input's output can still be queued behind its user anchor.
+                    controller.pendingHostBarrier = appendExecutionRunControllerHostBarrier(
+                        controller, async () => bounded.keepFinishedAnswer(), options.onInputTurnUpdated,
+                    );
+                }
             }
             options.onInputTurnUpdated?.();
         }

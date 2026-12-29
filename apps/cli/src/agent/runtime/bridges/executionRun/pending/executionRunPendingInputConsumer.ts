@@ -114,6 +114,8 @@ export type ExecutionRunPendingInputConsumer = Readonly<{
      * manual handling does not establish this output anchor.
      */
     awaitAcceptedUserAnchor: (localId: string) => Promise<DurableProviderInputAcceptanceV1>;
+    /** Lets the ending Run use the Agent's acceptance without waiting for Home. */
+    endHomeAdmissionWait: () => void;
     dispose: () => Promise<void>;
 }>;
 
@@ -466,13 +468,17 @@ export function createExecutionRunPendingInputConsumer(
             // never strand its observer on a different promise.
             return await (admitted.get(localId)?.admission ?? getOrCreatePendingAdmission(localId)).promise;
         },
+        endHomeAdmissionWait: () => {
+            acceptWithoutHome();
+            for (const admission of pendingAdmissions.values()) admission.resolve('unknown');
+        },
         dispose: async () => {
             if (disposed) return;
             disposed = true;
             unsubscribeOutcomes?.();
             options.homeRefused?.removeEventListener('abort', acceptWithoutHome);
             abortController.abort();
-            // A superseded or stopped occurrence never resolves an anchor as accepted.
+            // Disposal alone does not establish acceptance for an unresolved anchor.
             for (const admission of pendingAdmissions.values()) admission.resolve('unknown');
             pendingAdmissions.clear();
             port.dispose();

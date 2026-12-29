@@ -432,6 +432,7 @@ export type PrepareBoundedExecutionRunInput = (
 export type RetainedRunSessionInputAttachment = Readonly<{
   release: () => Promise<void>;
   drain?: () => Promise<void>;
+  endHomeAdmissionWait?: () => void;
   /** Event-driven durable outcome for one exact Pending input identity. */
   awaitInputAdmission: (localId: string) => Promise<DurableProviderInputAcceptanceV1>;
 }>;

@@ -35,14 +35,16 @@ async function verifyStoppedRunProcesses(result: ExecutionRunStopResult, attempt
 }
 
 /**
- * Lets a finished turn publish its answer before its Run ends. The answer waits for Home to confirm
- * the turn's message; without that confirmation there is no answer to join, and Home may never reply.
- * Being stored on this computer is enough here: the outbox sends the answer to Home later.
+ * Lets a finished turn publish its answer before its Run ends. A one-task Run ends
+ * its wait for Home when it stops, so its queued output can use local acceptance.
+ * The outbox sends the answer to Home later.
  */
 export async function joinFinishedTurnPublication(controller: ExecutionRunBackendController): Promise<void> {
   endExecutionRunHomeDeliveryWait(controller);
-  // The race reads whether the confirmation is already there; it does not wait for it.
-  if (await Promise.race([controller.pendingInputAcceptance, 'unknown']) === 'unknown') return;
+  // The bounded input owner settles its anchors at Stop. Other Runs only join when
+  // their confirmation has already arrived.
+  if (!controller.boundedInput?.attachment?.endHomeAdmissionWait
+    && await Promise.race([controller.pendingInputAcceptance, 'unknown']) === 'unknown') return;
   await readExecutionRunControllerHostBarrier(controller);
 }
 
@@ -64,6 +66,7 @@ export async function stopExecutionRun(args: Readonly<{
     : undefined;
   if (ctrl?.kind === 'backend') {
     endExecutionRunHomeDeliveryWait(ctrl);
+    ctrl.boundedInput?.attachment?.endHomeAdmissionWait?.();
   }
   const waitingForHost = args.runs.get(args.runId)?.status === 'running'
     && ctrl?.kind === 'backend' && ctrl.hostWorkPending && !ctrl.turnInFlight && ctrl.lastInputTurn !== undefined;

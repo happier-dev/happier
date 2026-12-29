@@ -1597,9 +1597,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     }
     return Object.freeze({
       awaitInputAdmission: (localId: string) => consumer.awaitAcceptedUserAnchor(localId),
-      ...(bounded ? { drain: async () => await consumer.drain().catch(() => {
-        logger.warn('[EXECUTION RUN] Waiting messages could not be read', { runId });
-      }) } : {}),
+      ...(bounded ? {
+        drain: async () => await consumer.drain().catch(() => {
+          logger.warn('[EXECUTION RUN] Waiting messages could not be read', { runId });
+        }),
+        endHomeAdmissionWait: consumer.endHomeAdmissionWait,
+      } : {}),
       release: async () => {
         runInput.dispose();
         await consumer.dispose();

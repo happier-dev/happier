@@ -1,4 +1,5 @@
 import { Socket } from 'socket.io-client';
+import { SESSION_PENDING_EXECUTION_RUN_ACCEPTED_EVENT_V2 } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
 import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SESSION_MESSAGE_REPLY_RELEASE_SOURCE_TURN_EVENT_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
@@ -857,36 +858,43 @@ it.each(['daemon end', 'Stop', 'Stop after an answered message', 'Stop during th
         verifiedRunPendingSender: 'authenticatedAccount',
         observeTranscriptObservation: row => transcript.push(row), run: async fixture => {
         const native = createNativeSessionBoundary();
+        const { bridge } = admittedRunActions(fixture);
         fixture.nativeOpen.mockImplementation(native.open);
         const homeAnswers = Promise.withResolvers<void>();
         let homeIsSilent = false;
+        let holdFollowUpAcceptance = false;
         const unanswered: string[] = [];
         // The connection stays open and nothing is refused; Home only stops answering.
         const send = Socket.prototype.emitWithAck;
         const wire = vi.spyOn(Socket.prototype, 'emitWithAck').mockImplementation(async function (this: Socket, event, ...args) {
-            if (homeIsSilent) { unanswered.push(event); await homeAnswers.promise; }
+            if (homeIsSilent || (holdFollowUpAcceptance && event === SESSION_PENDING_EXECUTION_RUN_ACCEPTED_EVENT_V2)) {
+                unanswered.push(event);
+                await homeAnswers.promise;
+            }
             return await send.call(this, event, ...args);
         });
-        const { bridge } = admittedRunActions(fixture);
         const { runId } = await fixture.start({ instructions: 'Begin.', intent: 'delegate', permissionMode: 'read_only',
             retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'streaming' });
         try {
             await vi.waitFor(() => expect(native.inputs).toHaveLength(1), { timeout: 30_000 });
             const incomplete = end === 'Stop during the next answer';
             if (end === 'Stop after an answered message' || incomplete) {
-                // This answer also belongs to a sender, so its own row and the end of the turn are stored too.
+                // Keep Home's acknowledgement pending after the Agent takes the follow-up.
+                holdFollowUpAcceptance = true;
                 await enqueuePersonMessage(fixture, runId, 'one more thing');
                 native.complete(JSON.stringify({ summary: 'First answer.', deliverables: [] }));
                 await vi.waitFor(() => expect(native.inputs).toHaveLength(2), { timeout: 30_000 });
                 await vi.waitFor(() => expect(bridge.getPublic(runId)?.inputTurns?.current?.state).toBe('active'));
+                await vi.waitFor(() => expect(unanswered).toContain(SESSION_PENDING_EXECUTION_RUN_ACCEPTED_EVENT_V2));
             }
             homeIsSilent = true;
             const answer = incomplete ? 'Half of the next answer.' : 'Finished while Home was silent.';
             if (incomplete) native.emit({ kind: 'message-delta', text: answer });
             else native.complete(JSON.stringify({ summary: answer, deliverables: [] }));
-            if (!incomplete) {
+            if (holdFollowUpAcceptance && !incomplete) {
+                await vi.waitFor(() => expect(bridge.getPublic(runId)?.inputTurns?.last?.state).toBe('completed'));
+            } else if (!incomplete) {
                 await vi.waitFor(() => expect(unanswered).not.toEqual([]), { timeout: 15_000 });
-                await new Promise(resolve => { setTimeout(resolve, 1_000); });
             }
             expect(bridge.getPublic(runId)?.status).toBe('running');
 
@@ -902,13 +910,14 @@ it.each(['daemon end', 'Stop', 'Stop after an answered message', 'Stop during th
             });
 
             homeIsSilent = false;
+            holdFollowUpAcceptance = false;
             homeAnswers.resolve();
             await vi.waitFor(() => expect(transcript.filter(row => JSON.stringify(row).includes('tool-result'))).toHaveLength(1), { timeout: 15_000 });
             if (!incomplete) {
                 await vi.waitFor(() => expect(JSON.stringify(transcript)).toContain(answer), { timeout: 15_000 });
                 expect(JSON.stringify(transcript)).not.toContain('Cancelled');
             }
-        } finally { homeIsSilent = false; homeAnswers.resolve(); wire.mockRestore(); }
+        } finally { homeIsSilent = false; holdFollowUpAcceptance = false; homeAnswers.resolve(); wire.mockRestore(); }
     } });
 });
 
