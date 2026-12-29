@@ -112,6 +112,16 @@ describe('SessionRightPanelGitCommitTabContent', () => {
         expect(screen.getTextContent()).toContain('a.ts');
     });
 
+    it('opens Review on the scope the button stands beside', async () => {
+        seedTurn(['src/a.ts']);
+        const { screen, scope, input } = await mount();
+        await screen.pressByTestIdAsync('session-rightpanel-git-open-review');
+        expect(input.onOpenReviewAllChanges).toHaveBeenLastCalledWith({ kind: 'workingTree' });
+        await scope('turn');
+        await screen.pressByTestIdAsync('session-rightpanel-git-open-review');
+        expect(input.onOpenReviewAllChanges).toHaveBeenLastCalledWith({ kind: 'turnCheckpoint', turnId: 'turn_1' });
+    });
+
     it('falls back to repository view when no provider changes can be displayed in a scoped view', async () => {
         seedTurn([]);
         const { tab, scope } = await mount();

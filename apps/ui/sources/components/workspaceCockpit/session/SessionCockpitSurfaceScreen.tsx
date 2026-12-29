@@ -58,6 +58,7 @@ import {
     createSessionCommitDetailsTab,
     createSessionScmReviewDetailsTab,
     createSessionScmStashDetailsTab,
+    type SessionScmReviewComparison,
 } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
 import { SessionTranscriptNavigationPane } from '@/components/sessions/panes/SessionTranscriptNavigationPane';
 import { SessionBrowseFilesSurface } from '@/components/sessions/panes/surfaces/SessionBrowseFilesSurface';
@@ -686,7 +687,8 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
                 return;
             }
 
-            pane.openDetailsTab(createSessionScmReviewDetailsTab(), options);
+            const { kind: _kind, ...reviewTarget } = target;
+            pane.openDetailsTab(createSessionScmReviewDetailsTab(reviewTarget), options);
         });
     }, [openWorkspaceFile, pane, props.surface, sessionAddress]);
 
@@ -705,8 +707,8 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
         openDetailsRoute({ kind: 'commit', sha: normalizedSha });
     }, [openDetailsRoute]);
 
-    const openReviewAllChanges = React.useCallback(() => {
-        openDetailsRoute({ kind: 'scmReview' }, { intent: 'pinned' });
+    const openReviewAllChanges = React.useCallback((comparison: SessionScmReviewComparison | null) => {
+        openDetailsRoute({ kind: 'scmReview', ...(comparison ? { comparison } : {}) }, { intent: 'pinned' });
     }, [openDetailsRoute]);
 
     const openStashDetails = React.useCallback(() => {

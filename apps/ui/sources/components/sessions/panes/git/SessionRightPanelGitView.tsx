@@ -77,6 +77,7 @@ import type { SourceControlRemoteAction } from '@/components/workspaces/scm/Sour
 import {
     createSessionScmReviewDetailsTab,
     createSessionScmStashDetailsTab,
+    type SessionScmReviewComparison,
 } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
 import { sessionScmRepositoryInit } from '@/sync/ops/sessions';
 import { useOpenResource } from '@/utils/url/openResource';
@@ -105,7 +106,7 @@ export type SessionRightPanelGitViewProps = Readonly<{
     onOpenFile?: OpenGitChangedFile;
     onOpenFilePinned?: OpenGitChangedFile;
     onOpenCommit?: (sha: string) => void;
-    onOpenReviewAllChanges?: () => void;
+    onOpenReviewAllChanges?: (comparison: SessionScmReviewComparison | null) => void;
     onOpenStashDetails?: () => void;
 }>;
 
@@ -368,8 +369,8 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
 
     const onOpenFilesSidebar = fileNavigation.openFiles;
 
-    const defaultOpenReviewAllChanges = React.useCallback(() => {
-        pane.openDetailsTab(createSessionScmReviewDetailsTab(), { intent: 'pinned' });
+    const defaultOpenReviewAllChanges = React.useCallback((comparison: SessionScmReviewComparison | null) => {
+        pane.openDetailsTab(createSessionScmReviewDetailsTab(comparison ? { comparison } : {}), { intent: 'pinned' });
     }, [pane.openDetailsTab]);
 
     const defaultOpenStashDetails = React.useCallback(() => {
@@ -381,8 +382,8 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
     const onOpenStashDetailsRef = React.useRef(onOpenStashDetailsSource);
     onOpenReviewAllChangesRef.current = onOpenReviewAllChangesSource;
     onOpenStashDetailsRef.current = onOpenStashDetailsSource;
-    const onOpenReviewAllChanges = React.useCallback(() => {
-        onOpenReviewAllChangesRef.current();
+    const onOpenReviewAllChanges = React.useCallback((comparison: SessionScmReviewComparison | null) => {
+        onOpenReviewAllChangesRef.current(comparison);
     }, []);
     const onOpenStashDetails = React.useCallback(() => {
         onOpenStashDetailsRef.current();
