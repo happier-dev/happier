@@ -2086,6 +2086,7 @@ export async function startDaemonSessionControlRuntime(
       : null;
   };
   const registerHotApplyRuntimeTarget = async (
+    registry: ConnectedServiceRuntimeRegistry,
     input: Readonly<{
       tracked: TrackedSession;
       groupApplicationTarget?: ConnectedServiceRuntimeTarget;
@@ -2102,29 +2103,8 @@ export async function startDaemonSessionControlRuntime(
     await commitConnectedServiceHotApplyRuntimeTarget({
       ...input,
       ...context,
-      registry: connectedServiceRuntimeRegistry,
-      afterRegister: (registration) => {
-        advanceProviderInputAdmissionsAfterHotApplyRegistration(registration);
-        params.getConnectedServiceRefreshCoordinator()?.registerSpawnTarget({
-          pid: input.tracked.pid,
-          agentId: context.agentId,
-          sessionId: input.tracked.happySessionId,
-          connectedServicesBindingsRaw:
-            input.acceptedConnectedServicesBindingsRaw,
-          materializationKey: context.materializationIdentity.id,
-          connectedServiceSelectionsEnv:
-            input.acceptedConnectedServiceSelectionsEnv,
-        });
-        params.getConnectedServiceQuotasCoordinator()?.registerSpawnTarget({
-          pid: input.tracked.pid,
-          agentId: context.agentId,
-          sessionId: input.tracked.happySessionId,
-          connectedServicesBindingsRaw:
-            input.acceptedConnectedServicesBindingsRaw,
-          connectedServiceSelectionsEnv:
-            input.acceptedConnectedServiceSelectionsEnv,
-        });
-      },
+      registry,
+      afterRegister: advanceProviderInputAdmissionsAfterHotApplyRegistration,
     });
   };
   // Reattached children are restored as ongoing runtime targets only when their materialized
@@ -7036,8 +7016,9 @@ export async function startDaemonSessionControlRuntime(
           const runtimeAuthApplyReason = normalizeRuntimeAuthApplyReason(
             builderInput.restartReason === 'credential_renewed' ? 'account_changed' : builderInput.restartReason,
           );
+          const runtimeRegistry = accountContext?.connectedServiceRuntimeRegistry ?? ownedConnectedServiceRuntimeRegistry;
           const hotApply = createSessionConnectedServiceAuthHotApply({
-            runtimeRegistry: connectedServiceRuntimeRegistry,
+            runtimeRegistry,
             validateGroupMutationCurrentness: (currentness) =>
               validateConnectedServiceGroupMutationCurrentness(currentness, builderInput.sessionId),
           });
@@ -7183,7 +7164,7 @@ export async function startDaemonSessionControlRuntime(
                 await holdInput?.();
                 return await hotApply(input);
               },
-              registerHotApplyTargets: registerHotApplyRuntimeTarget,
+              registerHotApplyTargets: (input) => registerHotApplyRuntimeTarget(runtimeRegistry, input),
               emitSessionEvent: async (sessionId, event, onAccountSwitchPublished) => {
                 if (
                   !shouldCommitAutomaticGroupApplySessionEvent(event, {
@@ -7238,7 +7219,7 @@ export async function startDaemonSessionControlRuntime(
                   : {}),
               },
               reason: 'automatic_runtime_failure',
-            }, accountContext ? accountContext.connectedServiceRuntimeRegistry : ownedConnectedServiceRuntimeRegistry);
+            }, runtimeRegistry);
           return result;
         });
       });
@@ -17265,6 +17246,7 @@ export async function startDaemonSessionControlRuntime(
               ? accountContext.readAccountSettingsSnapshot().settings
               : (getActiveAccountSettingsSnapshot()?.settings ?? null);
           return await withSessionAccountHome(accountContext, async () => {
+            const runtimeRegistry = accountContext?.connectedServiceRuntimeRegistry ?? ownedConnectedServiceRuntimeRegistry;
             const interruptedOriginId =
               Array.from(params.trackedSessionsByKey.values())
                 .find((tracked) => tracked.happySessionId === input.sessionId)
@@ -17543,14 +17525,14 @@ export async function startDaemonSessionControlRuntime(
                 createSelectionPostSwitchRecoveryHandler(),
               verifyProviderAccountAdoption: verifySessionConnectedServiceAccountAdoption,
               hotApply: createSessionConnectedServiceAuthHotApply({
-                runtimeRegistry: connectedServiceRuntimeRegistry,
+                runtimeRegistry,
                 validateGroupMutationCurrentness: (currentness) =>
                   validateConnectedServiceGroupMutationCurrentness(
                     currentness,
                     input.sessionId,
                   ),
               }),
-              registerHotApplyTargets: registerHotApplyRuntimeTarget,
+              registerHotApplyTargets: (input) => registerHotApplyRuntimeTarget(runtimeRegistry, input),
               emitSessionEvent: async (sessionId, event) => {
                 await commitConnectedServiceAccountSwitchSessionEventWithNotification(
                   {
