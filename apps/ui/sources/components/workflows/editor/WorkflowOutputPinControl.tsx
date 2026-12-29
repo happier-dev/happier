@@ -69,7 +69,7 @@ export function WorkflowOutputPinControl(
   };
   const commands = useCurrentUiContextLocalCommands(
     available ? [{ key, title: label, invoke: updatePin }] : [],
-    { presentFailure: true, contextKey: JSON.stringify([props.scope.serverId, props.scope.accountId, props.workflowId, props.occurrencePath, props.runId, props.invocationId]) },
+    { foregroundOverlay: true, presentFailure: true, contextKey: JSON.stringify([props.scope.serverId, props.scope.accountId, props.workflowId, props.occurrencePath, props.runId, props.invocationId]) },
   );
   if (!available) return null;
   const button = (
