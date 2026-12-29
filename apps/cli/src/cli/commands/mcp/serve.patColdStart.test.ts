@@ -271,6 +271,8 @@ describe('PAT stdio mcp serve cold-start & SDK reuse contracts (P2b)', () => {
         fetchServerFeaturesSnapshot: async () => ({
           status: 'ready', provenance: 'public', features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }),
         }),
+        bootstrapAccountSettingsContext: async () => { throw new Error('An API token must not read Account settings'); },
+        ensureMachineIdForCredentials: async () => { throw new Error('An API token must not name a computer'); },
         connectMcpStdio: async (factory) => {
           const server = await factory({ era: 'legacy' });
           connectedServer.current = server as { close?: () => Promise<void> };
@@ -278,7 +280,7 @@ describe('PAT stdio mcp serve cold-start & SDK reuse contracts (P2b)', () => {
         },
       });
       await client.connect(clientTransport);
-      const call = async (name: string, args: object) => {
+      const call = async (name: string, args: Record<string, unknown>) => {
         const result = CallToolResultSchema.parse(await client.callTool({ name, arguments: args }));
         const content = result.content.find(item => item.type === 'text');
         return content?.type === 'text' ? JSON.parse(content.text) : null;
