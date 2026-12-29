@@ -82,7 +82,7 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('prepared reques
             if (!runtime.ok || !runtime.contextCapture) throw new Error('Managed Chromium is required');
             const broker = createBrowserDaemonControlBroker();
             broker.registerAdapter(runtime.adapter);
-            const control = createBrowserDaemonControlRoutes({ broker, ...runtime });
+            const control = createBrowserDaemonControlRoutes({ broker, requestRules: runtime.requestRules });
             const execute = createBrowserDaemonRuntimeActionExecutor({
                 control, featureGate: { isEnabled: () => true, refresh: async () => {} },
             });
@@ -151,7 +151,7 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('prepared reques
                 input: { browserSessionId } })).toMatchObject({ unanswered: expect.arrayContaining([{ serviceId: 'outside', method: 'GET', address: address + '/missing' }]),
                     services: expect.arrayContaining([expect.objectContaining({ serviceId: 'outside', answeredCount: expect.any(Number) })]) });
             const popup = await vi.waitFor(() => {
-                const views = control.listViews(browserSessionId, { surface: 'cli' });
+                const views = control.listViews(browserSessionId);
                 const popup = views.find(view => view.viewId !== viewId);
                 expect(popup).toBeDefined();
                 return capture.resolvePageHandle({ browserSessionId, viewId: popup!.viewId })!;
