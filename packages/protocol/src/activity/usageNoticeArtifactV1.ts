@@ -86,6 +86,7 @@ const ManagedComputerNoticeSourceV1Schema = lazyZodSchema(() => {
   const managedMachine = z.strictObject({ kind: z.literal('managed_machine'), id });
   const computer = z.union([machine, managedMachine]);
   return z.discriminatedUnion('cause', [
+    z.strictObject({ ...identity, cause: z.literal('automatic_repair_completed'), target: machine }),
     z.strictObject({ ...identity, cause: z.literal('missed_restart'), target: machine }),
     z.strictObject({ ...identity, cause: z.literal('repeated_restarts'), target: machine }),
     z.strictObject({ ...identity, cause: z.literal('spending_limit'), target: z.discriminatedUnion('period', [

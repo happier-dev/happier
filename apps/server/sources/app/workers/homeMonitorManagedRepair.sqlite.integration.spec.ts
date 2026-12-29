@@ -208,7 +208,40 @@ it.each(['https://home.example.test', 'https://api.happier.dev', 'https://api-al
     expect(await readManagedRepairReturn(source)).toBeNull();
     await observe(startAt + 120_000);
     expect(commands()).toEqual(['status', 'restart']);
-    expect(await db.artifact.count({ where: { accountId: source.accountId } })).toBe(0);
+    expect(await db.artifact.count({ where: { accountId: source.accountId } })).toBe(1);
+});
+
+it('tells the account once when the live automatic restart receipt settles', async () => {
+    // LIVE-12D A6: a successful automatic service restart inside a one-time window.
+    const dueAt = 1798563883646;
+    vi.useFakeTimers({ toFake: ['Date'], now: dueAt - 600_000 });
+    const source = await installRepair(await newAccount());
+    const { setupId } = await db.machineRepairCredential.findUniqueOrThrow({ where: { machineId: source.machineId }, select: { setupId: true } });
+    const maintenancePolicyV1 = { window: { v: 1, schedule: { kind: 'once', date: '2026-12-29',
+        startTime: '17:53', endTime: '18:20', timeZone: 'Europe/Amsterdam' } },
+        grants: { reboot: 'ask', osUpdates: 'ask', happierUpdates: 'ask', serviceRestart: 'automatic' } };
+    await db.machine.update({ where: { id: source.machineId }, data: { maintenancePolicyV1, repairServiceOccurrence: '2026-12-29' } });
+    await db.simpleCache.create({ data: {
+        key: `machine-automatic-restart:${source.accountId}:${source.machineId}`,
+        value: JSON.stringify({ accountId: source.accountId, machineId: source.machineId, installationId: source.installationId,
+            operationId: randomUUID(), bootedAt: initialBoot, dueAt, repair: { kind: 'service', setupId, restartOutcome: 'service_active' } }),
+    } });
+    vi.setSystemTime(new Date('2026-12-29T16:55:32Z'));
+    await ready(source, initialBoot);
+    await ready(source, initialBoot);
+    expect(await readManagedRepairReturn(source)).toBeNull();
+    const artifacts = await db.artifact.findMany({ where: { accountId: source.accountId } });
+    expect(artifacts.map(artifact => {
+        const header = openArtifactStoredContentBytes({ accountId: source.accountId, artifactId: artifact.id,
+            field: 'header', mode: 'plain', content: artifact.header, dataEncryptionKey: artifact.dataEncryptionKey })!;
+        return AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(header));
+    })).toMatchObject([
+        { type: 'update', source: { kind: 'host', topic: 'managed_computer', cause: 'automatic_repair_completed',
+            target: { kind: 'machine', id: source.machineId } } },
+    ]);
+    expect(await db.machine.findUniqueOrThrow({ where: { id: source.machineId } })).toMatchObject({
+        maintenancePolicyV1, repairServiceOccurrence: '2026-12-29',
+    });
 });
 
 it.each([{ status: 40, after: ['status', 'restart', 'reboot'] }, { status: 255, after: ['status', 'restart'] }])(

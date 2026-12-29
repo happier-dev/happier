@@ -134,6 +134,12 @@ async function settleMissedRestartInTx(tx: Tx, receipt: AutomaticRestartReceipt,
     if (changed || markMachine) await markRestartMachineChangedInTx(tx, receipt);
 }
 
+async function tellAccountAboutAutomaticRepairReturnInTx(tx: Tx, receipt: AutomaticRestartReceipt) {
+    if (!receipt.repair || receipt.repair.explicit) return;
+    await writeManagedComputerNoticeInTx(tx, receipt.accountId, { kind: 'host', topic: 'managed_computer',
+        cause: 'automatic_repair_completed', target: { kind: 'machine', id: receipt.machineId } });
+}
+
 async function markRestartMachineChangedInTx(tx: Tx, source: ManagedRepairInstallation) {
     await markAccountChanged(tx, { accountId: source.accountId, kind: 'machine', entityId: source.machineId });
 }
@@ -256,6 +262,7 @@ export async function reportAutomaticMachineRestart(source: ManagedRepairInstall
                     await settleMissedRestartInTx(tx, pending, clearedMiss || repair !== undefined);
                     return true;
                 }
+                await tellAccountAboutAutomaticRepairReturnInTx(tx, pending);
                 returnedRepair = repair !== undefined;
             }
         }
@@ -332,8 +339,10 @@ export async function recordManagedServiceRestartOutcome(receipt: AutomaticResta
         if (!await currentInstallationInTx(tx, receipt)) return;
         const pending = await readPendingInTx(tx, receipt);
         if (pending?.operationId !== receipt.operationId || pending.repair?.kind !== 'service' || pending.dueAt <= atMs) return;
-        if (pending.repair.readyWhileRunning || !result || missedBeforeDelivery(result)) {
+        const sent = result !== null && !missedBeforeDelivery(result);
+        if (pending.repair.readyWhileRunning || !sent) {
             await deleteReceiptInTx(tx, pending);
+            if (sent) await tellAccountAboutAutomaticRepairReturnInTx(tx, pending);
             await markRestartMachineChangedInTx(tx, pending);
             return;
         }
@@ -349,8 +358,10 @@ export async function recordManagedRepairRebootOutcome(receipt: AutomaticRestart
         if (!await currentInstallationInTx(tx, receipt)) return;
         const pending = await readPendingInTx(tx, receipt);
         if (pending?.operationId !== receipt.operationId || pending.repair?.kind !== 'reboot') return;
-        if (pending.repair.readyWhileRunning || !result || missedBeforeDelivery(result)) {
+        const sent = result !== null && !missedBeforeDelivery(result);
+        if (pending.repair.readyWhileRunning || !sent) {
             await deleteReceiptInTx(tx, pending);
+            if (sent) await tellAccountAboutAutomaticRepairReturnInTx(tx, pending);
             await markRestartMachineChangedInTx(tx, pending);
             return;
         }

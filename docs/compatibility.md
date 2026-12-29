@@ -18,6 +18,11 @@ when expiry changes an automatic grant to ask. Older stored notice readers
 ignore the field. The current App uses the plain missed-restart wording when
 the field is absent, including for previously stored notices.
 
+An authenticated return after automatic SSH repair can produce a managed
+computer Inbox notice with cause `automatic_repair_completed`. Readers that
+predate this cause skip that item. Existing notice causes and repair receipts
+keep their formats.
+
 ## Keep ready starts from Pool Save (unreleased 0.3)
 
 The App can send an optional `keepReady` flag on the existing managed preset

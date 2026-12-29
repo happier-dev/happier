@@ -694,6 +694,18 @@ describe('one Inbox row projection', () => {
         });
     });
 
+    it('shows an automatic repair return in Updates and links to the sending Home', () => {
+        const title = 'A computer came back after automatic repair';
+        const artifact = createAccountNoticeArtifactFixture({ sourceServerId: 'sending-home', header: {
+            title, type: 'update', body: undefined, page: undefined, source: {
+                kind: 'host', topic: 'managed_computer', cause: 'automatic_repair_completed', target: { kind: 'machine', id: 'computer' },
+            },
+        } });
+        const [row] = buildInboxItems({ ...emptyInput, accountServerId: 'focused-home',
+            notices: [{ artifact, header: artifact.header }] });
+        expect(row).toMatchObject({ title, pageRoute: '/machines/computer?serverId=sending-home' });
+    });
+
     it('uses the named computer and its Home for repeated restart notices', () => {
         const artifact = createAccountNoticeArtifactFixture({ sourceServerId: 'sending-home', header: {
             title: 'Stored title', page: undefined, source: {
