@@ -48,8 +48,7 @@ const readSelectionMock = vi.hoisted(() => vi.fn(async () => ({
 })));
 const readCredentialMock = vi.hoisted(() => vi.fn(async (): Promise<CliAccountServiceRestrictedCredential | null> =>
   ({ token: 'account-service-token' })));
-const replaceCredentialMock = vi.hoisted(() => vi.fn(async () => {}));
-const rejectCredentialMock = vi.hoisted(() => vi.fn(async () => {}));
+const settleCredentialRefreshMock = vi.hoisted(() => vi.fn(async () => true));
 
 const descriptor = {
   v: 1 as const,
@@ -98,8 +97,7 @@ vi.mock('./cliAccountServiceSession', () => ({
   createCliAccountServiceSessionOwner: () => sessionFixture.reopened ?? ({
     readSelection: readSelectionMock,
     readCredential: readCredentialMock,
-    replaceCredential: replaceCredentialMock,
-    rejectCredential: rejectCredentialMock,
+    settleCredentialRefresh: settleCredentialRefreshMock,
   }),
 }));
 
@@ -412,7 +410,8 @@ describe('linkCliHomeToAccountService production adapter', () => {
     await expect(linkCliHomeToAccountService({ homeServerIdentityId: descriptor.homeServerIdentityId, relink: false }))
       .resolves.toEqual({ kind: 'linked', homeServerIdentityId: descriptor.homeServerIdentityId });
     expect(seen).toContain('https://accounts.example.test/v1/auth/refresh-credential');
-    expect(replaceCredentialMock).toHaveBeenCalledWith({
+    expect(settleCredentialRefreshMock).toHaveBeenCalledWith({
+      previous: { token: oldToken, refreshCredential: 'old-refresh-credential' },
       service: expect.objectContaining({ serverIdentityId: 'srv_account_service' }),
       credential: { token: newToken, refreshCredential: 'new-refresh-credential' },
     });
@@ -438,7 +437,7 @@ describe('linkCliHomeToAccountService production adapter', () => {
     await expect(linkCliHomeToAccountService({ homeServerIdentityId: descriptor.homeServerIdentityId, relink: false }))
       .resolves.toEqual({ kind: 'failed' });
     expect(requests).not.toHaveBeenCalled();
-    expect(rejectCredentialMock).not.toHaveBeenCalled();
+    expect(settleCredentialRefreshMock).not.toHaveBeenCalled();
   });
 
   it('seals the Home name for the Account census before publishing its Directory row', async () => {

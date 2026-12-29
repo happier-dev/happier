@@ -679,12 +679,14 @@ export async function runCliAccountServiceSetupEntry(
     if (renewal.kind === 'cancelled') return { kind: 'cancelled' };
     if (renewal.kind === 'unavailable') return { kind: 'account_service_unavailable' };
     if (renewal.kind === 'rejected') {
-      await session.rejectCredential(service);
+      if (!await session.settleCredentialRefresh({ service, previous: storedCredential, credential: null })) {
+        return { kind: 'cancelled' };
+      }
     } else {
       const renewedCredential = renewal.credential;
-      if (renewedCredential !== storedCredential) {
-        await session.replaceCredential({ service, credential: renewedCredential });
-      }
+      if (renewedCredential !== storedCredential && !await session.settleCredentialRefresh({
+        service, previous: storedCredential, credential: renewedCredential,
+      })) return { kind: 'cancelled' };
       const validation = await validateStoredAccountServiceCredential({
         service,
         requestOrigin,
@@ -699,7 +701,9 @@ export async function runCliAccountServiceSetupEntry(
           credential: renewedCredential,
         };
       } else if (validation.kind === 'rejected') {
-        await session.rejectCredential(service);
+        if (!await session.settleCredentialRefresh({ service, previous: renewedCredential, credential: null })) {
+          return { kind: 'cancelled' };
+        }
       } else {
         return { kind: validation.kind };
       }

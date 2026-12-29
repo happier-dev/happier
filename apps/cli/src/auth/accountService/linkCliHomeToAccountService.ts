@@ -175,11 +175,14 @@ export async function linkCliHomeToAccountService(input: Readonly<{
     return { kind: 'unavailable', reason: 'account_service_credentials_unavailable', selectedEndpoint: selection.endpoint };
   }
   if (renewal.kind === 'rejected') {
-    await session.rejectCredential(selection);
+    await session.settleCredentialRefresh({ service: selection, previous: accountServiceCredential, credential: null });
     return { kind: 'unavailable', reason: 'account_service_credentials_unavailable', selectedEndpoint: selection.endpoint };
   }
   if (renewal.credential !== accountServiceCredential) {
-    await session.replaceCredential({ service: selection, credential: renewal.credential });
+    const saved = await session.settleCredentialRefresh({
+      service: selection, previous: accountServiceCredential, credential: renewal.credential,
+    });
+    if (!saved) return { kind: 'unavailable', reason: 'account_service_credentials_unavailable', selectedEndpoint: selection.endpoint };
     accountServiceCredential = renewal.credential;
   }
 

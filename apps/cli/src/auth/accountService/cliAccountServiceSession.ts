@@ -1,5 +1,6 @@
 import { lstat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import tweetnacl from 'tweetnacl';
 
 import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
@@ -81,6 +82,11 @@ export type CliAccountServiceSessionOwner = Readonly<{
     credential: CliAccountServiceRestrictedCredential;
   }>): Promise<void>;
   rejectCredential(service: CliAccountServiceSelectionAuthority): Promise<void>;
+  settleCredentialRefresh(input: Readonly<{
+    service: CliAccountServiceSelectionAuthority;
+    previous: CliAccountServiceRestrictedCredential;
+    credential: CliAccountServiceRestrictedCredential | null;
+  }>): Promise<boolean>;
   authenticate(input: Readonly<{
     service: CliAccountServiceSelection;
     timeoutMs: number;
@@ -580,6 +586,19 @@ export function createCliAccountServiceSessionOwner(input: Readonly<{
         const record = requireSelectedService(await readStoredRecord(), service);
         cancelPending({ kind: 'cancelled' });
         await writeStoredRecord({ ...record, restrictedCredential: null });
+      });
+    },
+
+    async settleCredentialRefresh({ service: serviceInput, previous, credential: credentialInput }) {
+      const service = requireSelectionAuthority(serviceInput);
+      const credential = credentialInput === null ? null : requireCredential(credentialInput);
+      return await serialize(async () => {
+        const record = await readStoredRecord();
+        if (!record || !selectionsHaveSameCredentialAuthority(record.selectedService, service)
+          || !isDeepStrictEqual(record.restrictedCredential, previous)) return false;
+        // A refresh belongs to the saved sign-in that started it, independently of any new authentication.
+        await writeStoredRecord({ ...record, restrictedCredential: credential });
+        return true;
       });
     },
 
