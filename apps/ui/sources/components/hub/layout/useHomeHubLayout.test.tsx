@@ -105,6 +105,34 @@ describe('Home widget words', () => {
 });
 
 describe('Home layout write feedback without Sections', () => {
+    it('offers the Account layout retry after a setup dismissal fails', async () => {
+        const artifact = createHomeHubArtifactHttpBoundary('account-a');
+        artifact.seed(getHomeHubDefaultLayoutV1());
+        let refuseWrite = true;
+        restoreActionLoader = await installRealActionExecutorModuleLoader();
+        connection = await restoreServerAccountForTest({
+            serverUrl: 'https://home-setup-dismissal-retry.test', accountId: 'account-a',
+            request: async (url, init) => {
+                if (refuseWrite && init?.method === 'POST' && new URL(String(url)).pathname.startsWith('/v1/artifacts')) {
+                    return Response.json({ error: 'forbidden' }, { status: 403 });
+                }
+                return artifact.request(url, init);
+            },
+        });
+        const scope = { serverId: connection.home.id, accountId: 'account-a' };
+        storage.setState({ isDataReady: true, profileScope: scope, settingsScope: scope });
+        const hook = await renderHook(useHomeSetupDismissals, { wrapper: AccountShell });
+        await vi.waitFor(() => expect(hook.getCurrent().hasSnapshot).toBe(true));
+        await act(async () => { await hook.getCurrent().dismiss('askHappier'); });
+
+        expect(artifact.layout().hidden).not.toContain('setup:askHappier');
+        const notice = readPresentationNotices().find(entry => entry.key.startsWith('home-layout-write:'));
+        expect(notice?.undo).toBeDefined();
+        refuseWrite = false;
+        await act(async () => { notice!.undo!.run(); });
+        await vi.waitFor(() => expect(artifact.layout().hidden).toContain('setup:askHappier'));
+    });
+
     it('keeps saved Get set up dismissals stable without a render-time JSON round trip', async () => {
         const artifact = createHomeHubArtifactHttpBoundary('account-a');
         artifact.seed({ ...getHomeHubDefaultLayoutV1(), hidden: ['setup:addPhone'] });
