@@ -406,6 +406,8 @@ import { AGENT_CATALOG_ACTION_SPECS, AGENT_INVENTORY_ACTION_SPECS, ACP_BACKEND_A
 import { PROMPT_DOCUMENT_ACTION_SPECS, PROMPT_INVOCATION_ACTION_SPECS, PROMPT_LIBRARY_ACTION_SPECS } from './specs/prompts.js';
 import { REVIEW_ACTION_SPECS } from './specs/reviews.js';
 import { readReviewRunRequestV1 } from '../reviews/reviewRoundBindingV1.js';
+import { requiresReviewWorkflowCompositionV1 } from '../reviews/reviewStart.js';
+import { readRecord } from '../inputs/inputRecords.js';
 import { isAttachedExecutionRunStartV1, startsSessionRunOnPersonsAccountV1 } from '../execution/runs/runPrimitives.js';
 import type { MachineAccessClassV1 } from '../machines/machineAccessV1.js';
 import { PROJECT_CONTEXT_ACTION_SPECS } from './specs/projects.js';
@@ -2369,7 +2371,10 @@ export function bringsPersonSignInToFullMachineV1(request: FullMachineRequester)
   return isFullEncryptedGuestAttachedRunStartV1(request) || isPresentPersonOnFullMachine(request)
     && (request.credential === 'account' || request.credential === 'terminal')
     && ((request.actionId === SESSION_DELETE_ACTION_ID_V1 && isActionAboutSessionV1(request))
-      || (request.actionId === REVIEW_START_ACTION_ID_V1 && request.credential === 'account' && isActionAboutSessionV1(request))
+      || (request.actionId === REVIEW_START_ACTION_ID_V1
+        && request.credential === 'account'
+        && isActionAboutSessionV1(request)
+        && !requiresReviewWorkflowCompositionV1(readRecord(request.input)))
       || readReviewRunRequestV1(request.actionId, request.input)?.kind === 'follow_up'
       || (isBackgroundRunRequestV1(request.actionId)
         && (readReviewRunRequestV1(request.actionId, request.input) !== null
