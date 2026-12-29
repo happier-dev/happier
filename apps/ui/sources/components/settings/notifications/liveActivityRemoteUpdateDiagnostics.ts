@@ -89,7 +89,8 @@ function buildDirectApnsRow(
             diagnosticKeys,
         };
     }
-    if (diagnosticKeys.length > 0) {
+    if (diagnosticKeys.some(key => key === 'apns_team_id_missing'
+        || key === 'apns_key_id_missing' || key === 'apns_private_key_missing')) {
         return {
             id: 'direct_apns',
             titleKey: 'settingsNotifications.activitySurfaces.liveActivities.remoteUpdates.directApnsTitle',

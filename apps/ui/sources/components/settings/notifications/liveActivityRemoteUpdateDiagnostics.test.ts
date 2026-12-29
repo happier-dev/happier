@@ -100,6 +100,29 @@ describe('liveActivityRemoteUpdateDiagnostics', () => {
         });
     });
 
+    it.each(['apns_bundle_id_allowlist_missing', 'apns_private_key_must_be_p8_token_key'] as const)(
+        'describes %s separately from missing credentials',
+        diagnostic => {
+            const diagnostics = buildDiagnostics();
+            const rows = buildLiveActivityRemoteUpdateDiagnosticsRows({
+                preferredMode: 'direct_apns',
+                allowBackgroundWakeFallback: false,
+                deviceModeOverride: 'account',
+                diagnostics: {
+                    ...diagnostics,
+                    modes: { ...diagnostics.modes, direct_apns: {
+                        ...diagnostics.modes.direct_apns,
+                        configurationDiagnostics: [diagnostic],
+                    } },
+                },
+            });
+            expect(rows.find(row => row.id === 'direct_apns')).toMatchObject({
+                detailKey: 'settingsNotifications.activitySurfaces.liveActivities.remoteUpdates.details.unavailable',
+                diagnosticKeys: [diagnostic],
+            });
+        },
+    );
+
     it('summarizes missing direct APNs credentials from capability diagnostics', () => {
         const rows = buildLiveActivityRemoteUpdateDiagnosticsRows({
             preferredMode: 'direct_apns',
