@@ -15,6 +15,12 @@ type AutomationAccountTarget = Readonly<{
   scope: Readonly<{ kind: 'account' }>;
 }>;
 
+type DiscussionAccountTarget = Readonly<{
+  kind: 'host';
+  eventId: '@happier/session/discussion-invalidated';
+  scope: Readonly<{ kind: 'account' }>;
+}>;
+
 type RuntimeAccountTarget = Readonly<{
   kind: 'host';
   eventId: '@happier/runtime/turn-complete';
@@ -29,6 +35,10 @@ type _RuntimeSessionTargetIsAllowed = Assert<
 
 type _AutomationAccountTargetIsAllowed = Assert<
   IsAssignable<AutomationAccountTarget, EventSubscriptionTargetV1>
+>;
+
+type _DiscussionAccountTargetIsAllowed = Assert<
+  IsAssignable<DiscussionAccountTarget, EventSubscriptionTargetV1>
 >;
 
 type _RuntimeAccountTargetIsRejected = Assert<

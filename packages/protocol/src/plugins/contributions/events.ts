@@ -11,26 +11,13 @@ import {
   PluginJsonValueV2Schema,
   PluginLocalizedStringV2Schema,
 } from './publicTypes.js';
-import {
-  AutomationHostEventTargetV1Schema,
-  HOST_EVENT_IDS_V1,
-  RuntimeHostEventTargetV1Schema,
-} from '../events/hostReferencesV1.js';
+import { HOST_EVENT_IDS_V1, HostEventSubscriptionTargetV1Schema } from '../events/hostReferencesV1.js';
 
 const PluginContributionLocalIdZodSchema = asProtocolZod(PluginContributionLocalIdSchema);
 const PluginContributionReferenceV2ZodSchema = asProtocolZod(PluginContributionReferenceV2Schema);
 const RESERVED_HOST_EVENT_IDS_V1 = new Set<string>(HOST_EVENT_IDS_V1);
 
 const ReservedRuntimeEventIdSchema = lazyZodSchema(() => PluginContributionLocalIdZodSchema.check(zMini.refine((id) => !RESERVED_HOST_EVENT_IDS_V1.has(`@happier/runtime/${id}`), 'Plugin events cannot use canonical agent runtime event ids')));
-
-const HostEventSubscriptionTargetV1Schema = lazyZodSchema(() => z.union([
-  zMini.extend(RuntimeHostEventTargetV1Schema, {
-    kind: z.literal('host'),
-  }),
-  zMini.extend(AutomationHostEventTargetV1Schema, {
-    kind: z.literal('host'),
-  }),
-]));
 
 export const EventSubscriptionTargetV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({
