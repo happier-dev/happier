@@ -92,7 +92,7 @@ const MOST_USED = Symbol('most-used');
 const state = { kind: 'all', source: null, q: '', active: -1, limit: 0, verifiedOnly: false };
 const matchesVerification = (it) => !state.verifiedOnly || Boolean(verifiedLabel(it));
 const storeData = createStoreData();
-const pageCache = new Map(), opened = new Map(), searchRows = new Map();
+const pageCache = new Map(), opened = new Map(), searchResults = new Map();
 const prepareRow = (it) => ({ ...it,
   _t: norm(it.title), _p: norm(it.publisher?.name), _c: norm(`${it.category} ${KIND[it.kind].one} ${KIND[it.kind].label}`),
   _d: norm(it.description), _i: norm(it.itemId) });
@@ -178,11 +178,12 @@ async function loadMore(kind, source) {
    so a search across everything never pulls the Pets or Themes index (~800 KB and ~170 KB gzip). ── */
 const OWN_TAB = 2000;
 const searchedInAll = (kind) => countOf(kind) && countOf(kind) <= OWN_TAB;
+const searchKinds = (kind) => kind === 'all' ? KINDS.map(k => k.id).filter(searchedInAll) : [kind];
 async function loadSearch(kind) {
-  const ids = kind === 'all' ? KINDS.map(k => k.id).filter(searchedInAll) : [kind];
-  await Promise.all(ids.map(async id => {
-    if (!countOf(id) || searchRows.has(id)) return;
-    searchRows.set(id, (await storeData.search(id)).items.map(prepareRow));
+  await Promise.all(searchKinds(kind).map(async id => {
+    if (!countOf(id) || searchResults.has(id)) return;
+    const result = await storeData.search(id);
+    searchResults.set(id, { ...result, items: result.items.map(prepareRow) });
   }));
 }
 
@@ -192,9 +193,7 @@ function search(q, kind) {
     new RegExp('(^|[^a-z0-9])' + t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))]);
   if (!toks.length) return [];
   const out = [];
-  const rows = kind === 'all'
-    ? KINDS.filter(k => searchedInAll(k.id)).flatMap(k => searchRows.get(k.id) || previewOf(k.id))
-    : searchRows.get(kind) || previewOf(kind);
+  const rows = searchKinds(kind).flatMap(id => searchResults.get(id)?.items || previewOf(id));
   for (const it of rows) {
     if (!matchesVerification(it)) continue;
     let score = 0;
@@ -406,16 +405,17 @@ verifiedOnlyButton.addEventListener('click', () => {
 });
 let firstPaint = true;
 
-// An outage of the community index keeps what was loaded; the person sees it and can ask again.
-function communityOutageHTML() {
-  if (!DATA.communityUnavailable) return '';
+// An outage keeps what was loaded; the person sees it and can ask again.
+function communityOutageHTML(q) {
+  const searchUnavailable = q && searchKinds(state.kind).some(id => searchResults.get(id)?.communityUnavailable);
+  if (!DATA.communityUnavailable && !searchUnavailable) return '';
   const kept = DATA.sources[HAPPIER_COMMUNITY_SOURCE_ID] ? 'listings may be out of date' : 'listings are missing here';
   return `<p class="src" role="status">Happier Community can’t be reached right now, so its ${kept}. <button class="linkbtn" type="button" data-retry-community>Try again</button></p>`;
 }
 
 function render() {
   const q = state.q.trim();
-  view.innerHTML = communityOutageHTML() + (q ? resultsHTML(q, state.kind) : state.kind === 'all' ? discoverHTML() : kindHTML(state.kind));
+  view.innerHTML = communityOutageHTML(q) + (q ? resultsHTML(q, state.kind) : state.kind === 'all' ? discoverHTML() : kindHTML(state.kind));
   view.setAttribute('aria-busy', 'false');
   view.setAttribute('role', q ? 'listbox' : 'region');
   view.setAttribute('aria-label', q ? 'Results' : 'Store');
@@ -1028,7 +1028,7 @@ async function refreshCommunityBrowse(hash) {
   if (DATA && data.communityUnavailable) DATA = { ...DATA, communityUnavailable: true };
   else {
     applyStoreData(data);
-    searchRows.clear();
+    searchResults.clear();
     updateKindCounts();
   }
   input.placeholder = innerWidth < 560 ? `Search ${fmtN(DATA.total)} listings` : `Search ${fmtN(DATA.total)} apps, MCP servers, skills, agents…`;

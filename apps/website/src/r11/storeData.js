@@ -178,8 +178,9 @@ export function createStoreData(fetchFile = fetch, communityCatalogUrl = import.
         readCommunityCatalog(signal),
       ]);
       const matchingLive = liveItems.filter(item => item.kind === kind);
-      if (!matchingLive.length) return staticSearch;
-      return { ...staticSearch, items: [...matchingLive, ...staticSearch.items] };
+      const result = communityUnavailable ? { ...staticSearch, communityUnavailable } : staticSearch;
+      if (!matchingLive.length) return result;
+      return { ...result, items: [...matchingLive, ...result.items] };
     },
     payload: (slug, version, signal) => readCommunityPayload(slug, version, signal),
     async report(itemId, input) {

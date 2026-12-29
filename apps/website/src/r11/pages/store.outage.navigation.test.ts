@@ -27,7 +27,12 @@ it('keeps the loaded Community listings through an outage, says so and asks agai
         summary: { sourceId: HAPPIER_COMMUNITY_SOURCE_ID, kind: 'role', itemId, title, version: '2', publisher: { name: 'Ana' } },
     });
     let answer = () => Response.json({ v: 1, kind: 'happier-catalog', items: [listed('quick', 'Quick Review'), listed('long', 'Long Review')] });
+    let searchRequests = 0;
     vi.stubGlobal('fetch', async (url: string) => {
+        if (url === '/r11/data/store/search/role.json') {
+            searchRequests++;
+            return Response.json({ items: [] });
+        }
         if (url === '/r11/data/store/index.json') {
             return Response.json({ kinds: {}, items: [], total: 0, sources: {
                 'happier-catalog': { title: 'Happier catalog', format: 'happier-catalog', kinds: { role: { count: 0 } } },
@@ -67,4 +72,22 @@ it('keeps the loaded Community listings through an outage, says so and asks agai
     retry()!.click();
     await vi.waitFor(() => expect(titles()).toEqual(['Fresh Review']));
     expect(retry()).toBeNull();
+
+    answer = () => new Response('', { status: 503 });
+    const query = document.querySelector<HTMLInputElement>('#q')!;
+    query.value = 'Fresh';
+    query.dispatchEvent(new Event('input', { bubbles: true }));
+    await vi.waitFor(() => expect(searchRequests).toBe(1));
+    await vi.waitFor(() => {
+        expect(titles()).toEqual(['Fresh Review']);
+        expect(retry()).not.toBeNull();
+    });
+
+    answer = () => Response.json({ v: 1, kind: 'happier-catalog', items: [listed('freshest', 'Fresh Release')] });
+    retry()!.click();
+    await vi.waitFor(() => {
+        expect(searchRequests).toBe(1);
+        expect(titles()).toEqual(['Fresh Release']);
+        expect(retry()).toBeNull();
+    });
 });
