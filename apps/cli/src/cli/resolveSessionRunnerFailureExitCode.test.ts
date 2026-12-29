@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { SessionModelSelectionResolutionError } from '@happier-dev/protocol/providers/model-selection';
 
-import { reportSessionRunnerFailure } from './resolveSessionRunnerFailureExitCode';
+import { reportSessionRunnerFailure, resolveSessionRunnerFailureExitCode } from './resolveSessionRunnerFailureExitCode';
 import { readHostedSessionScope, runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { readSessionRunnerFailureCause } from '@/session/shared/spawnSessionContract';
 import { logger } from '@/ui/logger';
@@ -42,6 +42,12 @@ it('records code-only phase evidence for a refused continuation before exit 78',
     expect(JSON.stringify(log.mock.calls)).not.toMatch(/private-|PRIVATE_SENTINEL/);
   } finally { log.mockRestore(); fatal.mockRestore(); }
 });
+
+it.each(['AGENT_RESUME_PROVIDER_STATE_MISSING', 'codex_continuation_unreachable'])(
+  'ends supervision when the native conversation refused resume with %s', code => {
+    expect(resolveSessionRunnerFailureExitCode(new PluginError({ code, retryable: false }))).toBe(78);
+  },
+);
 
 it('preserves the typed model-selection refusal on hosted and process runner exits', () => {
   const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});

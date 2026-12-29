@@ -10,7 +10,7 @@ import { ACTIVITY_SESSION_SYSTEM_RECORD_KINDS, SESSION_SYSTEM_RECORD_ACTIVITY_NA
 import { createMuseCatalog, type MuseCatalog } from './catalog.js';
 import { MUSE_AGENT } from './definition.js';
 import { createMuseEventProjection, readMuseRecord } from './events.js';
-import { isMuseMspSteerTurnEnded, openMuseMsp, type MuseMsp } from './msp.js';
+import { isMuseMspSessionNotFound, isMuseMspSteerTurnEnded, openMuseMsp, readMuseMspErrorKind, type MuseMsp } from './msp.js';
 import { createMuseInteractions } from './interactions.js';
 import { createMuseManagedHooks } from './managedHooks.js';
 import { museNativeSkillCatalogItem, readMuseNativeSkills, resolveMuseTurnInput } from './inputs.js';
@@ -686,6 +686,13 @@ async function openMuseConversation<SessionId extends string | undefined>(
     try { await msp.dispose(); }
     finally { await inputBinding?.dispose(); await modelsBinding?.dispose(); projection.dispose(); }
     const rejection = readJsonRpcApplicationRejection(error);
+    if (rejection?.method === 'session/resume' && isMuseMspSessionNotFound(readMuseMspErrorKind(error))) {
+      const code = 'AGENT_RESUME_PROVIDER_STATE_MISSING';
+      throw new PluginError({ code, retryable: false, message: 'Muse no longer has this conversation.',
+        details: { failureCause: { code, phase: 'thread_open', failureReason: 'unclassified_provider_error',
+          providerErrorCode: rejection.providerErrorCode, retryable: false } },
+      });
+    }
     // Muse MSP's sessionInUse means an existing writer owns this native Session.
     if (rejection?.method === 'session/resume' && rejection.providerErrorCode === -32021) {
       const code = 'agent_resume_session_in_use';

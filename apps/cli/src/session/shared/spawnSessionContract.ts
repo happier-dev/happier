@@ -22,6 +22,7 @@ import type { RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWor
 import type { AdmittedRequesterSessionBootstrap, RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 
 import type { RequesterSessionCustodyRefusalCode } from '@/daemon/sessionEncryption/requesterCurrentness';
+import { inspectOwnErrorCodeDataProperty } from '@/agent/runtime/session/process/agentRuntimeBridgeError';
 
 export { SPAWN_SESSION_ERROR_CODES };
 export type { SpawnSessionErrorCode, SpawnSessionErrorDetail } from '@happier-dev/protocol';
@@ -29,9 +30,15 @@ export type { SpawnSessionErrorCode, SpawnSessionErrorDetail } from '@happier-de
 export const AGENT_SESSION_CONTINUATION_UNREACHABLE_ERROR_NAME =
   'AgentSessionContinuationUnreachableError';
 
+export function isAgentSessionLostConversationCode(code: string): boolean {
+  return code === 'AGENT_RESUME_PROVIDER_STATE_MISSING' || code === 'codex_continuation_unreachable';
+}
+
 export function isAgentSessionContinuationUnreachableError(error: unknown): error is Error {
-  return error instanceof Error
-    && error.name === AGENT_SESSION_CONTINUATION_UNREACHABLE_ERROR_NAME;
+  if (!(error instanceof Error)) return false;
+  if (error.name === AGENT_SESSION_CONTINUATION_UNREACHABLE_ERROR_NAME) return true;
+  const code = inspectOwnErrorCodeDataProperty(error);
+  return code.kind === 'string' && isAgentSessionLostConversationCode(code.value);
 }
 
 export const SESSION_RUNNER_EXIT_CODES = Object.freeze({

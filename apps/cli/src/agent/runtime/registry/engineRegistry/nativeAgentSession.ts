@@ -299,6 +299,7 @@ import { readSessionRuntimeFailureCause, projectSessionRuntimeFailureCause } fro
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 import {
     AGENT_SESSION_CONTINUATION_UNREACHABLE_ERROR_NAME,
+    isAgentSessionLostConversationCode,
 } from '@/session/shared/spawnSessionContract';
 import {
     classifyNativeAgentSessionEffectBoundaryError,
@@ -4578,8 +4579,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                                 logger.infoFile('[NativeAgentSession] Construction failure attestation unavailable', { sessionId });
                             }
                         };
-                        const lostConversation = request.kind === 'resume'
-                            && (issue.code === 'codex_continuation_unreachable' || issue.code === 'AGENT_RESUME_PROVIDER_STATE_MISSING');
+                        const lostConversation = request.kind === 'resume' && isAgentSessionLostConversationCode(issue.code);
                         if ((lostConversation || (request.kind === 'create' && issue.code !== 'broker_unavailable'))
                             && hostRuntimeParams.deferNativeStartupFailureAttestation) {
                             hostRuntimeParams.deferNativeStartupFailureAttestation(report, lostConversation ? true : undefined);
