@@ -17,7 +17,7 @@ import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encry
 import { isExternalActionRequestVersionAllowedForAccountModeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { listMachineCandidatesInTx, resolveEffectiveMachineAccessForMachinesInTx } from "@/app/machines/machineAccess";
 import {
-    ManagedMachineError, readManagedMachineInTx, projectManagedMachine,
+    MANAGED_CONTROLLER_ACCESS_SELECT, ManagedMachineError, readManagedMachineInTx, projectManagedMachine,
     invalidateManagedMachineInTx, readManagedLaunchSnapshot, sameManagedInput, type StoredManagedMachine, type ManagedPairingBinding,
     inManagedMachinePublicationTx, lockManagedCreationResourceInTx,
     projectManagedControllerAccess,
@@ -315,10 +315,6 @@ async function readExactManagedMachineForActorInTx(tx: Tx, row: StoredManagedMac
     return projectManagedMachineReadWithActorFactsInTx(tx, row, facts, actorAccountId);
 }
 
-const MANAGED_CONTROLLER_ACCESS_SELECT = {
-    kind: true, accountId: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true,
-    installationXWingPublicKey: true, installationXWingKeySignature: true,
-} as const;
 type ManagedControllerAccessRow = Parameters<typeof projectManagedControllerAccess>[0];
 
 /** A computer the Home makes names the request, and the Run, it is made for, to the person who made that request and nobody else.

@@ -2311,9 +2311,12 @@ describe("Machine preset relational owner", () => {
             { teamId: team.id, accountId: member, role: 'member' },
         ] });
         const controller = { machineId: 'exact-preset-controller', installationId: 'exact-preset-installation' };
-        const publicKey = new Uint8Array(tweetnacl.sign.keyPair().publicKey);
+        const keys = tweetnacl.sign.keyPair();
+        const recipient = installationRecipientAnswerFixture(keys, controller.installationId);
         await db.machine.create({ data: { id: controller.machineId, accountId: owner, metadata: '{}',
-            installationId: controller.installationId, installationPublicKey: publicKey } });
+            installationId: controller.installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+            installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
+            installationXWingKeySignature: Uint8Array.from(decodeBase64(recipient.installationXWingKeySignature!, 'base64url')) } });
         const definition = taggedPlainPreset({ id: 'exact-delegated-preset', homeId,
             owner: { kind: 'team', teamId: team.id }, name: 'Private exact preset',
             privateFields: { launch: { provider: { pluginId: 'missing.private.provider', localId: 'opaque' },
@@ -2324,7 +2327,9 @@ describe("Machine preset relational owner", () => {
         const resolved = await requestPreset(member, 'resolve-acquire', payload);
         expect(resolved.statusCode, resolved.body).toBe(200);
         expect(resolved.json()).toEqual({ kind: 'resolved', controller,
-            controllerAccess: { custodian: { accountId: owner }, installationPublicKey: encodeBase64(publicKey, 'base64url') } });
+            controllerAccess: { custodian: { accountId: owner }, installationPublicKey: encodeBase64(keys.publicKey, 'base64url'),
+                recipient: { installationXWingPublicKey: recipient.installationXWingPublicKey,
+                    installationXWingKeySignature: recipient.installationXWingKeySignature } } });
         expect(resolved.body).not.toContain('missing.private.provider');
         const admitted = await admitManagedAcquire({ requesterAccountId: member, custodianAccountId: owner,
             managedAcquireDelegation: true,
@@ -2367,9 +2372,13 @@ describe("Machine preset relational owner", () => {
         ] });
         const controller = { machineId: 'preset-team-pool-controller', installationId: 'preset-team-pool-installation' };
         const lowerTierController = { machineId: 'preset-team-pool-lower', installationId: 'preset-team-pool-lower-installation' };
+        const controllerKeys = tweetnacl.sign.keyPair();
+        const recipient = installationRecipientAnswerFixture(controllerKeys, controller.installationId);
         await db.machine.create({ data: {
             id: controller.machineId, accountId: owner, metadata: '{}', installationId: controller.installationId,
-            installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey), pluginMaterializationRevision: BigInt(1),
+            installationPublicKey: new Uint8Array(controllerKeys.publicKey), pluginMaterializationRevision: BigInt(1),
+            installationXWingPublicKey: installationXWingPublicKeyFixture(controllerKeys.publicKey),
+            installationXWingKeySignature: Uint8Array.from(decodeBase64(recipient.installationXWingKeySignature!, 'base64url')),
         } });
         await db.machine.create({ data: {
             id: lowerTierController.machineId, accountId: owner, metadata: '{}', installationId: lowerTierController.installationId,
@@ -2409,7 +2418,9 @@ describe("Machine preset relational owner", () => {
                 managedPreset: {
                     preset: { id: definition.id, revision: 0, contentEncryptionMode: 'plain' },
                     controller,
-                    controllerAccess: { custodian: { accountId: owner }, installationPublicKey: expect.any(String) },
+                    controllerAccess: { custodian: { accountId: owner }, installationPublicKey: expect.any(String),
+                        recipient: { installationXWingPublicKey: recipient.installationXWingPublicKey,
+                            installationXWingKeySignature: recipient.installationXWingKeySignature } },
                     retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
                 } });
             for (const key of ['content', 'recipients', 'launch', 'setup', 'credentials', 'provisioner', 'reviewedFacts']) {

@@ -37,7 +37,7 @@ import {
 import { listQualifiedConnectedAccountsInTx } from "@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository";
 import { createQualifiedConnectedAccountIdentityDigest } from '@/app/api/routes/connect/qualifiedConnectedAccounts/identity';
 import {
-    ManagedMachineError, requireManagedControllerInTx, resolveManagedDeclarationInTx,
+    MANAGED_CONTROLLER_ACCESS_SELECT, ManagedMachineError, requireManagedControllerInTx, resolveManagedDeclarationInTx,
     sameManagedInput, projectManagedControllerAccess, readManagedJsonEqualityOperand,
     readStoredOpaquePresetLaunch, storeOpaquePresetLaunch, invalidateManagedMachineInTx, invalidateManagedMachinesInTx,
     type ManagedDeclaration, type ManagedDeclarationBodies, type StoredManagedMachine, readManagedReviewedDeclaration,
@@ -473,8 +473,7 @@ export async function validateManagedLaunchInTx(tx: Tx, context: PresetContext, 
 async function resolvePresetControllerAuthorityInTx(tx: Tx, preset: Pick<PresetCreation, 'homeId' | 'controller'>) {
     if (!preset.controller) throw new ManagedMachineError('invalid_request');
     const controller = await tx.machine.findUnique({ where: { id: preset.controller.machineId }, select: {
-        accountId: true, kind: true, installationId: true, installationPublicKey: true, active: true,
-        revokedAt: true, replacedByMachineId: true, account: { select: { status: true } },
+        ...MANAGED_CONTROLLER_ACCESS_SELECT, active: true, account: { select: { status: true } },
     } });
     if (!controller || controller.account.status !== AccountStatus.active) throw new ManagedMachineError('permission_denied');
     const custodianAccountId = controller.accountId;
