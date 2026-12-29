@@ -936,7 +936,6 @@
     "sources/components/appShell/workspace/workspaceSplit.test.ts",
     "sources/components/appShell/workspace/workspaceState.test.ts",
     "sources/components/appShell/workspace/workspaceSyncedTabs.test.ts",
-    "sources/components/appShell/workspace/workspaceTabsHandoff.test.ts",
     "sources/components/appShell/workspace/workspaceTabsSync.test.ts",
     "sources/components/appShell/workspace/workspaceWindowPlacement.test.ts",
     "sources/components/approvals/ActionApprovalFieldsCard.test.tsx",

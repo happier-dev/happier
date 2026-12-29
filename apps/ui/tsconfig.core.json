@@ -370,7 +370,6 @@
     "sources/components/appShell/workspace/workspaceSplit.ts",
     "sources/components/appShell/workspace/workspaceState.ts",
     "sources/components/appShell/workspace/workspaceSyncedTabs.ts",
-    "sources/components/appShell/workspace/workspaceTabsHandoff.ts",
     "sources/components/appShell/workspace/workspaceTabsSync.ts",
     "sources/components/approvals/ActionApprovalFieldsCard.tsx",
     "sources/components/approvals/ActionApprovalPendingNotice.tsx",
