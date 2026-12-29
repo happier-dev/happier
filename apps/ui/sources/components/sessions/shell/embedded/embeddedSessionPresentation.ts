@@ -129,13 +129,9 @@ export function narrowTranscriptInteractionForPresentation(
     const canSendMessages = interaction.canSendMessages && !readOnly && !presentation?.composerInputLocked;
     const canApprovePermissions = interaction.canApprovePermissions && !readOnly;
     if (canSendMessages && canApprovePermissions) return interaction;
-    // Native prompts keep their inactive reason; Action decisions retain their independent grant
-    // only in writable presentations.
-    const permissionDisabledReason = interaction.permissionDisabledReason === 'inactive'
-        ? 'inactive'
-        : presentation?.readOnlyNotice === 'readOnly'
-            ? 'readOnly'
-            : 'openSession';
+    // Keep the Session's prompt refusal when the presentation also withholds the prompt.
+    const permissionDisabledReason = interaction.permissionDisabledReason
+        ?? (presentation?.readOnlyNotice === 'readOnly' ? 'readOnly' : 'openSession');
     return {
         ...interaction,
         canSendMessages,
