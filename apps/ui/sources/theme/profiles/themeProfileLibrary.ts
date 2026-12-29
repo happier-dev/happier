@@ -70,6 +70,7 @@ function assertAcknowledgedContent(requested: ThemeProfileDocument, acknowledged
 }
 
 export type ThemeProfileLibraryWithRead = ThemeProfileLibrary & Readonly<{
+    clearSelection(reference: ThemeReference): Promise<void>;
     read(reference: ThemeReference, includeDocument: boolean): Promise<Readonly<{
         entry: ThemeLibraryEntry; document?: ThemeProfileDocument; revision?: ArtifactRevisionV1;
     }> | null>;
@@ -87,9 +88,9 @@ export function createThemeProfileLibrary(context: ThemeProfileLibraryContext): 
         undoState.current = { kind: 'undoable', handle, context: undo };
         return handle;
     };
-    const select = async (mode: ThemeProfileMode, reference: ThemeReference | null) => {
+    const select = async (mode: ThemeProfileMode, reference: ThemeReference | null, updateAppearance = true) => {
         const previousSelection = context.readSelection()[mode];
-        const previousPreference = context.readThemePreference?.();
+        const previousPreference = updateAppearance ? context.readThemePreference?.() : undefined;
         const preferenceChange = previousPreference && previousPreference !== 'adaptive' && previousPreference !== mode
             ? { previous: previousPreference, applied: mode } : undefined;
         const changed = !sameStrictJsonValue(previousSelection, reference);
@@ -181,6 +182,13 @@ export function createThemeProfileLibrary(context: ThemeProfileLibraryContext): 
             const { changed, undo } = await select(mode, reference);
             return { entry, change: { changedIds: [], removedIds: [], selectionChangedModes: changed ? [mode] : [] },
                 undo: recordUndo(undo) };
+        },
+        clearSelection: async reference => {
+            for (const mode of ['light', 'dark'] as const) {
+                if (!sameStrictJsonValue(context.readSelection()[mode], reference)) continue;
+                const { undo } = await select(mode, null, false);
+                recordUndo(undo);
+            }
         },
         lastUndo: () => undoState.current?.kind === 'undoable' ? undoState.current.handle : null,
         undo: async handle => {
