@@ -1806,23 +1806,22 @@ owned by the Embed's Account returns `session_key_pending` while delivery is out
 
 On an encrypted Account, an Embed starts Sessions with the statement its owner signed
 ([Limited API tokens on an encrypted Account](encryption.md#limited-api-tokens-on-an-encrypted-account)).
-An Embed made before that statement existed returns `client_required`: create a new one.
 `embed.listSessions` returns `client_required` too, because a list opens the title of
 every Session with the Account's keys, which an Embed never has. For an existing
 Session, the frame can show the model and permission selectors allowed by the
 child grant when the Session's composer options are available.
 
-Delivery requires the owner's proof. When the owner creates an Embed key or changes
-its targets, the App or a computer holding the Account content root seals `embedSessionRecipientBinding`
-(`embedSessionRecipientBindingV1.ts`): a digest of the Home, Account, Embed ID,
-public key and targets, in a `self` envelope with its own purpose. The Home stores
-it beside the key, returns it unchanged and refuses new targets without a new one
-(`embed_session_binding_required`). Before the App's pass seals a key it checks the
-binding and that the Session is in the proven targets. For a Machine target, that
-Session's sealed owner metadata must name both the Machine and the Session.
-The owner can still allow a Session by its ID when that proof is unavailable.
+Delivery requires the owner's signed statement. When the owner creates an Embed
+key or changes its targets, the App or a computer holding the Account content
+root signs `embedSessionRecipientBinding` (`embedSessionRecipientBindingV2.ts`).
+The Home stores it beside the key, returns it unchanged and refuses new targets
+without a new one (`embed_session_binding_required`). Before the App seals a key,
+it verifies the statement and checks that the Session is in the signed targets.
+For a Machine target, that Session's sealed owner metadata must name both the
+Machine and the Session. The owner can still allow a Session by its ID when that
+proof is unavailable.
 
-When the owner replaces the recovery key, bindings sealed to the retired root
+When the owner replaces the recovery key, statements signed with the retired root
 stop receiving new keys. The Embed keeps the keys it already received. Its
 settings page asks for a new key for further delivery.
 

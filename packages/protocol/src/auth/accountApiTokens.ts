@@ -4,7 +4,7 @@ import { AccountEncryptionModeSchema } from '../features/payload/capabilities/en
 import { z } from '../zodRuntimePolicy.js';
 import { AccountApiTokenLabelSourceV1Schema, ApiTokenApprovalProfileBindingV1Schema, ApiTokenGrantReadV1Schema, ApiTokenGrantV1Schema } from './apiTokenGrantSchemaV1.js';
 import { EmbedConfigV1Schema } from '../embed/embedConfigV1.js';
-import { EmbedSessionRecipientBindingSchema, EmbedSessionRecipientStateV1Schema } from '../embed/embedSessionRecipientBindingV1.js';
+import { EmbedSessionRecipientBindingSchema, EmbedSessionRecipientStateV1Schema } from '../embed/embedSessionRecipientBindingSchemasV1.js';
 import { DeploymentDeploySemanticInputV1Schema } from '../deployments/deploymentDeployIntentV1.js';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { ContentPublicKeyFingerprintSchema } from '../machines/identity/contentPublicKeyFingerprint.js';

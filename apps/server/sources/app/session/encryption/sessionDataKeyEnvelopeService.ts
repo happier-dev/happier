@@ -417,7 +417,7 @@ async function readEmbedEnvelopeDueCandidatesInTx(tx: Tx, input: SessionDataKeyE
     });
     if (parents.size === 0) return { candidates: [], nextCursor: null, stated: [] };
     // Each pass lets the owner's client add a computer that appeared since the token or Embed was made.
-    const stated = input.cursor ? [] : [...parents].filter(([, recipient]) => recipient.startsSessions);
+    const stated = input.cursor ? [] : [...parents];
     const projectionContext = await readSessionAccessProjectionContextInTx(tx, [input.actorAccountId]);
     const select = withSessionContentSelect({
         ...buildSessionAccessProjectionSelect(input.actorAccountId, projectionContext),
@@ -652,7 +652,7 @@ export async function applySessionDataKeyEnvelopes(input: Readonly<{
             const parent = await auth.readApiTokenEmbedParentRecipientInTx(tx, {
                 serverIdentityId: embedDelivery.serverIdentityId, accountId: input.actorAccountId, tokenId: embedTokenId,
             });
-            if (input.fromOwnMachine && parent?.startsSessions !== true) return { ok: false, error: 'forbidden' };
+            if (input.fromOwnMachine && !parent) return { ok: false, error: 'forbidden' };
             if (!parent || (parent.recipientPublicKey === null ? !input.fromOwnMachine : parent.recipientPublicKey !== recipientPublicKey)
                 || !admitsEmbedEnvelopeDelivery(parent.grant, input.sessionId, embedDelivery.targetMachineId)) {
                 return { ok: false, error: 'recipient_changed' };

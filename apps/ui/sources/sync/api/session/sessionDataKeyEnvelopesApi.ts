@@ -19,7 +19,7 @@ import { migrateSessionForSharing } from '@/sync/ops/sessions/migrateSessionForS
 import { updateSessionShareStatement } from '@/sync/ops/sessions/updateSessionShareStatement';
 import { isApiTokenGrantTargetMemberV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, type AccountApiTokensUpdateHttpInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
-import { verifyEmbedSessionRecipientBindingV1, type EmbedSessionTargetsV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV1';
+import type { EmbedSessionTargetsV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingSchemasV1';
 import { isEmbedStatementV2, renewEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 import { readOwnApiTokenComputers } from '@/sync/ops/account/readOwnApiTokenComputers';
 import type { SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -112,7 +112,7 @@ function proveEmbed(embed: StoredEmbed, owner: Readonly<{ contentRoot: Uint8Arra
     const stated = verifyEmbedSessionRecipientBindingV2({ binding: embed.binding, contentRoot, expected: { homeId, accountId, tokenId: embed.embedTokenId } });
     if (stated) return { recipientPublicKey: stated.recipientPublicKey,
         targets: isEmbedStatementV2(stated) ? stated.grant.targets : { sessions: stated.grant.targets?.sessions ?? [], machines: [] } };
-    return verifyEmbedSessionRecipientBindingV1({ binding: embed.binding, contentRoot, expected: { ...embed, homeId, accountId } }) ? embed : null;
+    return null;
 }
 
 /** A statement lists the owner's computers. It is signed again when they changed, with the rules it already has. */
@@ -120,10 +120,9 @@ async function renewStatedComputers(bound: BoundEnvelopeAuthority, embeds: reado
     owner: Readonly<{ contentRoot: Uint8Array; homeId: string }>): Promise<void> {
     const { authority, guard } = bound;
     const { accountId } = authority.scope;
-    const limited = embeds.filter(embed => embed.binding.startsWith('v2.'));
-    if (limited.length === 0) return;
+    if (embeds.length === 0) return;
     const computers = await readOwnApiTokenComputers({ request: authority.request, accountId, ...owner, signal: guard.signal });
-    for (const { embedTokenId: tokenId, binding } of limited) {
+    for (const { embedTokenId: tokenId, binding } of embeds) {
         const embedSessionRecipientBinding = renewEmbedSessionRecipientBindingV2({ binding, computers, contentRoot: owner.contentRoot,
             expected: { homeId: owner.homeId, accountId, tokenId } });
         if (!embedSessionRecipientBinding || embedSessionRecipientBinding === binding) continue;

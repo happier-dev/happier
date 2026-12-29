@@ -1124,23 +1124,26 @@ describe('Account API token HTTP adapter', () => {
   });
 
   it.each([true, false])('proves an Embed’s changed targets, or refuses and says where to do it (content root here: %s)', async holdsRoot => {
-    const { sealEmbedSessionRecipientBindingV1, verifyEmbedSessionRecipientBindingV1 } = await import('@happier-dev/protocol/embed/embedSessionRecipientBindingV1');
-    const { encodeBase64: encode, getRandomBytes } = await import('./encryption');
+    const { signEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 } = await import('@happier-dev/protocol/embed/embedSessionRecipientBindingV2');
+    const { encodeBase64: encode } = await import('./encryption');
     const contentRoot = new Uint8Array(32).fill(51);
     const keys = tweetnacl.box.keyPair();
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
     const tokenId = '12345678-1234-4234-8234-123456789abc';
     const publicKey = encode(new Uint8Array(1216).fill(5), 'base64url');
     const grantFor = (sessionId: string) => ({ ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [sessionId], machines: [] } });
-    const proofFor = (sessionId: string) => ({ homeId: 'srv_embed_home', accountId: 'owner', embedTokenId: tokenId,
-      recipientPublicKey: publicKey, targets: grantFor(sessionId).targets });
+    const expected = { homeId: 'srv_embed_home', accountId: 'owner', tokenId };
+    const proofFor = (sessionId: string) => ({ v: 2 as const, ...expected, recipientPublicKey: publicKey,
+      proofPublicKey: encode(new Uint8Array(32).fill(8), 'base64url'),
+      grant: { ...grantFor(sessionId), followsApprovalSettings: true as const }, expiresAt: null, computers: [] });
     const row = (sessionId: string, binding: string) => ({ tokenId, label: { content: { t: 'plain', v: 'Embed' }, recipientEnvelope: null },
       displayPrefix: 'hap_v1_12345678', createdAt: '2026-12-20T12:00:00.000Z', lastUsedAt: null, expiresAt: null, hasEncryptionAccess: true,
       hasUnattendedTeamAccess: false, grant: grantFor(sessionId), parentTokenId: null, activeChildCount: 0,
       embedConfig: { v: 1, ui: { attachments: false }, newChat: null, organization: { folderId: null, tagIds: [] }, style: null },
       embedSessionRecipient: { publicKey, binding } });
-    const stored = sealEmbedSessionRecipientBindingV1({ target: proofFor('before'), contentRoot, randomBytes: getRandomBytes });
+    const stored = signEmbedSessionRecipientBindingV2({ payload: proofFor('before'), contentRoot });
     const proofs: string[] = [];
+    app.get('/v1/machines', async () => []);
     app.post('/v1/auth/api-tokens/list', async () => ({ tokens: [row('before', stored)] }));
     app.post('/v1/auth/api-tokens/update', async (request, reply) => {
       const { embedSessionRecipientBinding } = request.body as { embedSessionRecipientBinding?: string };
@@ -1158,7 +1161,7 @@ describe('Account API token HTTP adapter', () => {
     }
     expect(result).toMatchObject({ apiToken: { tokenId } });
     expect(proofs).toHaveLength(1);
-    expect(verifyEmbedSessionRecipientBindingV1({ binding: proofs[0], expected: proofFor('after'), contentRoot })).toBe(true);
+    expect(verifyEmbedSessionRecipientBindingV2({ binding: proofs[0], expected, contentRoot })).toEqual(proofFor('after'));
   });
 
   it("signs a limited token's changed rules with the person's own computers", async () => {

@@ -604,9 +604,8 @@ export function createAccountServerActionDeps(input: Readonly<{
   ): Promise<Pick<AccountApiTokensUpdateHttpInputV1, 'grant' | 'embedSessionRecipientBinding' | 'oauthEncryptedContentProof'> | undefined> => {
     const credentials = input.credentials?.token === input.token ? input.credentials : undefined;
     if (!credentials || !serverIdentityId || credentials.requesterSessionCredentialScope) return undefined;
-    const [{ readAccountE2eeCustody }, { resolveCliAccountScopedCryptoMaterial }, { getRandomBytes }, { resealEmbedSessionRecipientBindingV1 }] = await Promise.all([
-      import('@/persistence'), import('@/auth/accountScopedCryptoMaterial'), import('@/api/encryption'),
-      import('@happier-dev/protocol/embed/embedSessionRecipientBindingV1'),
+    const [{ readAccountE2eeCustody }, { resolveCliAccountScopedCryptoMaterial }] = await Promise.all([
+      import('@/persistence'), import('@/auth/accountScopedCryptoMaterial'),
     ]);
     if (readAccountE2eeCustody(credentials) !== 'active') return undefined;
     const accountId = readAccountIdFromToken(input.token);
@@ -623,48 +622,42 @@ export function createAccountServerActionDeps(input: Readonly<{
       return proof ? { oauthEncryptedContentProof: proof } : undefined;
     }
     if (!embed.embedSessionRecipient) return undefined;
-    if (!embed.embedConfig || embed.embedSessionRecipient.binding?.startsWith('v2.')) {
-      // The statement of a limited token or Embed names all its rules and the person's own computers.
-      const [{ readChosenApiTokenGrantV2, renewEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 }, { readOwnMachineRecipientV1 },
-        { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MachineReadBatchResponseV1Schema }] = await Promise.all([
-        import('@happier-dev/protocol/embed/embedSessionRecipientBindingV2'), import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1'),
-        import('@happier-dev/protocol/machines/machineReadBatchV1')]);
-      const read = async (method: 'GET' | 'POST', path: string, body?: unknown) => {
-        const headers = resolveRequestHeaders({ context, effectActionId: 'account.apiTokens.update', method, path, ...(body ? { body } : {}) });
-        const answer = headers.ok ? await dispatchAccountServerActionHttpRequest({ headers: headers.headers, method, path, sideEffectClass: 'read',
-          ...(body ? { body, accept: MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } : {}), ...(signal ? { signal } : {}) }) : headers;
-        return answer.ok && 'response' in answer && answer.response.status === 200 ? answer.response.data : null;
-      };
-      // The list doesn't carry the computers' keys. A read of chosen computers does.
-      const owned = z.array(z.object({ id: z.string() })).safeParse(await read('GET', '/v1/machines'));
-      if (!owned.success) return undefined;
-      const machines = owned.data.length === 0 ? null : MachineReadBatchResponseV1Schema.safeParse(
-        await read('POST', '/v1/machines/read-batch', { machineIds: owned.data.map(({ id }) => id) }));
-      if (machines && !machines.success) return undefined;
-      const computers = (machines?.data.results ?? []).flatMap(row => {
-        if (row.status !== 'found') return [];
-        const recipient = readOwnMachineRecipientV1({ homeId: serverIdentityId, accountId, contentRoot, machine: row.machine });
-        if (!recipient) return [];
-        const { machineId, installationId, installationXWingPublicKey } = recipient;
-        return [{ machineId, installationId, installationXWingPublicKey }];
-      });
-      const { binding } = embed.embedSessionRecipient;
-      const expected = { homeId: serverIdentityId, accountId, tokenId };
-      // Choosing a profile changes only its part of what the person signed before.
-      const stated = chosen ? null : verifyEmbedSessionRecipientBindingV2({ binding, contentRoot, expected });
-      const changed = chosen ?? (stated && profileUpdate ? { ...readChosenApiTokenGrantV2(stated), approvalProfile: profileUpdate.binding } : undefined);
-      const grant = changed && await resolveOwnApiTokenGrantV1(changed, async profileId => profileUpdate
-        ? { ok: true, update: profileUpdate }
-        : (await prepareOwnApprovalProfileUpdate('retry', profileId, context, signal)).prepared);
-      // A computer's own sign-in may only choose the profile, so that choice goes with its proof.
-      return grant ? { ...(chosen ? { grant } : {}), embedSessionRecipientBinding: renewEmbedSessionRecipientBindingV2({ binding, grant, computers, contentRoot, expected,
-        ...(chosen ? { editedFrom: embed } : {}) }) }
-        : undefined;
-    }
-    return { ...(chosen ? { grant: chosen } : {}), embedSessionRecipientBinding: resealEmbedSessionRecipientBindingV1({
-      recipient: embed.embedSessionRecipient, targets: (chosen ?? embed.grant).targets, contentRoot, randomBytes: getRandomBytes,
-      current: { homeId: serverIdentityId, accountId, embedTokenId: tokenId, targets: embed.grant.targets },
-    }) };
+    // The statement of a limited token or Embed names all its rules and the person's own computers.
+    const [{ readChosenApiTokenGrantV2, renewEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 }, { readOwnMachineRecipientV1 },
+      { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MachineReadBatchResponseV1Schema }] = await Promise.all([
+      import('@happier-dev/protocol/embed/embedSessionRecipientBindingV2'), import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1'),
+      import('@happier-dev/protocol/machines/machineReadBatchV1')]);
+    const read = async (method: 'GET' | 'POST', path: string, body?: unknown) => {
+      const headers = resolveRequestHeaders({ context, effectActionId: 'account.apiTokens.update', method, path, ...(body ? { body } : {}) });
+      const answer = headers.ok ? await dispatchAccountServerActionHttpRequest({ headers: headers.headers, method, path, sideEffectClass: 'read',
+        ...(body ? { body, accept: MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } : {}), ...(signal ? { signal } : {}) }) : headers;
+      return answer.ok && 'response' in answer && answer.response.status === 200 ? answer.response.data : null;
+    };
+    // The list doesn't carry the computers' keys. A read of chosen computers does.
+    const owned = z.array(z.object({ id: z.string() })).safeParse(await read('GET', '/v1/machines'));
+    if (!owned.success) return undefined;
+    const machines = owned.data.length === 0 ? null : MachineReadBatchResponseV1Schema.safeParse(
+      await read('POST', '/v1/machines/read-batch', { machineIds: owned.data.map(({ id }) => id) }));
+    if (machines && !machines.success) return undefined;
+    const computers = (machines?.data.results ?? []).flatMap(row => {
+      if (row.status !== 'found') return [];
+      const recipient = readOwnMachineRecipientV1({ homeId: serverIdentityId, accountId, contentRoot, machine: row.machine });
+      if (!recipient) return [];
+      const { machineId, installationId, installationXWingPublicKey } = recipient;
+      return [{ machineId, installationId, installationXWingPublicKey }];
+    });
+    const { binding } = embed.embedSessionRecipient;
+    const expected = { homeId: serverIdentityId, accountId, tokenId };
+    // Choosing a profile changes only its part of what the person signed before.
+    const stated = chosen ? null : verifyEmbedSessionRecipientBindingV2({ binding, contentRoot, expected });
+    const changed = chosen ?? (stated && profileUpdate ? { ...readChosenApiTokenGrantV2(stated), approvalProfile: profileUpdate.binding } : undefined);
+    const grant = changed && await resolveOwnApiTokenGrantV1(changed, async profileId => profileUpdate
+      ? { ok: true, update: profileUpdate }
+      : (await prepareOwnApprovalProfileUpdate('retry', profileId, context, signal)).prepared);
+    // A computer's own sign-in may only choose the profile, so that choice goes with its proof.
+    return grant ? { ...(chosen ? { grant } : {}), embedSessionRecipientBinding: renewEmbedSessionRecipientBindingV2({ binding, grant, computers, contentRoot, expected,
+      ...(chosen ? { editedFrom: embed } : {}) }) }
+      : undefined;
   };
   const readProjectedPrices = async (selection: UsageModelPriceReadInput, context: ActionExecutorContext): Promise<UsageModelPriceReadResult | ActionExecuteFailure> => {
     const failure = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });

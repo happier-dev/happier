@@ -717,9 +717,7 @@ type ApiTokenEmbedParentRecipient = Readonly<{ grant: ApiTokenGrantV1; binding: 
     /** Null for a token made by a limited token: its address stands in what its maker signed, which its owner's computer checks. */
     recipientPublicKey: string | null;
     /** A limited token, not an Embed: it holds only the Sessions it started or that its owner named. */
-    limitedToken: boolean;
-    /** The owner's statement lets it start Sessions, so the computer that started one may deliver its key. */
-    startsSessions: boolean }>;
+    limitedToken: boolean }>;
 /** An Embed or limited token its owner made: its own address is always stored. */
 type ApiTokenEmbedRootRecipient = ApiTokenEmbedParentRecipient & Readonly<{ recipientPublicKey: string }>;
 
@@ -2716,8 +2714,7 @@ class AuthModule {
                 || !admitsApiTokenEncryptionAccess(access.data, grant.data, embedConfig)
                 || !matchesApiTokenClassicalEncryptionBinding(contentPublicKey, access.data, input.serverIdentityId)) continue;
             parents.set(row.id, { grant: grant.data, recipientPublicKey: access.data.embedSessionRecipientPublicKey,
-                binding: access.data.embedSessionRecipientBinding, limitedToken: embedConfig === null,
-                startsSessions: access.data.embedSessionRecipientBinding.startsWith('v2.') });
+                binding: access.data.embedSessionRecipientBinding, limitedToken: embedConfig === null });
         }
         return parents;
     }
@@ -2734,7 +2731,7 @@ class AuthModule {
         });
         const maker = child?.parentTokenId
             ? (await this.readApiTokenEmbedParentRecipientsInTx(tx, { ...input, tokenId: child.parentTokenId })).get(child.parentTokenId) : undefined;
-        return child && maker?.limitedToken && maker.startsSessions
+        return child && maker?.limitedToken
             ? { ...maker, grant: readApiTokenGrant(child.accessGrant), recipientPublicKey: null } : null;
     }
 
@@ -2753,7 +2750,7 @@ class AuthModule {
                 // A token made by another one proves itself with its maker's statement and with what the maker signed.
                 const maker = await this.readApiTokenEmbedParentRecipientInTx(tx, { accountId: principal.accountId, tokenId: row.parentTokenId, serverIdentityId });
                 const contentPublicKey = readApiTokenAccountContentBinding(row.Account);
-                if (!maker?.startsSessions || !maker.recipientPublicKey || !contentPublicKey) throw new ApiTokenOperationError("api_token_encryption_unavailable");
+                if (!maker?.recipientPublicKey || !contentPublicKey) throw new ApiTokenOperationError("api_token_encryption_unavailable");
                 return { v: 1 as const, accountId: principal.accountId, tokenId: row.parentTokenId, encryptionAccess: { v: 3 as const, serverIdentityId,
                     contentPublicKey, embedSessionRecipientPublicKey: maker.recipientPublicKey, embedSessionRecipientBinding: maker.binding } };
             }

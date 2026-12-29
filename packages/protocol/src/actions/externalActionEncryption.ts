@@ -10,7 +10,7 @@ import { isApiTokenChildGrantWithinOwnersV1, readUnverifiedApiTokenChildStatemen
 import type { ApiTokenGrantV1 } from '../auth/apiTokenGrantSchemaV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { signEd25519Message, verifyEd25519Signature } from '../crypto/ed25519.js';
-import { EmbedSessionRecipientBindingV2StringSchema } from '../embed/embedSessionRecipientBindingV1.js';
+import { EmbedSessionRecipientBindingSchema } from '../embed/embedSessionRecipientBindingSchemasV1.js';
 import { isSameApiTokenGrantV1, verifyEmbedSessionRecipientBindingV2 } from '../embed/embedSessionRecipientBindingV2.js';
 import { sealAdmittedMachineInstallationDataKeyEnvelopeV1 } from '../machines/identity/machineInstallationDataKeyV1.js';
 import {
@@ -88,7 +88,7 @@ export type ExternalActionApiTokenContentAccessV2 = Readonly<z.infer<typeof ApiT
 
 /** A limited token's own proof: what the owner lets it do, the Session key it holds, and its signature on all of it. */
 const LimitedApiTokenProofSchema = lazyZodSchema(() => z.strictObject({
-  binding: EmbedSessionRecipientBindingV2StringSchema,
+  binding: EmbedSessionRecipientBindingSchema,
   /** Only on a token made by another token: what its maker signed about it. `binding` is then about the maker. */
   child: z.optional(ApiTokenChildStatementStringV1Schema),
   sessionDataKey: z.optional(accountApiTokenCanonicalBytesSchema(32, 'base64url')),

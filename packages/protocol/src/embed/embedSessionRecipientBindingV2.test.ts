@@ -12,6 +12,9 @@ import {
   type EmbedSessionRecipientBindingV2,
 } from './embedSessionRecipientBindingV2.js';
 
+import { EmbedSessionRecipientStateV1Schema } from './embedSessionRecipientBindingSchemasV1.js';
+import { ENCRYPTED_DATA_KEY_SELF_TAG, ENCRYPTED_DATA_KEY_ENVELOPE_SUITES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
+
 const contentRoot = new Uint8Array(32).fill(41);
 const publicKey = (byte: number, length: number) => encodeBase64(new Uint8Array(length).fill(byte), 'base64url');
 const payload: EmbedSessionRecipientBindingV2 = {
@@ -26,6 +29,14 @@ const expected = { homeId: payload.homeId, accountId: payload.accountId, tokenId
 const binding = signEmbedSessionRecipientBindingV2({ payload, contentRoot });
 
 describe('limited token permission', () => {
+  it('accepts a signed statement and declines the previous sealed form on the stored row', () => {
+    const row = { publicKey: payload.recipientPublicKey, binding };
+    expect(EmbedSessionRecipientStateV1Schema.safeParse(row).success).toBe(true);
+    const sealed = new Uint8Array(ENCRYPTED_DATA_KEY_ENVELOPE_SUITES[ENCRYPTED_DATA_KEY_SELF_TAG].bytes);
+    sealed[0] = ENCRYPTED_DATA_KEY_SELF_TAG;
+    expect(EmbedSessionRecipientStateV1Schema.safeParse({ ...row, binding: encodeBase64(sealed, 'base64') }).success).toBe(false);
+  });
+
   it('reads back for the computer and for the token\'s own caller', () => {
     expect(verifyEmbedSessionRecipientBindingV2({ binding, expected, contentRoot })).toEqual(payload);
     expect(verifyEmbedSessionRecipientBindingV2({ binding, expected,

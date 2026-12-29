@@ -47,7 +47,6 @@ const encryptedDataKeyPurposes = [
   'session',
   'machine',
   'machine-installation-key-binding',
-  'embed-session-recipient-binding',
   'external-action-request',
   'artifact',
   'library-item',
