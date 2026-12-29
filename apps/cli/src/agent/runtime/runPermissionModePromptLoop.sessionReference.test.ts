@@ -61,7 +61,6 @@ function createRuntime(): PermissionModePromptLoopTurnOperations & Readonly<{
     readSessionIdentity: vi.fn(() => ({ sessionId: 'runtime-session' })),
     updateSessionRuntimeConfig: vi.fn<RuntimeTurnOperations['updateSessionRuntimeConfig']>(async () => {}),
     resetOrDisposeRuntime: vi.fn(async () => {}),
-    shouldResumeAfterPermissionModeChange: vi.fn(() => true),
   } as unknown as PermissionModePromptLoopTurnOperations & Readonly<{
     sendTurnPrompt: ReturnType<typeof vi.fn>;
     updateSessionRuntimeConfig: RuntimeConfigUpdateMock;

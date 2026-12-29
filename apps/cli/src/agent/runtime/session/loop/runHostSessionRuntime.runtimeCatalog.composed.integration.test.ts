@@ -17725,7 +17725,6 @@ describe('runHostSessionRuntime', () => {
       updateSessionRuntimeConfig: vi.fn(async () => undefined),
       setOnPromptDeliveryOutcome: vi.fn(),
       resetOrDisposeRuntime: vi.fn(async () => undefined),
-      shouldResumeAfterPermissionModeChange: vi.fn(() => false),
     };
     setSessionRuntimeFactory(harness.config, () => ({
       operations: nativeRuntime as any,
@@ -17744,43 +17743,6 @@ describe('runHostSessionRuntime', () => {
     expect(lifecycleParams?.runtime).toBe(nativeRuntime);
     expect(lifecycleParams?.hookRuntime).toBe(nativeRuntime);
     expect(typeof lifecycleParams?.hookRuntime?.sendTurnPrompt).toBe('function');
-  });
-
-  it('preserves native runtime restart policy when driving RuntimeTurnOperations', async () => {
-    const harness = createHarness();
-    const operations = {
-      beginTurnLifecycle: vi.fn(),
-      sendTurnPrompt: vi.fn(async () => undefined),
-      steerInFlightTurn: vi.fn(async () => undefined),
-      waitForTurnCompletion: vi.fn(async () => undefined),
-      subscribeRuntimeEvents: vi.fn(() => () => undefined),
-      cancelTurn: vi.fn(async () => undefined),
-      readSessionIdentity: vi.fn(() => ({ sessionId: null })),
-      updateSessionRuntimeConfig: vi.fn(async () => undefined),
-      resetOrDisposeRuntime: vi.fn(async () => undefined),
-    };
-    const nativeRuntime = {
-      ...harness.runtime,
-      shouldResumeAfterPermissionModeChange: vi.fn(() => false),
-    };
-    harness.config.createSessionRuntime = vi.fn(() => ({
-      operations,
-      nativeRuntime,
-    }));
-
-    let capturedShouldResume: boolean | undefined;
-    harness.deps.runPermissionModePromptLoopFn = async (params: Readonly<{
-      runtime: Readonly<{
-        shouldResumeAfterPermissionModeChange?: () => boolean;
-      }>;
-    }>) => {
-      capturedShouldResume = params.runtime.shouldResumeAfterPermissionModeChange?.();
-    };
-
-    await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
-
-    expect(capturedShouldResume).toBe(false);
-    expect(nativeRuntime.shouldResumeAfterPermissionModeChange).toHaveBeenCalledTimes(1);
   });
 
   it('uses custom ready sender when provided', async () => {

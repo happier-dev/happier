@@ -200,7 +200,6 @@ it('saves the title of a restricted Session when the provider accepts a claimed 
             beginTurnLifecycle() {}, sendTurnPrompt, async steerInFlightTurn() {}, async waitForTurnCompletion() {},
             subscribeRuntimeEvents: () => () => {}, async cancelTurn() {}, readSessionIdentity: () => ({ sessionId: SESSION_ID }),
             async updateSessionRuntimeConfig() {}, async resetOrDisposeRuntime() {},
-            shouldResumeAfterPermissionModeChange: () => true,
         },
         createOverrideSynchronizer: () => ({ syncFromMetadata() {}, async flushPendingAfterStart() {} }),
         messageBuffer: new MessageBuffer(), shouldExit: () => ready, getAbortSignal: () => signal,

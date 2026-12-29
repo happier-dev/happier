@@ -119,7 +119,6 @@ export type PermissionModePromptLoopTurnOperations = RuntimeTurnOperations & Rea
   listVendorPlugins?: () => Promise<unknown>;
   listSkills?: () => Promise<unknown>;
   resolveComposerReference?: StructuredInputComposerReferenceResolver['resolve'];
-  shouldResumeAfterPermissionModeChange?: () => boolean;
   prepareHostContext?: (input: Readonly<{
     signal: AbortSignal;
     /** Final required provider prompt before optional Follow blocks are admitted. */
@@ -874,8 +873,8 @@ export async function runPermissionModePromptLoop(opts: {
       ? { kind: 'resume', providerSessionId, importHistory: false }
       : { kind: 'create' };
   };
-  // The host opened the native process in this permission before the loop started.
-  const openedPermissionMode = opts.getCurrentPermissionMode?.() ?? opts.explicitPermissionMode
+  // The permission selected when the current native conversation was opened.
+  let openedPermissionMode = opts.getCurrentPermissionMode?.() ?? opts.explicitPermissionMode
     ?? opts.session.getMetadataSnapshot()?.permissionMode;
   let announceInitialResume = normalizedResumeId.length > 0;
   let strictInitialResumePending = opts.strictInitialResume === true && normalizedResumeId.length > 0;
@@ -1016,6 +1015,7 @@ export async function runPermissionModePromptLoop(opts: {
   ): Promise<void> => {
     await opts.runtime.resetOrDisposeRuntime(reason, intent);
     openedProviderSessionId = intent.kind === 'resume' ? intent.providerSessionId : null;
+    openedPermissionMode = intent.admittedPermissionMode;
     modelRequestScope = createPromptCompositionScope();
     runtimeNeedsBindingRecovery = false;
   };
@@ -1243,7 +1243,7 @@ export async function runPermissionModePromptLoop(opts: {
     const restartSettingsChanged = currentRuntimeRestartModeHash !== null
       && runtimeRestartModeHash !== currentRuntimeRestartModeHash;
     let permissionModeRequiresRestart = false;
-    let reopenFreshAcpConversation = false;
+    const sessionIsFresh = nextSessionIsFresh;
     // An Agent may refuse to go on in this message's mode or settings. The turn below reports that as the
     // message's own failure, so the message waits with the reason and the Session stays usable.
     let refusedPreparation: Readonly<{ error: unknown; localCommand?: true }> | null = null;
@@ -1252,40 +1252,32 @@ export async function runPermissionModePromptLoop(opts: {
     } catch (error) {
       refusedPreparation = { error };
     }
-    // A native process may already exist before its first prompt, opened in another
-    // permission than this message's. It, and a causal ceiling, must reach that process
-    // through the same configuration/replacement owner. The recovery below reopens an
-    // ended one in this message's permission anyway.
-    const isInitialPrompt = currentRuntimeRestartModeHash === null;
-    const openedInAnotherPermission = isInitialPrompt && openedPermissionMode !== undefined
+    // A native conversation may already exist before it has handled a prompt.
+    // Once a replacement was opened in the admitted mode, dispatch verifies its configuration.
+    const freshConversationNeedsMode = sessionIsFresh
+      && (causalAuthority || openedPermissionMode !== undefined)
       && openedPermissionMode !== message.mode.permissionMode;
-    if (!refusedPreparation && (wasStarted || (causalAuthority && isInitialPrompt) || openedInAnotherPermission) && !restartSettingsChanged && !reopensRuntimeForRecovery()
+    if (!refusedPreparation && (wasStarted || freshConversationNeedsMode) && !restartSettingsChanged && !reopensRuntimeForRecovery()
       && runtimePermissionModeApplied !== message.mode.permissionMode) {
       try {
         const outcome = await opts.runtime.updateSessionRuntimeConfig({ permissionMode: message.mode.permissionMode });
-        // Preserve the legacy initial configuration contract (void means applied).
-        // A hot legacy runtime still follows its existing reopen path.
-        if ((outcome || isInitialPrompt) && isRuntimeConfigUpdateOutcomeApplied(outcome)) {
+        // Legacy Agents may return void while preparing their first prompt, including on resume.
+        if ((outcome || sessionIsFresh || currentRuntimeRestartModeHash === null) && isRuntimeConfigUpdateOutcomeApplied(outcome)) {
           runtimePermissionModeApplied = message.mode.permissionMode;
         } else {
           permissionModeRequiresRestart = true;
-          // A new ACP conversation can have an ID before it has any history to resume.
-          reopenFreshAcpConversation = isInitialPrompt && !normalizedResumeId
-            && outcome?.diagnostic?.code === 'acp_permission_intent_update_requires_provider_restart';
         }
       } catch (error) {
-        // The first turn applies it again and reports this failure as its own.
-        if (!isInitialPrompt) refusedPreparation = { error };
+        // A fresh conversation applies the mode again at dispatch.
+        if (!sessionIsFresh) refusedPreparation = { error };
       }
     }
     const runtimeRestartRequired = !runtimeNeedsBindingRecovery
       && ((wasStarted && restartSettingsChanged) || permissionModeRequiresRestart);
-    const keepsConversationOnRestart = () =>
-      !reopenFreshAcpConversation && opts.runtime.shouldResumeAfterPermissionModeChange?.() !== false;
     // A selected model and permission/settings change share one admitted
     // replacement, after the model owner has admitted the requested target.
     if (runtimeRestartRequired && !refusedPreparation && !readRequestedModelSelection()) {
-      const nextSessionOpenIntent = readReopenIntent(keepsConversationOnRestart());
+      const nextSessionOpenIntent = readReopenIntent(!sessionIsFresh);
 
       opts.messageBuffer.addMessage(`Restarting ${opts.providerName} session (permission settings changed)…`, 'status');
       await opts.onBeforeReset?.({ reason: 'mode_change' });
@@ -1355,7 +1347,7 @@ export async function runPermissionModePromptLoop(opts: {
       resetAssistantTextSnapshotTurnScope(opts.session, 'clear');
       await opts.permissionHandler.reset();
       try {
-        await replaceRuntimeForPrompt({ kind: 'create' });
+        await replaceRuntimeForPrompt({ kind: 'create', admittedPermissionMode: message.mode.permissionMode });
       } catch (error) {
         refusedPreparation = { error, localCommand: true };
       }
@@ -1538,7 +1530,7 @@ export async function runPermissionModePromptLoop(opts: {
           },
           { required: runtimeRestartRequired,
             run: async () => {
-            const intent = readReopenIntent(!runtimeRestartRequired || keepsConversationOnRestart());
+            const intent = readReopenIntent(!runtimeRestartRequired || !sessionIsFresh);
             opts.messageBuffer.addMessage(`Restarting ${opts.providerName} session (model settings changed)…`, 'status');
             await opts.onBeforeReset?.({ reason: 'mode_change' });
             resetAssistantTextSnapshotTurnScope(opts.session, 'mode_change');

@@ -1781,7 +1781,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       const runtime = { beginTurnLifecycle() {}, sendTurnPrompt: nativeSend, steerInFlightTurn: nativeSteer,
         waitForTurnCompletion: async () => {}, subscribeRuntimeEvents: () => () => {}, respondToPermission: async () => {},
         cancelTurn: async () => {}, readSessionIdentity: () => ({ sessionId: 'native' }), updateSessionRuntimeConfig: async () => {},
-        resetOrDisposeRuntime: async () => {}, shouldResumeAfterPermissionModeChange: () => true } as unknown as PermissionModePromptLoopTurnOperations;
+        resetOrDisposeRuntime: async () => {} } as unknown as PermissionModePromptLoopTurnOperations;
       let shouldExit = false;
       if (delivery === 'steer') {
         assertSessionInputAdmissionReceiptForAuthorityV1({ authority, inputAdmissionReceipt: requestedOriginal.inputAdmissionReceipt });
@@ -2016,7 +2016,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     const runtime = { beginTurnLifecycle() {}, sendTurnPrompt: nativeSend, waitForTurnCompletion: async () => {},
       subscribeRuntimeEvents: () => () => {}, respondToPermission: async () => {}, cancelTurn: async () => {},
       readSessionIdentity: () => ({ sessionId: 'native' }), updateSessionRuntimeConfig: async () => {},
-      resetOrDisposeRuntime: async () => {}, shouldResumeAfterPermissionModeChange: () => true } as unknown as PermissionModePromptLoopTurnOperations;
+      resetOrDisposeRuntime: async () => {} } as unknown as PermissionModePromptLoopTurnOperations;
     await runPermissionModePromptLoop({ providerName: 'External Agent', agentMessageType: 'plugin:external-agent/agent', explicitPermissionMode: undefined,
       session, messageQueue: queue, permissionHandler: { setPermissionMode() {}, reset() {} }, runtime,
       createOverrideSynchronizer: () => ({ syncFromMetadata() {}, flushPendingAfterStart: async () => {} }),

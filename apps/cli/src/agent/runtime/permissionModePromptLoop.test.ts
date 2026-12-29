@@ -84,7 +84,6 @@ function createRuntime() {
     updateSessionRuntimeConfig: vi.fn<RuntimeTurnOperations['updateSessionRuntimeConfig']>(async () => {}),
     resetOrDisposeRuntime: vi.fn(async () => {}),
     compactContext: undefined as undefined | ((command: string) => Promise<void>),
-    shouldResumeAfterPermissionModeChange: vi.fn(() => true),
   };
   return operations;
 }
@@ -4068,54 +4067,34 @@ describe('runPermissionModePromptLoop', () => {
     expect(answers).toEqual(['approved_for_session', 'denied', 'approved_for_session', 'denied']);
   });
 
-  it('drops vendor resume when permission settings change on a runtime that requires a fresh session', async () => {
+  it.each(['default', 'read-only'] as const)('opens a cleared conversation once in %s even when the Agent cannot change modes in place', async (mode) => {
     const session = createPromptLoopSession();
+    session.__setMetadata(createPromptLoopMetadata({ permissionMode: 'default' }));
     const queue = createModeQueue();
     const runtime = createRuntime();
-    runtime.shouldResumeAfterPermissionModeChange = vi.fn(() => false);
-    const messageBuffer = new MessageBuffer();
-    const permissionHandler = {
-      setPermissionMode: vi.fn(),
-      reset: vi.fn(),
-    } as any;
+    runtime.updateSessionRuntimeConfig.mockResolvedValue({ status: 'requires_restart' });
+    const permissionHandler = { setPermissionMode: vi.fn(), reset: vi.fn() };
+    queue.push({ text: 'first', localId: 'first' }, { permissionMode: 'default' });
+    queue.pushIsolate({ text: '/clear', localId: 'clear' }, { permissionMode: 'default' });
+    queue.push({ text: 'after clear', localId: 'cleared' }, { permissionMode: mode });
 
-    queue.push({ text: 'first', localId: 'local-3b' }, { permissionMode: 'default' });
-    queue.push({ text: 'second', localId: 'local-4b' }, { permissionMode: 'read-only' });
-
-    let readyCount = 0;
-    const readySpy = vi.fn(() => {
-      readyCount += 1;
-    });
-
+    let completed = 0;
     await runPermissionModePromptLoop({
-      providerName: 'Test Provider',
-      agentMessageType: 'qwen',
-      explicitPermissionMode: undefined,
-      session,
-      messageQueue: queue,
-      permissionHandler,
-      runtime: runtime as unknown as Parameters<typeof runPermissionModePromptLoop>[0]['runtime'],
-      createOverrideSynchronizer: () => ({ syncFromMetadata: () => {}, flushPendingAfterStart: async () => {} }),
-      messageBuffer,
-      shouldExit: () => readyCount >= 2,
-      getAbortSignal: () => new AbortController().signal,
-      keepAlive: () => {},
-      setThinking: () => {},
-      sendReady: readySpy,
-      currentPermissionModeUpdatedAt: 0,
-      setCurrentPermissionMode: () => {},
-      setCurrentPermissionModeUpdatedAt: () => {},
-      formatPromptErrorMessage: (error) => `Error: ${String(error)}`,
-      registerProviderAcceptedEffect: () => undefined,
+      providerName: 'Test Provider', agentMessageType: 'qwen', explicitPermissionMode: undefined,
+      session, messageQueue: queue, runtime, permissionHandler, messageBuffer: new MessageBuffer(),
+      createOverrideSynchronizer: () => ({ syncFromMetadata() {}, async flushPendingAfterStart() {} }),
+      shouldExit: () => completed === 3 || runtime.resetOrDisposeRuntime.mock.calls.length === 3,
+      getAbortSignal: () => new AbortController().signal, keepAlive() {}, setThinking() {},
+      sendReady: () => { completed += 1; },
+      currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode() {}, setCurrentPermissionModeUpdatedAt() {},
+      formatPromptErrorMessage: String, registerProviderAcceptedEffect: () => undefined,
     });
 
-    expect(runtime.sendTurnPrompt).toHaveBeenNthCalledWith(1, 'first', localIdentityMeta('local-3b'));
-    expect(runtime.sendTurnPrompt).toHaveBeenNthCalledWith(2, 'second', localIdentityMeta('local-4b'));
-    expect(runtime.resetOrDisposeRuntime).toHaveBeenCalledTimes(1);
-    expect(runtime.resetOrDisposeRuntime).toHaveBeenCalledWith(undefined, {
-      kind: 'create',
-      admittedPermissionMode: 'read-only',
-    });
+    expect(runtime.sendTurnPrompt.mock.calls.map(([text]) => text)).toEqual(['first', 'after clear']);
+    expect(runtime.resetOrDisposeRuntime.mock.calls).toEqual([
+      [undefined, { kind: 'create', admittedPermissionMode: 'default' }],
+      ...(mode === 'read-only' ? [[undefined, { kind: 'create', admittedPermissionMode: 'read-only' }]] : []),
+    ]);
   });
 
   it('disables ACP replay history import when resuming a forked session (acp_fork_latest)', async () => {

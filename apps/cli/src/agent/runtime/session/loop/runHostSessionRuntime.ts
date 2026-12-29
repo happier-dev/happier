@@ -538,7 +538,6 @@ export type HostSessionRuntimeHookRuntime = SessionProviderInputOutcomePort & Re
   connectedServiceApplicationSettled?: AgentSessionRuntime['connectedServiceApplicationSettled'];
   models?: AgentSessionModelsSource;
   modes?: AgentSessionModesSource;
-  shouldResumeAfterPermissionModeChange?: () => boolean;
   supportsInFlightSteer?: () => boolean;
   isProviderNativeCommand?: InFlightSteerController['isProviderNativeCommand'];
   isTurnInFlight?: () => boolean;

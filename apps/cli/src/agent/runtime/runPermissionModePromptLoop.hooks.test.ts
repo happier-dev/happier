@@ -88,7 +88,6 @@ function createRuntime() {
     updateSessionRuntimeConfig: vi.fn<RuntimeTurnOperations['updateSessionRuntimeConfig']>(async () => undefined),
     compactContext: vi.fn(async () => undefined),
     resetOrDisposeRuntime: vi.fn(async () => undefined),
-    shouldResumeAfterPermissionModeChange: vi.fn(() => true),
     isProviderNativeCommand: vi.fn((_prompt: string) => false),
   };
 }
@@ -1971,12 +1970,13 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
     }
 
     it.each([
-      ['a resumed Agent that takes its permission only at its start', 'yolo', 'provider-session-1', 1],
-      ['the same Agent in a new Session', 'yolo', undefined, 1],
-      ['a resumed Agent when nothing was changed', 'default', 'provider-session-1', 0],
-      ['a new Session when nothing was changed', 'default', undefined, 0],
-      ['an Agent that reports nothing', undefined, 'provider-session-1', 0],
-    ] as const)('runs in its own permission: %s', async (_name, openedIn, resumeId, restarts) => {
+      ['a resumed Agent that takes its permission only at its start', 'yolo', 'provider-session-1',
+        [{ kind: 'resume', providerSessionId: 'provider-session-1', importHistory: false, admittedPermissionMode: 'default' }]],
+      ['the same Agent in a new Session', 'yolo', undefined, [{ kind: 'create', admittedPermissionMode: 'default' }]],
+      ['a resumed Agent when nothing was changed', 'default', 'provider-session-1', []],
+      ['a new Session when nothing was changed', 'default', undefined, []],
+      ['an Agent that reports nothing', undefined, 'provider-session-1', []],
+    ] as const)('runs in its own permission: %s', async (_name, openedIn, resumeId, expectedOpens) => {
       const runtime = createRuntime();
       let agentMode: string | undefined = openedIn;
       runtime.updateSessionRuntimeConfig.mockImplementation(async update => {
@@ -1994,8 +1994,7 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
       await runFirstMessage(runtime, 'first', undefined, resumeId, openedIn);
 
       expect(sentIn).toEqual([openedIn === undefined ? undefined : 'default']);
-      expect(reopened).toEqual(Array.from({ length: restarts }, () => (
-        { kind: 'resume', providerSessionId: runtime.readSessionIdentity().sessionId, importHistory: false, admittedPermissionMode: 'default' })));
+      expect(reopened).toEqual(expectedOpens);
     });
 
     it('fails alone when a resumed Agent refuses the change with an error', async () => {
