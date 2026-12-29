@@ -3609,11 +3609,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.changesProposed'
     | 'plugins.design.ui.changesProposedFor'
     | 'plugins.design.ui.checkAgain'
-    | 'plugins.design.ui.checkDesignHomeToSee'
     | 'plugins.design.ui.checkInboxForTheEarlier'
     | 'plugins.design.ui.checkInboxForThePending'
     | 'plugins.design.ui.checkInboxForTheRequest'
     | 'plugins.design.ui.checkTheParameterKeyLabel'
+    | 'plugins.design.ui.checkWhetherThisDesign'
     | 'plugins.design.ui.checkingFrame'
     | 'plugins.design.ui.checkout'
     | 'plugins.design.ui.checkoutUploadsCouldNotBe'
@@ -4263,6 +4263,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.nameAndProject'
     | 'plugins.design.ui.needsYou'
     | 'plugins.design.ui.newBatch'
+    | 'plugins.design.ui.newCategory'
     | 'plugins.design.ui.newChangesProposed'
     | 'plugins.design.ui.newChangesProposedFor'
     | 'plugins.design.ui.newComponent'
@@ -4690,6 +4691,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.screens2'
     | 'plugins.design.ui.screenshots'
     | 'plugins.design.ui.search'
+    | 'plugins.design.ui.searchCategories'
     | 'plugins.design.ui.searchComponents'
     | 'plugins.design.ui.searchDesignSystems'
     | 'plugins.design.ui.searchDesigns'
@@ -8832,6 +8834,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.before'
     | 'plugins.seo.ui.beforeAndAfter'
     | 'plugins.seo.ui.bingColumnsShowADash'
+    | 'plugins.seo.ui.bingImpactNeedsDays'
+    | 'plugins.seo.ui.bingImpactPageCoverage'
+    | 'plugins.seo.ui.bingImpactTotals'
+    | 'plugins.seo.ui.bingImpactUnavailable'
+    | 'plugins.seo.ui.bingSiteImpact'
     | 'plugins.seo.ui.blocked'
     | 'plugins.seo.ui.blockedByRobotsTxt'
     | 'plugins.seo.ui.blockingTimeStandsInFor'
@@ -8999,6 +9006,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.fromTheLastFinishedCrawl'
     | 'plugins.seo.ui.goalEvent'
     | 'plugins.seo.ui.good'
+    | 'plugins.seo.ui.googleAiOverviews'
     | 'plugins.seo.ui.googleBing'
     | 'plugins.seo.ui.googleChoseADifferentCanonical'
     | 'plugins.seo.ui.googleHasNoApiTo'
@@ -9098,6 +9106,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.modelTraining'
     | 'plugins.seo.ui.monthlyOnTheFirst'
     | 'plugins.seo.ui.monthlySearches'
+    | 'plugins.seo.ui.moreOverviewRuns'
     | 'plugins.seo.ui.moreSiteActions'
     | 'plugins.seo.ui.moreTaggedPostsWereObserved'
     | 'plugins.seo.ui.moveSite'
@@ -9132,12 +9141,14 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.noLabRunsYetRun'
     | 'plugins.seo.ui.noListAttachedToThis'
     | 'plugins.seo.ui.noListsYet'
+    | 'plugins.seo.ui.noOverviewShown'
     | 'plugins.seo.ui.noPlaybooksMatch'
     | 'plugins.seo.ui.noPublicPagesChangedIn'
     | 'plugins.seo.ui.noQueryMatchesTheseFilters'
     | 'plugins.seo.ui.noQuestionCouldBeMeasured'
     | 'plugins.seo.ui.noRegistryListsPlaybooksYet'
     | 'plugins.seo.ui.noRunYet'
+    | 'plugins.seo.ui.noSavedOverviewRuns'
     | 'plugins.seo.ui.noSearchConsole'
     | 'plugins.seo.ui.noTaggedPostHasSent'
     | 'plugins.seo.ui.none'
@@ -9188,6 +9199,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.outsideTheReportedTopPages'
     | 'plugins.seo.ui.over1000'
     | 'plugins.seo.ui.overview'
+    | 'plugins.seo.ui.overviewCounts'
+    | 'plugins.seo.ui.overviewMarket'
+    | 'plugins.seo.ui.overviewRange'
+    | 'plugins.seo.ui.overviewSiteCited'
+    | 'plugins.seo.ui.overviewSiteNotCited'
     | 'plugins.seo.ui.p75AtOrUnder'
     | 'plugins.seo.ui.p75BetweenAnd'
     | 'plugins.seo.ui.p75Daily'
@@ -9289,6 +9305,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.saveChanges'
     | 'plugins.seo.ui.saveList'
     | 'plugins.seo.ui.savedAsAnArtifact'
+    | 'plugins.seo.ui.savedOverviewRuns'
     | 'plugins.seo.ui.savedToAsAgentSourced'
     | 'plugins.seo.ui.scheduleDeployReviews'
     | 'plugins.seo.ui.scheduledCrawl'
@@ -9401,6 +9418,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.unassigned3'
     | 'plugins.seo.ui.undo'
     | 'plugins.seo.ui.unknown'
+    | 'plugins.seo.ui.unreadableOverviewResult'
     | 'plugins.seo.ui.uploadImage'
     | 'plugins.seo.ui.use8To128Letters'
     | 'plugins.seo.ui.usedFor'
@@ -15497,11 +15515,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.changesProposed",
   "plugins.design.ui.changesProposedFor",
   "plugins.design.ui.checkAgain",
-  "plugins.design.ui.checkDesignHomeToSee",
   "plugins.design.ui.checkInboxForTheEarlier",
   "plugins.design.ui.checkInboxForThePending",
   "plugins.design.ui.checkInboxForTheRequest",
   "plugins.design.ui.checkTheParameterKeyLabel",
+  "plugins.design.ui.checkWhetherThisDesign",
   "plugins.design.ui.checkingFrame",
   "plugins.design.ui.checkout",
   "plugins.design.ui.checkoutUploadsCouldNotBe",
@@ -16151,6 +16169,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.nameAndProject",
   "plugins.design.ui.needsYou",
   "plugins.design.ui.newBatch",
+  "plugins.design.ui.newCategory",
   "plugins.design.ui.newChangesProposed",
   "plugins.design.ui.newChangesProposedFor",
   "plugins.design.ui.newComponent",
@@ -16578,6 +16597,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.screens2",
   "plugins.design.ui.screenshots",
   "plugins.design.ui.search",
+  "plugins.design.ui.searchCategories",
   "plugins.design.ui.searchComponents",
   "plugins.design.ui.searchDesignSystems",
   "plugins.design.ui.searchDesigns",
@@ -20720,6 +20740,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.before",
   "plugins.seo.ui.beforeAndAfter",
   "plugins.seo.ui.bingColumnsShowADash",
+  "plugins.seo.ui.bingImpactNeedsDays",
+  "plugins.seo.ui.bingImpactPageCoverage",
+  "plugins.seo.ui.bingImpactTotals",
+  "plugins.seo.ui.bingImpactUnavailable",
+  "plugins.seo.ui.bingSiteImpact",
   "plugins.seo.ui.blocked",
   "plugins.seo.ui.blockedByRobotsTxt",
   "plugins.seo.ui.blockingTimeStandsInFor",
@@ -20887,6 +20912,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.fromTheLastFinishedCrawl",
   "plugins.seo.ui.goalEvent",
   "plugins.seo.ui.good",
+  "plugins.seo.ui.googleAiOverviews",
   "plugins.seo.ui.googleBing",
   "plugins.seo.ui.googleChoseADifferentCanonical",
   "plugins.seo.ui.googleHasNoApiTo",
@@ -20986,6 +21012,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.modelTraining",
   "plugins.seo.ui.monthlyOnTheFirst",
   "plugins.seo.ui.monthlySearches",
+  "plugins.seo.ui.moreOverviewRuns",
   "plugins.seo.ui.moreSiteActions",
   "plugins.seo.ui.moreTaggedPostsWereObserved",
   "plugins.seo.ui.moveSite",
@@ -21020,12 +21047,14 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.noLabRunsYetRun",
   "plugins.seo.ui.noListAttachedToThis",
   "plugins.seo.ui.noListsYet",
+  "plugins.seo.ui.noOverviewShown",
   "plugins.seo.ui.noPlaybooksMatch",
   "plugins.seo.ui.noPublicPagesChangedIn",
   "plugins.seo.ui.noQueryMatchesTheseFilters",
   "plugins.seo.ui.noQuestionCouldBeMeasured",
   "plugins.seo.ui.noRegistryListsPlaybooksYet",
   "plugins.seo.ui.noRunYet",
+  "plugins.seo.ui.noSavedOverviewRuns",
   "plugins.seo.ui.noSearchConsole",
   "plugins.seo.ui.noTaggedPostHasSent",
   "plugins.seo.ui.none",
@@ -21076,6 +21105,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.outsideTheReportedTopPages",
   "plugins.seo.ui.over1000",
   "plugins.seo.ui.overview",
+  "plugins.seo.ui.overviewCounts",
+  "plugins.seo.ui.overviewMarket",
+  "plugins.seo.ui.overviewRange",
+  "plugins.seo.ui.overviewSiteCited",
+  "plugins.seo.ui.overviewSiteNotCited",
   "plugins.seo.ui.p75AtOrUnder",
   "plugins.seo.ui.p75BetweenAnd",
   "plugins.seo.ui.p75Daily",
@@ -21177,6 +21211,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.saveChanges",
   "plugins.seo.ui.saveList",
   "plugins.seo.ui.savedAsAnArtifact",
+  "plugins.seo.ui.savedOverviewRuns",
   "plugins.seo.ui.savedToAsAgentSourced",
   "plugins.seo.ui.scheduleDeployReviews",
   "plugins.seo.ui.scheduledCrawl",
@@ -21289,6 +21324,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.unassigned3",
   "plugins.seo.ui.undo",
   "plugins.seo.ui.unknown",
+  "plugins.seo.ui.unreadableOverviewResult",
   "plugins.seo.ui.uploadImage",
   "plugins.seo.ui.use8To128Letters",
   "plugins.seo.ui.usedFor",

@@ -208,7 +208,9 @@ In Keywords, choose **New list** to name a reusable list and enter one keyword p
 
 On a site’s Keywords tab, attached terms show clicks, impressions and position from retained Search Console and Bing Webmaster data. Search Console compares the current and prior finalized windows when both contain the term. The tab identifies missing observations and shows competing pages when retained Audit evidence links queries to pages.
 
-In the 0.3 development source, choose **Country** in a site’s Overview when Google Search Console has reported country data. The selection applies to the Overview chart and both windows in Search impact.
+In the 0.3 development source, choose **Country** in a site’s Overview when Google Search Console has reported country data. The selection applies to the Overview chart and the Google Search Console comparison in Search impact.
+
+In the 0.3 development source, Search impact shows Bing Webmaster site-wide clicks and impressions when retained daily totals cover both seven-day windows. Google and Bing each have their own results. Microsoft updates Bing's top-page statistics weekly, which gives them a different date basis. [Microsoft's page statistics reference](https://learn.microsoft.com/en-us/dotnet/api/microsoft.bing.webmaster.api.interfaces.iwebmasterapi.getpagestats)
 
 In the 0.3 development source, daily Search Console sync can run from Home while your Machines are offline. In a plaintext Account, turn on daily sync for a site kept at Home, select the connected Google account, and choose **Allow daily Search Console sync** when no eligible credential is listed.
 
@@ -218,7 +220,7 @@ Link the site to a deployment Environment, enable the post-deploy crawl and publ
 
 Enable the optional **SEO deploy-impact learning** Workflow for a Cloud-placed site to review retained deploy evidence while your Machines are offline. After an eligible run completes, its result links to editable takeaways in Artifacts. The review shows which observations were comparable and flags evidence that is too sparse to draw a conclusion.
 
-In the 0.3 development source, open **Keywords → AI mentions → Google AI Overviews** for a site, choose a DataForSEO account and enter your questions, location code and language code. Review the price before you confirm. Each result shows whether an Overview appeared and which pages on your site it cited. Saved runs report citation counts, the range across runs shown in the same market, and how many questions were measured. Reopen any run from that list. Agents can use the same paid **Check Google AI Overviews** Action.
+In the 0.3 development source, Deploy learning includes lab results and, for sites linked to an Analytics Environment, p75 LCP, INP and CLS with visitor sample counts for the 14 days on each side of the deploy. A measured zero appears as zero. Missing samples and unavailable data are labeled. The latest retained Chrome UX Report appears with its own 28-day rolling period as context. [Chrome UX Report History API](https://developer.chrome.com/docs/crux/history-api/)
 
 | Plugin | Id | What it does |
 | --- | --- | --- |

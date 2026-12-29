@@ -3084,6 +3084,7 @@
 | `./protocol` | `DeploymentTargetLinkV1` | type | any |
 | `./protocol` | `DeploymentTargetPreparationBaseV1ProtocolSchema` | value | any |
 | `./protocol` | `DeploymentTargetPreviewChoicesV1ProtocolSchema` | value | any |
+| `./protocol` | `DeploymentTargetProviderNativePreviewV1ProtocolSchema` | value | any |
 | `./protocol` | `DeploymentTargetV1` | type | any |
 | `./protocol` | `DeploymentV1` | type | any |
 | `./protocol` | `DesignLintResultV1Schema` | value | any |
@@ -3586,6 +3587,7 @@
 | `./resources` | `storeCopyUpdateUpstreamV1` | value | any |
 | `./resources` | `writeZipEntriesV1` | value | any |
 | `./reviews` | `CreateReviewCommentFingerprintInput` | type | any |
+| `./reviews` | `FORGE_REVIEW_PUBLICATION_ACTIONS_V1` | value | any |
 | `./reviews` | `REVIEW_ARTIFACT_KIND_V1` | value | daemon |
 | `./reviews` | `REVIEW_FINDINGS_VERIFY_AND_FIX_INSTRUCTIONS_V1` | value | daemon |
 | `./reviews` | `REVIEW_FINDINGS_VERIFY_ONLY_INSTRUCTIONS_V1` | value | daemon |
