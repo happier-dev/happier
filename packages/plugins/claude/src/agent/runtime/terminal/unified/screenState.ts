@@ -1084,6 +1084,15 @@ export function isClaudeScreenReadyForInput(state: ClaudeScreenState): boolean {
   return hasClaudeInteractiveComposer(state) && !hasBlockingOverlay(state);
 }
 
+export function isClaudeBareCompactionDraft(composerContent: string | null, submittedPrompt: string): boolean {
+  // Claude displays its optional argument hint after the bare command.
+  return submittedPrompt === '/compact' && composerContent === '/compact  <optional custom summarization instructions>';
+}
+
+export function isClaudeScreenShowingCompaction(state: ClaudeScreenState): boolean {
+  return state.generating && /(?:^|\n)\s*[\u00b7\u2722\u2733\u2736\u273b\u273d\u2217*] Compacting conversation\u2026 \(/u.test(state.text);
+}
+
 /** Claude can rewind before first output without writing an interruption record. */
 export function isClaudeScreenShowingRewoundPrompt(
   state: ClaudeScreenState,
@@ -1092,9 +1101,7 @@ export function isClaudeScreenShowingRewoundPrompt(
 ): boolean {
   const exactDraft = (state.userDraftPresent || options.allowExactSlashDraft === true)
     && state.composerContent === submittedPrompt;
-  // Claude restores the bare /compact command with its optional argument hint after Escape.
-  const bareCompactionDraft = submittedPrompt === '/compact'
-    && state.composerContent === '/compact  <optional custom summarization instructions>';
+  const bareCompactionDraft = isClaudeBareCompactionDraft(state.composerContent, submittedPrompt);
   return (exactDraft || bareCompactionDraft)
     && state.composerCursorRelation !== null
     && hasClaudeInteractiveComposer(state)

@@ -85,6 +85,9 @@ type TerminalVendor = SimulatedVendor & {
   queueTerminalPrompt(text: string, busyPromptId: string): Promise<void>;
   submitTerminalPrompt(text: string): Promise<string>;
   beginManualCompaction(instructions?: string, restoredDraft?: string): Promise<void>;
+  repaintAfterCompactionEscape(): void;
+  readCompactionEscapeCaptures(): number;
+  readComposerCuts(): number;
   finishManualCompaction(): Promise<void>;
   failManualCompactionRequest(error: string): Promise<void>;
   failManualCompaction(text: string): Promise<void>;
@@ -162,6 +165,9 @@ const withTerminal = (
   let generating = false;
   let manualCompaction = false;
   let restoredCompactionDraft = '';
+  let awaitingCompactionRepaint = false;
+  let compactionEscapeCaptures = 0;
+  const bareCompactionWithHint = '/compact  <optional custom summarization instructions>';
   let queuedAppPrompt: string | null = null;
   let copyMode = false;
   let copyModeExitFails = false;
@@ -203,7 +209,9 @@ const withTerminal = (
       draft.startsWith('/') ? '                                                                                          ctrl+y to paste deleted text'
         : '                                                                                                    ◐ medium · /effort',
       '────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────',
-      `❯ ${draft}`,
+      draft === bareCompactionWithHint
+        ? '\u001b[39m❯ \u001b[38;5;153m/compact\u001b[39m \u001b[7m \u001b[0m\u001b[38;5;248m<optional custom summarization instructions>\u001b[39m'
+        : `❯ ${draft}`,
       '────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────',
       renderedMode === 'default'
         ? draft ? '  ⏸ manual mode on' : '  ⏸ manual mode on · ? for shortcuts · ← for agents'
@@ -283,17 +291,23 @@ const withTerminal = (
       return { ...result, capture: { ...result.capture, text: modelPickerScreen ?? permissionScreen ?? questionScreen ?? text } };
     },
   } : null);
-  vi.mocked(terminal.service.captureInputState).mockImplementation(async () => ({
-    stable: !generating,
-    currentInput: modelPickerScreen ?? permissionScreen ?? (generating
-      ? (queuedAppPrompt ? `❯ ${queuedAppPrompt}\n   ⎿  Queued · ctrl+x ctrl+s to send now\n` : '')
-        + (manualCompaction
-          ? '✢ Compacting conversation… (0s · ↓ 13 tokens)\n  ⏸ manual mode on · esc to interrupt · ← for agents\n'
-          : '✶ Forging… (10s · esc to interrupt)\n') + captureComposer() + (queuedAppPrompt ? '\nPress up to edit queued messages' : '')
-      : captureComposer()),
-    ...(draft && !permissionScreen ? { cursor: recordedComposer ? { x: 2 + draft.length, y: 6 + Number(generating) } : { x: 4 + draft.length, y: 1 + Number(generating) } } : {}),
-    observedAt: ++draftCaptures,
-  }));
+  vi.mocked(terminal.service.captureInputState).mockImplementation(async () => {
+    if (awaitingCompactionRepaint) compactionEscapeCaptures++;
+    return {
+      // The old compaction pane can stay identical across both samples after Escape.
+      stable: awaitingCompactionRepaint || !generating,
+      currentInput: modelPickerScreen ?? permissionScreen ?? (generating
+        ? (queuedAppPrompt ? `❯ ${queuedAppPrompt}\n   ⎿  Queued · ctrl+x ctrl+s to send now\n` : '')
+          + (manualCompaction
+            ? '✢ Compacting conversation… (0s · ↓ 13 tokens)\n  ⏸ manual mode on · esc to interrupt · ← for agents\n'
+            : '✶ Forging… (10s · esc to interrupt)\n') + captureComposer() + (queuedAppPrompt ? '\nPress up to edit queued messages' : '')
+        : captureComposer()),
+      ...(draft && !permissionScreen ? { cursor: recordedComposer
+        ? { x: draft === bareCompactionWithHint ? 11 : 2 + draft.length, y: 6 + Number(generating) }
+        : { x: 4 + draft.length, y: 1 + Number(generating) } } : {}),
+      observedAt: ++draftCaptures,
+    };
+  });
   let startup = Promise.resolve();
   let input = Promise.resolve();
   const configDir = join(engine.cwd, '.claude');
@@ -340,9 +354,7 @@ const withTerminal = (
   const beginManualCompaction = async (instructions?: string, restoredDraft?: string) => {
     manualCompaction = true;
     generating = true;
-    restoredCompactionDraft = restoredDraft ?? (instructions
-      ? `/compact ${instructions}`
-      : '/compact  <optional custom summarization instructions>');
+    restoredCompactionDraft = restoredDraft ?? (instructions ? `/compact ${instructions}` : bareCompactionWithHint);
     await hook({ hook_event_name: 'PreCompact', trigger: 'manual', custom_instructions: instructions ?? null });
   };
   const row = async (payload: Record<string, unknown>, deliver = true) => {
@@ -429,9 +441,7 @@ const withTerminal = (
     }
     stops++;
     if (manualCompaction) {
-      manualCompaction = false;
-      generating = false;
-      draft = restoredCompactionDraft;
+      awaitingCompactionRepaint = true;
       return;
     }
     if (delayInterrupt) {
@@ -493,6 +503,15 @@ const withTerminal = (
         return promptId;
       },
       beginManualCompaction,
+      repaintAfterCompactionEscape() {
+        if (!awaitingCompactionRepaint) throw new Error('Claude did not receive Escape during compaction');
+        awaitingCompactionRepaint = false;
+        manualCompaction = false;
+        generating = false;
+        draft = restoredCompactionDraft;
+      },
+      readCompactionEscapeCaptures: () => compactionEscapeCaptures,
+      readComposerCuts: () => control.sentRaw.filter(sequence => sequence === '\u0015').length,
       async finishManualCompaction() {
         manualCompaction = false;
         generating = false;
@@ -2379,19 +2398,32 @@ it('protects a busy terminal draft without creating uncertain input custody', ()
 it.each(['App Stop', 'natural completion'] as const)('delivers the next App prompt once after native /compact ends by %s', ending =>
   withTerminal(async engine => {
     const { vendor } = engine;
-    const session = await openSession(engine, 'Start a conversation');
+    const events: AgentSessionRuntimeEvent[] = [];
+    const session = await openSession(withRuntimeObserver(engine, event => events.push(event)), 'Start a conversation');
     try {
       await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
       await vendor.say('The initial answer.');
       await vendor.finishTurn();
       await session.outcome();
       await vi.waitFor(() => expect(session.working).toBe(false));
+      const eventCount = events.length;
       await vendor.beginManualCompaction();
       await vi.waitFor(() => expect(session.working).toBe(true));
+      const turn = events.slice(eventCount).find(event => event.kind === 'turn-start');
+      expect(turn?.turnId).toBeTruthy();
       if (ending === 'App Stop') {
         await session.stop();
         expect(vendor.stops).toBe(1);
-        expect(vendor.readDraft()).toBe('');
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-cancelled', turnId: turn?.turnId }));
+        expect(vendor.readComposerCuts()).toBe(0);
+        const capturesAfterStop = vendor.readCompactionEscapeCaptures();
+        await session.openTerminal(); // The first readiness read still sees the old, empty compaction pane.
+        expect(vendor.readCompactionEscapeCaptures()).toBeGreaterThan(capturesAfterStop);
+        expect(events.slice(eventCount).filter(event => event.kind === 'turn-start')).toHaveLength(1);
+        vendor.repaintAfterCompactionEscape();
+        await session.openTerminal(); // Opening the terminal alone must leave the restored draft visible.
+        expect(vendor.readDraft()).toContain('/compact');
+        expect(vendor.readComposerCuts()).toBe(0);
       } else {
         await vendor.finishManualCompaction();
       }
@@ -2399,7 +2431,10 @@ it.each(['App Stop', 'natural completion'] as const)('delivers the next App prom
       const outcomesBeforeFollowUp = session.readOutcomes().length;
 
       await session.send('Continue after native compaction');
-      await vi.waitFor(() => expect(vendor.prompts[1]?.text).toContain('Continue after native compaction'));
+      await vi.waitFor(() => expect(vendor.prompts[1]?.text,
+        `captures before the restored composer was painted: ${vendor.readCompactionEscapeCaptures()}, current draft: ${vendor.readDraft()}`,
+      ).toEqual(expect.stringContaining('Continue after native compaction')));
+      expect(vendor.readComposerCuts()).toBe(ending === 'App Stop' ? 1 : 0);
       await vendor.say('The follow-up answer.');
       await vendor.finishTurn();
       await vi.waitFor(() => {
@@ -2415,6 +2450,7 @@ it.each([
   { source: 'terminal', otherDraft: undefined },
   { source: 'App', otherDraft: undefined },
   { source: 'terminal with a different draft', otherDraft: '/effort low' },
+  { source: 'terminal with different compaction instructions', otherDraft: '/compact keep the API details' },
 ])('delivers the next App prompt after Stop during /compact with instructions from $source', ({ source, otherDraft }) =>
   withTerminal(async engine => {
     const { vendor } = engine;
@@ -2432,19 +2468,25 @@ it.each([
       await vi.waitFor(() => expect(session.working).toBe(true));
       await session.stop();
       expect(vendor.stops).toBe(1);
-      expect(vendor.readDraft()).toBe(otherDraft ?? '');
-
-      if (otherDraft) {
-        const previousCaptures = vendor.readDraftCaptures();
-        await session.send('Continue after Stop');
-        await vi.waitFor(() => expect(vendor.readDraftCaptures()).toBeGreaterThan(previousCaptures));
-        expect(vendor.readDraft()).toBe(otherDraft);
-        expect(vendor.prompts).toHaveLength(1);
-        return;
-      }
+      expect(vendor.readComposerCuts()).toBe(0);
+      vendor.repaintAfterCompactionEscape();
 
       await session.send('Continue after Stop');
+      if (otherDraft) {
+        await session.openTerminal();
+        expect(vendor.readDraft()).toBe(otherDraft);
+        expect(vendor.prompts).toHaveLength(1);
+
+        // Seeing a different draft retires the clear, even if the person later types the old command again.
+        vendor.writeDraft(`/compact ${instructions}`);
+        await session.openTerminal();
+        expect(vendor.readDraft()).toBe(`/compact ${instructions}`);
+        expect(vendor.prompts).toHaveLength(1);
+        expect(vendor.readComposerCuts()).toBe(0);
+        vendor.writeDraft('');
+      }
       await vi.waitFor(() => expect(vendor.prompts[1]?.text).toContain('Continue after Stop'));
+      expect(vendor.readComposerCuts()).toBe(otherDraft ? 0 : 1);
       await vendor.say('One answer after Stop.');
       await vendor.finishTurn();
       await vi.waitFor(() => expect(session.shown()).toContain('One answer after Stop.'));

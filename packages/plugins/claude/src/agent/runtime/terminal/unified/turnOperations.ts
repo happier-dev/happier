@@ -130,7 +130,9 @@ import { buildClaudeJsonlProviderFactLocalIdFromParts } from '../../../transcrip
 import { isClaudeComposerCaptureStyleUnavailablePlaceholderCandidate } from './composerCaptureClassification.js';
 import {
   isClaudeUsageLimitWaitBlockingComposerClear,
+  isClaudeBareCompactionDraft,
   isClaudeScreenReadyForInput,
+  isClaudeScreenShowingCompaction,
   isClaudeScreenShowingRewoundPrompt,
   parseClaudeScreenState,
   resolveClaudeScreenInFlightSteerVeto,
@@ -935,6 +937,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
   }
   const compactionProjection = createClaudeUnifiedCompactionProjection();
   let requestedManualCompactionId: string | null = null;
+  let interruptedCompaction: Readonly<{ handle: TerminalHostHandle; prompt: string }> | null = null;
   function publishSourceFact(event: ClaudeHistoricalSourceEvent, historical: boolean,
     publishHistorical: ClaudeSourceTranscriptObservation['publishHistorical']): void | Promise<void> {
     return historical && publishHistorical
@@ -2700,6 +2703,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
   function publishActiveTurnStarted(nowMs: number, startedBy: 'host' | 'provider', cause: ClaudeTurnCause | null = null): void {
     const turnId = state.activeTurnId;
     if (!turnId || publishedLifecycleStartTurnIds.has(turnId)) return;
+    interruptedCompaction = null;
     namedTurnId = startedBy === 'host' || cause ? turnId : null;
     publishedLifecycleStartTurnIds.add(turnId);
     if (providerActivityLedger.clearScheduledWake()) publishProviderTaskInventory('native-turn-start');
@@ -3415,6 +3419,29 @@ export function createClaudeUnifiedTerminalTurnOperations(
       : { available: false, reason: 'unsafe_window' });
   }
 
+  async function clearInterruptedCompactionDraft(
+    interrupted: NonNullable<typeof interruptedCompaction>,
+  ): Promise<ReturnType<typeof parseClaudeScreenState> | null> {
+    const terminalHost = params.ctx.agentRuntime.terminalHost;
+    const { handle } = interrupted;
+    try {
+      const port = await terminalHost.controlPort(handle);
+      if (!port || interruptedCompaction !== interrupted || state.handle !== handle || state.disposed
+        || isCanonicalTurnActive() || !hasPromptDeliveryDemand() || arbiter.hasPromptWriteInFlight()) return null;
+      interruptedCompaction = null;
+      const cleared = await port.sendRawSequence('\u0015');
+      if (cleared.status !== 'sent') {
+        params.ctx.logger.warn('[ClaudeUnifiedTerminal] interrupted compaction draft was not cleared', { status: cleared.status });
+        return null;
+      }
+      const input = await terminalHost.captureInputState(handle);
+      return input?.stable ? parseClaudeScreenState(input.currentInput, { cursor: input.cursor }) : null;
+    } catch (error) {
+      params.ctx.logger.warn('[ClaudeUnifiedTerminal] interrupted compaction draft clear failed', { error });
+      return null;
+    }
+  }
+
   async function observeCurrentReadiness(): Promise<void> {
     const handle = await ensureHost();
     lastSteerVetoReason = null;
@@ -3481,6 +3508,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       });
       return;
     }
+    const interruptedAtCapture = interruptedCompaction;
     const inputState = await params.ctx.agentRuntime.terminalHost.captureInputState(handle).catch(() => null);
     let screen = inputState ? parseClaudeScreenState(inputState.currentInput, { cursor: inputState.cursor }) : null;
     // Generation repaints the area above the composer. Only an observed empty composer
@@ -3500,6 +3528,12 @@ export function createClaudeUnifiedTerminalTurnOperations(
       return;
     }
     if (inputState && screen) {
+      const interrupted = interruptedAtCapture?.handle === handle && interruptedCompaction === interruptedAtCapture
+        ? interruptedAtCapture : null;
+      const composer = screen.composerContent;
+      const matchesInterrupted = interrupted !== null && (composer === interrupted.prompt
+        || isClaudeBareCompactionDraft(composer, interrupted.prompt));
+      if (interrupted && inputState.stable && composer && !matchesInterrupted) interruptedCompaction = null;
       // Claude refuses some launches before any session exists, printing one line and exiting.
       // Readiness can never arrive, and relaunching with the same arguments reproduces it, so
       // terminalize now with the fix Claude named instead of waiting for impossible readiness.
@@ -3567,7 +3601,11 @@ export function createClaudeUnifiedTerminalTurnOperations(
       // every non-empty draft through the exact owner classifier so owned control/resume residue
       // is reachable while foreign slash commands still fail closed with zero keypresses.
       if ((screen.composerContent?.length ?? 0) > 0 && hasPromptDeliveryDemand() && !arbiter.hasPromptWriteInFlight()) {
-        const clearedScreen = await maybeClearOwnLeftoverDraft(handle, screen);
+        const clearedScreen = interrupted && matchesInterrupted
+          ? (inputState.stable && isClaudeScreenShowingRewoundPrompt(screen, interrupted.prompt, { allowExactSlashDraft: true })
+            ? await clearInterruptedCompactionDraft(interrupted)
+            : null)
+          : await maybeClearOwnLeftoverDraft(handle, screen);
         if (clearedScreen) {
           screen = clearedScreen;
         }
@@ -3578,7 +3616,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
       if (!isClaudeScreenReadyForInput(screen)) {
         // Native generation is positive turn-start evidence even when lifecycle hooks were lost.
         // Reuse the terminal-origin lifecycle owner before deriving steer readiness and acceptance.
-        if (screen.generating && !isCanonicalTurnActive()) {
+        // Escape can return before Claude repaints the stopped compaction.
+        if (screen.generating && !isCanonicalTurnActive() && !(interrupted && isClaudeScreenShowingCompaction(screen))) {
           recordTerminalOriginTurnStarted(undefined, pendingTaskNotificationReaction !== null);
         }
         const turnRunning = isCanonicalTurnActive();
@@ -4467,24 +4506,9 @@ export function createClaudeUnifiedTerminalTurnOperations(
             // An interrupted manual compaction emits no PostCompact hook.
             requestedManualCompactionId = null;
             arbiter.observeCompaction({ phase: 'completed' });
-            try {
-              const port = await terminalHost.controlPort(handle);
-              const input = port ? await terminalHost.captureInputState(handle) : null;
-              if (port && input?.stable && state.activeTurnId === interrupt.turnId
-                && isClaudeScreenShowingRewoundPrompt(
-                  parseClaudeScreenState(input.currentInput, { cursor: input.cursor }),
-                  interruptedPrompt,
-                  { allowExactSlashDraft: true },
-                )) {
-                // Ctrl-U is safe once the composer contains the command restored by our Escape.
-                const cleared = await port.sendRawSequence('\u0015');
-                if (cleared.status !== 'sent') {
-                  params.ctx.logger.warn('[ClaudeUnifiedTerminal] interrupted compaction draft was not cleared', { status: cleared.status });
-                }
-              }
-            } catch (error) {
-              params.ctx.logger.warn('[ClaudeUnifiedTerminal] interrupted compaction draft clear failed', { error });
-            }
+            ownInjectedTextLog.relinquish(interruptedPrompt);
+            // Accepted glitch: a byte-identical command retyped after Stop can also be cleared.
+            interruptedCompaction = { handle, prompt: interruptedPrompt };
           }
         }
         if (providerActivityLedger.clearScheduledWake()) await publishProviderTaskInventory('scheduled-wake-interrupted');
