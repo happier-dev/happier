@@ -1,6 +1,7 @@
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import type { ArtifactRevisionV1, readArtifactRevisionDisplayAuthorV1 } from '@happier-dev/plugin-sdk/resources';
-import { deriveObservedDesignLayerUndo, designLayerEditRequiresWorkRevision, designLayerEditUsesMode, type DesignLayerEditV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
+import { sameDesignLayer, type DesignLayerTreeV1 } from '../../artifacts/designMarkup.js';
+import { deriveObservedDesignLayerUndo, designLayerEditRequiresWorkRevision, designLayerEditUsesMode, designLayerLockFor, type DesignLayerEditV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 
 export type DesignLayerHistoryStep = Readonly<{ frameId: string; inverse: DesignLayerEditV1[]; allowLocked?: boolean }>;
 export type DesignLayerHistoryEntry = DesignLayerHistoryStep & Readonly<{
@@ -109,13 +110,25 @@ export function designHistoryRequiresWorkRevision(entry: DesignLayerHistoryEntry
   return designHistorySteps(entry).some(step => step.inverse.some(designLayerEditRequiresWorkRevision));
 }
 
+/** Undo replays onto the frame as it is now, so an edit inside one layer only needs that layer and its lock unchanged. */
+function editedLayerChanged(before: DesignLayerTreeV1, after: DesignLayerTreeV1, edit: DesignLayerEditV1): boolean {
+  if (edit.op !== 'set_text' && edit.op !== 'set_styles' && edit.op !== 'set_attributes') return true;
+  return !after.nodes[edit.nodeId] || !sameDesignLayer(before.nodes[edit.nodeId], after.nodes[edit.nodeId])
+    || designLayerLockFor(before, edit.nodeId) !== designLayerLockFor(after, edit.nodeId);
+}
+
 export function designHistoryOverlaps(entry: DesignLayerHistoryEntry, previous: DesignWorkV1 | undefined,
   opened: DesignWorkV1, acceptedFrameId?: string, outsideBodyAdvance = false): boolean {
   if (outsideBodyAdvance && designHistoryRequiresWorkRevision(entry)) return true;
   for (const step of designHistorySteps(entry)) {
     if (step.inverse.some(designLayerEditUsesMode) && !pluginJsonValuesEqual(previous?.themeModes, opened.themeModes)) return true;
-    if (step.frameId !== acceptedFrameId
-      && (!previous || previous.frames[step.frameId]?.frameRevision !== opened.frames[step.frameId]?.frameRevision)) return true;
+    if (step.frameId === acceptedFrameId) continue;
+    const before = previous?.frames[step.frameId];
+    const after = opened.frames[step.frameId];
+    if (!before || !after) return true;
+    // An Agent's edit is offered for the exact frame revision it produced.
+    if (before.frameRevision !== after.frameRevision && (entry.agentFrameRevision !== undefined
+      || step.inverse.some(edit => editedLayerChanged(before.layerTree, after.layerTree, edit)))) return true;
   }
   return false;
 }

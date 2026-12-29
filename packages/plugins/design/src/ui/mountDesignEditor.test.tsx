@@ -6796,6 +6796,44 @@ describe('Studio editing commands', () => {
         expect(f.persist).toHaveBeenCalledTimes(4);
     });
 
+    it.each(['same layer', 'another layer', 'another frame'] as const)('keeps safe text Undo and Redo after a colleague edits %s', async scope => {
+        const f = await studio({ observeSaves: 'e2ee', sameLayersInCheckout: true });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const textOnCanvas = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        const button = (label: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${label}"]`)!;
+        const baseline = textOnCanvas().textContent;
+        const otherTextId = Object.entries(f.nodes()).find(([id, node]) => id !== textId && node.kind === 'text')![0];
+        const targetId = scope === 'another layer' ? otherTextId : textId;
+        const targetFrame = scope === 'another frame' ? 'checkout' : f.frameId;
+        const peerText = () => f.scene().frames[targetFrame]!.layerTree.nodes[targetId];
+        await act(async () => {
+            textOnCanvas().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            textOnCanvas().textContent = 'Owner text';
+            textOnCanvas().dispatchEvent(new FocusEvent('blur'));
+        });
+        expect(textOnCanvas().textContent).toBe('Owner text');
+        expect(button('Undo').disabled).toBe(false);
+
+        await f.saveObservedText(targetId, 'Colleague text', { kind: 'person', accountId: 'collaborator' }, targetFrame);
+        await act(async () => f.publishRevision());
+        expect(peerText()).toMatchObject({ text: 'Colleague text' });
+        if (scope === 'same layer') {
+            expect(button('Undo').disabled).toBe(true);
+        } else {
+            expect(button('Undo').disabled).toBe(false);
+            await act(async () => button('Undo').click());
+            expect(textOnCanvas().textContent).toBe(baseline);
+            expect(peerText()).toMatchObject({ text: 'Colleague text' });
+            expect(button('Redo').disabled).toBe(false);
+            await act(async () => button('Redo').click());
+            expect(textOnCanvas().textContent).toBe('Owner text');
+        }
+        await f.reload();
+        expect(peerText()).toMatchObject({ text: 'Colleague text' });
+        expect(textOnCanvas().textContent).toBe(scope === 'same layer' ? 'Colleague text' : 'Owner text');
+    });
+
     it('offers Undo for a directly approved Agent edit and keeps the collaborator’s other frame', async () => {
         const f = await studio({ observeSaves: 'plain', sameLayersInCheckout: true });
         const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
