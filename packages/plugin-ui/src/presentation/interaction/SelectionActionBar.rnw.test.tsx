@@ -499,6 +499,33 @@ describe('resolveHappierSelectionActionBarLayout', () => {
 });
 
 describe('HappierSelectionActionBar count chip', () => {
+  it('announces whether the count and More menus are open', async () => {
+    const menuHost: HappierSelectionActionBarHost = {
+      ...host,
+      OverflowMenu: function TestMenu({ renderTrigger }) {
+        const [open, setOpen] = React.useState(false);
+        return renderTrigger(() => setOpen(previous => !previous), open);
+      },
+    };
+    const mounted = mountThroughReactNativeWeb(
+      <HappierSelectionActionBar visible label="2 selected" count={2} colors={COLORS} host={menuHost} reducedMotion
+        selectAll={{ label: 'Select all', onPress: () => {} }} moreLabel="More"
+        actions={[{ id: 'archive', label: 'Archive', placement: 'menu', onPress: () => {} }]} />,
+    );
+    try {
+      for (const name of ['2 selected', 'More']) {
+        const trigger = buttonNamed(mounted.container, name);
+        expect(trigger?.getAttribute('aria-expanded')).toBe('false');
+        await click(trigger);
+        expect(trigger?.getAttribute('aria-expanded')).toBe('true');
+        await click(trigger);
+        expect(trigger?.getAttribute('aria-expanded')).toBe('false');
+      }
+    } finally {
+      mounted.unmount();
+    }
+  });
+
   it('opens Select all from the count, and keeps ✕ the last control', async () => {
     let selectedAll = 0;
     const mounted = mountThroughReactNativeWeb(

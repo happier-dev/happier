@@ -485,6 +485,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
         <HappierPressable
           testID={presented.labelTestID}
           accessibilityLabel={presented.labelAccessibilityLabel ?? presented.label}
+          expanded={isOpen ?? false}
           hasPopup="menu"
           hitReach={ACTION_HIT_REACH}
           onPress={open}
@@ -608,6 +609,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
               renderTrigger={(open, isOpen) => hinted(props.moreLabel ?? '', undefined, 'more', (
                 <HappierPressable
                   accessibilityLabel={props.moreLabel}
+                  expanded={isOpen ?? false}
                   hasPopup="menu"
                   hitReach={ACTION_HIT_REACH}
                   onPress={open}
