@@ -4006,7 +4006,7 @@ describe('Account Action placement through the executable dispatcher', () => {
                 context: { serverId: lifetime.scope.serverId, runtimeAccountId: lifetime.scope.accountId,
                     surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } },
                 signal: new AbortController().signal, definition: undefined,
-                executeLocal: () => client.requestMedia({ url: logUrl, media: 'binary' }),
+                executeLocal: () => client.requestMedia({ url: logUrl, media: 'json' }),
             });
             await expect(invoke()).rejects.toMatchObject({
                 code: 'target_unavailable', details: { diagnostic: { reason: 'own_reachable_machine_absent' } },
