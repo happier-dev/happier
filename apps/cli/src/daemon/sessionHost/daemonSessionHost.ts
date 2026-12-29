@@ -63,7 +63,7 @@ export type HostedSessionHandle = Readonly<{
   ended: Promise<HostedSessionEnd>;
   /** False if Stop lost its observer. The Session itself may still be running. */
   waitForCommandEnd(signal?: AbortSignal): Promise<boolean>;
-  /** The exact Session command's end was reported over its host connection, or its Stop ended a host nobody can reach. */
+  /** The host confirmed the exact command ended or was absent, or its Stop ended an unreachable host. */
   hasReportedCommandEnd(): boolean;
   /** Physical host absence observed by the daemon's process census. */
   reportHostMissing(): void;
@@ -238,7 +238,7 @@ async function endHostWithoutEndpoint(host: RunningHost): Promise<boolean> {
 }
 
 /** One Session's handle on its host, whatever daemon launched the host. */
-function createHostedSessionHandle(host: RunningHost, trackingKey: string, session: LocalSessionHostSession) {
+function createHostedSessionHandle(host: RunningHost, trackingKey: string, session: LocalSessionHostSession, handingOver = false) {
   type Observation = { stream: LocalSessionHostSession; completion: Promise<boolean> };
   const end = Promise.withResolvers<HostedSessionEnd>();
   let hostExit: HostExit | null | undefined;
@@ -263,7 +263,9 @@ function createHostedSessionHandle(host: RunningHost, trackingKey: string, sessi
       }
       const { exitCode, failureCause, notHosted, observedProviderSessionId } = result;
       if (exitCode !== null || notHosted) {
-        reportedCommandEnd = exitCode !== null;
+        // An authenticated Watch refusal for this key proves the command is gone,
+        // even when a sibling keeps the host alive and no exit status is available.
+        reportedCommandEnd = true;
         end.resolve({ exitCode, signal: null, hostLost: false, ...(failureCause ? { failureCause } : {}),
           ...(observedProviderSessionId ? { observedProviderSessionId } : {}) });
         return true;
@@ -297,9 +299,16 @@ function createHostedSessionHandle(host: RunningHost, trackingKey: string, sessi
     hasReportedCommandEnd: () => reportedCommandEnd,
     ended: end.promise,
     reportHostMissing: host.reportMissing,
-    waitForCommandEnd: async signal => active ? (await waitForStop(active.completion, signal) ?? reportedCommandEnd) : hostExit !== undefined,
+    waitForCommandEnd: async signal => {
+      if (active && await waitForStop(active.completion, signal)) return true;
+      if (hostExit === undefined && !host.isRunning()) host.reportMissing();
+      // The retiring host may drop its Watch response before its process exits.
+      // Its existing handover observer settles the exact launch when it does.
+      if (handingOver) return await waitForStop(end.promise, signal) !== undefined;
+      return reportedCommandEnd || hostExit !== undefined;
+    },
     end: async (lifecycleStateReason, stoppedByPerson, stopSignal): Promise<LocalSessionHostEndResult> => {
-      if (!active && !host.isRunning()) return { status: 'host_unavailable' };
+      if (hostExit !== undefined || (!active && !host.isRunning())) return { status: 'host_unavailable' };
       if (await endHostWithoutEndpoint(host)) {
         reportedCommandEnd = true;
         return { status: 'termination_requested' };
@@ -792,9 +801,9 @@ export function createDaemonSessionHost(params: Readonly<{
         // A host that became a typed command runs that one terminal Session, and hosts no others.
         if (tracked.startedBy === 'terminal') continue;
         if (!tracked.reattachedFromDiskMarker || tracked.hostedSession || !isSessionHostProcessCommand(tracked.processCommand)) continue;
-        const { host, reconciled } = adoptHost(tracked);
+        const { host, current, reconciled } = adoptHost(tracked);
         const watched = watchLocalSessionHostSession({ hostPid: host.pid, trackingKey: tracked.trackingKey });
-        const handle = createHostedSessionHandle(host, tracked.trackingKey, watched);
+        const handle = createHostedSessionHandle(host, tracked.trackingKey, watched, !current);
         let resolveObserved!: () => void;
         const observed = new Promise<void>((resolve) => { resolveObserved = resolve; });
         let observedExit: ChildExit | undefined;

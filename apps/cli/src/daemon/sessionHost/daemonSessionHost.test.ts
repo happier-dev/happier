@@ -1,6 +1,6 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { execFileSync } from 'node:child_process';
-import { captureProcessBirthWitness } from '@/daemon/processIdentity';
+import { captureProcessBirthWitness, readProcessIdentityByPid } from '@/daemon/processIdentity';
 import { EventEmitter, getEventListeners, once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type ServerResponse } from 'node:http';
@@ -1433,7 +1433,7 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
       await vi.waitFor(() => expect(ends).toEqual([
         { exitCode: endsDuringWatch ? null : 0, signal: null, hostLost: false },
       ]));
-      expect(first.session.hasReportedCommandEnd()).toBe(!endsDuringWatch);
+      expect(first.session.hasReportedCommandEnd()).toBe(true);
       expect(harness.hostedEnvironments).toHaveLength(2);
       expect(host.host.watchSession('uninterrupted')).not.toBeNull();
       expect(host.exit).not.toHaveBeenCalled();
@@ -1668,6 +1668,162 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
       settleExit();
       harness.releaseAll();
       await record.hostedSession!.observed;
+    }
+  });
+
+  it('settles Stop when the old Session host exits during handover', { timeout: 120_000 }, async () => {
+    const beforeSignal = Promise.withResolvers<void>();
+    const continueStop = Promise.withResolvers<void>();
+    const harness = await createHarness();
+    harness.setExitObserver(observeHostedStartupExit(harness));
+    const sessionId = 'stop-handing-over';
+    const { record } = await harness.spawnSession(sessionId);
+    const stop = createStopSession({
+      trackedSessionsByKey: harness.tracked,
+      waitForTrackedRunnersExit: async () => { throw new Error('Expected hosted End observation'); },
+    });
+    try {
+      const stopping = stop(sessionId, { beforeSignalExactTrackedRunner: async () => {
+        beforeSignal.resolve();
+        await continueStop.promise;
+        return true;
+      } });
+      await beforeSignal.promise;
+      await crashLatestHost(harness, { childExit: { code: SESSION_HOST_HANDOVER_EXIT_CODE, signal: null } });
+      await record.hostedSession!.observed;
+      expect(record.hostedSession!.hasReportedCommandEnd()).toBe(false);
+      expect(record.hostedSession!.readReportedExit()).toMatchObject({ code: SESSION_HOST_HANDOVER_EXIT_CODE });
+      continueStop.resolve();
+      await expect(stopping).resolves.toEqual({ status: 'stopped' });
+    } finally {
+      continueStop.resolve();
+      harness.releaseAll();
+    }
+  });
+
+  it('joins exit cleanup when a reattached Session host vanishes before admitting Watch', { timeout: 120_000 }, async () => {
+    const original = await createHarness();
+    const sessionId = 'stop-while-host-exit-settles';
+    const exitStarted = Promise.withResolvers<void>();
+    const finishExit = Promise.withResolvers<void>();
+    // Use the real marker created by the original daemon before it released custody.
+    const { record } = await original.spawnSession(sessionId);
+    const restarted = await createHarness();
+    const marker = await readSessionMarker(record.trackingKey);
+    if (!marker) throw new Error('Expected the original daemon to persist the launch');
+    const captured = buildTrackedSessionFromMarker({
+      marker, startedByFallback: 'reattached', processCommand: HOST_COMMAND,
+      reattachedFromDiskMarker: true,
+    });
+    const observeExit = observeHostedStartupExit(restarted);
+    restarted.setExitObserver(async (pid, exit) => {
+      exitStarted.resolve();
+      await finishExit.promise;
+      await observeExit(pid, exit);
+    });
+    restarted.tracked.set(captured.trackingKey, captured);
+    try {
+      await crashLatestHost(original, { beforeExit: async () => {
+        expect(restarted.adoptReattached([captured], () => false)).toBe(1);
+        await exitStarted.promise;
+        expect(captured.hostedSession!.readReportedExit()).toMatchObject({ reason: 'process-missing' });
+        expect(captured.hostedSession!.hasReportedCommandEnd()).toBe(false);
+        expect(restarted.tracked.get(captured.trackingKey)).toBe(captured);
+        const stop = createStopSession({
+          trackedSessionsByKey: restarted.tracked,
+          waitForTrackedRunnersExit: async () => { throw new Error('Expected the hosted exit observation'); },
+        });
+        const beforeSignal = Promise.withResolvers<void>();
+        const stopping = stop(sessionId, { beforeSignalExactTrackedRunner: async () => {
+          beforeSignal.resolve();
+          return true;
+        } });
+        await beforeSignal.promise;
+        const early = await Promise.race([stopping, new Promise(resolve => setImmediate(() => resolve('pending')))]);
+        finishExit.resolve();
+        await expect(stopping).resolves.toEqual({ status: 'stopped' });
+        expect(early).toBe('pending');
+        expect(restarted.tracked.has(captured.trackingKey)).toBe(false);
+      } });
+    } finally {
+      finishExit.resolve();
+      original.releaseAll();
+    }
+  });
+
+  it.each(['settling', 'retained'] as const)('joins %s retirement when a reattached Session already left its live host', { timeout: 120_000 }, async retirement => {
+    const identity = await readProcessIdentityByPid(process.pid);
+    if (!identity) throw new Error('Expected the current host process identity');
+    const original = await createHarness(undefined, undefined, undefined, {}, HOST_COMMAND,
+      async pid => ({ pid, processStartTimeMs: identity.processStartTimeMs, command: HOST_COMMAND }));
+    const sessionId = 'stop-after-hosted-command-left';
+    const exitStarted = Promise.withResolvers<void>();
+    const finishExit = Promise.withResolvers<void>();
+    try {
+      const { record } = await original.spawnSession(sessionId);
+      const sibling = await original.spawnSession('stop-after-hosted-command-left-sibling');
+      const marker = await readSessionMarker(record.trackingKey);
+      const siblingMarker = await readSessionMarker(sibling.record.trackingKey);
+      if (!marker || !siblingMarker) throw new Error('Expected both launches to have persisted markers');
+      await expect(record.hostedSession!.end()).resolves.toEqual({ status: 'termination_requested' });
+      await record.hostedSession!.observed;
+      expect(original.hosts[0]!.host.watchSession(record.trackingKey)).toBeNull();
+      expect(original.hosts[0]!.host.watchSession(sibling.record.trackingKey)).not.toBeNull();
+
+      const restarted = await createHarness();
+      const [captured, continuing] = [marker, siblingMarker].map(marker => buildTrackedSessionFromMarker({
+        marker, startedByFallback: 'reattached', processCommand: HOST_COMMAND,
+        reattachedFromDiskMarker: true,
+      }));
+      const observeExit = createOnChildExited({
+        trackedSessionsByKey: restarted.tracked, spawnResourceCleanupByKey: restarted.spawnResourceCleanupByKey,
+        sessionAttachCleanupByKey: new Map(),
+        // Home has not admitted publication after the restart. The exit owner must keep
+        // the marker while still retiring the command from this computer's inventory.
+        getApiMachineForSessions: retirement === 'retained' ? () => null : readInactiveExitMachine,
+      });
+      restarted.setExitObserver(async (pid, exit) => {
+        if (exit.trackingKey === captured.trackingKey) {
+          exitStarted.resolve();
+          if (retirement === 'settling') await finishExit.promise;
+        }
+        await observeExit(pid, exit);
+      });
+      restarted.tracked.set(captured.trackingKey, captured);
+      restarted.tracked.set(continuing.trackingKey, continuing);
+      expect(restarted.adoptReattached([captured, continuing], () => true)).toBe(2);
+      await exitStarted.promise;
+      expect(captured.hostedSession!.readReportedExit()).toMatchObject({ reason: 'process-exited', code: null, signal: null });
+      if (retirement === 'retained') {
+        await captured.hostedSession!.observed;
+        expect(restarted.tracked.get(captured.trackingKey)).toBe(captured);
+      }
+      const stop = createStopSession({
+        trackedSessionsByKey: restarted.tracked,
+        onChildExited: observeExit,
+        waitForTrackedRunnersExit: async () => { throw new Error('Expected the hosted exit observation'); },
+      });
+      const beforeSignal = Promise.withResolvers<void>();
+      const stopping = stop(sessionId, { beforeSignalExactTrackedRunner: async () => {
+        beforeSignal.resolve();
+        return true;
+      } });
+      await beforeSignal.promise;
+      const early = await Promise.race([stopping, new Promise(resolve => setImmediate(() => resolve('pending')))]);
+      finishExit.resolve();
+      await expect(stopping).resolves.toEqual({ status: 'stopped' });
+      if (retirement === 'settling') expect(early).toBe('pending');
+      expect(restarted.tracked.has(captured.trackingKey)).toBe(false);
+      if (retirement === 'retained') {
+        expect(await readSessionMarker(captured.trackingKey)).toMatchObject({ hostedCommandEnded: true });
+      }
+      expect(restarted.tracked.get(continuing.trackingKey)).toBe(continuing);
+      expect(original.hosts[0]!.host.watchSession(sibling.record.trackingKey)).not.toBeNull();
+      original.releaseAll();
+      await Promise.all([continuing.hostedSession!.observed, sibling.record.hostedSession!.observed]);
+    } finally {
+      finishExit.resolve();
+      original.releaseAll();
     }
   });
 
@@ -2052,7 +2208,7 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     }
   });
 
-  it('reports incomplete hosted startup Stop when the host disappears before reporting command end', { timeout: 120_000 }, async () => {
+  it('settles hosted startup Stop after observing the host process exit', { timeout: 120_000 }, async () => {
     const stopRequested = Promise.withResolvers<void>();
     const finishCommand = Promise.withResolvers<void>();
     const harness = await createHarness(undefined, undefined, async () => {
@@ -2067,15 +2223,17 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
       const stopping = stop(sessionId);
       await stopRequested.promise;
       await crashLatestHost(harness);
-      await expect(stopping).resolves.toEqual({ status: 'incomplete', reason: 'runner_signal_incomplete' });
+      await expect(stopping).resolves.toEqual({ status: 'stopped' });
       await expect(pending).resolves.toMatchObject({ type: 'error' });
+      expect(record.hostedSession!.readReportedExit()).toMatchObject({ signal: 'SIGKILL' });
       expect(record.hostedSession!.hasReportedCommandEnd()).toBe(false);
+      expect(harness.tracked.has(record.trackingKey)).toBe(false);
     } finally {
       finishCommand.resolve();
     }
   });
 
-  it('refuses Stop completion when a hosted watch channel is lost without a command-end report', { timeout: 120_000 }, async () => {
+  it('settles active hosted Stop after observing the host process exit before signalling', { timeout: 120_000 }, async () => {
     let onNextPeerRead: (() => Promise<void>) | undefined;
     const harness = await createHarness(undefined, async () => {
       const onRead = onNextPeerRead;
@@ -2096,10 +2254,9 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
         expect(harness.tracked.get(record.trackingKey)).toBe(record);
         await crashLatestHost(harness);
       };
-      await expect(stop(record.happySessionId!)).resolves.toEqual({
-        status: 'incomplete', reason: 'runner_signal_incomplete',
-      });
+      await expect(stop(record.happySessionId!)).resolves.toEqual({ status: 'stopped' });
       await hosted.observed;
+      expect(hosted.readReportedExit()).toMatchObject({ signal: 'SIGKILL' });
       expect(harness.tracked.has(record.trackingKey)).toBe(false);
       expect(hosted.hasReportedCommandEnd()).toBe(false);
     } finally {
