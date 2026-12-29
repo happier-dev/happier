@@ -537,6 +537,7 @@
   "plugins.database.insights.failed": "无法读取语句统计信息",
   "plugins.database.insights.findings": "发现",
   "plugins.database.insights.firstLook": "首次查看，下次会显示变化",
+  "plugins.database.insights.lastLookSaveFailed": "本次查看结果未能保存供下次使用。",
   "plugins.database.insights.inStatementsShown": "在所显示的语句中",
   "plugins.database.insights.lastVacuum": "上次 VACUUM",
   "plugins.database.insights.mean": "平均值",

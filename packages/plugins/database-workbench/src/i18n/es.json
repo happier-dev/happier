@@ -537,6 +537,7 @@
   "plugins.database.insights.failed": "No se pudieron leer las estadísticas de sentencias",
   "plugins.database.insights.findings": "Hallazgos",
   "plugins.database.insights.firstLook": "es tu primera visita, verás los cambios la próxima vez",
+  "plugins.database.insights.lastLookSaveFailed": "No se pudo guardar esta consulta para la próxima vez.",
   "plugins.database.insights.inStatementsShown": "en las sentencias mostradas",
   "plugins.database.insights.lastVacuum": "Último VACUUM",
   "plugins.database.insights.mean": "Media",

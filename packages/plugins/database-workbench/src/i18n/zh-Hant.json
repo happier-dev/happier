@@ -537,6 +537,7 @@
   "plugins.database.insights.failed": "無法讀取陳述式統計資料",
   "plugins.database.insights.findings": "發現",
   "plugins.database.insights.firstLook": "這是你第一次查看，下次會顯示變化",
+  "plugins.database.insights.lastLookSaveFailed": "本次檢視結果無法儲存以供下次使用。",
   "plugins.database.insights.inStatementsShown": "在顯示的陳述式中",
   "plugins.database.insights.lastVacuum": "上次執行 VACUUM",
   "plugins.database.insights.mean": "平均",

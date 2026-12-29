@@ -905,6 +905,44 @@ describe('Database Insights surfaces', () => {
     } finally { await page.dispose(); }
   });
 
+  it.each([true, false])('shows a rejected Last Look save with prior baseline %s', async prior => {
+    const presentationHost: PluginUiPresentationHost = {
+      renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
+      databaseWorkbench: {
+        activityResource: () => { throw new Error('Statements must not acquire Activity'); },
+        lastLook: () => ({
+          observe: () => ({
+            comparison: prior
+              ? { status: 'available', fromMs: 1000, toMs: 2000, missingKeys: [], rows: [] }
+              : { status: 'unavailable', reason: 'previous_sample_required' },
+            persistenceError: new Error('device storage unavailable'),
+          }),
+        }),
+      },
+    };
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'rejected-last-look', mountNonce: 'rejected-last-look' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)}
+        presentationHost={presentationHost}>{renderPage(context)}</PluginUiHostPresentationScope>,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      subPath: 'insights',
+      surfaceContext: { ...pageContext(), accountScope: { serverId: scope.workspace.serverId, accountId: scope.accountId } },
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...resourceHandlers(), replacePageLocation: async ({ subPath }) => subPath,
+        executeAction: daemon(statements),
+      },
+    });
+    try {
+      await settle();
+      expect(await page.getByText(SLOW)).toBeTruthy();
+      expect(await page.queryByText('This look could not be saved for next time.')).toBeTruthy();
+      expect(await page.queryByText('your first look; changes show next time')).toBeUndefined();
+      expect(document.body.textContent?.includes('compared with your last look')).toBe(prior);
+    } finally { await page.dispose(); }
+  });
+
   it.each([
     { reason: 'comparison_unavailable', message: 'comparison unavailable for this sample' },
     { reason: 'visibility_restricted', message: 'Last look needs permission to read all statement statistics.' },

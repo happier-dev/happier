@@ -543,6 +543,7 @@
   "plugins.database.insights.failed": "Statement statistics could not be read",
   "plugins.database.insights.findings": "Findings",
   "plugins.database.insights.firstLook": "your first look; changes show next time",
+  "plugins.database.insights.lastLookSaveFailed": "This look could not be saved for next time.",
   "plugins.database.insights.inStatementsShown": "in the statements shown",
   "plugins.database.insights.lastVacuum": "Last vacuum",
   "plugins.database.insights.mean": "Mean",

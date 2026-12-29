@@ -96,14 +96,23 @@ describe('device-local database last look', () => {
         expect(look('30', 2000)).toMatchObject({ status: 'available', fromMs: 1000, rows: [{ calls: '20' }] });
     });
 
-    it('keeps read results and the previous baseline usable when the device rejects a write', () => {
-        createDatabaseStatsLastLook(scope, target).observe(observation('10', 1000), ['shown']);
+    it.each([true, false])('reopens after the device rejects a Last Look write (prior baseline: %s)', prior => {
+        if (prior) createDatabaseStatsLastLook(scope, target).observe(observation('10', 1000), ['shown']);
         vi.spyOn(getPersistenceStorage(), 'set').mockImplementationOnce(() => { throw new Error('device storage unavailable'); });
         const result = createDatabaseStatsLastLook(scope, target).observe(observation('20', 2000), ['shown']);
-        expect(result.comparison).toMatchObject({ status: 'available', fromMs: 1000, rows: [{ calls: '10' }] });
+        const firstLook = { status: 'unavailable', reason: 'previous_sample_required' };
+        expect(result.comparison).toMatchObject(prior
+            ? { status: 'available', fromMs: 1000, rows: [{ calls: '10' }] }
+            : firstLook);
         expect(result.persistenceError).toMatchObject({ name: 'UiStatePersistenceError' });
-        expect(createDatabaseStatsLastLook(scope, target).observe(observation('30', 3000), ['shown']).comparison)
-            .toMatchObject({ status: 'available', fromMs: 1000, rows: [{ calls: '20' }] });
+
+        const reopened = createDatabaseStatsLastLook(scope, target).observe(observation('30', 3000), ['shown']);
+        expect(reopened.persistenceError).toBeNull();
+        expect(reopened.comparison).toMatchObject(prior
+            ? { status: 'available', fromMs: 1000, rows: [{ calls: '20' }] }
+            : firstLook);
+        expect(createDatabaseStatsLastLook(scope, target).observe(observation('50', 5000), ['shown']).comparison)
+            .toMatchObject({ status: 'available', fromMs: 3000, rows: [{ calls: '20' }] });
     });
 
     it('retains Windows worktree identities through the web device-storage boundary', () => {

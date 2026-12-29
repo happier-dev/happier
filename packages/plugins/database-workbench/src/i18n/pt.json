@@ -537,6 +537,7 @@
   "plugins.database.insights.failed": "Não foi possível ler as estatísticas das instruções",
   "plugins.database.insights.findings": "Constatações",
   "plugins.database.insights.firstLook": "primeira consulta às estatísticas · as alterações aparecem na próxima vez",
+  "plugins.database.insights.lastLookSaveFailed": "Não foi possível guardar esta consulta para a próxima vez.",
   "plugins.database.insights.inStatementsShown": "nas instruções exibidas",
   "plugins.database.insights.lastVacuum": "Último vacuum",
   "plugins.database.insights.mean": "Média",

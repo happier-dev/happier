@@ -537,6 +537,7 @@
   "plugins.database.insights.failed": "ステートメント統計を読み取れませんでした",
   "plugins.database.insights.findings": "検出結果",
   "plugins.database.insights.firstLook": "初回の確認です。次回から変化が表示されます",
+  "plugins.database.insights.lastLookSaveFailed": "次回の比較用に今回の表示を保存できませんでした。",
   "plugins.database.insights.inStatementsShown": "表示中のステートメント内",
   "plugins.database.insights.lastVacuum": "前回の VACUUM",
   "plugins.database.insights.mean": "平均",

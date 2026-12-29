@@ -537,6 +537,7 @@
   "plugins.database.insights.failed": "Не удалось прочитать статистику инструкций",
   "plugins.database.insights.findings": "Результаты анализа",
   "plugins.database.insights.firstLook": "первый просмотр · изменения будут видны в следующий раз",
+  "plugins.database.insights.lastLookSaveFailed": "Не удалось сохранить данные этого просмотра для следующего раза.",
   "plugins.database.insights.inStatementsShown": "в показанных инструкциях",
   "plugins.database.insights.lastVacuum": "Последняя очистка (VACUUM)",
   "plugins.database.insights.mean": "Среднее",
