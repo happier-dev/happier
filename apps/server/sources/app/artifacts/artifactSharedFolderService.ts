@@ -527,7 +527,7 @@ function projectPlacement(row: Pick<PlacementFacts, 'folderPath' | 'teamCredenti
     return { path, folder: path && access ? projectFolder(path, access, actorAccountId) : null };
 }
 
-async function projectPlacementWithAudienceInTx(tx: Tx, row: PlacementFacts, actorAccountId: string): Promise<ArtifactSharedFolderPlacementV1> {
+async function projectPlacementWithAudienceInTx(tx: Tx, row: ArtifactAccessFacts & Pick<PlacementFacts, 'teamCredentialsRefused'>, actorAccountId: string): Promise<ArtifactSharedFolderPlacementV1> {
     const { path, folder } = projectPlacement(row, actorAccountId);
     if (!folder || !path || !row.folderPath || !artifactKindAllowsFolderInheritance(row.kind)) return { folder };
     const readable = readableArtifactSharedFoldersInPath(path, actorAccountId);
