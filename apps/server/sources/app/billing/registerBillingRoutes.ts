@@ -160,10 +160,11 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
     registerSupporterPerkRoutes(app, env);
     registerSupporterGitHubStart(app, env);
 
-    const reconcile: BillingReconcile = async (ref, request, { transferFrom, supporterRefund } = {}) =>
+    const reconcile: BillingReconcile = async (ref, request, options) =>
         await reconcileBillingForRef(ref, {
-            polar, revenueCat, supporterRefund, env: deps.env ?? await readRequestHomeEnv(request),
-        }, transferFrom);
+            polar, revenueCat, supporterRefund: options?.supporterRefund,
+            env: deps.env ?? await readRequestHomeEnv(request),
+        }, options?.transferFrom);
 
     registerPolarSessions(app, deps.env, polar, async (accountId, request) => {
         try {
