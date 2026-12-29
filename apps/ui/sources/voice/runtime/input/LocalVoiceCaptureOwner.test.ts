@@ -1511,6 +1511,41 @@ describe('createLocalVoiceCaptureOwner', () => {
         await owner.stopSession();
     });
 
+    it('reuses the browser detector across Local turns and releases it on End', async () => {
+        const browser = installBrowserCaptureBoundary();
+        const destroy = vi.fn(async () => {});
+        const onSpeechCandidateStart = vi.fn();
+        micVadNew.mockImplementation(async (options: { onSpeechStart: () => void }) => {
+            activeOnSpeechStart = options.onSpeechStart;
+            return { start: micVadStart, pause: micVadPause, destroy };
+        });
+        const owner = createLocalVoiceCaptureOwner({ getSettings: () => ({}), onCaptureStarted() {}, onCaptureError() {},
+            onSpeechCandidateStart });
+        const turn = { handsFree: true, provider: 'device', sessionId: 'control-session' } as const;
+        for (const transcript of ['first command', 'second command']) {
+            await owner.startCapture(turn);
+            activeOnSpeechStart?.();
+            emitRecognition('result', { isFinal: true, results: [{ transcript }] });
+            await expect(owner.stopCapture(turn)).resolves.toMatchObject({ text: transcript, continueHandsFree: true });
+            activeOnSpeechStart?.();
+        }
+        expect(browser.captureAcquire).toHaveBeenCalledOnce();
+        expect(micVadStart).toHaveBeenCalledTimes(2);
+        expect(micVadNew).toHaveBeenCalledOnce();
+        expect(onSpeechCandidateStart.mock.calls.filter(([event]) => event.source === 'web_vad')).toHaveLength(2);
+        expect(destroy).not.toHaveBeenCalled();
+        await owner.stopSession();
+        expect(destroy).toHaveBeenCalledOnce();
+
+        installBrowserCaptureBoundary();
+        await owner.startCapture({ ...turn, sessionId: 'next-call' });
+        activeOnSpeechStart?.();
+        expect(onSpeechCandidateStart).toHaveBeenLastCalledWith({ controlSessionId: 'next-call', source: 'web_vad' });
+        expect(micVadNew).toHaveBeenCalledTimes(2);
+        await owner.stopSession();
+        expect(destroy).toHaveBeenCalledTimes(2);
+    });
+
     it('forwards finalized device-STT endpoint signals with the active control session id', async () => {
         vi.useFakeTimers();
         const onEndpointSignal = vi.fn();

@@ -13,11 +13,14 @@ type WebVadLike = Readonly<{
     destroy?: () => void | Promise<void>;
 }>;
 
-type ActiveWebVadSession = {
-    readonly sessionId: string;
-    readonly token: number;
+type WebVadDetector = {
     readonly vad: WebVadLike;
+    readonly captureInvalidated: Promise<void> | undefined;
+    readonly minSpeechMs: number;
+    readonly redemptionMs: number;
+    sessionId: string | null;
     starting: boolean;
+    pausing: Promise<void> | null;
 };
 
 type WebVadControllerDeps = Readonly<{
@@ -39,6 +42,8 @@ type WebVadControllerDeps = Readonly<{
      * hardcoded empty string (transcript-gap / semantic consumers downstream).
      */
     getLatestPartialTranscript?: () => string | null | undefined;
+    /** A turn stop pauses the detector until the shared physical capture retires. */
+    reuseDuringCapture?: boolean;
 }>;
 
 type StartWebVadSessionArgs = Readonly<{
@@ -120,7 +125,7 @@ async function destroyVadInstance(vad: WebVadLike): Promise<void> {
 
 export function createWebVadController(deps: WebVadControllerDeps): WebVadController {
     const now = deps.now ?? (() => Date.now());
-    let activeSession: ActiveWebVadSession | null = null;
+    let detector: WebVadDetector | null = null;
     let pendingStart: Readonly<{ token: number; sessionId: string }> | null = null;
     let nextToken = 1;
     const turnPolicyEndpointGate = createTurnPolicyEndpointGate({
@@ -128,30 +133,48 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
         now,
     });
 
-    const clearActiveSession = async (sessionId?: string | null) => {
+    const clearActiveSession = async (sessionId?: string | null, retainForCapture = false) => {
         const normalizedSessionId = normalizeSessionId(sessionId);
         if (pendingStart && (!normalizedSessionId || pendingStart.sessionId === normalizedSessionId)) {
             pendingStart = null;
         }
-        if (!activeSession) {
+        const previous = detector;
+        if (!previous || (normalizedSessionId && previous.sessionId !== normalizedSessionId)) {
             return;
         }
-
-        if (normalizedSessionId && activeSession.sessionId !== normalizedSessionId) {
-            return;
+        const previousSessionId = previous.sessionId;
+        previous.sessionId = null;
+        if (previousSessionId) {
+            turnPolicyEndpointGate.reset();
+            deps.onSpeechCandidateFalseAlarm?.({ sessionId: previousSessionId, source: 'web_vad' });
         }
-
-        const previousSession = activeSession;
-        activeSession = null;
-        turnPolicyEndpointGate.reset();
-        deps.onSpeechCandidateFalseAlarm?.({ sessionId: previousSession.sessionId, source: 'web_vad' });
         // A pending vendor start owns disposal until permission and worklet setup settle.
-        if (previousSession.starting) return;
-        await destroyVadInstance(previousSession.vad);
+        if (previous.starting) {
+            detector = null;
+            return;
+        }
+        if (retainForCapture && previous.captureInvalidated) {
+            const pausing = Promise.resolve().then(() => previous.vad.pause());
+            previous.pausing = pausing;
+            try {
+                await pausing;
+            } catch {
+                if (detector === previous) {
+                    detector = null;
+                    await destroyVadInstance(previous.vad);
+                }
+            } finally {
+                previous.pausing = null;
+            }
+            return;
+        }
+        detector = null;
+        await previous.pausing?.catch(() => {});
+        await destroyVadInstance(previous.vad);
     };
 
     return {
-        isActiveSession: (sessionId) => activeSession?.sessionId === normalizeSessionId(sessionId),
+        isActiveSession: (sessionId) => !!detector?.sessionId && detector.sessionId === normalizeSessionId(sessionId),
         startSession: async ({ minSpeechMs, redemptionMs, sessionId, micSession }) => {
             const normalizedSessionId = normalizeSessionId(sessionId);
             if (!normalizedSessionId || !isDomRuntime()) {
@@ -159,75 +182,98 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
                 return false;
             }
 
-            const clearing = clearActiveSession();
+            const captureInvalidated = deps.reuseDuringCapture && micSession?.getAudioContext?.()
+                ? micSession.getCaptureInvalidation?.()
+                : undefined;
+            const minSpeech = normalizeDurationMs(minSpeechMs);
+            const redemption = normalizeDurationMs(redemptionMs);
+            const reusable = captureInvalidated && detector?.sessionId === null
+                && detector.captureInvalidated === captureInvalidated
+                && detector.minSpeechMs === minSpeech && detector.redemptionMs === redemption
+                ? detector : null;
+            const clearing = reusable ? reusable.pausing?.catch(() => {}) : clearActiveSession();
             const token = nextToken++;
             pendingStart = { token, sessionId: normalizedSessionId };
             await clearing;
             if (pendingStart?.token !== token) return false;
             turnPolicyEndpointGate.reset();
 
-            let session: ActiveWebVadSession | undefined;
+            let session: WebVadDetector | null = detector === reusable ? reusable : null;
             try {
-                const { MicVAD, assetBaseUrl } = await loadWebVad();
-                if (pendingStart?.token !== token) return false;
-                const sharedStreamOptions = micSession ? buildSharedStreamOptions(micSession) : {};
-                const vad = await MicVAD.new({
-                    baseAssetPath: assetBaseUrl,
-                    onnxWASMBasePath: assetBaseUrl,
-                    minSpeechMs: normalizeDurationMs(minSpeechMs),
-                    model: 'v5',
-                    redemptionMs: normalizeDurationMs(redemptionMs),
-                    startOnLoad: false,
-                    ...sharedStreamOptions,
-                    // Speech-START edge → two-stage machine. The matching speech-end
-                    // gates emission so a sub-confirmMs blip opens no turn.
-                    onSpeechStart: () => {
-                        if (!activeSession || activeSession.sessionId !== normalizedSessionId || activeSession.token !== token) {
-                            return;
-                        }
-                        turnPolicyEndpointGate.noteSpeechDetected();
-                        deps.onSpeechCandidateStart?.({ sessionId: normalizedSessionId, source: 'web_vad' });
-                    },
-                    onSpeechEnd: () => {
-                        if (!activeSession || activeSession.sessionId !== normalizedSessionId || activeSession.token !== token) {
-                            return;
-                        }
-                        // False-start debounce: drop a segment shorter than confirmMs.
-                        if (!turnPolicyEndpointGate.shouldEmitEndpoint()) {
-                            deps.onSpeechCandidateFalseAlarm?.({ sessionId: normalizedSessionId, source: 'web_vad' });
-                            return;
-                        }
-
-                        deps.onEndpointSignal({
-                            detectedAt: now(),
-                            sessionId: normalizedSessionId,
-                            source: 'web_vad',
-                            transcript: normalizeNonEmptyString(deps.getLatestPartialTranscript?.()) ?? '',
-                            // Speech-segment span (start → endpoint) measured by the
-                            // two-stage gate, so the downstream barge-in duration gate
-                            // can demote a short acknowledgement instead of treating
-                            // every endpoint as duration-unknown.
-                            durationMs: turnPolicyEndpointGate.getLastSegmentDurationMs(),
-                            endpoint: { reason: 'acoustic_endpoint', confidence: null },
+                if (!session) {
+                    let prepared: WebVadDetector | undefined;
+                    if (captureInvalidated) {
+                        void captureInvalidated.then(() => {
+                            if (pendingStart?.token === token || (prepared && detector === prepared)) {
+                                return clearActiveSession();
+                            }
                         });
-                    },
-                    onVADMisfire: () => {
-                        if (activeSession?.token !== token) return;
-                        turnPolicyEndpointGate.reset();
-                        deps.onSpeechCandidateFalseAlarm?.({ sessionId: normalizedSessionId, source: 'web_vad' });
-                    },
-                });
+                    }
+                    const { MicVAD, assetBaseUrl } = await loadWebVad();
+                    if (pendingStart?.token !== token) return false;
+                    const sharedStreamOptions = micSession ? buildSharedStreamOptions(micSession) : {};
+                    const readSessionId = () => detector === prepared ? prepared?.sessionId : null;
+                    const vad = await MicVAD.new({
+                        baseAssetPath: assetBaseUrl,
+                        onnxWASMBasePath: assetBaseUrl,
+                        minSpeechMs: minSpeech,
+                        model: 'v5',
+                        redemptionMs: redemption,
+                        startOnLoad: false,
+                        ...sharedStreamOptions,
+                        // Speech-START edge → two-stage machine. The matching speech-end
+                        // gates emission so a sub-confirmMs blip opens no turn.
+                        onSpeechStart: () => {
+                            const sessionId = readSessionId();
+                            if (!sessionId) return;
+                            turnPolicyEndpointGate.noteSpeechDetected();
+                            deps.onSpeechCandidateStart?.({ sessionId, source: 'web_vad' });
+                        },
+                        onSpeechEnd: () => {
+                            const sessionId = readSessionId();
+                            if (!sessionId) return;
+                            // False-start debounce: drop a segment shorter than confirmMs.
+                            if (!turnPolicyEndpointGate.shouldEmitEndpoint()) {
+                                deps.onSpeechCandidateFalseAlarm?.({ sessionId, source: 'web_vad' });
+                                return;
+                            }
 
-                if (pendingStart?.token !== token) {
-                    await destroyVadInstance(vad);
-                    return false;
+                            deps.onEndpointSignal({
+                                detectedAt: now(),
+                                sessionId,
+                                source: 'web_vad',
+                                transcript: normalizeNonEmptyString(deps.getLatestPartialTranscript?.()) ?? '',
+                                // Speech-segment span (start → endpoint) measured by the
+                                // two-stage gate, so the downstream barge-in duration gate
+                                // can demote a short acknowledgement instead of treating
+                                // every endpoint as duration-unknown.
+                                durationMs: turnPolicyEndpointGate.getLastSegmentDurationMs(),
+                                endpoint: { reason: 'acoustic_endpoint', confidence: null },
+                            });
+                        },
+                        onVADMisfire: () => {
+                            const sessionId = readSessionId();
+                            if (!sessionId) return;
+                            turnPolicyEndpointGate.reset();
+                            deps.onSpeechCandidateFalseAlarm?.({ sessionId, source: 'web_vad' });
+                        },
+                    });
+
+                    if (pendingStart?.token !== token) {
+                        await destroyVadInstance(vad);
+                        return false;
+                    }
+                    prepared = { vad, captureInvalidated, minSpeechMs: minSpeech, redemptionMs: redemption,
+                        sessionId: null, starting: false, pausing: null };
+                    session = prepared;
                 }
                 pendingStart = null;
-                session = { sessionId: normalizedSessionId, token, vad, starting: true };
-                activeSession = session;
-                await vad.start();
-                if (activeSession !== session) {
-                    await destroyVadInstance(vad);
+                session.sessionId = normalizedSessionId;
+                session.starting = true;
+                detector = session;
+                await session.vad.start();
+                if (detector !== session) {
+                    await destroyVadInstance(session.vad);
                     return false;
                 }
                 session.starting = false;
@@ -238,16 +284,16 @@ export function createWebVadController(deps: WebVadControllerDeps): WebVadContro
                 }
                 if (pendingStart?.token === token) pendingStart = null;
                 if (session) {
-                    if (activeSession === session) {
-                        activeSession = null;
+                    if (detector === session) {
+                        detector = null;
                         turnPolicyEndpointGate.reset();
-                        deps.onSpeechCandidateFalseAlarm?.({ sessionId: session.sessionId, source: 'web_vad' });
+                        deps.onSpeechCandidateFalseAlarm?.({ sessionId: normalizedSessionId, source: 'web_vad' });
                     }
                     await destroyVadInstance(session.vad);
                 }
                 return false;
             }
         },
-        stopSession: clearActiveSession,
+        stopSession: (sessionId) => clearActiveSession(sessionId, !!normalizeSessionId(sessionId)),
     };
 }

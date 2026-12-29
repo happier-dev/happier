@@ -461,5 +461,6 @@ export function createWebMicSession(options: CreateWebMicSessionOptions = {}): M
         },
         getStream: () => stream,
         getAudioContext: () => audioContext,
+        getCaptureInvalidation: () => lifecycleInvalidated.invalidated,
     };
 }

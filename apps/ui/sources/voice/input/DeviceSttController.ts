@@ -379,11 +379,6 @@ export function createDeviceSttController(deps: CreateDeviceSttControllerDeps): 
     }
 
     endpointController.clearSession();
-    const previousVadStopStage = await runSetupStage(() => webVadController.stopSession());
-    if (previousVadStopStage.cancelled) {
-      recordSetupCancellation();
-      return;
-    }
 
     let resolveEnd: null | (() => void) = null;
     const endPromise = new Promise<void>((resolve) => {

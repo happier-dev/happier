@@ -377,8 +377,8 @@ export function createDaemonStreamingSttController(
                 ? deps.webVad?.getPolicy(sessionId)
                 : null;
             const vad = deps.webVad?.controller;
-            // The acoustic detector borrows the physical mic and retires with
-            // this capture on finish, mute, cancellation and reconnection.
+            // The acoustic detector follows this turn's PCM capture while its
+            // model belongs to the shared microphone lifetime.
             const capture: DaemonSpeechPcmCapture = vad && sessionId && vadPolicy ? {
                 ...pcm,
                 async start() {

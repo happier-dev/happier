@@ -10,6 +10,7 @@ type WebVadControllerDeps = Readonly<{
     onSpeechCandidateFalseAlarm?: (input: Readonly<{ sessionId: string; source: 'web_vad' }>) => void;
     turnPolicy?: Partial<TurnPolicy>;
     getLatestPartialTranscript?: () => string | null | undefined;
+    reuseDuringCapture?: boolean;
 }>;
 
 type StartWebVadSessionArgs = Readonly<{

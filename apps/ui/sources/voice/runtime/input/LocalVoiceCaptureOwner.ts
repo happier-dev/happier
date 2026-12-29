@@ -634,6 +634,7 @@ export function createLocalVoiceCaptureOwner(
                 onSpeechCandidateStart: forwardSpeechCandidateStart,
                 onSpeechCandidateFalseAlarm: forwardSpeechCandidateFalseAlarm,
                 webVadController: createWebVadController({
+                    reuseDuringCapture: true,
                     onEndpointSignal: signal => endpointController.signalEndpointDetected({ ...signal, source: 'web_vad' }),
                     onSpeechCandidateStart: forwardSpeechCandidateStart,
                     onSpeechCandidateFalseAlarm: forwardSpeechCandidateFalseAlarm,
@@ -674,6 +675,7 @@ export function createLocalVoiceCaptureOwner(
                         && isVoiceBargeInEnabled(getCaptureSettings())
                     ) ? resolveHandsFreeTurnEndpointPolicy() : null,
                     controller: createWebVadController({
+                        reuseDuringCapture: true,
                         // The daemon recognizer owns the endpoint for this capture.
                         onEndpointSignal: () => {},
                         onSpeechCandidateStart: forwardSpeechCandidateStart,
