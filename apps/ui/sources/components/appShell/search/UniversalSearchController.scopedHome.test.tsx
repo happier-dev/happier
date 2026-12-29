@@ -127,6 +127,7 @@ const { installBrowserRuntimeForTests } = await import('@/dev/testkit/harness/br
 let browserRuntime: Awaited<ReturnType<typeof installBrowserRuntimeForTests>> | undefined;
 
 const fixture = {
+    homeSearchIndexing: false,
     workflowHeaders: null as null | ((url: URL) => Promise<Response>),
     homeSearch: vi.fn<(request: Record<string, unknown>) => Promise<unknown>>(),
     daemonRpc: vi.fn(async (_request: { method: string; payload: unknown; serverId: string; accountId: string | null; machineId: string }) => DEFAULT_MEMORY_SETTINGS as unknown),
@@ -187,7 +188,8 @@ async function prepareControllerFixture() {
         await setServerProfileIdentityForUrl(home.serverUrl, serverId);
         expect(await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId }, { token: home.token })).toBe(true);
         profiles.push(home);
-        const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: serverId }, homeSearch: { enabled: true } } });
+        const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: serverId },
+            homeSearch: fixture.homeSearchIndexing ? { enabled: false, reason: 'indexing' } : { enabled: true } } });
         tryWriteServerEnabledBitInPlace(features, 'search', fixture.featureEnabled.search);
         tryWriteServerEnabledBitInPlace(features, 'workflows', fixture.featureEnabled.workflows === true);
         if (fixture.scopedPluginProjections.size) {
@@ -213,7 +215,8 @@ async function prepareControllerFixture() {
         const url = new URL(String(input));
         const serverId = url.origin === homeUrl(HOME_A) ? HOME_A : HOME_B;
         if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') {
-            const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: serverId }, homeSearch: { enabled: true } } });
+            const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: serverId },
+                homeSearch: fixture.homeSearchIndexing ? { enabled: false, reason: 'indexing' } : { enabled: true } } });
             tryWriteServerEnabledBitInPlace(features, 'search', fixture.featureEnabled.search);
             tryWriteServerEnabledBitInPlace(features, 'workflows', fixture.featureEnabled.workflows === true);
             tryWriteServerEnabledBitInPlace(features, 'plugins', fixture.scopedPluginProjections.size > 0);
@@ -479,6 +482,7 @@ beforeEach(() => {
     clearDaemonMergedProjectionCacheForTests();
     storage.setState(storage.getInitialState(), true);
     fixture.workflowHeaders = null;
+    fixture.homeSearchIndexing = false;
     fixture.homeSearch.mockReset().mockResolvedValue({ v: 1, ok: true, hits: [] });
     fixture.daemonRpc.mockReset().mockResolvedValue(DEFAULT_MEMORY_SETTINGS);
     fixture.featureEnabled = { search: true, 'memory.search': false };
@@ -1132,6 +1136,32 @@ describe('UniversalSearchController exact Home scope', () => {
             'Error',
             'Search failed. Please try again.',
         ));
+    });
+
+    it('shows the Home indexing hint without querying Messages when local Memory is off', async () => {
+        fixture.homeSearchIndexing = true;
+        const { UniversalSearchController } = await import('./UniversalSearchController');
+
+        await renderScreen(
+            <UniversalSearchController
+                commands={[]}
+                initialQuery="needle"
+                initialScope={{ accountId: 'account-1', serverId: HOME_B, sessionId: null, machineId: null, rootPath: null }}
+                activeSessionId={null}
+                presentation="modal"
+                onRequestClose={vi.fn()}
+            />,
+        );
+
+        const transcript = selectionListProps()?.rootStep.sections.find(section => section.id === 'transcript');
+        if (transcript?.kind !== 'dynamic') throw new Error('Messages availability section missing');
+        const result = await transcript.resolve('needle', new AbortController().signal);
+        expect(result).toMatchObject({
+            options: [],
+            emptyHint: 'This Home is indexing transcripts. Try again when indexing finishes.',
+        });
+        expect(fixture.homeSearch).not.toHaveBeenCalled();
+        expect(fixture.daemonRpc.mock.calls.map(([request]) => request.method)).not.toContain('daemon.memory.search');
     });
 
     it('keeps an explicit empty scope closed instead of widening to ambient or cross-Home entities', async () => {
