@@ -872,8 +872,10 @@ ahead() { # places
   case "$one" in every*) one=waiting ;; esac
   one="$one; the next place is for a run that came earlier"
   [ "$one" = "${told-}" ] || say "$one"; told=$one
-  # A launcher from before it let go of its mark keeps the lock as long as its run: look again after a minute.
-  said=turn; (lock -s -w60 5) 2>/dev/null 5<"${older[${#older[@]} - $1]}" || sleep 10
+  # A launcher from before it let go of its mark keeps the lock as long as its run: look again after a minute. A mark
+  # that is left without its lock belongs to a killed run, whose number another program may have by now.
+  said=turn; one=${older[${#older[@]} - $1]}
+  if (lock -s -w60 5) 2>/dev/null 5<"$one"; then rm -f "$one"; else sleep 10; fi
 }
 
 # Asks the worker $one whether it can take this run. All launchers here that wait for the same thing share its answer

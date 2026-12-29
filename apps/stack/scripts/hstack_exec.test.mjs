@@ -1165,6 +1165,16 @@ exec ${flock} "$@"
   assert.deepEqual(await Promise.race([ended, sleep(25_000)]), [0, null], said);
 });
 
+test('a run does not wait for a killed one whose number another program has now', { skip }, t => {
+  const { repo, env, launcher: command } = checkout(t);
+  const marks = join(repo, '.git/direct-tests/answers-12/turn.large.-.0');
+  mkdirSync(marks, { recursive: true });
+  writeFileSync(join(marks, `1000000000000000000.${process.pid}`), '');
+  const behind = spawnSync(command, ['--worker', '--', 'echo', 'behind'], { cwd: repo, env, encoding: 'utf8', timeout: 25_000 });
+  assert.equal(behind.stdout.trim(), 'behind', behind.stderr);
+  assert.deepEqual(readdirSync(marks), []);
+});
+
 test('a run whose place another one took meanwhile asks again and starts', { skip }, t => {
   const { base, repo, env, launcher: command } = checkout(t);
   // The launcher sorts the answers before it takes a place. Here another one asks the worker again at that moment.
