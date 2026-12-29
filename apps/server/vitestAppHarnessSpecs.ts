@@ -14,7 +14,7 @@ export const appHarnessSpecs = [
     'sources/app/api/routes/account/accountEncryptionAbsentSettings.sqlite.composed.integration.spec.ts',
     'sources/app/api/routes/auth/accountSecurity.clientProof.composed.integration.spec.ts',
     'sources/app/kv/accountKvAppHeldIdentity.sqlite.composed.integration.spec.ts',
-    'sources/app/plugins/data/collections/collectionFirstOpen.sqlite.ui.integration.spec.ts',
+    'sources/app/plugins/data/collections/collectionFirstOpen.sqlite.composed.integration.spec.ts',
     'sources/app/session/organization/sessionOrganizationReseal.sqlite.composed.integration.spec.ts',
     'sources/app/session/sessionOwnerOpenAttestationTuple.sqlite.composed.integration.spec.ts',
     'sources/app/artifacts/artifactInventoryPublications.composed.integration.spec.ts',
