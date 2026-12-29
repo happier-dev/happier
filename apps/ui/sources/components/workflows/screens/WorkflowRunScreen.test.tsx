@@ -1351,7 +1351,7 @@ describe('WorkflowRunScreen', () => {
         const target = { ...fixture.client, platform: 'web' as const };
         const machineId = 'machine-1';
         const occurrenceId = 'current';
-        const executionOrigin = { serverIdentityId: requireDefined(accountConnection?.home.serverIdentityId, 'Expected the restored Home identity'), materializationRef: { pluginId, machineId, materializationId: 'current' } };
+        const executionOrigin = { serverIdentityId: requireDefined(accountConnection?.home.serverIdentityId ?? undefined, 'Expected the restored Home identity'), materializationRef: { pluginId, machineId, materializationId: 'current' } };
         const source = { id: `${pluginId}/work-items`, pluginId, pluginVersion, occurrenceId,
             definition: contributes.workItems[0]!, executionOrigin };
         const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, workItemsById: { [source.id]: source } };
