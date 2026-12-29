@@ -2582,6 +2582,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `interval` (select): Interval
 - `intervalChange` (select): Interval change
 - `reviewedSource` (json): Reviewed source
+- `vaultSubscriptionId` (text): Vault subscription id
 - `clientId` (text): Client id
 
 ## `billing.refresh`
@@ -6470,6 +6471,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `path` (text, required): Directory path
 - `includeGitIgnore` (boolean): Include Git ignore state
 - `workspace` (json): Workspace
+- `continuation` (json): Continuation
 
 ## `daemon.filesystem.listFiles`
 
@@ -27350,6 +27352,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `source` (json, required): Store source, item ID and version
 - `replaceArtifactId` (text): Earlier copy to update
 - `discardChanges` (boolean): Discard changes made in that copy
+- `copyTitle` (text): Copy title
 - `expectedRevision` (json): Expected revision
 
 ## `store.creator.follow`
