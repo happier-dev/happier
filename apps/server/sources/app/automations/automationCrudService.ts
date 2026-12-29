@@ -121,7 +121,7 @@ import { admitHostedGrowthSocialScheduleInTx } from '@/app/plans/accountPlanEnti
 import { admitScheduledArtifactBlobInTx } from '@/app/artifacts/scheduledArtifactBlobCustody';
 import { readConfiguredGrowthMediaDeliveryLimits } from '@/app/growth/growthMediaDelivery';
 import { resolveGrantableTeamForActorInTx } from '@/app/teams/queries';
-import type { StoredCloudMediaHandoff } from './automationCloudMediaHandoffs';
+import { StoredCloudMediaHandoffsSchema, type StoredCloudMediaHandoff } from './automationCloudMediaHandoffs';
 import { invalidateCloudAutomationRunsInTx } from './automationCloudClaimService';
 import { publishHomeMonitorWake } from '@/app/workers/homeMonitorWake';
 import { isHomeMonitorTransitionEventV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
@@ -1229,9 +1229,13 @@ function projectCloudGrowthTarget(target: AutomationCloudGrowthTarget) {
 function automationMatchesCloudGrowthTarget(existing: AutomationListItem, target: AutomationCloudGrowthTarget | undefined): boolean {
     if (!target) return existing.cloudGrowthTarget === null && existing.cloudSiteId === null;
     const { cloudGrowthTarget, ...columns } = projectCloudGrowthTarget(target);
-    return existing.cloudSiteId === columns.cloudSiteId && existing.cloudJobKind === columns.cloudJobKind
-        && existing.cloudScheduledPostId === columns.cloudScheduledPostId && existing.cloudTeamId === columns.cloudTeamId
-        && createCanonicalJsonSigningInput(existing.cloudGrowthTarget) === createCanonicalJsonSigningInput(cloudGrowthTarget);
+    if (existing.cloudSiteId !== columns.cloudSiteId || existing.cloudJobKind !== columns.cloudJobKind
+        || existing.cloudScheduledPostId !== columns.cloudScheduledPostId || existing.cloudTeamId !== columns.cloudTeamId
+        || createCanonicalJsonSigningInput(existing.cloudGrowthTarget) !== createCanonicalJsonSigningInput(cloudGrowthTarget)) return false;
+    if (target.jobKind !== 'social_publish') return true;
+
+    const stored = StoredCloudMediaHandoffsSchema.safeParse(existing.cloudMediaHandoffs ?? []);
+    return stored.success && pluginJsonValuesEqual(stored.data.map(({ handoff }) => handoff), target.mediaHandoffs ?? []);
 }
 
 async function automationMatchesCurrentCreateInput(

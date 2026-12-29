@@ -2420,7 +2420,8 @@ describe('Growth worker SQLite execution', () => {
         let preDeliveryArtifactQueries: string[] = [];
         const mediaReads: string[] = [];
         const providerPublications: string[] = [];
-        observedSql = [];
+        const readArtifactQueries = () => observedSql?.filter(sql =>
+            /\bFROM\s+(?:[`"]?main[`"]?\.)?[`"]?Artifact(?:Blob|Revision)?[`"]?(?=\s|$)/i.test(sql)) ?? [];
         const provider = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
             const url = new URL(String(input));
             if (url.pathname.endsWith('/content_publishing_limit')) return new Response(JSON.stringify({
@@ -2428,7 +2429,7 @@ describe('Growth worker SQLite execution', () => {
             }), { status: 200 });
             const [, , targetId] = url.pathname.split('/');
             if (url.pathname.endsWith('/media')) {
-                preDeliveryArtifactQueries = observedSql?.filter(sql => /\bFROM\s+[`"]?Artifact(?:Blob|Revision)?[`"]?/i.test(sql)) ?? [];
+                if (mediaReads.length === 0) preDeliveryArtifactQueries = readArtifactQueries();
                 const values = new URLSearchParams(String(init?.body));
                 const offeredUrl = new URL(values.get('image_url')!);
                 if (mediaUrl) expect(offeredUrl.href === mediaUrl.href).toBe(true);
@@ -2466,17 +2467,36 @@ describe('Growth worker SQLite execution', () => {
                 kind: 'automation_template_payload', material: { type: 'contentRoot', contentRoot: authorContent.rotatedRoot },
                 payload: workflow, randomBytes,
             }) } : { t: 'plain' as const, v: workflow };
-            const armed = await api.inject({ method: 'POST', url: '/v3/automations', headers: author, payload: {
+            const mediaHandoffs = await Promise.all(posts.map(post => prepareHandoff(post.id)));
+            const create = { method: 'POST' as const, url: '/v3/automations', headers: author, payload: {
                 automationId, name: 'Artifact Social', enabled: true, assignments: [], workflowDefinitionId,
                 cloudGrowth: { jobKind: 'social_publish', siteId, teamId: team?.id ?? null,
                     scheduledPostId,
                     ...(grouped ? { additionalScheduledPostIds: additional.map(post => post.id) } : {}),
-                    mediaHandoffs: await Promise.all(posts.map(post => prepareHandoff(post.id))) },
+                    mediaHandoffs },
                 triggers: [{ triggerId: randomUUID(), trigger: { kind: 'schedule', enabled: true,
                     schedule: { kind: 'once', scheduledAt: due.getTime() } } }],
                 executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null, workflow: workflowContent },
-            } });
+            } };
+            observedSql = [];
+            const armed = await api.inject(create);
             expect(armed.statusCode, armed.body).toBeLessThan(300);
+            expect(readArtifactQueries().length).toBeGreaterThan(0);
+            // Measure re-reads after admission and before the first provider media fetch.
+            observedSql = [];
+            if (start === 'due') {
+                const exactRetry = await api.inject(create);
+                expect(exactRetry.statusCode, exactRetry.body).toBe(200);
+                expect(exactRetry.json()).toEqual(armed.json());
+
+                // Keep the grouped request's handoff count while leaving its second post without media custody.
+                const changedHandoffs = grouped ? mediaHandoffs.map(() => mediaHandoffs[0]!) : [];
+                const conflict = await api.inject({ ...create, payload: {
+                    ...create.payload, cloudGrowth: { ...create.payload.cloudGrowth, mediaHandoffs: changedHandoffs },
+                } });
+                expect(conflict.statusCode, conflict.body).toBe(409);
+                expect(conflict.json()).toEqual({ error: 'automation_create_conflict' });
+            }
             for (const value of posts) {
                 const linked = await api.inject({ method: 'PUT', url: `${SOCIAL_SCHEDULED_POST_BODY_PATH_V1}/${value.id}`,
                     headers: author, payload: { value: { ...value, automationId }, expectedRevision: 1 } });
