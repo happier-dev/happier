@@ -7,7 +7,7 @@ import type { ReviewCommentPrincipalHeaderV1 } from '@happier-dev/protocol/revie
 import type { z } from "zod/mini";
 import { createReviewCommentPrincipalSigningInputV1, isWorkflowSessionScopeTargetV1, readWorkflowActionInvocationV1, REVIEW_COMMENT_PRINCIPAL_HEADER_V1, ReviewCommentBulkTransitionRequestV1Schema, ReviewCommentGetRequestV1Schema, ReviewCommentListRequestV1Schema, ReviewCommentPrincipalHeaderV1Schema, stringifyReviewCommentPrincipalCanonicalJsonV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import { ReviewCommentAttachEvidenceRequestV1Schema, ReviewCommentCreateRequestV1Schema, ReviewCommentEditRequestV1Schema, ReviewCommentRedactRequestV1Schema, ReviewCommentReplyRequestV1Schema, ReviewCommentSetDispositionRequestV1Schema, ReviewCommentTransitionRequestV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
-import { ReviewCommentPublicationTransportRequestV1Schema } from '@happier-dev/protocol/reviews/comments/publicationTransport';
+import { REVIEW_COMMENT_PUBLICATION_CLAIM_PATH_V1, ReviewCommentPublicationTransportRequestV1Schema } from '@happier-dev/protocol/reviews/comments/publicationTransport';
 import { ReviewCommentPrepareMutationRequestV1Schema, ReviewCommentCommitMutationRequestV1Schema, type ReviewCommentPrepareMutationRequestV1 } from '@happier-dev/protocol/reviews/comments/mutation';
 import { ReviewCommentMutationBatchRequestV1Schema, ReviewCommentPrepareMutationBatchResponseV1Schema, ReviewCommentCommitMutationBatchResponseV1Schema } from '@happier-dev/protocol/reviews/comments/transport';
 import { readReviewCommentPreparationReceipt } from "./mutations";
@@ -442,7 +442,12 @@ async function resolveRequestReviewAccess(request: Parameters<ReviewCommentRoute
         : [params.commentId ?? fields.commentId ?? fields.parentCommentId].filter((id): id is string => typeof id === "string");
     const memberships = [...(await reads.commentReviewIds(commentIds)).values()];
     const reviewId = explicit ?? memberships.find((id): id is string => id !== null);
-    if (!reviewId) return undefined;
+    if (!reviewId) {
+        if (request.path === REVIEW_COMMENT_PUBLICATION_CLAIM_PATH_V1 && request.externalActionExecutionAuthorized) {
+            throw new ReviewCommentOperationError("review_comment_not_found", "Review not found");
+        }
+        return undefined;
+    }
     if (memberships.some(id => id !== reviewId)) {
         // Unscoped lists retain their Account read so triage can fetch the remaining IDs individually.
         if (isList) return undefined;
@@ -839,14 +844,14 @@ export function registerReviewCommentRoutes(app: Fastify, options: ReviewComment
         }
     });
 
-    app.post("/v1/reviews/comments/publication/claim", {
+    app.post(REVIEW_COMMENT_PUBLICATION_CLAIM_PATH_V1, {
         preHandler: app.authenticate,
     }, async (request, reply) => {
         try {
             const principal = await resolvePrincipal(withPrincipalRouteBinding(
                 request,
                 "POST",
-                "/v1/reviews/comments/publication/claim",
+                REVIEW_COMMENT_PUBLICATION_CLAIM_PATH_V1,
             ));
             return await operations.claimPublicationDispatch({
                 ...principal,

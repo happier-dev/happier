@@ -7815,6 +7815,196 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it('claims and records selected Review comments over protected HTTP with only the admitted forge publish grant', async () => {
+        const { registerReviewCommentRoutes } = await import('@/app/reviews/comments/routes');
+        const { buildReviewCommentPublicationTransportRequestV1, REVIEW_COMMENT_PUBLICATION_CLAIM_PATH_V1 } =
+            await import('@happier-dev/protocol/reviews/comments/publicationTransport');
+        const { createCliActionDeps } = await import('../../../../../../cli/src/session/actions/createCliActionDeps');
+        const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+        const { GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1 } =
+            await import('../../../../../../../packages/plugins/scm-github/src/triage/contribution');
+        const { readOrCreateInstallationIdentity } = await import('../../../../../../cli/src/daemon/identity/store');
+        const { readInstallationXWingPublicKey } = await import('../../../../../../cli/src/daemon/identity/readInstallationXWingPublicKey');
+        const ownerFixture = await createFixture({ qualifiedPat: false });
+        const outsider = await createFixture({ qualifiedPat: false });
+        const { GITHUB_PLUGIN_ID } = await import('../../../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts');
+        const action = { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestReviewCommentCreate };
+        const qualifiedId = formatQualifiedPluginActionId(action);
+        const issueToken = async (fixture: typeof ownerFixture, allowed: boolean, targetLimited = false) => auth.createApiToken({
+            accountId: fixture.account.id, tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(fixture.account.id, 'Publish selected comments'),
+            grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [allowed ? qualifiedId : 'reviews.comments.get'] },
+                ...(targetLimited ? { targets: { sessions: [], machines: [fixture.machine.id] } } : {}) },
+        });
+        const { app } = await createApp(ownerFixture.team.id, false, undefined, undefined, false, registerReviewCommentRoutes);
+        const envBefore = snapshotEnv();
+        const machineHome = await mkdtemp(join(tmpdir(), 'happier-review-publication-machine-'));
+        try {
+            const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+            applyEnvValues({ HAPPIER_HOME_DIR: machineHome, HAPPIER_ACTIVE_SERVER_ID: 'review-publication-machine',
+                HAPPIER_SERVER_URL: origin });
+            reloadConfiguration();
+            const installation = await readOrCreateInstallationIdentity();
+            const keyPair = { publicKey: decodeBase64(installation.publicKey, 'base64url'),
+                secretKey: decodeBase64(installation.privateKey, 'base64url') };
+            const machine = await db.machine.update({ where: { id: ownerFixture.machine.id }, data: {
+                installationId: installation.installationId, installationPublicKey: keyPair.publicKey,
+                installationXWingPublicKey: decodeBase64(await readInstallationXWingPublicKey(installation), 'base64url'),
+            } });
+            await updateMachineRegistration(() => ({ machineId: machine.id, accountId: ownerFixture.account.id, confirmedByServer: true }));
+            const owner = { ...ownerFixture, machine, keyPair };
+            const person = await auth.createToken(owner.account.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+            const anchor = { kind: 'file' as const, filePath: 'a.ts' };
+            const snapshot = { kind: 'none' as const, capturedAt: 1 };
+            const createComment = async (attached = true) => {
+                const reviewId = attached ? crypto.randomUUID() : undefined;
+                if (reviewId) await db.artifact.create({ data: { id: reviewId, accountId: owner.account.id, kind: 'v1:other:review.v1',
+                    header: decodeBase64(encodePlainArtifactStoredContent({ kind: 'review.v1' }), 'base64'),
+                    body: decodeBase64(encodePlainArtifactStoredContent({}), 'base64'),
+                    dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64'),
+                    reviewMetadata: { create: { subjectKind: 'comparison', sourceKind: 'direct', state: 'completed',
+                        currentRoundOrdinal: 1, startedAt: new Date(1), finishedAt: new Date(2) } } } });
+                const body = 'Check the failure path.';
+                const response = await app.inject({ method: 'POST', url: '/v1/reviews/comments', headers: { authorization: `Bearer ${person}` },
+                    payload: { ...(reviewId ? { reviewId } : { workspace: { machineId: owner.machine.id, path: '/checkout' } }),
+                        anchor, snapshot, body, authorIntent: 'open', clientMutationId: crypto.randomUUID() } });
+                expect(response.statusCode, response.body).toBe(200);
+                return { happierCommentId: z.object({ comment: z.object({ id: z.string() }) }).parse(response.json()).comment.id,
+                    expectedServerRevision: 1, anchor, snapshot, body };
+            };
+            const selected = await createComment();
+            const other = await createComment();
+            const unattached = await createComment(false);
+            const plan = {
+                target: { providerId: 'github', configuredAccountId: 'owner-forge-account', subtarget: null,
+                    entryRef: { sourceId: 'github', kindId: 'pull-request', collisionScope: 'repository', entryId: '42' } },
+                baseRevision: 'base', headRevision: 'head', verdict: null, entries: [selected],
+            };
+            const envelope = (fixture: typeof ownerFixture, publicationPlan: unknown) => ({ ...fixture.envelope, requestId: crypto.randomUUID(),
+                input: { action, input: { publicationPlan } } });
+            const issue = async (fixture: typeof ownerFixture, token: string, publicationPlan: unknown = plan) =>
+                mint(app, fixture, 'action.invoke', envelope(fixture, publicationPlan), token);
+            const context = (fixture: typeof ownerFixture) => ({ accountId: fixture.account.id, mode: 'plain' as const, material: null,
+                writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }) });
+            const claim = (fixture: typeof ownerFixture, root: Awaited<ReturnType<typeof issue>>,
+                input: Parameters<typeof buildReviewCommentPublicationTransportRequestV1>[0]['input'],
+                path = REVIEW_COMMENT_PUBLICATION_CLAIM_PATH_V1 as string) => {
+                const body = buildReviewCommentPublicationTransportRequestV1({ input, context: context(fixture), randomBytes });
+                return app.inject({ method: 'POST', url: path, payload: body,
+                    headers: machineHeaders({ authorizationToken: root.token, effectActionId: root.binding.actionId,
+                        method: 'POST', path, body, privateKey: fixture.keyPair.secretKey }) });
+            };
+
+            const pat = await issueToken(owner, true);
+            const root = await issue(owner, pat.token);
+            expect(root.binding.reviewCommentPublicationSelection).toMatch(/^[a-zA-Z0-9_-]{43}$/u);
+            const effect = 'reviews.comments.claimPublicationDispatch';
+            const project = async (authorization: Awaited<ReturnType<typeof issue>>) => {
+                const { serverIdentityId, target } = authorization.binding;
+                const projected = await projectExternalActionRequesterHttpAuthorization({
+                    authorization, serverId: serverIdentityId, serverIdentityId,
+                    serverHttpBaseUrl: origin, target,
+                    installationId: owner.machine.installationId!, privateKey: owner.keyPair.secretKey,
+                });
+                if (!projected?.requesterHttpProjection) throw new Error('Missing signed requester HTTP');
+                return projected;
+            };
+            const cliDeps = createCliActionDeps({ token: person, sessionId: 'cli-global', credentials: { token: person, encryption: null },
+                serverId: root.binding.serverIdentityId, serverIdentityId: root.binding.serverIdentityId, serverHttpBaseUrl: origin });
+            const actionAutomations = createEmptyActionAutomationPort(owner.account.id);
+            onTestFinished(() => actionAutomations.dispose());
+            const executor = createActionExecutor({
+                ...createUnavailableActionTransportDeps(),
+                actionAutomations,
+                reviewCommentAction: cliDeps.reviewCommentAction,
+            });
+            type JsonValue = import('@happier-dev/protocol/json/strictJsonValue').JsonValue;
+            const publish = async (input: JsonValue, authorization: ExternalActionExecutionAuthorizationV1,
+                admittedPlan: JsonValue = plan) => {
+                const { binding } = authorization;
+                const result = await runWithServerHttpBaseUrl(origin, () => invokeHostReviewedChildV1({
+                    parent: { actionId: 'action.invoke', input: { action, input: { publicationPlan: admittedPlan } } },
+                    context: {
+                        surface: 'plugin', authority: 'account_automation', serverId: binding.serverIdentityId,
+                        runtimeAccountId: owner.account.id,
+                        actionCaller: { kind: 'plugin', pluginId: action.pluginId, contributionLocalId: action.localId },
+                        externalActionExecutionAuthorization: authorization, externalActionTarget: binding.target,
+                        ...('credentialId' in binding ? { externalActionCredential: {
+                            accountId: binding.accountId, principalId: binding.principalId,
+                            credentialId: binding.credentialId, grant: binding.grant,
+                        } } : {}),
+                    },
+                    child: { action: effect, role: 'actions.execute', input },
+                    admittedReview: { action: effect, role: 'actions.execute', surface: 'plugin' },
+                    execute: (childInput, caller) => executor.execute(effect, childInput, caller),
+                }));
+                if (!result.ok) throw new Error(`Review publish claim failed: ${JSON.stringify(result)}`);
+                return result.result;
+            };
+            const { ReviewCommentClaimPublicationDispatchResponseV1Schema } = await import('@happier-dev/protocol/reviews/comments/actions');
+            const projected = await project(root);
+            const publication = ReviewCommentClaimPublicationDispatchResponseV1Schema.parse(await publish(plan, projected));
+            expect(publication).toMatchObject({ disposition: 'dispatch', entries: [{ happierCommentId: selected.happierCommentId }] });
+            const settle = (admittedPlan: typeof plan, dispatch: typeof publication, authorization: ExternalActionExecutionAuthorizationV1) =>
+                publish({ ...admittedPlan, settlement: { dispatchToken: dispatch.dispatchToken,
+                    result: { publicationPlanId: dispatch.publicationPlanId,
+                        entries: dispatch.entries.map(entry => ({ ...entry, outcome: { kind: 'published', externalRef: 'forge-comment' } })),
+                        verdict: { kind: 'notRequested' } } } }, authorization, admittedPlan);
+            await settle(plan, publication, projected);
+            expect(await publish(plan, projected)).toMatchObject({ disposition: 'reconcile', instructions: { entries: ['confirmed'], verdict: null } });
+
+            const targetLimited = await issueToken(owner, true, true);
+            const targetLimitedRoot = await issue(owner, targetLimited.token);
+            expect.soft((await claim(owner, targetLimitedRoot, plan)).json()).toMatchObject({
+                error: 'credential_scope_denied', details: { reason: 'target_not_granted' },
+            });
+
+            const mixedPlan = { ...plan, entries: [selected, other] };
+            const mixedRoot = await issue(owner, pat.token, mixedPlan);
+            expect((await claim(owner, mixedRoot, mixedPlan)).json()).toMatchObject({
+                error: 'review_comment_permission_denied',
+            });
+
+            const sdkPlan = { ...plan, entries: [unattached] };
+            const unattachedTokenRoot = await issue(owner, pat.token, sdkPlan);
+            expect((await claim(owner, unattachedTokenRoot, sdkPlan)).statusCode).toBe(404);
+            const sdkRoot = await issue(owner, person, sdkPlan);
+            expect(sdkRoot.binding).toHaveProperty('authentication.kind', 'account');
+            expect(sdkRoot.binding).not.toHaveProperty('reviewCommentPublicationSelection');
+            const projectedSdk = await project(sdkRoot);
+            const sdkPublication = ReviewCommentClaimPublicationDispatchResponseV1Schema.parse(await publish(sdkPlan, projectedSdk, sdkPlan));
+            expect(sdkPublication).toMatchObject({ disposition: 'dispatch', entries: [{ happierCommentId: unattached.happierCommentId }] });
+            await settle(sdkPlan, sdkPublication, projectedSdk);
+            expect(await publish(sdkPlan, projectedSdk, sdkPlan)).toMatchObject({
+                disposition: 'reconcile', instructions: { entries: ['confirmed'], verdict: null },
+            });
+
+            expect((await claim(owner, root, { ...plan, entries: [other] })).statusCode).toBe(401);
+            expect((await claim(owner, root, plan, `${REVIEW_COMMENT_PUBLICATION_CLAIM_PATH_V1}?scope=other`)).statusCode).toBe(401);
+            const foreignRoot = await issue(outsider, (await issueToken(outsider, true)).token);
+            const foreign = await claim(outsider, foreignRoot, plan);
+            expect(foreign.statusCode).toBe(404);
+            expect(foreign.json()).toMatchObject({ error: 'review_comment_not_found' });
+
+            for (const kind of ['approve', 'requestChanges'] as const) {
+                const verdict = { ...plan, verdict: { kind, body: 'A formal review decision.' } };
+                const verdictRoot = await issue(owner, pat.token, verdict);
+                expect((await claim(owner, verdictRoot, verdict)).statusCode).toBe(401);
+            }
+
+            const noPublish = await issueToken(owner, false);
+            const denied = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1('action.invoke'),
+                headers: { authorization: `Bearer ${noPublish.token}` },
+                payload: { v: 1, machineId: owner.machine.id, envelope: envelope(owner, plan) } });
+            expect(denied.json()).toMatchObject({ error: 'credential_scope_denied' });
+        } finally {
+            restoreEnv(envBefore);
+            reloadConfiguration();
+            await app.close();
+            await rm(machineHome, { recursive: true, force: true });
+        }
+    });
+
     it('spends the admitted mixed Review start on reviewer registration without admitting unrelated effects', async () => {
         const { registerReviewHumanRoutes } = await import('@/app/reviews/reviewHumanRoutes');
         const { ReviewHumanStateV1Schema } = await import('@happier-dev/protocol/reviews/reviewHumanV1');

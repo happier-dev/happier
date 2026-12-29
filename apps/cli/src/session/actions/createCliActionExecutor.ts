@@ -324,18 +324,18 @@ export function createCliActionHost(params: CliActionExecutorParams):
       && (actionId === 'reviews.comments.claimPublicationDispatch' || readRecord(publication)?.publicationPlan)) {
       return { ok: false as const, errorCode: 'present_user_required', error: 'present_user_required' };
     }
-    // On its person's own computer, a token or connected assistant uses exactly the Review comment Action
-    // Home signed for it. Its own authority makes every call; Home decides what that person may read or change.
     const isReviewComment = ACTION_ID_FAMILIES_V1.review_comments.some(id => id === actionId);
+    const isPublicationClaim = actionId === 'reviews.comments.claimPublicationDispatch';
     const signedComment = context?.externalActionCredential && context.externalActionExecutionAuthorization?.binding;
+    // Home admits either the exact comment Action or the forge publisher's claim on the requester's own Machine.
     const signedReviewComment = signedComment && isReviewComment
-      // A publication claim belongs to the host that publishes, not to a caller.
-      && actionId !== 'reviews.comments.claimPublicationDispatch'
-      && signedComment.actionId === actionId && signedComment.accountId === runtimeAccountId
-      && context.externalActionCredential?.accountId === runtimeAccountId
-      && !context.sessionActionOrigin && !('sessionActionOrigin' in signedComment && signedComment.sessionActionOrigin);
-    // The Review holds the key its comments open with.
-    if (signedReviewComment && typeof readRecord(input)?.reviewId !== 'string') {
+      && signedComment.accountId === runtimeAccountId && context.externalActionCredential?.accountId === runtimeAccountId
+      && !context.sessionActionOrigin && !('sessionActionOrigin' in signedComment && signedComment.sessionActionOrigin)
+      && (isPublicationClaim
+        ? signedComment.reviewCommentPublicationSelection && signedComment.custodianAccountId === runtimeAccountId
+        : signedComment.actionId === actionId);
+    // For a publication claim Home resolves the selected comments to their Review.
+    if (signedReviewComment && !isPublicationClaim && typeof readRecord(input)?.reviewId !== 'string') {
       return { ok: false as const, errorCode: 'invalid_parameters', error: 'Name the Review with reviewId.' };
     }
     if (!signedReviewComment && (isReviewComment || actionId === 'review.apply'

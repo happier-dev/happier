@@ -11,7 +11,10 @@ import { CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1 } from '../connect/configurat
 import { TeamCredentialResourceRefV1Schema } from '../teams/credentials/resourceRefV1.js';
 import { TeamCredentialConnectedServiceDirectMaterialUseV1Schema } from '../teams/credentials/directMaterialUseV1.js';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from './actionIdsDatabaseV1.js';
-import { formatQualifiedPluginActionId, QualifiedPluginActionIdSchema } from '../plugins/actions/qualifiedActionId.js';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId, QualifiedPluginActionIdSchema } from '../plugins/actions/qualifiedActionId.js';
+import { FORGE_REVIEW_PUBLICATION_ACTIONS_V1, ReviewCommentPublicationPlanV1Schema } from '../reviews/comments/actions.js';
+import { digestReviewCommentPublicationSelectionV1 } from '../reviews/comments/publicationTransport.js';
+import { publishesReviewDecisionV1 } from '../reviews/comments/v1.js';
 import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
 import { ResourceCurrentAccountRecipientV1Schema, ResourceTeamShareScopeV1Schema } from '../teams/resourceGrantAccessV1.js';
 import { ManagedAdmissionPresetContentV1Schema } from '../machines/managed/managedMachinePresetContentCarrierV1.js';
@@ -1078,6 +1081,35 @@ export function projectExternalActionApprovalDecisionAdmissionV1(input: unknown)
   return { artifactId: fields.artifactId, decision: fields.decision };
 }
 
+const ExternalActionReviewCommentPublicationSelectionV1Schema = lazyZodSchema(() =>
+  z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)));
+
+function isForgeReviewPublicationAction(action: PluginContributionIdentityV1 | null | undefined): boolean {
+  return Boolean(action && Object.values(FORGE_REVIEW_PUBLICATION_ACTIONS_V1).some(forge =>
+    forge.pluginId === action.pluginId && Object.values(forge.ids).some(localId => localId === action.localId)));
+}
+
+/** The verdict and provider content stay private. A formal decision never opens this child transport. */
+export function projectExternalActionReviewCommentPublicationSelectionV1(actionId: string, input: unknown): string | undefined {
+  const action = actionId === ACTION_INVOKE_ACTION_ID_V1
+    ? projectExternalActionContributedActionV1(actionId, input) : parseQualifiedPluginActionId(actionId);
+  if (!isForgeReviewPublicationAction(action)) return undefined;
+  const args = actionId === ACTION_INVOKE_ACTION_ID_V1 && input && typeof input === 'object' ? Reflect.get(input, 'input') : input;
+  const plan = ReviewCommentPublicationPlanV1Schema.safeParse(args && typeof args === 'object' ? Reflect.get(args, 'publicationPlan') : undefined);
+  return plan.success && plan.data.entries.length > 0 && !publishesReviewDecisionV1(plan.data)
+    ? digestReviewCommentPublicationSelectionV1(plan.data) : undefined;
+}
+
+export function projectExternalActionReviewCommentPublicationEnvelopeSelectionV1(input: Readonly<{
+  actionId: string; envelope: ExternalActionRequestEnvelope;
+}>): string | undefined {
+  return input.envelope.v === 1
+    ? projectExternalActionReviewCommentPublicationSelectionV1(input.actionId, input.envelope.input)
+    : isForgeReviewPublicationAction(input.actionId === ACTION_INVOKE_ACTION_ID_V1
+      ? input.envelope.contributedAction : parseQualifiedPluginActionId(input.actionId))
+      ? input.envelope.reviewCommentPublicationSelection : undefined;
+}
+
 /** V2 is closed at every routing and encryption boundary; content is opaque. */
 const DeploymentStopReceiptV1Schema = lazyZodSchema(() => z.strictObject({
   deploymentId: DeploymentIdentifierV1Schema,
@@ -1111,6 +1143,7 @@ export const ExternalActionRequestEnvelopeV2Schema = lazyZodSchema(() => z.stric
   target: z.optional(ExternalActionTargetV1Schema),
   pluginInvocation: z.optional(DaemonPluginMountedInvocationV1Schema),
   contributedAction: z.optional(asProtocolZod(PluginContributionIdentityV1Schema)),
+  reviewCommentPublicationSelection: z.optional(ExternalActionReviewCommentPublicationSelectionV1Schema),
   payload: z.strictObject({ t: z.literal('encrypted'), c: z.string().check(z.minLength(1), maxCodeUnits(EXTERNAL_ACTION_HTTP_BODY_LIMIT_BYTES_V2)) }),
   managedCreationCodec: z.optional(SessionRequesterInstallationSealedBootstrapV1Schema),
   managedAdmission: z.optional(ExternalActionManagedAdmissionV1Schema),
@@ -1878,6 +1911,8 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     actionId: ExternalActionActionIdV1Schema,
     /** Home-derived admitted contributed Action identity when `actionId === 'action.invoke'`. */
     contributedActionId: z.optional(QualifiedPluginActionIdSchema),
+    /** Non-content commitment to the forge invocation's selected Review comment revisions. */
+    reviewCommentPublicationSelection: z.optional(ExternalActionReviewCommentPublicationSelectionV1Schema),
     /** Home-bound immediate Account plugin caller of a Session-origin contributed child (its envelope's clientPluginAction). */
     sessionPluginChild: z.optional(DaemonPluginStructuredMessageActionMountedBindingSchema),
     /** Stamped by the authenticated Home MCP front door, outside the Action envelope. */

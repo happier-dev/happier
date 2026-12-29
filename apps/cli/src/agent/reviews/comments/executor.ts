@@ -11,7 +11,7 @@ import tweetnacl from 'tweetnacl';
 import { createReviewCommentPrincipalSigningInputV1, REVIEW_COMMENT_PRINCIPAL_HEADER_V1, ReviewCommentActionIdV1Schema, ReviewCommentActionInputSchemasV1, ReviewCommentActionOutputSchemasV1, ReviewCommentPrincipalHeaderV1Schema, stringifyReviewCommentPrincipalCanonicalJsonV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import { buildReviewCommentPlainMutationTransportInputV1, ReviewCommentMutationActionIdV1Schema, REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1 } from '@happier-dev/protocol/reviews/comments/content';
 import { executeReviewCommentTransportV1, executeReviewCommentCreateBatchTransportV1, type ReviewCommentCreateBatchTransportResultV1, type ReviewCommentCreateBatchItemV1, type ReviewCommentTransportContextV1, type ReviewCommentTransportRequestV1 } from '@happier-dev/protocol/reviews/comments/transport';
-import { buildReviewCommentPublicationTransportRequestV1, openReviewCommentPublicationTransportResponseV1 } from '@happier-dev/protocol/reviews/comments/publicationTransport';
+import { buildReviewCommentPublicationTransportRequestV1, openReviewCommentPublicationTransportResponseV1, REVIEW_COMMENT_PUBLICATION_CLAIM_PATH_V1 } from '@happier-dev/protocol/reviews/comments/publicationTransport';
 import type { ReviewCommentPublicationCryptoContextV1, ReviewCommentClaimPublicationDispatchRequestV1, ReviewCommentPrincipalHeaderV1, ReviewCommentActionIdV1, ReviewCommentMutationActionIdV1, ReviewCommentPublicationPlanV1, ReviewCommentPrincipalProofV1 } from '@happier-dev/protocol';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { clearRecoverySelectedResealHistory, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
@@ -19,6 +19,7 @@ import { admitAccountWritePolicy, type AccountScopedContentCryptoMaterial, type 
 
 import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountEncryptionCurrentnessUnavailableError, fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -178,7 +179,7 @@ function createReviewCommentHttpRequest(
     if (actionId === 'reviews.comments.claimPublicationDispatch') {
         return {
             method: 'post',
-            path: '/v1/reviews/comments/publication/claim',
+            path: REVIEW_COMMENT_PUBLICATION_CLAIM_PATH_V1,
             body: input,
         };
     }
@@ -360,11 +361,15 @@ export function createCliReviewCommentActionExecutorFromCredentials(
             rethrowReviewAccountStorageFailure(cause, options.signal);
         }
     });
-    const assertWriteStorage = async (expected: Pick<ReviewCommentPublicationCryptoContextV1, 'mode' | 'writePolicy'>, signal?: AbortSignal) => {
+    const assertWriteStorage = async (expected: Pick<ReviewCommentPublicationCryptoContextV1, 'mode' | 'writePolicy'>,
+        signal?: AbortSignal, authorize?: ReviewCommentAuthorizationHeaders) => {
         const current = await (async () => {
             try {
                 if (params.resolveAccountStorage) return await params.resolveAccountStorage({ usage: 'fresh-authority', ...(signal ? { signal } : {}) });
-                const fact = await fetchAccountEncryptionCurrentness({ token: params.credentials.token, credentials: params.credentials, signal });
+                const authorizationHeaders = await authorize?.({ method: 'GET', path: ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 });
+                const fact = await fetchAccountEncryptionCurrentness({
+                    token: params.credentials.token, credentials: params.credentials, signal, authorizationHeaders,
+                });
                 return { mode: fact.mode, admittedWritePolicy: admitAccountWritePolicy({
                     mode: fact.mode, accountScopedWriteV2At: fact.accountScopedWriteV2At ?? null,
                 }) };
@@ -403,7 +408,8 @@ function createCliReviewCommentActionExecutor(params: ReviewCommentExecutorOptio
     resolveAccountId(): string;
     readArtifactStore(): AccountArtifactStore;
     readStorage(options: Readonly<{ usage: 'identity' | 'fresh-authority'; signal?: AbortSignal }>): Promise<ReviewCommentAccountStorage>;
-    assertWriteStorage(expected: Pick<ReviewCommentPublicationCryptoContextV1, 'mode' | 'writePolicy'>, signal?: AbortSignal): Promise<void>;
+    assertWriteStorage(expected: Pick<ReviewCommentPublicationCryptoContextV1, 'mode' | 'writePolicy'>,
+        signal?: AbortSignal, authorize?: ReviewCommentAuthorizationHeaders): Promise<void>;
 }>): ReviewCommentActionExecutor {
     const { resolveAccountId, readStorage, assertWriteStorage } = params;
     const readResource = async (reviewId: string, options?: ReviewCommentActionExecutionOptions): Promise<ReviewCommentResourceCryptoV1> => {
@@ -538,11 +544,13 @@ function createCliReviewCommentActionExecutor(params: ReviewCommentExecutorOptio
             })
             : undefined;
         if (publicationContext || isReviewCommentMutationAction(parsedActionId)) {
-            await assertWriteStorage(publicationContext ?? await readAccount(), options?.signal);
+            await assertWriteStorage(publicationContext ?? await readAccount(), options?.signal,
+                publicationContext ? options?.authorizationHeaders : undefined);
         }
         const output = await executeReviewCommentHttpRequest({
             credentials: params.credentials,
             request,
+            ...(publicationContext && options?.authorizationHeaders ? { authorizationHeaders: options.authorizationHeaders } : {}),
             ...(principalHeader ? { principalHeader } : {}),
             ...(options?.signal ? { signal: options.signal } : {}),
         });

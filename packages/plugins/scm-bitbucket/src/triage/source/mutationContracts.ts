@@ -1,3 +1,4 @@
+import { FORGE_REVIEW_PUBLICATION_ACTIONS_V1 } from '@happier-dev/plugin-sdk/reviews';
 import {
   defineProtocolLiteral,
   defineProtocolObject,
@@ -39,9 +40,9 @@ export const BITBUCKET_TRIAGE_MUTATION_ACTION_IDS = Object.freeze({
   decline: 'pull-request-decline',
   resolveComment: 'pull-request-comment-resolve',
   unresolveComment: 'pull-request-comment-unresolve',
-  submitReview: 'pull-request-submit-review',
-  createReviewComment: 'pull-request-review-comment-create',
-  replyToReviewComment: 'pull-request-thread-reply',
+  submitReview: FORGE_REVIEW_PUBLICATION_ACTIONS_V1.bitbucket.ids.submitReview,
+  createReviewComment: FORGE_REVIEW_PUBLICATION_ACTIONS_V1.bitbucket.ids.createReviewComment,
+  replyToReviewComment: FORGE_REVIEW_PUBLICATION_ACTIONS_V1.bitbucket.ids.replyToReviewComment,
 });
 
 const HeadCommitSchema = defineProtocolUtf8String({

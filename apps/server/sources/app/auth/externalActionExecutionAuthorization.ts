@@ -48,6 +48,11 @@ import { readHomeLoginEligibilityEnv } from '@/app/home/settings/homeSettings';
 import { isDiscussionRecipientPreparationActionId } from '@/app/discussions/discussionRecipientPreparationActionIds';
 import { ReviewCommentActionIdV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { ReviewCommentCommitMutationRequestV1Schema, ReviewCommentPrepareMutationRequestV1Schema } from '@happier-dev/protocol/reviews/comments/mutation';
+import {
+    digestReviewCommentPublicationSelectionV1,
+    REVIEW_COMMENT_PUBLICATION_CLAIM_PATH_V1,
+    ReviewCommentPublicationTransportRequestV1Schema,
+} from '@happier-dev/protocol/reviews/comments/publicationTransport';
 import { ReviewCommentMutationBatchRequestV1Schema } from '@happier-dev/protocol/reviews/comments/transport';
 import { REVIEW_COMMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readReviewCommentPreparationReceipt } from '@/app/reviews/comments/mutations';
@@ -5829,6 +5834,10 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     Promise<boolean | NonNullable<VerifiedExternalActionExecutionRequest['reviewFindingsInstallation']> | null> {
     if (verified.signedChildPurpose.klipyMediaPurpose !== null) return verified.signedChildPurpose.klipyMediaPurpose;
     const root = verified.binding.actionId;
+    if ('credentialId' in verified.binding && verified.binding.reviewCommentPublicationSelection && verified.effectActionId === root
+        && isRequesterOwnMachineRequest(verified) && isAccountEncryptionCurrentnessHttpRead(proof)) {
+        return !isTargetRestrictedTokenBinding(verified.binding) || refuseScopedTokenGrant(proof, 'target_not_granted');
+    }
     if (verified.binding.discussionTask !== undefined) return isTaskDiscussionActionHttpPurpose(verified, proof);
     if (root === USAGE_HISTORY_ACTION_IDS.read) return isUsageHistoryHttpPurpose(verified, proof);
     if (root === CONNECTED_SERVICES_QUOTA_REFRESH_ACTION_ID_V1) {
@@ -7100,7 +7109,21 @@ export async function verifyExternalActionDomainExecutionRequest(
         ? { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' } : undefined);
     const workflowTrust = readWorkflowProjectTrustHttpPurpose(proof);
     if (proof.path === PROJECT_TRUST_MIGRATION_LIST_PATH_V1) return refuse('verification_purpose');
-    if (proof.path.split('?')[0] === AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1) {
+    if (new URL(proof.path, 'http://home.invalid').pathname === REVIEW_COMMENT_PUBLICATION_CLAIM_PATH_V1) {
+        const admitted = verified.binding.reviewCommentPublicationSelection;
+        const request = ReviewCommentPublicationTransportRequestV1Schema.safeParse(proof.body);
+        // The Review route resolves the selected comments to one Review and owns requester Edit access.
+        if (!('credentialId' in verified.binding)
+            || proof.path !== REVIEW_COMMENT_PUBLICATION_CLAIM_PATH_V1 || proof.method.toUpperCase() !== 'POST'
+            || verified.effectActionId !== verified.binding.actionId || !isRequesterOwnMachineRequest(verified)
+            || !admitted || !request.success || admitted !== digestReviewCommentPublicationSelectionV1(request.data)) {
+            return refuse('verification_purpose');
+        }
+        if (isTargetRestrictedTokenBinding(verified.binding)) {
+            refuseScopedTokenGrant(proof, 'target_not_granted');
+            return null;
+        }
+    } else if (proof.path.split('?')[0] === AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1) {
         if (proof.path !== AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1 || proof.method.toUpperCase() !== 'GET'
             || proof.body !== undefined || proof.reviewedChild !== undefined || !verified.boundMachineSigned
             || verified.effectActionId !== verified.binding.actionId

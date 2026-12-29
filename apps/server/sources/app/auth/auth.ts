@@ -47,6 +47,7 @@ import { ExternalActionExecutionAuthorizationBindingV1Schema, ExternalActionExec
 import { AutomationRunNowSocialTargetSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { projectExternalActionReviewCommentPublicationEnvelopeSelectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId, type QualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { selectDeploymentReviewedChildPlanV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import {
@@ -1379,6 +1380,9 @@ class AuthModule {
         if (contributedActionId === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 && !comparison) {
             throw refuse('read_admission_missing', 'invalid_envelope');
         }
+        if ('reviewCommentPublicationSelection' in input) throw refuse('review_comment_publication_selection_supplied');
+        const reviewCommentPublicationSelection = 'credentialId' in input && envelope
+            ? projectExternalActionReviewCommentPublicationEnvelopeSelectionV1({ actionId: input.actionId, envelope }) : undefined;
         if ('sessionPluginChild' in input) throw refuse('session_plugin_child_supplied');
         const sessionPluginChild = contributedActionId && 'authentication' in input ? projectExternalActionSessionPluginChildV1({
             actionId: input.actionId, envelope, sessionActionOrigin: input.sessionActionOrigin }) : undefined;
@@ -1404,6 +1408,7 @@ class AuthModule {
             ...(verifiedPresentSessionSpawnCreationTag ? { verifiedPresentSessionSpawnCreationTag } : {}),
             ...(workflowRequesterConfirmation ? { workflowRequesterConfirmation } : {}),
             ...(contributedActionId ? { contributedActionId } : {}),
+            ...(reviewCommentPublicationSelection ? { reviewCommentPublicationSelection } : {}),
             ...(sessionPluginChild ? { sessionPluginChild } : {}),
             ...(presetPreparationAdmission ? { presetPreparationAdmission } : {}),
             ...(projectSessionDefaultsAdmission ? { projectSessionDefaultsAdmission } : {}),

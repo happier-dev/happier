@@ -67,6 +67,7 @@ import {
   projectExternalActionGitHubAppCloneSelectionV1,
   projectExternalActionTerminalSessionEnvelopeIdV1,
   projectExternalActionContributedActionV1,
+  projectExternalActionReviewCommentPublicationSelectionV1,
   type ExternalActionRequestEnvelopeV2, type ExternalActionResponseEnvelopeV2, type ExternalActionTargetV1,
   type PreparedExternalActionResponseEnvelope,
 } from './externalActionApi.js';
@@ -308,6 +309,8 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
   const discussionOperands = projectExternalActionDiscussionOperandsV1(payload.actionId, payload.input);
   const sessionBatchOperands = projectExternalActionSessionBatchOperandsV1(payload.actionId, payload.input);
   const contributedAction = projectExternalActionContributedActionV1(payload.actionId, payload.input);
+  const reviewCommentPublicationSelection = 'credentialId' in params.binding
+    ? projectExternalActionReviewCommentPublicationSelectionV1(payload.actionId, payload.input) : undefined;
   const machineRuntimeDemand = params.projectMachineRuntimeDemand(payload.actionId, payload.input, payload.target);
   const browserSessionId = projectExternalActionBrowserSessionIdV1(payload.actionId, payload.input);
   const externalSessionCloud = projectExternalSessionCloudActionScopeV1(payload.actionId, payload.input);
@@ -335,6 +338,7 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
     ...(params.pluginInvocation ? { pluginInvocation: params.pluginInvocation } : {}),
     ...(params.invocationKeys ? { invocationKeys: params.invocationKeys } : {}),
     ...(contributedAction ? { contributedAction } : {}),
+    ...(reviewCommentPublicationSelection ? { reviewCommentPublicationSelection } : {}),
     ...(deploymentReadAdmission ? { deploymentReadAdmission } : {}),
     ...(deploymentLinkEnvironmentId === undefined ? {} : { deploymentLinkEnvironmentId }),
     ...(deploymentLinkReplacement === undefined ? {} : { deploymentLinkReplacement }),
@@ -420,6 +424,8 @@ export function openExternalActionRequestV2(params: Readonly<{
     phase = 'contributed_action_admission';
     if (!sameStrictJsonValue(projectExternalActionContributedActionV1(decoded.data.actionId, decoded.data.input),
       envelope.contributedAction)) return refused();
+    if (envelope.reviewCommentPublicationSelection !== undefined && envelope.reviewCommentPublicationSelection
+      !== projectExternalActionReviewCommentPublicationSelectionV1(decoded.data.actionId, decoded.data.input)) return refused();
     phase = 'external_session_cloud_binding';
     if (projectExternalSessionCloudActionScopeV1(decoded.data.actionId, decoded.data.input) !== envelope.externalSessionCloud) return refused();
     phase = 'browser_session_admission';

@@ -1,3 +1,4 @@
+import { FORGE_REVIEW_PUBLICATION_ACTIONS_V1 } from '@happier-dev/plugin-sdk/reviews';
 import type { PluginLocalizedStringV2 } from '@happier-dev/plugin-sdk';
 import { triageEntryActionInputHintsV1, triageReviewedHeadInputDescriptionV1, triageReviewPublicationPlanInputDescriptionV1, triageReviewPublicationVerdictConfirmationFieldV1 } from '@happier-dev/triage-protocol/v1';
 import { GITLAB_TRIAGE_SORT_FIELDS } from './mapping/gitlabInvolvement.js';
@@ -150,10 +151,10 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_IDS = Object.freeze({
   issueReopen: 'gitlab/issue/reopen',
   issueAssign: 'gitlab/issue/assign',
   issueLabel: 'gitlab/issue/label',
-  mergeRequestSubmitReview: 'gitlab/merge-request/submit-review',
-  mergeRequestReviewCommentCreate: 'gitlab/merge-request/review-comment-create',
-  mergeRequestThreadReply: 'gitlab/merge-request/thread-reply',
-  issueComment: 'gitlab/issue/comment',
+  mergeRequestSubmitReview: FORGE_REVIEW_PUBLICATION_ACTIONS_V1.gitlab.ids.mergeRequestSubmitReview,
+  mergeRequestReviewCommentCreate: FORGE_REVIEW_PUBLICATION_ACTIONS_V1.gitlab.ids.mergeRequestReviewCommentCreate,
+  mergeRequestThreadReply: FORGE_REVIEW_PUBLICATION_ACTIONS_V1.gitlab.ids.mergeRequestThreadReply,
+  issueComment: FORGE_REVIEW_PUBLICATION_ACTIONS_V1.gitlab.ids.issueComment,
 });
 
 /**

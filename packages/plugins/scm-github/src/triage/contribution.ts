@@ -1,3 +1,4 @@
+import { FORGE_REVIEW_PUBLICATION_ACTIONS_V1 } from '@happier-dev/plugin-sdk/reviews';
 import { githubDetailTabDeclaration } from '../ui/detail/tabDeclarations.js';
 import { LOCAL_ACT_ACTION_IDS } from '../actions/local/contracts.js';
 import {
@@ -121,9 +122,9 @@ export const GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1 = Object.freeze({
   pullRequestEnqueue: 'github/pull-request/enqueue',
   pullRequestDequeue: 'github/pull-request/dequeue',
   pullRequestAutoMergeSet: 'github/pull-request/auto-merge-set',
-  pullRequestSubmitReview: 'github/pull-request/submit-review',
-  pullRequestReviewCommentCreate: 'github/pull-request/review-comment-create',
-  pullRequestThreadReply: 'github/pull-request/thread-reply',
+  pullRequestSubmitReview: FORGE_REVIEW_PUBLICATION_ACTIONS_V1.github.ids.pullRequestSubmitReview,
+  pullRequestReviewCommentCreate: FORGE_REVIEW_PUBLICATION_ACTIONS_V1.github.ids.pullRequestReviewCommentCreate,
+  pullRequestThreadReply: FORGE_REVIEW_PUBLICATION_ACTIONS_V1.github.ids.pullRequestThreadReply,
   pullRequestClose: 'github/pull-request/close',
   pullRequestReopen: 'github/pull-request/reopen',
   pullRequestMarkReady: 'github/pull-request/mark-ready',
@@ -133,7 +134,7 @@ export const GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1 = Object.freeze({
   pullRequestThreadResolution: 'github/pull-request/thread-resolution',
   issueClose: 'github/issue/close',
   issueReopen: 'github/issue/reopen',
-  issueComment: 'github/issue/comment',
+  issueComment: FORGE_REVIEW_PUBLICATION_ACTIONS_V1.github.ids.issueComment,
   issueAssigneeAdd: 'github/issue/assignee-add',
   issueAssigneeRemove: 'github/issue/assignee-remove',
   issueLabelAdd: 'github/issue/label-add',

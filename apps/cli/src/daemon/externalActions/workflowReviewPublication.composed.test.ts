@@ -4,6 +4,10 @@ import { createActionExecutor, TargetActionApprovalRequestV1Schema, type TargetA
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
+import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema,
+  projectExternalActionReviewCommentPublicationEnvelopeSelectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { WorkflowAcceptedSnapshotV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -12,6 +16,8 @@ import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStore
   serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { ReviewCommentPublicationTransportRequestV1Schema } from '@happier-dev/protocol/reviews/comments/publicationTransport';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { prepareEnrolledRunAction } from '@/daemon/workflows/heldWorkflowAction';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
@@ -135,7 +141,8 @@ async function publishFromWorkflow(input: Readonly<{ verdict: Verdict; savedBy?:
   /** The Run comes from its own stored record, with default settings, and its question is stored and answered. */
   stored?: Readonly<{ start: StoredStart; answer?: 'approve' | 'reject'; answeredWith?: 'token' }>;
   /** An API token with the named grant calls the publish Action itself. */
-  token?: true }>) {
+  token?: true;
+  enrolled?: true }>) {
   let outcome: Readonly<{ result: unknown; stored?: Readonly<{ asked: string | null; writesBeforeAnswer: number; decided?: unknown }>; questions: unknown[]; claims: unknown[]; claimResults: unknown[]; reviews: unknown[]; writes: number }> | undefined;
   // Unless the test answers the step's question, the person saved Allow for the publish Action in their Workflows.
   await withConfiguredDaemonTestHome({ prefix: 'workflow-review-publication-', env: { HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto',
@@ -145,6 +152,20 @@ async function publishFromWorkflow(input: Readonly<{ verdict: Verdict; savedBy?:
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`,
       encryption: null, credentialProvenance: 'stored_session' as const };
     await updateMachineRegistration(() => ({ machineId: 'machine-local' }));
+    const machineId = 'machine-local';
+    const installation = input.enrolled ? await readOrCreateInstallationIdentity() : undefined;
+    const restricted = installation ? { token: `e30.${Buffer.from(JSON.stringify({ sub: 'owner', sid: 'installed',
+      provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+      restrictedMachine: { v: 1, homeId: 'srv_home', machineId, installationId: installation.installationId },
+    })).toString('base64url')}.signature`, encryption: null } : undefined;
+    const actionInput = publicationInput(input.verdict);
+    const publication = { action: { pluginId: GITHUB_PLUGIN_ID, localId }, input: { ...actionInput,
+      publicationPlan: { ...actionInput.publicationPlan, entries: input.enrolled ? [{
+        happierCommentId: 'selected-comment', expectedServerRevision: 1, placement: 'summary',
+        anchor: { kind: 'file', filePath: 'a.ts' }, snapshot: { kind: 'none', capturedAt: 1 },
+        body: 'Check the failure path.',
+      }] : [] } } };
+    const creationKey = `workflow:${RUN_ID}:publish-step`;
     const app = Fastify();
     const socket = await createRequesterCurrentnessSocketHarness();
     const settings = accountSettingsParse({});
@@ -152,13 +173,35 @@ async function publishFromWorkflow(input: Readonly<{ verdict: Verdict; savedBy?:
     registerPlainArtifactRoutes(app, 'owner');
     app.get('/v1/account/security', async () => ({ v: 1, encryptionMode: 'plain', nativeEmail: null,
       password: { status: 'not_enrolled', revision: null } }));
+    if (restricted && installation) app.post(bindExternalActionExecutionAuthorizationHttpPathV1('action.invoke'), async request => {
+      const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse(request.body);
+      expect(request.headers.authorization).toBe(`Bearer ${restricted.token}`);
+      expect(request.headers[PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]).toEqual(expect.any(String));
+      expect(body).toMatchObject({ machineId, enrolledWorkflowRunStep: { runId: RUN_ID, creationKey },
+        envelope: { v: 1, requestId: creationKey, input: publication } });
+      return { v: 1, token: 'home-signed-publish-step', binding: { actionId: 'action.invoke', contributedActionId: actionId,
+        authentication: { kind: 'account', tokenEpoch: 0 }, accountId: 'owner', custodianAccountId: 'owner',
+        accountEncryptionMode: 'plain', admittedMachineRole: 'use', serverIdentityId: 'srv_home',
+        machineId, installationId: installation.installationId, requestId: creationKey, target: { kind: 'machine', machineId },
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.envelope), restrictedTarget: true,
+        enrolledWorkflowRunStep: { runId: RUN_ID, creationKey, pressed: true },
+        reviewCommentPublicationSelection: projectExternalActionReviewCommentPublicationEnvelopeSelectionV1({ actionId: 'action.invoke', envelope: body.envelope }),
+      } };
+    });
     const claims: unknown[] = [];
     const claimResults: unknown[] = [];
-    app.post('/v1/reviews/comments/publication/claim', async request => {
+    app.post('/v1/reviews/comments/publication/claim', async (request, reply) => {
+      if (input.enrolled && request.headers.authorization !== `Bearer ${credentials.token}`) {
+        return reply.code(401).send({ error: 'invalid_token', reason: 'verification_purpose' });
+      }
       const claim = ReviewCommentPublicationTransportRequestV1Schema.parse(request.body);
       claims.push(claim);
-      return { disposition: 'dispatch', dispatchToken: 'dispatch-token', publicationPlanId: claim.publicationPlanId, entries: [],
-        verdict: claim.verdict, instructions: { entries: [], verdict: 'dispatch' }, priorResult: null };
+      const entries = claim.entries.map(({ happierCommentId, publicationCorrelationId }) => ({ happierCommentId, publicationCorrelationId }));
+      const disposition = claim.settlement ? 'reconcile' : 'dispatch';
+      const instruction = claim.settlement ? 'confirmed' : 'dispatch';
+      return { disposition, dispatchToken: claim.settlement ? null : 'dispatch-token', publicationPlanId: claim.publicationPlanId,
+        entries, verdict: claim.verdict, instructions: { entries: entries.map(() => instruction), verdict: claim.verdict ? instruction : null },
+        priorResult: claim.settlement?.result ?? null };
     });
     const restoreHttp = installAxiosFastifyAdapter({ app, origin: home });
     vi.stubGlobal('fetch', async () => Response.json(features));
@@ -220,7 +263,7 @@ async function publishFromWorkflow(input: Readonly<{ verdict: Verdict; savedBy?:
         return { status: 'approved', fingerprint, artifactId: 'publish-question', personReviewed: input.approvedBy === 'person' };
       } } : {}) }) });
     const requester = input.requester ?? 'owner';
-    const context = run?.context ?? buildWorkflowActionContext({ runId: 'run-1', sourceKey: '$root',
+    const context = run?.context ?? buildWorkflowActionContext({ runId: input.enrolled ? RUN_ID : 'run-1', sourceKey: '$root',
       source: { kind: 'saved', definitionId: 'publish-review', revision: 1, savedBy: { accountId: input.savedBy ?? requester } } as never,
       authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } } as never,
       origin: { authenticatedStarterV1: { requestRef: 'start', requester: { serverId: 'srv_home', accountId: requester } },
@@ -230,8 +273,29 @@ async function publishFromWorkflow(input: Readonly<{ verdict: Verdict; savedBy?:
     }, { serverId: 'srv_home', accountId: requester, installationId: 'installation-1', machineId: 'machine-local' } as never);
     try {
       // A token's call reaches the computer through its own host, so it goes through the real one here.
-      const result = await (input.token ? executor : workflows).execute('action.invoke', { action: { pluginId: GITHUB_PLUGIN_ID, localId }, input: publicationInput(input.verdict) },
-        { ...(input.token ? namedPublishToken : context), serverId: run ? 'server-external' : 'home', serverIdentityId: 'srv_home', runtimeAccountId: 'owner', executionRunTargetMachineId: 'machine-local' });
+      const executionContext = { ...(input.token ? namedPublishToken : context), serverId: run ? 'server-external' : 'home',
+        serverIdentityId: 'srv_home', runtimeAccountId: 'owner', executionRunTargetMachineId: machineId };
+      let result;
+      if (restricted && installation) {
+        const prepared = await prepareEnrolledRunAction({ credentials: restricted, runId: RUN_ID, machineId,
+          serverId: 'home', serverIdentityId: 'srv_home', serverHttpBaseUrl: home,
+          admission: { pressed: { runId: RUN_ID, accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } },
+            machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId,
+              installationId: installation.installationId, role: 'use', encryptionMode: 'plain' },
+            verifyMachineAdmissionCurrent: async () => true },
+          isAcceptedStep: (key, stepAction) => key === creationKey && stepAction === 'action.invoke',
+          prepare: signed => workflows.prepare('action.invoke', publication, signed),
+        }, 'action.invoke', publication, { ...executionContext, executionRunWorkflowRunId: RUN_ID,
+          actionRequestId: creationKey, workflowSessionInput: { purpose: 'invocation', runId: RUN_ID, invocationRecordId: 'publish-step' },
+          signExternalActionApprovalInput: ({ authorization, ...request }) => signExternalActionApprovalInputV1({
+            ...request, authorizationToken: authorization.token, privateKey: installation.privateKey,
+          }),
+        });
+        if (!prepared) throw new Error('The Run did not use its enrolled computer');
+        result = prepared.kind === 'ready' ? await prepared.invocation.run() : prepared.result;
+      } else {
+        result = await (input.token ? executor : workflows).execute('action.invoke', publication, executionContext);
+      }
       const countWrites = () => github.requests.filter(request => request.method !== 'GET').length;
       const answer = async () => {
         const open = await readQuestion();
@@ -262,6 +326,15 @@ it('publishes a Review as a comment from the owner\'s own triggered Workflow', a
   // The first claim asks for the dispatch, the second one records what GitHub answered.
   expect(claims).toHaveLength(2);
   expect(reviews).toEqual([expect.objectContaining({ event: 'COMMENT', commit_id: OBSERVED_HEAD })]);
+});
+
+it('publishes the selected comment from an enrolled Workflow Run using its owner’s sign-in', async () => {
+  const { result, claims, claimResults, reviews, writes } = await publishFromWorkflow({ verdict: 'comment', enrolled: true });
+  expect(result, JSON.stringify([result, claimResults])).toMatchObject({ ok: true, result: { kind: 'settled',
+    publication: { entries: [{ happierCommentId: 'selected-comment', outcome: { kind: 'published', externalRef: '991' } }] } } });
+  expect(claims).toHaveLength(2);
+  expect(reviews).toEqual([expect.objectContaining({ event: 'COMMENT', body: expect.stringContaining('Check the failure path.') })]);
+  expect(writes).toBe(1);
 });
 
 it.each([['approve', 'APPROVE'], ['requestChanges', 'REQUEST_CHANGES']] as const)('sends the verdict %s once, unasked, when the person saved Allow for it', async (verdict, event) => {

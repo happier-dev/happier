@@ -6,7 +6,9 @@
  * a cycle whose evaluation order decides whether a top-level constant is defined, which is a
  * defect that surfaces as an undefined manifest rather than as an import error.
  */
-export const BITBUCKET_PLUGIN_ID = 'happier.scm.forge.bitbucket';
+import { FORGE_REVIEW_PUBLICATION_ACTIONS_V1 } from '@happier-dev/plugin-sdk/reviews';
+
+export const BITBUCKET_PLUGIN_ID = FORGE_REVIEW_PUBLICATION_ACTIONS_V1.bitbucket.pluginId;
 export const BITBUCKET_EVENT_LOCAL_ID = 'automation/pull-request-lifecycle-v1';
 
 /** The local id of this plugin's one Triage source contribution. */

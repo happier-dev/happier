@@ -1679,8 +1679,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     targetOverride?: null,
     knownDefinition?: ActionDefinitionSummaryV1,
   ): ActionExecuteFailure | null {
-    const grant = ctx.externalActionCredential?.grant;
-    if (!grant) return null;
+    const credential = ctx.externalActionCredential;
+    if (!credential) return null;
+    const { grant } = credential;
     const workflowTokenSurface = readWorkflowTokenApprovalSurface(ctx);
     const credentialSurface = workflowTokenSurface ?? ctx.surface ?? undefined;
     const usageChild = (ctx as UsageReadChildContext)[admittedUsageReadChild];
@@ -1688,6 +1689,17 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       && sameStrictJsonValue(usageChild.input, input)
       && sameStrictJsonValue(usageChild.target ?? null, ctx.externalActionTarget ?? null)) return null;
     const binding = ctx.externalActionExecutionAuthorization?.binding;
+    const caller = ctx.actionCaller;
+    if (actionId === 'reviews.comments.claimPublicationDispatch' && binding?.reviewCommentPublicationSelection
+      && 'credentialId' in binding && binding.credentialId === credential.credentialId
+      && binding.accountId === credential.accountId && caller?.kind === 'plugin'
+      && caller.contributionLocalId !== undefined
+      && (binding.contributedActionId ?? binding.actionId) === formatQualifiedPluginActionId({
+        pluginId: caller.pluginId, localId: caller.contributionLocalId,
+      })) {
+      // The publisher spends its admitted root. Home decides the exact selection and Review access.
+      return null;
+    }
     if (actionId === ACTION_INVOKE_ACTION_ID_V1 && binding?.usageCollectorParent
       && sameStrictJsonValue(binding.deploymentReadAdmission, projectDeploymentTelemetryReadAdmissionV1(actionId, input))) return null;
     const inheritedRead = ctx.admittedReadOnlyContributedAction === true && ctx.actionCaller?.kind === 'plugin'

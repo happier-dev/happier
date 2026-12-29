@@ -163,6 +163,7 @@ import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMod
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { listCurrentAccountMachines, readCurrentAccountMachineHostFactsFromPublication, type CurrentAccountMachineInventoryItem } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import { resolveOriginalAccountMachineTarget } from '@/api/machine/originalAccountTarget';
+import { REVIEW_COMMENT_PUBLICATION_CLAIM_PATH_V1 } from '@happier-dev/protocol/reviews/comments/publicationTransport';
 import { fetchAccountEncryptionCurrentness, fetchAccountSealEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
@@ -3433,6 +3434,19 @@ export function resolveContributedActionRequesterHttpHeaders(input: Readonly<{
     ...(input.authority === 'account_automation' ? { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' } : {}) } };
 }
 
+function isReviewPublicationRequesterHttpEffect(
+  binding: ExternalActionExecutionAuthorizationV1['binding'],
+  request: Readonly<{ effectActionId: string; method: string; path: string; body?: unknown }>,
+): boolean {
+  if (!('credentialId' in binding) || binding.reviewCommentPublicationSelection === undefined
+    || request.effectActionId !== 'reviews.comments.claimPublicationDispatch') {
+    return false;
+  }
+  const method = request.method.toUpperCase();
+  return method === 'POST' && request.path === REVIEW_COMMENT_PUBLICATION_CLAIM_PATH_V1
+    || method === 'GET' && request.path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 && request.body === undefined;
+}
+
 /** Attach HTTP-only requester ports to the incumbent, Home-proved carrier. */
 export async function projectExternalActionRequesterHttpAuthorization(input: Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
@@ -3634,7 +3648,8 @@ export async function projectExternalActionRequesterHttpAuthorization(input: Rea
         && authorization.binding.actionId === ACTION_INVOKE_ACTION_ID_V1
         && request.reviewedChild?.role === klipyRequest.reviewedChildRole
         && request.effectActionId === klipyActionId && request.reviewedChild.actionId === klipyActionId;
-      const contributed = signedKlipyChild ? null : resolveContributedActionRequesterHttpHeaders({ authorization,
+      const publishesReviewComments = isReviewPublicationRequesterHttpEffect(authorization.binding, request);
+      const contributed = signedKlipyChild || publishesReviewComments ? null : resolveContributedActionRequesterHttpHeaders({ authorization,
         effectActionId: request.effectActionId, authority: 'account_automation',
         ...(request.reviewedChild ? { reviewedChild: request.reviewedChild } : {}) });
       if (contributed) return contributed.ok && await isCurrent(request.signal) ? contributed.headers : null;
@@ -3695,11 +3710,12 @@ export async function projectExternalActionRequesterHttpAuthorization(input: Rea
       }
       // Signing is synchronous and has no external effect. Check custody once
       // before releasing the headers; the destination admits the signed effect.
+      const effectActionId = publishesReviewComments ? authorization.binding.actionId : request.effectActionId;
       const headers = createExternalActionAuthorizedRequestHeaders({
-        authorization, effectActionId: request.effectActionId, target: input.target,
+        authorization, effectActionId, target: publishesReviewComments ? authorization.binding.target : input.target,
         installationId: input.installationId, privateKey: input.privateKey,
         method: request.method, path: request.path,
-        ...(request.reviewedChild ? { reviewedChild: request.reviewedChild } : {}),
+        ...(!publishesReviewComments && request.reviewedChild ? { reviewedChild: request.reviewedChild } : {}),
         ...(authorization.binding.actionId === 'workflow.trigger.run_now' && request.effectActionId === authorization.binding.actionId
           ? { idempotencyKey: authorization.binding.idempotencyKey } : {}),
         ...(request.body === undefined ? {} : { body: request.body }),
@@ -4168,10 +4184,11 @@ export function resolveExternalActionServerRequestHeaders(input: Readonly<{
   if (!installationId) return refuse('installation_id_missing');
   if (authorization.binding.serverIdentityId !== input.serverIdentityId) return refuse('dependency_home_identity_mismatch');
   const binding = authorization.binding;
+  const publishesReviewComments = isReviewPublicationRequesterHttpEffect(binding, input);
   // The requester bearer is not target-bound: a Session-placed SCM child runs
   // with its inherited Machine target cleared and still spends this custody,
   // including its Session lookup that prepares the admitted root's own purpose.
-  const contributed = resolveContributedActionRequesterHttpHeaders({ authorization,
+  const contributed = publishesReviewComments ? null : resolveContributedActionRequesterHttpHeaders({ authorization,
     effectActionId: input.effectActionId, authority: input.context?.authority,
     caller: input.context?.actionCaller,
     ...(input.context?.externalActionTarget ? {} : { targetless: true as const }) });
@@ -4181,7 +4198,7 @@ export function resolveExternalActionServerRequestHeaders(input: Readonly<{
   const isWorkflowRunStorageRead = input.effectActionId === binding.actionId
     && isWorkflowRunContentReadActionIdV1(binding.actionId)
     && input.method.toUpperCase() === 'POST' && input.path === WORKFLOW_RUN_STORAGE_HTTP_PATH;
-  const target = input.context?.externalActionTarget
+  const target = (publishesReviewComments ? binding.target : input.context?.externalActionTarget)
     // Run reads can use the computer only to relay the request. The storage proof still names it.
     ?? (isWorkflowRunStorageRead && 'credentialId' in binding && authorization.requesterHttpProjection ? binding.target : undefined)
     ?? (input.effectActionId === binding.actionId && input.method.toUpperCase() === 'GET' && input.body === undefined
@@ -4221,8 +4238,9 @@ export function resolveExternalActionServerRequestHeaders(input: Readonly<{
   // broader incumbent HTTP-purpose fallback.
   const defaultsRead = binding.projectSessionDefaultsAdmission !== undefined
     && isProjectSessionDefaultsPreparationReadActionIdV1(input.effectActionId);
-  const effectActionId = defaultsRead ? input.effectActionId : templateParentActionId ?? managedReadEffect;
-  const reviewedChild = admittedChild?.actionId === input.effectActionId
+  const effectActionId = publishesReviewComments ? binding.actionId
+    : defaultsRead ? input.effectActionId : templateParentActionId ?? managedReadEffect;
+  const reviewedChild = !publishesReviewComments && admittedChild?.actionId === input.effectActionId
     && !templateChild ? admittedChild : undefined;
   return {
     ok: true,

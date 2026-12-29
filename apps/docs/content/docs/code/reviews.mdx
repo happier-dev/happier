@@ -308,6 +308,13 @@ or connected assistant cannot approve a pull request or request changes with the
 publish Action. With **Submit a pending review** it asks you first, even when you
 picked that Action for the token.
 
+In development, a personal API token can publish selected comments from one
+Review using the matching forge publish Action on your own connected computer.
+The token needs that Action in its grant and must allow all targets. You need
+Edit access to the Review, and the Action uses your connected forge account.
+With your usual Happier sign-in, you can also publish comments attached only
+to a workspace.
+
 In development, choose **Review new commits** to review the changes between
 the previous round’s captured head and the verified head when the new round
 starts. The round keeps the Review’s original path filter. When the new
