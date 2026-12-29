@@ -92,7 +92,7 @@ async function mountPluginPage(renderHost?: React.ComponentProps<typeof DetailsP
         const [detailText, setText] = React.useState('first');
         setDetailText = setText;
         return (
-            <DetailsPane open={open} title="Entry #2481" onClose={() => setOpen(false)} testID="entry-pane"
+            <DetailsPane open={open} title="Entry #2481" breadcrumb={['Platform', '#2481']} onClose={() => setOpen(false)} testID="entry-pane"
                 footer={<Text testID="detail-primary" value="Run operation" />}>
                 <Probe />
                 {React.createElement('DetailText', { text: detailText })}
@@ -127,6 +127,16 @@ async function mountPluginPage(renderHost?: React.ComponentProps<typeof DetailsP
 }
 
 describe('DetailsPaneSlotHost (the page details pane a plugin DetailsPane renders in)', () => {
+    it('shows the published origin once in the hosted Details header', async () => {
+        const { screen } = await mountPluginPage();
+        try {
+            expect(screen.getTextContent().match(/Platform/gu)).toHaveLength(1);
+            const header = screen.findByTestId('entry-pane.header');
+            const origin = header?.findAll(node => node.props.children === 'Platform');
+            expect(origin?.length).toBeGreaterThan(0);
+        } finally { await screen.unmount(); }
+    });
+
     it('runs the public Project author Collection through host pane, shared page action, and return', async () => {
         const { renderSurface } = await import('../../../../../../../packages/plugin-sdk/examples/public-authoring/ui/reviewPanelPortable');
         const { createSurfaceContextFixture } = await import('@happier-dev/plugin-sdk/testing');

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { PaneHeaderScrollScope } from '@/components/appShell/panes/paneHeaderScroll';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { HappierBreadcrumb, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import { Typography } from '@/constants/Typography';
 import type { PluginUiDetailsPaneHost, PluginUiDetailsPanePresentation } from '@happier-dev/plugin-ui/advanced';
 
@@ -22,6 +22,7 @@ export type DetailsPaneSlotBinding = PluginUiDetailsPaneHost;
 /** The pane's frame: what docks or undocks the pane and titles it. Changes rarely. */
 type DetailsPaneSlotFrame = Readonly<{
     title?: string;
+    breadcrumb?: PluginUiDetailsPanePresentation['breadcrumb'];
     /** The facts line: one string, or separate facts the header wraps between (never inside one). */
     subtitle?: string | readonly string[];
     /** Why the item asks for the person, leading the facts line (`PaneHeaderLine.attention`). */
@@ -66,13 +67,14 @@ type DetailsPaneSlotStore = Readonly<{
 function sameFrame(left: DetailsPaneSlotFrame | null, right: DetailsPaneSlotFrame | null): boolean {
     if (left === right) return true;
     if (left === null || right === null) return false;
-    return left.title === right.title && sameSubtitle(left.subtitle, right.subtitle) && left.testID === right.testID
+    return left.title === right.title && sameHeaderFacts(left.subtitle, right.subtitle)
+        && sameHeaderFacts(left.breadcrumb, right.breadcrumb) && left.testID === right.testID
         && left.companion === right.companion && left.hostsPluginNavigation === right.hostsPluginNavigation && left.subtitleAttention?.text === right.subtitleAttention?.text
         && left.subtitleAttention?.tone === right.subtitleAttention?.tone && left.titlePresentation === right.titlePresentation;
 }
 
 /** A detail re-creates its facts array per render; equal facts must not republish the frame. */
-function sameSubtitle(left: DetailsPaneSlotFrame['subtitle'], right: DetailsPaneSlotFrame['subtitle']): boolean {
+function sameHeaderFacts(left: DetailsPaneSlotFrame['subtitle'], right: DetailsPaneSlotFrame['subtitle']): boolean {
     if (left === right) return true;
     if (typeof left !== 'object' || typeof right !== 'object') return false;
     return left.length === right.length && left.every((fact, index) => fact === right[index]);
@@ -116,6 +118,7 @@ function createDetailsPaneSlotStore(): DetailsPaneSlotStore {
             onClose = input.onClose;
             setFrame({
                 ...(input.title === undefined ? {} : { title: input.title }),
+                ...(input.breadcrumb === undefined ? {} : { breadcrumb: input.breadcrumb }),
                 ...(input.subtitle === undefined ? {} : { subtitle: input.subtitle }),
                 ...(input.subtitleAttention === undefined ? {} : { subtitleAttention: input.subtitleAttention }),
                 ...(input.titlePresentation === undefined ? {} : { titlePresentation: input.titlePresentation }),
@@ -201,6 +204,8 @@ const DetailsPaneSlotBodyView = React.memo(function DetailsPaneSlotBodyView(prop
                     // The name wraps rather than cuts off the words that tell two entries apart (lab c7). Beside a
                     // list it keeps two lines; a phone sheet is the whole page, so it wraps whole (lab p7Issues/issuep).
                     titleNumberOfLines={phone ? null : 2}
+                    overline={props.frame.breadcrumb?.length ? <HappierBreadcrumb
+                        items={props.frame.breadcrumb.map((label, index) => ({ key: String(index), label }))} /> : undefined}
                     title={props.frame.title}
                     {...(props.frame.titlePresentation === 'crumb' ? { titleTextStyle: styles.crumbTitle } : {})}
                     {...(body?.subtitleLeading === undefined && typeof props.frame.subtitle !== 'object' && props.frame.subtitleAttention === undefined
