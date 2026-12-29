@@ -23,11 +23,11 @@ function parseTeamEntry(id: string, value: unknown): HomeComputeProviderV1 | nul
     return result.success && result.data.id === id ? result.data : null;
 }
 
-export async function readTeamComputeProviderSlotsInTx(tx: Tx, teamIds: readonly string[]) {
+export async function readTeamComputeProviderSlotsInTx(tx: Tx, teamIds?: readonly string[]) {
     const byTeam = new Map<string, ProviderSlot[]>();
-    if (teamIds.length === 0) return byTeam;
+    if (teamIds?.length === 0) return byTeam;
     const rows = await tx.teamComputeProvider.findMany({
-        where: { teamId: { in: [...teamIds] } }, orderBy: [{ position: 'asc' }, { id: 'asc' }], select: teamEntrySelect,
+        where: teamIds ? { teamId: { in: [...teamIds] } } : undefined, orderBy: [{ position: 'asc' }, { id: 'asc' }], select: teamEntrySelect,
     });
     for (const row of rows) {
         const slots = byTeam.get(row.teamId) ?? [];
@@ -60,7 +60,7 @@ export function sealTeamComputeProviderKey(teamId: string, id: string, key: stri
     return encryptString(teamSecretPath(teamId, id), key);
 }
 
-export async function openComputeLeaseKeyInTx(tx: Tx, lease: ProviderLease, readHomeEnv: () => Promise<NodeJS.ProcessEnv>): Promise<string | null> {
+export async function openComputeLeaseKeyInTx(tx: Tx, lease: ProviderLease, readHomeEnv: () => Promise<NodeJS.ProcessEnv>, requireTeam = false): Promise<string | null> {
     const row = lease.teamId === null ? null : await tx.teamComputeProvider.findFirst({
         where: { id: lease.provider, teamId: lease.teamId }, select: { teamId: true, encryptedSecrets: true },
     });
@@ -71,6 +71,7 @@ export async function openComputeLeaseKeyInTx(tx: Tx, lease: ProviderLease, read
             return null;
         }
     }
+    if (requireTeam && lease.teamId !== null) return null;
     const keys = readHomeComputeProviderKeys(await readHomeEnv());
     return Object.hasOwn(keys, lease.provider) ? keys[lease.provider]! : null;
 }

@@ -141,6 +141,20 @@ describe('whole external Action encryption', () => {
     expect(openExternalActionRequestV2({ ...options, envelope: legacyRequest })).toEqual({ input });
   });
 
+  it('round-trips an inventory Delete without projecting a retained control admission', () => {
+    const options = { binding: { ...binding, actionId: 'machines.managed.delete' }, material, randomBytes,
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 };
+    const input = {
+      homeId: binding.serverIdentityId,
+      providerInventory: { providerId: 'provider', managedId: 'unrecorded', nativeId: 'native' },
+      intent: 'delete', reviewedDependencies: true,
+    };
+    const envelope = sealExternalActionRequestV2({ ...options, input, writePolicy: predecessorPolicy });
+
+    expect(envelope.managedAdmission).toBeUndefined();
+    expect(openExternalActionRequestV2({ ...options, envelope })).toEqual({ input });
+  });
+
   it('binds signed cloud Browse admission to the encrypted source while keeping the account reference private', async () => {
     const { EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1: actionId } = await import('./actionIds.js');
     const options = { binding: { ...binding, actionId }, material, randomBytes,

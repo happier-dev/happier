@@ -68,7 +68,7 @@ import { MACHINE_POOL_CREATE_ACTION_ID_V1, MACHINE_POOL_GET_ACTION_ID_V1, MACHIN
 import { MachinePresetWireInputSchemasV1, MachinePresetWireOutputSchemasV1, machinePresetActionEndpointPathV1,
   type MachinePresetWireInputV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
-import { ManagedErrorV1Schema, ManagedMachineActionInputSchemasV1, ManagedMachineActionOutputSchemasV1, ManagedMetadataControlAdmissionOutputV1Schema, managedMachineActionEndpointPathV1, projectManagedMetadataControlResultV1, resolveManagedAcquireReviewV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedInventoryDeleteOutputV1Schema, ManagedErrorV1Schema, ManagedMachineActionInputSchemasV1, ManagedMachineActionOutputSchemasV1, ManagedMetadataControlAdmissionOutputV1Schema, managedMachineActionEndpointPathV1, projectManagedMetadataControlResultV1, resolveManagedAcquireReviewV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { executeCliManagedAccountPower } from '@/machines/managed/accountPower';
 import { openCliMachinePresetsForRequester } from '@/machines/managed/presetRequesterOpening';
 import { isManagedControlAdmissionActionIdV1, isManagedMetadataControlActionIdV1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_GET_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, type ManagedMachineActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -156,6 +156,7 @@ export type AccountServerActionDeps = Pick<
   | 'machinePresetOpen'
   | 'machinePresetAction'
   | 'machinePresetArchive'
+  | 'managedInventoryDelete'
   | 'managedMachineAction'
   | 'homeDomainAction'
   | 'readAccountErasureReview'
@@ -1643,6 +1644,28 @@ export function createAccountServerActionDeps(input: Readonly<{
       if (!audience.success || 'kind' in audience.data) return output;
       const row = audience.data.grants.find(grant => JSON.stringify(grant.principal) === JSON.stringify(output.grant.principal));
       return row ? { ...output, readiness: row.readiness, canPrepareKeys: row.audience.some(member => member.canPrepareKeys) } : output;
+    },
+    managedInventoryDelete: async ({ input: body, context, signal }) => {
+      const actionId = MANAGED_DELETE_ACTION_ID_V1;
+      const unavailable = await qualifiedHomeActionFailure({ actionId, homeId: body.homeId, context, signal });
+      if (unavailable) return unavailable;
+      const path = managedMachineActionEndpointPathV1(actionId);
+      const access = resolveRequestHeaders({ context, effectActionId: actionId, method: 'POST', path, body });
+      if (!access.ok) return externalActionHeaderRefusalFailure(access);
+      const { sideEffectClass } = getActionSpec(actionId);
+      const dispatch = await dispatchAccountServerActionHttpRequest({ headers: access.headers, method: 'POST', path, body, signal, sideEffectClass });
+      if (!dispatch.ok) return dispatch;
+      if (input.isCredentialCurrent && !await input.isCredentialCurrent())
+        return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
+      const { response } = dispatch;
+      if (response.status < 200 || response.status >= 300) {
+        const refusal = ManagedErrorV1Schema.safeParse(response.data);
+        if (refusal.success) return { ok: false, errorCode: refusal.data.code, error: refusal.data.code };
+        if (response.status === 401 || response.status === 403) return projectUnsignedHomeAuthorizationHttpFailure(response.status);
+        if (response.status === 404 || response.status === 405) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+        throw createHttpStatusError(response.status, 'Managed Machine Action request failed');
+      }
+      return settleAccountServerActionHttpOutput({ data: response.data, outputSchema: ManagedInventoryDeleteOutputV1Schema, sideEffectClass });
     },
     managedMachineAction: async ({ actionId, input: actionInput, context: actionContext, signal }) => {
       // The Action catalog owns Account placement, including cancellation and

@@ -9,7 +9,7 @@ import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/doma
 import type { HomeActionFailure } from '@/sync/ops/home/homeActionOutcome';
 import type { HomeGovernanceQueryOutcome } from '@/sync/ops/home/homeGovernanceActionExecution';
 
-import type { ComputeMachine, ComputeRead } from './computePresentation';
+import type { ComputeInventory, ComputeLeftover, ComputeMachine, ComputeRead } from './computePresentation';
 
 /** A refusal in the owner's own words; `code` only to tell a refused key from everything else. */
 export type ComputeFailure = Readonly<{ code: string | null; title: string; body: string }>;
@@ -54,10 +54,12 @@ export type ComputeOwner<Read extends ComputeRead = ComputeRead> = Readonly<{
   replaceKey: (input: Omit<HomeComputeProviderKeyReplaceInputV1, 'expectedRevision'>) => Promise<ComputeWriteResult>;
   remove: (providerId: string) => Promise<ComputeWriteResult>;
   subscribeMachineChanges?: (onChange: () => void) => () => void;
-  listMachines: (cursor: string | null) => Promise<HomeGovernanceQueryOutcome<HomePage<ComputeMachine>>>;
+  listMachines: (cursor: string | null) => Promise<HomeGovernanceQueryOutcome<HomePage<ComputeMachine> & Readonly<{ inventory?: ComputeInventory }>>>;
   stopMachine: (managedId: string) => Promise<ComputeOutcome<unknown>>;
   /** Where the owner's list keeps stopped computers, they can also be deleted. */
   deleteMachine?: (managedId: string) => Promise<ComputeOutcome<unknown>>;
+  /** A computer the provider still has without a Happier record. */
+  deleteLeftover: (computer: ComputeLeftover) => Promise<ComputeOutcome<unknown>>;
   machinesReadFailure: Readonly<{
     label: (failure: HomeActionFailure) => string;
     render: (props: Readonly<{ testID: string; failure: HomeActionFailure; reload: () => void }>) => React.ReactNode;

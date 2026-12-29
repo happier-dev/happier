@@ -1,5 +1,5 @@
 /** @moduleRealm any */
-import type { PluginJsonSchema, ProtocolComposableSchema, ProtocolJsonValue } from './protocol/protocolFacade.js';
+import type { PluginJsonSchema, ProtocolComposableSchema, ProtocolJsonValue, ProtocolSchemaOutput } from './protocol/protocolFacade.js';
 import * as canonical from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { prepareMachineProvisionerStoredSchemas as prepareCanonicalStoredSchemas } from '@happier-dev/protocol/plugins/contributions/machineProvisionerStoredSchemas';
 import type { ProtocolSchemaSafeParseResult } from './protocol/protocolFacade.js';
@@ -33,6 +33,8 @@ export type MachineProvisionerContributionV1 = Readonly<{
   browserReachable?: boolean;
   /** The provider supports unattended native provisioning from a hosted controller. */
   hostedController?: canonical.MachineProvisionerContributionV1['hostedController'];
+  /** The provider can correlate acquired resources with the admitting Home and provider connection. */
+  homeComputeOwnership?: canonical.MachineProvisionerContributionV1['homeComputeOwnership'];
   sessionPlacement?: canonical.MachineProvisionerContributionV1['sessionPlacement'];
   effectReview?: canonical.MachineProvisionerContributionV1['effectReview'];
   prerequisites: readonly Readonly<canonical.MachineProvisionerContributionV1['prerequisites'][number]>[];
@@ -216,12 +218,27 @@ export const MachineProvisionerNativeExecResultV1Schema: ProtocolComposableSchem
 export type MachineProvisionerNativeStreamResultV1 = Readonly<{ termination: PluginProcessResult['termination'] }>;
 export const MachineProvisionerNativeStreamResultV1Schema: ProtocolComposableSchema<MachineProvisionerNativeStreamResultV1> = /* @__PURE__ */ projectProtocolValue(canonical.MachineProvisionerNativeStreamResultV1Schema);
 export type MachineProvisionerGuestHomeV1 = canonical.MachineProvisionerGuestHomeV1;
-export const defineMachineProvisionerSchemas: <LI, LO, RI, RO, C extends true | undefined = undefined>(schemas: Readonly<{ launch: ProtocolComposableSchema<LI, LO>; resource: ProtocolComposableSchema<RI, RO>; continueAcquire?: C }>) => Readonly<{
+type MachineProvisionerHomeComputeInputV1 = NonNullable<ProtocolSchemaOutput<
+  ReturnType<typeof canonical.defineMachineProvisionerSchemas>['acquireInput']
+>['homeCompute']>;
+
+export const defineMachineProvisionerSchemas: <
+  LI, LO, RI, RO, C extends true | undefined = undefined, H extends true | undefined = undefined,
+>(schemas: Readonly<{
+  launch: ProtocolComposableSchema<LI, LO>;
+  resource: ProtocolComposableSchema<RI, RO>;
+  continueAcquire?: C;
+  /** Accept the admitting Home and provider connection as acquire input. */
+  homeComputeOwnership?: H;
+}>) => Readonly<{
   checkInput: typeof MachineProvisionerCheckInputV1Schema;
   nativeCredentialApplyInput: ProtocolComposableSchema<MachineProvisionerNativeCredentialApplyInputV1<RI>, MachineProvisionerNativeCredentialApplyInputV1<RO>>;
   /** Absolute delete deadline from the admitted retention rule, when present. */
-  acquireInput: ProtocolComposableSchema<Readonly<{ launch: LI; managedId?: string; finiteRun?: true; deadlineAt?: number; bootstrapPublicKey?: string; guestHostPublicKey?: string; guestHome?: MachineProvisionerGuestHomeV1; reviewedEffectDigest?: string }> & (C extends true ? Readonly<{ resource?: RI }> : {}),
-    Readonly<{ launch: LO; managedId?: string; finiteRun?: true; deadlineAt?: number; bootstrapPublicKey?: string; guestHostPublicKey?: string; guestHome?: MachineProvisionerGuestHomeV1; reviewedEffectDigest?: string }> & (C extends true ? Readonly<{ resource?: RO }> : {})>;
+  acquireInput: ProtocolComposableSchema<Readonly<{ launch: LI; managedId?: string; finiteRun?: true; deadlineAt?: number; bootstrapPublicKey?: string; guestHostPublicKey?: string; guestHome?: MachineProvisionerGuestHomeV1; reviewedEffectDigest?: string }> & (C extends true ? Readonly<{ resource?: RI }> : {})
+      & (H extends true ? Readonly<{ homeCompute?: MachineProvisionerHomeComputeInputV1 }> : {}),
+    Readonly<{ launch: LO; managedId?: string; finiteRun?: true; deadlineAt?: number; bootstrapPublicKey?: string; guestHostPublicKey?: string; guestHome?: MachineProvisionerGuestHomeV1; reviewedEffectDigest?: string }>
+      & (C extends true ? Readonly<{ resource?: RO }> : {})
+      & (H extends true ? Readonly<{ homeCompute?: MachineProvisionerHomeComputeInputV1 }> : {})>;
   acquireResult: ProtocolComposableSchema<Exclude<MachineProvisionerAcquireResultV1<RI>, { kind: 'pending' }>, Exclude<MachineProvisionerAcquireResultV1<RO>, { kind: 'pending' }>>;
   rebuildInput: ProtocolComposableSchema<Readonly<{ resource: RI; reviewedEffectDigest: string; guestHome?: MachineProvisionerGuestHomeV1 }>, Readonly<{ resource: RO; reviewedEffectDigest: string; guestHome?: MachineProvisionerGuestHomeV1 }>>;
   rebuildResult: ProtocolComposableSchema<MachineProvisionerRebuildResultV1<RI>, MachineProvisionerRebuildResultV1<RO>>;

@@ -28,7 +28,7 @@ import { WorkflowDirectRunAdmissionIdV1Schema } from '../../workflows/workflowId
 import { ManagedNativeResourceIdentityCommitmentV1Schema } from './nativeResourceIdentityCommitmentV1.js';
 import { isManagedOpaquePresetMachineV1, ManagedControllerV1Schema, ManagedCredentialSelectionsV1Schema, RetainedManagedCredentialSelectionsV1Schema, ManagedMachinePublicFullV1Schema, ManagedMachineV1Schema, ManagedOpaquePresetMachineV1Schema, RetentionV1Schema, ValidatedLaunchSnapshotV1Schema, type ManagedMachineV1 } from './managedMachineV1.js';
 import { ManagedPowerIntentV1Schema, AcquireResultV1Schema, ManagedGuestPlatformV1Schema, ManagedOpaquePresetObservationV1Schema, ManagedRefusalCodeV1Schema, ManagedResourceV1Schema, ProviderObservationV1Schema, MachineProvisionerSizeV1Schema, type AcquireResultV1 } from './providerFactsV1.js';
-import { MANAGED_EXEC_ACTION_ID_V1, MANAGED_GET_ACTION_ID_V1, MANAGED_MACHINE_ACTION_IDS_V1, type ManagedMachineActionIdV1 } from './actionIdsV1.js';
+import { hasManagedInventoryDeleteTargetV1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_GET_ACTION_ID_V1, MANAGED_MACHINE_ACTION_IDS_V1, type ManagedMachineActionIdV1 } from './actionIdsV1.js';
 export { MANAGED_CONTROL_ACTION_IDS_V1, type ManagedControlActionIdV1 } from './actionIdsV1.js';
 import { ManagedConfigurationFactsV1Schema, ManagedOneOffSelectionV1Schema, ManagedPresetSelectionV1Schema } from './managedConfigurationV1.js';
 import { ManagedMachinePresetOpenedContentV1Schema } from './managedMachinePresetV1.js';
@@ -775,6 +775,18 @@ export const ManagedDeleteInputV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ...ManagedIntentInputSchema.def.options[0].def.shape, intent: z.literal('delete'), reviewedDependencies: z.literal(true) }),
   z.strictObject({ ...ManagedIntentInputSchema.def.options[1].def.shape, intent: z.literal('delete'), reviewedDependencies: z.literal(true) }),
 ]));
+export const ManagedInventoryDeleteInputV1Schema = lazyZodSchema(() => z.strictObject({
+  homeId: id(), providerInventory: z.strictObject({ teamId: z.optional(id()), providerId: id(), nativeId: id(), managedId: id() }),
+  intent: z.literal('delete'), reviewedDependencies: z.literal(true),
+}));
+export type ManagedInventoryDeleteInputV1 = z.infer<typeof ManagedInventoryDeleteInputV1Schema>;
+export function isManagedInventoryDeleteInputV1(input: unknown): input is ManagedInventoryDeleteInputV1 {
+  return hasManagedInventoryDeleteTargetV1(input) && ManagedInventoryDeleteInputV1Schema.safeParse(input).success;
+}
+export const ManagedInventoryDeleteOutputV1Schema = lazyZodSchema(() => z.strictObject({ kind: z.literal('provider-inventory-deleted') }));
+export const ManagedInventoryDeleteRefusalCodeV1Schema = lazyZodSchema(() => z.enum([
+  'inventory_connection_unavailable', 'inventory_resource_missing', 'inventory_ownership_mismatch', 'inventory_resource_recorded',
+]));
 export const ManagedDeleteTailnetWarningV1Schema = lazyZodSchema(() => z.strictObject({
   code: z.literal('tailscale_logout_unconfirmed'), node: id(),
 }));
@@ -785,6 +797,9 @@ export const ManagedDeleteOutputV1Schema = lazyZodSchema(() => z.discriminatedUn
     warning: z.optional(ManagedDeleteTailnetWarningV1Schema) }),
   z.strictObject({ ...ManagedIntentResultSchema.def.options[1].def.shape, machineReferences: MachineReferenceCensusV1Schema }),
   z.strictObject({ ...ManagedIntentResultSchema.def.options[2].def.shape, machineReferences: MachineReferenceCensusV1Schema }),
+]));
+export const ManagedDeleteActionResultV1Schema = lazyZodSchema(() => z.union([
+  ManagedDeleteOutputV1Schema, ManagedInventoryDeleteOutputV1Schema,
 ]));
 export const ManagedRetentionUpdateInputV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ...target(), expectedIntentRevision: revision(), retention: RetentionV1Schema, wakeOnAcceptedMessage: mini.boolean() }),
@@ -811,7 +826,7 @@ export const ManagedControllerDeclarationRefusalCodeV1Schema = lazyZodSchema(() 
 ]));
 export type ManagedControllerDeclarationRefusalCodeV1 = z.infer<typeof ManagedControllerDeclarationRefusalCodeV1Schema>;
 export const ManagedErrorV1Schema = lazyZodSchema(() => z.strictObject({
-  code: z.union([ManagedRefusalCodeV1Schema, ManagedControllerDeclarationRefusalCodeV1Schema]),
+  code: z.union([ManagedRefusalCodeV1Schema, ManagedControllerDeclarationRefusalCodeV1Schema, ManagedInventoryDeleteRefusalCodeV1Schema]),
 }));
 export const ManagedControllerCurrentnessV1Schema = lazyZodSchema(() => z.strictObject(current()));
 
@@ -1228,13 +1243,18 @@ export const ManagedMachineActionOutputSchemasV1: {
   'machines.managed.controller.update': ManagedGetOutputV1Schema,
   'machines.managed.retire': ManagedGetOutputV1Schema,
 };
-/** The Action host can add local custody results after Home transport settles. */
-export const ManagedMachineActionResultSchemasV1: Omit<typeof ManagedMachineActionOutputSchemasV1, typeof MANAGED_GET_ACTION_ID_V1> & {
-  readonly [MANAGED_GET_ACTION_ID_V1]: typeof ManagedGetActionOutputV1Schema;
-} = {
+/** Action inputs can select an inventory target without entering recorded-machine control. */
+export const ManagedMachineActionInvocationInputSchemasV1 = {
+  ...ManagedMachineActionInputSchemasV1,
+  'machines.managed.delete': lazyZodSchema(() => z.union([ManagedDeleteInputV1Schema, ManagedInventoryDeleteInputV1Schema])),
+} as const;
+
+/** The Action host can return receipts beyond recorded-machine transport. */
+export const ManagedMachineActionResultSchemasV1 = {
   ...ManagedMachineActionOutputSchemasV1,
   [MANAGED_GET_ACTION_ID_V1]: ManagedGetActionOutputV1Schema,
-};
+  'machines.managed.delete': ManagedDeleteActionResultV1Schema,
+} as const;
 export const ManagedControlAdmissionInputV1Schema = lazyZodSchema(() => z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('machines.managed.power.set'), input: ManagedPowerInputV1Schema, requestId: id() }),
   z.strictObject({ action: z.literal('machines.managed.rebuild'), input: ManagedRebuildInputV1Schema, requestId: id() }),

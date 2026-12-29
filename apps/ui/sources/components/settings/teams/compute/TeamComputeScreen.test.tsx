@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { TeamComputeMachinesListResultV1, TeamComputeReadV1 } from '@happier-dev/protocol/home/governance';
+import type { HomeComputeConnectionInventoryV1, TeamComputeMachinesListResultV1, TeamComputeReadV1 } from '@happier-dev/protocol/home/governance';
+import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { accountDisplayProfileFixture, collectRenderedTestIds, renderScreen, standardCleanup, teamCapabilitiesFixture, teamSummaryFixture } from '@/dev/testkit';
@@ -48,8 +49,10 @@ const machine = (managedId: string, name: string, more: Partial<Machine>): Machi
 } as Machine);
 
 /** A Team that keeps what is written to it, and refuses a change made against an older state. */
-async function openTeam(options: Readonly<{ manages?: boolean; read?: Partial<TeamComputeReadV1>; machines?: readonly Machine[]; beforeMachineChange?: () => Promise<void> }> = {}) {
-  const serverId = await harness.addHome({ name: 'Acme', serverUrl: 'https://acme.example', accountId: 'account-nora', teamsEnabled: true });
+async function openTeam(options: Readonly<{ manages?: boolean; read?: Partial<TeamComputeReadV1>; machines?: readonly Machine[]; beforeMachineChange?: () => Promise<void>;
+  inventory?: readonly HomeComputeConnectionInventoryV1[]; identity?: string; isOlder?: boolean }> = {}) {
+  const serverId = await harness.addHome({ name: 'Acme', serverUrl: 'https://acme.example', accountId: 'account-nora', teamsEnabled: true,
+    ...(options.identity ? { serverIdentityId: options.identity } : {}) });
   await harness.selectHomes([serverId]);
   harness.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture({
     capabilities: teamCapabilitiesFixture({ viewRoster: true, manageMembers: options.manages ?? true }) }) });
@@ -74,7 +77,12 @@ async function openTeam(options: Readonly<{ manages?: boolean; read?: Partial<Te
   onWrite('providers/remove', ({ providerId }) => ({ revision: read.revision + 1, providers: read.providers.filter(({ entry }) => entry.id !== providerId),
     invalidProviders: read.invalidProviders?.filter(({ id }) => id !== providerId) }));
   let machines = [...options.machines ?? []];
-  harness.answer(serverId, `${PATH}/machines/list`, { select: () => ({ body: { items: machines, nextCursor: null } }) });
+  harness.answer(serverId, `${PATH}/machines/list`, { select: (input) => {
+    const { includeInventory, includeRecovery } = input as { includeInventory?: true; includeRecovery?: true };
+    // A Home from before these options refuses the whole request.
+    if (options.isOlder && (includeInventory || includeRecovery)) return { status: 400, body: { error: 'invalid_team_input' } };
+    return { body: { items: machines, ...(includeInventory && options.inventory ? { inventory: options.inventory } : {}), nextCursor: null } };
+  } });
   harness.answer(serverId, `${PATH}/machines/stop`, { select: async (input) => {
     await options.beforeMachineChange?.();
     machines = machines.map((row) => row.managedId === (input as { managedId: string }).managedId ? { ...row, status: 'stopped', canStop: false } as Machine : row);
@@ -235,6 +243,29 @@ describe('Team › Cloud computers', () => {
       answer.resolve();
       await page.unmount();
     }
+  });
+
+  it('deletes a computer without a Happier record on the Team’s provider, and says why it could not', async () => {
+    const DELETE = managedMachineActionEndpointPathV1('machines.managed.delete');
+    const team = await openTeam({ read: { providers: [provider('first', boat)] }, machines: [machine('a', 'Ana', {})], identity: 'srv_acme',
+      inventory: [{ providerId: 'first', status: 'checked', lastCheckedAt: Date.now(), items: [{ nativeId: 'sbx-one', managedId: 'managed-one' }] }] });
+    const page = await team.open();
+    await appears(page, 'team-compute-leftover:sbx-one');
+    expect(ids(page)).toContain('team-compute-machine:a');
+    harness.answer(team.serverId, DELETE, { status: 503, body: { code: 'provider_unavailable' } });
+    await page.pressByTestIdAsync('team-compute-leftover-delete:sbx-one');
+    await waitForHomeGovernance(() => expect(modal.spies.alertAsync.mock.calls.at(-1)).toContain('homeGovernance.compute.refusedUnavailable'));
+    harness.answer(team.serverId, DELETE, { body: { kind: 'provider-inventory-deleted' } });
+    await page.pressByTestIdAsync('team-compute-leftover-delete:sbx-one');
+    await waitForHomeGovernance(() => expect(ids(page)).not.toContain('team-compute-leftover:sbx-one'));
+    expect(harness.requestsFor(DELETE).at(-1)!.input).toEqual({ homeId: 'srv_acme', intent: 'delete', reviewedDependencies: true,
+      providerInventory: { teamId: 'team-1', providerId: 'first', nativeId: 'sbx-one', managedId: 'managed-one' } });
+  });
+
+  it('lists the Team’s computers on a Home that doesn’t know about unrecorded ones', async () => {
+    const team = await openTeam({ read: { providers: [provider('first', boat)] }, machines: [machine('a', 'Ana', {})], isOlder: true });
+    const page = await team.open();
+    await appears(page, 'team-compute-machine:a');
   });
 
   it('reads the list again when a computer changed before it could be deleted', async () => {

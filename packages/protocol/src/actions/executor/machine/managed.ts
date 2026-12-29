@@ -1,6 +1,6 @@
 import { isActionFamilyId } from '../actionFamilies.js';
-import { MACHINE_SETUP_UPDATES_ROLLOUT_ACTION_ID_V1, MANAGED_GET_ACTION_ID_V1 } from '../../../machines/managed/actionIdsV1.js';
-import { ManagedDeleteOutputV1Schema, ManagedGetOutputV1Schema, ManagedMachineActionIdV1Schema, ManagedMachineActionInputSchemasV1, ManagedMachineActionOutputSchemasV1 } from '../../../machines/managed/actionsV1.js';
+import { MACHINE_SETUP_UPDATES_ROLLOUT_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_GET_ACTION_ID_V1 } from '../../../machines/managed/actionIdsV1.js';
+import { isManagedInventoryDeleteInputV1, ManagedInventoryDeleteOutputV1Schema, ManagedDeleteOutputV1Schema, ManagedGetOutputV1Schema, ManagedMachineActionIdV1Schema, ManagedMachineActionInputSchemasV1, ManagedMachineActionOutputSchemasV1 } from '../../../machines/managed/actionsV1.js';
 import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
 import { MachineReferenceCensusV1Schema, type MachineReferenceCensusV1 } from '../../../machines/machineReferenceCensusV1.js';
 import { readRecord } from '../../../inputs/inputRecords.js';
@@ -73,6 +73,15 @@ export async function dispatchMachineManaged(inv: Pick<CoreInvocation, 'actionId
             ? await deps.managedMachineReferences({ input, context: ctx, ...(ctx.signal ? { signal: ctx.signal } : {}) })
             : { homeId: input.homeId, machineId: null, coverage: 'partial', references: [], unavailable: ['requester_authority'] });
           return { ok: true, result };
+        }
+        if (managedMachineActionId === MANAGED_DELETE_ACTION_ID_V1 && isManagedInventoryDeleteInputV1(admittedInput)) {
+          if (!deps.managedInventoryDelete) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+          try {
+            const result = await deps.managedInventoryDelete({ input: admittedInput, context: ctx, signal: ctx.signal });
+            return readActionFailureEnvelope(result) ?? { ok: true, result: ManagedInventoryDeleteOutputV1Schema.parse(result) };
+          } catch (error) {
+            return { ok: false, ...normalizeActionExecutorThrownError(error, managedMachineActionId) };
+          }
         }
         if (!deps.managedMachineAction) {
           return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };

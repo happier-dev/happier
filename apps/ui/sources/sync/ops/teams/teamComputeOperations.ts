@@ -16,6 +16,7 @@ import type { ActionApprovalRegistration } from '@/components/approvals/actionAp
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 
+import { deleteUnrecordedComputer, listComputeWithInventory } from '../home/homeComputeOperations';
 import { isTeamActionApprovalPendingError, runTeamAction, type TeamActionOutcome } from './teamActionClient';
 
 /**
@@ -58,10 +59,11 @@ export const removeTeamComputeProvider = (target: Target, input: HomeComputeProv
   change(target, TEAM_COMPUTE_ACTION_IDS_V1.remove, input, parseRead);
 
 /** The computers on the Team's providers, running and stopped, one page at a time. */
-export const listTeamComputeMachines = ({ scope, address, signal }: Target, input: HomeComputeMachinesListInputV1): Promise<TeamActionOutcome<TeamComputeMachinesListResultV1>> => runTeamAction({
-  scope, actionId: TEAM_COMPUTE_ACTION_IDS_V1.listMachines, input: { teamId: address.teamId, ...input }, ...(signal ? { signal } : {}),
-  parse: (value) => TeamComputeMachinesListResultV1Schema.parse(value),
-});
+export const listTeamComputeMachines = ({ scope, address, signal }: Target, input: HomeComputeMachinesListInputV1): Promise<TeamActionOutcome<TeamComputeMachinesListResultV1>> =>
+  listComputeWithInventory(input, (asked) => runTeamAction({
+    scope, actionId: TEAM_COMPUTE_ACTION_IDS_V1.listMachines, input: { teamId: address.teamId, ...asked }, ...(signal ? { signal } : {}),
+    parse: (value) => TeamComputeMachinesListResultV1Schema.parse(value),
+  }));
 
 export const stopTeamComputeMachine = (target: Target, managedId: string) =>
   change(target, TEAM_COMPUTE_ACTION_IDS_V1.stopMachine, { managedId }, parseDone);
@@ -69,3 +71,11 @@ export const stopTeamComputeMachine = (target: Target, managedId: string) =>
 /** `reviewedDependencies`: the person was told that the files on the computer go with it. */
 export const deleteTeamComputeMachine = (target: Target, managedId: string) =>
   change(target, TEAM_COMPUTE_ACTION_IDS_V1.deleteMachine, { managedId, reviewedDependencies: true }, parseDone);
+
+/** A computer only the Team's provider still knows: the Home's own operation, addressed to this Team. */
+export async function deleteTeamUnrecordedComputer(
+  { scope, address }: Target, computer: Readonly<{ providerId: string; nativeId: string; managedId: string }>,
+): Promise<TeamComputeChangeOutcome<unknown>> {
+  const outcome = await deleteUnrecordedComputer({ scope, teamId: address.teamId, ...computer });
+  return outcome.kind === 'approval_pending' ? { kind: 'approvalPending', registration: outcome.artifactId } : outcome;
+}

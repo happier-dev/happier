@@ -53,7 +53,7 @@ async function runSourceGuest(args: readonly string[], stdin: string | undefined
 
 /** E2B's web address. Every sandbox runs its own guest; deleting one here is what a person does in the provider's console. */
 export function createE2bWeb(homeId: string) {
-    const sandboxes = new Map<string, { managedId: string; state: 'running' | 'paused'; guest: ReturnType<typeof createHostedPlainGuest>;
+    const sandboxes = new Map<string, { metadata: Record<string, string>; state: 'running' | 'paused'; guest: ReturnType<typeof createHostedPlainGuest>;
         sourceGuestHome?: string; sourceMachineId?: string; sourceDaemon?: SourceGuestDaemon }>();
     const calls: string[] = [];
     const state: { failure?: Failure; acceptedKey?: string; losesCreate?: boolean; seesNothing?: boolean; failsWhileDeleting: boolean; created: number; connected?: () => void; sourceGuest?: SourceGuest } = { failsWhileDeleting: false, created: 0 };
@@ -80,12 +80,11 @@ export function createE2bWeb(homeId: string) {
             if (pathname === '/v2/sandboxes' && init?.method === 'POST') {
                 const sandboxID = `sandbox-${++state.created}`;
                 const { metadata } = JSON.parse(new TextDecoder().decode(init.body as Uint8Array));
-                sandboxes.set(sandboxID, { managedId: metadata['happier-managed-id'], state: 'running', guest: createHostedPlainGuest(homeId) });
+                sandboxes.set(sandboxID, { metadata, state: 'running', guest: createHostedPlainGuest(homeId) });
                 if (state.losesCreate) { state.losesCreate = false; return new Response(null, { status: 502 }); }
                 return Response.json({ sandboxID });
             }
-            if (pathname === '/v2/sandboxes') return Response.json([...sandboxes].map(([sandboxID, { managedId }]) =>
-                ({ sandboxID, metadata: { 'happier-managed-id': managedId } })));
+            if (pathname === '/v2/sandboxes') return Response.json([...sandboxes].map(([sandboxID, { metadata }]) => ({ sandboxID, metadata })));
             const [, id = '', action] = /^(?:\/v2)?\/sandboxes\/([^/]+)(?:\/(\w+))?$/.exec(pathname) ?? [];
             const sandbox = sandboxes.get(id);
             if (!sandbox) return new Response(null, { status: 404 });
@@ -114,7 +113,7 @@ export function createE2bWeb(homeId: string) {
                 return Response.json({ sandboxID: id, envdAccessToken: 'guest-token' });
             }
             return Response.json({ sandboxID: id, state: sandbox.state, endAt: new Date(Date.now() + 3_600_000).toISOString(),
-                envdAccessToken: 'guest-token', metadata: { 'happier-managed-id': sandbox.managedId } });
+                envdAccessToken: 'guest-token', metadata: sandbox.metadata });
         }
         if (pathname.startsWith('/v1/runtime/guest-cli/payloads/')) return new Response('archive');
         const sandbox = sandboxes.get(/sandbox-\d+/.exec(hostname)?.[0] ?? '');

@@ -5453,6 +5453,21 @@ function deferActionPort<T>(create: () => T): () => T {
         return page;
       },
     } : {}),
+    managedInventoryDelete: async ({ input, context, signal }) => {
+      if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+      accountContext.assertCurrent();
+      if (input.homeId !== accountContext.serverIdentityId)
+        return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
+      try {
+        context.onTransportIssued?.();
+        const result = await createManagedMachineActionClient({ request: accountContext.request }).deleteInventory(input, signal);
+        accountContext.assertCurrent();
+        return result;
+      } catch (error) {
+        if (error instanceof ManagedMachineActionError) return { ok: false, errorCode: error.code, error: error.code };
+        throw error;
+      }
+    },
     managedMachineAction: async (args) => {
       if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       accountContext.assertCurrent();

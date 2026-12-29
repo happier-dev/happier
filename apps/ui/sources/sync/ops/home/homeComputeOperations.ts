@@ -13,8 +13,13 @@ import {
   type HomeGovernanceActionIdV1,
 } from '@happier-dev/protocol/home/governance';
 
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { MANAGED_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { ManagedInventoryDeleteOutputV1Schema, type ManagedInventoryDeleteInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
+
+import type { HomeActionFailure } from './homeActionOutcome';
 import { queryHomeGovernanceAction as query, type HomeGovernanceQueryOutcome } from './homeGovernanceActionExecution';
 import { mutateHomeGovernanceForValue as mutate, type HomeGovernanceValueMutationOutcome } from './homeGovernanceOperations';
 
@@ -51,13 +56,39 @@ export const removeHomeComputeProvider = ({ scope, ...input }: Scoped & HomeComp
 export const setHomeComputeAccess = ({ scope, ...input }: Scoped & HomeComputeAccessSetInputV1) =>
   write(scope, 'home.compute.access.set', input);
 
+/**
+ * Asks for the list with the computers only the provider knows and what is unsure about the recorded ones. A Home from
+ * before these refuses the request for the unknown fields; it is asked once more for the list alone.
+ */
+export async function listComputeWithInventory<Outcome extends Readonly<{ kind: 'succeeded' }> | Readonly<{ kind: 'failed'; failure: HomeActionFailure }>>(
+  input: HomeComputeMachinesListInputV1, list: (input: HomeComputeMachinesListInputV1) => Promise<Outcome>,
+): Promise<Outcome> {
+  const outcome = await list({ ...input, includeRecovery: true, includeInventory: true });
+  const isOlder = outcome.kind === 'failed' && (outcome.failure.code === 'invalid_home_input' || outcome.failure.code === 'invalid_team_input');
+  return isOlder ? list(input) : outcome;
+}
+
 /** The computers that are on, one page at a time. */
 export function listHomeComputeMachines(
   { scope, signal, ...input }: Scoped & HomeComputeMachinesListInputV1,
 ): Promise<HomeGovernanceQueryOutcome<HomeComputeMachinesListResultV1>> {
-  return query({
-    scope, ...(signal ? { signal } : {}), actionId: 'home.compute.machines.list', input,
+  return listComputeWithInventory(input, (asked) => query({
+    scope, ...(signal ? { signal } : {}), actionId: 'home.compute.machines.list', input: asked,
     parse: (value) => HomeComputeMachinesListResultV1Schema.safeParse(value),
+  }));
+}
+
+/**
+ * Deletes a computer the provider still has under this Home's mark without a Happier record, on the Home's own provider
+ * or, with `teamId`, on that Team's. `reviewedDependencies`: the person was told that the files on it go too.
+ */
+export function deleteUnrecordedComputer(
+  { scope, ...providerInventory }: Scoped & ManagedInventoryDeleteInputV1['providerInventory'],
+): Promise<HomeGovernanceValueMutationOutcome<Readonly<{ kind: 'provider-inventory-deleted' }>>> {
+  return mutate({
+    scope, actionId: MANAGED_DELETE_ACTION_ID_V1, approval: 'surface_confirmed',
+    input: { homeId: resolvePortableServerIdentityForRoutingId(scope.serverId), intent: 'delete', reviewedDependencies: true, providerInventory },
+    parse: (value) => ManagedInventoryDeleteOutputV1Schema.safeParse(value),
   });
 }
 

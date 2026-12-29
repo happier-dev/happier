@@ -294,6 +294,11 @@ and effect admission. Pending acquisitions declare a native-operation schema and
 safe reconciliation Action through the same ABI. Persistence-only readers use
 the same canonical tolerant projection; strict Action inputs and writes remain
 separate.
+For providers that correlate native resources with Home compute, declare
+`homeComputeOwnership: true` on the provisioner and pass the same option to
+`defineMachineProvisionerSchemas`. The acquire Action can then receive optional
+`homeCompute` metadata containing the Home ID and provider connection ID
+supplied by the admitting Home.
 Reconciliation only reads retained immutable submission facts or the returned
 native identity. It must never allocate or replay a submission, even with an
 idempotency key. If a read cannot recover the identity, return `unknown` with

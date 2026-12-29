@@ -1,5 +1,6 @@
 import { isManagedProviderResourceObservationAuthoritativeV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import type { Prisma } from '@prisma/client';
+import { runHomeComputeInventoryPass, HOME_COMPUTE_INVENTORY_PERIOD_MS } from '@/app/sandboxes/homeComputeInventory';
 import {
     allocateHostedSandbox, openHostedProvider, openManagedMachineProviderEffectHost, openRetainedHostedNativeGuest,
     runHostedGuestBootstrap, runManagedMachineProviderSandboxProvision, startEnrolledHostedGuest,
@@ -1558,6 +1559,7 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
         const provisioned = await runManagedMachineProviderSandboxProvision({
             plugin, pluginId: plugin.manifest.id, localId: target.localId, managedId: managed.id,
             choices: launch.choices, retention: managed.retention, signal, fetch: request, requestId: job.requestId,
+            ...(credentialRef.kind === 'home' && provider.supportsHostedComputeOwnership ? { homeCompute: { homeId: job.homeId, connectionId: account.resourceId } } : {}),
             ...policy,
             retainedResult: opened.nativeResult,
             recoverUnreportedSubmission: managed.allocation === 'may-exist' && opened.nativeResult === undefined,
@@ -1702,6 +1704,9 @@ export function startHostedPresetWorker(options: Readonly<{
     onError?: (error: unknown) => void;
 }> = {}) {
     const controller = new AbortController();
+    const inventoryEnabled = options.serverRole === 'all' || options.serverRole === 'worker';
+    let inventoryNextAt = inventoryEnabled ? 0 : Number.POSITIVE_INFINITY;
+    let inventoryPass: Promise<void> | null = null;
     const hearingSince = Date.now();
     const provisionSandbox = options.provisionSandbox ?? createHostedPresetSandboxProvisioner({ env: process.env, fetch: options.fetch });
     const onReadyPlacement = options.onReadyPlacement ?? prepareHostedRestrictedWorkflowReadyGrant;
@@ -1834,13 +1839,14 @@ export function startHostedPresetWorker(options: Readonly<{
         const needsRemoteWakeFallback = !redisAvailable
             && (options.serverRole === 'worker' || options.redisEnabled === true);
         const needsRecovery = (options.serverRole === 'worker' || options.serverRole === 'all') && !controller.signal.aborted
-            && (needsRemoteWakeFallback || retryPending || lifecycleNextAt !== undefined);
+            && (needsRemoteWakeFallback || retryPending || lifecycleNextAt !== undefined || Number.isFinite(inventoryNextAt));
         clearTimeout(deadline);
         deadline = undefined;
         if (needsRecovery) {
             const delay = Math.max(0, Math.min(
                 needsRemoteWakeFallback || retryPending ? recoveryDelayMs : Number.POSITIVE_INFINITY,
                 lifecycleNextAt === undefined ? Number.POSITIVE_INFINITY : lifecycleNextAt - Date.now(),
+                inventoryNextAt - Date.now(),
             ));
             const maxTimerDelayMs = 2_147_483_647;
             deadline = setTimeout(() => {
@@ -1853,14 +1859,15 @@ export function startHostedPresetWorker(options: Readonly<{
                 const fireLifecycle = needsRemoteWakeFallback
                     || fullLifecyclePending
                     || (lifecycleNextAt !== undefined && lifecycleNextAt <= Date.now());
-                if (!fireJobScan && !fireLifecycle) {
+                if (!fireJobScan && !fireLifecycle && inventoryNextAt > Date.now()) {
                     scheduleRecovery();
                     return;
                 }
                 retryPending = false;
                 if (fireLifecycle) fullLifecyclePending = true;
                 if (fireJobScan) wake();
-                else wake({ kind: 'lifecycle' });
+                else if (fireLifecycle) wake({ kind: 'lifecycle' });
+                else wake({ kind: 'inventory' });
             }, Math.min(delay, maxTimerDelayMs));
             deadline.unref();
         }
@@ -2537,6 +2544,7 @@ export function startHostedPresetWorker(options: Readonly<{
         await allocateHostedSandbox({
             ...policy, plugin: provider.PLUGIN, pluginId: provider.PLUGIN.manifest.id, localId: target.localId,
             managedId, requestId, choices: launch.choices, retention, signal, fetch: options.fetch ?? fetch,
+            ...(provider.supportsHostedComputeOwnership ? { homeCompute: { homeId, connectionId: account.resourceId } } : {}),
             recoverUnreportedSubmission: row.allocation === 'may-exist',
             bindMaterializer: context => createHostedMachineMaterializer(target, provider, credential, context, account),
             async reportResult(nativeResult) {
@@ -2668,7 +2676,20 @@ export function startHostedPresetWorker(options: Readonly<{
 
     async function drain(): Promise<void> {
         const homeId = await readCurrentServerIdentityId(process.env);
-        if (!homeId || controller.signal.aborted) return;
+        if (controller.signal.aborted) return;
+        const now = Date.now();
+        if (!homeId) {
+            if (inventoryNextAt <= now) inventoryNextAt = now + HOME_COMPUTE_INVENTORY_PERIOD_MS;
+            return;
+        }
+        if (inventoryNextAt <= now && !inventoryPass) {
+            inventoryNextAt = Number.POSITIVE_INFINITY;
+            inventoryPass = runHomeComputeInventoryPass({ homeId, now, fetch: options.fetch ?? fetch, signal: controller.signal })
+                .then(next => { inventoryNextAt = next; }, error => {
+                    inventoryNextAt = now + HOME_COMPUTE_INVENTORY_PERIOD_MS;
+                    onError(error);
+                }).finally(() => { inventoryPass = null; scheduleRecovery(); });
+        }
         const scanJobs = jobWakePending;
         jobWakePending = false;
         const runIds = [...changedRunIds];
@@ -2780,7 +2801,7 @@ export function startHostedPresetWorker(options: Readonly<{
         }
     }
 
-    function wake(hint?: HostedPresetWakeHint): void {
+    function wake(hint?: HostedPresetWakeHint | Readonly<{ kind: 'inventory' }>): void {
         if (controller.signal.aborted) return;
         if (hint?.kind === 'run-stopped') {
             const job = jobs.get(hint.runId);
@@ -2802,7 +2823,7 @@ export function startHostedPresetWorker(options: Readonly<{
             if (hint.acceptedWork) acceptedWorkMachineIds?.add(hint.machineId);
         }
         else if (hint?.kind === 'lifecycle') fullLifecyclePending = true;
-        else jobWakePending = true;
+        else if (hint?.kind !== 'inventory') jobWakePending = true;
         dirty = true;
         if (active) return;
         active = (async () => {
@@ -2812,8 +2833,10 @@ export function startHostedPresetWorker(options: Readonly<{
                     onError(error);
                     retryPending = true;
                     const now = Date.now();
+                    const retryAt = now + recoveryDelayMs;
+                    if (inventoryNextAt <= now) inventoryNextAt = retryAt;
                     if (lifecycleNextAt !== undefined && lifecycleNextAt <= now) lifecycleNextAt = undefined;
-                    considerLifecycleAt(now + recoveryDelayMs);
+                    considerLifecycleAt(retryAt);
                 }
             } while (dirty && !controller.signal.aborted);
         })().finally(() => {
@@ -2826,8 +2849,8 @@ export function startHostedPresetWorker(options: Readonly<{
     }
 
     async function settled(): Promise<void> {
-        while (active || jobs.size > 0 || powering.size > 0) {
-            await Promise.all([active, ...Array.from(jobs.values(), job => job.completion), ...powering.values()]);
+        while (active || inventoryPass || jobs.size > 0 || powering.size > 0) {
+            await Promise.all([active, inventoryPass, ...Array.from(jobs.values(), job => job.completion), ...powering.values()]);
         }
     }
 

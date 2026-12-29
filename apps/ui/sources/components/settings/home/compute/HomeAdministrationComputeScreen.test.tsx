@@ -2,7 +2,8 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
-import type { HomeComputeMachineV1, HomeComputeReadV1 } from '@happier-dev/protocol/home/governance';
+import type { HomeComputeConnectionInventoryV1, HomeComputeMachineV1, HomeComputeReadV1 } from '@happier-dev/protocol/home/governance';
+import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -47,10 +48,12 @@ const provider = (id: string, choice: typeof e2b, more: Partial<HomeComputeReadV
 const twoProviders = () => [provider('first', boat, { running: 1 }), provider('second', e2b)];
 
 /** A Home that keeps what is written to it and refuses a write made against an older state. */
-async function openHome(options: Readonly<{ role?: 'owner' | 'admin'; paid?: boolean; read?: Partial<HomeComputeReadV1>; machines?: readonly HomeComputeMachineV1[] }> = {}) {
+async function openHome(options: Readonly<{ role?: 'owner' | 'admin'; paid?: boolean; read?: Partial<HomeComputeReadV1>; machines?: readonly HomeComputeMachineV1[];
+    inventory?: readonly HomeComputeConnectionInventoryV1[]; identity?: string; isOlder?: boolean }> = {}) {
     const catalogue = options.read?.plansDecide === true;
     const serverId = await harness.addHome({
         name: 'Acme', serverUrl: 'https://acme.example', accountId: 'account-ada',
+        ...(options.identity ? { serverIdentityId: options.identity } : {}),
         ...(catalogue ? { plansEnabled: true, paidPlansEnabled: options.paid ?? false } : {}),
     });
     if (catalogue && !options.paid) {
@@ -81,7 +84,12 @@ async function openHome(options: Readonly<{ role?: 'owner' | 'admin'; paid?: boo
     onWrite('providers/remove', ({ providerId }) => ({ providers: read.providers.filter(({ entry }) => entry.id !== providerId) }));
     onWrite('access/set', ({ access }) => ({ access }));
     let machines = [...options.machines ?? []];
-    harness.answer(serverId, `${PATH}/machines/list`, { select: () => ({ body: { items: machines, nextCursor: null } }) });
+    harness.answer(serverId, `${PATH}/machines/list`, { select: (input) => {
+        const { includeInventory, includeRecovery } = input as { includeInventory?: true; includeRecovery?: true };
+        // A Home from before these options refuses the whole request.
+        if (options.isOlder && (includeInventory || includeRecovery)) return { status: 400, body: { error: 'invalid_home_input' } };
+        return { body: { items: machines, ...(includeInventory && options.inventory ? { inventory: options.inventory } : {}), nextCursor: null } };
+    } });
     harness.answer(serverId, `${PATH}/machines/stop`, { select: () => { machines = []; return { body: { ok: true } }; } });
     resetHomeGovernanceEngineForTests();
     return { serverId, refuse: (path: string, status: number, error: string) => refusals.set(path, { status, body: { error } }),
@@ -328,6 +336,99 @@ describe('Cloud computers', () => {
         await page.pressByTestIdAsync('home-compute-stop:running');
         await appears(page, 'home-compute-running-empty');
         expect(sent('machines/stop')).toEqual([{ managedId: 'running' }]);
+    });
+
+    describe('computers without a Happier record', () => {
+        const DELETE = managedMachineActionEndpointPathV1('machines.managed.delete');
+        const checkedAt = Date.now() - 12 * 60_000;
+        const left = (nativeId: string) => ({ nativeId, managedId: `managed-${nativeId}` });
+        const boatLeftovers = (more: Partial<HomeComputeConnectionInventoryV1> = {}): HomeComputeConnectionInventoryV1 =>
+            ({ providerId: 'first', status: 'checked', lastCheckedAt: checkedAt, items: [left('sbx-one'), left('sbx-two')], ...more });
+        async function openRunning(options: Parameters<typeof openHome>[0]) {
+            const home = await openHome({ read: { providers: twoProviders() }, identity: 'srv_acme', ...options });
+            const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
+            await appears(page, 'home-compute-tab:running');
+            await page.pressByTestIdAsync('home-compute-tab:running');
+            return { home, page };
+        }
+
+        it('names the provider and the ID, asks first, and drops the row once it is deleted', async () => {
+            const { home, page } = await openRunning({ inventory: [boatLeftovers()] });
+            harness.answer(home.serverId, DELETE, { body: { kind: 'provider-inventory-deleted' } });
+            await appears(page, 'home-compute-leftover:sbx-one');
+            const row = page.getTextContent(page.findByTestId('home-compute-leftover:sbx-one')!);
+            expect(row).toContain('Boat');
+            expect(row).toContain('sbx-one');
+            expect(row).toContain('homeGovernance.compute.lastLooked');
+            // They are on, so the page doesn’t say that nothing is.
+            expect(ids(page)).not.toContain('home-compute-running-empty');
+
+            modal.spies.confirm.mockResolvedValueOnce(false);
+            await page.pressByTestIdAsync('home-compute-leftover-delete:sbx-one');
+            expect(modal.spies.confirm).toHaveBeenCalledExactlyOnceWith('homeGovernance.compute.leftoverDeleteTitle(provider=Boat)',
+                expect.stringMatching(/sbx-one[^]*homeGovernance\.compute\.leftoverDeleteBody/), expect.objectContaining({ confirmText: 'common.delete', destructive: true }));
+            expect(harness.requestsFor(DELETE)).toEqual([]);
+
+            await page.pressByTestIdAsync('home-compute-leftover-delete:sbx-one');
+            await waitForHomeGovernance(() => expect(ids(page)).not.toContain('home-compute-leftover:sbx-one'));
+            expect(harness.requestsFor(DELETE).map(({ input }) => input)).toEqual([{ homeId: 'srv_acme', intent: 'delete', reviewedDependencies: true,
+                providerInventory: { providerId: 'first', nativeId: 'sbx-one', managedId: 'managed-sbx-one' } }]);
+            expect(ids(page)).toContain('home-compute-leftover:sbx-two');
+            // The Home asked the person once; the Action doesn’t ask again.
+            expect(modal.spies.confirm).toHaveBeenCalledTimes(2);
+        });
+
+        it.each([
+            ['inventory_connection_unavailable', 503, 'homeGovernance.compute.leftoverNotConnected', true],
+            ['inventory_resource_missing', 404, 'homeGovernance.compute.leftoverMissing', false],
+            ['inventory_ownership_mismatch', 409, 'homeGovernance.compute.leftoverNotOurs(provider=Boat)', true],
+            ['inventory_resource_recorded', 409, 'homeGovernance.compute.leftoverRecorded', false],
+            ['permission_denied', 403, 'errors.permissionDenied', true],
+            ['provider_unavailable', 503, 'homeGovernance.compute.refusedUnavailable', true],
+        ] as const)('says why it was not deleted (%s)', async (code, status, sentence, stays) => {
+            const { home, page } = await openRunning({ inventory: [boatLeftovers()] });
+            harness.answer(home.serverId, DELETE, { status, body: { code } });
+            await appears(page, 'home-compute-leftover:sbx-one');
+            await page.pressByTestIdAsync('home-compute-leftover-delete:sbx-one');
+            await waitForHomeGovernance(() => expect(modal.spies.alertAsync.mock.calls.at(-1)).toContain(sentence));
+            await waitForHomeGovernance(() => expect(ids(page).includes('home-compute-leftover:sbx-one')).toBe(stays));
+        });
+
+        it('keeps the last computers of a provider it can’t reach, and says which it hasn’t looked at', async () => {
+            const { page } = await openRunning({ inventory: [boatLeftovers({ status: 'unavailable' }),
+                { providerId: 'second', status: 'pending', lastCheckedAt: null, items: [] }] });
+            await appears(page, 'home-compute-leftover:sbx-one');
+            expect(page.getTextContent(page.findByTestId('home-compute-leftovers-note:first')!)).toContain('homeGovernance.compute.leftoverUnreached(provider=Boat)');
+            expect(page.getTextContent(page.findByTestId('home-compute-leftovers-note:second')!)).toContain('homeGovernance.compute.leftoverPending(provider=E2B)');
+        });
+
+        it('adds nothing when nothing is left over', async () => {
+            const { page } = await openRunning({ inventory: [boatLeftovers({ items: [] })] });
+            await appears(page, 'home-compute-running-empty');
+            expect(ids(page).filter((id) => id.includes('leftover'))).toEqual([]);
+        });
+
+        it('lists the computers of a Home that doesn’t know about them', async () => {
+            const { page } = await openRunning({ isOlder: true, machines: [{ managedId: 'running', accountId: 'mia', profile: accountDisplayProfileFixture('Mia Chen'),
+                providerId: 'first', size: 'small', status: 'running', canStop: true, since: Date.now() }] });
+            await appears(page, 'home-compute-stop:running');
+            expect(ids(page)).not.toContain('home-compute-running-failed');
+        });
+
+        it('says that a recorded computer may not exist, and opens it at the provider', async () => {
+            const { page } = await openRunning({ machines: [{ managedId: 'unsure', accountId: 'mia', profile: accountDisplayProfileFixture('Mia Chen'),
+                providerId: 'first', size: 'small', status: 'starting', canStop: false, since: Date.now(),
+                recovery: { reference: 'unsure', reason: 'provider_unavailable', consoleUrl: 'https://boat.example/sandboxes/unsure' } }] });
+            await appears(page, 'home-compute-machine:unsure');
+            const row = page.getTextContent(page.findByTestId('home-compute-machine:unsure')!);
+            expect(row).toContain('homeGovernance.compute.existenceUnanswered(provider=Boat)');
+            const open = vi.fn();
+            vi.stubGlobal('open', open);
+            try {
+                await page.pressByTestIdAsync('home-compute-open:unsure');
+                expect(open).toHaveBeenCalledWith('https://boat.example/sandboxes/unsure', '_blank', 'noopener,noreferrer');
+            } finally { vi.unstubAllGlobals(); }
+        });
     });
 
     it('refreshes the Running row and count on hosted settlement without refocus', async () => {

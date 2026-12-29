@@ -1,4 +1,4 @@
-import { MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isManagedRetainedControlInvocation, MANAGED_DELETE_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { prepareManagedAcquireProvisionerAdmissionV1, prepareManagedPowerProvisionerAdmissionV1, executeManagedProvisionerDiscovery, projectAccountManagedProvisioners,
     type ManagedProvisionerDiscoveryEntry } from '@happier-dev/cli-common/machines/managed/provisioners';
 import { isManagedHomeOwnedControlV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -180,7 +180,8 @@ export async function prepareUiManagedProvisionerAdmission(
     }
     const readSelected = async (pluginId: string) => account ? readUiManagedProvisioners(account, pluginId) : null;
     if (request.actionId === 'machines.managed.power.set' || request.actionId === MANAGED_RESIZE_ACTION_ID_V1 || request.actionId === 'machines.managed.inspect'
-        || request.actionId === 'machines.managed.bootstrap.retry' || request.actionId === 'machines.managed.delete'
+        || request.actionId === 'machines.managed.bootstrap.retry'
+        || (request.actionId === MANAGED_DELETE_ACTION_ID_V1 && isManagedRetainedControlInvocation(request.actionId, request.input))
         || request.actionId === 'machines.managed.cancel') {
         const input = ManagedMachineActionInputSchemasV1[request.actionId].parse(request.input);
         if ('when' in input && input.when !== 'now') return null;

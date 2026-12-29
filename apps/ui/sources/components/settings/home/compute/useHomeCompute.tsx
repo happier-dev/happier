@@ -14,6 +14,7 @@ import { useHomeAdministrationRead } from '@/hooks/home/useHomeAdministrationRea
 import { homeComputeRead, subscribeHomeComputeChange } from '@/sync/engine/home/governance/homeComputeRead';
 import {
   connectHomeComputeProvider,
+  deleteUnrecordedComputer,
   listHomeComputeMachines,
   removeHomeComputeProvider,
   replaceHomeComputeProviderKey,
@@ -81,6 +82,7 @@ export function useHomeComputeOwner(context: HomeAdministrationContext): HomeCom
       subscribeMachineChanges,
       listMachines: (cursor) => listHomeComputeMachines({ scope, cursor }),
       stopMachine: (managedId) => settle(stopHomeComputeMachine({ scope, managedId })),
+      deleteLeftover: (computer) => settle(deleteUnrecordedComputer({ scope, ...computer })),
       machinesReadFailure: {
         label: (failure) => homePagedReadFailureLabel(failure, t('homeGovernance.compute.runningFailed')),
         render: (failed) => <HomePagedReadFailure {...failed} fallback={t('homeGovernance.compute.runningFailed')} serverId={scope.serverId} />,

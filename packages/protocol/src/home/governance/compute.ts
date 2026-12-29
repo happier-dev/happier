@@ -3,6 +3,7 @@ import { TeamErrorV1Schema } from '../../teams/errors.js';
 import { HomeGovernanceErrorV1Schema } from './errors.js';
 import { AccountDisplayProfileV1Schema } from '../../account/accountDisplayProfileV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { ManagedRecoveryHintV1Schema } from '../../machines/managed/managedResourceDependencyV1.js';
 import { HomeComputeAccessV1Schema, HomeComputeProviderV1Schema, HomeComputeSizeV1Schema } from '../../machines/managed/homeComputeV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { HOME_ACCOUNT_PAGE_CURSOR_MAX_LENGTH_V1, HOME_ACCOUNT_PAGE_LIMIT_MAX_V1 } from './accounts.js';
@@ -120,6 +121,8 @@ export type HomeComputeAccessSetInputV1 = z.infer<typeof HomeComputeAccessSetInp
 
 /** The computers that are on, one page at a time. */
 export const HomeComputeMachinesListInputV1Schema = lazyZodSchema(() => z.strictObject({
+  includeRecovery: z.optional(z.literal(true)),
+  includeInventory: z.optional(z.literal(true)),
   cursor: z.optional(z.nullable(cursor())),
   limit: z.optional(z.int().check(z.minimum(1), z.maximum(HOME_ACCOUNT_PAGE_LIMIT_MAX_V1))),
 }));
@@ -133,10 +136,20 @@ const HomeComputeMachineV1Schema = lazyZodSchema(() => z.strictObject({
   size: HomeComputeSizeV1Schema,
   status: z.enum(['starting', 'running', 'stopping', 'deleting']),
   canStop: z.boolean(),
+  recovery: z.optional(ManagedRecoveryHintV1Schema),
   since: count(),
 }));
+export const HomeComputeConnectionInventoryV1Schema = lazyZodSchema(() => z.strictObject({
+  providerId: text(),
+  status: z.enum(['pending', 'checked', 'unavailable']),
+  lastCheckedAt: z.nullable(count()),
+  items: z.array(z.strictObject({ nativeId: text(), managedId: text() })),
+}));
+export type HomeComputeConnectionInventoryV1 = z.infer<typeof HomeComputeConnectionInventoryV1Schema>;
+
 export const HomeComputeMachinesListResultV1Schema = lazyZodSchema(() => z.strictObject({
   items: z.array(HomeComputeMachineV1Schema),
+  inventory: z.optional(z.array(HomeComputeConnectionInventoryV1Schema)),
   nextCursor: z.nullable(cursor()),
 }));
 export type HomeComputeMachinesListResultV1 = z.infer<typeof HomeComputeMachinesListResultV1Schema>;

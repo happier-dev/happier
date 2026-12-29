@@ -1,5 +1,8 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ManagedMachineActionOutputSchemasV1, managedMachineActionEndpointPathV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { CONCURRENT_COMPUTER_LIMIT_REACHED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
@@ -130,6 +133,270 @@ async function openComputer(home: Awaited<ReturnType<typeof openHome>>) {
     await ordered.isAt('running');
     return ordered;
 }
+
+it('lists old terminal records and leases, but skips a deletion that finishes during the native page read', async () => {
+    const home = await openHome();
+    expect((await home.connect()).status).toBe(200);
+    const providerId = (await home.read()).providers[0]!.entry.id;
+    const marks = { 'happier-home-id': homeId, 'happier-compute-connection-id': providerId };
+    const native = (id: string) => ({ sandboxID: id, metadata: { ...marks, 'happier-managed-id': id } });
+    const recordedIds = ['old-absent', 'old-failed', 'deletion-in-flight', 'now-recorded'];
+    const nativeIds = [...recordedIds, 'gone-at-provider'];
+    const earlier = new Date(Date.now() - 60_000);
+    for (const id of recordedIds) {
+        const terminal = id !== 'deletion-in-flight';
+        if (id !== 'old-failed') {
+            await db.managedMachine.create({ data: {
+                id, homeId, custodianAccountId: home.owner.id, admittedActionRequestId: randomUUID(),
+                admittedInput: {}, launch: {}, desired: 'stop', allocation: terminal ? 'confirmed-absent' : 'bound',
+                retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false, updatedAt: earlier,
+            } });
+        }
+        await db.hostedSandboxLease.create({ data: {
+            managedMachineId: id, accountId: home.owner.id, provider: providerId, providerResourceId: id,
+            resourceTier: 'standard', reservedCredits: 0, includedReservedCredits: 0, fenceToken: randomUUID(),
+            status: id === 'old-failed' ? 'failed' : terminal ? 'settled' : 'running',
+            expiresAt: new Date(Date.now() + 60_000), ...(terminal ? { endedAt: earlier } : {}), updatedAt: earlier,
+        } });
+    }
+    const deletedIds: string[] = [];
+    const nativeFetch: typeof fetch = async (url, init) => {
+        const { pathname } = new URL(String(url));
+        if (pathname === '/v2/sandboxes' && init?.method !== 'POST') {
+            await inTx(async tx => {
+                await tx.managedMachine.update({ where: { id: 'deletion-in-flight' }, data: { allocation: 'confirmed-absent' } });
+                await tx.hostedSandboxLease.update({ where: { managedMachineId: 'deletion-in-flight' },
+                    data: { status: 'settled', endedAt: new Date() } });
+            });
+            return Response.json(nativeIds.map(native));
+        }
+        const id = pathname.split('/').at(-1)!;
+        if (pathname.startsWith('/sandboxes/') && nativeIds.includes(id)) {
+            if (init?.method !== 'DELETE') {
+                if (id === 'gone-at-provider') return new Response(null, { status: 404 });
+                if (id === 'deletion-in-flight') {
+                    await db.managedMachine.update({ where: { id }, data: { allocation: 'confirmed-absent' } });
+                }
+                return Response.json(native(id));
+            }
+            deletedIds.push(id);
+            return new Response(null, { status: 204 });
+        }
+        return home.web.request(url, init);
+    };
+    vi.stubGlobal('fetch', nativeFetch);
+    const worker = startHostedPresetWorker({ redisEnabled: false, serverRole: 'all', fetch: nativeFetch });
+    workers.push(worker);
+    await worker.settled();
+    await worker.stop();
+    const list = () => home.owner.post('/v1/home/compute/machines/list', { includeInventory: true });
+    const [inventory] = HomeComputeMachinesListResultV1Schema.parse((await list()).body).inventory!;
+    const items = (ids: string[]) => ids.map(id => ({ nativeId: id, managedId: id }));
+    expect(inventory).toEqual({ providerId, status: 'checked', lastCheckedAt: expect.any(Number),
+        items: items(['old-absent', 'old-failed', 'now-recorded', 'gone-at-provider']) });
+
+    const remove = (id: string) => home.owner.post(managedMachineActionEndpointPathV1('machines.managed.delete'), {
+        homeId, intent: 'delete', reviewedDependencies: true, providerInventory: { providerId, nativeId: id, managedId: id },
+    });
+    expect(await remove('old-absent')).toMatchObject({ status: 200, body: { kind: 'provider-inventory-deleted' } });
+    expect.soft((await list()).body.inventory).toEqual([{ ...inventory,
+        items: items(['old-failed', 'now-recorded', 'gone-at-provider']) }]);
+    expect(await remove('gone-at-provider')).toMatchObject({ status: 404, body: { code: 'inventory_resource_missing' } });
+    expect.soft((await list()).body.inventory).toEqual([{ ...inventory, items: items(['old-failed', 'now-recorded']) }]);
+    await db.managedMachine.update({ where: { id: 'now-recorded' }, data: { allocation: 'bound' } });
+    expect(await remove('now-recorded')).toMatchObject({ status: 409, body: { code: 'inventory_resource_recorded' } });
+    expect.soft((await list()).body.inventory).toEqual([{ ...inventory, items: items(['old-failed']) }]);
+    expect(await remove('old-failed')).toMatchObject({ status: 200, body: { kind: 'provider-inventory-deleted' } });
+    await db.managedMachine.update({ where: { id: 'deletion-in-flight' }, data: { allocation: 'bound' } });
+    expect(await remove('deletion-in-flight')).toMatchObject({ status: 409, body: { code: 'inventory_resource_recorded' } });
+    expect(deletedIds).toEqual(['old-absent', 'old-failed']);
+    const audit = await home.owner.post('/v1/home/audit/list', {});
+    const events = HomeAuditListResultV1Schema.parse(audit.body).items.filter(event => event.action === 'machine.infrastructure_action');
+    expect(events).toHaveLength(2);
+    expect(events).toEqual(expect.arrayContaining(['old-failed', 'old-absent'].map(id => expect.objectContaining({
+        actor: expect.objectContaining({ kind: 'account', accountId: home.owner.id }),
+        target: expect.objectContaining({ kind: 'machine', id }), summary: { operation: 'delete' },
+    }))));
+});
+
+it('lists paged Boat labels and requires a fresh exact mark before submitting a native deletion', async () => {
+    const home = await openHome();
+    const provider = { pluginId: 'happier.machine.boat', localId: 'boat' };
+    const id = 'bx_23456789';
+    const headers: (string | null)[] = [];
+    const cursors: (string | null)[] = [];
+    let labels: Record<string, string> | undefined;
+    let includeLabels = false;
+    const nativeFetch: typeof fetch = async (url, init) => {
+        const { pathname, searchParams } = new URL(String(url));
+        if (pathname === '/api/v1/limits') return Response.json({ ok: true, type: 'limits' });
+        if (pathname === '/api/v1/sandboxes') {
+            const cursor = searchParams.get('cursor');
+            cursors.push(cursor);
+            return Response.json({ ok: true, type: 'sandboxes', sandboxes: cursor
+                ? [{ id, state: 'ready', labels }]
+                : [{ id: 'bx_abcdefgh', state: 'ready' },
+                    { id: 'bx_jkmnpqrs', state: 'ready', labels: { ...labels, 'happier-home-id': 'another-home' } }],
+                pageInfo: { hasMore: !cursor, nextCursor: cursor ? null : 'boat-cursor' } });
+        }
+        if (pathname === `/api/v1/sandboxes/${id}`) {
+            if (init?.method !== 'DELETE') {
+                return Response.json({ ok: true, type: 'sandbox', sandbox: { id, state: 'ready', ...(includeLabels ? { labels } : {}) } });
+            }
+            headers.push(new Headers(init.headers).get('X-Ascii-Confirm-Delete'));
+            return Response.json({ ok: true, type: 'deletion',
+                operation: { id: `bdop_${'a'.repeat(32)}`, kind: 'sandbox', targetId: id, status: 'pending' } }, { status: 202 });
+        }
+        throw new Error(`Unexpected Boat fixture request ${pathname}`);
+    };
+    vi.stubGlobal('fetch', nativeFetch);
+    expect(await home.connect({ provider })).toMatchObject({ status: 200 });
+    const providerId = (await home.read()).providers[0]!.entry.id;
+    labels = { 'happier-home-id': homeId, 'happier-compute-connection-id': providerId, 'happier-managed-id': 'boat-leftover' };
+    const worker = startHostedPresetWorker({ redisEnabled: false, serverRole: 'all', fetch: nativeFetch });
+    workers.push(worker);
+    await worker.settled();
+    await worker.stop();
+    const listed = await home.owner.post('/v1/home/compute/machines/list', { includeInventory: true });
+    expect(listed.body.inventory).toEqual([{ providerId, status: 'checked', lastCheckedAt: expect.any(Number),
+        items: [{ nativeId: id, managedId: 'boat-leftover' }] }]);
+    expect(cursors).toEqual([null, 'boat-cursor']);
+
+    const remove = () => home.owner.post(managedMachineActionEndpointPathV1('machines.managed.delete'), {
+        homeId, intent: 'delete', reviewedDependencies: true, providerInventory: { providerId, nativeId: id, managedId: 'boat-leftover' },
+    });
+    expect(await remove()).toMatchObject({ status: 409, body: { code: 'inventory_ownership_mismatch' } });
+    expect(headers).toEqual([]);
+    includeLabels = true;
+    expect(await remove()).toMatchObject({ status: 200, body: { kind: 'provider-inventory-deleted' } });
+    expect(headers).toEqual([id]);
+});
+
+it('lists only the unrecorded E2B computer bearing this Home and connection mark, across provider pages', async () => {
+    const home = await openHome();
+    expect((await home.connect()).status).toBe(200);
+    const { providers: [provider] } = await home.read();
+    const providerId = provider!.entry.id;
+    const managedId = randomUUID();
+    await db.managedMachine.create({ data: {
+        id: managedId, homeId, custodianAccountId: home.owner.id, admittedActionRequestId: randomUUID(),
+        presetId: randomUUID(), presetRevision: 1, admittedInput: {}, launch: {},
+        allocation: 'bound', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+    } });
+    await db.hostedSandboxLease.create({ data: {
+        managedMachineId: managedId, accountId: home.owner.id, provider: providerId,
+        providerResourceId: 'recorded', resourceTier: 'standard', reservedCredits: 0, includedReservedCredits: 0,
+        status: 'running', fenceToken: randomUUID(), expiresAt: new Date(Date.now() + 60_000),
+    } });
+    const marks = { 'happier-home-id': homeId, 'happier-compute-connection-id': providerId };
+    const recorded = { sandboxID: 'recorded', metadata: { ...marks, 'happier-managed-id': managedId } };
+    const unrecorded = { sandboxID: 'unrecorded', metadata: { ...marks, 'happier-managed-id': 'missing-record' } };
+    const foreign = { sandboxID: 'other-home', metadata: { ...marks, 'happier-home-id': 'another-home', 'happier-managed-id': 'other-record' } };
+    const legacy = { sandboxID: 'legacy', metadata: { 'happier-managed-id': 'legacy-record' } };
+    const creating = randomUUID();
+    await db.hostedSandboxLease.create({ data: { managedMachineId: creating, accountId: home.owner.id, provider: providerId,
+        resourceTier: 'standard', reservedCredits: 0, includedReservedCredits: 0, status: 'reserved',
+        fenceToken: randomUUID(), expiresAt: new Date(Date.now() + 60_000) } });
+    const reserved = { sandboxID: 'still-creating', metadata: { ...marks, 'happier-managed-id': creating } };
+    let fail = false;
+    const pages = vi.fn();
+    const startInventory = () => startHostedPresetWorker({ redisEnabled: false, serverRole: 'all', onError: error => { throw error; },
+        fetch: async (url, init) => {
+            const request = new URL(String(url));
+            if (request.pathname !== '/v2/sandboxes' || init?.method === 'POST') return home.web.request(url, init);
+            const next = request.searchParams.get('nextToken');
+            pages(next);
+            if (next && fail) return new Response(null, { status: 500 });
+            return next ? Response.json([unrecorded, legacy]) : Response.json([recorded, foreign, reserved],
+                { headers: { 'x-next-token': 'second-page' } });
+        } });
+    const first = startInventory();
+    const replica = startInventory();
+    workers.push(first, replica);
+    await Promise.all([first.settled(), replica.settled()]);
+    const route = () => home.owner.post('/v1/home/compute/machines/list', { includeInventory: true });
+    const result = await route();
+    expect(result.status, result.text).toBe(200);
+    expect(result.body.items).toEqual(expect.arrayContaining([expect.objectContaining({ managedId })]));
+    expect(result.body.inventory).toEqual([{ providerId, status: 'checked', lastCheckedAt: expect.any(Number),
+        items: [{ nativeId: 'unrecorded', managedId: 'missing-record' }] }]);
+    expect(pages.mock.calls).toEqual([[null], ['second-page']]);
+
+    await Promise.all([first.stop(), replica.stop()]);
+    await db.globalLock.updateMany({ where: { key: `home-compute-inventory:${homeId}` }, data: { expiresAt: new Date(0) } });
+    const second = startInventory();
+    workers.push(second);
+    await second.settled();
+    const latest = (await route()).body.inventory;
+    expect(latest).toEqual([{ ...result.body.inventory[0], lastCheckedAt: expect.any(Number) }]);
+    await second.stop();
+
+    fail = true;
+    await db.globalLock.updateMany({ where: { key: `home-compute-inventory:${homeId}` }, data: { expiresAt: new Date(0) } });
+    const failingPass = startInventory();
+    workers.push(failingPass);
+    await failingPass.settled();
+    expect((await route()).body.inventory).toEqual([{ ...latest[0], status: 'unavailable' }]);
+    expect(pages.mock.calls).toEqual(Array.from({ length: 3 }, () => [[null], ['second-page']]).flat());
+
+    const deletePath = managedMachineActionEndpointPathV1('machines.managed.delete');
+    const deletion = { homeId, intent: 'delete', reviewedDependencies: true,
+        providerInventory: { providerId, nativeId: 'unrecorded', managedId: 'missing-record' } };
+    let current = foreign;
+    const providerFetch = vi.fn(async (_url: string, init?: RequestInit) =>
+        init?.method === 'DELETE' ? new Response(null, { status: 204 }) : Response.json(current));
+    vi.stubGlobal('fetch', providerFetch);
+    try {
+        expect((await (await home.signIn('member')).post(deletePath, deletion)).status).toBe(403);
+        expect(providerFetch).not.toHaveBeenCalled();
+        const changed = await home.owner.post(deletePath, deletion);
+        expect(changed.body, changed.text).toMatchObject({ code: 'inventory_ownership_mismatch' });
+        current = { ...reserved, sandboxID: 'unrecorded' };
+        const withRecord = await home.owner.post(deletePath, { ...deletion,
+            providerInventory: { ...deletion.providerInventory, managedId: creating } });
+        expect(withRecord.body, withRecord.text).toMatchObject({ code: 'inventory_resource_recorded' });
+
+        current = unrecorded;
+        const artifactId = randomUUID();
+        let stored: ApprovalRequestV2 | undefined;
+        const executor = createActionExecutor({
+            isApprovalExecutionOriginCurrent: async () => true,
+            approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId }; },
+            approvalsGet: async () => stored ?? null,
+            sessionSendMessage: async () => ({ status: 'accepted', localId: 'approved-delete' }),
+            approvalsUpdate: async ({ request, expectedStatus }) => {
+                if (!stored) throw new Error('Missing Delete approval');
+                const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
+                if (!transition.ok) return transition;
+                stored = ApprovalRequestV2Schema.parse(request);
+                return { ok: true };
+            },
+            managedInventoryDelete: async ({ input }) => {
+                const effect = await home.owner.post(deletePath, input);
+                return effect.status === 200 ? effect.body : { ok: false, errorCode: effect.body.code, error: effect.body.code };
+            },
+        });
+        const context = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const },
+            serverId: 'test-home', serverIdentityId: homeId, runtimeAccountId: home.owner.id, actionRequestId: randomUUID() };
+        const beforeApproval = await executor.execute('machines.managed.delete', deletion, { ...context,
+            surface: 'agent', authority: 'account_automation',
+            defaultSessionId: 'agent-session', defaultSessionMachineId: 'agent-machine',
+            actionCaller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 } });
+        expect(beforeApproval, JSON.stringify(beforeApproval)).toMatchObject({ ok: true, result: { artifactId } });
+        expect(stored).toMatchObject({ status: 'open' });
+        expect(providerFetch).toHaveBeenCalledTimes(2);
+        const approved = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
+            { ...context, actionRequestId: randomUUID() });
+        expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+        expect(stored).toMatchObject({ status: 'executed', execution: { ok: true } });
+        expect(providerFetch.mock.calls.map(([url, init]) => [new URL(url).pathname, init?.method])).toEqual([
+            ['/sandboxes/unrecorded', 'GET'], ['/sandboxes/unrecorded', 'GET'],
+            ['/sandboxes/unrecorded', 'GET'], ['/sandboxes/unrecorded', 'DELETE'],
+        ]);
+    } finally {
+        vi.unstubAllGlobals();
+    }
+}, 60_000);
 
 it('shows Access when the Home only has base limits, and keeps its values when plans decide', async () => {
     const home = await openHome();
@@ -327,6 +594,10 @@ it('shows a computer that is on, stops it, and only lets go of the provider or i
     const { revision, providers: [connected] } = await home.read();
     const { id } = connected!.entry;
     expect(connected).toMatchObject({ running: 1, stopped: 0, lastStart: { result: 'started' } });
+    const provisioned = await home.web.request('https://api.e2b.app/v2/sandboxes', { headers: { 'x-api-key': key } });
+    expect(await provisioned.json()).toEqual([expect.objectContaining({ metadata: {
+        'happier-home-id': homeId, 'happier-compute-connection-id': id, 'happier-managed-id': managedId,
+    } })]);
     const operator = await home.signIn('owner');
     const listed = HomeComputeMachinesListResultV1Schema.parse((await operator.post('/v1/home/compute/machines/list', {})).body);
     expect(listed).toMatchObject({ items: [{ managedId, accountId: home.owner.id, providerId: id, size: 'small', status: 'running', canStop: true }], nextCursor: null });
@@ -368,12 +639,23 @@ it('keeps the key while a start is open whose answer got lost, because another a
         if (home.web.state.created > 0) home.web.state.failure = 500;
         return answer;
     });
-    await vi.waitFor(async () => { expect(await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } })).toMatchObject({ allocation: 'may-exist' });
-        expect(home.web.state.failure).toBe(500); }, { timeout: 20_000 });
+    const recovery = { reference: managedId, reason: 'e2b_acquisition_unconfirmed', consoleUrl: 'https://e2b.dev/dashboard' };
+    await vi.waitFor(async () => {
+        expect(await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } })).toMatchObject({ allocation: 'may-exist' });
+        expect(home.web.state.failure).toBe(500);
+    }, { timeout: 20_000 });
     await worker.stop();
     expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } })).toMatchObject({ status: 'reserved', providerResourceId: null });
+    // Supply the worker-owned, persisted result at the storage boundary for the Running projection.
+    await db.managedMachine.update({ where: { id: managedId }, data: { recovery } });
     const listed = await home.owner.post('/v1/home/compute/machines/list', {});
     expect(listed).toMatchObject({ status: 200, body: { items: [{ managedId, status: 'starting', canStop: false }] } });
+    expect(listed.body.items[0]).not.toHaveProperty('recovery');
+    const withRecovery = await home.owner.post('/v1/home/compute/machines/list', { includeRecovery: true });
+    expect(withRecovery.status, withRecovery.text).toBe(200);
+    expect(HomeComputeMachinesListResultV1Schema.parse(withRecovery.body).items[0]).toMatchObject({
+        managedId, status: 'starting', canStop: false, recovery,
+    });
     expect(await home.owner.post('/v1/home/compute/machines/stop', { managedId })).toMatchObject({ status: 409 });
 
     Object.assign(home.web.state, { failure: undefined, acceptedKey: 'e2b_other_account', seesNothing: true });
@@ -679,8 +961,10 @@ it('uses a seated member Team provider through start, stop, wake and delete with
     const events: Array<{ path: string; usesTeamKey: boolean }> = [];
     const fetch: typeof globalThis.fetch = async (url, init) => {
         const { origin, pathname } = new URL(String(url));
-        if (origin === 'https://api.e2b.app') events.push({ path: pathname,
-            usesTeamKey: new Headers(init?.headers).get('x-api-key') === teamKey });
+        const isInventoryRead = pathname === '/v2/sandboxes' && (!init?.method || init.method === 'GET');
+        if (origin === 'https://api.e2b.app' && !isInventoryRead) {
+            events.push({ path: pathname, usesTeamKey: new Headers(init?.headers).get('x-api-key') === teamKey });
+        }
         return await home.web.request(url, init);
     };
     const { managedId, isAt } = await orderComputer({ ...home, owner: member }, fetch, team.id);

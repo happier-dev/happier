@@ -7,6 +7,7 @@ import { HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1 } from '@happier-dev/protocol/home/g
 import { isJsonObject, StrictJsonValueSchema, type JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import type { HomeComputeAccessV1, HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import type { ProviderObservationV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { ManagedRecoveryHintV1Schema } from '@happier-dev/protocol/machines/managed/managedResourceDependencyV1';
 import { MachineProvisionerObservationV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1 } from '@happier-dev/protocol/pagination/keysetCursorV1';
 import { SANDBOX_MILLICREDITS_PER_STANDARD_HOUR } from '@happier-dev/protocol/plans/accountPlanV1';
@@ -21,6 +22,7 @@ import { COMPUTE_ROUTED_SETTING_KEYS, HomeSettingsMutationAbortError, setHomeSet
 import { admitManagedControl, hasActiveBoundManagedLifecycle } from '@/app/machines/managed/managedMutations';
 import { ManagedMachineError, readManagedAdmissionState } from '@/app/machines/managed/managedRows';
 import { openManagedMachineProviderEffectHost } from '@/app/workers/hostedMachineProviderEffectHost';
+import { readHomeComputeInventoryInTx } from './homeComputeInventory';
 import { createHostedMachineAccountContext, createHostedMachineMaterializer, hostedMachineProvisionerTargets, readHostedMachineNetworkPolicy,
     readHostedMachineProvisionerTargetKey } from '@/app/workers/hostedMachineProvisionerTargets';
 import { acquireTeamMutationLockInTx, qualifyTeamOperationAuthenticationInTx, resolveTeamActorContextInTx,
@@ -67,7 +69,7 @@ type ComputeRead<Scope extends ComputeScope> = Scope extends string ? TeamComput
 type ComputeAdministrationActor<Scope extends ComputeScope = ComputeScope> = Pick<ComputeAdministrationInput<Scope>,
     'actorAccountId' | 'teamId' | 'authentication'>;
 
-async function authorizeComputeAdministrationInTx(tx: Tx, input: ComputeAdministrationActor): Promise<ComputeAdministrationRefusal | null> {
+export async function authorizeComputeAdministrationInTx(tx: Tx, input: ComputeAdministrationActor): Promise<ComputeAdministrationRefusal | null> {
     if (!input.teamId) return await mayManageInTx(tx, input.actorAccountId) ? null : 'home_governance_forbidden';
     const context = await resolveTeamActorContextInTx(tx, { teamId: input.teamId, actorAccountId: input.actorAccountId });
     if (!context || !resolveTeamCredentialCapabilities({ ...context, teamArchivedAt: context.team.archivedAt }).manageCredentials) return 'team_forbidden';
@@ -367,7 +369,7 @@ type ComputeMachinesList<Scope extends ComputeScope> = Scope extends string ? Te
 
 /** A page of computers with a standing provider lease, scoped to the provider's operator. */
 export async function listHomeComputeMachines<Scope extends ComputeScope = undefined>(
-    input: ComputeAdministrationActor<Scope> & Readonly<{ now?: Date; cursor?: string | null; limit?: number }>,
+    input: ComputeAdministrationActor<Scope> & Readonly<{ now?: Date; cursor?: string | null; limit?: number; includeRecovery?: true; includeInventory?: true }>,
 ): Promise<Outcome<ComputeMachinesList<Scope>>> {
     const { teamId } = input;
     const queryKey = teamId ? `team-compute-machines:v1:${teamId}` : MACHINES_QUERY;
@@ -404,7 +406,8 @@ export async function listHomeComputeMachines<Scope extends ComputeScope = undef
         }) : [];
         const teamNames = new Map(teams.map(team => [team.id, team.name]));
         const machines = new Map((await tx.managedMachine.findMany({ where: { id: { in: page.map(row => row.managedMachineId) } },
-            select: { id: true, desired: true, creationState: true, allocation: true, presetId: true, launch: true, resource: true } }))
+            select: { id: true, desired: true, creationState: true, allocation: true, presetId: true, launch: true, resource: true,
+                recovery: input.includeRecovery === true } }))
             .map(row => [row.id, row]));
         const showsSupporters = page.some(row => row.account.supporterRing === true) && await isServerFeatureEnabledForHome('supporter', { tx });
         const teamUsage = teamId && page.length > 0 ? {
@@ -417,7 +420,10 @@ export async function listHomeComputeMachines<Scope extends ComputeScope = undef
             const status = machine?.desired === 'delete' ? 'deleting'
                 : teamId && row.status === 'hibernated' ? 'stopped'
                 : machine?.desired === 'stop' ? 'stopping' : row.status === 'reserved' ? 'starting' : 'running';
+            const recovery = machine?.allocation === 'may-exist' && machine.recovery != null
+                ? ManagedRecoveryHintV1Schema.safeParse(machine.recovery) : undefined;
             const common = { managedId: row.managedMachineId, accountId: row.accountId,
+                ...(recovery?.success ? { recovery: recovery.data } : {}),
                 profile: projectAccountDisplayProfileV1(row.account, showsSupporters), providerId: row.provider,
                 size: hostedComputeSizeForTier(row.resourceTier), status,
                 canStop: (status === 'starting' || status === 'running') && machine !== undefined && hasActiveBoundManagedLifecycle(machine),
@@ -430,7 +436,8 @@ export async function listHomeComputeMachines<Scope extends ComputeScope = undef
             const teamName = row.teamId === null ? undefined : teamNames.get(row.teamId);
             return { ...common, ...(teamName === undefined ? {} : { teamName }) };
         });
-        return { ok: true, result: { items, nextCursor: rows.length > limit
+        const inventory = input.includeInventory && !input.cursor ? await readHomeComputeInventoryInTx(tx, teamId) : undefined;
+        return { ok: true, result: { items, ...(inventory ? { inventory } : {}), nextCursor: rows.length > limit
             ? encodeKeysetCursorV1({ queryKey, parts: [page.at(-1)!.id] }) : null } as ComputeMachinesList<Scope> };
     });
 }

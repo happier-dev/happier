@@ -74,17 +74,7 @@ import { prepareMachineRunsEndPoolSelections, type WorkflowLifecyclePoolSelectio
 import { prepareSessionLifecyclePoolSelections, type SessionLifecyclePoolSelections,
     type SessionLifecyclePoolTransport } from '@/app/automations/automationSessionLifecycleAdmission';
 import { publishHostedTelegramWakeFailure } from '@/app/plugins/webhooks/hostedTelegramStatusNotice';
-import { recordHomeAdministrationEventInTx } from '@/app/home/audit/homeAdministrationEvents';
-
-async function recordManagedInfrastructureActionInTx(tx: Tx, machineId: string,
-    operation: 'create' | 'start' | 'stop' | 'suspend' | 'resume' | 'delete' | 'rebuild' | 'resize',
-    actorAccountId?: string) {
-    await recordHomeAdministrationEventInTx(tx, {
-        actor: actorAccountId ? { kind: 'account', accountId: actorAccountId } : { kind: 'managed_controller' },
-        target: { kind: 'machine', id: machineId },
-        detail: { action: 'machine.infrastructure_action', summary: { operation } },
-    });
-}
+import { recordManagedInfrastructureActionInTx } from '@/app/home/audit/homeAdministrationEvents';
 
 /** Admission/control returns the exact retained opaque envelope, never a latest Preset read. */
 function projectManagedAdmissionCarrier(row: StoredManagedMachine, machine = projectManagedMachine(row)) {

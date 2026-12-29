@@ -174,6 +174,7 @@ export const MachineProvisionerContributionV1Schema = lazyZodSchema(() => z.stri
   // Waive only a positively qualified native launch variant. Omission keeps
   // the Action's declared purpose required; this never grants HostAccess.
   credentialPurposeRequirements: z.optional(z.array(z.strictObject({ purpose: local(), optionalWhen: InputPredicateSchema }))),
+  homeComputeOwnership: z.optional(z.literal(true)),
   reconciliation: z.optional(z.strictObject({ nativeOperationSchema: strictPortableSchema, action: local(), cleanup: z.optional(local()),
     continueAcquire: z.optional(z.literal(true)) })),
   preparation: z.optional(z.strictObject({
@@ -966,6 +967,7 @@ function machineProvisionerRoleInputProjection(descriptor: MachineProvisionerCon
   const native = role === 'acquire' ? descriptor.launchSchema : descriptor.resourceSchema;
   return { ...schema.jsonSchema, properties: {
     ...schema.jsonSchema.properties, [key]: nestedProjection(native),
+    ...(role === 'acquire' && descriptor.homeComputeOwnership ? { homeCompute: nestedProjection(homeComputeOwnershipInput.jsonSchema) } : {}),
     ...(role === 'acquire' && descriptor.reconciliation?.continueAcquire ? { resource: nestedProjection(descriptor.resourceSchema) } : {}),
   } };
 }
@@ -1105,9 +1107,14 @@ export const MachineProvisionerGuestHomeV1Schema = lazyZodSchema(() => z.strictO
 }));
 export type MachineProvisionerGuestHomeV1 = Readonly<z.infer<typeof MachineProvisionerGuestHomeV1Schema>>;
 
+const homeComputeOwnershipInput = defineProtocolObject({
+  homeId: defineProtocolString({ minLength: 1 }), connectionId: defineProtocolString({ minLength: 1 }),
+}, { policy: 'closed' });
+
 export function defineMachineProvisionerSchemas<TLaunchInput, TLaunch, TResourceInput, TResource>(schemas: Readonly<{
   launch: ProtocolComposableSchema<TLaunchInput, TLaunch>; resource: ProtocolComposableSchema<TResourceInput, TResource>;
   continueAcquire?: true;
+  homeComputeOwnership?: true;
 }>) {
   const closed = { policy: 'closed' } as const;
   const guestHostPublicKey = defineProtocolString({ pattern: '^ssh-ed25519 [A-Za-z0-9+/]+={0,2}(?: [^\\r\\n]*)?$' }).optional();
@@ -1118,6 +1125,7 @@ export function defineMachineProvisionerSchemas<TLaunchInput, TLaunch, TResource
     acquireInput: defineProtocolObject({ launch: schemas.launch, managedId: defineProtocolString({ minLength: 1 }).optional(), finiteRun: defineProtocolLiteral(true).optional(),
       deadlineAt: defineProtocolNumber({ minimum: 0 }).optional(), bootstrapPublicKey: defineProtocolString({ minLength: 1 }).optional(), guestHostPublicKey, guestHome,
       reviewedEffectDigest: defineProtocolString({ minLength: 1 }).optional(),
+      ...(schemas.homeComputeOwnership ? { homeCompute: homeComputeOwnershipInput.optional() } : {}),
       ...(schemas.continueAcquire ? { resource: schemas.resource.optional() } : {}) }, closed),
     acquireResult: defineAcquireResult(schemas.resource),
     rebuildInput: defineProtocolObject({ resource: schemas.resource, reviewedEffectDigest: defineProtocolString({ minLength: 1 }), guestHome }, closed),

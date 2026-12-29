@@ -8,6 +8,7 @@ import type { HomeActionFailure } from '@/sync/ops/home/homeActionOutcome';
 import {
   connectTeamComputeProvider,
   deleteTeamComputeMachine,
+  deleteTeamUnrecordedComputer,
   listTeamComputeMachines,
   readTeamCompute,
   removeTeamComputeProvider,
@@ -69,6 +70,7 @@ export function useTeamComputeOwner(context: TeamSectionContext): TeamComputeOwn
       listMachines: (cursor) => listTeamComputeMachines(target, { cursor }),
       stopMachine: (managedId) => settle(stopTeamComputeMachine(target, managedId)),
       deleteMachine: (managedId) => settle(deleteTeamComputeMachine(target, managedId)),
+      deleteLeftover: (computer) => settle(deleteTeamUnrecordedComputer(target, computer)),
       machinesReadFailure: {
         label: teamReadFailureLabel,
         render: ({ testID, failure: failed, reload: again }) => <TeamReadFailureRows testID={testID} failure={failed} onRetry={again} address={target.address} serverId={serverId} />,

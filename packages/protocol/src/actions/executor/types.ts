@@ -4414,6 +4414,11 @@ export type ActionExecutorDeps = Readonly<{
     context: ActionExecutorContext;
   }>) => Promise<ActionExecuteResult>;
 
+  managedInventoryDelete?: (args: Readonly<{
+    input: import('../../machines/managed/actionsV1.js').ManagedInventoryDeleteInputV1;
+    context: ActionExecutorContext;
+    signal?: AbortSignal;
+  }>) => Promise<unknown>;
   managedMachineAction?: (args: Readonly<{
     actionId: ManagedMachineActionIdV1;
     input: ManagedMachineActionInputV1<ManagedMachineActionIdV1>;

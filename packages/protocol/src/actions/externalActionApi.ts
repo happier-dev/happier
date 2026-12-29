@@ -108,7 +108,7 @@ export { DeploymentNativeAdmissionV1Schema, DeploymentEnvironmentUpdateNativeAdm
 import { DeploymentChildExecutionProofV1Schema } from '../deployments/deploymentChildExecutionProofV1.js';
 import { AuthTokenAuthenticationEvidenceSnapshotV1Schema } from '../auth/authToken.js';
 import { ActionRequiredAuthoritySchema } from './metadata.js';
-import { ManagedAcquireInputV1Schema, ManagedAdmissionComputeInputV1Schema, ManagedResourceTargetV1Schema, ManagedExecInputV1Schema, ManagedInspectInputV1Schema, ManagedMutationInputV1Schema, ManagedBootstrapRetryInputV1Schema, ManagedCredentialInstallInputV1Schema, ManagedPowerInputV1Schema, ManagedDeleteInputV1Schema, ManagedResizeInputV1Schema } from '../machines/managed/actionsV1.js';
+import { ManagedAcquireInputV1Schema, ManagedAdmissionComputeInputV1Schema, ManagedResourceTargetV1Schema, ManagedExecInputV1Schema, ManagedInspectInputV1Schema, ManagedMutationInputV1Schema, ManagedBootstrapRetryInputV1Schema, ManagedCredentialInstallInputV1Schema, ManagedPowerInputV1Schema, ManagedDeleteInputV1Schema, ManagedResizeInputV1Schema, isManagedInventoryDeleteInputV1 } from '../machines/managed/actionsV1.js';
 import { MANAGED_EXEC_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
 import { isManagedControlAdmissionActionIdV1, isManagedCreationMutationActionIdV1, MANAGED_CREATION_MUTATION_ACTION_IDS_V1,
   MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
@@ -830,6 +830,8 @@ export type ExternalActionManagedAdmissionV1 = z.infer<typeof ExternalActionMana
 /** Managed recovery exposes only the exact resource/revision needed for Home admission. */
 export function projectExternalActionManagedAdmissionV1(actionId: string, input: unknown): ExternalActionManagedAdmissionV1 | undefined {
   if (isManagedControlAdmissionActionIdV1(actionId)) {
+    // Inventory Delete is a present-user Home effect with no retained control to admit.
+    if (actionId === 'machines.managed.delete' && isManagedInventoryDeleteInputV1(input)) return undefined;
     return ExternalActionManagedControlAdmissionV1Schema.parse({ actionId, input });
   }
   if (actionId === 'machines.managed.credentials.install') return { actionId, input: ManagedCredentialInstallInputV1Schema.parse(input) };

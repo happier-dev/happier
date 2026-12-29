@@ -260,8 +260,15 @@ export async function reopenHomeComputerInTx(tx: Tx, input: Readonly<{ accountId
 export async function readHomeComputerKeyInTx(tx: Tx, managedMachineId: string): Promise<Readonly<{ provider: string; key: string }> | null> {
     const lease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId }, select: { provider: true, teamId: true } });
     if (!lease) return null;
-    const key = await openComputeLeaseKeyInTx(tx, lease, () => readHomeEffectiveEnv({ tx }));
+    const key = await openHomeComputeConnectionKeyInTx(tx, lease, { fromLease: true });
     return key ? { provider: lease.provider, key } : null;
+}
+
+/** Opens a standing Home or Team key at the same custody boundary as allocation. */
+export async function openHomeComputeConnectionKeyInTx(tx: Tx, connection: Readonly<{ provider: string; teamId: string | null }>,
+    options?: Readonly<{ fromLease?: true; env?: NodeJS.ProcessEnv }>): Promise<string | null> {
+    return await openComputeLeaseKeyInTx(tx, connection, () => options?.env ? Promise.resolve(options.env) : readHomeEffectiveEnv({ tx }),
+        options?.fromLease !== true);
 }
 
 const providerRefusalKey = (providerId: string) => `home-compute-refusal:${providerId}`;

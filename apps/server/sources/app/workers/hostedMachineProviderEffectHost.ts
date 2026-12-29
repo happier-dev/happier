@@ -98,7 +98,7 @@ export function createManagedMachineProviderEffectContext(input: Policy & Readon
 type Provider = Readonly<{ manifest: Readonly<{ id: string; contributes: Readonly<{
     actions?: readonly Pick<NonNullable<DefinedPluginContributes['actions']>[number], 'id' | 'inputSchema'>[];
     machineProvisioners?: readonly Readonly<{ id: string; title?: MachineProvisionerContributionV1['title']; schemaVersion?: number; launchSchema?: MachineProvisionerContributionV1['launchSchema'];
-        preparation?: MachineProvisionerContributionV1['preparation']; actions: Readonly<{ acquire: string; inspect: string; destroy: string; options?: string; bootstrap?: string; power?: string; renew?: string }>;
+        preparation?: MachineProvisionerContributionV1['preparation']; homeComputeOwnership?: true; actions: Readonly<{ acquire: string; inspect: string; destroy: string; options?: string; bootstrap?: string; power?: string; renew?: string }>;
         reconciliation?: Readonly<{ action: string; continueAcquire?: true }>; retention?: Readonly<{
             supportedIntents: readonly NonNullable<MachineProvisionerContributionV1['retention']>['supportedIntents'][number][];
             deletionNotices?: readonly NonNullable<NonNullable<MachineProvisionerContributionV1['retention']>['deletionNotices']>[number][] }>;
@@ -273,6 +273,7 @@ type SandboxProvisionInput = Policy & Readonly<{
     plugin: Provider; pluginId: string; localId: string; bindMaterializer(context: PluginInvocationContext): Materialize;
     choices: Record<string, unknown>; managedId: string; retention: RetentionV1; signal: AbortSignal; fetch: typeof fetch;
     brokerDeadlineAt?: number;
+    homeCompute?: Readonly<{ homeId: string; connectionId: string }>;
     retainedResult?: AcquireResultV1;
     recoverUnreportedSubmission?: boolean; requestId?: string;
     /** Absent when the chosen image is known to hold Happier already. */
@@ -511,7 +512,9 @@ async function acquireHostedSandbox(input: SandboxProvisionInput, { context, pro
     const acquireAction = provisioner.actions?.acquire;
     if (!acquireAction) throw new PluginError({ code: 'provider_unavailable' });
     const acquire = async () => await report(await invoke(acquireAction,
-        { managedId: input.managedId, launch: choices, ...deadline, ...(input.retention.kind === 'until-delete' ? {} : { finiteRun: true }),
+        { managedId: input.managedId, launch: choices, ...deadline,
+            ...(input.homeCompute ? { homeCompute: input.homeCompute } : {}),
+            ...(input.retention.kind === 'until-delete' ? {} : { finiteRun: true }),
             ...(server ? { bootstrapPublicKey: server.keys.active.login.publicKey, guestHostPublicKey: server.keys.active.host.publicKey } : {}) }));
     let result = input.recoverUnreportedSubmission || input.retainedResult?.kind === 'unknown'
         ? await recoverByCorrelation(input.retainedResult)

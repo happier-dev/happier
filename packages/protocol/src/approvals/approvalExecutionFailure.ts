@@ -48,7 +48,8 @@ import {
 } from '../sessions/board/actions.js';
 import { SessionBoardActionIdV1Schema } from '../sessions/board/actionIds.js';
 import { MachinePresetActionIdV1Schema, MachinePresetActionOutputSchemasV1 } from '../machines/managed/machinePresetActionsV1.js';
-import { ManagedMachineActionIdV1Schema, ManagedMachineActionOutputSchemasV1 } from '../machines/managed/actionsV1.js';
+import { MANAGED_DELETE_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
+import { ManagedDeleteActionResultV1Schema, ManagedMachineActionIdV1Schema, ManagedMachineActionOutputSchemasV1 } from '../machines/managed/actionsV1.js';
 import { MachinePoolResolveResultV1Schema } from '../machines/pools/v1.js';
 import { MachineReachabilityConfigureInputV1Schema, MachineReachabilityConfigureFailureDetailsV1Schema,
   MachineReachabilityBusyFailureDetailsV1Schema } from '../machines/reachability/actionsV1.js';
@@ -705,7 +706,7 @@ function readDomainExecutionFailure(request: Pick<ApprovalRequest, 'actionId' | 
     || request.actionId === 'projects.service.placement.set'
     ? request.actionId : null;
   const familySchema = preset.success ? MachinePresetActionOutputSchemasV1[preset.data]
-    : managed.success ? ManagedMachineActionOutputSchemasV1[managed.data]
+    : managed.success ? (managed.data === MANAGED_DELETE_ACTION_ID_V1 ? ManagedDeleteActionResultV1Schema : ManagedMachineActionOutputSchemasV1[managed.data])
       : request.actionId === 'machines.pools.resolve' ? MachinePoolResolveResultV1Schema
         : mutationId ? ProjectWorkerActionOutputSchemasV1[mutationId]
           : request.actionId === 'action.operations.cancel' ? ActionOperationCancelV1ResponseSchema

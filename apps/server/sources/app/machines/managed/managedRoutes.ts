@@ -4,7 +4,10 @@ import { decodeBase64, encodeHex } from 'privacy-kit';
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { readManagedCreationBirthInTx, settleManagedHomeCreationInTx } from './managedCreationBirth';
 import { MANAGED_HOME_CREATION_PATH_V1, ManagedHomeCreationInputV1Schema, ManagedHomeCreationOutputV1Schema } from '@happier-dev/protocol/machines/managed/homeCreationV1';
-import { ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { authorizeComputeAdministrationInTx } from '@/app/sandboxes/homeComputeAdministration';
+import { deleteHomeComputeInventoryResource } from '@/app/sandboxes/homeComputeInventory';
+import { readRequestHomeEnvAndSettingsRevision } from '@/app/home/settings/requestHomeEnv';
+import { ManagedErrorV1Schema, ManagedInventoryDeleteInputV1Schema, ManagedInventoryDeleteOutputV1Schema, ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { isMachineCliSignIn, MANAGED_PAIRING_SIGN_IN_METHOD } from '@/app/auth/accountSignIns';
 import { readCurrentPairingBinding } from '@/app/auth/managedTerminalEnrollment';
@@ -59,7 +62,7 @@ import { ManagedControllerCredentialDeliveryReportV1Schema, ManagedControllerCre
 import { MANAGED_CREDENTIAL_CLAIM_CENSUS_HEADER_V1, ManagedControllerCredentialDeliverySubmitOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { isNonMachinePresentUserSignIn } from '@/app/api/utils/requirePresentUser';
+import { isNonMachinePresentUserSignIn, isVerifiedPresentPersonRequest } from '@/app/api/utils/requirePresentUser';
 import { resolveHomeMadeSessionCallerInTx, resolveSignedManagedAccountExecutorInTx } from './managedRequestAuthority';
 import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { readServerGuestCliIdentity } from '@/app/runtime/serverRelease';
@@ -744,6 +747,32 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                     && isPairingPresentUserSignIn(request, request.authMachineId ?? null, undefined),
                 ...(enrolledMachineId ? { enrolledMachineId } : {}) });
     }));
+    app.post(managedMachineActionEndpointPathV1(MANAGED_DELETE_ACTION_ID_V1), { preHandler: app.authenticate, schema: {
+        body: ManagedInventoryDeleteInputV1Schema, response: {
+            200: ManagedInventoryDeleteOutputV1Schema, 403: ManagedErrorV1Schema, 404: ManagedErrorV1Schema,
+            409: ManagedErrorV1Schema, 503: ManagedErrorV1Schema,
+        },
+    } }, async (request, reply) => {
+        const { body } = request;
+        const { teamId } = body.providerInventory;
+        if (!isVerifiedPresentPersonRequest(request)) return reply.code(403).send({ code: 'permission_denied' });
+        const { env } = await readRequestHomeEnvAndSettingsRevision(request);
+        const authentication = teamId ? await readTeamOperationAuthenticationFromRequest(request, env) : undefined;
+        const refusal = await inTx(async tx => {
+            await requireManagedHomeInTx(tx, body.homeId);
+            return authorizeComputeAdministrationInTx(tx, { actorAccountId: request.userId, teamId, authentication });
+        }, { readOnly: true }).catch(error => {
+            if (!(error instanceof ManagedMachineError)) throw error;
+            return error.code;
+        });
+        if (refusal) return reply.code(403).send({ code: 'permission_denied' });
+        const outcome = await deleteHomeComputeInventoryResource(body, { actorAccountId: request.userId, env, signal: request.signal, fetch: globalThis.fetch });
+        if (outcome.ok) return reply.send({ kind: outcome.kind });
+        const status = outcome.code === 'provider_unavailable' || outcome.code === 'inventory_connection_unavailable' ? 503
+            : outcome.code === 'inventory_resource_missing' ? 404 : 409;
+        return reply.code(status).send({ code: outcome.code });
+    });
+
     app.post(managedMachineActionEndpointPathV1("machines.managed.cancel"), { preHandler: app.authenticate, schema: { body: ManagedMachineActionInputSchemasV1["machines.managed.cancel"], response: { 200: ManagedMachineActionOutputSchemasV1["machines.managed.cancel"] } } }, async (request, reply) => respond(reply, async () => {
         await requireManagedOperationRequest(request, request.body, MANAGED_HTTP_EFFECT_ACTION_IDS_V1.cancel, { creationMutation: true });
         const { runId } = request.body;

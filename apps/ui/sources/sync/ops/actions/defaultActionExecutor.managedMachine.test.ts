@@ -358,6 +358,44 @@ describe('managed native UI Action frontdoor', () => {
         expect(artifacts.list()).toHaveLength(0);
     });
 
+    it('sends an inventory Delete directly to Home without reading a retained Machine', async () => {
+        const target = await upsertServerProfile({ serverUrl: 'https://inventory-delete.test' });
+        const homeId = 'srv_inventory_delete';
+        await setServerProfileIdentityForUrl(target.serverUrl, homeId);
+        await resetPendingQueueState({ serverId: 'server-b', accountId: 'account-b' });
+        const token = `e30.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'account-a', tokenEpoch: 3,
+            provenance: { v: 1, kind: 'account', authority: 'present_user' } })), 'base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
+        const input = {
+            homeId, providerInventory: { providerId: 'provider-a', nativeId: 'native-a', managedId: 'unrecorded-a' },
+            intent: 'delete', reviewedDependencies: true,
+        };
+        const machineRequests: { path: string; method?: string; body: unknown }[] = [];
+        const output = { kind: 'provider-inventory-deleted' };
+        setRuntimeFetch(async (rawUrl, init) => {
+            const { pathname } = new URL(String(rawUrl));
+            const plainAccount = createPlainAccountActionAdmissionHttpResponse(pathname);
+            if (plainAccount) return plainAccount;
+            if (pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            if (pathname.startsWith('/v1/machines')) {
+                machineRequests.push({ path: pathname, method: init?.method, body: init?.body ? JSON.parse(String(init.body)) : null });
+            }
+            if (pathname === '/v1/machines/managed/actions/delete') return Response.json(output);
+            return Response.json({ code: 'unexpected_request' }, { status: 404 });
+        });
+
+        const confirmation = holdNativeConfirmation();
+        const pending = createDefaultActionExecutor().execute('machines.managed.delete', input, {
+            serverId: target.id, expectedAccountId: 'account-a', surface: 'ui', authority: 'present_user',
+        });
+
+        await vi.waitFor(() => expect(confirmation.presented).toHaveLength(1));
+        expect(machineRequests).toEqual([]);
+        confirmation.settle(true);
+        await expect(pending).resolves.toEqual({ ok: true, result: output });
+        expect(machineRequests).toEqual([{ path: '/v1/machines/managed/actions/delete', method: 'POST', body: input }]);
+    });
+
     it.each(['execute', 'prepare'] as const)('keeps required Delete approval at the retained controller (%s)', async method => {
         const target = await upsertServerProfile({ serverUrl: 'https://native-delete-approval.test' });
         await setServerProfileIdentityForUrl(target.serverUrl, 'srv_native_delete');

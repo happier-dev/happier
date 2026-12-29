@@ -51,7 +51,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { markServerRetentionPolicyChanged } from '@/sync/api/capabilities/serverRetentionPolicyClient';
 import { type HomeActionOutcome } from './homeActionOutcome';
-import { executeHomeGovernanceAction as executeHomeAction, queryHomeGovernanceAction as query, type HomeGovernanceQueryOutcome } from './homeGovernanceActionExecution';
+import { executeHomeGovernanceAction as executeHomeAction, queryHomeGovernanceAction as query, type HomeGovernanceQueryOutcome, type HomeOperatorActionId } from './homeGovernanceActionExecution';
 export type { HomeGovernanceQueryOutcome } from './homeGovernanceActionExecution';
 
 export { classifyHomeActionOutcome as classifyHomeGovernanceActionOutcome } from './homeActionOutcome';
@@ -450,7 +450,7 @@ export function searchHomeAccounts(params: Readonly<{
  */
 export async function mutateHomeGovernanceForValue<TValue>(params: Readonly<{
     scope: ServerAccountScope;
-    actionId: HomeGovernanceActionIdV1;
+    actionId: HomeOperatorActionId;
     input: unknown;
     parse: (value: unknown) => { success: true; data: TValue } | { success: false };
     /** The asking surface is the confirmation (a flow sheet whose primary names the effect). */

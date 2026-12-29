@@ -1,4 +1,4 @@
-import type { HomeComputeReadV1, TeamComputeMachinesListResultV1 } from '@happier-dev/protocol/home/governance';
+import type { HomeComputeConnectionInventoryV1, HomeComputeReadV1, TeamComputeMachinesListResultV1 } from '@happier-dev/protocol/home/governance';
 import type { HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 
 import { describeManagedCreationFailureCode } from '@/components/settings/machines/managed/managedCreationPresentation';
@@ -11,6 +11,9 @@ export type ComputeRead = Omit<HomeComputeReadV1, 'access' | 'plansDecide'>;
 type TeamMachine = TeamComputeMachinesListResultV1['items'][number];
 /** One computer on such a provider: a Home lists those that are on, a Team also the stopped ones and what each used. */
 export type ComputeMachine = Omit<TeamMachine, 'standardHoursThisMonth'> & Readonly<{ standardHoursThisMonth?: number; teamName?: string }>;
+/** What the last look at each provider found that Happier has no record of. */
+export type ComputeInventory = readonly HomeComputeConnectionInventoryV1[];
+export type ComputeLeftover = Readonly<{ providerId: string; nativeId: string; managedId: string }>;
 export type ComputeProviderRow = ComputeRead['providers'][number];
 type ProviderState = HomeComputeProviderV1['state'];
 
@@ -65,10 +68,37 @@ export function computeTotals(read: ComputeRead) {
 
 /** The last unsuccessful Start's reason in the operator's provider row. */
 export function computeStartRefusal(row: ComputeProviderRow): string | null {
-  switch (row.lastStart?.code) {
+  return row.lastStart?.code ? operatorReason(row.lastStart.code) : null;
+}
+
+/** A provider's reason as its operator reads it; null for one Happier has no words for. */
+function operatorReason(code: string): string | null {
+  switch (code) {
     case 'native_billing_required': return t('homeGovernance.compute.billUnpaid');
     case 'native_authorization_failed': return t('homeGovernance.compute.refusedKey');
-    default: return row.lastStart?.code ? describeManagedCreationFailureCode({ code: row.lastStart.code }) ?? null : null;
+    default: return describeManagedCreationFailureCode({ code }) ?? null;
+  }
+}
+
+/** What stands in the row of a recorded computer the provider hasn't confirmed, and why where that is known. */
+export function computeExistenceUnsure(machine: ComputeMachine, provider: string): string | null {
+  if (!machine.recovery) return null;
+  const { reason } = machine.recovery;
+  if (reason === 'provider_unavailable') return t('homeGovernance.compute.existenceUnanswered', { provider });
+  const why = operatorReason(reason);
+  return [t('homeGovernance.compute.existenceUnsure', { provider }), ...(why === null ? [] : [why])].join(' ');
+}
+
+/** Why a computer without a Happier record was not deleted; null leaves it to the owner's own words. */
+export function computeLeftoverRefusal(code: string | null, provider: string): string | null {
+  switch (code) {
+    case 'inventory_connection_unavailable': return t('homeGovernance.compute.leftoverNotConnected');
+    case 'inventory_resource_missing': return t('homeGovernance.compute.leftoverMissing');
+    case 'inventory_ownership_mismatch': return t('homeGovernance.compute.leftoverNotOurs', { provider });
+    case 'inventory_resource_recorded': return t('homeGovernance.compute.leftoverRecorded');
+    case 'provider_unavailable': return t('homeGovernance.compute.refusedUnavailable');
+    case 'permission_denied': return t('errors.permissionDenied');
+    default: return null;
   }
 }
 

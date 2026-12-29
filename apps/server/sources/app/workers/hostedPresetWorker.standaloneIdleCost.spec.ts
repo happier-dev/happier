@@ -13,10 +13,58 @@ import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { startHostedPresetWorker, type HostedPresetSandboxProvisioner } from './hostedPresetWorker';
 
 const homeId = `srv_${'d'.repeat(32)}`;
+const inventoryIntervalMs = 60 * 60_000;
 const retentionMs = 30 * 24 * 60 * 60 * 1_000;
 
 describe('hostedPresetWorker standalone all / no-Redis idle cost contract', () => {
-    it('performs 0 post-start idle DB reads, wakes immediately on local enqueue, and fires scheduled lifecycle recovery at its deadline', async () => {
+    it('backs off a due inventory wake when the Home identity database read fails', async () => {
+        const harness = await createLightSqliteHarness({ tempDirPrefix: 'hosted-preset-inventory-recovery-' });
+        const recoveryDelayMs = 5_000;
+        const databaseError = new Error('Home identity database unavailable');
+        const errors: unknown[] = [];
+        let unavailable = true;
+        let identityReads = 0;
+        let inventoryReads = 0;
+        const stopObserving = observeSqliteRequests({
+            before: ({ model, action }) => {
+                if (model === 'SimpleCache' && action === 'findUnique') {
+                    identityReads++;
+                    if (unavailable) throw databaseError;
+                }
+                if (model === 'HomeSettings' && action === 'findUnique') inventoryReads++;
+            },
+        });
+        vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'Date'] });
+        const worker = startHostedPresetWorker({
+            serverRole: 'all', redisEnabled: false, fallbackPollMs: recoveryDelayMs,
+            onError: error => { errors.push(error); },
+        });
+        try {
+            await worker.settled();
+            expect(errors).toEqual([databaseError]);
+            expect(identityReads).toBe(1);
+
+            await vi.advanceTimersByTimeAsync(1);
+            await worker.settled();
+            expect(identityReads).toBe(1);
+
+            unavailable = false;
+            await vi.advanceTimersByTimeAsync(recoveryDelayMs - 2);
+            expect(identityReads).toBe(1);
+            await vi.advanceTimersByTimeAsync(1);
+            await worker.settled();
+            expect(identityReads).toBe(2);
+            expect(inventoryReads).toBe(1);
+            expect(errors).toEqual([databaseError]);
+        } finally {
+            stopObserving();
+            await worker.stop();
+            vi.useRealTimers();
+            await harness.close();
+        }
+    }, 60_000);
+
+    it('reads only provider discovery each idle hour, wakes immediately on local enqueue, and honors the lifecycle deadline', async () => {
         const harness = await createLightSqliteHarness({
             tempDirPrefix: 'hosted-preset-standalone-idle-',
             initAuth: true,
@@ -99,7 +147,8 @@ describe('hostedPresetWorker standalone all / no-Redis idle cost contract', () =
             installationPublicKey: sandboxKeys.publicKey,
         }));
         const errors: unknown[] = [];
-        const dbReads: string[] = [];
+        const dbRequests: string[] = [];
+        const inventoryDiscovery = ['HomeSettings.findUnique', 'HomeGovernancePolicy.findUnique', 'TeamComputeProvider.findMany'];
 
         vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'Date'] });
         const worker = startHostedPresetWorker({
@@ -110,21 +159,21 @@ describe('hostedPresetWorker standalone all / no-Redis idle cost contract', () =
             onError: error => { errors.push(error); },
         });
         const stopObserving = observeSqliteRequests({
-            before: ({ model, action }) => {
-                if (action === 'findMany' || action === 'findFirst' || action === 'findUnique' || action === 'count') {
-                    dbReads.push(`${model}.${action}`);
-                }
-            },
+            before: ({ model, action }) => { dbRequests.push(`${model}.${action}`); },
         });
 
         try {
-            // 1. Settle startup recovery scan, then verify 0 post-start idle DB reads across 60s (12x fallbackPollMs).
+            // 1. A standalone worker needs no fallback polling. The first idle hour ends with discovery only.
             await worker.settled();
-            dbReads.length = 0;
+            dbRequests.length = 0;
 
-            await vi.advanceTimersByTimeAsync(60_000);
+            await vi.advanceTimersByTimeAsync(inventoryIntervalMs - 1);
             await worker.settled();
-            expect(dbReads).toEqual([]);
+            expect(dbRequests).toEqual([]);
+
+            await vi.advanceTimersByTimeAsync(1);
+            await worker.settled();
+            expect(dbRequests).toEqual(inventoryDiscovery);
             expect(errors).toEqual([]);
 
             // 2. Enqueue hosted work in-process; local wake must process it immediately without waiting for any timer.
@@ -144,7 +193,7 @@ describe('hostedPresetWorker standalone all / no-Redis idle cost contract', () =
 
             const enrolled = await db.machine.findFirstOrThrow({ where: { accountId: account.id } });
 
-            // 3. Report a deadline beyond the native timer range without introducing idle sweeps.
+            // 3. Keep the lifecycle deadline beyond the native timer range while inventory runs hourly.
             await db.machine.update({
                 where: { id: enrolled.id },
                 data: {
@@ -156,20 +205,22 @@ describe('hostedPresetWorker standalone all / no-Redis idle cost contract', () =
             });
             emitHostedPresetWake({ kind: 'machine', machineId: enrolled.id });
             await worker.settled();
-            dbReads.length = 0;
+            dbRequests.length = 0;
 
             await vi.advanceTimersByTimeAsync(2);
             await worker.settled();
-            expect(dbReads).toEqual([]);
+            expect(dbRequests).toEqual([]);
 
             await vi.advanceTimersByTimeAsync(retentionMs - 3);
             await worker.settled();
-            expect(dbReads).toEqual([]);
+            const elapsedInventoryChecks = Math.floor((retentionMs - 1) / inventoryIntervalMs);
+            expect(dbRequests).toEqual(Array.from({ length: elapsedInventoryChecks }, () => inventoryDiscovery).flat());
 
             // At the persisted deadline, the lifecycle sweep fires.
+            dbRequests.length = 0;
             await vi.advanceTimersByTimeAsync(1);
             await worker.settled();
-            expect(dbReads.filter(entry => entry === 'ManagedMachine.findMany').length).toBeGreaterThanOrEqual(1);
+            expect(dbRequests).toContain('ManagedMachine.findMany');
         } finally {
             stopObserving();
             await worker.stop();

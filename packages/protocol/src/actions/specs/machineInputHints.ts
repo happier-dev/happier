@@ -173,7 +173,12 @@ export const MANAGED_MACHINE_INPUT_FIELDS = {
     { path: 'failurePolicy', title: 'Workflow failure policy', widget: 'text', required: true }],
   'machines.managed.cancel': [home, managed, intentRevision],
   'machines.managed.power.set': effectFields(nativeEffectOptions.filter(option => option.value !== 'delete')),
-  'machines.managed.delete': [...effectFields(nativeEffectOptions.filter(option => option.value === 'delete')),
+  'machines.managed.delete': [
+    ...effectFields(nativeEffectOptions.filter(option => option.value === 'delete')).map(field =>
+      field.path === 'managedId' || field.path === 'when'
+        ? { ...field, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'providerInventory' } } } as const
+        : field),
+    { path: 'providerInventory', title: 'Provider computer with no Happier record', widget: 'json' },
     { path: 'reviewedDependencies', title: 'Dependencies reviewed', widget: 'boolean', required: true }],
   'machines.managed.rebuild': [home,
     { path: 'managedMachineId', title: 'Managed machine id', widget: 'text', required: true }, revision,

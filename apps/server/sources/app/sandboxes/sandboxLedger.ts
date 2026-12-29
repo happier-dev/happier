@@ -910,6 +910,10 @@ export type PruneExpiredTerminalHostedSandboxLeasesResult = Readonly<{
     nextCursor?: HostedSandboxLeasePruneCursor;
 }>;
 
+export const managedMachineExpectingProviderResource = {
+    archivedAt: null, allocation: { not: 'confirmed-absent' },
+} satisfies Prisma.ManagedMachineWhereInput;
+
 /**
  * Sweeps terminal (`settled` / `failed`) operational `HostedSandboxLease` rows
  * whose lease expiry and UTC daily-spend accounting day have both passed and
@@ -966,8 +970,7 @@ export async function pruneExpiredTerminalHostedSandboxLeases(params: Readonly<{
         const machines = await db.managedMachine.findMany({
             where: {
                 id: { in: [...chunk] },
-                archivedAt: null,
-                allocation: { not: 'confirmed-absent' },
+                ...managedMachineExpectingProviderResource,
             },
             select: { id: true },
         });

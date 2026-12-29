@@ -13,16 +13,28 @@ const text = defineProtocolString({ minLength: 1 });
 const sandboxIdentityFields = { sandboxID: text };
 const sandboxIdentitySchema = defineProtocolObject(sandboxIdentityFields, open);
 const identitySchema = defineProtocolObject({ ...sandboxIdentityFields, envdAccessToken: text.optional() }, open);
-const listedSchema = defineProtocolObject({ sandboxID: text,
-  metadata: defineProtocolObject({ 'happier-managed-id': text.optional() }, open).optional(),
-}, open);
+const inventoryMark = (scope: { homeId: string; connectionId: string }) => ({
+  'happier-home-id': scope.homeId, 'happier-compute-connection-id': scope.connectionId,
+});
+const metadata = defineProtocolObject({
+  'happier-managed-id': text.optional(), 'happier-home-id': text.optional(),
+  'happier-compute-connection-id': text.optional(),
+}, open).optional();
+const listedSchema = defineProtocolObject({ sandboxID: text, metadata }, open);
+function readInventoryItem(entry: ReturnType<typeof listedSchema.parse>, scope: { homeId: string; connectionId: string }) {
+  const { sandboxID, metadata } = entry;
+  const managedId = metadata?.['happier-managed-id'];
+  if (!managedId || metadata?.['happier-home-id'] !== scope.homeId
+      || metadata['happier-compute-connection-id'] !== scope.connectionId) return null;
+  return { nativeId: sandboxID, managedId };
+}
 const detailSchema = defineProtocolObject({ sandboxID: text,
   cpuCount: defineProtocolNumber({ integer: true, minimum: 0 }).optional(),
   memoryMB: defineProtocolNumber({ integer: true, minimum: 128 }).optional(),
   diskSizeMB: defineProtocolNumber({ integer: true, minimum: 0 }).optional(),
   state: defineProtocolUnion([defineProtocolLiteral('running'), defineProtocolLiteral('paused')]),
   endAt: text, envdAccessToken: text.optional(),
-  metadata: defineProtocolObject({ 'happier-managed-id': text.optional() }, open).optional(),
+  metadata,
 }, open);
 type Acquisition = ReturnType<typeof RECONCILIATION.result.parse>;
 type Destruction = ReturnType<typeof RECONCILIATION.destroyResult.parse>;
@@ -122,22 +134,30 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
     });
     requireSuccess(response);
   }
-  async function listManagedSandboxes(managedId: string) {
+  async function* listSandboxPages(tags: Record<string, string>) {
     let next: string | null = null;
-    const matches = new Set<string>();
+    const tokens = new Set<string>();
     do {
-      const query = new URLSearchParams({ metadata: new URLSearchParams({ 'happier-managed-id': managedId }).toString(), state: 'running,paused' });
+      const query = new URLSearchParams({ metadata: new URLSearchParams(tags).toString(), state: 'running,paused' });
       if (next) query.set('nextToken', next);
       const response = await http('/v2/sandboxes?' + query);
       const value = await json(response);
       if (!Array.isArray(value)) throw invalid();
-      for (const entry of value) {
+      yield value.map(entry => {
         const decoded = listedSchema.safeParse(entry);
         if (!decoded.success) throw invalid();
-        if (decoded.data.metadata?.['happier-managed-id'] === managedId) matches.add(decoded.data.sandboxID);
-      }
+        return decoded.data;
+      });
       next = response.headers.get('x-next-token');
+      if (next && tokens.has(next)) throw invalid();
+      if (next) tokens.add(next);
     } while (next);
+  }
+  async function listManagedSandboxes(managedId: string) {
+    const matches = new Set<string>();
+    for await (const page of listSandboxPages({ 'happier-managed-id': managedId })) {
+      for (const entry of page) if (entry.metadata?.['happier-managed-id'] === managedId) matches.add(entry.sandboxID);
+    }
     return matches;
   }
   const timeoutForDeadline = (deadlineAt?: number) => deadlineAt === undefined ? RUN_SECONDS
@@ -306,7 +326,8 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
       } catch (error) { signal.throwIfAborted(); return projectE2bNativeFailure(error, () => ({ available: false, code: safeCode(error), status: 'E2B unavailable' })); }
     },
     /** `templateId` is the template that has the launch's size. */
-    async acquire(choices: E2bLaunch, managedId: string, templateId = choices.templateId, deadlineAt?: number): Promise<Acquisition> {
+    async acquire(choices: E2bLaunch, managedId: string, templateId = choices.templateId, deadlineAt?: number,
+        homeCompute?: Readonly<{ homeId: string; connectionId: string }>): Promise<Acquisition> {
       // Vendor Idempotency-Key: lowercase letters/digits/hyphens, 1–255.
       if (!/^[a-z0-9-]{1,255}$/u.test(managedId)) return { kind: 'rejected', code: 'invalid_request' };
       const launch = launchWithDeadline(choices, deadlineAt);
@@ -319,7 +340,7 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
                 autoPause: pauseAtTimeout,
                 ...(pauseAtTimeout ? { autoPauseMemory: true } : {}),
                 autoResume: { enabled: false },
-                metadata: { 'happier-managed-id': managedId },
+                metadata: { 'happier-managed-id': managedId, ...(homeCompute ? inventoryMark(homeCompute) : {}) },
             }, { 'idempotency-key': managedId });
         const credentialRefusal = readMachineProvisionerCredentialRefusal(response.status);
         if (credentialRefusal) return { kind: 'rejected', code: credentialRefusal };
@@ -333,6 +354,30 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
       } catch (error) { return projectE2bNativeFailure(error, () => safeCode(error) === 'credential_unavailable' ? { kind: 'rejected', code: 'credential_unavailable' } : pending(operation)); }
     },
     recover, inspect, exec, power, renew, destroy,
+    inventory: {
+      async inspect(scope: Readonly<{ homeId: string; connectionId: string }>, item: Readonly<{ nativeId: string; managedId: string }>) {
+        if (!/^[a-zA-Z0-9-]+$/u.test(item.nativeId)) return { kind: 'mismatch' as const };
+        const path = '/sandboxes/' + encodeURIComponent(item.nativeId);
+        const response = await http(path);
+        if (response.status === 404) return { kind: 'missing' as const };
+        const current = readInventoryItem(listedSchema.parse(await json(response)), scope);
+        if (current?.nativeId !== item.nativeId || current.managedId !== item.managedId) {
+          return { kind: 'mismatch' as const };
+        }
+        return { kind: 'matched' as const, async remove() {
+          const deleted = await http(path, 'DELETE');
+          if (deleted.status !== 404) requireSuccess(deleted);
+        } };
+      },
+      async *pages(scope: Readonly<{ homeId: string; connectionId: string }>) {
+        for await (const page of listSandboxPages(inventoryMark(scope))) {
+          yield page.flatMap(entry => {
+            const item = readInventoryItem(entry, scope);
+            return item ? [item] : [];
+          });
+        }
+      },
+    },
     async bootstrap(_resource: E2bResource): Promise<MachineProvisionerBootstrapCarrierV1> {
       return { kind: 'native', transport: { contributionRef: CONTRIBUTION, schemaVersion: 1 }, daemonStartup: 'native-process' };
     },

@@ -6,7 +6,7 @@ export const MANAGED_AGENT_START_PHASE_V1 = 'machines.managed.agentStart';
 /** Bound Setup continues the exact admitted acquisition or its explicit Retry. */
 export const MANAGED_BOUND_SETUP_REPORT_ACTION_IDS_V1 = ['machines.managed.acquire', 'machines.managed.bootstrap.retry'] as const;
 import { RPC_METHODS } from '../../rpc/methods.js';
-import { readRecord } from '../../inputs/inputRecords.js';
+import { hasOwn, readRecord } from '../../inputs/inputRecords.js';
 import type { ExternalActionExecutionAuthorizationV1, ReviewedActionChildHttpProofV1 } from '../../actions/externalActionApi.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../../bots/templates/botTemplateActionIdsV1.js';
 import { isSessionActionChildCreationRootV1 } from '../../sessions/creation/sessionCreationActionIdsV1.js';
@@ -240,10 +240,16 @@ export function managedAccountNativeReadEffectActionIdV1(rootActionId: string, r
     ? rootActionId : effectActionId;
 }
 
+/** Inventory Delete addresses a provider observation instead of a retained Machine. */
+export function hasManagedInventoryDeleteTargetV1(input: unknown): boolean {
+  return hasOwn(readRecord(input), 'providerInventory');
+}
+
 /** Deferred controls keep the same executor: its reconciler owns the idle wait. Home owns admission. */
-export function isManagedRetainedControlInvocation(actionId: string, _input: unknown): actionId is
+export function isManagedRetainedControlInvocation(actionId: string, input: unknown): actionId is
   'machines.managed.inspect' | typeof MANAGED_EXEC_ACTION_ID_V1 | typeof MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 | 'machines.managed.power.set' | 'machines.managed.delete' | 'machines.managed.resize'
   | 'machines.managed.rebuild' | typeof MANAGED_RETENTION_UPDATE_ACTION_ID_V1 | typeof MANAGED_CREATION_MUTATION_ACTION_IDS_V1[number] {
+  if (actionId === MANAGED_DELETE_ACTION_ID_V1 && hasManagedInventoryDeleteTargetV1(input)) return false;
   return actionId === 'machines.managed.inspect' || actionId === MANAGED_EXEC_ACTION_ID_V1 || actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1
     || isManagedCreationMutationActionIdV1(actionId) || actionId === MANAGED_RETENTION_UPDATE_ACTION_ID_V1
     || actionId === 'machines.managed.resize' || actionId === 'machines.managed.rebuild'

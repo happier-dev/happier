@@ -1,4 +1,6 @@
 import { isPreparedHostedDeploymentActionV1 } from '../deployments/deploymentDeployIntentV1.js';
+import { MANAGED_DELETE_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
+import { isManagedInventoryDeleteInputV1 } from '../machines/managed/actionsV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { DECISION_ACTION_IDS } from './actionIds.js';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from './actionIdsReviewHumanV1.js';
@@ -60,6 +62,7 @@ type InputClause = (spec: Pick<ActionSpec, 'id' | 'requiredAuthority'>, input: u
  * have no input read its keys, so a clause added here is both enforced and said ("some uses must be done in Happier").
  */
 const PRESENT_USER_INPUT_CLAUSES: Readonly<Record<string, InputClause>> = {
+  [MANAGED_DELETE_ACTION_ID_V1]: (_spec, input) => isManagedInventoryDeleteInputV1(input),
   [DEPLOYMENT_DEPLOY_ACTION_ID_V1]: (spec, input) => isPreparedHostedDeploymentActionV1(spec.id, input),
   [DEPLOYMENT_ROLLBACK_ACTION_ID_V1]: (spec, input) => isPreparedHostedDeploymentActionV1(spec.id, input),
   'projects.prepare': (spec, input) => isProjectSetupTrustRequestV1(spec.id, input),
