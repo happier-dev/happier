@@ -32,7 +32,7 @@ import type {
 import { t } from '@/text';
 
 import {
-  buildMarkdownFormattingCommands,
+  useMarkdownFormattingCommands,
   MARKDOWN_IDLE_SELECTION_STATE,
 } from './markdownFormattingCommands';
 
@@ -52,7 +52,7 @@ export type MarkdownSelectionBubbleProps = Readonly<{
 /**
  * The formatting bubble over a text selection in a document editor (polish lab §4): the block type
  * (Text, headings, lists, quote, code block) as a menu, then the marks and a link. It reads the same
- * command list as the toolbar (`buildMarkdownFormattingCommands`) and drives the editor only through the
+ * command list as the toolbar (`useMarkdownFormattingCommands`) and drives the editor only through the
  * controller, so it is identical wherever the surface reports a selection.
  */
 export const MarkdownSelectionBubble = React.memo(
@@ -116,7 +116,7 @@ function MarkdownSelectionBubbleBody(
     () => controller.subscribeSelection(setSelection),
     [controller],
   );
-  const commands = React.useMemo(() => buildMarkdownFormattingCommands(), []);
+  const commands = useMarkdownFormattingCommands();
   const marks = React.useMemo(
     () => commands.filter((entry) => entry.group === 'mark'),
     [commands],

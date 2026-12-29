@@ -55,6 +55,13 @@ export type MarkdownEditMode = 'raw' | 'rich';
  *   text commands, and rejects if the engine cannot confirm them. Always await
  *   it before persisting; native round-trips the WebView (R5).
  */
+type CodeEditorFindHandle = import('@/components/ui/code/editor/codeEditorTypes').CodeEditorFindHandle;
+
+export type MarkdownFindMatch = Readonly<{ current: number; total: number }>;
+export type MarkdownEditorFindHandle = CodeEditorFindHandle & Readonly<{
+    seedMatch: (...args: [...Parameters<CodeEditorFindHandle['set']>, match?: MarkdownFindMatch]) => void;
+}>;
+
 export type MarkdownEditorHandle = Readonly<{
     replaceDocumentIfCurrent?: (
         edit: import('@/components/ui/code/editor/editorDocumentReplacement').EditorDocumentReplacement,
@@ -63,7 +70,7 @@ export type MarkdownEditorHandle = Readonly<{
     /** Shared text commands coexist with rich-formatting commands on the combined surface ref. */
     runTextCommand?: (command: import('@/components/ui/code/editor/codeEditorTypes').CodeEditorCommand, beforeApply?: () => void) => void;
     subscribeHistory?: import('@/components/ui/code/editor/codeEditorTypes').TextEditorHandle['subscribeHistory'];
-    find?: import('@/components/ui/code/editor/codeEditorTypes').CodeEditorFindHandle;
+    find?: MarkdownEditorFindHandle;
     getValue: () => string;
     flushPendingChange: () => Promise<void>;
     focus?: () => void;

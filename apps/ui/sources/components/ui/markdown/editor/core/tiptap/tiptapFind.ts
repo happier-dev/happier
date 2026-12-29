@@ -2,7 +2,8 @@ import type { Editor } from '@tiptap/core';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { matchFindText } from '@happier-dev/plugin-ui/presentation';
-import type { CodeEditorFindHandle, CodeEditorFindSnapshot } from '@/components/ui/code/editor/codeEditorTypes';
+import type { MarkdownEditorFindHandle, MarkdownFindMatch } from '../../markdownEditorTypes';
+import type { CodeEditorFindSnapshot } from '@/components/ui/code/editor/codeEditorTypes';
 
 /** One rich-text matcher/decorator, shared by the web editor and the native WebView runtime. */
 export function createTiptapFind(editor: Editor) {
@@ -26,12 +27,12 @@ export function createTiptapFind(editor: Editor) {
             (node.nodeType === 1 ? node as Element : node.parentElement)?.scrollIntoView?.({ block: 'nearest' });
         }
     };
-    const refresh = (reveal: boolean) => {
+    const refresh = (reveal: boolean, match?: MarkdownFindMatch) => {
         if (editor.isDestroyed) return;
         const positions: number[] = [];
         let text = '';
         editor.state.doc.descendants((node, position) => {
-            if (node.isTextblock && text.length > 0) { text += '\n'; positions.push(position); }
+            if ((node.isTextblock && text.length > 0) || node.type.name === 'hardBreak') { text += '\n'; positions.push(position); }
             if (node.isText && node.text) {
                 text += node.text;
                 for (let i = 0; i < node.text.length; i++) positions.push(position + i);
@@ -40,6 +41,7 @@ export function createTiptapFind(editor: Editor) {
         const result = matchFindText(text, snapshot.query, snapshot.options);
         ranges = 'ranges' in result ? result.ranges.map(([from, to]) => ({ from: positions[from] ?? editor.state.doc.content.size,
             to: to > from ? (positions[to - 1] ?? editor.state.doc.content.size - 1) + 1 : positions[from] ?? editor.state.doc.content.size })) : [];
+        if (match?.total === ranges.length) current = match.current - 1;
         current = Math.min(current, Math.max(0, ranges.length - 1));
         snapshot = { ...snapshot, status: !snapshot.query ? { kind: 'idle' } : 'invalidPattern' in result ? { kind: 'invalidPattern' }
             : { kind: 'results', current: ranges.length ? current + 1 : null, total: ranges.length, coverage: 'complete' } };
@@ -49,11 +51,18 @@ export function createTiptapFind(editor: Editor) {
     editor.registerPlugin(new Plugin({ key, props: { decorations: () => decorations } }));
     const update = () => { if (opened) refresh(false); };
     editor.on('update', update);
-    const find: CodeEditorFindHandle = {
+    const seedMatch: MarkdownEditorFindHandle['seedMatch'] = (query, options, match) => {
+        opened = true;
+        current = 0;
+        snapshot = { ...snapshot, query, options };
+        refresh(true, match);
+    };
+    const find: MarkdownEditorFindHandle = {
         presentation: 'shared',
         open: () => { opened = true; refresh(false); },
-        seed: (query, options) => { opened = true; current = 0; snapshot = { ...snapshot, query, options }; refresh(true); },
-        set: (query, options) => { opened = true; current = 0; snapshot = { ...snapshot, query, options }; refresh(true); },
+        seed: (query, options) => seedMatch(query, options),
+        seedMatch,
+        set: (query, options) => seedMatch(query, options),
         step: direction => {
             if (!opened || !ranges.length) return;
             current = (current + direction + ranges.length) % ranges.length;

@@ -25,7 +25,7 @@ export type FrontMatterSplit = Readonly<{
  *
  * Anchored to the document start so frontmatter is only recognized at the top.
  */
-const FRONT_MATTER_PATTERN = /^(---\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$))/;
+const FRONT_MATTER_PATTERN = /^(---\r?\n(?:[^\n]*\n)*?(?:---|\.\.\.)[ \t]*(?:\r?\n|$))/;
 
 /**
  * Splits a leading YAML frontmatter block off the document body.

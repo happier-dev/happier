@@ -10,7 +10,7 @@ import type {
     MarkdownEditorController,
     MarkdownSelectionState,
 } from '@/components/ui/markdown/editor/markdownEditorTypes';
-import { buildMarkdownFormattingCommands, MARKDOWN_IDLE_SELECTION_STATE, type MarkdownFormattingCommand } from './markdownFormattingCommands';
+import { useMarkdownFormattingCommands, MARKDOWN_IDLE_SELECTION_STATE, type MarkdownFormattingCommand } from './markdownFormattingCommands';
 
 /**
  * Phase-1 formatting toolbar for the rich markdown editor (Lane C / C2).
@@ -60,7 +60,7 @@ function MarkdownEditorToolbarInner(props: MarkdownEditorToolbarProps): React.Re
         };
     }, [controller]);
 
-    const chipSpecs = React.useMemo(() => buildMarkdownFormattingCommands(), []);
+    const chipSpecs = useMarkdownFormattingCommands();
 
     const runCommand = React.useCallback(
         (command: MarkdownEditorCommand) => {

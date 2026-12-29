@@ -1,7 +1,9 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
+import { matchFindText, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
+
+import { projectMarkdownFindText } from '@/components/markdown/rendering/markdownFindProjection';
 
 import type { CodeEditorDocumentChange, EditorDocumentHistory, TextEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
 import { usePublishCodeEditorHandle } from '@/components/ui/code/editor/usePublishCodeEditorHandle';
@@ -200,7 +202,38 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
                 } : effect;
             },
             focus: () => instance.focus?.(),
-            find: instance.find,
+            find: instance.find && {
+                ...instance.find,
+                seed: (query, options, target) => {
+                    const find = instance.find!;
+                    const frontmatter = frontmatterRef.current;
+                    const firstBodyLine = frontmatter ? frontmatter.split('\n').length : 1;
+                    if (!target || target.line < firstBodyLine) {
+                        find.seed(query, options);
+                        return;
+                    }
+
+                    const markdown = instance.getValue();
+                    let lineStart = 0;
+                    for (let line = firstBodyLine; line < target.line; line += 1) {
+                        const newline = markdown.indexOf('\n', lineStart);
+                        lineStart = newline === -1 ? markdown.length : newline + 1;
+                    }
+                    const sourceStart = lineStart + (target.column ?? 1) - 1;
+                    const display = projectMarkdownFindText(markdown);
+                    const result = matchFindText(display.text, query, options);
+                    if ('ranges' in result) {
+                        const current = result.ranges.findIndex(([from, to]) => (
+                            (display.sourceEnds[Math.max(from, to - 1)] ?? -1) > sourceStart
+                        )) + 1;
+                        if (current > 0) {
+                            find.seedMatch(query, options, { current, total: result.ranges.length });
+                            return;
+                        }
+                    }
+                    find.seed(query, options);
+                },
+            },
             runCommand: command => {
                 if (typeof command === 'object' && 'replaceDocument' in command) {
                     const next = extractFrontMatter(command.replaceDocument);
