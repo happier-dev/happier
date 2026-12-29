@@ -37,7 +37,7 @@ export function resolveMcpToolDecisionV1(input: Readonly<{ policy: McpServerTool
   }
   const requested = override ?? (defaultSetting === 'allow_all' || defaultSetting === 'allow_read_only' && effectClass === 'read' ? 'allow' : 'ask');
   const approval = input.permissionMode === 'yolo' ? 'allow'
-    : input.permissionMode === 'read-only' || input.permissionMode === 'plan' ? effectClass === 'read' ? 'allow' : 'deny'
+    : input.permissionMode === 'read-only' || input.permissionMode === 'plan' ? effectClass === 'read' ? requested : 'deny'
       : requested;
   return { exposed: true, approval, effectClass, source: approval === requested ? source : 'permission_mode' };
 }
