@@ -12,6 +12,7 @@ import { createThemeActionHarness, themeActionDocument } from '@/dev/testkit/har
 import { createThemeActionExecute } from '@/sync/ops/actions/themeActionDeps';
 import { requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { readThemeActionCardPresentation } from '@/components/sessions/transcript/references/transcriptThemeAction';
+import { themeSurfaceLabel } from '@/theme/css/themeSurfaceLabels';
 import { prepareThemeProfileCss } from '@/theme/css/prepareThemeCss';
 import { projectThemeMiniature } from '@/theme/profiles/themeProfilePresentation';
 import { useThemeActionResultModel } from './useThemeActionResultModel';
@@ -83,10 +84,10 @@ describe('theme proposal card controller', () => {
         const messages = [];
         for (const name of ['A', 'B', 'C']) {
             const parsed = parseThemeProfileDocument({ ...themeActionDocument(name).raw,
-                css: `.dark [data-surface="composer"] { height: ${name === 'A' ? 12 : 28}px; } .dark [data-surface="session-row"] { padding: 8px; } .dark [data-surface="user-bubble"] { display: none; } [data-surface="composer"]::before { content: "${name}"; }` });
+                css: `.dark [data-surface="composer"] { height: ${name === 'A' ? 12 : 28}px; } [data-surface="session-row"] { padding: 8px; } [data-surface="user-bubble"] { display: none; } .dark [data-surface="composer"] { display: none; } .dark [data-surface="user-bubble"][data-part="text"] { display: none; } [data-surface="composer"]::before { content: "${name}"; }` });
             if (!parsed.ok) throw new Error('Invalid CSS proposal');
             const input = ThemeActionInputSchemas[THEME_ACTION_IDS.tryOn].parse({ document: parsed.document,
-                mode: 'dark', origin: { kind: 'agent' }, group: 'options' });
+                mode: name === 'C' ? 'light' : 'dark', origin: { kind: 'agent' }, group: 'options' });
             const output = await execute(THEME_ACTION_IDS.tryOn, input);
             messages.push(createToolCallMessageFixture({ id: name, tool: makeToolCall({ id: name, name: 'mcp__happier__action_execute',
                 state: 'completed', input: { actionId: THEME_ACTION_IDS.tryOn, input }, result: { ok: true, result: output } }) }));
@@ -118,7 +119,7 @@ describe('theme proposal card controller', () => {
         });
         let hook = await mount();
         expect(vi.mocked(parse).mock.calls.length, 'the card consumes the preview owner table without parsing CSS').toBe(parsesBeforeCard);
-        expect(hook.getCurrent()?.options?.map(option => option.miniature.mode)).toEqual(['dark', 'dark', 'dark']);
+        expect(hook.getCurrent()?.options?.map(option => option.miniature.mode)).toEqual(['dark', 'dark', 'light']);
         expect(state.owner.readGlobalPresentation()).toBeNull();
         expect(hook.getCurrent()?.reshapes).toContain('session list');
         expect(hook.getCurrent()?.hides).toContain('user messages');
@@ -141,11 +142,14 @@ describe('theme proposal card controller', () => {
             state.owner.begin({ document: themeActionDocument(`Other-${index}`), mode: 'dark', origin: { kind: 'agent' } });
         });
         expect(renders, 'a replaced card ignores other previews').toBe(0);
-        for (const key of ['A', 'B', 'A']) {
+        for (const key of ['A', 'C', 'B', 'A']) {
             await act(async () => hook.getCurrent()!.onTryOption(key));
             await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ theme: { name: key }, currentOptionKey: key, busy: null }));
-            expect(hook.getCurrent()?.theme.miniature.mode).toBe('dark');
-            expect(hook.getCurrent()?.theme.surfaceStyles?.composer?.root?.base.height).toBe(key === 'A' ? 12 : 28);
+            const mode = key === 'C' ? 'light' : 'dark';
+            expect(hook.getCurrent()?.theme.miniature.mode).toBe(mode);
+            expect(hook.getCurrent()?.hides?.includes(themeSurfaceLabel('composer'))).toBe(mode === 'dark');
+            expect(hook.getCurrent()?.hides?.filter(label => label === themeSurfaceLabel('user-bubble'))).toHaveLength(1);
+            expect(hook.getCurrent()?.theme.surfaceStyles?.composer?.root?.base.height).toBe(key === 'C' ? undefined : key === 'A' ? 12 : 28);
             expect(hook.getCurrent()?.webOnlyRules, 'switching proposals does not disclose the previous proposal rules').toBeUndefined();
             expect(hook.getCurrent()?.onRevealWebOnly).toBeTypeOf('function');
             await act(async () => hook.getCurrent()!.onRevealWebOnly!());

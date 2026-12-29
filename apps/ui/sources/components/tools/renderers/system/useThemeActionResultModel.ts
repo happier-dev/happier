@@ -200,7 +200,11 @@ export function useThemeActionResultModel(input: ThemeActionCardPresentation, fa
             ? outcome.previous === 'preview' ? { kind: 'reverted' } : { kind: 'undone', restoredName: null }
             : { kind: outcome.kind === 'kept' ? 'kept' : 'applied' });
     const coverage = outcome.kind === 'preview' ? outcome.output.coverage : null;
-    return { theme: { name: display.name, mode: selected?.input.mode ?? display.mode,
+    const mode = selected?.input.mode ?? display.mode;
+    const hiddenSurfaces = coverage === null ? undefined : new Set(coverage.hides
+        .filter(hidden => hidden.mode === mode || hidden.mode === 'both')
+        .map(hidden => hidden.address.surface));
+    return { theme: { name: display.name, mode,
         miniature: previewEntry?.miniature ?? display.miniature,
         surfaceStyles,
         created: facts.created }, phase, busy, here: facts.here,
@@ -209,7 +213,7 @@ export function useThemeActionResultModel(input: ThemeActionCardPresentation, fa
         webOnlyRules: coverage ? webOnlyRules : undefined,
         onRevealWebOnly: coverage && coverage.webOnly > 0 ? onRevealWebOnly : undefined,
         reshapes: coverage?.affectedSurfaces.map(address => themeSurfaceLabel(address.surface)),
-        hides: coverage?.hides.map(hidden => themeSurfaceLabel(hidden.address.surface)),
+        hides: hiddenSurfaces && Array.from(hiddenSurfaces, themeSurfaceLabel),
         onTryOption, onKeep, onUndo, onRedo, onRetry,
         onEdit: facts.onEdit && editTarget ? () => facts.onEdit!(editTarget) : undefined,
         onUseOtherDevices: facts.onUseOtherDevices && deviceTarget ? () => facts.onUseOtherDevices!(deviceTarget) : undefined,
