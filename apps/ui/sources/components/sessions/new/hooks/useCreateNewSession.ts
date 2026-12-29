@@ -3079,7 +3079,7 @@ export function useCreateNewSession(params: Readonly<{
                             const missingProgram = profileRefusal.reason === 'profile_program_path_missing' ? {
                                 envKey: resolveAgentCliOverrideEnvKey(current.runtimeCarrierAgentId ?? staticAgentId ?? current.agentType),
                                 details: { label: t('approvals.technicalDetails'), testID: 'new-session-start-failure-details',
-                                    onPress: () => showActionFailureDetails({ code, failureCause: launchFailureCause,
+                                    onPress: () => showActionFailureDetails({ code, failureCause: launchFailureCause?.actionCause,
                                         context: { ...spawnFailureContext, reason: profileRefusal.reason, requestId } }) },
                             } : undefined;
                             const message = missingProgram

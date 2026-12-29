@@ -842,7 +842,7 @@ function TranscriptEventRowContent(props: TranscriptEventRowProps & Readonly<{ c
                         {messageSpans?.some((span) => span.url) ? (
                             <MarkdownSpansView spans={messageSpans} findRanges={props.findSourceRanges}
                                 linkStyle={{ color: theme.colors.text.link }} onLinkPress={(url) => {
-                                    void requestOpenExternalUrl(url, { serverId: props.serverId });
+                                    void requestOpenExternalUrl(url, { serverId: props.serverId ?? undefined });
                                     return true;
                                 }} />
                         ) : props.findSourceRanges?.length ? <FindHighlightedText text={text} ranges={props.findSourceRanges} selectable /> : text}
