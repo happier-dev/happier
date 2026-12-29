@@ -1,3 +1,4 @@
+import { allResultsTranslations } from '../allResultsTranslations';
 import { cameBackTranslations } from '../cameBackTranslations';
 import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
 // Locale-owned feature copy; each domain retains its own initialization scope.
@@ -19314,6 +19315,7 @@ const ja: typeof en = {
         updateCount: ({ count }) => (count === 1 ? '1 件の更新' : `${count} 件の更新`),
         notFromYou: 'あなたからのメッセージではありません',
     },
+    allResults: allResultsTranslations.ja,
     cameBack: cameBackTranslations.ja,
     workerFollow: {
         manager: 'あなたのワーカー',

@@ -127,6 +127,24 @@ describe('Returned results from the Artifact browser inventory', () => {
         } finally { release.resolve(); await hook.unmount(); }
     });
 
+    it('resumes an Overview from its current inventory without fetching another page', async () => {
+        const serverId = storage.getState().settingsScope!.serverId;
+        const scope = { kind: 'session', serverId, sessionId } as const;
+        fixture.inventory = [document(10, { returned: returnedToSession })];
+        const hook = await renderHook(({ enabled }: { enabled: boolean }) => useReturnedResults(scope, { enabled, reuseCurrent: true }),
+            { initialProps: { enabled: true } });
+        try {
+            await fixture.settleInventory();
+            expect(fixture.pages).toHaveLength(1);
+            expect(hook.getCurrent().rows[0]?.key).toBe(artifactId(10));
+            await hook.rerender({ enabled: false });
+            expect(hook.getCurrent().rows[0]?.key).toBe(artifactId(10));
+            await hook.rerender({ enabled: true });
+            await act(async () => { await fixture.settleInventory(); });
+            expect(fixture.pages).toHaveLength(1);
+        } finally { await hook.unmount(); }
+    });
+
     it('keeps the rows and their array across unrelated updates while replacing the changed result', async () => {
         const serverId = storage.getState().settingsScope!.serverId;
         fixture.inventory = [document(10, { projectKey, returned: returnedToSession }),

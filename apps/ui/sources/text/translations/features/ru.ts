@@ -1,3 +1,4 @@
+import { allResultsTranslations } from '../allResultsTranslations';
 import { cameBackTranslations } from '../cameBackTranslations';
 import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
 // Locale-owned feature copy; each domain retains its own initialization scope.
@@ -19411,6 +19412,7 @@ const ru: typeof en = {
         updateCount: ({ count }) => `${count} ${(count % 10 === 1 && count % 100 !== 11) ? 'обновление' : (count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14)) ? 'обновления' : 'обновлений'}`,
         notFromYou: 'это не ваше сообщение',
     },
+    allResults: allResultsTranslations.ru,
     cameBack: cameBackTranslations.ru,
     workerFollow: {
         manager: 'Ваш исполнитель',

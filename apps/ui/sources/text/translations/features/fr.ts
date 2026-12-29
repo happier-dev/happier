@@ -1,3 +1,4 @@
+import { allResultsTranslations } from '../allResultsTranslations';
 import { cameBackTranslations } from '../cameBackTranslations';
 import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
 // Locale-owned feature copy; each domain retains its own initialization scope.
@@ -19406,6 +19407,7 @@ const fr: typeof en = {
         updateCount: ({ count }) => (count === 1 ? '1 mise à jour' : `${count} mises à jour`),
         notFromYou: 'pas un message de ta part',
     },
+    allResults: allResultsTranslations.fr,
     cameBack: cameBackTranslations.fr,
     workerFollow: {
         manager: 'Ton worker',

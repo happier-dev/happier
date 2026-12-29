@@ -2,6 +2,7 @@ import type { WorkerDeliverableReferenceV1 } from '@happier-dev/protocol/session
 import { ARTIFACT_HTML_BUNDLE_MIME_V1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 
 import type { IconName } from '@/components/ui/icons/Icon';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { t } from '@/text';
 
 export type ReturnedResultPresentation = Readonly<{
@@ -95,4 +96,15 @@ export function presentReturnedResult(reference: WorkerDeliverableReferenceV1): 
                 title: reference.outcome === 'passed' ? t('workflows.triggers.checks.passed', { workflow: reference.name }) : reference.name,
                 fact: reference.outcome === 'passed' ? null : t(`workflows.runState.${reference.outcome}`), open: null, problem: null };
     }
+}
+
+/** A kept result named as the worker's report names it, so every place gives it the same words and mark. */
+export function readReturnedArtifactReference(artifact: DecryptedArtifact): WorkerDeliverableReferenceV1 {
+    const mime = artifact.header?.mime;
+    return {
+        kind: 'artifact', artifactId: artifact.id,
+        ...(artifact.title ? { title: artifact.title } : {}),
+        ...(typeof mime === 'string' ? { mime } : {}),
+        ...(artifact.provenance?.source?.path ? { sourcePath: artifact.provenance.source.path } : {}),
+    };
 }

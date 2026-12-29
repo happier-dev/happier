@@ -1,3 +1,4 @@
+import { allResultsTranslations } from '../allResultsTranslations';
 import { cameBackTranslations } from '../cameBackTranslations';
 import { workflowRunHistoryRetention } from '../workflowRunHistoryRetention';
 // Locale-owned feature copy; each domain retains its own initialization scope.
@@ -19275,6 +19276,7 @@ const zhHant: typeof en = {
         updateCount: ({ count }) => (count === 1 ? '1 則更新' : `${count} 則更新`),
         notFromYou: '不是你傳送的訊息',
     },
+    allResults: allResultsTranslations['zh-Hant'],
     cameBack: cameBackTranslations['zh-Hant'],
     workerFollow: {
         manager: '你的工作階段',

@@ -39,7 +39,10 @@ function readReturned(header: Readonly<Record<string, unknown>>) {
 }
 
 /** A view of the current Account's admitted browser inventory. Disabled views still read held store rows. */
-export function useReturnedResults(scope: ReturnedResultsScope, { enabled }: Readonly<{ enabled: boolean }>): Readonly<{
+export function useReturnedResults(scope: ReturnedResultsScope, { enabled, reuseCurrent }: Readonly<{
+    enabled: boolean;
+    reuseCurrent?: true;
+}>): Readonly<{
     rows: readonly ReturnedResultRow[];
     loaded: boolean;
     failed: boolean;
@@ -55,7 +58,7 @@ export function useReturnedResults(scope: ReturnedResultsScope, { enabled }: Rea
     const artifacts = useArtifacts(inventoryServerId === null ? 'none' : 'browserListed');
     const inventoryLoaded = useArtifactsLoaded('browserListed');
     const admitted = enabled && inventoryServerId !== null;
-    const inventory = useArtifactInventoryRead(admitted, admitted ? 'browserListed' : NO_ARTIFACT_KINDS, INVENTORY_OPTIONS);
+    const inventory = useArtifactInventoryRead(admitted && !reuseCurrent, admitted ? 'browserListed' : NO_ARTIFACT_KINDS, INVENTORY_OPTIONS);
 
     const previousRows = React.useRef(NO_ROWS);
     const rows = React.useMemo(() => {

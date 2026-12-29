@@ -1,3 +1,4 @@
+import { allResultsTranslations } from './allResultsTranslations';
 import { cameBackTranslations } from './cameBackTranslations';
 
 
@@ -52,6 +53,7 @@ export const en = {
         updateCount: ({ count }: { count: number }) => (count === 1 ? '1 update' : `${count} updates`),
         notFromYou: 'not a message from you',
     },
+    allResults: allResultsTranslations.en,
     cameBack: cameBackTranslations.en,
     workerFollow: {
         manager: 'Your worker',

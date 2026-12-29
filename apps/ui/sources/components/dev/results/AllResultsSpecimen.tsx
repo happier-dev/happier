@@ -1,0 +1,38 @@
+import * as React from 'react';
+
+import { AllResults } from '@/components/results/AllResultsScreen';
+import type { ReturnedResultRow } from '@/components/results/useReturnedResults';
+import { t } from '@/text';
+
+/** Dev-only: the real All results table over fixtures. */
+export const ALL_RESULTS_SPECIMEN_STATES = ['rows', 'empty', 'loading', 'failed', 'stale', 'partial', 'otherHome'] as const;
+export type AllResultsSpecimenState = typeof ALL_RESULTS_SPECIMEN_STATES[number];
+
+const HOUR = 3_600_000;
+const NOW = Date.now();
+
+function row(id: string, title: string | null, mime: string, path: string, bodyVersion: number, ageMs: number): ReturnedResultRow {
+    const at = NOW - ageMs;
+    return {
+        key: id, serverId: 'specimen', returnedVersion: 1, latestVersion: bodyVersion,
+        returned: { v: 1, at, by: { kind: 'session', id: 'specimen-s1' } },
+        artifact: {
+            id, title, header: { title, mime }, rawHeader: { title, mime }, body: null, headerVersion: 1, bodyVersion, seq: 1,
+            createdAt: at, updatedAt: at, isDecrypted: true, access: 'owner',
+            provenance: { v: 1, source: { sessionId: 'specimen-s1', machineId: 'specimen-m1', path } },
+        },
+    };
+}
+
+const ROWS: readonly ReturnedResultRow[] = [
+    row('r1', 'Sale page', 'text/html', 'sale/index.html', 2, HOUR),
+    row('r2', 'Prices and stock for the spring sale', 'text/csv', 'sale/prices.csv', 1, 2 * HOUR),
+    row('r3', 'Cart before and after', 'image/png', 'shots/cart.png', 1, 26 * HOUR),
+    row('r4', null, 'text/markdown', 'notes/what-changed.md', 4, 72 * HOUR),
+];
+
+export function AllResultsSpecimen({ state }: Readonly<{ state: AllResultsSpecimenState }>): React.ReactElement {
+    return <AllResults rows={state === 'rows' || state === 'stale' || state === 'partial' ? ROWS : []}
+        purpose={t('sessionWork.allResults.inProject', { project: 'shop' })} onRetry={() => {}}
+        state={state === 'loading' || state === 'partial' ? 'reading' : state === 'failed' || state === 'stale' ? 'failed' : state === 'otherHome' ? 'otherHome' : 'ready'} />;
+}
