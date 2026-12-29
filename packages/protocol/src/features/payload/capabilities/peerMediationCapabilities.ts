@@ -89,8 +89,14 @@ export const DEFAULT_PEER_MEDIATION_OBSERVABILITY_CAPABILITIES: PeerMediationObs
 
 export const PeerMediationCapabilitiesSchema = lazyZodSchema(() => z.object({
   grantSigningKeys: z._default(z.optional(z.array(PeerMediationGrantSigningKeyCapabilitySchema)), []),
-  tcpTunnelRelayAuthorizationMintVersions: z._default(z.optional(z.array(z.literal(2)).check(z.maxLength(1))), []),
-  observability: z._default(z.optional(PeerMediationObservabilityCapabilitiesSchema), DEFAULT_PEER_MEDIATION_OBSERVABILITY_CAPABILITIES),
+  tcpTunnelRelayAuthorizationMintVersions: z.catch(
+    z._default(z.optional(z.array(z.literal(2)).check(z.maxLength(1))), []),
+    [],
+  ),
+  observability: z.catch(
+    z._default(z.optional(PeerMediationObservabilityCapabilitiesSchema), DEFAULT_PEER_MEDIATION_OBSERVABILITY_CAPABILITIES),
+    DEFAULT_PEER_MEDIATION_OBSERVABILITY_CAPABILITIES,
+  ),
 }));
 
 export type PeerMediationCapabilities = z.infer<typeof PeerMediationCapabilitiesSchema>;

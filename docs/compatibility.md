@@ -19243,6 +19243,9 @@ with one exception: in a list of what a Home supports (`supportedActions`,
 it does not know (`features/payload/capabilities/knownValues.ts`). Without that,
 one new list value made an older App call the whole Home unreachable. Builds from
 before this change still refuse such a Home.
+When a diagnostic section is unreadable, the read projection can use its existing
+omitted value or default while keeping readable siblings. A section whose omission
+would hide a policy or select an older operation contract still must parse.
 The endpoint's wire version and package versions are unchanged.
 
 In 0.3 development, Action Operation failure diagnostics also use an

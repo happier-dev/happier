@@ -272,7 +272,10 @@ export const BrowserCapabilitiesSchema = lazyZodSchema(() => z
     viewTargets: z._default(z.optional(BrowserViewTargetCapabilitiesSchema), DEFAULT_BROWSER_VIEW_TARGET_CAPABILITIES),
     internal: z._default(z.optional(BrowserInternalCapabilitiesSchema), DEFAULT_BROWSER_INTERNAL_CAPABILITIES),
     sidecar: z._default(z.optional(BrowserSidecarCapabilitiesSchema), DEFAULT_BROWSER_SIDECAR_CAPABILITIES),
-    diagnostics: z._default(z.optional(BrowserDiagnosticsCapabilitiesSchema), DEFAULT_BROWSER_DIAGNOSTICS_CAPABILITIES),
+    diagnostics: z.catch(
+      z._default(z.optional(BrowserDiagnosticsCapabilitiesSchema), DEFAULT_BROWSER_DIAGNOSTICS_CAPABILITIES),
+      DEFAULT_BROWSER_DIAGNOSTICS_CAPABILITIES,
+    ),
     context: z._default(z.optional(BrowserContextCapabilitiesSchema), DEFAULT_BROWSER_CONTEXT_CAPABILITIES),
     automation: z._default(z.optional(BrowserAutomationCapabilitiesSchema), DEFAULT_BROWSER_AUTOMATION_CAPABILITIES),
     recording: z._default(z.optional(BrowserRecordingCapabilitiesSchema), DEFAULT_BROWSER_RECORDING_CAPABILITIES),

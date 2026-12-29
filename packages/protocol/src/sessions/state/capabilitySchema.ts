@@ -29,11 +29,15 @@ function createSessionStateCapabilitySchemas(strict: boolean) {
   const UnsupportedHappierToProviderCapability = Object.freeze({ supported: false });
   const UnsupportedProviderToHappierCapability = Object.freeze({ supported: false });
 
-  const SessionStateFieldCapabilitySchema = lazyZodSchema(() => object({
+  const SessionStateFieldCapabilitySchema = lazyZodSchema(() => {
+    const happierToProvider = z._default(z.optional(SessionStateHappierToProviderCapabilitySchema), UnsupportedHappierToProviderCapability);
+    const providerToHappier = z._default(z.optional(SessionStateProviderToHappierCapabilitySchema), UnsupportedProviderToHappierCapability);
+    return object({
       supported: z.boolean(),
-      happierToProvider: z._default(z.optional(SessionStateHappierToProviderCapabilitySchema), UnsupportedHappierToProviderCapability),
-      providerToHappier: z._default(z.optional(SessionStateProviderToHappierCapabilitySchema), UnsupportedProviderToHappierCapability),
-    }));
+      happierToProvider: strict ? happierToProvider : z.catch(happierToProvider, UnsupportedHappierToProviderCapability),
+      providerToHappier: strict ? providerToHappier : z.catch(providerToHappier, UnsupportedProviderToHappierCapability),
+    });
+  });
 
   const SessionStateCapabilitiesV1Schema = lazyZodSchema(() => object({
       identity: z.optional(object({

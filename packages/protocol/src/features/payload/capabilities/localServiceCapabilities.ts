@@ -228,9 +228,13 @@ export const DEFAULT_LOCAL_SERVICE_LAUNCHER_CAPABILITIES: LocalServiceLauncherCa
   launchActionsEnabled: false,
 };
 
+const DEFAULT_LOCAL_SERVICE_ACTION_KINDS: z.infer<typeof LocalServiceActionKindV1Schema>[] = ['copy_url', 'open_preview', 'forget'];
+
 export const LocalServiceActionCapabilitiesSchema = lazyZodSchema(() => z.object({
-    supportedKinds: z._default(z.optional(z
-      .array(LocalServiceActionKindV1Schema)), ['copy_url', 'open_preview', 'forget']),
+    supportedKinds: z.catch(
+      z._default(z.optional(z.array(LocalServiceActionKindV1Schema)), DEFAULT_LOCAL_SERVICE_ACTION_KINDS),
+      DEFAULT_LOCAL_SERVICE_ACTION_KINDS,
+    ),
     terminate: z._default(z.optional(z.object({
         enabled: z._default(z.optional(z.boolean()), false),
         gracefulTimeoutMs: z._default(z.optional((<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform((raw) => normalizePositiveInt(raw, DEFAULT_LOCAL_SERVICE_ACTION_GRACEFUL_TIMEOUT_MS)), z.number().check(z.int(), z.positive()))), DEFAULT_LOCAL_SERVICE_ACTION_GRACEFUL_TIMEOUT_MS),
@@ -246,7 +250,7 @@ export const LocalServiceActionCapabilitiesSchema = lazyZodSchema(() => z.object
 export type LocalServiceActionCapabilities = z.infer<typeof LocalServiceActionCapabilitiesSchema>;
 
 export const DEFAULT_LOCAL_SERVICE_ACTION_CAPABILITIES: LocalServiceActionCapabilities = {
-  supportedKinds: ['copy_url', 'open_preview', 'forget'],
+  supportedKinds: DEFAULT_LOCAL_SERVICE_ACTION_KINDS,
   terminate: {
     enabled: false,
     gracefulTimeoutMs: DEFAULT_LOCAL_SERVICE_ACTION_GRACEFUL_TIMEOUT_MS,
@@ -260,7 +264,10 @@ export const LocalServiceCapabilitiesSchema = lazyZodSchema(() => z.object({
     managed: z._default(z.optional(LocalServiceManagedCapabilitiesSchema), DEFAULT_LOCAL_SERVICE_MANAGED_CAPABILITIES),
     launcher: z._default(z.optional(LocalServiceLauncherCapabilitiesSchema), DEFAULT_LOCAL_SERVICE_LAUNCHER_CAPABILITIES),
     actions: z._default(z.optional(LocalServiceActionCapabilitiesSchema), DEFAULT_LOCAL_SERVICE_ACTION_CAPABILITIES),
-    preview: z._default(z.optional(LocalServicePreviewCapabilitiesSchema), DEFAULT_LOCAL_SERVICE_PREVIEW_CAPABILITIES),
+    preview: z.catch(
+      z._default(z.optional(LocalServicePreviewCapabilitiesSchema), DEFAULT_LOCAL_SERVICE_PREVIEW_CAPABILITIES),
+      DEFAULT_LOCAL_SERVICE_PREVIEW_CAPABILITIES,
+    ),
     publicPreview: z._default(z.optional(LocalServicePublicCapabilitiesSchema), DEFAULT_LOCAL_SERVICE_PUBLIC_CAPABILITIES),
   }));
 export type LocalServiceCapabilities = z.infer<typeof LocalServiceCapabilitiesSchema>;

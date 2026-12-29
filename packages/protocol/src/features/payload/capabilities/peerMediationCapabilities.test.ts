@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { PeerMediationCapabilitiesSchema } from './peerMediationCapabilities.js';
+import { PeerMediationCapabilitiesSchema, PeerMediationObservabilityCapabilitiesSchema } from './peerMediationCapabilities.js';
 
 describe('peer mediation capabilities payload', () => {
   it('defaults observability to unavailable and body capture off', () => {
@@ -19,9 +19,9 @@ describe('peer mediation capabilities payload', () => {
     expect(PeerMediationCapabilitiesSchema.parse({
       tcpTunnelRelayAuthorizationMintVersions: [2],
     }).tcpTunnelRelayAuthorizationMintVersions).toEqual([2]);
-    expect(PeerMediationCapabilitiesSchema.safeParse({
+    expect(PeerMediationCapabilitiesSchema.parse({
       tcpTunnelRelayAuthorizationMintVersions: [1],
-    }).success).toBe(false);
+    }).tcpTunnelRelayAuthorizationMintVersions).toEqual([]);
   });
 
 
@@ -54,19 +54,17 @@ describe('peer mediation capabilities payload', () => {
   });
 
   it('rejects observability retention and sampling values above packet caps', () => {
-    const result = PeerMediationCapabilitiesSchema.safeParse({
-      observability: {
-        retention: {
-          perFlowEvents: 513,
-          perMachineEvents: 2049,
-          eventPayloadMaxBytes: 16_385,
-          retentionWindowMs: 900_001,
-          uiStoreMaxBytesPerMachine: 4_194_305,
-          maxCounterSampleHz: 3,
-        },
-        sampling: {
-          counterSampleHz: 3,
-        },
+    const result = PeerMediationObservabilityCapabilitiesSchema.safeParse({
+      retention: {
+        perFlowEvents: 513,
+        perMachineEvents: 2049,
+        eventPayloadMaxBytes: 16_385,
+        retentionWindowMs: 900_001,
+        uiStoreMaxBytesPerMachine: 4_194_305,
+        maxCounterSampleHz: 3,
+      },
+      sampling: {
+        counterSampleHz: 3,
       },
     });
 

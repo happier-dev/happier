@@ -14,7 +14,7 @@ export const DeviceSimulatorPreviewCapabilitiesSchema = lazyZodSchema(() => z.ob
     enabled: z._default(z.optional(z.boolean()), false),
     available: z._default(z.optional(z.boolean()), false),
     supportedPlatforms: z._default(z.optional(knownValues(SimulatorPlatformV1Schema)), []),
-    availableDevices: z._default(z.optional(z.array(VisibleSimulatorDeviceResourceV1Schema)), []),
+    availableDevices: z.catch(z._default(z.optional(z.array(VisibleSimulatorDeviceResourceV1Schema)), []), []),
     captureSupported: z._default(z.optional(z.boolean()), false),
     inputSupported: z._default(z.optional(z.boolean()), false),
     sidebandKinds: BackedSimulatorSidebandKindsV1Schema,

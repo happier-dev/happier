@@ -52,9 +52,14 @@ export const PetsSyncSupportedMediaTypeSchema = lazyZodSchema(() => z.enum(PET_S
 export type PetsSyncSupportedMediaType = z.infer<typeof PetsSyncSupportedMediaTypeSchema>;
 
 export const PetsSyncCapabilitiesSchema = lazyZodSchema(() => z.extend(PetsPackageLimitsCapabilitiesSchema, {
-  supportedMediaTypes: z._default(z.optional(z
-    .array(PetsSyncSupportedMediaTypeSchema)), [...PET_SYNC_SUPPORTED_MEDIA_TYPES_V1]),
-  encryptedCustomPetSyncPolicy: z._default(z.optional(PetsEncryptedCustomPetSyncPolicySchema), 'disabled'),
+  supportedMediaTypes: z.catch(
+    z._default(z.optional(z.array(PetsSyncSupportedMediaTypeSchema)), [...PET_SYNC_SUPPORTED_MEDIA_TYPES_V1]),
+    [...PET_SYNC_SUPPORTED_MEDIA_TYPES_V1],
+  ),
+  encryptedCustomPetSyncPolicy: z.catch(
+    z._default(z.optional(PetsEncryptedCustomPetSyncPolicySchema), 'disabled'),
+    'disabled',
+  ),
 }));
 
 export type PetsSyncCapabilities = z.infer<typeof PetsSyncCapabilitiesSchema>;
