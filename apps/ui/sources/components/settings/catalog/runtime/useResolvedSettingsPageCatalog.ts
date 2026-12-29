@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useWindowFoldMetrics } from '@/utils/platform/useWindowFoldMetrics';
 import type { FeatureId } from '@happier-dev/protocol/features/catalog';
 
 import { usePathname } from '@/components/appShell/workspace/destinationRoute';
@@ -262,7 +263,9 @@ export function useResolvedSettingsPageCatalog(): ResolvedSettingsPageCatalog & 
         });
         return () => { active = false; };
     }, [presentation]);
-    const { tree, activePageId, featureSnapshot: pageFeatures, host, teamAdmittedServerIds, homeAdmittedServerIds } = useResolvedSettingsPageTree(true);
+    const { tree, activePageId, featureSnapshot: pageFeatures, host: pageHost, teamAdmittedServerIds, homeAdmittedServerIds } = useResolvedSettingsPageTree(true);
+    const hasVerticalBarEdge = useWindowFoldMetrics()?.verticalBarEdge != null;
+    const host = React.useMemo(() => ({ ...pageHost, hasVerticalBarEdge }), [pageHost, hasVerticalBarEdge]);
     // Only the search index reads route params (route-function hrefs), so only its consumers follow them.
     // Stabilize params ignoring search query `q` so typing in `/search` never rebuilds routeContext.
     const pathname = usePathname();

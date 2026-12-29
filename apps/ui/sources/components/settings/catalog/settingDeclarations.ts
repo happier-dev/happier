@@ -194,15 +194,14 @@ export function settingTargetKinds(binding: SettingStorageBinding | undefined, a
  * navigate to.
  *
  * What a declaration can say about when its row exists:
- * - `host`: the row exists only on some hosts (a platform or the desktop app). Static for the life of
- *   the app, so search never offers the row elsewhere, and the page renders it under the same
- *   predicate (`settingRendersOnHost`).
+ * - `host`: the row requires a platform, shell, or window capability available to both the page
+ *   and search. Both use `settingRendersOnHost`.
  * - `featureId` (portable rows or sections): the row or section renders only while that feature
  *   is on; search follows. Mixed sections preserve each portable row's own feature decision.
  * - Anything else (another setting's value, a selected machine, a feature being off) is page state.
  *   Search still offers the row; when the page opens without it, the enclosing `SettingSection`
  *   reveals the section instead, whose own state line says what the row needs.
- * A row that no page state can ever render is not declared.
+ * Use `row: false` for an Action binding with no row to reveal.
  */
 
 /** The host the app runs on, as far as settings rows care. */
@@ -210,6 +209,7 @@ export type SettingsHost = Readonly<{
     os: typeof Platform.OS;
     /** A desktop shell (Tauri or Electron); its web view reports `os: 'web'`. */
     desktop: boolean;
+    hasVerticalBarEdge?: boolean;
 }>;
 
 /** Whether a row can exist on this host at all. */
@@ -218,6 +218,7 @@ export type SettingsHostPredicate = (host: SettingsHost) => boolean;
 /** The host predicates rows use; name new ones here rather than inlining them in declarations. */
 export const settingsHosts = {
     ios: (host) => host.os === 'ios',
+    iosWithVerticalBarEdge: (host) => host.os === 'ios' && host.hasVerticalBarEdge === true,
     native: (host) => host.os === 'ios' || host.os === 'android',
     web: (host) => host.os === 'web',
     notWeb: (host) => host.os !== 'web',
@@ -245,6 +246,8 @@ export type SettingDeclaration = Readonly<{
     numberDisplay?: PortableSettingDeclarationV1['numberDisplay'];
     /** Activation-owned contribution fields may only use their admitted Account's projection. */
     contribution?: PluginContributionIdentityV1;
+    /** An Action binding with no settings row to reveal. */
+    row?: false;
     /** Extra searchable words, as translation keys so they are found in every language. */
     keywordKeys?: readonly TranslationKeyNoParams[];
     /** The row exists only on these hosts. */
@@ -560,7 +563,7 @@ export function defineSettingsPage<const Sections extends Record<string, Setting
             const { host, ...label } = projectPortableDeclaration(anchor, declaration);
             const combinedHost = combineHostPredicates(section.host, host);
             const rowFeatureId = portableLabelsByAnchor.get(anchor)?.featureId ?? featureId;
-            settingAnchors.push(anchor);
+            if (declaration.row !== false) settingAnchors.push(anchor);
             settings[settingId] = {
                 ...label,
                 anchor,

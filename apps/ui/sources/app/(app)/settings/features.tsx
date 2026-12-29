@@ -26,9 +26,10 @@ import {
 } from '@/sync/domains/features/featureDecisionRuntime';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingAnchor, SettingRow, SettingSection } from '@/components/settings/shell/SettingRow';
-import { settingRendersOnHost } from '@/components/settings/catalog/settingDeclarations';
+import { settingRendersOnHost, type SettingRef } from '@/components/settings/catalog/settingDeclarations';
 import { FEATURES_SETTINGS, resolveFeatureToggleSetting } from '@/components/settings/features/featuresSettings';
 import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
+import { presentSettingWriteFailure } from '@/components/settings/shell/writeFailure';
 
 function readWorkflowRecoveryHome(params: Readonly<Record<string, string | string[] | undefined>>): string | undefined {
     const workflowAnchor = resolveFeatureToggleSetting('workflows')?.anchor;
@@ -177,10 +178,15 @@ export const WorkspaceRouteBody = React.memo(function FeaturesSettingsScreen() {
         return resolveUiFeatureToggleEnabled(toggleSettings, 'terminal.embeddedPty');
     }, [isFeatureHardDisabledByServer, isLocallyBlockedByDependencies, toggleDefinitions, toggleSettings]);
 
+    const writeFeaturePreference = React.useCallback(async (setting: SettingRef, next: boolean) => {
+        const result = await writeSetting(setting, next);
+        if (!result.ok && writeSetting.isCurrent(setting)) presentSettingWriteFailure(result);
+    }, [writeSetting]);
+
     const applyLocalToggleChange = React.useCallback((featureId: FeatureId, next: boolean) => {
         const setting = resolveFeatureToggleSetting(featureId);
-        if (setting) void writeSetting(setting, next);
-    }, [writeSetting]);
+        if (setting) void writeFeaturePreference(setting, next);
+    }, [writeFeaturePreference]);
 
     const renderToggleRow = (d: UiFeatureToggleDefinition) => {
         const denial = getOrganizationPolicyFeatureDenial(d.featureId);
@@ -288,7 +294,7 @@ export const WorkspaceRouteBody = React.memo(function FeaturesSettingsScreen() {
                             testID="settings-feature-experiments-toggle"
                             value={experiments}
                             onValueChange={(next) => {
-                                void writeSetting(FEATURES_SETTINGS.settings.experimentalFeatures, next);
+                                void writeFeaturePreference(FEATURES_SETTINGS.settings.experimentalFeatures, next);
                             }}
                         />
                     }
