@@ -120,6 +120,7 @@ shows this boundary; carrying an id grants no access or mutation permission.
 | `@happier-dev/plugin-sdk/ui/build` | Build-realm only: read the managed Plugin UI toolchain compatibility and scaffold bindings. | `import { PUBLIC_TOOLCHAIN_SCAFFOLD_BINDINGS_V1 } from '@happier-dev/plugin-sdk/ui/build';` |
 | `@happier-dev/plugin-sdk/ui/client` | Browser-realm hosted-web bootstrap client; do not import it from a React Native renderer. | `import type * as PluginUiClient from '@happier-dev/plugin-sdk/ui/client';` |
 | `@happier-dev/plugin-sdk/ui/icon-tokens` | Read the published Plugin UI icon tokens. | `import { PLUGIN_UI_ICON_TOKENS_V1 } from '@happier-dev/plugin-sdk/ui/icon-tokens';` |
+| `@happier-dev/plugin-sdk/ui/media` | Check a stored Unsplash photo credit and image URL in a renderer without loading the media source part of the SDK. | `import { UnsplashPhotoCreditV1Schema } from '@happier-dev/plugin-sdk/ui/media';` |
 | `@happier-dev/plugin-sdk/ui/theme-surfaces` | Read the theme surface registry and address types. | `import { THEME_SURFACE_REGISTRY } from '@happier-dev/plugin-sdk/ui/theme-surfaces';` |
 | `@happier-dev/plugin-sdk/usage` | Model price and application API usage and cost projections. | `import { projectAppCallsUsageV1 } from '@happier-dev/plugin-sdk/usage';` |
 | `@happier-dev/plugin-sdk/validation` | Check and normalize untyped values with small dependency-free validators. | `import { parseTrimmedString } from '@happier-dev/plugin-sdk/validation';` |
