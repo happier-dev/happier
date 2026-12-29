@@ -9526,6 +9526,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `roleId` (text): Role id
 - `launchProfileId` (text): Launch profile id
 - `codingPromptBehaviorOverrides` (json): Coding prompt behavior overrides
+- `workflowOwnsRunFailure` (boolean): Workflow owns run failure
 - `runnerAgentTarget` (json): Runner agent target
 - `initialInput` (json): Initial input
 - `display` (json): Display
@@ -10323,6 +10324,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `access.machinesAtOncePerPerson` (integer): Computers at once per person
 - `access.standardHoursPerPersonPerMonth` (integer): Hours per person each month
 - `includeProviderPolicy` (boolean): Include provider policy
+- `includeOperatorDetails` (boolean): Include operator details
+- `includePayerSpendLimits` (boolean): Include payer spend limits
+- `access.accountIds` (text_list): Account ids
+- `access.teamIds` (text_list): Team ids
 
 ## `home.compute.get`
 
@@ -10337,6 +10342,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `includeProviderPolicy` (boolean): Include provider policy
+- `includeOperatorDetails` (boolean): Include operator details
+- `includePayerSpendLimits` (boolean): Include payer spend limits
 
 ## `home.compute.machines.list`
 
@@ -10388,6 +10395,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `key` (secret, required): Key
 - `configuration` (json): Provider settings
 - `includeProviderPolicy` (boolean): Include provider policy
+- `includeOperatorDetails` (boolean): Include operator details
+- `includePayerSpendLimits` (boolean): Include payer spend limits
 
 ## `home.compute.providers.key.replace`
 
@@ -10406,6 +10415,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `key` (secret, required): Key
 - `configuration` (json): Provider settings
 - `includeProviderPolicy` (boolean): Include provider policy
+- `includeOperatorDetails` (boolean): Include operator details
+- `includePayerSpendLimits` (boolean): Include payer spend limits
 
 ## `home.compute.providers.remove`
 
@@ -10422,6 +10433,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `expectedRevision` (integer, required): Expected revision
 - `providerId` (text, required): Provider ID
 - `includeProviderPolicy` (boolean): Include provider policy
+- `includeOperatorDetails` (boolean): Include operator details
+- `includePayerSpendLimits` (boolean): Include payer spend limits
 
 ## `home.compute.providers.set`
 
@@ -10438,7 +10451,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `expectedRevision` (integer, required): Expected revision
 - `providers` (json, required): Providers
 - `includeProviderPolicy` (boolean): Include provider policy
+- `includeOperatorDetails` (boolean): Include operator details
+- `includePayerSpendLimits` (boolean): Include payer spend limits
 - `dailySpendUsd` (json): Daily spend usd
+- `monthlySpendUsd` (json): Monthly spend usd
 
 ## `home.economics.analysis.read`
 
@@ -28136,6 +28152,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `teamId` (text, required): Team ID
 - `includeProviderPolicy` (boolean): Include provider policy
+- `includeOperatorDetails` (boolean): Include operator details
+- `includePayerSpendLimits` (boolean): Include payer spend limits
+- `includeMemberOverrides` (boolean): Include member overrides
 
 ## `teams.compute.machines.delete`
 
@@ -28206,6 +28225,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `key` (secret, required): Key
 - `configuration` (json): Provider settings
 - `includeProviderPolicy` (boolean): Include provider policy
+- `includeOperatorDetails` (boolean): Include operator details
+- `includePayerSpendLimits` (boolean): Include payer spend limits
+- `includeMemberOverrides` (boolean): Include member overrides
 
 ## `teams.compute.providers.key.replace`
 
@@ -28225,6 +28247,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `key` (secret, required): Key
 - `configuration` (json): Provider settings
 - `includeProviderPolicy` (boolean): Include provider policy
+- `includeOperatorDetails` (boolean): Include operator details
+- `includePayerSpendLimits` (boolean): Include payer spend limits
+- `includeMemberOverrides` (boolean): Include member overrides
 
 ## `teams.compute.providers.remove`
 
@@ -28242,6 +28267,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `expectedRevision` (integer, required): Expected revision
 - `providerId` (text, required): Provider ID
 - `includeProviderPolicy` (boolean): Include provider policy
+- `includeOperatorDetails` (boolean): Include operator details
+- `includePayerSpendLimits` (boolean): Include payer spend limits
+- `includeMemberOverrides` (boolean): Include member overrides
 
 ## `teams.compute.providers.set`
 
@@ -28260,6 +28288,9 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `providers` (json): Providers
 - `memberLimit` (json): Standard hours per member and month
 - `includeProviderPolicy` (boolean): Include provider policy
+- `includeOperatorDetails` (boolean): Include operator details
+- `includePayerSpendLimits` (boolean): Include payer spend limits
+- `includeMemberOverrides` (boolean): Include member overrides
 
 ## `teams.create`
 

@@ -564,6 +564,7 @@
 | `./actions` | `ClientFilesActionResultById` | type | any |
 | `./actions` | `ClipboardActionInputById` | type | any |
 | `./actions` | `ClipboardActionResultById` | type | any |
+| `./actions` | `CloudSocialScheduleBroker` | type | any |
 | `./actions` | `CodeIntelligenceActionInputById` | type | any |
 | `./actions` | `CodeIntelligenceActionResultById` | type | any |
 | `./actions` | `CollectionSpaceMembershipActionInputById` | type | any |
@@ -5343,15 +5344,24 @@
 | `./voice/speech` | `VoiceSpeechTranscribeResult` | type | daemon |
 | `./webhooks` | `DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1` | value | any |
 | `./webhooks` | `GITHUB_APP_WEBHOOK_CONTRIBUTION_V1` | value | any |
+| `./webhooks` | `HOME_CHANNEL_APP_BROKER_OAUTH_MODE_V1` | value | any |
 | `./webhooks` | `PluginWebhookActionInput` | type | any |
 | `./webhooks` | `PluginWebhookActionInputSchema` | value | any |
 | `./webhooks` | `PluginWebhookActionResult` | type | any |
 | `./webhooks` | `PluginWebhookActionResultSchema` | value | any |
 | `./webhooks` | `PluginWebhookContribution` | type | any |
 | `./webhooks` | `PluginWebhookConversationOriginV1Schema` | value | any |
+| `./webhooks` | `PluginWebhookDiscordBrokerInstallationV1Schema` | value | any |
+| `./webhooks` | `PluginWebhookDiscordInstallationScopeV1` | type | any |
+| `./webhooks` | `PluginWebhookDiscordInstallationScopeV1Schema` | value | any |
+| `./webhooks` | `PluginWebhookDiscordInstallationTargetV1Schema` | value | any |
 | `./webhooks` | `PluginWebhookDiscordRequestV1` | type | any |
 | `./webhooks` | `PluginWebhookEndpointBindingV1` | type | any |
 | `./webhooks` | `PluginWebhookEndpointBindingV1ProtocolSchema` | value | any |
+| `./webhooks` | `PluginWebhookEndpointBindingV1Schema` | value | any |
+| `./webhooks` | `PluginWebhookEndpointDiscordRequestInputV1` | type | any |
+| `./webhooks` | `PluginWebhookEndpointDiscordRequestInputV1Schema` | value | any |
+| `./webhooks` | `PluginWebhookEndpointDiscordRequestResultV1` | type | any |
 | `./webhooks` | `PluginWebhookEndpointIdV1` | type | any |
 | `./webhooks` | `PluginWebhookEndpointIdV1JsonSchema` | value | any |
 | `./webhooks` | `PluginWebhookEndpointIdV1Schema` | value | any |
@@ -5367,3 +5377,4 @@
 | `./webhooks` | `computePluginWebhookPairingCodeDigestV1` | value | any |
 | `./webhooks` | `decodePluginWebhookActionRawBody` | value | any |
 | `./webhooks` | `definePluginWebhookTestFixture` | value | any |
+| `./webhooks` | `discordProviderInstallationIdV1` | value | any |
