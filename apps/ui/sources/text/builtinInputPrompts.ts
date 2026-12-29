@@ -168,7 +168,7 @@ const ACTION_FIELD_LABEL_KEYS: Readonly<Record<string, TranslationKeyNoParams>> 
   "Action": "approvals.fieldAction",
   "Allow": "notifications.actions.allow",
   "Approve": "approvals.approve",
-  "Reject": "approvals.reject",
+  "Reject": "tools.exitPlanMode.reject",
   "Request changes": "tools.exitPlanMode.requestChanges",
   "Action approval": "approvals.title",
   "Actions": "common.actions",
