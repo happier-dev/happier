@@ -3227,22 +3227,27 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(screen.findByType('ScrollView').props.style?.height).toBe(QUEUE_CAP_PX);
     });
 
-    it('expands an overflowing queue from its header and collapses it back to the compact bound', async () => {
+    it('releases the transcript row reservation when the queue header expands or collapses the overflowing queue', async () => {
         settingValues = {
             transcriptPendingQueueMaxHeightPx: 80,
             transcriptPendingQueueExpandedMaxHeightPx: 520,
             transcriptPendingQueueReorderRowHeightPx: 24,
         };
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
-        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
-                sessionId: 's1',
-                pendingMessages: queuedPendingMessages(),
-                discardedMessages: [],
-            }));
+        const { TranscriptRowLayoutMutationProvider } = await import(
+            '@/components/sessions/transcript/measurement/TranscriptRowLayoutMutationContext'
+        );
+        const prepareRowLayout = vi.fn();
+        const screen = await renderScreen(
+            <TranscriptRowLayoutMutationProvider value={prepareRowLayout}>
+                <PendingMessagesTranscriptBlock sessionId="s1" pendingMessages={queuedPendingMessages()} discardedMessages={[]} />
+            </TranscriptRowLayoutMutationProvider>,
+        );
 
         await act(async () => {
             screen.findByTestId('pendingMessages.scroll')!.props.onContentSizeChange(0, 400);
         });
+        expect(prepareRowLayout).not.toHaveBeenCalled();
         expect(screen.findByType('ScrollView').props.style?.maxHeight).toBe(QUEUE_CAP_PX);
 
         const toggle = screen.findByTestId('pendingMessages.headerToggle');
@@ -3250,9 +3255,11 @@ describe('PendingMessagesTranscriptBlock', () => {
         await act(async () => { toggle!.props.onPress(); });
         expect(screen.findByType('ScrollView').props.style?.maxHeight).toBe(520);
         expect(screen.findByType('ScrollView').props.style?.height).toBe(400);
+        expect(prepareRowLayout).toHaveBeenLastCalledWith({ reason: 'expand', sourceId: 'pending-queue' });
 
         await act(async () => { screen.findByTestId('pendingMessages.headerToggle')!.props.onPress(); });
         expect(screen.findByType('ScrollView').props.style?.maxHeight).toBe(QUEUE_CAP_PX);
+        expect(prepareRowLayout).toHaveBeenLastCalledWith({ reason: 'collapse', sourceId: 'pending-queue' });
     });
 
     it('does not show a header toggle when pending content fits the compact height', async () => {

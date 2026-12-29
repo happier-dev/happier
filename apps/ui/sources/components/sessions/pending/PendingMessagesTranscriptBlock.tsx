@@ -1612,7 +1612,10 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                 title={headerLabel}
                                 titleTestID="pendingMessages.headerLabel"
                                 chipTestID={canExpandPendingQueue ? 'pendingMessages.headerToggle' : undefined}
-                                onPress={canExpandPendingQueue ? () => setIsPendingQueueExpanded(value => !value) : undefined}
+                                onPress={canExpandPendingQueue ? () => {
+                                    notifyLayoutMutation({ reason: isQueueExpanded ? 'collapse' : 'expand', sourceId: 'pending-queue' });
+                                    setIsPendingQueueExpanded(value => !value);
+                                } : undefined}
                                 accessibilityLabel={canExpandPendingQueue
                                     ? `${headerLabel}, ${isQueueExpanded ? t('session.pendingMessages.actions.viewLess') : t('session.pendingMessages.actions.viewMore')}`
                                     : headerLabel}
