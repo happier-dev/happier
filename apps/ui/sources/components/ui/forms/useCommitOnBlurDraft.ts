@@ -35,10 +35,12 @@ export function useCommitOnBlurDraft(props: CommitOnBlurDraftOptions) {
         show(next);
         props.onDraftChange?.(next);
     });
+    const readDirty = useEventCallback((text = draftRef.current) =>
+        text !== props.value && text !== startedFromRef.current);
     const onBlur = useEventCallback(() => {
         const typed = draftRef.current;
         const startedFrom = startedFromRef.current ?? props.value;
-        if (typed === startedFrom || typed === props.value) {
+        if (!readDirty(typed)) {
             typingRef.current = false;
             startedFromRef.current = null;
             show(props.value);
@@ -64,5 +66,5 @@ export function useCommitOnBlurDraft(props: CommitOnBlurDraftOptions) {
             return true;
         });
     });
-    return { draft, onChangeText, onBlur };
+    return { draft, onChangeText, onBlur, readDirty };
 }

@@ -34,7 +34,7 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { CrewEditField } from './CrewEditField';
-import { CrewInstructionsField, CrewRoleInstructions } from './CrewInstructionsField';
+import { CrewInstructionsField, CrewRoleInstructions, type CrewInstructionsDraft } from './CrewInstructionsField';
 import { CrewSaveNotice } from './CrewSaveNotice';
 import { projectCrewRowRoleModel } from './crewRoleAuthoring';
 import { acceptsCrewChildren, projectCrewRows, updateCrewRow } from './crewRows';
@@ -99,6 +99,7 @@ export function CrewRosterRow(props: Readonly<{
     focusJob: boolean;
     automations?: React.ReactNode;
     editable: boolean;
+    offline: boolean;
     /** Someone else's Crew that this person may only use. */
     viewOnly?: boolean;
     lead: boolean;
@@ -106,7 +107,7 @@ export function CrewRosterRow(props: Readonly<{
     treeHasChildren: boolean;
     hasChildren: boolean;
     onOpen: () => void;
-    registerInstructionsSave?: (rowId: string, save: (waitForSave: boolean) => Promise<boolean>) => () => void;
+    registerInstructionsDraft: (rowId: string, draft: CrewInstructionsDraft) => () => void;
     onOpenRole?: () => void;
     onAddUnder: (as: 'session' | 'subagent') => void;
     onDelete: () => void;
@@ -153,8 +154,7 @@ export function CrewRosterRow(props: Readonly<{
     const rowRef = React.useRef<React.ComponentRef<typeof View>>(null);
     const closeRef = React.useRef<Readonly<{ focus: () => void }> | null>(null);
     const toggled = React.useRef(false);
-    const registerInstructionsSave = useEventCallback((save: (waitForSave: boolean) => Promise<boolean>) =>
-        props.registerInstructionsSave?.(row.rowId, save) ?? (() => {}));
+    const registerInstructionsDraft = useEventCallback((draft: CrewInstructionsDraft) => props.registerInstructionsDraft(row.rowId, draft));
     const toggleRow = () => { toggled.current = true; props.onOpen(); };
     React.useEffect(() => {
         if (!toggled.current) return;
@@ -294,7 +294,7 @@ export function CrewRosterRow(props: Readonly<{
                 instructions={readRoleInlineInstructionsV1(role.role.instructions)} onOpenRole={props.onOpenRole} /> : null}
             <CrewInstructionsField testID={`${id}.instructions`}
                 label={role ? `${t(props.defaultSubagents ? 'crews.alsoForSubagent' : 'crews.alsoForCrew')} · ${t('crews.optional')}` : t('roles.settings.instructionsTitle')} value={row.instructions ?? ''}
-                adds={role !== undefined} editable={editable} registerSave={registerInstructionsSave}
+                adds={role !== undefined} editable={!props.viewOnly} offline={props.offline} registerDraft={registerInstructionsDraft}
                 onCommit={async (value, startedFrom) => await change('instructions', value || undefined, startedFrom) === null} />
             {props.automations}
             {editable && canNest ? <DropdownMenu testID={`${id}.addUnder`} open={addUnder} onOpenChange={setAddUnder} matchTriggerWidth={false}

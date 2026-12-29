@@ -32,16 +32,22 @@ export function CrewRoleInstructions({ testID, roleName, instructions, onOpenRol
     </View>;
 }
 
+export type CrewInstructionsDraft = Readonly<{
+    save: (waitForSave: boolean) => Promise<boolean>;
+    readDirty: () => boolean;
+}>;
+
 /** A row's own instructions in the app's one Markdown editor. Typing stays here; focus leaving it is the save. */
 export function CrewInstructionsField(props: Readonly<{
     testID: string;
     label: string;
     value: string;
     editable: boolean;
+    offline: boolean;
     /** Beside a Role this only adds to what the Role says, so it opens as a few lines without a toolbar. */
     adds: boolean;
     onCommit: (value: string, startedFrom: string) => Promise<boolean>;
-    registerSave: (save: (waitForSave: boolean) => Promise<boolean>) => () => void;
+    registerDraft: (draft: CrewInstructionsDraft) => () => void;
 }>) {
     if (!props.editable) return props.value ? <View testID={props.testID}>
         <Text variant="label">{props.label}</Text>
@@ -51,7 +57,7 @@ export function CrewInstructionsField(props: Readonly<{
 }
 
 function CrewInstructionsEditor(props: React.ComponentProps<typeof CrewInstructionsField>) {
-    const { draft, onChangeText, onBlur } = useCommitOnBlurDraft(props);
+    const { draft, onChangeText, onBlur, readDirty } = useCommitOnBlurDraft(props);
     const editorRef = React.useRef<TextEditorHandle | null>(null);
     // The editor holds its own text; one it did not write (saved elsewhere, theirs kept) starts it anew.
     const seed = React.useRef({ text: draft, generation: 0 });
@@ -60,14 +66,17 @@ function CrewInstructionsEditor(props: React.ComponentProps<typeof CrewInstructi
         seed.current = { ...seed.current, text: next };
         onChangeText(next);
     });
+    const readPendingInstructions = useEventCallback(() =>
+        readDirty() || readDirty(editorRef.current?.getValue()));
     const leave = useEventCallback(async (waitForSave = false) => {
         // An initializing or retired surface can only hand over its last published draft.
         await editorRef.current?.flushPendingChange().catch(() => undefined);
+        if (props.offline) return !readPendingInstructions();
         const accepted = onBlur();
         return waitForSave ? accepted : true;
     });
-    const { registerSave } = props;
-    React.useLayoutEffect(() => registerSave(leave), [registerSave, leave]);
+    const { registerDraft } = props;
+    React.useLayoutEffect(() => registerDraft({ save: leave, readDirty: readPendingInstructions }), [registerDraft, leave, readPendingInstructions]);
     React.useEffect(() => {
         // A phone's editor reports no blur: its keyboard going away is the end of typing.
         const hidden = Platform.OS === 'web' ? null : Keyboard.addListener('keyboardDidHide', () => { void leave(); });
@@ -81,7 +90,7 @@ function CrewInstructionsEditor(props: React.ComponentProps<typeof CrewInstructi
         } } as object : {})}>
             <MarkdownCodeEditorField testID={props.testID} editorRef={editorRef} resetKey={`${props.testID}:${seed.current.generation}`}
                 value={draft} onChange={change} changeDebounceMs={0} language="markdown" accessibilityLabel={props.label}
-                formatting={props.adds ? 'selection' : 'toolbar'} />
+                readOnly={props.offline} formatting={props.adds ? 'selection' : 'toolbar'} />
         </View>
     </View>;
 }

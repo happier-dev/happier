@@ -9,6 +9,9 @@ import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { buildRoleCatalog, parseRolesListOutput } from '@/sync/domains/roles/roleCatalog';
 import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
+import { Modal } from '@/modal';
+import { getAppliedActiveServerId } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 
 import { CrewEditor } from './CrewEditor';
 
@@ -18,13 +21,17 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 vi.mock('@/components/ui/code/editor/CodeEditor', () => ({
     CodeEditor: React.forwardRef<CodeEditorHandle, CodeEditorProps>(function SourceEditor(props, ref) {
         React.useImperativeHandle(ref, () => ({ flushPendingChange: async () => {}, getValue: () => props.value, focus: () => {}, revealLine: () => {},
-            runCommand: () => {}, subscribeHistory: () => () => {}, setDecorations: () => {}, removeDecoration: () => {}, onDecorationPress: () => () => {} }) as never, []);
+            runCommand: () => {}, subscribeHistory: () => () => {}, setDecorations: () => {}, removeDecoration: () => {}, onDecorationPress: () => () => {} }) as never, [props.value]);
         return React.createElement('SourceEditor', props);
     }),
 }));
 
 beforeEach(() => { storage.setState(state => ({ settings: { ...state.settings, markdownDefaultEditMode: 'raw' } })); });
-afterEach(standardCleanup);
+afterEach(() => {
+    standardCleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+});
 
 const ROLES = buildRoleCatalog({ overrides: {}, items: parseRolesListOutput({ items: BUILT_IN_ROLE_IDS_V1.map(roleId => ({
     roleId, role: BUILT_IN_ROLES_V1[roleId], shared: false, viewOnly: false, migratedFromV0_2: false,
@@ -32,13 +39,14 @@ const ROLES = buildRoleCatalog({ overrides: {}, items: parseRolesListOutput({ it
 const withInstructions = (instructions: string): CrewArtifactV1 => ({ name: 'Release', lead: { rowId: 'lead', as: 'session', label: 'Lead', job: '' },
     members: [{ rowId: 'writer', as: 'session', roleId: 'reviewer', label: 'Writer', job: '', instructions }] });
 
-async function openWriter(access: 'owner' | 'view' = 'owner') {
+async function openWriter(access: 'owner' | 'view' = 'owner', scoped = false) {
     let bodyVersion = 1;
     const update = vi.fn(async (_id: string, _revision: unknown, _crew: CrewArtifactV1) => ({
         ok: true as const, value: { crewId: 'release', revision: { headerVersion: 1, bodyVersion: ++bodyVersion } } }));
     const api = { create: vi.fn(), remove: vi.fn(), get: vi.fn(), update };
     const onOpenRole = vi.fn();
-    const page = (crew: CrewArtifactV1, version: number) => <CrewEditor api={api} roleEntries={ROLES} rolesStatus="ready" depthLimit={4} onCreated={() => {}}
+    const scope = scoped ? { serverId: getAppliedActiveServerId(), accountId: 'owner' } : undefined;
+    const page = (crew: CrewArtifactV1, version: number) => <CrewEditor api={api} scope={scope} roleEntries={ROLES} rolesStatus="ready" depthLimit={4} onCreated={() => {}}
         onClose={() => {}} resolveOpenRole={roleId => () => onOpenRole(roleId)}
         initial={{ crew, saved: { crewId: 'release', revision: { headerVersion: 1, bodyVersion: version }, access } }} />;
     const view = await renderScreen(page(withInstructions('Keep it short.'), 1));
@@ -112,4 +120,77 @@ it('lets someone who may only view read the instructions without an editor', asy
     const row = await openWriter('view');
     expect(row.view.getTextContent()).toContain('Keep it short.');
     expect(row.field()).toBeUndefined();
+});
+
+it('warns on browser unload for typed instructions until they are saved', async () => {
+    const browser = new EventTarget();
+    vi.stubGlobal('window', browser);
+    const row = await openWriter();
+    const wouldWarn = () => {
+        const event = new Event('beforeunload', { cancelable: true });
+        Object.defineProperty(event, 'returnValue', { writable: true });
+        return !browser.dispatchEvent(event);
+    };
+    expect(wouldWarn()).toBe(false);
+    await act(async () => {
+        row.field()!.props.onChange('Include the migration notes.');
+        expect(wouldWarn()).toBe(true);
+    });
+    expect(row.saves()).toEqual([]);
+    await row.leaveTo('page');
+    expect(row.saves()).toEqual(['Include the migration notes.']);
+    expect(wouldWarn()).toBe(false);
+});
+
+it('keeps typed instructions offline, guards Previous, and saves when the Home reconnects', async () => {
+    const previousConnectivity = storage.getState();
+    const connect = (status: 'online' | 'offline') => act(async () => {
+        storage.getState().setEndpointConnectivity({
+            status, reason: null, attempt: 0, nextRetryAt: null, lastConnectedAt: null,
+            lastDisconnectedAt: null, lastErrorMessage: null,
+        });
+    });
+    try {
+        await connect('online');
+        const row = await openWriter('owner', true);
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        const previous = vi.fn();
+        const text = 'Keep these words through the interruption.';
+        await row.type(text);
+        await connect('offline');
+        expect(row.field()?.props).toMatchObject({ value: text, readOnly: true });
+        expect(row.saves()).toEqual([]);
+
+        let departure: true | Promise<boolean> = true;
+        await act(async () => { departure = runGuardedNavigation(previous, 'history'); });
+        const buttons = alert.mock.calls[0]?.[2];
+        expect(previous).not.toHaveBeenCalled();
+        const keepEditing = buttons?.find(button => button.style === 'cancel');
+        expect(keepEditing).toBeDefined();
+        await act(async () => { keepEditing?.onPress?.(); });
+        expect(await departure).toBe(false);
+        expect(row.saves()).toEqual([]);
+
+        await connect('online');
+        expect(row.field()?.props.value).toBe(text);
+        expect(row.saves()).toEqual([text]);
+
+        const next = 'End with the rollout steps.';
+        await row.type(next);
+        await act(async () => { await runGuardedNavigation(previous, 'history'); });
+        expect(previous).toHaveBeenCalledOnce();
+        expect(row.saves()).toEqual([text, next]);
+        expect(alert).toHaveBeenCalledOnce();
+    } finally {
+        await act(async () => storage.setState({
+            endpointStatus: previousConnectivity.endpointStatus,
+            endpointOnlineRetained: previousConnectivity.endpointOnlineRetained,
+            endpointReason: previousConnectivity.endpointReason,
+            endpointAttempt: previousConnectivity.endpointAttempt,
+            endpointNextRetryAt: previousConnectivity.endpointNextRetryAt,
+            endpointLastConnectedAt: previousConnectivity.endpointLastConnectedAt,
+            endpointLastDisconnectedAt: previousConnectivity.endpointLastDisconnectedAt,
+            endpointLastErrorMessage: previousConnectivity.endpointLastErrorMessage,
+        }));
+    }
 });

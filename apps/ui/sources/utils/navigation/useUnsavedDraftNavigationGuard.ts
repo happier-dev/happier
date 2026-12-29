@@ -49,6 +49,8 @@ export function useUnsavedDraftNavigationGuard(params: Readonly<{
     enabled?: boolean;
     /** Settle pending editor work before asking about or continuing a departure. */
     prepareGuard?: ActiveUnsavedChangesGuard['prepareGuard'];
+    /** Read pending editor state synchronously for browser unload. */
+    readDirtyOnUnload?: () => boolean;
     tag: string;
 }>): Readonly<{ requestLeave: () => void; requestLeaveAndWait: (isCurrent?: () => boolean) => Promise<boolean>; requestBack: () => void; allowSavedNavigation: () => void }> {
     const { isDirty, navigation, onDiscard, onLeave, onBack = onLeave, onSave, captureDecisionCurrentness, canLeaveHistoryWithoutDiscard, tag } = params;
@@ -115,6 +117,7 @@ export function useUnsavedDraftNavigationGuard(params: Readonly<{
         canLeaveHistoryWithoutDiscard,
         enabled: params.enabled,
         prepareGuard,
+        readDirtyOnUnload: params.readDirtyOnUnload,
         interceptWhenClean: prepareGuard !== undefined,
         onContinue: continueNavigation,
         tag,

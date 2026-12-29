@@ -50,6 +50,7 @@ import { CrewEditField } from './CrewEditField';
 import { CrewFinishSetup } from './CrewFinishSetup';
 import { authorCrewRowRole, copyCrewRowRole } from './crewRoleAuthoring';
 import { CrewRowAutomationSummary } from './CrewRowAutomationSummary';
+import type { CrewInstructionsDraft } from './CrewInstructionsField';
 import { acceptsCrewRole, CrewRosterRow, isCrewRoleUsed, type CrewRowSetupControl } from './CrewRosterRow';
 import { readCrewOwnership } from './crewOwnerGroups';
 import { crewRoleProblem, crewRowTitle } from './crewRowPresentation';
@@ -133,15 +134,23 @@ export function CrewEditor(props: CrewEditorProps) {
     const owner = savedDestination ? savedDestination.owner : selectedOwner;
     const editorId = React.useId();
     const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(() => new Set());
-    const instructionSaves = React.useRef(new Map<string, (waitForSave: boolean) => Promise<boolean>>());
-    const registerInstructionsSave = React.useCallback((rowId: string, save: (waitForSave: boolean) => Promise<boolean>) => {
-        instructionSaves.current.set(rowId, save);
-        return () => { instructionSaves.current.delete(rowId); };
+    const instructionDrafts = React.useRef(new Map<string, CrewInstructionsDraft>());
+    const registerInstructionsDraft = React.useCallback((rowId: string, draft: CrewInstructionsDraft) => {
+        instructionDrafts.current.set(rowId, draft);
+        return () => { instructionDrafts.current.delete(rowId); };
+    }, []);
+    const readInstructionsDirty = React.useCallback(() => {
+        for (const draft of instructionDrafts.current.values()) if (draft.readDirty()) return true;
+        return false;
     }, []);
     const saveInstructions = async (waitForSave: boolean) => {
-        const saved = await Promise.all([...instructionSaves.current.values()].map(save => save(waitForSave)));
+        const saved = await Promise.all([...instructionDrafts.current.values()].map(draft => draft.save(waitForSave)));
         return saved.every(Boolean);
     };
+    React.useEffect(() => {
+        if (!editable) return;
+        for (const draft of instructionDrafts.current.values()) if (draft.readDirty()) void draft.save(false);
+    }, [editable]);
     // Adding a row chooses who does it, then asks for a name only when the Role does not give one.
     const [choosing, setChoosing] = React.useState<AddRow | null>(null);
     const [adding, setAdding] = React.useState<AddRow | null>(null);
@@ -179,15 +188,19 @@ export function CrewEditor(props: CrewEditorProps) {
     if (creating) isDirtyRef.current = isNewCrewDirty;
     const prepareDeparture = useEventCallback(async () => {
         // The existing question lets the person keep editing or leave after a refused save.
-        isDirtyRef.current = !(await saveInstructions(true));
+        isDirtyRef.current = creating
+            ? isNewCrewDirty || readInstructionsDirty()
+            : !(await saveInstructions(true));
     });
-    const prepareGuard = !creating && (expanded.size > 0 || isDirtyRef.current) ? prepareDeparture : undefined;
+    const prepareGuard = expanded.size > 0 || (!creating && isDirtyRef.current) ? prepareDeparture : undefined;
+    const readDirtyOnUnload = useEventCallback(() => isNewCrewDirty || readInstructionsDirty());
     const { allowSavedNavigation } = useUnsavedDraftNavigationGuard({
         navigation: useNavigation(),
         enabled: !defaultSubagents || prepareGuard !== undefined,
         isDirty: isDirtyRef.current,
         isDirtyRef,
         prepareGuard,
+        readDirtyOnUnload: expanded.size > 0 ? readDirtyOnUnload : undefined,
         tag: 'CrewEditor.beforeRemove',
     });
     allowLeaving.current = allowSavedNavigation;
@@ -246,18 +259,19 @@ export function CrewEditor(props: CrewEditorProps) {
             <CrewRosterRow key={model.reloaded?.location === row.rowId ? `${row.rowId}:${model.reloaded.serial}` : row.rowId}
                 row={row} role={role} rolesStatus={props.rolesStatus} roleProblem={crewRoleProblem(row, role, props.rolesStatus)} setupProblem={setupProblem(row)} model={model} roleEntries={props.roleEntries}
                 agentId={agentIdForRow?.(row, starters, startedBySession)} engineLabel={props.engineLabelForRow?.(row, starters, startedBySession)}
-                inheritedEngine={props.startEngineForRow?.({ ...row, setup: undefined, roleId: undefined }, starters) ?? undefined} startedBySession={startedBySession} editable={editable} viewOnly={viewOnly} lead={row.rowId === crew.lead?.rowId}
+                inheritedEngine={props.startEngineForRow?.({ ...row, setup: undefined, roleId: undefined }, starters) ?? undefined} startedBySession={startedBySession} editable={editable} offline={offline} viewOnly={viewOnly} lead={row.rowId === crew.lead?.rowId}
                 treeGuide={inTree ? { continues, last } : undefined}
                 // Under the lead come its own rows, the crew's other Sessions and Add session.
                 treeHasChildren={children.length > 0 || (row.rowId === crew.lead?.rowId && (editable || topSessions))}
                 open={expanded.has(row.rowId)} focusJob={focusJobRowId === row.rowId} hasChildren={children.length > 0}
                 automations={row.as === 'session' ? <CrewRowAutomationSummary row={row}
                     scope={props.scope ?? null} api={props.api} roles={roles} /> : undefined}
-                registerInstructionsSave={registerInstructionsSave}
+                registerInstructionsDraft={registerInstructionsDraft}
                 onOpen={async () => {
                     const closing = expanded.has(row.rowId);
-                    if (closing) await instructionSaves.current.get(row.rowId)?.(false);
-                    else if (Platform.OS !== 'web' && expanded.size > 0) await saveInstructions(false);
+                    if (closing) {
+                        if (await instructionDrafts.current.get(row.rowId)?.save(false) === false) return;
+                    } else if (Platform.OS !== 'web' && expanded.size > 0) await saveInstructions(false);
                     setExpanded(previous => {
                         const next = new Set(previous);
                         if (closing) next.delete(row.rowId);
