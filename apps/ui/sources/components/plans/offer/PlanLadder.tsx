@@ -433,14 +433,17 @@ function CompareTable(
     showSupporter: boolean;
   }>,
 ) {
-  const compared = props.teamSeat ? [...props.personalColumns, props.teamSeat] : props.personalColumns;
+  const personal = props.personalColumns.map((column) => ({ ...column, id: `personal:${column.id}` }));
+  const compared = props.teamSeat
+    ? [...personal, { ...props.teamSeat, id: `team:${props.teamSeat.id}` }]
+    : personal;
   const rows = planCompareRows(compared);
   const columns = compared.map((column) => ({
     id: column.id,
     name: planShortName(column.name),
   }));
   const limits = new Map(compared.map((column) => [column.id, column.limits]));
-  const paid = new Set(props.personalColumns.filter((column) => column.price || column.yearlyPrice).map((column) => column.id));
+  const paid = new Set(personal.filter((column) => column.price || column.yearlyPrice).map((column) => column.id));
   return (
     <View style={styles.table} testID="plan-ladder-compare">
       <PlanLimitMatrixHead columns={columns} labels={props.labels} />

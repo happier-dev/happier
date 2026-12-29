@@ -270,7 +270,7 @@ describe('PlanLadder', () => {
 
   it.each([false, true])('compares the paid Team offer without promising Pro allowances or a Supporter Pack (compact=%s)', async (compact) => {
     const { PlanLadder } = await import('./PlanLadder');
-    const pro = plan('pro', 'Pro · Always-On', 1900, {
+    const pro = plan('team', 'Personal · Always-On', 1900, {
       registeredPersistentMachinesMax: 50, hostedIngressEventsPerMonth: 25_000, hostedAnalyticsEventsPerMonth: 350_000,
     });
     const legacy = {
