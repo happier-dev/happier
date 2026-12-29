@@ -516,6 +516,13 @@
                                 "kind": {
                                   "const": "telegramSenderAllowListV1"
                                 },
+                                "allowedSenderIds": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "pattern": "^[1-9][0-9]{0,19}$"
+                                  }
+                                },
                                 "chatId": {
                                   "type": "string",
                                   "pattern": "^-?[1-9][0-9]*$(?![\\s\\S])"
@@ -524,27 +531,19 @@
                                   "anyOf": [
                                     {
                                       "type": "string",
-                                      "pattern": "^[1-9][0-9]*$(?![\\s\\S])"
+                                      "pattern": "^[1-9][0-9]{0,19}$"
                                     },
                                     {
                                       "type": "null"
                                     }
                                   ]
-                                },
-                                "allowedSenderIds": {
-                                  "type": "array",
-                                  "items": {
-                                    "type": "string",
-                                    "pattern": "^[1-9][0-9]*$(?![\\s\\S])"
-                                  },
-                                  "minItems": 1
                                 }
                               },
                               "required": [
                                 "kind",
+                                "allowedSenderIds",
                                 "chatId",
-                                "messageThreadId",
-                                "allowedSenderIds"
+                                "messageThreadId"
                               ],
                               "additionalProperties": false
                             },

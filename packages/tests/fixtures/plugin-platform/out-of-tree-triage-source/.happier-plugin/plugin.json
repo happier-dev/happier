@@ -3169,6 +3169,9 @@
                                                 "const": "task_claimed"
                                               },
                                               {
+                                                "const": "task_group"
+                                              },
+                                              {
                                                 "const": "blocker_unreadable"
                                               },
                                               {
@@ -4987,6 +4990,9 @@
                                               },
                                               {
                                                 "const": "task_claimed"
+                                              },
+                                              {
+                                                "const": "task_group"
                                               },
                                               {
                                                 "const": "blocker_unreadable"
@@ -7175,6 +7181,9 @@
                                   "const": "task_claimed"
                                 },
                                 {
+                                  "const": "task_group"
+                                },
+                                {
                                   "const": "blocker_unreadable"
                                 },
                                 {
@@ -8498,6 +8507,52 @@
                 "locator",
                 "snapshot",
                 "viewer"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "present_content_withheld"
+                },
+                "localRef": {
+                  "type": "object",
+                  "properties": {
+                    "kindId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                      "x-happier-max-utf8-bytes": 128
+                    },
+                    "collisionScope": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^[^\\u0000-\\u001f\\u007f]+(?:\\u001f[^\\u0000-\\u001f\\u007f]+)?$",
+                      "x-happier-max-utf8-bytes": 192
+                    },
+                    "entryId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                      "x-happier-max-utf8-bytes": 128
+                    }
+                  },
+                  "required": [
+                    "kindId",
+                    "collisionScope",
+                    "entryId"
+                  ],
+                  "additionalProperties": false
+                },
+                "reason": {
+                  "const": "resource_encryption_material_unavailable"
+                }
+              },
+              "required": [
+                "kind",
+                "localRef",
+                "reason"
               ],
               "additionalProperties": false
             },
