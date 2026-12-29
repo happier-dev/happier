@@ -74,7 +74,8 @@ export function StoreThemeListingController(props: Readonly<{ listing: Listing;
     const opened = settled?.listing === listing ? settled.opened : null;
     const { destinations } = useStorePublishDestinations(scope, presented && Boolean(opened));
     const destination = storePublishDestinationForSource(destinations, source);
-    const { follow, like } = useStoreListingEngagement(destination, opened?.listing.summary);
+    const [listingRevision, refreshListing] = React.useReducer((revision: number) => revision + 1, 0);
+    const { follow, like } = useStoreListingEngagement(destination, opened?.listing.summary, refreshListing);
     const reportTarget = useCommunityReportTarget(sourceId);
     const [failed, setFailed] = React.useState<AcquisitionFailure | null>(null);
     const rejectAcquisition = React.useCallback((failure: ActionExecuteFailure) => {
@@ -106,7 +107,7 @@ export function StoreThemeListingController(props: Readonly<{ listing: Listing;
             interest.abort();
             getThemeRegistryLifecycle().releaseOpened(listing, { expectedScope: scope });
         };
-    }, [execute, ready, listing, scope, rejectAcquisition]);
+    }, [execute, ready, listing, listingRevision, scope, rejectAcquisition]);
     const faces = React.useMemo(() => opened?.faces.flatMap(document => {
         const source = document.profile.source;
         if (source?.kind !== 'store') return [];
@@ -146,6 +147,7 @@ export function StoreThemeListingController(props: Readonly<{ listing: Listing;
                     : [{ faceName: matching?.document?.profile.name ?? opened?.listing.summary.title ?? '', code: result.errorCode ?? 'action_failed' }] });
             } else {
                 setFailedInstall(null);
+                if (destination && (kind === 'install' || kind === 'update')) refreshListing();
                 if (kind === 'acquire') { setSettled({ listing, opened: result.result as Opened }); setFailed(null); }
                 if (kind === 'duplicate') {
                     const { entry } = result.result as ThemeActionOutput<typeof THEME_ACTION_IDS.duplicate>;

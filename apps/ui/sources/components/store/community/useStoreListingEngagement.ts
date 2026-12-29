@@ -31,6 +31,7 @@ const NO_ENGAGEMENT: StoreListingEngagementToggles = { like: null, follow: null 
 export function useStoreListingEngagement(
     destination: StorePublishDestination | undefined,
     summary: Readonly<{ itemId: string; publisher?: Readonly<{ accountId?: string }> }> | null | undefined,
+    refreshListing: () => void,
 ): StoreListingEngagementToggles {
     const scope = destination?.scope ?? null;
     const { executeForPresentation, executeValue, ready } = useMountedActionExecution(scope);
@@ -71,19 +72,22 @@ export function useStoreListingEngagement(
             if (result?.ok && mutation.kind === 'follow' && scope) notifyCommunityFollowingChanged(scope);
             if (result && engagementIdentityRef.current === identity) {
                 presentActionExecutionResult(result);
-                if (result.ok) setEngagement(current => current?.identity === identity ? {
-                    ...current,
-                    value: mutation.kind === 'like'
-                        ? { ...current.value, liked: mutation.input.liked }
-                        : { ...current.value, following: mutation.input.following },
-                } : current);
+                if (result.ok) {
+                    setEngagement(current => current?.identity === identity ? {
+                        ...current,
+                        value: mutation.kind === 'like'
+                            ? { ...current.value, liked: mutation.input.liked }
+                            : { ...current.value, following: mutation.input.following },
+                    } : current);
+                    refreshListing();
+                }
             }
         } catch (error) {
             if (engagementIdentityRef.current === identity) {
                 Modal.alert(t('common.error'), error instanceof Error ? error.message : t('common.unknown'));
             }
         }
-    }, [engagement, engagementIdentity, executeForPresentation, ready, scope]);
+    }, [engagement, engagementIdentity, executeForPresentation, ready, refreshListing, scope]);
     const viewerAccountId = engagement?.destination?.accountId ?? scope?.accountId;
     return React.useMemo(() => {
         if (!viewerAccountId || !slug || !engagement || engagement.identity !== engagementIdentity) return NO_ENGAGEMENT;

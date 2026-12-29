@@ -167,7 +167,8 @@ type StoreArtifactListingContent = Readonly<{
     render: (item: RegistryItemV1, recipient: ServerAccountScope | null) => React.ReactNode;
     hint: string;
     actionLabel: string;
-    adopt: (source: RegistryItemPointerV1, recipient: ServerAccountScopeLifetime, destination: StorePublishDestination | undefined) => Promise<void>;
+    adopt: (source: RegistryItemPointerV1, recipient: ServerAccountScopeLifetime,
+        destination: StorePublishDestination | undefined, onRecorded: () => void) => Promise<void>;
 }>;
 
 function StoreArtifactListing({ kind, reference, openRoute, children, content }: Readonly<{
@@ -188,7 +189,10 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
     const storeScope = useAccountSettingsScope(!!reportTarget);
     const { destinations } = useStorePublishDestinations(storeScope);
     const destination = storePublishDestinationForSource(destinations, source);
-    const engagement = useStoreListingEngagement(destination, read.item?.summary);
+    const refreshListing = React.useCallback(() => {
+        fireAndForget(read.refresh(), { tag: 'store.listing.refresh' });
+    }, [read.refresh]);
+    const engagement = useStoreListingEngagement(destination, read.item?.summary, refreshListing);
     // The Like button beside Use carries the public count only when the footer shows it; otherwise the byline does.
     const likeInFooter = Boolean(recipient) && engagement.like !== null;
     const listedVersion = read.item?.payload.kind === 'asset' ? read.item.payload.version : reference.version;
@@ -258,7 +262,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                 const lifetime = captureActiveServerAccountScopeLifetime();
                 if (!lifetime || lifetime.scope.serverId !== recipient.serverId || lifetime.scope.accountId !== recipient.accountId) return null;
                 if (content) {
-                    await content.adopt(source, lifetime, destination);
+                    await content.adopt(source, lifetime, destination, refreshListing);
                     return null;
                 }
                 if (workflowSetup === 'unavailable') {
@@ -283,7 +287,9 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                                 : null;
                 if (!itemId) return null;
                 if (payload.kind === 'designTemplate' || payload.kind === 'designSystem') {
-                    adoption.recordStoreUse(destination, source);
+                    adoption.recordStoreUse(destination, source, refreshListing);
+                } else if (destination && lifetime.isCurrent()) {
+                    refreshListing();
                 }
                 if (payload.kind === 'botTemplate' && lifetime.isCurrent()) {
                     setMade({ listingKey, artifactId: itemId, version: payload.version });
@@ -335,7 +341,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                 },
             };
         } } : {}),
-    }), [content, copyResolving, editorArtifactKind, engagement, heldCopy, kind, likeInFooter, listingKey, openRoute, opensHeldCopy, packAdded, packCopy, recipient, destination, reportTarget, retryCopy, sourceTitle, updatePending]);
+    }), [content, copyResolving, editorArtifactKind, engagement, heldCopy, kind, likeInFooter, listingKey, openRoute, opensHeldCopy, packAdded, packCopy, recipient, destination, refreshListing, reportTarget, retryCopy, sourceTitle, updatePending]);
     return children({ config, item: read.item, resolving: read.loading, error: read.error, status: read.status, refresh: read.refresh });
 }
 
@@ -425,9 +431,9 @@ export function StoreCrewKindListing(props: RegistryListingProps) {
         },
         hint: t('crews.makeOwnHint'),
         actionLabel: t('crews.makeMyOwn'),
-        adopt: async (source, recipient, destination) => {
+        adopt: async (source, recipient, destination, onRecorded) => {
             const { prepareStoreCrewDraft } = await import('./community/adoptStoreItem');
-            openDraft(await prepareStoreCrewDraft(source, recipient, destination), recipient.scope);
+            openDraft(await prepareStoreCrewDraft(source, recipient, destination, onRecorded), recipient.scope);
         },
     }), [openDraft]);
     return <StoreArtifactListing kind="crew" reference={reference} openRoute={openRoute} content={content}>

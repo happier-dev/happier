@@ -26,7 +26,16 @@ vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 installDisconnectedServerSocketBoundary();
 
-installPromptRegistriesCommonModuleMocks({ storage: original => original() });
+installPromptRegistriesCommonModuleMocks({
+    storage: original => original(),
+    text: async () => {
+        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+        return createTextModuleMock({ translate: (key, params) =>
+            typeof params?.shown === 'string' && key.startsWith('capabilities.store.community.listing.')
+                ? `${key} (${params.shown})`
+                : key });
+    },
+});
 vi.mock('expo-router/build/react-navigation/native/index', async () =>
     (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 await Promise.all([import('@/auth/storage/tokenStorage'), import('@/sync/domains/server/serverRuntime'),
@@ -2247,6 +2256,62 @@ it('names the Like toggle by the Index’s public count, stated once, when the e
     const like = screen.findByTestId('store.listing.like');
     expect(like?.props.accessibilityLabel).toBeUndefined();
     expect(like?.findAll(states(fourLikes)).length).toBeGreaterThan(0);
+});
+
+it('renders the Index’s new public counts in the open listing after engagement and Use', async () => {
+    const { answer, serve, sourceId } = await setup('asset-live-engagement-counts', 'asset');
+    const { t: copy } = await import('@/text');
+    const labels = (likes: number, followers: number, uses: number) => ({
+        likes: copy('capabilities.store.community.listing.likes', { count: likes, shown: String(likes) }),
+        followers: copy('capabilities.store.community.listing.followers', { count: followers, shown: String(followers) }),
+        uses: copy('capabilities.store.community.listing.uses', { count: uses, shown: String(uses) }),
+    });
+    let adoption = { uses: 12, likes: 4, followers: 3 };
+    let liked = false;
+    let following = false;
+    serve(async (path, init) => {
+        if (path === '/v1/community-index/listings/hello/engagement') return Response.json({ liked, following });
+        if (path === '/v1/community-index/listings/hello/like') {
+            liked = JSON.parse(String(init?.body)).liked;
+            adoption = { ...adoption, likes: liked ? 7 : 6 };
+        } else if (path === '/v1/community-index/creators/creator-ana/follow') {
+            following = JSON.parse(String(init?.body)).following;
+            adoption = { ...adoption, followers: 5 };
+        } else if (path === '/v1/community-index/listings/hello/use') {
+            adoption = { ...adoption, uses: 15 };
+        } else {
+            return null;
+        }
+        return Response.json({ recorded: true });
+    });
+    answer('/v1/community-index/listings/hello/versions/2', { select: () => {
+        const { body } = engagementListing(sourceId);
+        return { body: { ...body, summary: { ...body.summary, adoption } } };
+    } });
+    const screen = await renderScreen(<StoreListingBody reference={{ type: 'registryItem', kind: 'asset', sourceId,
+        itemId: 'hello', version: '2' }} presentation="pane" onClose={() => {}} />);
+    const shows = (label: string) => expect(screen.getTextContent()).toContain(label);
+    await waitForHomeGovernance(() => {
+        expect(screen.findByTestId('store.listing.like')?.props['aria-pressed']).toBe(false);
+        shows(labels(4, 3, 12).likes);
+    });
+    await screen.pressByTestIdAsync('store.listing.like');
+    await waitForHomeGovernance(() => {
+        expect(screen.findByTestId('store.listing.like')?.props['aria-pressed']).toBe(true);
+        shows(labels(7, 3, 12).likes);
+    });
+    await screen.pressByTestIdAsync('store.listing.like');
+    await waitForHomeGovernance(() => {
+        expect(screen.findByTestId('store.listing.like')?.props['aria-pressed']).toBe(false);
+        shows(labels(6, 3, 12).likes);
+    });
+    await screen.pressByTestIdAsync('store.listing.follow');
+    await waitForHomeGovernance(() => shows(labels(6, 5, 12).followers));
+    await screen.pressByTestIdAsync('store.asset:primary');
+    await waitForHomeGovernance(() => {
+        expect(screen.findByTestId('store.asset.installed')).not.toBeNull();
+        shows(labels(6, 5, 15).uses);
+    });
 });
 
 it('holds Like and Follow pending on their own buttons while both Index replies are outstanding', async () => {

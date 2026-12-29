@@ -116,6 +116,7 @@ async function adoptStoreItem(
 /** A Crew opens as a draft: this reads the pinned listing and prepares the person's copy without saving it. */
 export async function prepareStoreCrewDraft(
   source: RegistryItemPointerV1, recipient: ServerAccountScopeLifetime, destination?: StorePublishDestination,
+  onRecorded?: () => void,
 ) {
   const id = REGISTRY_ITEMS_READ_ACTION_ID_V1;
   const result = await scopedHomeActionExecutor(recipient.scope)(id, { kind: 'crew', ...source },
@@ -134,14 +135,18 @@ export async function prepareStoreCrewDraft(
   if (!destination) return draft;
   const save: typeof draft.save = async crew => {
     const result = await draft.save(crew);
-    if (result.ok) recordStoreUse(destination, source);
+    if (result.ok) recordStoreUse(destination, source, onRecorded);
     return result;
   };
   return { ...draft, save };
 }
 
-export function recordStoreUse(destination: StorePublishDestination | undefined, source: RegistryItemPointerV1): void {
+export function recordStoreUse(
+  destination: StorePublishDestination | undefined, source: RegistryItemPointerV1, onRecorded?: () => void,
+): void {
   if (destination) {
-    fireAndForget(recordCommunityIndexUse(destination, source.itemId), { tag: 'store.use' });
+    fireAndForget(recordCommunityIndexUse(destination, source.itemId).then(result => {
+      if (result.ok) onRecorded?.();
+    }), { tag: 'store.use' });
   }
 }
