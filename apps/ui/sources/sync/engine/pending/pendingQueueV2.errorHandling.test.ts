@@ -403,7 +403,8 @@ describe('pendingQueueV2 error handling', () => {
 
     it.each([
         { body: { error: 'forbidden' }, refusal: { code: 'forbidden' }, says: 'errors.permissionDenied' },
-        { body: { error: 'team_seat_required' }, refusal: { code: 'team_seat_required' }, says: 'errors.permissionDenied' },
+        { body: { error: 'team_seat_required' }, refusal: { code: 'team_seat_required' },
+            says: 'session.startFailure.teamCredentialBinding.presetSeatRequired' },
         { body: { error: 'machine_reach_denied', details: { rule: 'only_own' } },
             refusal: { code: 'machine_reach_denied', details: { rule: 'only_own' } }, says: 'errors.permissionDenied' },
         // What the Home answers a person with view access.
