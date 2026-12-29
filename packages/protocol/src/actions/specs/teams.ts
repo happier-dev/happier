@@ -135,8 +135,14 @@ import { TeamMembershipHistoryInputV1Schema, TeamMembershipHistoryReadinessV1Sch
 const TEAM_MEMBER_ADD_TITLE = 'Add Team member';
 const TEAM_ID_FIELD = approvalField('teamId', 'Team ID', { required: true });
 /** A person approves a seat where its price is shown, so a form does not offer it; a value already there stays in view. */
-const APPROVE_SEAT_FIELD = approvalField('approveSeat', 'Approve the seat’s charge', { widget: 'boolean',
-  visibleWhen: { op: 'truthy', path: 'approveSeat' } });
+const SEAT_APPROVED = { op: 'truthy', path: 'approveSeat' } as const;
+const APPROVE_SEAT_FIELD = approvalField('approveSeat', 'Approve the seat’s charge', { widget: 'boolean', visibleWhen: SEAT_APPROVED });
+/** The approval with the price it was given for. Without the approval those two are never read. */
+const APPROVE_SEAT_FIELDS = [
+  APPROVE_SEAT_FIELD,
+  approvalField('renewalShown', 'Renew a plan that is set to end', { visibleWhen: SEAT_APPROVED }),
+  approvalField('purchaseShown', 'Plan shown for a seat purchase', { visibleWhen: SEAT_APPROVED }),
+];
 const TEAM_POLICY_INPUT_HINTS = {
   description: 'Change the Team’s policies for Sessions, sharing, history and access.',
   fields: [
@@ -1349,9 +1355,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
       ACCOUNT_ID_FIELD,
       approvalField('role', 'Team role', { required: true }),
       approvalField('historyAccess', 'History access', { required: true }),
-      APPROVE_SEAT_FIELD,
-      approvalField('renewalShown', 'Renew a plan that is set to end'),
-      approvalField('purchaseShown', 'Plan shown for a seat purchase'),
+      ...APPROVE_SEAT_FIELDS,
     ] },
   }),
   homeDomainActionRow({
@@ -1371,9 +1375,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
       TEAM_ID_FIELD,
       MEMBERSHIP_ID_FIELD,
       approvalField('role', 'Team role', { required: true }),
-      APPROVE_SEAT_FIELD,
-      approvalField('renewalShown', 'Renew a plan that is set to end'),
-      approvalField('purchaseShown', 'Plan shown for a seat purchase'),
+      ...APPROVE_SEAT_FIELDS,
     ] },
   }),
   homeDomainActionRow({
@@ -1405,9 +1407,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     inputHints: { description: 'Lift a suspension and restore that membership\'s access.', fields: [
       TEAM_ID_FIELD,
       MEMBERSHIP_ID_FIELD,
-      APPROVE_SEAT_FIELD,
-      approvalField('renewalShown', 'Renew a plan that is set to end'),
-      approvalField('purchaseShown', 'Plan shown for a seat purchase'),
+      ...APPROVE_SEAT_FIELDS,
     ] },
   }),
   homeDomainActionRow({
