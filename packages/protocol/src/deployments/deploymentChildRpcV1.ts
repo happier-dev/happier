@@ -179,6 +179,7 @@ const root = lazyZodSchema(() => z.discriminatedUnion('actionId', [
 export const DeploymentServiceCopiesChildRpcV1Schema = lazyZodSchema(() => z.strictObject({
     ...placement, kind: z.literal('serviceCopies'), actionId: z.literal(DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1),
     input: DeploymentServiceCopiesInputV1Schema, targetLinkId: id, deploymentId: id, actionOperationId: id,
+    checkOnly: z.optional(z.literal(true)),
 }));
 export type DeploymentServiceCopiesChildRpcV1 = z.infer<typeof DeploymentServiceCopiesChildRpcV1Schema>;
 

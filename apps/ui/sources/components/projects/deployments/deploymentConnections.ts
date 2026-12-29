@@ -55,10 +55,10 @@ export function groupDeploymentConnections(items: readonly DeploymentConnection[
     services: services.map(service => {
       const own = items.filter(edge => edge.service === service);
       return { service, database: own.find(edge => edge.kind === 'database') ?? null,
-        addresses: once(own.filter(edge => edge.kind === 'domain'), edge => edge.resource),
+        addresses: once(own.filter(edge => edge.kind === 'domain'), edge => edge.id),
         volumes: once(own.filter(edge => edge.kind === 'volume'), edge => edge.resource) };
     }),
-    addresses: once(shared.filter(edge => edge.kind === 'domain'), edge => edge.resource),
+    addresses: once(shared.filter(edge => edge.kind === 'domain'), edge => edge.id),
     // Several variables that read one Environment are one link to it.
     uses: once(shared.filter(edge => edge.kind !== 'domain'), edge => `${edge.kind}:${edge.targetEnvironmentId ?? edge.id}`),
   };

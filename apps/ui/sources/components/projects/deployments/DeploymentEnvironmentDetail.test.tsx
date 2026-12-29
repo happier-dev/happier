@@ -190,6 +190,34 @@ it.each([{ saved: 2, declared: 2 }, { saved: undefined, declared: '2' }])('appli
   expect(screen.getTextContent()).toContain('CPU 92%');
 });
 
+it('explains why the computer refused copies and keeps the saved count', async () => {
+  const { t } = await import('@/text');
+  const { DeploymentServiceCopies, DeploymentServiceCopiesScope } = await import('./DeploymentServiceCopies');
+  const { MachineServiceRowV1Schema } = await import('@happier-dev/protocol/actions/specs/machine/services');
+  const { environment } = environmentDetailForHome();
+  const service = { kind: 'deployment', machineId: 'member', environmentId: environment.id,
+    environmentInstanceId: 'instance', composeService: 'web', serviceId: 'instance/web' };
+  const row = MachineServiceRowV1Schema.parse({ serviceId: service.serviceId, name: 'Web', authority: 'project',
+    lifecyclePurpose: 'deployment', generation: 'generation', state: 'running', environmentId: environment.id,
+    deployment: { deploymentId: 'serving', installationId: 'installed', service },
+    configuration: { replicas: 1, ports: [] }, runningCopies: 1,
+    capabilities: { start: false, stop: false, restart: true, logs: true, accounting: true } });
+  const screen = await renderScreen(<DeploymentServiceCopiesScope environment={environment}
+    definition={{ kind: 'repository', ref: 'main', compose: { path: 'compose.yaml', services: ['web'], profiles: [] } }}
+    serverId={scope.serverId} accountId={scope.accountId} machines={[{ id: 'member', name: 'Studio' }]} active={false}
+    local={{ machineId: 'member', rows: [row], offline: false }}
+    apply={async () => { throw new HappyError('Copies unavailable', false, {
+      code: 'deployment_service_copies_unavailable', details: { reason: 'writable_volume' },
+    }); }}
+    requestApproval={() => {}} refresh={() => {}}>
+    <DeploymentServiceCopies service="web" />
+  </DeploymentServiceCopiesScope>);
+  await screen.pressByTestIdAsync('deployment-copies-stepper-web.increment');
+  await screen.pressByTestIdAsync('deployment-copies-apply-web');
+  expect(screen.getTextContent()).toContain(t('projects.deployments.overviewStatus.copies.writable_volume'));
+  expect(screen.getTextContent()).toContain('1 of 1 running');
+});
+
 it('shows the refused DNS check beside the Overview address', async () => {
   const { DeploymentLiveAddressActions } = await import('./deploymentLiveAddress');
   const screen = await renderScreen(<DeploymentLiveAddressActions
@@ -3690,6 +3718,30 @@ describe('Project deployments page', () => {
     controller.retire();
   });
 
+
+  it('shows two addresses on the same host when they route different paths to one service', async () => {
+    const detail = environmentDetailForHome();
+    const hostname = 'shop.example.test';
+    const items = ['catalog', 'billing'].map(id => ({
+      domain: { v: 1 as const, id, environmentId: detail.environment.id, targetLinkId: detail.environment.runtimeTargetLinkId!,
+        revision: 1, state: 'active' as const, contentArtifactId: `content-${id}`, contentHeaderVersion: 1,
+        contentBodyVersion: 1, createdByAccountId: scope.accountId, createdAtMs: 1, updatedAtMs: 1 },
+      title: hostname, content: { hostname, target: { service: 'app', containerPort: 3000, path: `/${id}` } },
+    }));
+    const { controller } = controllerFor({ detail, listDomains: async () => ({ ok: true, value: { items, nextCursor: null } }) });
+    const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+    const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+      demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={null} review={noReview}
+      onOpenReceipt={() => {}} lifetime={lifetime} />);
+    try {
+      await waitForHomeGovernance(() => {
+        expect(screen.findByTestId('project-deployments.environment.map.address:billing')).toBeTruthy();
+        expect(screen.findByTestId('project-deployments.environment.map.address:catalog')).toBeTruthy();
+      });
+      expect(screen.getTextContent()).toContain('/billing');
+      expect(screen.getTextContent()).toContain('/catalog');
+    } finally { await screen.unmount(); controller.retire(); }
+  });
 
   it('owner 11-28: a Domain serving the maintenance page says so above every tab, and the header ⋯ offers turning it off', async () => {
     const { t } = await import('@/text');

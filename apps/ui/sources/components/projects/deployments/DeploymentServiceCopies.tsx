@@ -41,6 +41,12 @@ type CopiesContextValue = Readonly<{
     refresh: () => void;
 }>;
 const CopiesContext = React.createContext<CopiesContextValue | null>(null);
+function describeCopiesFailure(code: string, reason: unknown = code): string {
+    const restriction = DeploymentServiceCopiesUnavailableV1Schema.safeParse(reason).data;
+    return restriction ? t(`projects.deployments.overviewStatus.copies.${restriction}`)
+        : `${t('projects.deployments.overviewStatus.copies.failed')} (${code})`;
+}
+
 const NO_COUNTS: ReadonlyMap<string, DeploymentCopiesPerComputerV1> = new Map();
 
 function ReadCopiesMachine(props: Readonly<{
@@ -152,7 +158,9 @@ function CopiesField({ service, scope }: Readonly<{ service: string; scope: Copi
             if (partial.success) {
                 onSucceeded(partial.data);
             } else {
-                if (!isActionApprovalDeclinedErrorCode(code)) setFailure(code);
+                if (!isActionApprovalDeclinedErrorCode(code)) {
+                    setFailure(describeCopiesFailure(code, readRecord(details).reason));
+                }
                 release();
             }
         };
@@ -235,9 +243,7 @@ function CopiesField({ service, scope }: Readonly<{ service: string; scope: Copi
                     : running === undefined ? t('projects.deployments.overviewStatus.copies.wanted', { wanted })
                         : t('projects.deployments.overviewStatus.copies.running', { running, wanted });
             const reason = machine.result?.state === 'failed' ? machine.result.reason : undefined;
-            const restriction = reason ? DeploymentServiceCopiesUnavailableV1Schema.safeParse(reason).data : undefined;
-            const failureDetail = restriction ? t(`projects.deployments.overviewStatus.copies.${restriction}`)
-                : reason ? `${t('projects.deployments.overviewStatus.copies.failed')} (${reason})` : undefined;
+            const failureDetail = reason ? describeCopiesFailure(reason) : undefined;
             const last = typeof wanted !== 'number' && !machine.offline ? machine.row?.lastCopyChange : undefined;
             const changeReason = last?.reason === 'cpu' && last.cpuPercent !== undefined
                 ? t('projects.deployments.overviewStatus.copies.changeCpu', { percent: last.cpuPercent })
@@ -248,7 +254,7 @@ function CopiesField({ service, scope }: Readonly<{ service: string; scope: Copi
                     { from: last.from, to: last.to, when: formatRelativeTime(last.when), reason: changeReason })}` : ''}
             </Text>;
         })}
-        {failure && <Text variant="meta">{t('projects.deployments.overviewStatus.copies.failed')} ({failure})</Text>}
+        {failure && <Text variant="meta">{failure}</Text>}
     </View>;
 }
 

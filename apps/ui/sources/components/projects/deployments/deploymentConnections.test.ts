@@ -50,12 +50,14 @@ describe('declared Environment connections', () => {
   const edge = (kind: 'database' | 'volume' | 'domain' | 'reference', id: string, service: string | null, resource: string, targetEnvironmentId?: string) =>
     ({ kind, id, service, resource, source: { kind: 'environment' as const, id: 'env' }, configure: {} as never, ...(targetEnvironmentId ? { targetEnvironmentId } : {}) });
   const grouped = groupDeploymentConnections([
-    edge('domain', 'a', 'web', 'shop.example.test'), edge('domain', 'a-api', 'web', 'shop.example.test'), edge('domain', 'gone', 'removed', 'old.example.test'),
+    edge('domain', 'a', 'web', 'shop.example.test'), edge('domain', 'a', 'web', 'shop.example.test'),
+    edge('domain', 'a-api', 'web', 'shop.example.test'), edge('domain', 'gone', 'removed', 'old.example.test'),
     edge('database', 'db', 'db', 'postgres'), edge('volume', 'rows', 'db', '/data'), edge('database', 'link', null, 'neon'),
     edge('reference', 'runtime:URL', null, 'url', 'billing'), edge('reference', 'runtime:KEY', null, 'key', 'billing'),
   ], ['web', 'worker', 'db']);
   expect(grouped.services.map(row => [row.service, row.addresses.length, row.volumes.length, row.database?.id ?? null]))
-    .toEqual([['web', 1, 0, null], ['worker', 0, 0, null], ['db', 0, 1, 'db']]);
+    .toEqual([['web', 2, 0, null], ['worker', 0, 0, null], ['db', 0, 1, 'db']]);
+  expect(grouped.services[0]?.addresses.map(item => item.id)).toEqual(['a', 'a-api']);
   expect(grouped.addresses.map(item => item.resource)).toEqual(['old.example.test']);
   expect(grouped.uses.map(item => item.kind)).toEqual(['database', 'reference']);
  });

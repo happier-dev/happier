@@ -3249,6 +3249,32 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     if (link?.targetKind !== 'ownServer' || !link.activeDeploymentId) return failure('deployment_generation_required');
                     if (environment.contentArtifactId === null) return failure('deployment_content_unavailable');
                     const servingId = link.activeDeploymentId;
+                    const activeMembers = link.members.filter(member => member.state === 'active');
+                    const requestCopies = async (member: Pick<typeof activeMembers[number], 'machineId' | 'installationId'>, checkOnly?: true) => {
+                        try {
+                            const result = await sendChild({ v: 1, kind: 'serviceCopies', actionId, input: request,
+                                actionOperationId: acceptance.operationId, machineId: member.machineId, installationId: member.installationId,
+                                targetLinkId: link.id, deploymentId: servingId, ...(checkOnly ? { checkOnly } : {}) }, context);
+                            return isActionExecuteFailure(result) ? result : readRecord(result);
+                        } catch (error) {
+                            context.signal?.throwIfAborted();
+                            return isRpcMachineAdmissionUnavailableError(error) ? failure('machine_unavailable', error)
+                                : projectDeploymentException(error, { signal: context.signal, phase: 'deployment.copies' });
+                        }
+                    };
+                    const isOffline = (code: unknown) => code === 'machine_unavailable' || code === 'machine_offline';
+                    const unavailable = new Map<number, string>();
+                    if (request.copies !== 1) {
+                        const checks = await mapWithConcurrency(activeMembers, 4, member => requestCopies(member, true));
+                        for (const [index, result] of checks.entries()) {
+                            if (isActionExecuteFailure(result)) {
+                                if (!isOffline(result.errorCode)) return result;
+                                unavailable.set(index, result.errorCode);
+                            } else if (result.checked !== true) {
+                                return failure('native_failed');
+                            }
+                        }
+                    }
                     const saved = await storage('deployments.environments.update', {
                         serverId: request.serverId, environmentId: request.environmentId, expectedRevision: request.expectedRevision,
                         contentArtifactId: environment.contentArtifactId, contentHeaderVersion: environment.contentHeaderVersion,
@@ -3260,30 +3286,20 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     if (!update.ok) return update;
                     context.operationProgress?.update({ phase: 'sync', label: `Applying copies of ${request.service}` });
                     type Member = z.infer<typeof DeploymentServiceCopiesResultV1Schema>['members'][number];
-                    const members = await mapWithConcurrency(link.members.filter(member => member.state === 'active'), 4,
-                        async ({ machineId, installationId }): Promise<Member> => {
+                    const members = await mapWithConcurrency(activeMembers,
+                        4, async ({ machineId, installationId }, index): Promise<Member> => {
                             const member = { machineId, installationId };
-                            try {
-                                const result = await sendChild({ v: 1, kind: 'serviceCopies', actionId, input: request,
-                                    actionOperationId: acceptance.operationId, ...member, targetLinkId: link.id,
-                                    deploymentId: servingId }, context);
-                                if (typeof result === 'object' && result !== null && 'running' in result && typeof result.running === 'number') {
-                                    return { ...member, state: 'applied', running: result.running };
-                                }
-                                const receipt = readRecord(result);
-                                const code = typeof receipt.errorCode === 'string' ? receipt.errorCode : 'native_failed';
-                                const restriction = code === 'deployment_service_copies_unavailable'
-                                    ? DeploymentServiceCopiesUnavailableV1Schema.safeParse(readRecord(receipt.details).reason
-                                        ?? readRecord(receipt.failureCause).errorCode).data : undefined;
-                                return { ...member, state: code === 'machine_unavailable' || code === 'machine_offline' ? 'unreachable' : 'failed',
-                                    reason: restriction ?? code };
-                            } catch (error) {
-                                context.signal?.throwIfAborted();
-                                const projected = projectDeploymentException(error, { signal: context.signal, phase: 'deployment.copies' });
-                                const offline = isRpcMachineAdmissionUnavailableError(error)
-                                    || projected.errorCode === 'machine_unavailable' || projected.errorCode === 'machine_offline';
-                                return { ...member, state: offline ? 'unreachable' : 'failed', reason: projected.errorCode };
+                            const offline = unavailable.get(index);
+                            if (offline) return { ...member, state: 'unreachable', reason: offline };
+                            const result = await requestCopies(member);
+                            if (!isActionExecuteFailure(result) && typeof result.running === 'number') {
+                                return { ...member, state: 'applied', running: result.running };
                             }
+                            const code = isActionExecuteFailure(result) ? result.errorCode : 'native_failed';
+                            const restriction = code === 'deployment_service_copies_unavailable'
+                                ? DeploymentServiceCopiesUnavailableV1Schema.safeParse(readRecord(result.details).reason
+                                    ?? readRecord(result.failureCause).errorCode).data : undefined;
+                            return { ...member, state: isOffline(code) ? 'unreachable' : 'failed', reason: restriction ?? code };
                         });
                     return members.some(member => member.state !== 'applied')
                         ? { ok: false, errorCode: 'deployment_service_copies_partial', error: 'deployment_service_copies_partial',

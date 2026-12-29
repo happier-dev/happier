@@ -849,7 +849,13 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             materialization: { kind: 'restoration', deploymentId: job.deploymentId, sourceDeploymentId: job.deploymentId } };
         return withNativeRestoreRuntime({ request, snapshot: { ...snapshot, content: generation.content, deployment: generation.deployment },
             generation, installationId: job.installationId, operationLabel: job.actionId,
-            operationId: job.actionOperationId, servingReleaseAccess: 'createsContainers' }, async ({ native, refreshObservation }) => {
+            operationId: job.actionOperationId, servingReleaseAccess: job.checkOnly ? 'existingContainers' : 'createsContainers' },
+        async ({ native, refreshObservation }) => {
+            if (job.checkOnly) {
+                const { copiesUnavailable: reason } = native.activation.nativeFactsForService(service).configuration;
+                return reason ? { ok: false as const, errorCode: 'deployment_service_copies_unavailable',
+                    error: 'deployment_service_copies_unavailable', details: { reason } } : { checked: true as const };
+            }
             const signal = native.context.operation.signal ?? snapshot.signal;
             const docker = await native.project.readNativeDocker({ render: native.render, signal });
             try {

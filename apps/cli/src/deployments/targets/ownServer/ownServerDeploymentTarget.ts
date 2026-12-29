@@ -332,7 +332,7 @@ export type OwnServerBackupRequestForHost = {
 
 export type OwnServerDeploymentTargetForHost = Readonly<{
     setServiceCopies(job: import('@happier-dev/protocol').DeploymentServiceCopiesChildRpcV1,
-        context: ActionExecutorContext): Promise<Readonly<{ running: number }>>;
+        context: ActionExecutorContext): Promise<Readonly<{ running: number } | { checked: true }> | import('@happier-dev/protocol/actions/actionExecutionResult').ActionExecuteFailure>;
     backup(request: OwnServerBackupRequestForHost): Promise<DeploymentBackupActionResultV1>;
     restore(request: OwnServerRestoreRequestForHost): Promise<OwnServerRestoreResultForHost>;
     review(request: OwnServerDeploymentReviewRequest): Promise<OwnServerDeploymentReview>;

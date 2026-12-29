@@ -352,8 +352,10 @@ With **Manage** access to a My server Environment, open the service or its row
 in the Environment and change **Copies**. Select **Apply** to review and save
 the count for each computer. Happier adjusts the serving Compose project using
 the images from the active release. The service shows how many copies are
-running on each computer. A failed or offline computer keeps the wanted count.
-Apply again when it is available, or let the next Deploy apply the saved count.
+running on each computer. If a reachable computer reports a restriction on
+multiple copies, Happier explains why and keeps the previous setting. An
+offline computer can apply the saved count the next time it deploys. If applying
+an accepted count fails, try **Apply** again or let the next Deploy use it.
 
 Choose **Automatic** to save a minimum, maximum and CPU target for an eligible
 service. **Apply** brings the serving service on each available computer within
