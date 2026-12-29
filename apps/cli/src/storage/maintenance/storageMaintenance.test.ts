@@ -844,6 +844,67 @@ describe('one due-time storage maintenance owner with real retained files', () =
     expect(f.errors).toEqual([]); f.maintenance.stop(); expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('rearms Trash when its deadline crosses during reconciliation without a change edge', async () => {
+    const f = await fixture();
+    await f.setPolicy({ trashEmptyAfterDays: 1, logRetentionDays: null });
+    const path = join(f.home, 'crossing-deadline');
+    await fs.writeFile(path, 'disposable test file');
+    const entry = await (await f.store.prepare({ path, title: 'Crossing deadline', batchId: 'maintenance', size,
+      movedBy: { accountId: 'custodian', kind: 'person' } })).commit();
+    vi.setSystemTime(entry.movedAt + day - 1);
+    const entered = createDeferred<void>();
+    const resume = createDeferred<void>();
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    const readDir = vi.mocked(fs.readdir);
+    const implementation = readDir.getMockImplementation() ?? actual.readdir;
+    readDir.mockImplementation(async (...args) => {
+      if (args[0] === join(f.home, 'trash')) {
+        entered.resolve();
+        await resume.promise;
+      }
+      return implementation(...args);
+    });
+    try {
+      const starting = f.maintenance.start();
+      await entered.promise;
+      vi.setSystemTime(entry.movedAt + day);
+      resume.resolve();
+      await starting;
+      expect(vi.getTimerCount()).toBe(1);
+      const emptied = createDeferred<void>();
+      const release = f.store.subscribe(() => emptied.resolve());
+      try {
+        await vi.advanceTimersByTimeAsync(1);
+        await emptied.promise;
+        expect(await f.store.list()).toEqual([]);
+      } finally { release(); }
+    } finally { readDir.mockImplementation(implementation); f.maintenance.stop(); }
+  });
+
+  it('sets the requested weekly scan time on the selected date across spring-forward', async () => {
+    vi.stubEnv('TZ', 'Europe/Amsterdam');
+    try {
+      const springSunday = Date.parse('2026-03-29T00:00:00Z');
+      expect(new Date(springSunday).getTimezoneOffset()).toBe(-60);
+      expect(new Date(springSunday + day).getTimezoneOffset()).toBe(-120);
+      for (const { now, weekday, due } of [
+        { now: springSunday, weekday: 1, due: '2026-03-30T00:30:00Z' },
+        { now: springSunday + 3 * 3_600_000, weekday: 0, due: '2026-04-05T00:30:00Z' },
+      ]) {
+        vi.setSystemTime(now);
+        const f = await fixture();
+        await f.setPolicy({ logRetentionDays: null, wholeDiskEnabled: true,
+          scheduledScan: { weekday, time: '02:30', onlyOnPower: true } });
+        const delays: (number | undefined)[] = [];
+        clockBoundary.onArm = delay => delays.push(delay);
+        try {
+          await f.maintenance.start();
+          expect.soft(delays).toEqual([Date.parse(due) - now]);
+        } finally { clockBoundary.onArm = undefined; f.maintenance.stop(); }
+      }
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it('rearms existing Never Trash on a policy edge, then empties at the new deadline', async () => {
     const f = await fixture(); await f.setPolicy({ trashEmptyAfterDays: null, logRetentionDays: null });
     const path = join(f.home, 'retained'); await fs.mkdir(path); await fs.writeFile(join(path, 'bytes'), 'retained');

@@ -6227,10 +6227,12 @@ owns one due-time timeout for logs/traces/reports, Trash entries, recording expi
 and scheduled scans. It runs at service initialization, re-arms after passes and
 policy/volume/recording/idle/power edges, and steps delays at the platform timer
 boundary rather than capping a retention setting. Changed Trash age is applied to
-already-retained entries. Git-touching owner work and scheduled scans wait for
-canonical live-work/SCM idleness; scheduled scans also wait for power. Ordinary
-file expiry does not require the machine to be idle. Failed or blocked due work
-waits for a change edge, not a retry interval. Under the approved development
+already-retained entries. When a retention deadline crosses during a pass, the
+same timer wakes the owner for another pass. A weekly scan uses the chosen
+weekday and time in the machine's time zone. Git-touching owner work and
+scheduled scans wait for canonical live-work/SCM idleness, and scheduled scans
+also wait for power. Ordinary file expiry does not require the machine to be
+idle. Failed or blocked due work waits for a change edge. Under the approved development
 folding contract, scheduled scans include present volumes that have never been
 scanned or requested by a client; prior client geometry is not an eligibility rule.
 While policy is unavailable the owner clears its timer and skips reconciliation,

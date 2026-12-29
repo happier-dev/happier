@@ -38,9 +38,12 @@ function scheduledAt(policy: MachineStoragePolicyV1, nowMs: number): number | nu
   if (!policy.wholeDiskEnabled || !policy.scheduledScan) return null;
   const [hour, minute] = policy.scheduledScan.time.split(':').map(Number);
   const date = new Date(nowMs);
-  date.setHours(hour, minute, 0, 0);
   date.setDate(date.getDate() + (policy.scheduledScan.weekday - date.getDay() + 7) % 7);
-  if (date.getTime() < nowMs) date.setDate(date.getDate() + 7);
+  date.setHours(hour, minute, 0, 0);
+  if (date.getTime() < nowMs) {
+    date.setDate(date.getDate() + 7);
+    date.setHours(hour, minute, 0, 0);
+  }
   return date.getTime();
 }
 
@@ -163,7 +166,8 @@ export function createStorageMaintenance(deps: StorageMaintenanceDeps) {
     }
     let receiptFailure: Readonly<{ error: unknown }> | undefined;
     try { await recordHousekeeping(); } catch (error) { receiptFailure = { error }; }
-    if (nextScanAt !== null && nextScanAt <= now() && await deps.isIdle() && running && await deps.isOnPower() && running) {
+    const scanCheckedAt = now();
+    if (nextScanAt !== null && nextScanAt <= scanCheckedAt && await deps.isIdle() && running && await deps.isOnPower() && running) {
       const current = deps.readPolicy();
       if (current?.wholeDiskEnabled && JSON.stringify([current.wholeDiskEnabled, current.scheduledScan]) === scheduleKey) {
         try { if (await deps.runScheduledScan()) nextScanAt = scheduledAt(current, now() + 1); }
@@ -173,9 +177,11 @@ export function createStorageMaintenance(deps: StorageMaintenanceDeps) {
     // A concurrent committed Trash mutation may have happened during log/recording
     // awaits; this final read consumes it without reacting to our own notifications.
     if (store) { try { entries = await store.list(); } catch { deps.onError(new Error('Trash listing failed')); } }
-    const candidates = [nextLogAt, deps.recordings.nextExpiryAtMs(), ...entries.map(entry => entry.emptiesAt),
-      nextScanAt !== null && nextScanAt > now() ? nextScanAt : null].filter((due): due is number => due !== null && due > now());
-    // Failed/blocked due work waits for a canonical change edge, not a retry interval or a zero-delay loop.
+    // Retention selected against the pass start. Rearm for deadlines crossed since selection.
+    // Work that was already due at its check waits for a change edge if failed or blocked.
+    const candidates = [nextLogAt, deps.recordings.nextExpiryAtMs(), ...entries.map(entry => entry.emptiesAt)]
+      .filter((due): due is number => due !== null && due > at);
+    if (nextScanAt !== null && nextScanAt > scanCheckedAt) candidates.push(nextScanAt);
     arm(deps.readPolicy() ? candidates.reduce<number | null>((first, due) => first === null ? due : Math.min(first, due), null) : null);
     if (receiptFailure) throw receiptFailure.error;
   }
