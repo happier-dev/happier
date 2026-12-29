@@ -166,9 +166,10 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
         if (!admission.ok) return reply.code(403).send(admission);
         const [entry] = admission.entries;
         if (!entry?.withdrawn) return reply.code(409).send(brokerFailure('broker_rental_entry_active'));
-        const { entry_digest: entryDigest } = entry;
+        const { entry_digest: entryDigest, scope } = entry;
+        if (!('accountId' in scope) || scope.accountId === undefined) return reply.code(403).send(brokerUnavailable());
         if (input.command === 'preview') {
-            const versions = await listBrokerRentalEntryVersions(store.pool, entry.scope);
+            const versions = await listBrokerRentalEntryVersions(store.pool, scope);
             if (versions.some(version => !version.withdrawn)) return reply.code(409).send(brokerFailure('broker_rental_entry_active'));
             return { ok: true, result: { managedIds: await listUnconfirmedBrokerRentalEntry(store.pool, versions.map(version => version.entry_digest)) } };
         }
@@ -179,7 +180,7 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
             consume: () => store.consumeEntries([entryDigest], operationId, admission.digest, { allowWithdrawn: true }),
             readOutcome: () => store.readOutcome(operationId), preInvocationFailure: brokerUnavailable,
             run: () => inBrokerTransaction(store.pool, async client => {
-                const versions = await listBrokerRentalEntryVersions(client, entry.scope);
+                const versions = await listBrokerRentalEntryVersions(client, scope);
                 if (versions.some(version => !version.withdrawn)) return brokerFailure('broker_rental_entry_active');
                 if (versions[0]?.entry_digest !== entryDigest) return brokerFailure('broker_rental_entry_changed');
                 const digests = versions.map(version => version.entry_digest);
@@ -337,9 +338,10 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
         if (native?.kind === 'unknown' && native.recovery.reason === MANAGED_NATIVE_NO_MATCH_V1 && Date.now() >= Number(rental.ends_at)) {
             return gone();
         }
-        if (native?.kind !== 'bound' || !isJsonObject(native.resource.value) || !provisioner.actions?.inspect) return brokerUncertain();
+        const inspect = provisioner.actions?.inspect;
+        if (native?.kind !== 'bound' || !isJsonObject(native.resource.value) || !inspect) return brokerUncertain();
         const resource = native.resource.value;
-        const observation = MachineProvisionerObservationV1Schema.parse(await invoke(provisioner.actions.inspect, { resource }));
+        const observation = MachineProvisionerObservationV1Schema.parse(await invoke(inspect, { resource }));
         if (observation.availability === 'absent') return gone();
         if (observation.availability !== 'present') return brokerUncertain();
         const { power } = observation;
@@ -361,7 +363,7 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
                 if (!stop) return brokerUnavailable();
                 const stoppedResult = await setPower(stop);
                 if (!stoppedResult.ok) return stoppedResult;
-                const current = MachineProvisionerObservationV1Schema.parse(await invoke(provisioner.actions.inspect, { resource }));
+                const current = MachineProvisionerObservationV1Schema.parse(await invoke(inspect, { resource }));
                 if (current.availability === 'absent') return gone();
                 if (current.availability !== 'present' || !['stopped', 'suspended'].includes(current.power)) return brokerUncertain();
             }

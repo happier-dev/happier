@@ -770,7 +770,7 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                         SELECT 1 FROM broker_credential_binding b WHERE b.resource_id = o.resource_id
                             AND b.revision = o.credential_revision AND NOT b.withdrawn
                     )` : ''}`, [operationId, ...(activeGrant ? [activeGrant.resourceId, activeGrant.resourceRevision] : [])]);
-            return rows[0];
+            return rows.at(0);
         },
         async claimAdmittedOperation(operationId: string, digest: string, admission: object) {
             const result = await pool.query(

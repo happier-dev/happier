@@ -331,6 +331,8 @@ export type AutomationRunItem = Readonly<{
     originSessionId: string | null;
     /** The computer its preset made for this Run or gave it. */
     managedCreationId?: string | null;
+    /** Persisted admission document selected by automationRunItemSelect. */
+    admittedPresetPlacement: unknown;
     accountId: string;
     state: AutomationRunState;
     triggerId: string | null;

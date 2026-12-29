@@ -85,7 +85,7 @@ import { findHostedGuestUpdate, startHostedGuest, updateHostedGuest } from './ho
 import { openHostedServerGuest, readHostedHomeAddress, readHostedHomeConnectionDescriptor } from './hostedServerGuest';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { isRecord } from '@happier-dev/protocol/common/records';
-import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { isJsonObject, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
 import {
@@ -1739,12 +1739,13 @@ async function provisionScheduledBrokerRental(
         });
         const result = BrokerJobSuccessV1Schema.safeParse(routed.response.body);
         const confirmed = result.success ? BrokerRentalScheduledDeliveryV1Schema.safeParse(result.data.result).data : undefined;
-        if ('hold' in routed && (routed.response.status === 200 || routed.response.status === 503
+        const { hold } = routed;
+        if (hold && (routed.response.status === 200 || routed.response.status === 503
             || readActionErrorCodeV1(routed.response.body) === 'broker_operation_outcome_uncertain')) {
-            await recordHomeBrokerRentalLease(homeId, routed.hold, confirmed?.managedId === routed.hold.managedMachineId).catch(onError);
+            await recordHomeBrokerRentalLease(homeId, hold, confirmed?.managedId === hold.managedMachineId).catch(onError);
             emitHostedPresetWake({ kind: 'lifecycle' });
         }
-        if (!confirmed || !('hold' in routed) || confirmed.managedId !== routed.hold.managedMachineId) {
+        if (!confirmed || !hold || confirmed.managedId !== hold.managedMachineId) {
             const failure = ActionExecuteFailureSchema.safeParse(routed.response.body);
             if (failure.success) throwPrivateProvisionRefusal(failure.data);
             throw new ManagedMachineError('automation_rearm_required');
@@ -1762,7 +1763,7 @@ async function provisionScheduledBrokerRental(
             job, managedId, nativeResource: { brokerManagedId: managedId }, scheduledBrokerRental: admittedDelivery,
             installationPublicKey: decodeBase64(admittedDelivery.installationBinding.installationEd25519Pk, 'base64url'),
         });
-        const placement = retained.admittedPresetPlacement;
+        const placement = StrictJsonValueSchema.safeParse(retained.admittedPresetPlacement).data;
         if (isJsonObject(placement) && placement.brokerRentalEndsAt !== admittedDelivery.endsAt) {
             await tx.automationRun.update({ where: { id: runId }, data: {
                 admittedPresetPlacement: { ...placement, brokerRentalEndsAt: admittedDelivery.endsAt },
@@ -2712,8 +2713,10 @@ export function startHostedPresetWorker(options: Readonly<{
             if (!admitted.machine.enrolledMachineId || resumeNativeEnrollment) {
                 await makeHostedComputer({ job, managed: admitted.machine, resume: resumeNativeEnrollment,
                     ...('presetContent' in admitted ? { presetContent: admitted.presetContent } : {}), signal,
-                    assertCurrentInTx: tx => assertHostedPresetRunStillQueuedInTx(tx, { homeId, runId: candidate.runId,
-                        requesterAccountId: candidate.requesterAccountId, presetId: candidate.presetId }) });
+                    assertCurrentInTx: async tx => {
+                        await assertHostedPresetRunStillQueuedInTx(tx, { homeId, runId: candidate.runId,
+                            requesterAccountId: candidate.requesterAccountId, presetId: candidate.presetId });
+                    } });
                 if (!enrolledMachineId && !job.hostedEscrowArmingGrantId) await fillPool(job, signal);
             }
             if (signal.aborted) return;

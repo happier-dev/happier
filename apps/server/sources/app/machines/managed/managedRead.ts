@@ -1,7 +1,8 @@
 import { applyManagedCreationScopeEndInTx } from './managedCreationBirth';
 import { resolveManagedMachineRoles, type ManagedMachineRoles } from './managedRole';
 import { doesHomeDeleteManagedMachine, hasStoredOpaquePresetEnvelope, isStoredOpaquePresetMachine, managedMachineProjectionSelect, projectManagedMachineFull, projectManagedMachineOpaque, readAdmittedOpaquePresetLaunch } from './managedMachineProjection';
-import { type ManagedGetBatchInputV1, type ManagedGetBatchOutputV1, type ManagedMachineActionInputV1, type ManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import type { output } from 'zod/mini';
+import { type ManagedGetOutputV1Schema, type ManagedGetBatchInputV1, type ManagedGetBatchOutputV1, type ManagedMachineActionInputV1, type ManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { isManagedOpaquePresetResourceDependencyV1, isManagedOpaquePresetResourceDispositionV1, ManagedResourceDependencyV1Schema, type ManagedResourceDependencyV1, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import { SharedSavedSecretRefV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { isManagedOpaquePresetMachineV1, redactManagedMachineCredentialReferences, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -297,7 +298,7 @@ export async function getManagedMachine(params: Readonly<{ actorAccountId: strin
         return withEnrollmentRecovery(read, row);
     });
 
-    function withEnrollmentRecovery(read: ManagedMachineReadV1, row: StoredManagedMachine): ManagedMachineReadV1 {
+    function withEnrollmentRecovery(read: ManagedMachineReadV1, row: StoredManagedMachine): output<typeof ManagedGetOutputV1Schema> {
         if (!('machine' in read)) return read;
         const foregroundPairing = params.includeForegroundPairing ? projectHostedForegroundPairing(row, actorAccountId) : undefined;
         if (foregroundPairing) return { ...read, foregroundPairing };

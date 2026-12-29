@@ -1,3 +1,4 @@
+import type { OutboundIdentityFetch } from '@/app/net/outboundIdentityFetch';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod/mini';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
@@ -23,7 +24,7 @@ const providerRead = z.strictObject({ kind: z.literal('rental-entry-read'), sele
 type Store = Awaited<ReturnType<typeof connectPrivateBrokerStore>>;
 
 export function createBrokerRentalAdministration(store: Store, settings: BrokerRentalSettings) {
-    return (job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: typeof fetch) => {
+    return (job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch']) => {
         const { actionId } = job.press.request;
         const invocation = (): Invocation => ({
             job, reply, fetch: fetchProvider, signal: createRequestAbortSignal(reply), authenticatedHome: settings.authenticatedHome(request),
@@ -37,7 +38,7 @@ export function createBrokerRentalAdministration(store: Store, settings: BrokerR
         if (parsed.success) return read(invocation(), role, parsed.data.selectors);
     };
 
-    type Invocation = Readonly<{ job: BrokerJobV1; reply: FastifyReply; fetch: typeof fetch; signal: AbortSignal; authenticatedHome: string | undefined }>;
+    type Invocation = Readonly<{ job: BrokerJobV1; reply: FastifyReply; fetch: OutboundIdentityFetch['fetch']; signal: AbortSignal; authenticatedHome: string | undefined }>;
     async function save({ job, reply, fetch, signal, authenticatedHome }: Invocation,
         actionId: typeof HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1 | typeof HOME_COMPUTE_PROVIDER_REPLACE_ACTION_ID_V1) {
         const parsed = BrokerHomeComputeSaveV1Schema.safeParse(job.input);
@@ -58,7 +59,8 @@ export function createBrokerRentalAdministration(store: Store, settings: BrokerR
         if (!await verifyBrokerOwnerSignatureV1(entry.ownerSigningPublicKey, signature, createBrokerEntrySigningInputV1(entry))) {
             return reply.code(403).send(brokerFailure('broker_signer_unavailable'));
         }
-        const candidate: BrokerPinnedEntryRow = { scope: readBrokerEntryHeaderV1(entry), entry_digest: digest, pinned_digest: digest, envelope: sealedSecret,
+        const header = readBrokerEntryHeaderV1(entry);
+        const candidate: BrokerPinnedEntryRow = { scope: header, entry_digest: digest, pinned_digest: digest, envelope: sealedSecret,
             storage_version: null, reauth_required: false, withdrawn: false };
         const admitted = await admitBrokerPress({ job, settings, authenticatedHome, operation: { actionId },
             store: { readEntries: async () => [candidate] } });
@@ -81,7 +83,7 @@ export function createBrokerRentalAdministration(store: Store, settings: BrokerR
         const health = await opened.readHealth(context);
         if (health.status === 'reconnectRequired') return reply.code(403).send(brokerFailure('home_compute_key_refused'));
         if (health.status !== 'connected') return reply.code(503).send(brokerFailure('home_compute_provider_unavailable'));
-        if (!await store.saveRentalEntry(candidate.scope, sealedSecret, digest, previousEntryDigest)) {
+        if (!await store.saveRentalEntry(header, sealedSecret, digest, previousEntryDigest)) {
             return reply.code(409).send(brokerFailure('broker_credential_withdrawn'));
         }
         return { ok: true, result: { entryDigest: digest } };

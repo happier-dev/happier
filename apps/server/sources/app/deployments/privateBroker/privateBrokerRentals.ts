@@ -1,3 +1,4 @@
+import type { OutboundIdentityFetch } from '@/app/net/outboundIdentityFetch';
 import { randomBytes } from 'node:crypto';
 
 import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
@@ -42,7 +43,7 @@ import { brokerFailure, brokerUnavailable, brokerUncertain, runConsumedPrivateBr
 
 type Store = Awaited<ReturnType<typeof connectPrivateBrokerStore>>;
 export type BrokerRentalSettings = BrokerEntryKeyring & Readonly<{
-    brokerId: string; proofLifetimeMs: number; restoredAt?: number; fetchProvider?: typeof fetch;
+    brokerId: string; proofLifetimeMs: number; restoredAt?: number; fetchProvider?: OutboundIdentityFetch['fetch'];
     rentalOperatorSigningPublicKey?: string;
     rentalReceiptSeed?: Uint8Array;
     authenticatedHome(request: FastifyRequest): string | undefined;
@@ -86,16 +87,16 @@ export function createPrivateBrokerRentalPress(store: Store, settings: BrokerRen
             registerScheduledRentalCompletion(app, store, settings, openRentalProvider);
             registerManualRentalCompletion(app, store, settings, openRentalProvider);
         },
-        press(job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: typeof fetch) {
+        press(job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch']) {
             if (job.press.request.actionId === BROKER_RENTAL_START_ACTION) return start(job, request, reply, fetchProvider);
             return controls.press(job, request, reply);
         },
-        scheduled(job: BrokerScheduledJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: typeof fetch) {
+        scheduled(job: BrokerScheduledJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch']) {
             if (job.occurrence.actionId === BROKER_RENTAL_START_ACTION) return start(job, request, reply, fetchProvider);
         },
     };
 
-    async function start(job: BrokerJobV1 | BrokerScheduledJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: typeof fetch) {
+    async function start(job: BrokerJobV1 | BrokerScheduledJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch']) {
         const parsed = BrokerRentalStartV1Schema.safeParse(job.input);
         const scope = 'occurrence' in job ? job.occurrence : job.press.request;
         const { homeId } = scope;

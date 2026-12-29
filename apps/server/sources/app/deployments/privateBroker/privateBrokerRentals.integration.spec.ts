@@ -1,3 +1,4 @@
+import { z } from 'zod/mini';
 import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, ACCOUNT_ERASURE_RENTAL_CLOSE_PREVIEW_HTTP_PATH_V1, AccountErasurePreviewResponseV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
 import { ACCOUNT_ERASURE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountErasure';
 import { registerAccountErasureRoute } from '@/app/api/routes/auth/registerAccountErasureRoute';
@@ -26,14 +27,14 @@ import {
     BROKER_JOBS_PATH_V1, BROKER_WITHDRAW_ENTRY_PATH_V1, HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1,
     computeBrokerSealedSecretDigestV1, createBrokerWithdrawalSigningInputV1,
     createBrokerEntrySealContextV1, createBrokerEntrySigningInputV1, createBrokerPressSigningInputV1,
-    type BrokerEntryHeaderV1, type BrokerPressV1, type BrokerWithdrawalV1,
+    BrokerJobSuccessV1Schema, type BrokerEntryHeaderV1, type BrokerPressV1, type BrokerWithdrawalV1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { openBrokerAnswerV1, sealBrokerAnswerV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import {
     HOME_BROKER_PERMISSIONS_PATH_V1, computeBrokerPermissionDelegateDigestV1, computeBrokerPermissionDigestV1,
-    createBrokerPermissionDelegateContextV1, createBrokerPermissionSigningInputV1, type BrokerPermissionV1,
+    createBrokerPermissionDelegateContextV1, createBrokerPermissionSigningInputV1, type BrokerPermissionV1, type BrokerScheduledPermissionSubjectV1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
-import { createBrokerRentalReceiptSigningInputV1, openVerifiedBrokerRentalReceiptV1, SignedBrokerRentalReceiptV1Schema, verifyBrokerRentalReceiptV1 } from '@happier-dev/protocol/broker/brokerRentalReceiptV1';
+import { createBrokerRentalReceiptSigningInputV1, openVerifiedBrokerRentalReceiptV1, SignedBrokerRentalReceiptV1Schema, verifyBrokerRentalReceiptV1, type BrokerRentalReceiptV1 } from '@happier-dev/protocol/broker/brokerRentalReceiptV1';
 import { deriveHomeBrokerRentalManagedIdV1, digestBrokerRentalPresetLaunchV1, type BrokerRentalPresetLaunchV1 } from '@happier-dev/protocol/broker/brokerRentalStartV1';
 import { deriveBrokerScheduledJobOperationIdV1 } from '@happier-dev/protocol/broker/brokerScheduledJobOperationIdV1';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -443,9 +444,11 @@ it('lets a different encrypted Account rent on operator entries by press and by 
         expect(await openVerifiedBrokerRentalReceiptV1({ ...reopened,
             pin: { ...reopened.pin, rentalReceiptPublicKey: operator.publicKey } })).toBeNull();
         const originalReceipt = installation!.receipt;
-        for (const change of [{ brokerId: 'other-broker' }, { homeId: `srv_${'b'.repeat(32)}` }, { operationId: randomUUID() },
-            { entryDigest: encodeBase64(randomBytes(32), 'base64url') }, { size: 'medium' as const },
-            { retention: { kind: 'computer' as const, storageMs: 1000 } }]) {
+        const mismatches: Partial<BrokerRentalReceiptV1>[] = [{ brokerId: 'other-broker' },
+            { homeId: `srv_${'b'.repeat(32)}` }, { operationId: randomUUID() },
+            { entryDigest: encodeBase64(randomBytes(32), 'base64url') }, { size: 'standard' },
+            { retention: { kind: 'computer', storageMs: 1000 } }];
+        for (const change of mismatches) {
             const receipt = { ...originalReceipt, ...change };
             const signature = encodeBase64(await signAccountMlDsa65(createBrokerRentalReceiptSigningInputV1(receipt), rentalReceiptSeed, randomBytes), 'base64url');
             const sealedAnswer = sealBrokerAnswerV1(answerKey, operationId, 'rental-start', { receipt, signature }, randomBytes);
@@ -691,9 +694,11 @@ it('lets a different encrypted Account rent on operator entries by press and by 
         const clock = Date.now.bind(Date);
         const nearStorageDeadline = vi.spyOn(Date, 'now').mockReturnValue(refreshAt - 1000);
         try {
-            const before = await (await look()).json();
+            const before = BrokerJobSuccessV1Schema.parse(await (await look()).json());
             expect(provider.calls).toHaveLength(callsBeforeRefresh);
-            const deleteAt = before.result.rentals[0].deleteAt;
+            const { rentals: [{ deleteAt }] } = z.object({
+                rentals: z.tuple([z.object({ deleteAt: z.number() })]),
+            }).parse(before.result);
             const offset = refreshAt + 1000 - clock();
             nearStorageDeadline.mockImplementation(() => clock() + offset);
             expect(await (await look()).json()).toMatchObject({
@@ -820,7 +825,7 @@ it('lets a different encrypted Account rent on operator entries by press and by 
         const schedules = [
             { kind: 'interval', everyMs: periodMs, scheduleExpr: null, timezone: null },
             { kind: 'cron', scheduleExpr: '* * * * *', everyMs: null, timezone: 'UTC' },
-        ] satisfies BrokerPermissionV1['subject']['schedule'][];
+        ] satisfies BrokerScheduledPermissionSubjectV1['schedule'][];
         for (const schedule of schedules) {
             const issuedAt = Date.now();
             const startsAt = (Math.floor(issuedAt / periodMs) + 1) * periodMs;
@@ -843,7 +848,7 @@ it('lets a different encrypted Account rent on operator entries by press and by 
                     { ...opened, armingDelegation: arm.armingDelegation }),
             } satisfies BrokerRentalStartV1;
             const receiptSeed = randomBytes(32);
-            const header: Omit<BrokerPermissionV1, 'sealedDelegateDigest'> = {
+            const header: Omit<Extract<BrokerPermissionV1, { endsAt: number }>, 'sealedDelegateDigest'> = {
                 ...scope, permissionId, ownerAccountId: scheduledRenter.accountId, entries: [{ entryDigest: nextEntry }],
                 subject: { kind: 'schedule', requester: { accountId: scheduledRenter.accountId, sessionId: null },
                     automationId: arm.automationId, triggerId: arm.triggerId, triggerRevision: 0, schedule },
@@ -912,7 +917,7 @@ it('lets a different encrypted Account rent on operator entries by press and by 
                 expect(result).toMatchObject({ ok: true, result: {
                     managedId: firstRoute.managedId, endsAt: firstRoute.lease.endsAt, hostedRunDelivery: expect.any(Object),
                 } });
-                expect(result.result).not.toHaveProperty('sealedAnswer');
+                expect(BrokerJobSuccessV1Schema.parse(result).result).not.toHaveProperty('sealedAnswer');
                 expect(provider.state.created).toBe(initialCreated + 1);
 
                 const callsAfterFirst = provider.calls.length;

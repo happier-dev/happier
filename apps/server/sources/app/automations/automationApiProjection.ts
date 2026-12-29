@@ -13,7 +13,7 @@ import { isHomeMonitorTransitionEventV1 } from '@happier-dev/protocol/deployment
 import type { AutomationEventStatusProjection } from "./automationEventStatusProjection";
 import type { AutomationSessionLifecycleTriggerStatus } from '@happier-dev/protocol/automations/automationTriggerProjectionV1';
 import { classifyAutomationReplyHandoffDispatchability } from "./automationReplyHandoffDispatchability";
-import { decodeAutomationRunCause, retainedV2OriginKindForRun } from "./automationRunCauseCodec";
+import { decodeAutomationRunCause, retainedV2OriginKindForRun, type AutomationCauseRow } from "./automationRunCauseCodec";
 import {
     assertAutomationExecutionInputEnvelopeOuterForMode,
     automationTriggerHasPrivateDefinition,
@@ -440,8 +440,9 @@ export function toAutomationDefinitionDetailApiDto(
     });
 }
 
-type AutomationRunApiListInput = Omit<AutomationRunV3ListItem, 'state'> & Readonly<{ state: string }>;
-type AutomationRunApiDetailInput = Omit<AutomationRunItem, 'state'> & Readonly<{
+type AutomationRunApiListInput = Omit<AutomationRunV3ListItem, keyof AutomationCauseRow | 'state'>
+    & AutomationCauseRow & Readonly<{ state: string }>;
+type AutomationRunApiDetailInput = Omit<AutomationRunItem, 'state' | 'admittedPresetPlacement'> & Readonly<{
     state: string;
     events?: readonly AutomationRunEventRow[];
     admittedPresetPlacement?: unknown;
@@ -450,7 +451,7 @@ type AutomationRunApiDetailInput = Omit<AutomationRunItem, 'state'> & Readonly<{
 }>;
 
 /** Sole public projection of immutable Run cause. */
-export function toAutomationRunCauseApiDto(item: Omit<AutomationRunV3ListItem, 'state'>) {
+export function toAutomationRunCauseApiDto(item: AutomationCauseRow) {
     return decodeAutomationRunCause(item);
 }
 

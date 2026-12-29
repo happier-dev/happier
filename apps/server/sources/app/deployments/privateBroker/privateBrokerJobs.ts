@@ -376,7 +376,29 @@ export function registerPrivateBrokerJobRoutes(
             if (scheduled) {
                 if (operation.effect !== 'write') return reply.code(403).send(brokerUnavailable());
                 authority = await admitPrivateBrokerScheduledJob(store, payload, settings, operation);
-                if (authority.ok && authority.entries.some(entry => !matchesCredentialMode(readOAuthMode, entry.scope, entry.oauth_completed === true))) {
+                if (!authority.ok) {
+                    if ('replay' in authority && authority.replay) {
+                        const { operationId, digest } = authority.replay;
+                        const running = activeSchedules.get(JSON.stringify([operationId, digest]));
+                        if (running) {
+                            const result = await running;
+                            return reply.code(result.ok ? 200 : 409).send(result);
+                        }
+                        const retained = await createPrivateBrokerJobProgress(store, operationId).readOutcome().catch(() => false as const);
+                        if (retained === false) {
+                            return reply.code(409).send(brokerUncertain());
+                        }
+                        if (retained?.digest === digest) {
+                            const success = BrokerJobSuccessV1Schema.safeParse(retained.result);
+                            if (success.success) return success.data;
+                            const failure = ActionExecuteFailureSchema.safeParse(retained.result);
+                            return reply.code(409).send(failure.success ? failure.data : brokerUncertain());
+                        }
+                        return reply.code(403).send(withdrawn());
+                    }
+                    return reply.code(403).send(authority);
+                }
+                if (authority.entries.some(entry => !matchesCredentialMode(readOAuthMode, entry.scope, entry.oauth_completed === true))) {
                     return reply.code(403).send(brokerUnavailable());
                 }
             } else {
@@ -397,28 +419,6 @@ export function registerPrivateBrokerJobRoutes(
                     press: admitted.signingPublicKey ? { homeId: job.homeId, signingPublicKey: admitted.signingPublicKey } : undefined,
                     manualOperationIds: [],
                 };
-            }
-            if (!authority.ok) {
-                if ('replay' in authority && authority.replay) {
-                    const { operationId, digest } = authority.replay;
-                    const running = activeSchedules.get(JSON.stringify([operationId, digest]));
-                    if (running) {
-                        const result = await running;
-                        return reply.code(result.ok ? 200 : 409).send(result);
-                    }
-                    const retained = await createPrivateBrokerJobProgress(store, operationId).readOutcome().catch(() => false as const);
-                    if (retained === false) {
-                        return reply.code(409).send(brokerUncertain());
-                    }
-                    if (retained?.digest === digest) {
-                        const success = BrokerJobSuccessV1Schema.safeParse(retained.result);
-                        if (success.success) return success.data;
-                        const failure = ActionExecuteFailureSchema.safeParse(retained.result);
-                        return reply.code(409).send(failure.success ? failure.data : brokerUncertain());
-                    }
-                    return reply.code(403).send(withdrawn());
-                }
-                return reply.code(403).send(authority);
             }
             const { entries, digests, operationId, digest, requester, permissionResourceId, manualOperationIds } = authority;
             if (entries.some(({ scope, envelope }) => !envelope || !('service' in scope.ref) || scope.ref.service.pluginId !== plugin.pluginId

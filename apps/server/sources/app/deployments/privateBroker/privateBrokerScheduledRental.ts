@@ -2,7 +2,7 @@ import { resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/home
 import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks';
 import { BrokerJobSuccessV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
-import type { BrokerPermissionV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import type { BrokerScheduledPermissionSubjectV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import {
     BROKER_RENTAL_SCHEDULED_COMPLETE_PATH_V1, BrokerRentalScheduledCompletionV1Schema, BrokerRentalScheduledDeliveryV1Schema,
     BrokerRentalScheduledOperandV1Schema,
@@ -32,7 +32,7 @@ type Store = Awaited<ReturnType<typeof connectPrivateBrokerStore>>;
 
 export async function readAuthorizedRentalWorkflow(input: Readonly<{
     body: BrokerRentalStartV1; wrapping: BrokerEntryWrappingKey; operandContext: Uint8Array;
-    homeId: string; accountId: string; permissionId: string; subject: BrokerPermissionV1['subject']; scheduledFor: number;
+    homeId: string; accountId: string; permissionId: string; subject: BrokerScheduledPermissionSubjectV1; scheduledFor: number;
 }>) {
     const { body, wrapping, operandContext, homeId, accountId, permissionId, subject, scheduledFor } = input;
     const opened = await openBrokerEntrySecret(wrapping, operandContext, body.sealedOperand, BrokerRentalScheduledOperandV1Schema);

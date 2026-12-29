@@ -6,7 +6,7 @@ import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automatio
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1, PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1, derivePrivateProvisionBrokerIdsV1, type PrivateProvisionBrokerArmV1,
+import { PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1, PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1, derivePrivateProvisionBrokerIdsV1, PrivateProvisionBrokerOperationReceiptV1Schema, type PrivateProvisionBrokerArmV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -389,7 +389,7 @@ it('refuses to enroll a Workflow computer when its provision answer substitutes 
     transport.firstProvision = async send => {
         const response = await send();
         expect(response.status).toBe(200);
-        const receipt = await response.json();
+        const receipt = PrivateProvisionBrokerOperationReceiptV1Schema.parse(await response.json());
         const installationXWingPk = encodeBase64(replacement.publicKey, 'base64url');
         expect(receipt.installation.installationXWingPk).not.toBe(installationXWingPk);
         return Response.json({ ...receipt, installation: { ...receipt.installation, installationXWingPk } });

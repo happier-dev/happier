@@ -37,6 +37,7 @@ function createRun(state: AutomationRunItem["state"]): AutomationRunItem {
         claimedByWorkerId: null,
         originKind: "automation",
         automationId: "automation-1",
+        admittedPresetPlacement: null,
         originSessionId: null,
         accountId: "account-1",
         state,

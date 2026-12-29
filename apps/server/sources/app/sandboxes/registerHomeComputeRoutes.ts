@@ -38,7 +38,7 @@ function computeRoute(app: Fastify, scope: 'home' | 'team') {
         requiresPresentPerson?: (input: z.infer<Input>) => boolean) => {
         const schema: { body: z.ZodMiniType; response: Record<number, z.ZodMiniType> } = { body, response: {
             200: result, ...responses,
-            ...(requiresPresentPerson ? { 403: z.union([refusalSchema, PresentUserRequiredResponseSchema]) } : {}),
+            403: requiresPresentPerson ? z.union([refusalSchema, PresentUserRequiredResponseSchema]) : refusalSchema,
         } };
         app.post(homeDomainActionPathForMethod(id, 'POST'), {
             preHandler: [app.authenticate], attachValidation: true, schema, config,

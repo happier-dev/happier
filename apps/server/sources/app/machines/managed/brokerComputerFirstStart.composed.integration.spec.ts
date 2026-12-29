@@ -1,3 +1,4 @@
+import { subscribeHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { lookup } from 'node:dns';
 import { once } from 'node:events';
@@ -1229,14 +1230,23 @@ describe('a Broker-made computer\'s first start', () => {
                                     if (scheduled && slot === scheduledAt) {
                                         // This fixture stops at the coordinator. End its claim through the Home's
                                         // terminal owner so the next slot uses the ordinary one-open-Run schedule.
-                                        const finished = await inTx(async tx => {
-                                            const { state } = await tx.automationRun.findUniqueOrThrow({ where: { id: runId }, select: { state: true } });
-                                            if (state !== 'claimed' && state !== 'running') throw new Error(`Unexpected claimed Run state ${state}`);
-                                            return await failAutomationRunWithoutContentInTx({ tx, accountId, runId,
-                                                previousState: state, where: { claimedByMachineId: machineId }, errorCode: 'machine_offline',
-                                                settleWorkflowCustody: true, now: new Date() });
+                                        const stopped: string[] = [];
+                                        const unsubscribe = subscribeHostedPresetWake(hint => {
+                                            if (hint?.kind === 'run-stopped') stopped.push(hint.runId);
                                         });
-                                        expect(finished.changed).toBe(true);
+                                        try {
+                                            const finished = await inTx(async tx => {
+                                                const { state } = await tx.automationRun.findUniqueOrThrow({ where: { id: runId }, select: { state: true } });
+                                                if (state !== 'claimed' && state !== 'running') throw new Error(`Unexpected claimed Run state ${state}`);
+                                                return await failAutomationRunWithoutContentInTx({ tx, accountId, runId,
+                                                    previousState: state, where: { claimedByMachineId: machineId }, errorCode: 'machine_offline',
+                                                    settleWorkflowCustody: true, now: new Date() });
+                                            });
+                                            expect(finished.changed).toBe(true);
+                                            expect(stopped).toContain(runId);
+                                        } finally {
+                                            unsubscribe();
+                                        }
                                     }
                                     return { state: 'succeeded' };
                                 } });

@@ -123,7 +123,7 @@ async function createRentalFixture() {
                 kind: 'rental-start', entries: [{ entryDigest: selectedDigest, providerId: 'operator-boat' }], renterSigningPublicKey, renterEncryptionPublicKey,
                 funding: arm.funding, retention: { kind: 'scheduled-run', durationMs }, home: arm.home, sealedOperand,
             };
-            const header: Omit<BrokerPermissionV1, 'sealedDelegateDigest'> = {
+            const header: Omit<Extract<BrokerPermissionV1, { endsAt: number }>, 'sealedDelegateDigest'> = {
                 ...scope, permissionId, ownerAccountId: accountId, entries: [{ entryDigest: selectedDigest }],
                 subject: { kind: 'schedule', requester: { accountId, sessionId: null }, automationId: arm.automationId,
                     triggerId: arm.triggerId, triggerRevision: 0, schedule: arm.trigger.schedule },

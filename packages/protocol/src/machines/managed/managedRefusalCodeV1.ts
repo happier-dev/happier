@@ -20,6 +20,7 @@ export const ManagedRefusalCodeV1Schema = lazyDefinition(() => z.enum([
   'controller_pairing_required',
   'invalid_request', 'permission_denied', 'team_seat_required', 'account_mode_mismatch', MANAGED_POWER_REQUIRED, 'admission_unavailable', 'acquisition_disabled',
   'home_compute_policy_excluded', 'team_compute_policy_excluded',
+  'broker_operation_unavailable',
   'broker_rental_entry_changed',
   'controller_unavailable', 'controller_retired', 'automation_rearm_required', 'automation_resource_consent_required',
   'no_trusted_machine_online', 'full_access_required', 'credential_unavailable', 'provider_unavailable',

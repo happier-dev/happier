@@ -284,7 +284,7 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                         });
                         if (!signed) throw new Error('Expected the installed owner to sign the permission');
                         const { permission } = signed.enrollment;
-                        if (!('endsAt' in permission)) throw new Error('Expected the schedule permission');
+                        if (!('endsAt' in permission) || !signed.withdrawalSeed) throw new Error('Expected the schedule permission and withdrawal seed');
                         return { body: { ...signed.enrollment, permission }, ref: signed.ref,
                             withdrawalSeed: signed.withdrawalSeed, receiptPublicKey: signed.receiptPublicKey };
                     } finally {
