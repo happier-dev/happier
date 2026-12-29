@@ -1931,6 +1931,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.oldTransportStopUnconfirmed": "The previous connection may still be running",
   "plugins.channels.surface.openInChannels": "Open in Channels",
   "plugins.channels.surface.ownAppTitle": "{provider}, your own app",
+  "plugins.channels.surface.pairingNamedThreadInParent": "{topic} in {parent}",
   "plugins.channels.surface.pairingThreadInParent": "A topic in {parent}",
   "plugins.channels.surface.pollBlocked": "Connection needs attention",
   "plugins.channels.surface.pollBlockedDescription": "Happier stopped retrying this connection. Review its saved policy, then retry.",

@@ -1931,6 +1931,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.oldTransportStopUnconfirmed": "Poprzednie połączenie może nadal działać",
   "plugins.channels.surface.openInChannels": "Otwórz w Kanałach",
   "plugins.channels.surface.ownAppTitle": "{provider}, własna aplikacja",
+  "plugins.channels.surface.pairingNamedThreadInParent": "{topic} w {parent}",
   "plugins.channels.surface.pairingThreadInParent": "Temat w {parent}",
   "plugins.channels.surface.pollBlocked": "Połączenie wymaga uwagi",
   "plugins.channels.surface.pollBlockedDescription": "Happier przestał ponawiać to połączenie. Sprawdź zapisane zasady i spróbuj ponownie.",
