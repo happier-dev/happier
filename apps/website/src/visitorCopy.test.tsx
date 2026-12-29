@@ -44,6 +44,18 @@ describe('public page output', () => {
         }
     });
 
+    it.each(routes.filter(route => route.routePath === '/' && route.locale !== DEFAULT_LOCALE))(
+        'keeps the self-host commands and translates the terminal guidance on $path', ({ path }) => {
+            const terminal = renderedPage(path).querySelector('[data-section="self-host"]');
+            const transcript = terminal?.textContent;
+            expect(transcript).toContain('happier home create');
+            expect(transcript).toContain('happier home pair-device');
+            for (const english of ['Server installed', 'Personal Home created', 'Iroh reachability published', 'Next:']) {
+                expect(transcript).not.toContain(english);
+            }
+        },
+    );
+
     it('links every localized home header to published pages in the same language', () => {
         for (const home of routes.filter((route) => route.routePath === '/' && route.locale !== DEFAULT_LOCALE)) {
             const header = renderedPage(home.path).querySelector('header[data-cta-location="hero-nav"]')!;

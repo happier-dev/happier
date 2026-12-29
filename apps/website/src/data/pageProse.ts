@@ -222,6 +222,10 @@ export const PAGE_PROSE = {
         copy: "Copy",
         copied: "Copied!",
         p3: "Own the stack.\nStay independent.",
+        serverInstalled: "Server installed",
+        personalHomeCreated: "Personal Home created",
+        irohReachabilityPublished: "Iroh reachability published",
+        nextCommand: "Next: {command}",
     },
     terminalPage: {
         p0: "Codex CLI 0.131.0 or later shares its App Server session on macOS and Linux without tmux. OpenCode also shares its session. Claude Code uses a terminal host and can share control when you enable the shared terminal.",
