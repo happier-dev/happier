@@ -67,6 +67,25 @@ describe('public status pending request projection', () => {
         expect(listPendingRequests(facts, [])).toEqual([]);
     });
 
+    it('keeps projected question attention after a different question is cancelled on a partial page', () => {
+        const facts = createPendingFacts({ active: true, agentState: null,
+            projected: { permissionCount: 0, userActionCount: 1, observedAt: 100 } });
+        const messages = [{
+            kind: 'tool-call',
+            id: 'unrelated',
+            createdAt: 150,
+            tool: { id: 'unrelated', name: 'AskUserQuestion', state: 'error', input: {},
+                createdAt: 150, startedAt: 150, completedAt: 160, description: null,
+                permission: { id: 'unrelated', kind: 'user_action', status: 'canceled' } },
+            children: [],
+        }] satisfies Message[];
+
+        expect(listPendingRequests(facts, messages)).toEqual([]);
+        expect(derivePendingRequestFlags(facts, messages).hasPendingUserActionRequests).toBe(true);
+        const current = { ...facts, projected: { permissionCount: 0, userActionCount: 0, observedAt: 200 } };
+        expect(derivePendingRequestFlags(current, messages).hasPendingUserActionRequests).toBe(false);
+    });
+
     // SEC-COORD-OPUS-1126H: continue/lasting questions outlive successful or failed raising Turns.
     it.each([
         { mode: 'continue', lasting: false, status: 'completed' },

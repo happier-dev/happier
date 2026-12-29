@@ -132,7 +132,6 @@ export type TranscriptRequestState =
         status: 'terminal';
         createdAt: number;
         terminalKind: 'hard' | 'soft_interrupted';
-        requestKind: AgentRequestKind;
     }>;
 
 /**
@@ -334,7 +333,6 @@ export function collectTranscriptRequestStates(
                 updateTranscriptRequestState(states, requestId, {
                     status: 'terminal',
                     createdAt,
-                    requestKind: resolveAgentRequestKind({ toolName, requestKind: permission?.kind }),
                     terminalKind: isRequestInterruptedPlaceholder({
                         permission,
                         result: message.tool?.result as { error?: unknown } | null | undefined,
@@ -756,16 +754,7 @@ export function derivePendingRequestFlags(
                     || actionFlags.hasPendingUserActionRequests,
             };
         }
-        const projectedReferenceAt = readProjectedPendingRequestObservedAt(facts) ?? facts.projected?.referenceAt ?? 0;
-        const transcriptRequests = Array.from(transcriptStates.values());
-        // A terminal permission does not resolve a question held outside the transcript.
-        const resolvedProjectedQuestionCount = facts.agentState == null && projectedFlags.hasPendingUserActionRequests
-            ? transcriptRequests.filter((state) =>
-                state.status === 'terminal' && state.terminalKind === 'hard'
-                && state.requestKind === 'user_action' && state.createdAt >= projectedReferenceAt,
-            ).length
-            : 0;
-        const pendingTranscriptRequests = transcriptRequests
+        const pendingTranscriptRequests = Array.from(transcriptStates.values())
             .flatMap((state) => (isPendingTranscriptState(facts, state) && isPendingRequestCurrent(facts, state.request, state, isQuestionOpen) ? [state.request] : []));
         return {
             hasPendingPermissionRequests:
@@ -773,8 +762,8 @@ export function derivePendingRequestFlags(
                 || agentPermissionRequired
                 || actionFlags.hasPendingPermissionRequests,
             hasPendingUserActionRequests:
-                (projectedFlags.hasPendingUserActionRequests
-                    && (facts.agentState != null || (facts.projected?.userActionCount ?? 0) > resolvedProjectedQuestionCount))
+                // Terminal transcript records carry IDs; the projected count does not.
+                projectedFlags.hasPendingUserActionRequests
                 || pendingTranscriptRequests.some((request) => resolvePendingRequestAttentionReasonV1(request) === 'user_action_required')
                 || actionFlags.hasPendingUserActionRequests,
         };
