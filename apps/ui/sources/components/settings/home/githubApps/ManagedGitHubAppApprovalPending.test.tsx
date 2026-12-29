@@ -425,6 +425,27 @@ describe('managed GitHub App present-user mutations', () => {
         await returned.unmount();
     });
 
+    it('keeps an older verification continuation away from edited installation IDs', async () => {
+        const held = createDeferred<void>();
+        const authorizeUrl = 'https://github-home.test/verify/first';
+        harness.answer(surface.scope.serverId, verifyPath, { body: { authorizeUrl, attemptId: 'attempt-1' }, respondAfter: held.promise });
+        const screen = await renderReady(<ManagedGitHubAppDetailContent surface={surface} registrationId="registration-1" />);
+        await changeText(screen, { 'github-installation-id': '3', 'github-organization-id': '4' });
+
+        const pressing = screen.pressByTestIdAsync('github-installation-verify');
+        await waitForHomeGovernance(() => expect(harness.requestsFor(verifyPath)).toHaveLength(1));
+        await changeText(screen, { 'github-installation-id': '5' });
+        await act(async () => held.resolve());
+        await pressing;
+
+        expect(harness.requestsFor(verifyPath).map(request => request.input)).toEqual([
+            expect.objectContaining({ githubInstallationId: '3', githubOrganizationId: '4' }),
+        ]);
+        expect(openPopup).toHaveBeenCalledExactlyOnceWith(authorizeUrl, '_blank', 'noopener,noreferrer');
+        expect(screen.findByTestId('github-installation-id')?.props.value).toBe('5');
+        expect(screen.findByTestId('github-installation-continue')).toBeNull();
+    });
+
     it.each([false, true])('preserves the mounted manifest draft after handoff (manual edit during approval: %s)', async (manualEdit) => {
         await harness.requireUiApproval(surface.scope.serverId, 'identity.githubApps.manifestSetup.start');
         const approval = createDeferred<boolean>();
