@@ -140,9 +140,12 @@ export function AccountServiceContinuation(props: Readonly<{
     }, []);
     const paired = material ? async (value: Parameters<typeof supplyAccountServiceHomeMaterial>[2]) => {
         const result = await supplyAccountServiceHomeMaterial(props.input, material, value);
-        setRecoveryView('key');
-        setPairingLink(null);
-        await props.onResult(result);
+        try {
+            await props.onResult(result);
+        } finally {
+            setPairingLink(null);
+            setRecoveryView('key');
+        }
     } : undefined;
 
     const expired = failure?.code.source === 'home' && failure.code.code === 'expired';
@@ -303,6 +306,8 @@ export function AccountServiceContinuation(props: Readonly<{
     } else if (material) {
         content = <View>
             <SecretKeyEntryForm description={t('welcome.accountKeyDescription', { service: homeName })}
+                initialError={material.reason === 'invalid_material'
+                    ? describeAccountPostAuthResultReason(material, { signInToHome: false, homeName }) : undefined}
                 submitTitle={t('welcome.accountKeySubmit')} onBack={() => { void back(); }}
                 secondaryAction={{ label: scanOrPaste.label, onPress: () => { void scanOrPaste.onPress(); } }}
                 onSubmit={async ({ secret, locator }) => {

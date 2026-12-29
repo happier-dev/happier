@@ -308,7 +308,9 @@ export function describeAccountPostAuthResultReason(
         case 'account_connected_no_homes':
             return t('settingsAccount.accountServiceOAuth.noHomes.body');
         case 'home_material_required':
-            return t('welcome.accountKeyDescription', { service: homeName });
+            return result.reason === 'invalid_material'
+                ? t('connect.invalidSecretKey')
+                : t('welcome.accountKeyDescription', { service: homeName });
         case 'failure':
             if (result.recovery === 'reauthenticate_account') return t('settingsAccount.accountServiceDiscoveryUnavailableDescription');
             if (result.recovery === 'use_home_auth') {

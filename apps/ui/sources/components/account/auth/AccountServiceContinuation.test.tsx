@@ -8,7 +8,7 @@ import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken'
 import { createRotatedRecoveryAccountFixture } from '@/dev/testkit/fixtures/rotatedRecoveryAccount';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { encodeBase64 } from '@/encryption/base64';
-import { renderScreen as renderFixtureScreen } from '@/dev/testkit';
+import { createDeferred, renderScreen as renderFixtureScreen } from '@/dev/testkit';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import * as enrolledHomeOpening from '@/auth/pairing/openEnrolledHome';
@@ -917,6 +917,55 @@ describe('exact invoking-surface continuation', () => {
         expect(screen.findByTestId('restore-manual-secondary')).toBeTruthy();
         await screen.pressByTestIdAsync('restore-manual-secondary');
         await vi.waitFor(() => expect(screen!.findByTestId('restore-manual-secondary')).toBeNull());
+    });
+
+    it('shows the refusal after a same-Home QR returns another Account', async () => {
+        const { home, service, token, homeRecoverySecret } = fixture;
+        const { homeServerIdentityId, canonicalServerUrl: endpoint } = home;
+        await adoptHomeProfile({ descriptor: home.connectionDescriptor, source: 'account-directory',
+            descriptorAuthority: 'current_connection_observation' });
+        const target = { serverId: homeServerIdentityId };
+        await TokenStorage.setCredentialsForServerUrl(endpoint, target, { token });
+        const intent = { kind: 'enroll' as const, homeServerIdentityId };
+        const input = { service, credentialTokenDigest: accountCredentialTokenDigest, intent,
+            session: new AccountDirectorySession({ endpoint: service.endpointUrl, serverIdentityId: service.serverIdentityId },
+                { capability: service.capability }) };
+        const received = vi.fn();
+        const publishResult = createDeferred<void>();
+        function Recovery() {
+            const [result, setResult] = React.useState<AccountPostAuthResult>({
+                kind: 'home_material_required', homeServerIdentityId, homeAccountId: 'account-home', intent, reason: 'missing_material',
+            });
+            return <AccountServiceContinuation input={input} result={result} onBack={() => {}}
+                onResult={async (next) => {
+                    received(next);
+                    await publishResult.promise;
+                    setResult(next);
+                }} />;
+        }
+        screen = await renderScreen(<Recovery />);
+        await screen.pressByTestIdAsync('restore-manual-secondary');
+        const scan = () => screen!.findAll((node) =>
+            node.props.expectedHomeServerIdentityId === homeServerIdentityId && typeof node.props.onCredentials === 'function')[0];
+        await vi.waitFor(() => expect(scan()).toBeDefined());
+        let pairing: Promise<void> | undefined;
+        await act(async () => {
+            pairing = scan().props.onCredentials({ homeServerIdentityId, credentials: {
+                token: createAccountTokenForTests('other-account'), secret: encodeBase64(homeRecoverySecret, 'base64url'),
+            } });
+        });
+        try {
+            await vi.waitFor(() => expect(received).toHaveBeenCalledWith(
+                expect.objectContaining({ kind: 'home_material_required', reason: 'invalid_material' })));
+            expect(screen.findByTestId('restore-manual-secondary')).toBeNull();
+        } finally {
+            await act(async () => {
+                publishResult.resolve(undefined);
+                await pairing;
+            });
+        }
+        expect(await TokenStorage.getCredentialsForServerUrl(endpoint, target)).toEqual({ token });
+        expect(screen.getTextContent()).toContain(t('connect.invalidSecretKey'));
     });
 
     it('restores a rotated Home Account from its recovery key in the continuation', async () => {

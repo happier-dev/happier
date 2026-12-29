@@ -32,6 +32,8 @@ export type SecretKeyEntrySubmitResult =
 export type SecretKeyEntryFormProps = Readonly<{
     /** One line under the key saying what it is for, when the host's heading does not already say it. */
     description?: string;
+    /** A refusal already received before the recovery form opened. */
+    initialError?: string;
     submitTitle: string;
     /** `createAccount` is set only when the person chose to create an Account with a key this Home does not know. */
     onSubmit: (input: Readonly<{ normalizedKey: string; secret: Uint8Array; locator?: Uint8Array; createAccount?: true }>) => Promise<SecretKeyEntrySubmitResult>;
@@ -101,7 +103,7 @@ export const SecretKeyEntryForm = React.memo(function SecretKeyEntryForm(props: 
     const mountedRef = React.useRef(true);
     const [secretKey, setSecretKey] = React.useState('');
     const [revealed, setRevealed] = React.useState(false);
-    const [error, setError] = React.useState<string | null>(null);
+    const [error, setError] = React.useState<string | null>(props.initialError ?? null);
     // The Home knows no Account for this key: the person may create one with it instead, never implicitly.
     const [offerCreateAccount, setOfferCreateAccount] = React.useState(false);
     const [submitPending, setSubmitPending] = React.useState(false);
