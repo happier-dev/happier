@@ -17,6 +17,7 @@ import { readArtifactRecipientCensusInTx, commitArtifactRecipientKeyEnvelopesInT
 import { reactivateTeamMemberForActorInTx, removeTeamMemberForActorInTx, suspendTeamMemberForActorInTx } from '@/app/teams/memberships/memberAdministration';
 import { addTeamGroupMemberForActorInTx, removeTeamGroupMemberForActorInTx } from '@/app/teams/groups/groupService';
 import { accessSessionSecretGrantsInTx, readSessionProjectSelectionInTx } from '@/app/session/secretGrants/sessionSecretGrants';
+import { setAccountStatusInTx } from '@/app/home/governance/accountLifecycle';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { mutateProjectAccountRows } from '@/app/projects/projectAccountRowService';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -143,8 +144,12 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
         ['group removal', 'withdrawal first'],
         ['Team suspension', 'save first'],
         ['Team suspension', 'withdrawal first'],
+        ['Home Account suspension', 'save first'],
+        ['Home Account suspension', 'withdrawal first'],
     ] as const)('clears the private Session Project after %s and regrant (%s)', async (loss, order) => {
-        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const owner = await db.account.create({ data: { encryptionMode: 'plain',
+            ...(loss === 'Home Account suspension' ? { homeRole: 'owner' } : {}),
+        } });
         const member = await db.account.create({ data: { encryptionMode: 'plain' } });
         const team = await db.team.create({ data: { name: 'Project access withdrawal' } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
@@ -199,6 +204,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
                 { v: 1, kind: 'session', ...target, credential: { kind: 'startProject', workspaceRef: project }, sealedContent: 'sealed-project' },
             ],
         });
+        const setHomeStatus = (tx: Tx, status: 'active' | 'suspended') => setAccountStatusInTx(tx, {
+            actorAccountId: owner.id, targetAccountId: member.id, status, authority: 'home_administration',
+        });
         const withdraw = (tx: Tx) => loss === 'group removal'
             ? removeTeamGroupMemberForActorInTx(tx, groupActor)
             : suspendTeamMemberForActorInTx(tx, memberActor);
@@ -214,7 +222,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
         const operations = [
             async (tx: Tx) => { saveResult = await save(tx); },
             async (tx: Tx) => {
-                expect(await withdraw(tx)).toMatchObject({ ok: true, value: { status: loss === 'group removal' ? 'removed' : 'suspended' } });
+                if (loss === 'Home Account suspension') {
+                    expect(await setHomeStatus(tx, 'suspended')).toEqual({ status: 'applied' });
+                } else {
+                    expect(await withdraw(tx)).toMatchObject({ ok: true, value: { status: loss === 'group removal' ? 'removed' : 'suspended' } });
+                }
             },
         ] as const;
         const [first, second] = saveFirst ? operations : [operations[1], operations[0]] as const;
@@ -243,9 +255,14 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
         }
 
         expect(await selection()).toBeNull();
-        expect(await inTx(async tx => loss === 'group removal'
-            ? addToGroup(tx)
-            : reactivateTeamMemberForActorInTx(tx, memberActor))).toMatchObject({ ok: true });
+        if (loss === 'Home Account suspension') {
+            if (!saveFirst) expect(saveResult).toEqual({ ok: false, error: 'machine_unavailable' });
+            expect(await inTx(tx => setHomeStatus(tx, 'active'))).toEqual({ status: 'applied' });
+        } else {
+            expect(await inTx(async tx => loss === 'group removal'
+                ? addToGroup(tx)
+                : reactivateTeamMemberForActorInTx(tx, memberActor))).toMatchObject({ ok: true });
+        }
         expect(await selection()).toMatchObject({ machineId, installationId, hasProject: false, workspaceRef: null });
         if (saveFirst) expect(saveResult).toMatchObject({ ok: true });
         expect(await inTx(save)).toMatchObject({ ok: true });

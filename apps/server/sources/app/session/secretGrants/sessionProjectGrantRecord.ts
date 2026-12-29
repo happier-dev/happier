@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { Prisma } from '@prisma/client';
 import { PROJECT_ACCOUNT_ROWS_KV_PREFIX_V1, parseProjectAccountRowPhysicalKeyV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 
 import type { Tx } from '@/storage/inTx';
@@ -26,11 +27,23 @@ export async function retireSessionProjectGrantsForRemovedRowsInTx(tx: Tx, accou
     }
 }
 
-/** Clear the selected Projects of people whose access to these Machines ended or came back. The same Machines share one update. */
+function retireNamedSessionProjectGrantsInTx(tx: Tx, where: Pick<Prisma.MachineSecretGrantWhereInput, 'machine' | 'machineId' | 'session'>) {
+    return tx.machineSecretGrant.updateMany({
+        where: { ...where, kind: 'session', name: { startsWith: sessionProjectGrantNamePrefix } },
+        data: retiredProjectContent,
+    });
+}
+
+/** Clear selected Projects when an Account goes inactive or Machine access changes. */
 export async function retireSessionProjectGrantsForChangedMachineAccessInTx(tx: Tx,
-    accountIdsByMachine: ReadonlyMap<string, ReadonlySet<string>>): Promise<void> {
+    scope: ReadonlyMap<string, ReadonlySet<string>> | Readonly<{ foreignMachinesForAccountId: string }>): Promise<void> {
+    if ('foreignMachinesForAccountId' in scope) {
+        const accountId = scope.foreignMachinesForAccountId;
+        await retireNamedSessionProjectGrantsInTx(tx, { session: { accountId }, machine: { accountId: { not: accountId } } });
+        return;
+    }
     const machineIdsByAccount = new Map<string, string[]>();
-    for (const [machineId, accountIds] of accountIdsByMachine) {
+    for (const [machineId, accountIds] of scope) {
         for (const accountId of accountIds) {
             const machineIds = machineIdsByAccount.get(accountId);
             if (machineIds) machineIds.push(machineId);
@@ -47,10 +60,8 @@ export async function retireSessionProjectGrantsForChangedMachineAccessInTx(tx: 
     for (const { machineIds, accountIds } of groups.values()) {
         for (const machines of portableQueryChunks({ values: machineIds, bindingsPerValue: 2, fixedBindings: 8 })) {
             for (const accounts of portableQueryChunks({ values: accountIds, bindingsPerValue: 2, fixedBindings: 8 })) {
-                await tx.machineSecretGrant.updateMany({
-                    where: { kind: 'session', machineId: { in: [...machines] }, session: { accountId: { in: [...accounts] } },
-                        name: { startsWith: sessionProjectGrantNamePrefix } },
-                    data: retiredProjectContent,
+                await retireNamedSessionProjectGrantsInTx(tx, {
+                    machineId: { in: [...machines] }, session: { accountId: { in: [...accounts] } },
                 });
             }
         }

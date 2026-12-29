@@ -33,6 +33,7 @@ import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protoc
 import { ensureOtherComputerSignInInTx, revokeAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { removeMachineAccessGrantInTx, setMachineAccessGrantInTx } from "@/app/machines/machineAccess";
 import { revokeMachineInTx } from "@/app/machines/machineMutations";
+import { setAccountStatusInTx } from "@/app/home/governance/accountLifecycle";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { enqueuePendingMessage, listPendingMessages } from "@/app/session/pending/pendingMessageService";
@@ -729,6 +730,56 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         expect(await read()).toEqual({ ok: true, grants: [] });
         expect(await renewFolderProject()).toEqual({ ok: true, grants: [] });
         expect(await read()).toEqual({ ok: true, grants: [] });
+    });
+
+    it("retires the guest's selected Projects when their Home Account is suspended", async () => {
+        const f = await fixture(true);
+        await db.account.update({ where: { id: f.custodian.id }, data: { homeRole: "owner" } });
+        await shareMachine(f, "full");
+        const { homeId } = await pairInstallation(f);
+        const workspaceRef = { kind: "workspace-ref", serverId: "home-profile", id: "guest-project" } as const;
+        const graphKey = { kind: "relationship-graph" } as const;
+        expect(await mutateProjectAccountRows({ accountId: f.account.id, request: {
+            topologyChange: true, expectedRefs: [], mutations: [
+                { key: graphKey, expectedRevision: "absent", content: { t: "plain", v: { key: graphKey, value: { relationships: [] } } } },
+                { key: workspaceRef, expectedRevision: "absent", content: { t: "plain", v: { key: workspaceRef, value: {
+                    id: workspaceRef.id, serverId: workspaceRef.serverId, machineId: f.machine.id, rootPath: "/project", createdAtMs: 1,
+                } } } },
+            ],
+        } })).toMatchObject({ status: "updated" });
+
+        const targets = [f.target(f.sessionA.id), f.target(f.sessionB.id)];
+        const select = (target: typeof targets[number]) => inTx(tx => accessSessionSecretGrantsInTx(tx,
+            { accountId: f.account.id, presentUserIssuer: true }, { operation: "set", ...target, project: workspaceRef, grants: [
+                { v: 1, kind: "session", ...target, credential: { kind: "startProject", workspaceRef }, sealedContent: "sealed-project" },
+            ] }));
+        for (const target of targets) {
+            await db.session.update({ where: { id: target.sessionId }, data: {
+                runtimeMachineTarget: { ...target, homeId, accountId: f.account.id },
+            } });
+            expect(await select(target)).toMatchObject({ ok: true });
+        }
+        const savedSecret = f.savedSecretGrant(f.sessionA.id);
+        await seedGrant(savedSecret);
+        const transition = (status: "active" | "suspended") => inTx(tx => setAccountStatusInTx(tx, {
+            actorAccountId: f.custodian.id, targetAccountId: f.account.id, authority: "home_administration", status,
+        }));
+
+        const { result: suspended, summary } = await captureSqlTelemetry(() => transition("suspended"));
+        expect(suspended).toEqual({ status: "applied" });
+        expect(await db.machineSecretGrant.count({ where: { sessionId: { in: targets.map(target => target.sessionId) },
+            name: null, contentEnvelope: "" } })).toBe(targets.length);
+        expect(summary?.sqlFingerprints
+            ?.filter(fp => fp.verb === "UPDATE" && fp.table === "MachineSecretGrant")
+            .reduce((count, fp) => count + fp.count, 0)).toBe(1);
+        expect(await transition("active")).toEqual({ status: "applied" });
+        for (const target of targets) {
+            expect(await inTx(tx => readSessionProjectSelectionInTx(tx, { accountId: f.account.id, sessionId: target.sessionId })))
+                .toMatchObject({ hasProject: false, workspaceRef: null });
+        }
+        expect(await f.access(f.signed({ operation: "read", ...f.target(f.sessionA.id) })))
+            .toEqual({ ok: true, grants: [savedSecret] });
+        expect(await select(targets[0])).toMatchObject({ ok: true });
     });
 
     it("lets the person bring the sign-in again that their encrypted Session began with, and only there with Full access", async () => {
