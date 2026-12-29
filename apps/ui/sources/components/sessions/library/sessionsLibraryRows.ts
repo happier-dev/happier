@@ -29,6 +29,7 @@ export type SessionsLibraryRow = Readonly<{
 }>;
 
 type SessionsLibraryGroup = Readonly<{ key: string; title: string; count: number }>;
+type ReadRunUpdatedAt = (item: Extract<SessionListIndexItem, { type: 'workflow_run' }>) => number | undefined;
 type SessionsLibraryProjectHeaders = Pick<SessionListProjectHeaderViewModelState, 'projectHeaderViewModelByGroupKey' | 'projectDisplayByKey'>;
 type SessionsLibraryProjection = Readonly<{
     rows: readonly SessionsLibraryRow[];
@@ -48,6 +49,7 @@ export function projectSessionsLibraryRows(
     grouped = false,
     narrowed = false,
     previous?: SessionsLibraryProjection,
+    readRunUpdatedAt?: ReadRunUpdatedAt,
 ): SessionsLibraryProjection {
     const rows: SessionsLibraryRow[] = [];
     const rowsByKey = new Map<string, SessionsLibraryRow>();
@@ -59,11 +61,11 @@ export function projectSessionsLibraryRows(
         item: SessionsLibraryRow['item'],
         session: SessionsLibraryRow['session'],
         folder: SessionsLibraryRow['folder'],
+        sortActivityAt: number,
         treeLevel = 0,
     ): SessionsLibraryRow => {
         const last = previous?.rowsByKey.get(key);
         folder = retainIfEqual(last?.folder, folder);
-        const sortActivityAt = readSessionListMeaningfulActivityAt(session);
         const row = last?.item === item && last.sortActivityAt === sortActivityAt && last.groupKey === groupKey
             && last.parentKey === parentKey && last.projectTitle === projectTitle && last.folder === folder
             && last.treeLevel === treeLevel && sameLibraryColumnInputs(last.session, session)
@@ -105,7 +107,7 @@ export function projectSessionsLibraryRows(
                 const containers = foldersByHome.get(item.serverId) ?? new Map<string, SessionsLibraryRow>();
                 const parent = readSessionFolderPath(folderProjection, address).at(-2);
                 const row = rowFor(key, parent ? containers.get(parent.address.folderId)?.key ?? null : null,
-                    groupKey, projectTitle, item, null, null);
+                    groupKey, projectTitle, item, null, null, 0);
                 rows.push(row);
                 containers.set(item.folderId, row);
                 foldersByHome.set(item.serverId, containers);
@@ -122,8 +124,10 @@ export function projectSessionsLibraryRows(
         const session = item.type === 'session' && item.serverId ? readSession(item.serverId, item.sessionId) : null;
         const folder = folderProjection
             ? readSessionListFolderPlacement(folderProjection, item, readSessionManagerSessionIdV1(session)) : null;
+        const sortActivityAt = item.type === 'workflow_run'
+            ? readRunUpdatedAt?.(item) ?? 0 : readSessionListMeaningfulActivityAt(session);
         rows.push(rowFor(buildSessionListIndexNodeId(item), item.reportsParentNodeId ?? null,
-            groupKey, projectTitleForRow(item, projectTitle), item, session, folder));
+            groupKey, projectTitleForRow(item, projectTitle), item, session, folder, sortActivityAt));
     }
     // A row whose folder heading this view does not draw stands on its Section's edge.
     const onSectionEdge = new Set<string>();
@@ -135,9 +139,11 @@ export function projectSessionsLibraryRows(
             const parent = foldersByHome.get(address.serverId)?.get(address.folderId);
             const effectiveGroup = row.folder?.effectiveGroup;
             if (parent) {
-                rows[index] = rowFor(row.key, parent.key, parent.groupKey, projectTitleForRow(row.item, parent.projectTitle), row.item, row.session, row.folder);
+                rows[index] = rowFor(row.key, parent.key, parent.groupKey, projectTitleForRow(row.item, parent.projectTitle),
+                    row.item, row.session, row.folder, row.sortActivityAt);
             } else if (effectiveGroup?.kind === 'section' && groups.has(effectiveGroup.key)) {
-                rows[index] = rowFor(row.key, null, effectiveGroup.key, projectTitleForRow(row.item, null), row.item, row.session, row.folder);
+                rows[index] = rowFor(row.key, null, effectiveGroup.key, projectTitleForRow(row.item, null),
+                    row.item, row.session, row.folder, row.sortActivityAt);
                 onSectionEdge.add(row.key);
             }
         }
@@ -157,7 +163,8 @@ export function projectSessionsLibraryRows(
     for (const [index, row] of rows.entries()) {
         const level = levelOf(row);
         if (level !== row.treeLevel) {
-            rows[index] = rowFor(row.key, row.parentKey, row.groupKey, row.projectTitle, row.item, row.session, row.folder, level);
+            rows[index] = rowFor(row.key, row.parentKey, row.groupKey, row.projectTitle,
+                row.item, row.session, row.folder, row.sortActivityAt, level);
         }
     }
     if (!activeOnly && !narrowed) return finish(rows);
@@ -192,6 +199,7 @@ export function useSessionsLibraryRows(
     folderProjection?: Pick<SessionListFolderTreeProjection, 'foldersByHome' | 'assignmentsBySessionKey'>,
     grouped = false,
     narrowed = false,
+    readRunUpdatedAt?: ReadRunUpdatedAt,
 ) {
     const previous = React.useRef<SessionsLibraryProjection | undefined>(undefined);
     const select = React.useMemo(() => {
@@ -209,10 +217,10 @@ export function useSessionsLibraryRows(
             }
             last = projectSessionsLibraryRows(items, (serverId, sessionId) =>
                 readSessionListRowForServerId(rows, serverId, sessionId),
-            activeOnly, projectHeaders, folderProjection, grouped, narrowed, last ?? previous.current);
+            activeOnly, projectHeaders, folderProjection, grouped, narrowed, last ?? previous.current, readRunUpdatedAt);
             return last;
         };
-    }, [activeOnly, folderProjection, grouped, items, narrowed, projectHeaders]);
+    }, [activeOnly, folderProjection, grouped, items, narrowed, projectHeaders, readRunUpdatedAt]);
     const projection = useSessionListRowsByServerId(serverIds ?? NO_HOMES, select);
     React.useLayoutEffect(() => { previous.current = projection; }, [projection]);
     return projection;

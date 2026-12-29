@@ -71,10 +71,11 @@ const rowKey = (row: SessionsLibraryRow) => row.key;
 const parentKey = (row: SessionsLibraryRow) => row.parentKey;
 const treeLevel = (row: SessionsLibraryRow) => row.treeLevel;
 const groupKey = (row: SessionsLibraryRow) => row.groupKey;
-const byUpdated = (left: SessionsLibraryRow, right: SessionsLibraryRow) => {
+const byUpdated = (left: SessionsLibraryRow, right: SessionsLibraryRow, direction: 'ascending' | 'descending' = 'descending') => {
     if (left.item.type === 'header') return right.item.type === 'header' ? 0 : -1;
     if (right.item.type === 'header') return 1;
-    return right.sortActivityAt - left.sortActivityAt;
+    if (!left.sortActivityAt || !right.sortActivityAt) return Number(!left.sortActivityAt) - Number(!right.sortActivityAt);
+    return direction === 'ascending' ? left.sortActivityAt - right.sortActivityAt : right.sortActivityAt - left.sortActivityAt;
 };
 
 function SessionsLibraryScm({ row, field }: Readonly<{ row: SessionsLibraryRow; field: 'pullRequest' | 'changes' }>) {
@@ -136,23 +137,6 @@ export function SessionsLibrary() {
     const pruneForLibraryFilters = searching || (filters.isSpaceModified && !sameStrictJsonValue(
         toStoredSessionListFilter({ ...filters.filters, show: filters.defaultFilters.show }), toStoredSessionListFilter(filters.defaultFilters),
     ));
-    const projection = useSessionsLibraryRows(
-        searchedItems,
-        presented ? filters.displayFilters.homeServerIds : undefined,
-        tab === 'active',
-        projectHeaders,
-        pane.folderProjection, grouped, pruneForLibraryFilters,
-    );
-    const branches = useSessionListBranches(presented ? items : null, filters.viewerAccountIdByServerId, presented ? projection.parentKeysByRow : undefined);
-    const groups = React.useMemo(() => display.groupBy === 'none' ? undefined : {
-        axis: projection.groups, groupOf: groupKey, retainEmpty: !pruneForLibraryFilters && tab !== 'active',
-    }, [display.groupBy, projection.groups, pruneForLibraryFilters, tab]);
-    // CPU and Memory sort on the readings delivered when the person sorts (lab r3b `t-sorthelp`); arrivals never reorder.
-    const { readings: resourceReadings, order, sort } = useSessionsLibraryResourceSort(
-        filters.viewerAccountIdByServerId, byUpdated,
-    );
-    const router = useRouter();
-    const navigateToSession = useNavigateToSession();
     const runWindow = pane.workflowRunWindow;
     const addressedRunWindows = pane.addressedWorkflowRunWindows;
     const runsByHome = React.useMemo(() => {
@@ -167,6 +151,25 @@ export function SessionsLibrary() {
     }, [addressedRunWindows, runWindow?.accountLifetime, runWindow?.rows, runWindow?.serverId]);
     const runOf = React.useCallback((item: SessionListIndexItem) => item.type === 'workflow_run'
         ? runsByHome.get(normalizeCredentialScopeServerId(item.serverId))?.rows.get(item.runId) : undefined, [runsByHome]);
+    const readRunUpdatedAt = React.useCallback((item: Extract<SessionListIndexItem, { type: 'workflow_run' }>) =>
+        runOf(item)?.updatedAt, [runOf]);
+    const projection = useSessionsLibraryRows(
+        searchedItems,
+        presented ? filters.displayFilters.homeServerIds : undefined,
+        tab === 'active',
+        projectHeaders,
+        pane.folderProjection, grouped, pruneForLibraryFilters, readRunUpdatedAt,
+    );
+    const branches = useSessionListBranches(presented ? items : null, filters.viewerAccountIdByServerId, presented ? projection.parentKeysByRow : undefined);
+    const groups = React.useMemo(() => display.groupBy === 'none' ? undefined : {
+        axis: projection.groups, groupOf: groupKey, retainEmpty: !pruneForLibraryFilters && tab !== 'active',
+    }, [display.groupBy, projection.groups, pruneForLibraryFilters, tab]);
+    // CPU and Memory sort on the readings delivered when the person sorts (lab r3b `t-sorthelp`); arrivals never reorder.
+    const { readings: resourceReadings, order, sort } = useSessionsLibraryResourceSort(
+        filters.viewerAccountIdByServerId, byUpdated,
+    );
+    const router = useRouter();
+    const navigateToSession = useNavigateToSession();
     const runTitle = React.useCallback((item: SessionListIndexItem) => {
         const run = runOf(item);
         return formatWorkflowRunDisplayName(resolveWorkflowRunDisplayName(run?.metadata), run?.summary?.state);
@@ -233,10 +236,8 @@ export function SessionsLibrary() {
                 }
                 return starter ? t(`sessionsList.library.starter.${starter}`) : null;
             } },
-            { key: 'updated', title: t('sessionsList.library.updated'), minWidth: 72, priority: 3, align: 'end', render: row => {
-                const at = row.sortActivityAt || runOf(row.item)?.updatedAt;
-                return at ? <SessionsLibraryAge at={at} /> : null;
-            } },
+            { key: 'updated', title: t('sessionsList.library.updated'), minWidth: 72, priority: 3, align: 'end', sortable: true,
+                render: row => row.sortActivityAt ? <SessionsLibraryAge at={row.sortActivityAt} /> : null },
             { key: 'engine', title: t('sessionsList.library.engineAndModel'), minWidth: 110, priority: 1, defaultHidden: true,
                 render: row => row.session ? readSessionsLibraryEngine(row.session) : null },
             { key: 'branch', title: t('sessionsList.library.branch'), minWidth: 100, priority: 1, defaultHidden: true, render: row => row.session?.metadata?.branch },
