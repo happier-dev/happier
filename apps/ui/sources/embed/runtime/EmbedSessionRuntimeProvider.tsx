@@ -1,8 +1,7 @@
 import * as React from 'react';
-import { usePathname, useRouter } from 'expo-router';
+import { useRouter } from 'expo-router';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { createEmbedEncryption } from '@/embed/encryption/createEmbedEncryption';
-import { EMBED_PREVIEW_PATH } from '@/embed/preview/embedPreviewRoute';
 import { EmbedErrorState } from '@/embed/state/EmbedStateSurface';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { bootstrapActiveServerFromWebLocation } from '@/sync/domains/server/url/bootstrapActiveServerFromWebLocation';
@@ -17,8 +16,7 @@ const Context = React.createContext<Readonly<{ runtime: EmbedSessionRuntime; sna
 type EmbedSessionRuntimeProviderProps = Readonly<{ children: React.ReactNode; endpointUrl?: string }>;
 
 export function EmbedSessionRuntimeProvider(props: EmbedSessionRuntimeProviderProps) {
-    const pathname = usePathname();
-    if (isDemoRuntimeInstalled() && pathname !== EMBED_PREVIEW_PATH) {
+    if (isDemoRuntimeInstalled()) {
         return <EmbedErrorState code={DEMO_UNAVAILABLE} />;
     }
     return <LiveEmbedSessionRuntimeProvider {...props} />;

@@ -37,6 +37,26 @@ describe('app/_layout boot and admission', () => {
             }
         });
 
+        it('mounts the Settings sample without live Embed providers', async () => {
+            options.mockedPathname = '/embed/preview';
+            fixture.browser?.reconfigureUrl('https://root.example.test/embed/preview');
+            await fixture.prepareRootFixture();
+            const EmbedLayout = (await import('@/app/embed/_layout')).default;
+            const { EmbedSessionRuntimeProvider } = await import('@/embed/runtime/EmbedSessionRuntimeProvider');
+            const { EmbedSessionViewport } = await import('@/embed/EmbedSessionViewport');
+            options.selectedRouteLayout = EmbedLayout;
+            const RootLayout = (await fixture.importRootLayout()).default;
+            const { renderScreen } = await import('@/dev/testkit');
+            const screen = await renderScreen(React.createElement(RootLayout));
+            try {
+                await vi.waitFor(() => expect(screen.root.findAllByType(EmbedLayout)).toHaveLength(1));
+                expect.soft(screen.root.findAllByType(EmbedSessionRuntimeProvider)).toHaveLength(0);
+                expect(screen.root.findAllByType(EmbedSessionViewport)).toHaveLength(0);
+            } finally {
+                await screen.unmount();
+            }
+        });
+
         it("shows the App's own error page with a working Retry when the embed shell fails", async () => {
             const { ErrorBoundary } = await fixture.importRootLayout();
             const { renderScreen } = await import('@/dev/testkit');

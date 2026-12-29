@@ -5,7 +5,7 @@ import { hideAppSplash, scheduleHideAppSplashOnNextFrame } from '@/boot/hideAppS
 import { loadAsync as loadExpoFontsAsync } from 'expo-font';
 import { loadBundledFontAssets } from '@/constants/bundledFonts';
 import { Ionicons } from '@expo/vector-icons';
-import { Slot, Stack, type ErrorBoundaryProps } from 'expo-router';
+import { Slot, Stack, usePathname, type ErrorBoundaryProps } from 'expo-router';
 import { useCurrentRoutePathname, useCurrentRoutePathnameSelector, useCurrentRouteSegments } from '@/components/appShell/workspace/currentRouteLocation';
 import { ctx } from 'expo-router/_ctx';
 import { registerWorkspaceRouteContext } from '@/components/appShell/workspace/workspaceRouteContext';
@@ -107,6 +107,7 @@ import { AppPresentationPlatformProvider } from '@/components/ui/presentation/Ap
 import { CompanionNoDragRegionProvider } from '@/components/companion/interaction/CompanionNoDragRegion';
 import { isPersonalHomeBootstrapRuntimeHost } from '@/utils/platform/personalHomeBootstrapHost';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
+import { EMBED_PREVIEW_PATH } from '@/embed/preview/embedPreviewRoute';
 
 // Primary shell wrappers and embed roots must load without waiting on launchUsable so they never hold up the first destination.
 const DeferredPersonalHomeBootstrapRuntimeMount = createDeferredMount<Readonly<{ children: React.ReactNode }>>(
@@ -731,6 +732,7 @@ function EmbedRootLayout() {
 }
 
 function EmbedAppBoot() {
+    const pathname = usePathname();
     const [ready, setReady] = React.useState(false);
     const [error, setError] = React.useState<Error | null>(null);
     React.useEffect(() => {
@@ -759,7 +761,7 @@ function EmbedAppBoot() {
     }, []);
     if (error) throw error;
     if (!ready) return null;
-    return <DeferredEmbedAppShell />;
+    return pathname === EMBED_PREVIEW_PATH ? <Slot /> : <DeferredEmbedAppShell />;
 }
 
 function FullAppRootLayout() {
