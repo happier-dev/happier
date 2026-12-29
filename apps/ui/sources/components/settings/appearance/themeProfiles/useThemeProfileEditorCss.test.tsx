@@ -67,6 +67,11 @@ it('projects only demanded CSS facts and inserts after the confirmed engine buff
         const prepared = await prepareThemeCssAsync(selector + ' { padding: 8px; }');
         expect(prepared.light.composer?.root?.base.paddingTop).toBe(8);
         expect(prepared.light.composer?.input?.base.paddingTop).toBeUndefined();
+
+        const inputSelector = '[data-surface="composer"][data-part="input"]';
+        await act(async () => { await onInsertSelector('composer', inputSelector); });
+        expect(onChange).toHaveBeenLastCalledWith(buffer + '\n' + inputSelector + ' {\n  \n}\n');
+
         await act(async () => root.render(<Harness view="css" presented={false} />));
         expect(model.css.coverage).toBeUndefined();
         expect(model.css.surfaces).toBeUndefined();

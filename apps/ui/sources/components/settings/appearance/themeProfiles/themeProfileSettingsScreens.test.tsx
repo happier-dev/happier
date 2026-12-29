@@ -757,10 +757,14 @@ describe('Theme profile editor', () => {
         expect(view().picker!.active).toBe(true);
         await act(async () => { view().picker!.onToggle(); view().onViewChange('css'); });
         expect(view().css.surfaces?.some(surface => surface.id === 'composer')).toBe(true);
+        const beforeSelection = view().css.value;
         await screen.pressByTestIdAsync('settings-theme-surface-composer');
+        const rootOption = 'settings-theme-surface-composer-root-base';
+        await vi.waitFor(() => expect(screen.findByTestId(rootOption)).not.toBeNull());
+        expect(view().css.value).toBe(beforeSelection);
+        await screen.pressByTestIdAsync(rootOption);
+        await vi.waitFor(() => expect(view().css.value).toContain('[data-surface="composer"][data-part="root"] {'));
         await flushHookEffects();
-        expect(view().css.value).toContain('[data-surface="composer"]');
-        expect(view().css.value).toContain('{');
         await act(async () => {
             const { prepareThemeCssAsync } = await import('@/theme/css/prepareThemeCss');
             await prepareThemeCssAsync(view().css.value);
@@ -783,6 +787,12 @@ describe('Theme profile editor', () => {
         expect(screen.findByTestId('settings-theme-profile-css-surfaces')).not.toBeNull();
         await screen.pressByTestIdAsync('settings-theme-profile-css-surfaces');
         await screen.pressByTestIdAsync('settings-theme-surface-composer');
+        const rootOption = 'settings-theme-surface-composer-root-base';
+        await vi.waitFor(() => expect(screen.findByTestId(rootOption)).not.toBeNull());
+        await screen.pressByTestIdAsync(rootOption);
+        await vi.waitFor(() => expect(
+            (screen.findAllByType(ThemeProfileEditorView)[0]!.props as ThemeProfileEditorViewProps).css.value,
+        ).toContain('[data-surface="composer"][data-part="root"]'));
         await flushHookEffects();
 
         const draft = (screen.findAllByType(ThemeProfileEditorView)[0]!.props as ThemeProfileEditorViewProps).css.value;

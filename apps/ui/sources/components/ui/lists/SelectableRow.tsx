@@ -377,7 +377,11 @@ export const SelectableRow = React.forwardRef<React.ElementRef<typeof Pressable>
     };
 
     return <HappierOptionRow
-        themeSurface={isMenu ? resolveThemeSurfaceAddress({ surface: 'menu', part: 'row' }, { disabled, selected }) : undefined}
+        themeSurface={isMenu ? resolveThemeSurfaceAddress({ surface: 'menu', part: 'row' }, {
+            disabled,
+            checked: props.accessibilityChecked,
+            selected: selected && props.accessibilityChecked !== true,
+        }) : undefined}
         ref={ref as React.Ref<HappierFocusable>}
         title={props.title}
         subtitle={props.subtitle}
