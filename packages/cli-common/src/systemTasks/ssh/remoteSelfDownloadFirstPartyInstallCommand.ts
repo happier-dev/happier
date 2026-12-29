@@ -164,7 +164,8 @@ export function buildRemoteSelfDownloadFirstPartyInstallCommand(params: Readonly
     ] : []),
     'extract_root="$stage/extract"',
     'mkdir -p "$extract_root" || exit $?',
-    'tar -xf "$archive_path" -C "$extract_root" || exit $?',
+    // On a full disk tar complains once per file, more than one SSH command may print. The first lines name the cause.
+    `tar_errors="$(tar -xf "$archive_path" -C "$extract_root" 2>&1)" || { tar_status=$?; printf '%s\\n' "$tar_errors" | sed -n '1,20p' >&2; exit "$tar_status"; }`,
     'payload_root="$(find "$extract_root" -mindepth 1 -maxdepth 1 -type d | head -n 1)" || exit $?',
     'if [ -z "$payload_root" ]; then echo "release payload root not found" >&2; exit 1; fi',
     ...(params.componentId === 'happier-cli' && params.os === 'linux'

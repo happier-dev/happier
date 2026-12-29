@@ -8,6 +8,7 @@ import { basename, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { createCliPayloadFixture } from '../testkit/createCliPayloadFixture.js';
+import { runOpenSshCommand } from '../../ssh/openSshRunner.js';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 import { readRemoteFirstPartyPromotionMetadata, resolveRemoteFirstPartyInstallLayout } from './remoteFirstPartyInstallPath.js';
 import { FIRST_PARTY_ACTIVATION_LOCK_TARGET } from '../../firstPartyRuntime/installLayoutContract.js';
@@ -123,6 +124,34 @@ describe('remote self-download first-party installer command', () => {
         message: 'Happier needs libatomic.so.1, so run sudo apt-get install -y libatomic1 on the remote computer and then run this command again.',
       });
       await expect(lstat(join(root, 'install', 'cli', 'current'))).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('says why unpacking stopped without one line for every file', async () => {
+    if (process.platform === 'win32') return; // The command runs in a POSIX shell on the person's machine.
+    const root = await mkdtemp(join(tmpdir(), 'happier-full-disk-'));
+    try {
+      const tools = join(root, 'tools');
+      await mkdir(tools);
+      // What GNU tar writes for a release of 30,000 files when the disk is full.
+      await writeFile(join(tools, 'tar'), `#!/bin/sh
+awk 'BEGIN { for (i = 0; i < 30000; i++) print "tar: happier/node_modules/package/dist/file-" i ".js: Cannot open: No space left on device" }' >&2
+exit 2
+`, { mode: 0o755 });
+      const archivePath = join(root, 'archive.tar.gz');
+      await writeFile(archivePath, 'archive');
+      const command = buildRemoteSelfDownloadFirstPartyInstallCommand({
+        componentId: 'happier-cli', channel: 'stable', versionId: '1.2.3', os: 'linux', archivePath, remoteHomeDir: join(root, 'install'),
+        expectedSha256: createHash('sha256').update('archive').digest('hex'),
+      });
+      const result = await runOpenSshCommand({
+        command: '/bin/bash', args: ['-c', command], env: { ...process.env, HOME: root, PATH: `${tools}:${process.env.PATH}` },
+        errorPrefix: 'Install', rejectOnNonZero: false,
+      });
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain('No space left on device');
     } finally {
       await rm(root, { recursive: true, force: true });
     }
