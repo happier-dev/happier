@@ -2414,6 +2414,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.connect.deleteTeamLoginCopy'
     | 'plugins.database.connect.description'
     | 'plugins.database.connect.endLoginStatement'
+    | 'plugins.database.connect.enginePluginUnavailable'
     | 'plugins.database.connect.fileOutsideCheckout'
     | 'plugins.database.connect.filePath'
     | 'plugins.database.connect.filePathPlaceholder'
@@ -14333,6 +14334,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.connect.deleteTeamLoginCopy",
   "plugins.database.connect.description",
   "plugins.database.connect.endLoginStatement",
+  "plugins.database.connect.enginePluginUnavailable",
   "plugins.database.connect.fileOutsideCheckout",
   "plugins.database.connect.filePath",
   "plugins.database.connect.filePathPlaceholder",

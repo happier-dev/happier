@@ -2416,6 +2416,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.connect.deleteTeamLoginCopy": "El equipo conserva una copia de este acceso hasta que lo elimines en Secretos guardados.",
   "plugins.database.connect.description": "Elige el secreto guardado de un servidor de bases de datos o un archivo SQLite de este checkout. Happier lo prueba y luego lo abre.",
   "plugins.database.connect.endLoginStatement": "Para terminarlo, ejecuta esto en la base de datos con un acceso que pueda cambiar roles:",
+  "plugins.database.connect.enginePluginUnavailable": "En Ajustes → Complementos, instala o vuelve a activar el complemento {plugin} en este equipo.",
   "plugins.database.connect.fileOutsideCheckout": "Ese archivo está fuera de este checkout",
   "plugins.database.connect.filePath": "Ruta del archivo SQLite",
   "plugins.database.connect.filePathPlaceholder": "Ruta relativa a la copia de trabajo",

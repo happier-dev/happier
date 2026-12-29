@@ -2416,6 +2416,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.connect.deleteTeamLoginCopy": "L’equip conserva una còpia d’aquest inici de sessió fins que l’eliminis als secrets desats.",
   "plugins.database.connect.description": "Tria el secret desat d’un servidor de bases de dades o un fitxer SQLite d’aquest checkout. Happier el prova i després l’obre.",
   "plugins.database.connect.endLoginStatement": "Per acabar-lo, executa això a la base de dades amb un inici de sessió que pugui canviar rols:",
+  "plugins.database.connect.enginePluginUnavailable": "A Configuració → Connectors, instal·la o torna a activar el connector {plugin} en aquest ordinador.",
   "plugins.database.connect.fileOutsideCheckout": "Aquest fitxer és fora d’aquest checkout",
   "plugins.database.connect.filePath": "Camí del fitxer SQLite",
   "plugins.database.connect.filePathPlaceholder": "Camí relatiu a la còpia de treball",

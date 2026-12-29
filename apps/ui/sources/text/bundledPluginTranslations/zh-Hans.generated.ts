@@ -2416,6 +2416,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.connect.deleteTeamLoginCopy": "在你从已保存的密钥中删除之前，团队会保留此登录的副本。",
   "plugins.database.connect.description": "选择数据库服务器的已保存密钥，或此检出中的 SQLite 文件。Happier 会先测试再打开。",
   "plugins.database.connect.endLoginStatement": "要停用它，请使用可以更改角色的登录在数据库中运行以下语句：",
+  "plugins.database.connect.enginePluginUnavailable": "请在此电脑的「设置 → 插件」中安装或重新启用 {plugin} 插件。",
   "plugins.database.connect.fileOutsideCheckout": "该文件不在此检出目录中",
   "plugins.database.connect.filePath": "SQLite 文件路径",
   "plugins.database.connect.filePathPlaceholder": "相对于检出目录的路径",
