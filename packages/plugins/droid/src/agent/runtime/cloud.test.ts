@@ -656,6 +656,36 @@ describe('Factory hosted Droid Session', () => {
     } finally { await operations.resetOrDisposeRuntime('runtime_recovery'); }
   });
 
+  it('stops a Factory turn while a transcript page is pending', async () => {
+    const factory = fixture();
+    const published: AgentSessionRuntimeEvent[] = [];
+    factory.finishVendorQuestion();
+    factory.setRunning();
+    factory.setMessagePages([[acceptedPrompt], [], [ownReply]]);
+    const middle = factory.holdMessagePage('1');
+    const operations = await openObservedFactory(factory, published, 'create');
+    try {
+      await operations.sendTurnPrompt(input.input.text, { localId: 'first', turnId: 'turn-one' });
+      const reading = operations.observeCloudTranscript!();
+      await Promise.race([middle.started, reading.then(() => {
+        throw new Error('The transcript read finished before requesting the middle page');
+      })]);
+
+      factory.setIdle();
+      factory.answerInterrupt(200, { status: 'idle' });
+      await operations.cancelTurn();
+      expect(published).toContainEqual(expect.objectContaining({ kind: 'turn-cancelled', turnId: 'turn-one' }));
+
+      middle.release();
+      expect(await reading).toEqual({ status: 'observed' });
+      expect(published.filter(event => event.kind === 'turn-complete' || event.kind === 'turn-cancelled'))
+        .toEqual([expect.objectContaining({ kind: 'turn-cancelled', turnId: 'turn-one' })]);
+    } finally {
+      middle.release();
+      await operations.resetOrDisposeRuntime('runtime_recovery');
+    }
+  });
+
   it('restarts during a middle page and projects only messages that are missing', async () => {
     const factory = fixture();
     const published: AgentSessionRuntimeEvent[] = [];
