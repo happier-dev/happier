@@ -21,7 +21,7 @@ import {
 import type { ExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
 import { auth, type VerifiedApiTokenPrincipal } from "@/app/auth/auth";
 import { eventRouter } from "@/app/events/eventRouter";
-import { RUN_FINISHED_OUTCOMES, type McpEventNotice, type McpEventOccurrence } from "@/app/events/mcpEventNotice";
+import { MCP_EVENT_CALLBACK_ENDPOINT_ERROR, RUN_FINISHED_OUTCOMES, type McpEventNotice, type McpEventOccurrence } from "@/app/events/mcpEventNotice";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { findOwnOnlineExternalActionMachineId } from "@/app/machines/machineStateGuards";
 import { createOutboundIdentityFetch, type OutboundIdentityFetch } from "@/app/net/outboundIdentityFetch";
@@ -31,6 +31,7 @@ import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity
 import { resolveEffectiveWebappBaseUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { readCurrentSessionIdsInTx } from "@/app/session/access/sessionReadAdmission";
+import { parseStoredSessionTurnTranscriptAnchors } from "@/app/session/turns/parseSessionTurnState";
 import { db } from "@/storage/db";
 import { inReadSnapshot } from "@/storage/inTx";
 import { log, warn } from "@/utils/logging/log";
@@ -44,7 +45,6 @@ import { readRemoteMcpExecution } from "./remoteMcpExecution";
 const EVENT_NOT_FOUND = -32023;
 const EVENT_FORBIDDEN = -32024;
 const EVENT_UNSUPPORTED = -32026;
-const EVENT_CALLBACK_ENDPOINT_ERROR = -32027;
 
 /** The specification's recommended interval; it stays below common idle timeouts of proxies. */
 const HEARTBEAT_MS = 30_000;
@@ -97,7 +97,11 @@ const EVENTS = {
         title: "Session finished",
         description: "The Agent in a Session finished its work, failed or was stopped.",
         argumentsSchema: SessionArgumentsSchema,
-        payloadSchema: z.object({ ...sessionPayload, outcome: z.enum(["completed", "failed", "stopped"]) }),
+        payloadSchema: z.object({
+            ...sessionPayload,
+            answer: z.optional(z.unknown().check(z.describe("The Agent's final message for the finished turn, when available. When truncated is true, use its id as messageId with session_transcript_get."))),
+            outcome: z.enum(["completed", "failed", "stopped"]),
+        }),
     },
     "run.finished": {
         title: "Run finished",
@@ -249,6 +253,26 @@ export function createRemoteMcpEvents({ dispatch, fetch = fetchPublicWebhook }: 
         return execution.result as Readonly<Record<string, unknown>>;
     }
 
+    async function readFinishedTurnTranscript(
+        principal: VerifiedApiTokenPrincipal, target: Readonly<{ kind: "session"; sessionId: string }>, turnId: string,
+    ) {
+        const { sessionId } = target;
+        const turn = await db.sessionTurn.findUnique({
+            where: { sessionId_turnId: { sessionId, turnId } },
+            select: { transcriptAnchorsJson: true },
+        });
+        const seq = parseStoredSessionTurnTranscriptAnchors(turn?.transcriptAnchorsJson)?.finalAssistantMessageSeq;
+        if (seq == null) return undefined;
+        const message = await db.sessionMessage.findFirst({
+            where: { sessionId, seq, sidechainId: null },
+            select: { id: true },
+        });
+        if (!message) return undefined;
+        return await read(principal, "session.transcript.get", {
+            sessionId, messageId: message.id, roles: ["assistant"], maxCharsPerMessage: ANSWER_MAX_CHARS,
+        }, target);
+    }
+
     async function readContent(principal: VerifiedApiTokenPrincipal, occurrence: McpEventOccurrence): Promise<Record<string, unknown>> {
         if (occurrence.name === "run.finished") {
             const machineIds = principal.grant.targets?.machines;
@@ -267,9 +291,11 @@ export function createRemoteMcpEvents({ dispatch, fetch = fetchPublicWebhook }: 
         } : undefined;
         const [status, transcript] = await Promise.all([
             read(principal, "session.status.get", { sessionId, ...(pendingRequest ? { pendingRequest } : {}) }, target),
-            read(principal, "session.transcript.get", {
-                sessionId, limit: 1, roles: ["assistant"], maxCharsPerMessage: ANSWER_MAX_CHARS,
-            }, target),
+            occurrence.name === "session.finished"
+                ? readFinishedTurnTranscript(principal, target, occurrence.turnId)
+                : read(principal, "session.transcript.get", {
+                    sessionId, limit: 1, roles: ["assistant"], maxCharsPerMessage: ANSWER_MAX_CHARS,
+                }, target),
         ]);
         const answer = Array.isArray(transcript?.items) ? transcript.items.at(-1) as unknown : undefined;
         // Clients shorten long events: what the person needs comes first.
@@ -388,7 +414,7 @@ export function createRemoteMcpEvents({ dispatch, fetch = fetchPublicWebhook }: 
     }
 
     async function verifyEndpoint(subscriptionId: string, webhook: Readonly<{ url: string; secret: string }>): Promise<void> {
-        const fail = (reason: string) => new ProtocolError(EVENT_CALLBACK_ENDPOINT_ERROR, "The webhook address didn't confirm that it wants these events", { reason });
+        const fail = (reason: string) => new ProtocolError(MCP_EVENT_CALLBACK_ENDPOINT_ERROR, "The webhook address didn't confirm that it wants these events", { reason });
         const challenge = randomBytes(24).toString("base64url");
         let response: Response;
         try {

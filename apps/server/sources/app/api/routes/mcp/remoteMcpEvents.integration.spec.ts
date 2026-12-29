@@ -41,6 +41,8 @@ let computerOnline: boolean;
 let pendingRequests: Array<{ requestId: string; turnId: string; kind: "user_action"; tool: string; arguments: { question: string } }>;
 let readTriggeringPendingRequest: ((input: unknown) => (typeof pendingRequests)[number] | undefined) | undefined;
 let beforeMachineRead: ((sessionId: string) => Promise<void>) | undefined;
+let readMachineTranscript: ((sessionId: string, input: unknown) =>
+    Promise<Array<{ id: string; text: string; truncated: boolean }>>) | undefined;
 let deliveries: Delivery[];
 let answers: number[];
 let echo: boolean;
@@ -58,7 +60,11 @@ const dispatch: ExternalActionDaemonDispatcher = async ({ actionId, envelope, pr
         : undefined;
     const result = actionId === "session.status.get" ? { session: { title: "Release plan" }, pendingRequests,
         ...(triggeringPendingRequest ? { triggeringPendingRequest } : {}) }
-        : actionId === "session.transcript.get" ? { items: [{ id: "m1", text: "All tests pass.", truncated: false }] }
+        : actionId === "session.transcript.get" ? {
+            items: readMachineTranscript && envelope.target?.kind === "session" && "input" in envelope
+                ? await readMachineTranscript(envelope.target.sessionId, envelope.input)
+                : [{ id: "m1", text: "All tests pass.", truncated: false }],
+        }
             : { run: { state: "cancelled" }, result: runResult };
     return { kind: "response", prepared: prepareExternalActionResponseEnvelopeV1({
         v: 1, actionId, requestId: envelope.requestId, execution: { ok: true, result },
@@ -92,6 +98,7 @@ beforeEach(async () => {
     computerOnline = true;
     runResult = "Stopped early";
     beforeMachineRead = undefined;
+    readMachineTranscript = undefined;
     readTriggeringPendingRequest = input => {
         if (typeof input !== "object" || input === null || !("pendingRequest" in input)) return undefined;
         const selector = input.pendingRequest;
@@ -129,10 +136,27 @@ async function connect() {
 async function createSession(accountId: string) {
     const { id } = await db.session.create({ data: { accountId, tag: randomUUID(), metadata: "{}", encryptionMode: "plain", active: true } });
     let observedAt = Date.now();
-    const turn = async (action: string, turnId: string) => expect(await applySessionTurnMutation({ actorUserId: accountId, authentication,
-        mutation: { v: 1, sessionId: id, turnId, action, mutationId: randomUUID(), observedAt: observedAt++ } })).toMatchObject({ ok: true });
+    const turn = async (action: string, turnId: string, finalAssistantMessageSeq?: number | null) => expect(await applySessionTurnMutation({
+        actorUserId: accountId, authentication, mutation: {
+            v: 1, sessionId: id, turnId, action, mutationId: randomUUID(), observedAt: observedAt++,
+            ...(finalAssistantMessageSeq === undefined ? {} : {
+                transcriptAnchors: {
+                    finalAssistantMessageSeq,
+                    ...(finalAssistantMessageSeq === null ? {} : {
+                        startSeqInclusive: finalAssistantMessageSeq, endSeqInclusive: finalAssistantMessageSeq,
+                    }),
+                },
+            }),
+        },
+    })).toMatchObject({ ok: true });
+    const answer = async (seq: number, text: string) => {
+        const { id: messageId } = await db.sessionMessage.create({
+            data: { sessionId: id, seq, messageRole: "agent", content: { t: "plain", v: { role: "agent", content: text } } },
+        });
+        return { id: messageId, text, truncated: false };
+    };
     let agentStateVersion = 0;
-    return { id, turn, ask: async (turnId: string, occurrence: object = {}) => expect(await updateSessionAgentState({ actorUserId: accountId, sessionId: id,
+    return { id, turn, answer, ask: async (turnId: string, occurrence: object = {}) => expect(await updateSessionAgentState({ actorUserId: accountId, sessionId: id,
         expectedVersion: agentStateVersion, agentStateCiphertext: JSON.stringify({ write: agentStateVersion++ }), pendingUserActionRequestCount: 1,
         userActionRequiredOccurrences: [{ requestId: "ask", sourceTurnId: turnId, requestKind: "user_action", occurredAt: Date.now(), ...occurrence }],
     })).toMatchObject({ ok: true }) };
@@ -205,13 +229,57 @@ describe("events a connected assistant subscribes to", () => {
         verifier.update(Buffer.from(body));
         expect(verifier.verify(headers["webhook-signature"])).toBe(true);
 
-        await session.turn("complete", "t1");
+        await session.answer(1, "All tests pass.");
+        await session.turn("complete", "t1", 1);
         await session.turn("begin", "t2");
         await session.turn("cancel", "t2");
         await vi.waitFor(() => expect(deliveries).toHaveLength(3));
         expect(Object.keys(deliveries[1]!.json.data).slice(-2)).toEqual(["answer", "status"]);
         expect(deliveries.slice(1).map(({ json }) => [json.name, json.data.turnId, json.data.outcome]))
             .toEqual([["session.finished", "t1", "completed"], ["session.finished", "t2", "stopped"]]);
+    });
+
+    it.each(["answered", "unanswered"] as const)("sends only the %s finished turn's answer after a later turn answers", async (earlier) => {
+        const session = await createSession(owner.accountId);
+        const address = await app.listen({ port: 0, host: "127.0.0.1" });
+        const stream = await openStream(address, session.id);
+        const laterAnswerReady = Promise.withResolvers<void>();
+        const transcript: Array<{ id: string; text: string; truncated: boolean }> = [];
+        readMachineTranscript = async (_sessionId, input) => {
+            await laterAnswerReady.promise;
+            if (typeof input === "object" && input !== null && "messageId" in input) {
+                return transcript.filter(message => message.id === input.messageId);
+            }
+            return transcript.slice(-1);
+        };
+        try {
+            expect((await owner.subscribe("session.finished", { sessionId: session.id })).error).toBeUndefined();
+            await session.turn("begin", "earlier");
+            const earlierAnswer = earlier === "answered" ? await session.answer(1, "Answer from the earlier turn") : undefined;
+            if (earlierAnswer) transcript.push(earlierAnswer);
+            await session.turn("complete", "earlier", earlierAnswer ? 1 : null);
+            await session.turn("begin", "later");
+            const laterAnswer = await session.answer(2, "Answer from the later turn");
+            transcript.push(laterAnswer);
+            laterAnswerReady.resolve();
+            await session.turn("complete", "later", 2);
+
+            await vi.waitFor(() => {
+                expect(deliveries).toHaveLength(2);
+                expect(stream.messages).toHaveLength(3);
+            });
+            for (const events of [deliveries.map(({ json }) => json), stream.messages.slice(1).map(message => message.params)]) {
+                const earlierEvent = events.find(event => event.data.turnId === "earlier");
+                const laterEvent = events.find(event => event.data.turnId === "later");
+                expect(earlierEvent).toBeDefined();
+                if (earlierAnswer) expect(earlierEvent.data.answer).toEqual(earlierAnswer);
+                else expect(earlierEvent.data).not.toHaveProperty("answer");
+                expect(laterEvent?.data.answer).toEqual(laterAnswer);
+            }
+        } finally {
+            laterAnswerReady.resolve();
+            await stream.close();
+        }
     });
 
     it("tells of the next question under a reused request ID once, and which question an answer belongs to", async () => {
@@ -494,7 +562,8 @@ describe("events a connected assistant subscribes to", () => {
             };
             await revoke(other);
             await session.turn("begin", "t1");
-            await session.turn("complete", "t1");
+            await session.answer(1, "All tests pass.");
+            await session.turn("complete", "t1", 1);
             await vi.waitFor(() => expect(messages).toHaveLength(2));
             const _meta = { [MCP_SUBSCRIPTION_ID_META_KEY]: 7 };
             expect(messages).toMatchObject([

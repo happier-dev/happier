@@ -1936,6 +1936,9 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
     it.each([
         { label: "HTTP 401", status: 401 },
         { label: "JSON-RPC error", status: 200 },
+        { label: "callback timeout with an offline computer", status: 200, offline: true, callbackReason: "timeout" },
+        { label: "callback HTTP 5xx with an offline computer", status: 200, offline: true, callbackReason: "http_5xx" },
+        { label: "callback challenge rejection with an offline computer", status: 200, offline: true, callbackReason: "challenge_failed", refused: true },
         { label: "HTTP 408 with an offline computer", status: 408, offline: true },
         { label: "HTTP 429 with an offline computer", status: 429, offline: true },
         { label: "HTTP 503 with an offline computer", status: 503, offline: true },
@@ -1944,7 +1947,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         { label: "unresolved DNS with an online computer", dnsFailure: true },
         { label: "unresolved DNS with an offline computer", dnsFailure: true, offline: true },
     ])("Home renewal offers only the affected grant after $label", async ({
-        status, offline, shortGrants, privateAddress, dnsFailure,
+        status, offline, shortGrants, privateAddress, dnsFailure, callbackReason, refused,
     }) => {
         const fixture = await seedOfflineAutomationTriggerFixture();
         const issuedAt = Date.now();
@@ -1976,7 +1979,9 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             expect(new Headers(init?.headers).get("mcp-param-team")).toBe("ENG");
             const request = JSON.parse(String(init?.body)) as { id: string };
             return status === 200
-                ? Response.json({ jsonrpc: "2.0", id: request.id, error: { code: -32602, message: "Invalid params" } })
+                ? Response.json({ jsonrpc: "2.0", id: request.id, error: callbackReason
+                    ? { code: -32027, message: "Callback endpoint error", data: { reason: callbackReason } }
+                    : { code: -32602, message: "Invalid params" } })
                 : new Response(null, { status });
         });
         const resolveAddresses = vi.fn(async () => []);
@@ -2014,7 +2019,11 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             if (outboundSpy) expect(outboundSpy).toHaveBeenCalledTimes(1);
             if (dnsFailure) expect(resolveAddresses).toHaveBeenCalledWith("mcp.internal.example");
             const renewed = await readGrant(setup.endpointId);
-            if (offline) {
+            if (refused) {
+                expect(renewed).toMatchObject({ subscriptionId: "old-grant", expiresAt, warningCode: expect.any(String) });
+                expect(renewed).not.toHaveProperty("homeRenewal");
+                expect(renewed).not.toHaveProperty("mcpEndpointUrl");
+            } else if (offline) {
                 expect(renewed).toEqual(before);
                 expect(renewed).not.toHaveProperty("warningCode");
             } else {

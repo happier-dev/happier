@@ -8,6 +8,9 @@ export const MCP_EVENT_NOTICE = 'happier:mcp-event:v1';
 /** Every way a Run ends, except the occurrence that had nothing to do. */
 export const RUN_FINISHED_OUTCOMES = AUTOMATION_RUN_TERMINAL_STATES_V3.filter(state => state !== 'skipped');
 
+/** SEP-3415's typed error for a failed webhook verification. */
+export const MCP_EVENT_CALLBACK_ENDPOINT_ERROR = -32027;
+
 const id = z.string().min(1);
 const McpEventNoticeSchema = z.discriminatedUnion('name', [
     z.object({ name: z.literal('session.needs_you'), accountId: id, sessionId: id, turnId: id, requestId: id, occurredAt: z.number(),

@@ -21,6 +21,7 @@ import type { ManagedSep3415SubscriptionV1, Sep3415HomeRenewalV1 } from "@happie
 import { AUTOMATION_WEBHOOK_RENEWAL_MACHINE_WARNING_V1, type AutomationWebhookTerminationReasonV1 } from "@happier-dev/protocol/automations/automationTriggerProjectionV1";
 
 import { emitAutomationScheduleWake } from "@/app/automations/automationScheduleWake";
+import { MCP_EVENT_CALLBACK_ENDPOINT_ERROR } from "@/app/events/mcpEventNotice";
 import { publishAutomationSourceStatusChangeTx } from "@/app/automations/automationChangePublisher";
 import {
     admitAutomationEventV1,
@@ -594,9 +595,13 @@ export async function renewSep3415WebhookSubscriptionOverHttpV1(
             || !("id" in message) || message.id !== id) return { skipped: true };
         if ("error" in message) {
             const error = message.error;
-            return !("result" in message) && error && typeof error === "object"
-                && "code" in error && typeof error.code === "number" && "message" in error && typeof error.message === "string"
-                ? { skipped: true, refused: true } : { skipped: true };
+            if ("result" in message || !error || typeof error !== "object"
+                || !("code" in error) || typeof error.code !== "number"
+                || !("message" in error) || typeof error.message !== "string") return { skipped: true };
+            if (error.code === MCP_EVENT_CALLBACK_ENDPOINT_ERROR && "data" in error
+                && error.data && typeof error.data === "object" && "reason" in error.data
+                && (error.data.reason === "timeout" || error.data.reason === "http_5xx")) return { skipped: true };
+            return { skipped: true, refused: true };
         }
         if (!("result" in message) || !message.result || typeof message.result !== "object" || !("resultType" in message.result)
             || message.result.resultType !== MCP_RESULT_TYPE_COMPLETE) return { skipped: true };

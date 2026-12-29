@@ -179,7 +179,7 @@ doesn't have to keep looking:
 | Event | When | What it carries |
 | --- | --- | --- |
 | `session.needs_you` | A Session asks you a question or for an approval | The Session's state, the question or approval, and the Agent's last message |
-| `session.finished` | The Agent finished its work, failed or was stopped | The Session's state and the Agent's last message |
+| `session.finished` | The Agent finished its work, failed or was stopped | The Session's state and the Agent's final message for that turn, if available |
 | `run.finished` | A Workflow Run ended | The Run and its result |
 
 Each event also has a link that opens the Session or Run in Happier. The assistant
