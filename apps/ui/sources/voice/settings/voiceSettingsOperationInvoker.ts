@@ -20,7 +20,7 @@ import { projectVoiceDictationRuntimeSettings } from '@/voice/dictation/voiceDic
 import { createVoiceDiagnosticsClientForMachine } from '@/voice/diagnostics/client';
 import { applyVoiceDiagnosticsMachinePolicy, retryVoiceDiagnosticsRevocation, revokeVoiceDiagnosticsSessionAuthorization } from '@/voice/diagnostics/runtimeRevocation';
 import { readVoiceDiagnosticsRuntimeStatus } from '@/voice/diagnostics/runtimeStatus';
-import { resolveVoiceDiagnosticsCaptureAuthorizationId, selectVoiceDiagnosticsMachineId } from '@/voice/diagnostics/capturePolicy';
+import { resolveVoiceDiagnosticsCaptureAuthorizationId, resolveVoiceDiagnosticsSessionId, selectVoiceDiagnosticsMachineId } from '@/voice/diagnostics/capturePolicy';
 import { resolveVoiceExecutionMachineId } from './executionMachine';
 import { updateVoiceLocalConversationSetting } from './voiceSettingBinding';
 import { buildModelCatalogRows } from './panels/modelCatalog/buildModelCatalogRows';
@@ -137,7 +137,7 @@ export async function invokeVoiceSettingsOperation(operation: VoiceSettingsOpera
             if (runtime.machineId !== input.machineId || runtime.phase === 'inactive_confirmed') return unavailable('diagnostics_session_unavailable');
             const { getVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
             const attempt = getVoiceSessionSnapshot();
-            if (attempt.sessionId !== input.sessionId || !attempt.canStop) return unavailable('diagnostics_session_unavailable');
+            if (resolveVoiceDiagnosticsSessionId(attempt.sessionId) !== input.sessionId || !attempt.canStop) return unavailable('diagnostics_session_unavailable');
             if (!current()) return { status: 'cancelled' };
             const result = await revokeVoiceDiagnosticsSessionAuthorization({ machineId: input.machineId, sessionId: input.sessionId,
                 authorizationId: resolveVoiceDiagnosticsCaptureAuthorizationId(input.sessionId), signal: context.signal });

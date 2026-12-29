@@ -68,8 +68,12 @@ export function createImageAnnotator(options: ImageAnnotatorOptions): ImageAnnot
       if (options.isEditingPaused?.()) return;
       const { document, history } = store.getState();
       const previous = history.undo.at(-1);
-      if (previous && 'guidanceMark' in previous) stepGuidance(previous.guidanceMark, 'undo', { undo: history.undo.slice(0, -1), redo: [...history.redo, previous] });
-      else if (previous) publish(previous, 'undo', { undo: history.undo.slice(0, -1), redo: [...history.redo, document] });
+      if (previous && 'guidanceMark' in previous) {
+        const guidanceMark = guidance?.marks.find(mark => mark.id === previous.guidanceMark.id) ?? previous.guidanceMark;
+        stepGuidance(guidanceMark, 'undo', { undo: history.undo.slice(0, -1), redo: [...history.redo, { guidanceMark }] });
+      } else if (previous) {
+        publish(previous, 'undo', { undo: history.undo.slice(0, -1), redo: [...history.redo, document] });
+      }
     },
     redo() {
       if (options.isEditingPaused?.()) return;

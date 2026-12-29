@@ -2344,6 +2344,22 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect(value('#to')).toBe('voice');
     });
 
+    it('offers to hand back the browser when the person takes control during review', async () => {
+        const { machine, page, sent, work } = draft;
+        const card = await renderScreen(<VoiceBrowserWorkCard onStop={() => {}} />);
+        await act(async () => { await draft.fill('#to', 'nora@example.test'); });
+        await act(async () => { await draft.askToSend(); });
+        await act(async () => { await machine.recordHumanInput({ ...page, authority: 'present_user' }); });
+        expect(work.read()).toMatchObject({ phase: 'review', hold: 'taken' });
+        document.querySelector<HTMLInputElement>('#to')!.value = 'mine@example.test';
+        expect(card.findByTestId('voice-browser-work-send')).toBeNull();
+        await card.pressByTestIdAsync('voice-browser-work-hand-back');
+        await vi.waitFor(() => expect(work.read()).toMatchObject({
+            phase: 'review', hold: null, review: { form: { fields: [{ value: 'mine@example.test' }, { value: '' }] } },
+        }));
+        expect(sent).toEqual([]);
+    });
+
     it.each(['has control', 'enters a password'] as const)('neither fills nor sends while the person %s', async (holds) => {
         allowSpokenApproval(true);
         const { machine, page, sent, work } = draft;

@@ -99,4 +99,17 @@ it('discloses a request only for its qualified Home without the active duplicate
   expect(received.join('\n')).toContain('REMOTE TITLE');
   expect(received.join('\n')).not.toContain('ACTIVE PRIVATE TITLE');
   expect(received.join('\n')).not.toContain('ACTIVE PRIVATE MESSAGE');
+
+  const permissionForTurn = (turnId: string, command: string) => ({
+    ...remoteSession,
+    agentState: { requests: { request: {
+      tool: 'Bash', kind: 'permission' as const, turnId, arguments: { command }, createdAt: getVoiceSessionAttemptStartedAt()! + 1,
+    } } },
+  });
+  const first = permissionForTurn('first-turn', 'FIRST PERMISSION');
+  const next = permissionForTurn('second-turn', 'SECOND PERMISSION');
+  reportNewAgentRequestsFromSessionTransition(remoteSession, first);
+  await vi.waitFor(() => expect(received.join('\n')).toContain('FIRST PERMISSION'));
+  reportNewAgentRequestsFromSessionTransition(first, next);
+  await vi.waitFor(() => expect(received.join('\n')).toContain('SECOND PERMISSION'));
 });

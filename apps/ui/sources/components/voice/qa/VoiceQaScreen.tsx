@@ -168,7 +168,6 @@ export function VoiceQaScreen() {
   const recordedAudioWebFileRef = React.useRef<File | null>(null);
   const recordedAudioFileInputRef = React.useRef<HTMLInputElement | null>(null);
   const [recordedAudioAbortControllersRef] = React.useState(() => ({ current: new Set<AbortController>() }));
-  const recordedAudioSettingsScopeOwnerId = React.useId();
   const routeSessionId = normalizeVoiceQaRouteParam(routeParams.voiceQaSessionId);
   const routeServerId = normalizeVoiceQaRouteParam(routeParams.voiceQaServerId);
   const routeQaMode = normalizeVoiceQaRouteParam(routeParams.voiceQaMode) === 'media' ? 'media' : 'text';
@@ -302,7 +301,6 @@ export function VoiceQaScreen() {
         machineId: recordedAudioDaemonMachineId.trim(),
         basePath: recordedAudioDaemonBasePath.trim(),
         webFile: recordedAudioWebFileRef.current,
-        settingsScopeOwnerId: recordedAudioSettingsScopeOwnerId,
         signal: abortController.signal,
       });
       if (abortController.signal.aborted) return;
@@ -323,7 +321,6 @@ export function VoiceQaScreen() {
     recordedAudioDaemonBasePath,
     recordedAudioDaemonMachineId,
     recordedAudioDaemonSttPackId,
-    recordedAudioSettingsScopeOwnerId,
     recordedAudioUri,
   ]);
   React.useEffect(() => () => {
@@ -331,9 +328,8 @@ export function VoiceQaScreen() {
       abortController.abort();
     }
     recordedAudioAbortControllersRef.current.clear();
-    voiceQaRecordedAudioController.releaseTemporarySettingsForOwner(recordedAudioSettingsScopeOwnerId);
     releaseRecordedAudioObjectUrl();
-  }, [recordedAudioSettingsScopeOwnerId, releaseRecordedAudioObjectUrl]);
+  }, [releaseRecordedAudioObjectUrl]);
 
   const configuredVoiceSettings = voiceSettingsParse(voice);
   const configuredProviderId = configuredVoiceSettings.providerId;

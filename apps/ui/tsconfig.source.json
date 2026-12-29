@@ -4387,7 +4387,6 @@
     "sources/voice/qa/voiceQaRuntimeDeps.ts",
     "sources/voice/qa/voiceQaSessionResolution.ts",
     "sources/voice/qa/voiceQaStore.ts",
-    "sources/voice/qa/voiceQaTemporarySettingsScope.ts",
     "sources/voice/qa/voiceQaToolResultFormatting.ts",
     "sources/voice/qa/waitForVoiceQaLifecycleController.ts",
     "sources/voice/registry/bundledConversationRuntimeEntries.ts",

@@ -12,6 +12,7 @@ import {
   summarizeAgentRequestForVoiceHuman,
 } from './contextFormatters';
 import type { Message } from "@happier-dev/session-core/messages";
+import { resolveActivityRequestEventIdentityV1 } from '@happier-dev/protocol/activity/eventIdentity';
 import { isFollowDeliveryMutedV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionInputEnqueueResultV1Schema, SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -430,7 +431,7 @@ export const voiceHooks = {
     // or machine identity to a provider.
   },
 
-  async onAgentRequest(addressInput: SessionAddress, requestId: string, requestKind: AgentRequestKind, toolName: string, toolArgs: any) {
+  async onAgentRequest(addressInput: SessionAddress, requestId: string, requestKind: AgentRequestKind, toolName: string, toolArgs: any, turnId?: string) {
     const address = normalizeLifecycleAddress(addressInput);
     if (!address) return;
     if (VOICE_CONFIG.DISABLE_PERMISSION_REQUESTS) return;
@@ -445,7 +446,7 @@ export const voiceHooks = {
     if (!readVoicePrivacySettings(storage.getState().settings).sharePermissionRequests) return;
 
     if (requestKind === 'permission') {
-      const announcementKey = JSON.stringify([sessionAddressKey(address), requestId]);
+      const announcementKey = JSON.stringify([sessionAddressKey(address), resolveActivityRequestEventIdentityV1(requestId, turnId)]);
       if (voiceAttemptAnnouncedPermissionRequests.has(announcementKey)) return;
       voiceAttemptAnnouncedPermissionRequests.add(announcementKey);
     }
@@ -717,7 +718,7 @@ export const voiceHooks = {
   },
 };
 
-registerVoiceAgentRequestHook((addressInput, requestId, requestKind, toolName, toolArgs) => {
-  fireAndForget(voiceHooks.onAgentRequest(addressInput, requestId, requestKind, toolName, toolArgs),
+registerVoiceAgentRequestHook((addressInput, requestId, requestKind, toolName, toolArgs, turnId) => {
+  fireAndForget(voiceHooks.onAgentRequest(addressInput, requestId, requestKind, toolName, toolArgs, turnId),
     { tag: 'Voice.foregroundAgentRequest' });
 });

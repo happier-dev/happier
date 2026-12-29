@@ -12,6 +12,9 @@ import {
   resolveLocalVoiceAdapterSettings,
   resolveLocalVoiceRecognitionLanguage,
 } from '@/voice/local/localVoiceSettings';
+import { isRuntimeFeatureEnabled } from '@/sync/domains/features/featureDecisionInputs';
+import type { FeatureLocalPolicySettings } from '@/sync/domains/features/featureLocalPolicy';
+import { DaemonVoiceInferenceClient } from '@/voice/runtime/daemonInference/DaemonVoiceInferenceClient';
 import { DaemonSttController } from '@/voice/runtime/daemonInference/DaemonSttController';
 import { resolveDaemonVoiceInferenceExecution } from '@/voice/runtime/daemonInference/daemonVoiceInferencePolicy';
 import { createBundledSpeechRuntime } from '@/voice/runtime/bundledSpeech/bundledSpeechRuntime';
@@ -60,6 +63,7 @@ export type RecordedAudioTranscriptionRequest = Readonly<{
   webBlob?: Blob | null;
   executionMachineId?: string | null;
   settings: any;
+  featureSettings?: FeatureLocalPolicySettings;
   capturePurpose?: 'dictation' | 'conversation';
   signal?: AbortSignal | null;
 }>;
@@ -83,6 +87,7 @@ async function transcribeWithLocalNeuralRecordedAudio(params: RecordedAudioTrans
     requestedExecution: localNeural?.execution ?? 'auto',
     sessionId: params.sessionId ?? null,
     surface: 'stt',
+    featureSettings: params.featureSettings,
   });
   if (execution !== 'daemon') {
     return null;
@@ -96,7 +101,10 @@ async function transcribeWithLocalNeuralRecordedAudio(params: RecordedAudioTrans
   });
   if (params.signal?.aborted) return null;
 
-  const transcription = await new DaemonSttController().transcribeRecordedAudio({
+  const client = params.featureSettings ? new DaemonVoiceInferenceClient({
+    isRuntimeFeatureEnabled: input => isRuntimeFeatureEnabled({ ...input, settings: params.featureSettings }),
+  }) : undefined;
+  const transcription = await new DaemonSttController({ client }).transcribeRecordedAudio({
     sessionId: params.sessionId ?? null,
     machineTarget: params.executionMachineId
       ? { machineId: params.executionMachineId }

@@ -142,27 +142,27 @@ function getDisplayNamesForLocale(displayLocale: string): DisplayNamesPair | nul
 export function getLanguageDisplayNameForCode(code: string, displayLocale = 'en'): string {
     const normalized = code.trim();
     if (!normalized) return code;
-    const [languageCode, regionCode] = normalized.split('-');
+    const [languageCode, ...subtags] = normalized.split('-');
     const canonical = LANGUAGE_BY_CODE.get(normalized) ?? LANGUAGE_BY_BASE_CODE.get(languageCode);
     try {
         const displayNames = getDisplayNamesForLocale(displayLocale);
-        if (!displayNames) {
-            if (!canonical) return normalized;
-            if (!regionCode || canonical.code === normalized) return getLanguageDisplayName(canonical);
-            return `${canonical.name}${canonical.name === canonical.nativeName ? '' : ` (${canonical.nativeName})`} - ${regionCode}`;
+        if (displayNames) {
+            const locale = new Intl.Locale(normalized);
+            const language = locale.script ? `${locale.language}-${locale.script}` : locale.language;
+            const localizedLanguage = displayNames.languageNames.of(language) ?? canonical?.name ?? language;
+            const nativeSuffix = canonical?.nativeName
+                && canonical.nativeName.toLocaleLowerCase(displayLocale) !== localizedLanguage.toLocaleLowerCase(displayLocale)
+                ? ` (${canonical.nativeName})`
+                : '';
+            const localizedRegion = locale.region ? displayNames.regionNames.of(locale.region) : null;
+            return `${localizedLanguage}${nativeSuffix}${localizedRegion ? ` - ${localizedRegion}` : ''}`;
         }
-        const localizedLanguage = displayNames.languageNames.of(languageCode) ?? canonical?.name ?? languageCode;
-        const nativeSuffix = canonical?.nativeName
-            && canonical.nativeName.toLocaleLowerCase(displayLocale) !== localizedLanguage.toLocaleLowerCase(displayLocale)
-            ? ` (${canonical.nativeName})`
-            : '';
-        const localizedRegion = regionCode ? displayNames.regionNames.of(regionCode) : null;
-        return `${localizedLanguage}${nativeSuffix}${localizedRegion ? ` - ${localizedRegion}` : ''}`;
     } catch {
-        if (!canonical) return normalized;
-        if (!regionCode || canonical.code === normalized) return getLanguageDisplayName(canonical);
-        return `${canonical.name}${canonical.name === canonical.nativeName ? '' : ` (${canonical.nativeName})`} - ${regionCode}`;
+        // Fall back to the canonical list when the platform cannot format the tag.
     }
+    if (!canonical) return normalized;
+    if (subtags.length === 0 || canonical.code === normalized) return getLanguageDisplayName(canonical);
+    return `${canonical.name}${canonical.name === canonical.nativeName ? '' : ` (${canonical.nativeName})`} - ${subtags.join('-')}`;
 }
 
 /**

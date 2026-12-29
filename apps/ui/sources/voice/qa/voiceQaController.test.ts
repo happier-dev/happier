@@ -41,6 +41,7 @@ import { resetVoiceQaStoreForTests, useVoiceQaStore } from './voiceQaStore';
 const { sync } = await import('@/sync/syncEngine');
 const { storage } = await import('@/sync/domains/state/storage');
 const { createVoiceQaController } = await import('./voiceQaController');
+const { createDefaultVoiceQaControllerDeps } = await import('./voiceQaRuntimeDeps');
 const restoreModuleLoader = await warmLocalVoiceEngineHarnessGraph();
 const { resolveSessionLiveConsumption } = await import('@/sync/runtime/sessionLiveConsumption');
 afterAll(() => restoreModuleLoader());
@@ -110,6 +111,30 @@ describe('voiceQaController', () => {
     } as any);
   });
   registerLocalVoiceEngineHarnessHooks();
+
+  it('retries a refused realtime Home before sending context to the earlier conversation', async () => {
+    const first = qaAddress('reused-session');
+    const next = { ...first, serverId: 'other-qa-home' };
+    const settings = storage.getState().settings;
+    const startRealtime = vi.fn(async (address: SessionAddress | null) => {
+      if (address?.serverId === next.serverId) throw new Error('home_refused');
+    });
+    const sendContextualUpdate = vi.fn();
+    const controller = createVoiceQaController({
+      ...createDefaultVoiceQaControllerDeps(),
+      getSettings: () => ({ ...settings, voice: { ...settings.voice, providerId: 'happier.voice.elevenlabs/realtime-elevenlabs' } }),
+      startRealtime,
+      isRealtimeStarted: () => true,
+      getRealtimeSession: () => ({ sendTextMessage: vi.fn(), sendContextualUpdate }),
+    });
+
+    await controller.start({ sessionAddress: first });
+    for (const update of ['first', 'retry']) {
+      await expect(controller.sendContextUpdate({ sessionAddress: next, update })).rejects.toThrow('home_refused');
+    }
+    expect(sendContextualUpdate).not.toHaveBeenCalled();
+    expect(startRealtime.mock.calls.map(([address]) => address)).toEqual([first, next, next]);
+  });
   beforeEach(async () => { await loadLocalVoiceEngineWithCompatState(); });
 
   it.each(['start', 'send prompt', 'send context', 'stop'] as const)(
@@ -1080,6 +1105,7 @@ describe('voiceQaController', () => {
             t: 'sendSessionMessage',
             args: {
               message: 'Ask me which color I prefer using a structured question with Red and Blue options.',
+              sessionTitle: null,
             },
           }, 'qa-send-message-effect'),
         ],

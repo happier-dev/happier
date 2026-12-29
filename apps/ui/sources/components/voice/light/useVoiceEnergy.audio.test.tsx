@@ -378,6 +378,21 @@ describe('VoiceEnergyProvider audio bridge', () => {
         expect(energy!.history.get().every((slot) => slot === 0)).toBe(true);
     });
 
+    it('shows a quiet microphone between replies while playback stays open', () => {
+        const output = openWriter('output');
+        const input = openWriter('input');
+        mount();
+        drive(output, 1);
+        runFrames(60);
+        expect(energy!.flow.get()).toBeGreaterThan(0.5);
+
+        drive(output, 0, 40);
+        drive(input, 0.05, 40);
+        runFrames(60);
+        expect(energy!.level.get()).toBeGreaterThan(0.02);
+        expect(energy!.flow.get()).toBeLessThan(-0.5);
+    });
+
     it('travels outward while only the playback channel is open', () => {
         const output = openWriter('output');
         mount();

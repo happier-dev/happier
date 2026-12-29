@@ -162,6 +162,19 @@ describe('voice session target actions', () => {
         expect(replacementRequests()).toEqual([{ serverId: a, sessionIds: ['a'] }, { serverId: b, sessionIds: [] }]);
         expect(persistedInclusions.get(b)).toEqual([]);
     });
+    it('reports a committed clear when the next Home refuses the replacement', async () => {
+        includeProjection(a, 'a');
+        includeProjection(b, 'b');
+        home.answer(b, `PUT ${SESSION_FOLLOW_HTTP_PATHS_V1.voiceInclusions}`, { status: 503, body: {} });
+        const result = await setTrackedSessionIds({
+            sessionAddresses: [],
+            corpus: corpus([{ serverId: a, sessionId: 'a' }, { serverId: b, sessionId: 'b' }], [a, b]),
+        });
+        expect(persistedInclusions.get(a)).toEqual([]);
+        expect(persistedInclusions.get(b)).toEqual(['b']);
+        expect(result).toMatchObject({ ok: false, status: 'partial', sessionAddresses: [],
+            error: { code: 'session_follow_partial', address: { serverId: b, sessionId: 'b' } } });
+    });
     it('clears an archived Session when replacing the global Include in Voice set', async () => {
         includeProjection(a, 'a');
         // Archive removes this Session from the active list and preserves its Account preference.

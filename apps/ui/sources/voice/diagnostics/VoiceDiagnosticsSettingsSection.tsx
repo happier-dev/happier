@@ -29,6 +29,7 @@ import { presentActionTurnedOffNoticeIfOff } from '@/sync/ops/actions/actionTurn
 import { resolveActionSurfaceAvailability } from '@happier-dev/protocol/actions/actionSurfaceAvailability';
 import { useSettingsSelector } from '@/sync/store/settingsReadHooks';
 
+import { resolveVoiceDiagnosticsSessionId } from './capturePolicy';
 import { createVoiceDiagnosticsClientForMachine } from './client';
 import { useVoiceDiagnosticsRuntimeStatus } from './runtimeStatus';
 import { VoiceDiagnosticsIndicator } from './VoiceDiagnosticsIndicator';
@@ -36,7 +37,7 @@ import { applyVoiceDiagnosticsCaptureDirection } from './diagnosticsSettings';
 
 type DiagnosticsClient = ReturnType<typeof createVoiceDiagnosticsClientForMachine>;
 type DiagnosticsStatus = Awaited<ReturnType<DiagnosticsClient['status']>>;
-const readActiveVoiceSessionId = () => getVoiceSessionSnapshot().sessionId;
+const readActiveVoiceSessionId = () => resolveVoiceDiagnosticsSessionId(getVoiceSessionSnapshot().sessionId);
 
 function DiagnosticsExportRows(props: Readonly<{
   status: DiagnosticsStatus | null;

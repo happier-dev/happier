@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 import { storage } from '@/sync/domains/state/storage';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
+import { setVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
 
 import {
   resetVoiceDiagnosticsSessionPolicyForTests,
@@ -63,6 +64,35 @@ describe('voice diagnostics capture policy', () => {
       direction: 'stt_input',
       durationMs: 100,
     })).toBeUndefined();
+  });
+
+  it('keeps the opt-out when continuing the same conversation and allows a fresh one', () => {
+    const snapshot = { adapterId: 'local_conversation', sessionId: 'control', status: 'connected',
+      mode: 'listening', canStop: true } as const;
+    const start = (sessionId: string) => setVoiceSessionSnapshot(snapshot, {
+      adapterId: snapshot.adapterId, controlSessionId: snapshot.sessionId,
+      conversationSessionId: sessionId, conversationSessionAddress: { serverId: 'home', sessionId },
+      targetSessionAddress: { serverId: 'home', sessionId: 'same-target' }, transcriptMode: 'native_session', updatedAt: 1,
+    });
+    const end = () => setVoiceSessionSnapshot({ adapterId: null, sessionId: null, status: 'disconnected', mode: 'idle', canStop: false });
+    const capture = () => resolveVoiceDiagnosticsCaptureContextFromSettings({
+      settings: enabledSettings, sessionId: snapshot.sessionId, direction: 'stt_input', durationMs: null,
+    });
+    try {
+      start('conversation-a');
+      const first = capture()!;
+      expect(first.captureAllowed).toBe(true);
+      setVoiceDiagnosticsSessionCaptureAllowed(first.sessionId, false);
+      end();
+      start('conversation-a');
+      expect(capture()).toBeUndefined();
+      end();
+      start('conversation-b');
+      expect(capture()).toMatchObject({ captureAllowed: true });
+      expect(capture()!.authorizationId).not.toBe(first.authorizationId);
+    } finally {
+      end();
+    }
   });
 
   it('never writes session opt-outs into account or sync state', () => {

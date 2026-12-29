@@ -255,6 +255,7 @@ export async function setTrackedSessionIds(params: Readonly<{
     }
   }
   const completed = new Map<string, SessionAddress>();
+  let committed = false;
   for (const [serverId, sessionIds] of [...groups].sort(([left], [right]) => left.localeCompare(right))) {
     const clear = clears.get(serverId);
     const outcome = await replaceSessionVoiceInclusions(serverId, sessionIds, {
@@ -262,7 +263,7 @@ export async function setTrackedSessionIds(params: Readonly<{
       signal: params.signal,
     });
     if (outcome.kind !== 'ok') {
-      if (completed.size === 0) return unavailable;
+      if (!committed) return unavailable;
       const projection = publishTrackedSessionProjection(completed, state);
       const reason = SessionFollowErrorCodeV1Schema.safeParse(outcome.error);
       return {
@@ -281,6 +282,7 @@ export async function setTrackedSessionIds(params: Readonly<{
         },
       };
     }
+    committed = true;
     for (const sessionId of outcome.value.sessionIds) {
       const address = { serverId, sessionId };
       completed.set(sessionAddressKey(address), address);

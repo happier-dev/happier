@@ -1,3 +1,4 @@
+import { resolveActivityRequestEventIdentityV1 } from '@happier-dev/protocol/activity/eventIdentity';
 import { t } from '@/text';
 import { SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
@@ -73,7 +74,8 @@ export function createNativeVoicePermissionInput(params: Readonly<{
   let reading: Promise<void> | null = null;
   let responseSettlement: Promise<NativePermissionDecision | null> = Promise.resolve(null);
   const answeredRequests = new Set<string>();
-  const requestKey = (address: SessionAddress, requestId: string) => JSON.stringify([address.serverId, address.sessionId, requestId]);
+  const requestKey = (address: SessionAddress, request: Pick<SessionPendingRequest, 'id' | 'turnId'>) =>
+    JSON.stringify([address.serverId, address.sessionId, resolveActivityRequestEventIdentityV1(request.id, request.turnId)]);
   const readAddresses = () => readNativeVoiceRequestAddresses(params.controlSessionId);
   let addresses = readAddresses();
   const readPrefs = (address: SessionAddress) => getVoiceContextFormatterPrefs({
@@ -126,7 +128,7 @@ export function createNativeVoicePermissionInput(params: Readonly<{
     selected.ready = false;
     selected.needsReadout = true;
     const permission = selected.request.kind === 'permission';
-    const key = permission ? requestKey(selected.address, selected.request.id) : readQuestionKey(selected);
+    const key = permission ? requestKey(selected.address, selected.request) : readQuestionKey(selected);
     const played = listen && key ? ledger.reserveReadout(key) : null;
     const presentation = params.readOut(text, listen,
       () => !disposed && !params.signal.aborted && prompt === selected,
@@ -158,7 +160,7 @@ export function createNativeVoicePermissionInput(params: Readonly<{
       const session = resolveVoiceContextSessionFromState(address, state);
       return session ? listPendingSessionRequests(session, readStoredSessionMessagesForAddress(state, address))
         .filter(request => request.kind === 'permission'
-          ? !answeredRequests.has(requestKey(address, request.id))
+          ? !answeredRequests.has(requestKey(address, request))
           : !VOICE_CONFIG.DISABLE_PERMISSION_REQUESTS
             && buildAgentRequestSemanticSummary({ kind: request.kind, toolName: request.tool, toolInput: request.arguments }).questions.length > 0)
         .map(request => ({ address, request })) : [];
@@ -166,8 +168,7 @@ export function createNativeVoicePermissionInput(params: Readonly<{
     const currentPrompt = prompt;
     const permission = requests.find(({ request }) => request.kind === 'permission');
     const entry = permission ?? requests[0];
-    if (currentPrompt && entry && entry.request.id === currentPrompt.request.id
-      && areSessionAddressesEqual(entry.address, currentPrompt.address)) return;
+    if (currentPrompt && entry && requestKey(entry.address, entry.request) === requestKey(currentPrompt.address, currentPrompt.request)) return;
     prompt = null;
     if (reading) return;
     if (!entry) return;
@@ -244,7 +245,7 @@ export function createNativeVoicePermissionInput(params: Readonly<{
     captureResponse(speechTurnSeq) {
       const selected = prompt;
       if (disposed || params.signal.aborted || selected?.request.kind !== 'permission' || !selected.ready) return null;
-      const key = requestKey(selected.address, selected.request.id);
+      const key = requestKey(selected.address, selected.request);
       if (!ledger.consumeDecision(key, 'person', speechTurnSeq ?? ledger.beginPersonTurn())) return null;
       selected.ready = false;
       return async (text: string): Promise<boolean> => {
@@ -290,7 +291,7 @@ export function createNativeVoicePermissionInput(params: Readonly<{
           requireActionSuccess(await responding);
           // The native acknowledgement retires this input even while sync still
           // projects it as pending. A later Yes belongs to the next read-out ID.
-          answeredRequests.add(requestKey(selected.address, selected.request.id));
+          answeredRequests.add(requestKey(selected.address, selected.request));
           if (prompt === selected) prompt = null;
           observe();
           settled = { ok: true, decision: appliedDecision,

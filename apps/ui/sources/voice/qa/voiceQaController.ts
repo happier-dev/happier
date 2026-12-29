@@ -117,6 +117,19 @@ type VoiceQaStartResult = Readonly<{
   sessionId: string;
 }>;
 
+function needsVoiceQaStart(
+  current: ReturnType<typeof useVoiceQaStore.getState>,
+  provider: VoiceQaStartResult['provider'],
+  sessionId: string,
+  targetSessionAddress: SessionAddress | null,
+): boolean {
+  return (provider === 'local_voice_agent' ? current.status === 'idle' : current.status !== 'running')
+    || current.sessionId !== sessionId
+    || current.provider !== provider
+    || (current.targetSessionAddress !== targetSessionAddress
+      && !areSessionAddressesEqual(current.targetSessionAddress, targetSessionAddress));
+}
+
 export function createVoiceQaController(
   deps: VoiceQaControllerDeps = createDefaultVoiceQaControllerDeps(),
 ) {
@@ -373,7 +386,7 @@ export function createVoiceQaController(
     const sessionId = configuredProvider === 'local_voice_agent' ? resolveLocalVoiceQaControlSessionId() : targetSessionId;
     const current = deps.qaStore.getState();
     const provider = resolveVoiceQaOperationalProvider(configuredProvider, current, sessionId);
-    if (params.autoStart !== false && (current.status === 'idle' || current.sessionId !== sessionId || current.provider !== provider || (current.targetSessionAddress !== targetSessionAddress && !areSessionAddressesEqual(current.targetSessionAddress, targetSessionAddress)))) {
+    if (params.autoStart !== false && needsVoiceQaStart(current, provider, sessionId, targetSessionAddress)) {
       await start({ sessionAddress: targetSessionAddress, sessionId: targetSessionId });
     }
 
@@ -545,7 +558,7 @@ export function createVoiceQaController(
     const sessionId = configuredProvider === 'local_voice_agent' ? resolveLocalVoiceQaControlSessionId() : targetSessionId;
     const current = deps.qaStore.getState();
     const provider = resolveVoiceQaOperationalProvider(configuredProvider, current, sessionId);
-    if (params.autoStart !== false && (current.status === 'idle' || current.sessionId !== sessionId || current.provider !== provider || (current.targetSessionAddress !== targetSessionAddress && !areSessionAddressesEqual(current.targetSessionAddress, targetSessionAddress)))) {
+    if (params.autoStart !== false && needsVoiceQaStart(current, provider, sessionId, targetSessionAddress)) {
       await start({ sessionAddress: targetSessionAddress, sessionId: targetSessionId });
     }
 

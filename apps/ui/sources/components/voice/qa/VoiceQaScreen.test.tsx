@@ -21,7 +21,6 @@ import { normalizeAccountSettingsForLocalStorage } from '@/sync/domains/settings
 import { resolveSettingsSecretsKeySet } from '@/sync/encryption/resolveSettingsSecretsKeySet';
 import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
 import {
-  readLocalConversationVoiceSettings,
   voiceSettingsParse,
 } from '@/sync/domains/settings/voiceSettings';
 import { voiceSessionBindingStore } from '@/voice/binding/voiceConversationBindingStore';
@@ -1561,7 +1560,7 @@ describe('VoiceQaScreen', () => {
     expect((storage.getState()).sessions?.['session-latest-target']).toBeUndefined();
   });
 
-  it('restores temporarily primed recorded-audio settings when the QA screen unmounts mid-action', async () => {
+  it('keeps the recorded-audio pack override out of settings while transcription is pending', async () => {
     await prepareDaemonAudioQa();
     let resolveTranscription!: (value: unknown) => void;
     heldTranscription = new Promise(resolve => { resolveTranscription = resolve; });
@@ -1608,24 +1607,16 @@ describe('VoiceQaScreen', () => {
         throw new Error(`Configured transcription settled before daemon dispatch (${status}): ${result}`);
       }),
     ]);
-    expect(transcribeRequests()).toHaveLength(1);
-    const primedSettings = storage.getState().settings;
-    expect(readLocalConversationVoiceSettings(primedSettings.voice).stt.localNeural).toMatchObject({
-      assetId: 'sherpa-onnx-stt-en-v1',
-      execution: 'daemon',
-    });
-    expect(readLocalConversationVoiceSettings(primedSettings.voiceSettingsV1).stt.localNeural).toMatchObject({
-      assetId: 'sherpa-onnx-stt-en-v1',
-      execution: 'daemon',
-    });
-
-    await act(async () => {
-      tree.unmount();
-    });
+    try {
+      expect(transcribeRequests()).toHaveLength(1);
+      expect(transcribeRequests()[0]?.payload).toMatchObject({ packId: 'sherpa-onnx-stt-en-v1' });
+      expect(storage.getState().settings).toMatchObject(baseline);
+    } finally {
+      await act(async () => { tree.unmount(); });
+      resolveTranscription({ ok: true, requestId: transcribeRequests()[0]?.payload.requestId,
+        text: '', language: 'en', modelPackId: 'daemon-pack' });
+    }
     expect(storage.getState().settings).toMatchObject(baseline);
-
-    resolveTranscription({ ok: true, requestId: transcribeRequests()[0]?.payload.requestId,
-      text: '', language: 'en', modelPackId: 'daemon-pack' });
     await Promise.resolve();
   });
 

@@ -82,6 +82,19 @@ describe('annotator committed document owner', () => {
     expect(annotator.store.getState().document.marks).toEqual([]);
     expect(shown.at(-1)).toEqual(['voice-1', 'voice-2']);
   });
+  it('redoes a guidance mark at its latest position', () => {
+    const source = { uri: 'blob:picture', width: 80, height: 60, scale: 1 };
+    const mark = { id: 'voice', kind: 'step' as const, at: { x: 10, y: 20 }, color: 'red' as const, size: 'm' as const };
+    const guidance = { v: 1 as const, image: { width: 80, height: 60, scale: 1 }, marks: [mark] };
+    const onGuidanceChange = vi.fn();
+    const annotator = createImageAnnotator({ source, guidance, onGuidanceChange });
+    const moved = { ...mark, at: { x: 30, y: 40 } };
+    annotator.receiveGuidance({ ...guidance, marks: [moved] });
+    annotator.undo();
+    expect(onGuidanceChange).toHaveBeenLastCalledWith({ ...guidance, marks: [] });
+    annotator.redo();
+    expect(onGuidanceChange).toHaveBeenLastCalledWith({ ...guidance, marks: [moved] });
+  });
   it('cycles marks with announcement data, duplicates and nudges in logical points, and renumbers steps after deletion', () => {
     const annotator = createImageAnnotator({ source: { uri: 'blob:picture', width: 100, height: 100, scale: 2 }, initial: {
       v: 1, image: { width: 100, height: 100, scale: 2 }, marks: [

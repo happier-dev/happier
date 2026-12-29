@@ -4003,7 +4003,6 @@
     "sources/voice/qa/voiceQaRuntimeDeps.test.ts",
     "sources/voice/qa/voiceQaSessionResolution.test.ts",
     "sources/voice/qa/voiceQaStore.test.ts",
-    "sources/voice/qa/voiceQaTemporarySettingsScope.test.ts",
     "sources/voice/qa/voiceQaToolResultFormatting.spec.ts",
     "sources/voice/qa/waitForVoiceQaLifecycleController.test.ts",
     "sources/voice/registry/attemptVoiceClientTools.test.ts",
