@@ -498,7 +498,7 @@ export async function readPluginCollectionActionRelay(
     actionId: string,
     body: ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>,
 ) {
-    if (!isPluginCollectionActionContinuation(actionId) || credential.authTokenKind !== 'account'
+    if (!isPluginCollectionActionContinuation(actionId) || credential.authTokenKind !== 'account' || credential.authority === 'session_runtime'
         || body.envelope.target?.kind !== 'machine' || !isExternalActionRequestWithinLimit(body.envelope)) return refuseRootRelay('proof_shape');
     if (actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && credential.authority !== 'present_user') return refuseRootRelay('principal');
     return await readAdmittedRootRelay({
