@@ -62,6 +62,15 @@ const DATA_LOADERS: Record<string, () => Promise<{ default: AnyRec }>> = {
     voice: () => import('./data/voice.js'),
     'voice-control': () => import('./data/voice-control.js'),
     workflows: () => import('./data/workflows.js'),
+    'ci-releases': () => import('./data/ci-releases.js'),
+    projects: () => import('./data/projects.js'),
+    'little-things': () => import('./data/little-things.js'),
+    'office-files': () => import('./data/office-files.js'),
+    'ab-testing': () => import('./data/ab-testing.js'),
+    'feature-flags': () => import('./data/feature-flags.js'),
+    'tell-me-when': () => import('./data/tell-me-when.js'),
+    goals: () => import('./data/goals.js'),
+    tasks: () => import('./data/tasks.js'),
 };
 
 function isReduced(): boolean {

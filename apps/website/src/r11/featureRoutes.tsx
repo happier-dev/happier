@@ -57,6 +57,15 @@ import usageData from './data/usage.js';
 import voiceData from './data/voice.js';
 import voiceControlData from './data/voice-control.js';
 import workflowsData from './data/workflows.js';
+import ciReleasesData from './data/ci-releases.js';
+import projectsData from './data/projects.js';
+import littleThingsData from './data/little-things.js';
+import officeFilesData from './data/office-files.js';
+import abTestingData from './data/ab-testing.js';
+import featureFlagsData from './data/feature-flags.js';
+import tellMeWhenData from './data/tell-me-when.js';
+import goalsData from './data/goals.js';
+import tasksData from './data/tasks.js';
 
 export { terminalData, usageData };
 
@@ -370,6 +379,96 @@ const NEW_FEATURES: FeatureMeta[] = [
         ogDescription:
             'Live app checks with recordings, tests that replay without AI, suites on pull requests, in CI or on a schedule, and before and after comparisons.',
         data: appTestingData,
+    },
+    {
+        slug: 'office-files',
+        title: 'Office files — edit Word, Excel & PowerPoint with agents | Happier',
+        description:
+            'Open Word, Excel and PowerPoint files on any device, point at a place, say what should change, and keep or undo it. Everything else in the file stays.',
+        ogTitle: 'Point at a cell, say it, and keep or undo the change',
+        ogDescription:
+            'Word, Excel and PowerPoint files changed by pointing, with old and new in place and every earlier version kept.',
+        data: officeFilesData,
+    },
+    {
+        slug: 'ab-testing',
+        title: 'A/B testing — try two versions with real visitors | Happier',
+        description:
+            'Ask agents for two versions of a page, show each to a share of your visitors, read the result without fooling yourself, and keep the better one.',
+        ogTitle: 'Try two versions with real visitors and keep the better one',
+        ogDescription:
+            'Shares, groups and dates, how many visitors it takes, Stop at any time, and the winner in your code.',
+        data: abTestingData,
+    },
+    {
+        slug: 'feature-flags',
+        title: 'Feature flags & live changes — no release needed | Happier',
+        description:
+            'Change a live page by pressing on it, put a feature behind a switch, show it to some people, then to everybody, and take it back at once.',
+        ogTitle: 'Change your live site without a release',
+        ogDescription:
+            'Press the page and change it, first for you, then for ten in a hundred, then for everybody.',
+        data: featureFlagsData,
+    },
+    {
+        slug: 'tell-me-when',
+        title: 'Tell me when — alerts on any number or list | Happier',
+        description:
+            'Say it in one sentence: tell me when fewer than 25 people sign up in a week. See what it would have told you, and choose what happens then.',
+        ogTitle: 'Tell me when a number drops or a message waits',
+        ogDescription:
+            'One sentence, a look back at what it would have told you, and an agent that looks into it.',
+        data: tellMeWhenData,
+    },
+    {
+        slug: 'goals',
+        title: 'Goals and experiments — agents that keep going | Happier',
+        description:
+            'Give an agent a goal in one sentence. It keeps going until the checks are true, tries several ways, measures each one and keeps the best that holds up.',
+        ogTitle: 'Say what done looks like, and let agents keep trying',
+        ogDescription:
+            'Goals in any session, experiments overnight, and your limits on tries, money and time.',
+        data: goalsData,
+    },
+    {
+        slug: 'tasks',
+        title: 'Plans and tasks — a big job on one page | Happier',
+        description:
+            'See a big plan as one picture, start what can start, give a task to an agent or a person, and take over a changed plan while the work goes on.',
+        ogTitle: 'See a big plan at a glance and start what can start',
+        ogDescription:
+            'Phases, boards and flow for one plan, with your GitHub and Linear issues in it.',
+        data: tasksData,
+    },
+    {
+        slug: 'ci-releases',
+        title: 'CI and releases — GitHub Actions & release notes | Happier',
+        description:
+            'Follow GitHub Actions runs beside your sessions, hand a failed job to an agent, rerun only what failed, and write and publish the release, from your phone too.',
+        ogTitle: 'GitHub Actions and releases, beside your agents',
+        ogDescription:
+            'Runs, logs and artifacts in one place, a red job handed to an agent, and release notes from what shipped.',
+        data: ciReleasesData,
+    },
+    {
+        slug: 'projects',
+        title: 'Projects and worktrees — one place per repository | Happier',
+        description:
+            'Give each repository one place for its code, changes, scripts, dev servers and sessions, a clean worktree for every agent, and one setup the whole team can use.',
+        ogTitle: 'One place for each repository, and a worktree for each agent',
+        ogDescription:
+            'Clone it and it runs: setup, scripts and dev servers in the project, and a separate copy of the code for each agent.',
+        data: projectsData,
+    },
+    {
+        slug: 'little-things',
+        title: 'Little things — skies, pets, sounds and more | Happier',
+        description:
+            'Choose a sky behind your work, an app icon, a pet and a sound, watch your agents noodle and percolate, and hide private names while you show your screen.',
+        ogTitle: 'The small pleasures of working in Happier',
+        ogDescription:
+            'Backdrops, pets, sounds, working words and shortcuts that make the day nicer.',
+        data: littleThingsData,
     },
     {
         slug: 'databases',
