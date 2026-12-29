@@ -57,7 +57,7 @@ export type HappierWorkTheme = Readonly<{
 }>;
 
 function snapshotState(color: string, surface: string, textForeground: string | undefined): HappierWorkStateColors {
-  return { foreground: color, textForeground, border: color, background: softenHappierWorkColor(color, 0.1) ?? surface };
+  return { foreground: color, textForeground, border: color, background: softenHappierWorkColor(color, 0.1, surface) ?? surface };
 }
 
 /**
