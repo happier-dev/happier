@@ -336,6 +336,9 @@ describe('saved database query read Action', () => {
             const draft = await save(first, 'SELECT 2', 'Sales draft');
             expect(draft).toMatchObject({ revision: 3, status: 'draft', contentDigest: renamed.contentDigest });
             expect.soft(await superseded(verified.rowId)).toBeUndefined();
+            // The same stale tab saving again gets that draft back.
+            await expect(save(first, 'SELECT 2', 'Sales draft')).resolves.toEqual(draft);
+            expect((await collection.query({ index: 'by-row', order: 'asc' })).rows).toHaveLength(3);
 
             const next = await save({ ...first, rowId: draft.rowId, revision: draft.revision }, 'SELECT 3', draft.label);
             expect(next).toMatchObject({ revision: 4, status: 'draft' });

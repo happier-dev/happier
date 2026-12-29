@@ -347,6 +347,10 @@ export const saveSavedDatabaseQueryAction = {
         const contentDigest = computeSavedDatabaseQueryContentDigestV1(definition);
         let saved: AssembledRevision;
         let savedRow: Pick<QueryRow, 'rowId' | 'revision'> | undefined;
+        const ownedRows = new Map<string, QueryRow>();
+        const latest = earlier && earlier.revision.contentDigest !== contentDigest ? await latestQueryRevision(
+            { collection, accountId: ownerAccountId, ...earlier }, context.signal, undefined, ownedRows,
+        ) : undefined;
         if (earlier && earlier.revision.contentDigest === contentDigest) {
             const renamed = { ...earlier.revision.value, label: definition.label };
             savedRow = renamed.label === earlier.revision.value.label ? earlier.row
@@ -354,11 +358,11 @@ export const saveSavedDatabaseQueryAction = {
                     expectedRevision: earlier.row.revision, signal: context.signal,
                 });
             saved = { ...earlier.revision, value: renamed };
+        } else if (latest?.revision.contentDigest === contentDigest && latest.revision.value.label === definition.label) {
+            // An older tab saves what the latest revision already holds.
+            savedRow = latest.row;
+            saved = latest.revision;
         } else {
-            const ownedRows = new Map<string, QueryRow>();
-            const latest = earlier && await latestQueryRevision(
-                { collection, accountId: ownerAccountId, ...earlier }, context.signal, undefined, ownedRows,
-            );
             // An App has no Node crypto; this save, at this moment, is what makes the id its own.
             const queryId = latest?.revision.value.queryId
                 ?? computeSha256HexDigest(createCanonicalJsonSigningInput({ ownerAccountId, invokedAtMs: context.invokedAtMs, ...definition }));
