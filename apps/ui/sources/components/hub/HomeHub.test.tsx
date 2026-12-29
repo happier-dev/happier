@@ -847,12 +847,12 @@ describe('HomeHub', () => {
         try {
             await vi.waitFor(() => expect(screen.findHostByTestId('home-hub.below-hero')?.findAllByType(HomeCompletedBots.type)).toHaveLength(1));
             const serverId = connection!.home.id;
-            await act(async () => storage.getState().applyServerScopedSessionListRows(serverId, [
+            await act(async () => { storage.getState().applyServerScopedSessionListRows(serverId, [
                 createSessionListRenderableSessionFixture({
                     id: 'phone-bot', serverId, metadataLayoutVersion: 1,
                     metadata: { path: '', bot: { kind: 'bot' }, name: 'Helper' },
                 }),
-            ], { source: 'ordinary', mode: 'replace' }));
+            ], { source: 'ordinary', mode: 'replace' }); });
             expect(screen.findHostByTestId('home-bot-faces')).toBeNull();
             await act(async () => show());
             await vi.waitFor(() => expect(screen.findHostByTestId('home-bot-faces')).not.toBeNull());
