@@ -200,10 +200,10 @@ describe('resolveLocalPathPluginSource', () => {
   it('loads an npm first-party materialization while retaining archive namespace refusal', async () => {
     const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-first-party-npm-'));
     try {
-      await writePluginManifest(pluginRoot, { id: 'happier.asciinema' });
+      await writePluginManifest(pluginRoot, { id: 'happier.registry-path-test' });
       expect(await resolveLocalPathPluginSource({ locator: pluginRoot, installedSourceKind: 'package',
-        registryPackageName: '@happier-dev/plugins-asciinema', purpose: 'installedRead' }))
-        .toMatchObject({ ok: true, manifest: { id: 'happier.asciinema' } });
+        registryPackageName: '@happier-dev/plugins-registry-path-test', purpose: 'installedRead' }))
+        .toMatchObject({ ok: true, manifest: { id: 'happier.registry-path-test' } });
       expect(await resolveLocalPathPluginSource({ locator: pluginRoot, installedSourceKind: 'archive',
         purpose: 'installedRead' })).toMatchObject({ ok: false });
     } finally { await rm(pluginRoot, { recursive: true, force: true }); }
