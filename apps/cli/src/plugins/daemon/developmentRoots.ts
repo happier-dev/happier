@@ -185,7 +185,8 @@ async function listCollectionCandidates(rootPath: string): Promise<readonly stri
         if (!candidateStat.isFile() && !candidateStat.isDirectory()) return null;
         return await isPluginCandidate(canonicalPath, candidateStat.isDirectory()) ? canonicalPath : null;
       } catch (error) {
-        if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return null;
+        const code = (error as NodeJS.ErrnoException | null)?.code;
+        if (code === 'ENOENT' || code === 'ELOOP') return null;
         throw error;
       }
     }));

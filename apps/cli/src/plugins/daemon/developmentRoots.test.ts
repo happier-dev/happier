@@ -1037,6 +1037,33 @@ describe('daemon plugin development root ownership', () => {
     await owner.stop();
   });
 
+  it('registers healthy workspace development plugins alongside a symlink loop', async () => {
+    const happyHomeDir = await createDirectory('happier-daemon-dev-loop-home-');
+    const projectRoot = await createDirectory('happier-daemon-dev-loop-project-');
+    const collectionRoot = join(projectRoot, '.happier', 'plugins');
+    const pluginRoot = join(collectionRoot, 'healthy');
+    await mkdir(pluginRoot, { recursive: true });
+    await writeFile(join(pluginRoot, 'package.json'), '{"name":"healthy"}\n', 'utf8');
+    const loop = join(collectionRoot, 'loop');
+    await symlink(loop, loop, 'dir');
+    const owner = createDaemonPluginDevelopmentRootsOwner({
+      happyHomeDir,
+      submitObservation: vi.fn(async () => ({ kind: 'committed', pluginId: 'unused' })),
+      startCollectionObserver: async () => ({ stop: vi.fn() }),
+      startSourceObserver: async () => ({ stop: vi.fn(), failure: new Promise<Error>(() => undefined) }),
+    });
+    try {
+      await owner.initialize();
+      await expect(owner.control({ kind: 'registerWorkspace', projectRoot, trust: 'accept' }))
+        .resolves.toMatchObject({
+          kind: 'status',
+          status: { plugins: [{ sourceRootPath: await realpath(pluginRoot), phase: 'observing' }] },
+        });
+    } finally {
+      await owner.stop();
+    }
+  });
+
   it('reconciles collection candidates by physical identity and stops a retargeted source once', async () => {
     const happyHomeDir = await createDirectory('happier-daemon-dev-retarget-home-');
     const collectionRoot = join(happyHomeDir, 'plugins');
