@@ -1,5 +1,5 @@
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
-import React from 'react';
+import * as React from 'react';
 import { View } from 'react-native';
 import { Session } from '@/sync/domains/state/storageTypes';
 import { formatSessionPath } from '@/utils/sessions/formatPathRelativeToHome';
@@ -7,6 +7,9 @@ import { StyleSheet } from 'react-native-unistyles';
 import { t } from '@/text';
 import { EmptyState } from './EmptyState';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionWorkStateFromMetadata } from '@/sync/domains/session/workState/readSessionWorkState';
+import { resolveEditableGoalItem } from '@/components/sessions/workState/sessionGoalSelectors';
+import { SessionGoalNotStarted } from '@/components/sessions/workState/SessionGoalNotStarted';
 
 
 const stylesheet = StyleSheet.create(() => ({
@@ -45,11 +48,19 @@ function formatRelativeTime(timestamp: number): string {
 /**
  * A session with no messages yet (A5 `sessionStarting`): the app's one empty state with its Daybreak
  * scene. The line under the title keeps what identifies the session: its machine, its folder, and
- * when it was created.
+ * when it was created. A session whose goal is set and waits for its start leads with that goal instead.
  */
 export function EmptyMessages({ session }: EmptyMessagesProps) {
     const styles = stylesheet;
     const metadata = readSessionOwnerMetadataView(session);
+    const goal = React.useMemo(() => resolveEditableGoalItem(readSessionWorkStateFromMetadata(metadata)), [metadata]);
+    if (goal?.status === 'active') {
+        return (
+            <View testID="session-empty-messages" style={styles.container}>
+                <SessionGoalNotStarted sessionId={session.id} serverId={session.serverId ?? null} goal={goal} />
+            </View>
+        );
+    }
     const identity = [
         metadata?.host || null,
         metadata?.path && readSessionDirectoryKind(metadata) !== 'managed' ? formatSessionPath(metadata.path, metadata.homeDir) : null,

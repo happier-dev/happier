@@ -13,6 +13,8 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 
 import { GoalBudgetDisclosure } from './GoalBudgetDisclosure';
 import { SessionGoalContinuationSection } from './SessionGoalContinuationSection';
+import { SessionGoalStandingSection } from './SessionGoalStandingSection';
+import type { SessionGoalStanding } from './useSessionGoalStanding';
 import type { SessionKeepGoingTrigger } from './useSessionKeepGoingTrigger';
 import { BUSY_DIM_OPACITY, SessionGoalActionsMenu, type SessionGoalMenuAction } from './SessionGoalActionsMenu';
 import { GoalUsageMetadata } from './GoalUsageMetadata';
@@ -55,6 +57,15 @@ export function SessionGoalControlContent(props: Readonly<{
         agentLabel: string;
         keepGoing: SessionKeepGoingTrigger;
     }> | null;
+    /** Where the saved goal stands and how it goes on; absent on surfaces that only show the goal. */
+    standing?: Readonly<{
+        standing: SessionGoalStanding;
+        othersHere: boolean;
+        starting: boolean;
+        error: string | null;
+        onStart: () => void;
+        onOpenRun: (runId: string) => void;
+    }> | null;
     /** The control that opened the card already names the goal's state ("Goal blocked"): the header says only "Goal". */
     statusShownByAnchor?: boolean;
 }>) {
@@ -82,6 +93,16 @@ export function SessionGoalControlContent(props: Readonly<{
     }, [props.goal?.id, props.goal?.tokenBudget]);
 
     const statusText = t(resolveGoalStatusLabelKey(props.goal));
+    // The agent's own mode already shows its pause as the Keep going switch, off.
+    const pausedHere = props.goal?.status === 'paused' && props.continuation?.nativeGoalOwner !== true;
+    const standingKind = props.standing?.standing.kind;
+    const standingShown = Boolean(props.goal && props.standing && !editing && props.goal.status !== 'complete'
+        && (pausedHere || (props.goal.status !== 'paused' && (standingKind === 'notStarted' || standingKind === 'stopped'))));
+    const othersHereLine = props.standing?.othersHere ? (
+        <Text testID="session-goal-others-here" style={[styles.setSubtitle, { color: theme.colors.text.secondary }]}>
+            {t('goalControl.standing.othersHere')}
+        </Text>
+    ) : null;
     const canSave = props.draftObjective.trim().length > 0 && !props.busy;
     const { onDraftObjectiveChange, goal } = props;
     // U-13: narrow deps to the values actually read — this popover re-renders on every workflow
@@ -170,7 +191,7 @@ export function SessionGoalControlContent(props: Readonly<{
                         <Text style={[styles.title, { color: theme.colors.text.primary }]}>
                             {t('session.workState.goal.title')}
                         </Text>
-                        {props.statusShownByAnchor === true ? null : (
+                        {props.statusShownByAnchor === true || standingShown ? null : (
                             <Text style={[styles.statusText, { color: theme.colors.text.tertiary }]} numberOfLines={1}>
                                 {statusText}
                             </Text>
@@ -214,6 +235,7 @@ export function SessionGoalControlContent(props: Readonly<{
                                                 id: 'session-goal-pause-resume',
                                                 testID: 'session-goal-pause-resume-button',
                                                 label: pauseResumeAction === 'resume' ? t('session.workState.goal.resume') : t('session.workState.goal.pause'),
+                                                ...(pauseResumeAction === 'pause' ? { subtitle: t('goalControl.standing.pauseHint') } : {}),
                                                 icon: (pauseResumeAction === 'resume' ? 'play' : 'pause') as SessionGoalMenuAction['icon'],
                                                 onPress: pauseResumeAction === 'resume' ? props.onResume : props.onPause,
                                             }]
@@ -280,6 +302,19 @@ export function SessionGoalControlContent(props: Readonly<{
                     </Text>
                 </View>
             ) : null}
+            {standingShown && props.standing ? (
+                <SessionGoalStandingSection
+                    standing={props.standing.standing}
+                    paused={pausedHere}
+                    onStart={props.standing.onStart}
+                    onResume={showPauseResume && pauseResumeAction === 'resume' ? props.onResume : null}
+                    onChangeBudget={capabilities.canEdit && capabilities.canConfigureBudget ? () => setEditing(true) : null}
+                    onOpenRun={props.standing.onOpenRun}
+                    starting={props.standing.starting}
+                    disabled={props.busy === true}
+                    error={props.standing.error}
+                />
+            ) : null}
             {props.goal && !editing ? <GoalUsageMetadata goal={props.goal} /> : null}
             {props.goal && !editing && props.continuation ? (
                 <View style={[styles.continuation, { borderTopColor: theme.colors.border.default }]}>
@@ -292,9 +327,11 @@ export function SessionGoalControlContent(props: Readonly<{
                         onNativeChange={showPauseResume ? (on) => (on ? props.onResume() : props.onPause()) : null}
                         busy={props.busy}
                     />
+                    {othersHereLine}
                 </View>
             ) : null}
             {editing ? budgetDisclosure : null}
+            {!props.goal && editing ? othersHereLine : null}
             {!props.goal && editing ? (
                 <View style={styles.footerActions}>
                     <Pressable
@@ -377,6 +414,7 @@ const styles = StyleSheet.create(() => ({
     continuation: {
         borderTopWidth: StyleSheet.hairlineWidth,
         paddingTop: 12,
+        gap: 10,
     },
     headerActions: {
         flexDirection: 'row',

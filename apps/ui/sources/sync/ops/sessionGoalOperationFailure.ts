@@ -30,7 +30,6 @@ const GOAL_CONTROL_UNSUPPORTED_ERROR_CODES: ReadonlySet<string> = new Set([
 
 /** Refused before anything was sent: the Agent doesn't take this change. */
 const GOAL_CHANGE_UNSUPPORTED_ERROR_CODES: ReadonlySet<string> = new Set([
-    'inactive_agent_control_unsupported',
     'inactive_agent_goal_field_unsupported',
     'claude_goal_mutation_unsupported',
 ]);
@@ -95,6 +94,13 @@ export function resolveSessionGoalFailurePresentation(
         return {
             title: t('session.workState.notRecordedTitle'),
             message: t('session.workState.notRecordedMessage'),
+        };
+    }
+    // The Agent keeps its own Goal and takes one only in an open Session.
+    if (result.errorCode === 'inactive_agent_control_unsupported') {
+        return {
+            title: t('session.workState.notChangedTitle'),
+            message: t('goalControl.standing.resumeFirst'),
         };
     }
     if (result.errorCode && GOAL_CHANGE_UNSUPPORTED_ERROR_CODES.has(result.errorCode)) {

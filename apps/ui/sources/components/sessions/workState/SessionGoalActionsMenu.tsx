@@ -27,6 +27,8 @@ export type SessionGoalMenuAction = Readonly<{
     id: string;
     testID: string;
     label: string;
+    /** What the action leaves alone, where its word doesn't say it. */
+    subtitle?: string;
     icon: IconName;
     destructive?: boolean;
     onPress: () => void;
@@ -46,6 +48,7 @@ export function SessionGoalActionsMenu(props: Readonly<{
         id: action.id,
         testID: action.testID,
         label: action.label,
+        ...(action.subtitle ? { subtitle: action.subtitle } : {}),
         icon: (
             <Icon
                 name={action.icon}

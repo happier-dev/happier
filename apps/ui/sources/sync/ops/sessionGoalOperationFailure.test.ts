@@ -28,6 +28,12 @@ describe('resolveSessionGoalFailurePresentation', () => {
         });
     });
 
+    it('says how to go on when the Agent takes a Goal only in an open Session', () => {
+        expect(resolveSessionGoalFailurePresentation({
+            ok: false, error: 'inactive_agent_control_unsupported', errorCode: 'inactive_agent_control_unsupported',
+        })).toEqual({ title: 't:session.workState.notChangedTitle', message: 't:goalControl.standing.resumeFirst' });
+    });
+
     it('puts a typed Action refusal in words instead of showing its code', () => {
         expect(resolveSessionGoalFailurePresentation({ ok: false, error: 'target_unavailable', errorCode: 'target_unavailable' }))
             .toEqual({ title: 't:common.error', message: 't:errors.actionTargetUnavailable' });

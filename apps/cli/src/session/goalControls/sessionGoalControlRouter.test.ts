@@ -116,6 +116,30 @@ describe('routeSessionGoalControl', () => {
     });
   });
 
+  it('dates a Goal by its sentence, not by a budget change or pause', async () => {
+    let metadata: Record<string, unknown> = { machineId: 'machine-local', path: '/repo',
+      runtimeDescriptorV1: { v: 1, agentId: 'custom-acp', agent: { definitionId: 'configured-test' } } };
+    const clock = vi.spyOn(Date, 'now');
+    const setAt = async (now: number, request: { objective?: string; status?: 'paused'; tokenBudget?: number }) => {
+      clock.mockReturnValue(now);
+      const saved = SessionWorkStateGetResponseV1Schema.parse(await routeSessionGoalControl({
+        token: 'token', credentials: createTokenOnlyCredentials(), sessionId: 'sess_1',
+        rawSession: createRawSession({ active: true }), metadata, currentMachineId: 'machine-local', operation: 'set', request,
+        callLiveSessionRpc: async () => ({ ok: false, errorCode: 'unsupported_session_runtime_method' }),
+        stageWorkStateMutation: async mutation => {
+          metadata = { ...metadata, sessionWorkStateV1: mutation.op.kind === 'set' ? mutation.op.value : null };
+        },
+      }));
+      return saved.workState!.items[0]!.createdAt;
+    };
+    try {
+      expect(await setAt(100, { objective: 'Finish the work' })).toBe(100);
+      expect(await setAt(200, { objective: 'Finish the work', tokenBudget: 500 })).toBe(100);
+      expect(await setAt(300, { status: 'paused' })).toBe(100);
+      expect(await setAt(400, { objective: 'Finish the other work' })).toBe(400);
+    } finally { clock.mockRestore(); }
+  });
+
   it('FIX75 refuses a host Goal write without durable work-state wiring', async () => {
     await expect(routeSessionGoalControl({
       token: 'token', sessionId: 'sess_1', rawSession: createRawSession({ active: true }),

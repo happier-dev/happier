@@ -1,0 +1,230 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { getBuiltinWorkflowCatalogV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
+import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowInvocationDetailV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+
+import { renderHook, standardCleanup } from '@/dev/testkit';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import type { SessionWorkStateItem } from '@/sync/domains/session/workState/sessionWorkStateTypes';
+import type { Session } from '@/sync/domains/state/storageTypes';
+import { sessionWorkflowRunListFilterId, workflowRunListWindowStoreKey } from '@/sync/store/domains/workflowRuns';
+
+const home = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(home);
+await loadSyncSingletonForTests();
+const { getStorage } = await import('@/sync/domains/state/storageStore');
+const { useSessionGoalStanding } = await import('./useSessionGoalStanding');
+const { publishOpenedWorkflowRunDetail } = await import('@/sync/engine/workflows/refreshWorkflowRun');
+const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot }
+    = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+
+const goal: SessionWorkStateItem = {
+    id: 'goal-1', kind: 'goal', origin: 'vendor', title: 'Prove the exit condition',
+    status: 'active', updatedAt: 50,
+};
+const sessionId = 'session-1';
+const scope = { serverId: 'goal-home', accountId: 'goal-owner' };
+let previous = getStorage().getState();
+let previousHome = getAppliedActiveServerSnapshot();
+let previousAvailability = isAppliedActiveServerRuntimeAvailable();
+
+beforeEach(() => {
+    previous = getStorage().getState();
+    previousHome = getAppliedActiveServerSnapshot();
+    previousAvailability = isAppliedActiveServerRuntimeAvailable();
+});
+
+afterEach(async () => {
+    await standardCleanup();
+    getStorage().setState(previous, true);
+    publishAppliedActiveServerSnapshot(previousHome, previousAvailability);
+});
+
+async function readStanding(session?: Partial<Session>, saved = goal, enabled = true) {
+    if (session) getStorage().setState({ sessions: { [sessionId]: createSessionFixture({ id: sessionId, ...session }) } });
+    return renderHook(() => useSessionGoalStanding({ sessionId, goal: saved, enabled }));
+}
+
+const definition = getBuiltinWorkflowCatalogV1().find(entry => entry.id === 'builtin:keep-going')!.definition;
+const runId = 'retained-keep-going';
+const finishedTurn = {
+    latestTurnId: 'goal-turn', latestTurnStatus: 'completed', latestTurnStatusObservedAt: 60,
+    sessionTurns: { v: 1, sessionId, latestTurnId: 'goal-turn', updatedAt: 60, turns: [{
+        turnId: 'goal-turn', status: 'completed', startedAt: 55, updatedAt: 60, terminalAt: 60,
+        workflowInvocation: { runId, invocationRecordId: 'retained-turn' },
+    }] },
+} as const satisfies Partial<Session>;
+
+function activateGoalHome() {
+    getStorage().getState().activateProfileScope(scope);
+    publishAppliedActiveServerSnapshot({ ...scope, serverUrl: 'https://goal-home.test', generation: 1 });
+}
+
+function publishKeepGoing(result: unknown, outcome?: 'disagreed' | 'goal_revision_conflict' | 'currentness_conflict' | 'target_unavailable',
+    state: 'succeeded' | 'failed' = 'succeeded') {
+    activateGoalHome();
+    const run = createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: scope.accountId,
+        state, origin: { kind: 'direct', originSessionId: sessionId },
+        ...(state === 'failed' ? { errorCode: 'workflow_step_failed' } : {}),
+    });
+    publishOpenedWorkflowRunDetail(WorkflowRunGetResultV1Schema.parse({
+        run, definition, authoredDefinition: definition, callerAccess: { canEdit: true }, checkpoint: null,
+        ...(result === undefined ? {} : { result, finalOutputInvocationId: `${runId}-turns` }),
+        acceptedContext: {
+            startedBy: 'user', source: { kind: 'catalog', ref: 'builtin:keep-going', version: 1 }, inputs: { secondOpinion: true, strikes: 5 },
+            machineId: 'machine-1', executionTarget: { kind: 'session' }, materializedLeaves: [], frozenChildren: {},
+            workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } },
+            origin: { kind: 'direct', originSessionId: sessionId },
+        },
+    }), scope);
+    if (outcome === undefined) return;
+    const root = createWorkflowInvocationIndexFixture({ runId, id: 'root', lifecycle: 'completed' });
+    const decision = createWorkflowInvocationIndexFixture({ runId, id: 'decision', parentRecordId: root.id, sequence: '1', lifecycle: 'completed' });
+    const disagreed = outcome === 'disagreed';
+    const invocationDetails = [WorkflowInvocationDetailV1Schema.parse({ index: decision, parentRevision: run.revision,
+        progress: { kind: 'happier.workflow-progress.v1', logicalInvocationRecordId: decision.id,
+            invocationPath: { blockId: 'second-opinion-disagreed', scope: [] }, attempt: '0',
+            blockKind: 'if', container: { kind: 'if', selected: disagreed ? 'then' : 'otherwise', nextBlockOrdinal: '1' },
+        },
+    })];
+    const invocations = [root, decision];
+    if (!disagreed) {
+        const complete = createWorkflowInvocationIndexFixture({ runId, id: 'complete', parentRecordId: decision.id, sequence: '2', lifecycle: 'failed' });
+        invocations.push(complete);
+        invocationDetails.push(WorkflowInvocationDetailV1Schema.parse({ index: complete, parentRevision: run.revision,
+            progress: { kind: 'happier.workflow-progress.v1', logicalInvocationRecordId: complete.id,
+                invocationPath: { blockId: 'complete-goal', scope: [] }, attempt: '0', blockKind: 'action', reason: { code: outcome },
+            },
+        }));
+    }
+    getStorage().getState().applyWorkflowRunInvocationPage({ scope, runId,
+        invocations, invocationDetails, nextCursor: null, parentRevision: run.revision, mode: 'replace',
+    });
+}
+
+describe('the open saved Goal standing', () => {
+    it('says not started after the saved sentence when only an older turn ended', async () => {
+        const hook = await readStanding({ latestTurnStatus: 'completed', latestTurnStatusObservedAt: 40 });
+        expect(hook.getCurrent().standing).toEqual({ kind: 'notStarted' });
+    });
+
+    it('keeps a finished turn finished when usage or a budget change touches the Goal later', async () => {
+        activateGoalHome();
+        const hook = await readStanding({ latestTurnStatus: 'completed', latestTurnStatusObservedAt: 60 },
+            { ...goal, createdAt: 50, updatedAt: 90 });
+        expect(hook.getCurrent().standing).not.toEqual({ kind: 'notStarted' });
+    });
+
+    it('says others are here before a Goal is set, to the Session owner too', async () => {
+        getStorage().setState({ sessions: { [sessionId]: createSessionFixture({ id: sessionId, hasOtherNamedCollaborator: true }) } });
+        const hook = await renderHook(() => useSessionGoalStanding({ sessionId, goal: null, enabled: true }));
+        expect(hook.getCurrent()).toMatchObject({ standing: { kind: 'unknown' }, othersHere: true });
+    });
+
+    it('shows a live turn working even while its first response is pending', async () => {
+        const hook = await readStanding({ active: true, latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: 60 });
+        expect(hook.getCurrent().standing).toEqual({ kind: 'working' });
+    });
+
+    it('shows reached when the Goal owner records completion', async () => {
+        const hook = await readStanding({}, { ...goal, status: 'complete' });
+        expect(hook.getCurrent().standing).toEqual({ kind: 'reached' });
+    });
+
+    it.each([
+        ['paused', 'interrupted', 'interrupted'],
+        ['blocked', 'budgetLimited', 'budget'],
+    ] as const)('shows a saved %s Goal with the owner’s %s cause', async (status, statusReason, code) => {
+        const hook = await readStanding({}, { ...goal, status, statusReason });
+        expect(hook.getCurrent().standing).toEqual({ kind: 'stopped', reason: { code } });
+    });
+
+    it('leaves unavailable facts unknown', async () => {
+        const hook = await renderHook(() => useSessionGoalStanding({ sessionId: 'unloaded-session', goal, enabled: true }));
+        expect(hook.getCurrent()).toMatchObject({ standing: { kind: 'unknown' }, othersHere: false });
+    });
+
+    it('says the agent finished when a turn ends with the Goal still open', async () => {
+        activateGoalHome();
+        const windowId = workflowRunListWindowStoreKey(sessionWorkflowRunListFilterId(sessionId, 'origin'), scope);
+        getStorage().getState().applyWorkflowRunListPage({ scope, windowId,
+            runs: [], nextCursor: null, mode: 'replace' });
+        const hook = await readStanding({ latestTurnStatus: 'completed', latestTurnStatusObservedAt: 60 });
+        expect(hook.getCurrent().standing).toEqual({ kind: 'stopped', reason: { code: 'agentFinished' } });
+    });
+
+    it('retains a failed turn as the cause of the stop', async () => {
+        const hook = await readStanding({ latestTurnStatus: 'failed', latestTurnStatusObservedAt: 60 });
+        expect(hook.getCurrent().standing).toEqual({ kind: 'stopped', reason: { code: 'failed', cause: 'failed' } });
+    });
+
+    it.each([
+        [{ kind: 'exhausted', rounds: 4 }, { code: 'rounds', rounds: 4 }],
+        [{ kind: 'stop_condition', arm: 1 }, { code: 'budget' }],
+        [{ kind: 'stop_condition', arm: 2 }, { code: 'noProgress', checks: 5 }],
+    ] as const)('shows the signed-in Run’s recorded %j result', async (result, reason) => {
+        publishKeepGoing(result);
+        const hook = await readStanding(finishedTurn);
+        expect(hook.getCurrent().standing).toEqual({ kind: 'stopped', reason: { ...reason, runId } });
+    });
+
+    it('keeps failure attached to the exact Run even without a loop result', async () => {
+        publishKeepGoing(undefined, undefined, 'failed');
+        const hook = await readStanding(finishedTurn);
+        expect(hook.getCurrent().standing).toEqual({ kind: 'stopped', reason: { code: 'failed', cause: 'workflow_step_failed', runId } });
+    });
+
+    it.each([
+        ['disagreed', 'secondOpinion', 'active'],
+        ['goal_revision_conflict', 'goalChanged', 'complete'],
+        ['currentness_conflict', 'goalChanged', 'complete'],
+    ] as const)('reads the retained %s rather than inferring completion from the loop', async (outcome, code, status) => {
+        publishKeepGoing({ kind: 'stop_condition', arm: 0 }, outcome);
+        const hook = await readStanding(finishedTurn, { ...goal, status });
+        expect(hook.getCurrent().standing).toEqual({ kind: 'stopped', reason: { code, runId } });
+    });
+
+    it('passes through an ordinary complete-goal failure', async () => {
+        publishKeepGoing({ kind: 'stop_condition', arm: 0 }, 'target_unavailable');
+        const hook = await readStanding(finishedTurn);
+        expect(hook.getCurrent().standing).toEqual({ kind: 'stopped', reason: { code: 'failed', cause: 'target_unavailable', runId } });
+    });
+
+    it('joins a second Start to the first pending Action', async () => {
+        const hook = await readStanding({});
+        const first = hook.getCurrent().start('Start the saved Goal');
+        expect(hook.getCurrent().start('Start the saved Goal')).toBe(first);
+        await first;
+    });
+
+    it('joins a Start from the Goal overlay to the Start from the empty transcript', async () => {
+        activateGoalHome();
+        const transcript = await readStanding({});
+        const overlay = await readStanding();
+        const first = transcript.getCurrent().start('Start the saved Goal');
+        const second = overlay.getCurrent().start('Start the saved Goal');
+        // This projection fixture has no Action Home. Settle both requests even when RED.
+        await Promise.allSettled([first, second]);
+        expect(second).toBe(first);
+    });
+
+    it('does not inspect a Session or send a start while disabled', async () => {
+        const session = createSessionFixture({ id: sessionId });
+        const touched: PropertyKey[] = [];
+        const observed = new Proxy(session, {
+            get(target, key, receiver) {
+                touched.push(key);
+                return Reflect.get(target, key, receiver);
+            },
+        });
+        getStorage().setState({ sessions: { [sessionId]: observed } });
+        touched.length = 0;
+        const hook = await readStanding(undefined, { ...goal, status: 'complete' }, false);
+        expect(hook.getCurrent()).toMatchObject({ standing: { kind: 'unknown' }, othersHere: false });
+        await expect(hook.getCurrent().start('Continue')).resolves.toBeNull();
+        expect(touched).toEqual([]);
+    });
+});

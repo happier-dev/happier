@@ -1,6 +1,7 @@
 import { useLocalSearchParams } from 'expo-router';
 import * as React from 'react';
 
+import { GoalStatesSpecimen } from '@/components/dev/workSections/GoalStatesSpecimen';
 import { WorkSectionsSpecimen } from '@/components/dev/workSections/WorkSectionsSpecimen';
 import { WorkStatesSpecimen } from '@/components/dev/workSections/WorkStatesSpecimen';
 
@@ -10,5 +11,6 @@ import { WorkStatesSpecimen } from '@/components/dev/workSections/WorkStatesSpec
  */
 export default function WorkSectionsDevScreen() {
     const params = useLocalSearchParams<{ scene?: string }>();
+    if (params.scene === 'goal') return <GoalStatesSpecimen />;
     return params.scene === 'states' ? <WorkStatesSpecimen /> : <WorkSectionsSpecimen />;
 }

@@ -3,7 +3,9 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { Modal } from '@/modal';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
@@ -15,6 +17,8 @@ import type { GoalActionCapabilities } from './goalActionVisibility';
 import { SessionGoalControlContent } from './SessionGoalControlContent';
 import type { SessionGoalContinuationContext } from './sessionGoalContinuation';
 import { useSessionKeepGoingTrigger } from './useSessionKeepGoingTrigger';
+import { useSessionGoalStanding } from './useSessionGoalStanding';
+import { useSessionGoalStart } from './useSessionGoalStart';
 import {
     GOAL_CONFIRMATION_TIMEOUT_MS,
     IDLE_GOAL_CONFIRMATION,
@@ -101,6 +105,15 @@ export function useSessionWorkStateGoalController(params: Readonly<{
         target: continuation,
         enabled: open && continuation !== null && renderGoalControls && goal !== null,
     });
+    const router = useRouter();
+    const continuationServerId = continuation?.accountLifetime?.scope.serverId ?? null;
+    const { standing, othersHere, start } = useSessionGoalStanding({
+        sessionId: continuation?.sessionId ?? '',
+        serverId: continuationServerId,
+        goal,
+        enabled: open && continuation !== null && renderGoalControls,
+    });
+    const goalStart = useSessionGoalStart({ standing, start, onStarted: params.onRequestClose });
     const [draftObjective, setDraftObjective] = React.useState(goal?.title ?? '');
     const savedBudget = typeof goal?.tokenBudget === 'number' ? Math.trunc(goal.tokenBudget) : null;
     const [budgetEnabled, setBudgetEnabled] = React.useState(savedBudget !== null);
@@ -340,6 +353,17 @@ export function useSessionWorkStateGoalController(params: Readonly<{
                     onCancel={() => { void guardedRequestClose(); }}
                     busy={mutating}
                     statusShownByAnchor={params.goalStatusShownByAnchor === true}
+                    standing={continuation ? {
+                        standing,
+                        othersHere,
+                        starting: goalStart.starting,
+                        error: goalStart.error,
+                        onStart: goalStart.run,
+                        onOpenRun: (runId) => {
+                            closeGoalControl();
+                            router.push(createWorkflowRunRoute(runId, continuationServerId) as Href);
+                        },
+                    } : null}
                     continuation={continuation ? {
                         nativeGoalOwner: continuation.nativeGoalOwner,
                         agentLabel: continuation.agentLabel,

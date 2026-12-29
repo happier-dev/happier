@@ -73,4 +73,26 @@ describe('EmptyMessages', () => {
 
         expect(identity?.children.join('')).toBe('leeroy-mbp · components.emptyMessages.created');
     });
+
+    it('leads with a saved goal that waits for its start, and keeps the plain state without one', async () => {
+        const { EmptyMessages } = await import('./EmptyMessages');
+        const withGoal = (status: string) => ({
+            ...buildSession(),
+            metadata: {
+                host: 'leeroy-mbp', path: '',
+                sessionWorkStateV1: {
+                    v: 1, backendId: 'claude', updatedAt: 1,
+                    items: [{ id: 'goal', kind: 'goal', origin: 'happier', title: 'Prove the exit condition', status, updatedAt: 1 }],
+                },
+            },
+        }) as Session;
+
+        const waiting = await renderScreen(<EmptyMessages session={withGoal('active')} />);
+        expect(waiting.findHostByTestId('session-goal-not-started.title')?.children.join('')).toBe('Prove the exit condition');
+        expect(waiting.findByTestId('session-empty-messages.identity')).toBeNull();
+
+        const reached = await renderScreen(<EmptyMessages session={withGoal('complete')} />);
+        expect(reached.findByTestId('session-goal-not-started.title')).toBeNull();
+        expect(reached.findByTestId('session-empty-messages.identity')).not.toBeNull();
+    });
 });
