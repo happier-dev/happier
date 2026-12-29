@@ -142,9 +142,9 @@ export type SocialComposerPosted = Readonly<{
   publications: readonly PublishedSettlement[];
 }>;
 
-/** The post is with this account's network or its schedule. An open approval or an unknown outcome may still come to nothing. */
+/** The whole post reached this account’s network or has a schedule. */
 function reached(value: TargetSettlement | undefined) {
-  return value === 'scheduled' || value === 'partial' || (typeof value === 'object' && value.status === 'published');
+  return value === 'scheduled' || (typeof value === 'object' && value.status === 'published');
 }
 
 /** Accounts per outcome once every account this draft addressed settled, across retries; otherwise the Composer stays open. */
@@ -1151,6 +1151,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                   const account = accountTitle(target.account);
                   return <HostedConnectedAccountCredential key={key} account={ref} purpose={purpose}
                     value={selectedCredentials[key] ?? null}
+                    disabled={busy}
                     onChange={pin => setSelectedCredentials(current => ({ ...current, [key]: pin }))}
                     label={t('plugins.social.compose.cloud.credential', 'Home credential for {account}', { account })}
                     allowLabel={t('plugins.social.compose.cloud.allowCredential', 'Allow Home to publish for {account}', { account })}

@@ -2903,6 +2903,53 @@ describe('Growth → Social → New post', () => {
       targets: [expect.objectContaining({ parts: [{ text: 'Lumen ships today.' }], cloudCredential: pin })] })]);
   });
 
+  it('keeps the chosen Home credential fixed during scheduling and unlocks it after a refusal', async () => {
+    const pending = Promise.withResolvers<void>();
+    const credentials = [
+      { resourceId: 'original-key', revision: 1, displayName: 'Original key', source: 'standalone' },
+      { resourceId: 'other-key', revision: 2, displayName: 'Other key', source: 'standalone' },
+    ];
+    const readCredentials = vi.fn(() => ({ resources: credentials }));
+    const schedule = vi.fn(async (_input: unknown) => {
+      await pending.promise;
+      throw new PluginError({ code: 'provider_unavailable' });
+    });
+    const page = await liveComposer(['x'], () => ({ status: 'published' }), {}, {
+      'action.spec.get': () => ({}),
+      'sites/list': () => ({ items: [{ id: 'site-1', displayName: 'Lumen', baseUrl: 'https://lumen.dev', serverId: 'home' }], nextCursor: null }),
+      'secrets.shared.hostedCredentials.list': readCredentials,
+      'projects.list': () => ({ coverage: 'complete', truncated: false, items: [{
+        serverId: 'home', rootPath: '/work/lumen', machineId: 'machine-1',
+        workspaceAddress: { serverId: 'home', workspaceId: 'checkout', machineId: 'machine-1', rootPath: '/work/lumen' },
+        projectKey: { serverId: 'home', id: 'checkout' },
+        project: { serverId: 'home', projectKey: 'checkout' },
+        hidden: false, pinned: false, listed: true, reachable: true, worktrees: [],
+      }] }),
+      [SOCIAL_ACTIONS.schedule]: schedule,
+    }, { overlays: true }, createSurfaceContextFixture({
+      locale: 'en-US', platform: 'web', accountEncryptionMode: 'plain', accountScope: { serverId: 'home', accountId: 'happier-account' },
+    }));
+    await page.press(await page.getByRole('radio', { name: 'Schedule' }));
+    await page.press(await buttonNamed(page, 'Scheduled delivery'));
+    await page.press(await page.findByRole('menuitemradio', { name: 'From Home (Cloud)' }));
+    await page.press(await page.findByRole('button', { name: 'Home credential for x' }));
+    await page.press(await page.findByRole('menuitemradio', { name: 'Original key' }));
+    await page.press(await buttonNamed(page, 'Schedule 1 post'));
+    try {
+      expect(schedule).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        targets: [expect.objectContaining({ cloudCredential: { resourceId: 'original-key', revision: 1 } })],
+      }));
+      expect((await page.getByRole('button', { name: 'Home credential for x: Original key' })).state?.disabled).toBe(true);
+    } finally {
+      pending.resolve();
+    }
+    await vi.waitFor(async () => {
+      expect((await page.getByRole('button', { name: 'Home credential for x: Original key' })).state?.disabled).not.toBe(true);
+    });
+    expect(readCredentials).toHaveBeenCalledOnce();
+    expect(schedule).toHaveBeenCalledOnce();
+  });
+
   it('checks the text against each network limit and will not send while one account is over', async () => {
     const { page, calls } = await postsPage({ compose: true, plugins: ALL_PLUGINS });
     expect(byTestId('social.compose')).not.toBeNull();
@@ -4294,20 +4341,32 @@ describe('Social surface: drafts', () => {
     expect(fieldValue('Post text')).toBe('Going out');
   });
 
-  it.each(['approvalRequested', 'unconfirmed', 'failed'] as const)('keeps the text while the post is %s, addressed only to an account that surely has not got it', async outcome => {
+  it.each(['approvalRequested', 'unconfirmed', 'partial', 'failed'] as const)('keeps the text while the post is %s, addressed only to an account that surely has not got it', async outcome => {
     const account = await draftAccount({ [SOCIAL_ACTIONS.publish]: input => outcome === 'approvalRequested'
       ? { kind: 'approval_request_created', artifactId: 'approval', actionId: 'happier.social/actions/post-publish' }
       : { targets: (input as { targets: { account: typeof alice }[] }).targets.map(({ account: ref }) => ({ account: ref,
           outcome: ref.accountId === 'bob' ? outcome === 'failed' ? { status: 'failed', cause: { code: 'rate_limited' } }
-              : { status: 'outcome_unknown', profileUrl: 'https://x.com/bob' }
+              : outcome === 'partial' ? { status: 'partial', cause: { code: 'rate_limited' } }
+                : { status: 'outcome_unknown', profileUrl: 'https://x.com/bob' }
             : { status: 'published', posts: [{ id: '1', url: 'https://x.com/1' }] } })) } });
     await account.put({ id: 'd1', text: 'Going out', accounts: [alice, bob] }, { expectedRevision: 'absent' });
     const page = await account.open();
     await page.press(await buttonNamed(page, 'Going out'));
     await page.press(await page.getByRole('button', { name: 'Post to 2 accounts' }));
+    if (outcome === 'partial') {
+      expect(byTestId('social.compose.target.bob')?.textContent).toContain('Open the post in History to continue.');
+      expect(byTestId('social.posted')).toBeNull();
+      expect(byTestId('social.compose.submit')).toBeNull();
+    }
     await account.leave(page);
     await vi.waitFor(async () => expect(await account.saved()).toEqual([
       { id: 'd1', text: 'Going out', accounts: outcome === 'failed' ? [bob] : [] }]));
+    if (outcome === 'partial') {
+      const reopened = await account.open();
+      await reopened.press(await buttonNamed(reopened, 'Going out'));
+      expect(fieldValue('Post text')).toBe('Going out');
+      expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).toBe('true');
+    }
   });
 
   it('does not bring a sent post back for an account that is no longer connected', async () => {
