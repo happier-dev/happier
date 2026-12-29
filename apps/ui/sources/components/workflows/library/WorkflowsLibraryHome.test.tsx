@@ -542,6 +542,71 @@ describe('workflow library page anatomy', () => {
         } finally { await screen.unmount(); }
     });
 
+    it.each(['page', 'column'] as const)('shows no matches when successful Runs are filtered to Failed (%s)', async surface => {
+        const { createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const { WORKFLOW_RUN_VIEW_ACTION_IDS } = await import('@happier-dev/protocol/actions/scopeActionIdsV1');
+        const { invokeScopeAction } = await import('@/sync/ops/actions/scopeActionFamily');
+        const { WorkflowRunsHome } = await import('./WorkflowRunsHome');
+        const { WorkflowRunsColumnRows } = await import('../column/WorkflowRunsColumnRows');
+        const { useWorkflowRunCollection } = await import('./useWorkflowRunCollection');
+        const run = createWorkflowRunSummaryFixture({ id: 'successful-run', state: 'succeeded',
+            ownerAccountId: 'account-a', origin: { kind: 'direct' } });
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [run], metadataByRunId: {} } };
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } };
+            return { ok: false, errorCode: 'unexpected', error: 'Unexpected fixture request' };
+        });
+        function Column() {
+            const model = useWorkflowRunCollection(true);
+            return <WorkflowRunsColumnRows model={model} selectedRunId={null} testIDPrefix="filtered-runs" />;
+        }
+        const screen = await renderScreen(surface === 'page' ? <WorkflowRunsHome /> : <Column />, { wrapper: Wrapper });
+        const prefix = surface === 'page' ? 'workflow-runs' : 'filtered-runs';
+        try {
+            await vi.waitFor(() => expect(screen.findHostByTestId(`${prefix}:row:${run.id}`)).not.toBeNull());
+            await act(async () => {
+                expect(await invokeScopeAction(WORKFLOW_RUN_VIEW_ACTION_IDS.set, {
+                    filters: { results: { include: ['failed'], exclude: [] } },
+                })).toMatchObject({ ok: true });
+            });
+            expect(screen.findHostByTestId(`${prefix}:row:${run.id}`)).toBeNull();
+            expect(screen.getTextContent()).toContain('common.noMatches');
+        } finally { await screen.unmount(); }
+    });
+
+    it.each(['page', 'column'] as const)('keeps Run date groups current across the Amsterdam DST weekend (%s)', async surface => {
+        const { createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const { WorkflowRunsHome } = await import('./WorkflowRunsHome');
+        const { WorkflowRunsColumnRows } = await import('../column/WorkflowRunsColumnRows');
+        const { useWorkflowRunCollection } = await import('./useWorkflowRunCollection');
+        const runs = ['2026-03-29T10:00:00+02:00', '2026-03-30T10:00:00+02:00'].map((createdAt, index) =>
+            createWorkflowRunSummaryFixture({ id: `calendar-run-${index}`, createdAt: new Date(createdAt).toISOString(),
+                ownerAccountId: 'account-a', origin: { kind: 'direct' } }));
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs, metadataByRunId: {} } };
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
+            if (actionId === 'workflow.run.summaries') return { ok: true, result: { summaries: [], remainingSourceArtifactIds: [] } };
+            return { ok: false, errorCode: 'unexpected', error: 'Unexpected fixture request' };
+        });
+        function Column() {
+            const model = useWorkflowRunCollection(true);
+            return <WorkflowRunsColumnRows model={model} selectedRunId={null} testIDPrefix="calendar-runs" />;
+        }
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        vi.setSystemTime(new Date('2026-03-30T23:59:30+02:00'));
+        const screen = await renderScreen(surface === 'page' ? <WorkflowRunsHome /> : <Column />, { wrapper: Wrapper });
+        try {
+            const prefix = surface === 'page' ? 'workflow-runs' : 'calendar-runs';
+            await vi.waitFor(() => expect(screen.findHostByTestId(`${prefix}:row:${runs[1]!.id}`)).not.toBeNull());
+            expect(screen.getTextContent()).toContain('sessionHistory.today');
+            expect(screen.getTextContent()).toContain('sessionHistory.yesterday');
+            await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+            expect(screen.getTextContent()).not.toContain('sessionHistory.today');
+            expect(screen.getTextContent()).toContain('sessionHistory.yesterday');
+        } finally { await screen.unmount(); vi.useRealTimers(); }
+    });
+
     it('holds an inline Workflow name after a failed refresh, then replaces or clears it from a settled read', async () => {
         const { renderHook } = await import('@/dev/testkit');
         const { useWorkflowInlineLabelsById } = await import('../triggers/useWorkflowTriggerSetsById');

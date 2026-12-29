@@ -1,5 +1,7 @@
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import * as React from 'react';
+import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
+import { countCalendarDaysAgo, startOfNextLocalDayMs } from '@/sync/domains/session/listing/sessionListDateGroups';
 import type { CollectionConditionBindings } from '@happier-dev/plugin-ui/components';
 import type { HappierCollectionGrouping, HappierCollectionWindow } from '@happier-dev/plugin-ui/presentation';
 import {
@@ -40,7 +42,6 @@ import { readCollectionPluginDetails, useCollectionListExtensions } from '@/comp
 const runDraft = createCollectionSpaceDraftStore<'workflowRun'>();
 const RUN_ICON = { kind: 'icon', name: 'list' } as const;
 type GroupLabel = Readonly<{ key: string; title: string }>;
-const DAY_MS = 86_400_000;
 export type WorkflowRunCollectionRow = Readonly<{
     key: string;
     title: string;
@@ -164,11 +165,11 @@ export function useWorkflowRunCollection(presented: boolean, focused = presented
     const discussions = React.useMemo(() => new Map(discussionAddresses.map(({ key }, index) => [key, discussionTitles[index] ?? null])),
         [discussionAddresses, discussionTitles]);
     const projectDisplay = useWorkflowProjectGroupDisplay(census, presented);
+    const nowMs = useSessionListRuntimeDeadlineNowMs(startOfNextLocalDayMs, presented && runs.rows.length > 0);
     const previousRowsRef = React.useRef<readonly WorkflowRunCollectionRow[] | null>(null);
     const rows = React.useMemo(() => {
         if (!presented) return previousRowsRef.current ?? EMPTY_COLLECTION_ROWS;
         const dates = new Map<string, GroupLabel>();
-        const todayStart = new Date().setHours(0, 0, 0, 0);
         const next = runs.rows.map((run): WorkflowRunCollectionRow => {
             const { summary } = run;
             const workflowId = readWorkflowRunSourceId(run);
@@ -198,10 +199,10 @@ export function useWorkflowRunCollection(presented: boolean, focused = presented
             let date = dates.get(dateKey);
             if (!date) {
                 // Today and Yesterday read as words (scene 8 Runs); older days keep their date.
-                const dayStart = day ? day.getTime() : null;
-                const title = dayStart === null ? t('workflows.destination.display.unknownDate')
-                    : dayStart === todayStart ? t('sessionHistory.today')
-                        : dayStart === todayStart - DAY_MS ? t('sessionHistory.yesterday') : formatWithCachedDateTimeFormatter(day!, undefined, { dateStyle: 'medium' });
+                const daysAgo = day === null ? null : countCalendarDaysAgo(day.getTime(), nowMs);
+                const title = day === null ? t('workflows.destination.display.unknownDate')
+                    : daysAgo === 0 ? t('sessionHistory.today')
+                        : daysAgo === 1 ? t('sessionHistory.yesterday') : formatWithCachedDateTimeFormatter(day, undefined, { dateStyle: 'medium' });
                 date = { key: dateKey, title };
                 dates.set(dateKey, date);
             }
@@ -236,10 +237,11 @@ export function useWorkflowRunCollection(presented: boolean, focused = presented
         const retained = retainKeyedRows(previousRowsRef.current, next, row => row.key);
         previousRowsRef.current = retained;
         return retained;
-    }, [census?.sessionProjectKeyResolver, discussions, presented, language, profiles, projectDisplay, quietMachineNames, readWorkflowTitle, runs.rows,
+    }, [census?.sessionProjectKeyResolver, discussions, presented, language, nowMs, profiles, projectDisplay, quietMachineNames, readWorkflowTitle, runs.rows,
         runs.serverId, subjects, viewerAccountId, viewerName]);
     const match = React.useMemo(() => compileWorkflowRunListFilterV1(binding.filters), [binding.filters]);
-    const needle = binding.searchQuery.trim().toLocaleLowerCase();
+    const searchQuery = binding.searchQuery.trim();
+    const needle = searchQuery.toLocaleLowerCase();
     const previousVisibleRef = React.useRef<Set<string> | null>(null);
     const previousFilterResultRef = React.useRef<EntityListFilterResultV1 | null>(null);
     const { visible, filterResult } = React.useMemo(() => {
@@ -270,6 +272,9 @@ export function useWorkflowRunCollection(presented: boolean, focused = presented
         previousFilterResultRef.current = filterResult;
         return { visible, filterResult };
     }, [binding.bound, match, needle, rows, runs.hasMore, runs.status]);
+    const noMatchTitle = filterResult.matchedCount !== 0 ? null
+        : searchQuery ? t('workflows.destination.noMatch', { query: searchQuery })
+            : rows.length > 0 ? t('common.noMatches') : null;
     const filter = React.useCallback((row: WorkflowRunCollectionRow) => visible.has(row.key), [visible]);
     const previousGroupsRef = React.useRef<Readonly<{ groupBy: typeof display.groupBy; value: HappierCollectionGrouping<WorkflowRunCollectionRow> }> | null>(null);
     const groups = React.useMemo((): HappierCollectionGrouping<WorkflowRunCollectionRow> => {
@@ -319,8 +324,8 @@ export function useWorkflowRunCollection(presented: boolean, focused = presented
     const readPluginDetail = React.useCallback((row: WorkflowRunCollectionRow, slot: 'context' | 'mark') =>
         readCollectionPluginDetails(extensions.details, display.details, row, slot), [display.details, extensions.details]);
     return React.useMemo(
-        () => ({ rows, machineNames: quietMachineNames, groups, filter, filterResult, window, runs, display, binding, focused, setSearchQuery, selectNavigation, extensions, readPluginDetail }),
-        [binding, display, extensions, filter, filterResult, focused, groups, quietMachineNames, readPluginDetail, rows, runs, selectNavigation, setSearchQuery, window],
+        () => ({ rows, machineNames: quietMachineNames, groups, filter, filterResult, noMatchTitle, window, runs, display, binding, focused, setSearchQuery, selectNavigation, extensions, readPluginDetail }),
+        [binding, display, extensions, filter, filterResult, focused, groups, noMatchTitle, quietMachineNames, readPluginDetail, rows, runs, selectNavigation, setSearchQuery, window],
     );
 }
 

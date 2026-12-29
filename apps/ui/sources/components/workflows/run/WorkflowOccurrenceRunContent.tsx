@@ -794,7 +794,8 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
                             ) : null}
                         </ItemGroup>
                         <WorkflowOccurrenceCauseAndHistory run={run} events={runHistory} accountLifetime={accountLifetime} active={props.active}
-                            conversationTrigger={detail.conversationTrigger} failureMessage={problem?.message} />
+                            conversationTrigger={detail.conversationTrigger} failureMessage={problem?.message}
+                            {...(detail.historyLoadFailed ? { retryHistory: detail.refreshHistory } : {})} />
                         {privateContent ? (
                             <AutomationRunDetailPrivateContent content={privateContent} accountLifetime={accountLifetime} />
                         ) : null}
@@ -913,7 +914,7 @@ function SkippedAttentionSourceItem({ sessionId, serverId }: Readonly<{ sessionI
 }
 
 function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdmissionFacts, accountLifetime, active, conversationTrigger, showsPreset = false,
-    managedRunState, failureMessage }: Readonly<{
+    managedRunState, failureMessage, retryHistory }: Readonly<{
     run: NonNullable<OccurrenceDetail['run']>;
     conversationTrigger: OccurrenceDetail['conversationTrigger'];
     events: AutomationV3RunDetail['events'];
@@ -923,6 +924,7 @@ function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdm
     showsPreset?: boolean;
     managedRunState?: WorkflowRunSummaryV1['state'];
     failureMessage?: string;
+    retryHistory?: () => void;
 }>): React.ReactElement {
     const triggerSets = useHeldWorkflowTriggerSets(showsPreset ? [run.automationId] : [], accountLifetime, active);
     const triggerSet = triggerSets.get(run.automationId);
@@ -1023,8 +1025,10 @@ function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdm
                                     title={t('workflows.run.technicalDetails')} lines={technicalLines} />
                             )}
                         </ItemGroup>
-                        {runHistory.length > 0 ? (
+                        {runHistory.length > 0 || retryHistory ? (
                             <ItemGroup title={t('automations.detail.runMeta.historyTitle')}>
+                                {retryHistory ? <AttentionBanner testID="automation-run-history-read-error" title={t('runs.failedToLoad')} placement="inline"
+                                    action={{ label: t('common.retry'), onPress: retryHistory, testID: 'automation-run-history-retry' }} /> : null}
                                 {runHistory.map((event, index) => (
                                     <Item
                                         key={`${event.at}-${event.type}-${index}`}
@@ -1094,7 +1098,8 @@ function WorkflowOccurrenceRunFacts({ detail, active, managedRunState, showsPres
             </ItemGroup>}
             <WorkflowOccurrenceCauseAndHistory run={run} events={currentDetail?.detail.events ?? []} includeAdmissionFacts accountLifetime={detail.accountLifetime} active={active}
                 conversationTrigger={detail.conversationTrigger} showsPreset={showsPreset} managedRunState={managedRunState}
-                failureMessage={detail.runProblem?.message} />
+                failureMessage={detail.runProblem?.message}
+                {...(detail.historyLoadFailed ? { retryHistory: detail.refreshHistory } : {})} />
             {detail.privateContent?.event ? (
                 <ItemGroup title={t('automations.detail.runDetail.event')}>
                     <WorkflowOccurrenceEventPayload event={detail.privateContent.event} scope={accountLifetime?.scope} />

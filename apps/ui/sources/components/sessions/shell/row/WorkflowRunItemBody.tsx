@@ -250,6 +250,7 @@ export function WorkflowRunItemBody(props: WorkflowRunItemProps): React.ReactEle
         // A failed Run says why it failed; that its result can't be opened never replaces the reason.
         ?? (result.status === 'failed' ? runProblem ? null : result.problem
             : result.status === 'pending' ? t('common.loading') : null);
+    const presentedContext = resultLine ?? context;
     const depth = props.reportsDepth ?? 0;
     // At the list's one-line density a Run reads as a Session row does (calm ruling 2026-11-01): its name, then
     // the calm row mark (or its age), the word only when the person asked for status words, the one decider
@@ -269,7 +270,7 @@ export function WorkflowRunItemBody(props: WorkflowRunItemProps): React.ReactEle
     // it and a long progress or result line never clips it. Tighter rows keep it on the context line.
     const attributionLine = rowDensity === 'detailed' ? editedBy : null;
     const contextLine = oneLine && resultLine === null ? null
-        : [resultLine ?? (oneLine ? null : context || null), attributionLine === null ? editedBy : null].filter(Boolean).join(' · ') || null;
+        : [presentedContext, attributionLine === null ? editedBy : null].filter(Boolean).join(' · ') || null;
     const statusContent = <View style={styles.status}>
         {props.presentation === 'work'
             ? <WorkStatusGlyph status={status} testIDSuffix={`workflow-run-${props.runId}`} animationEnabled={dataActive} />
@@ -283,12 +284,12 @@ export function WorkflowRunItemBody(props: WorkflowRunItemProps): React.ReactEle
     if (props.presentation === 'work') return (
         <Item testID={`workflow-run-row:${props.runId}`}
             rowRole="item"
-            title={name} subtitle={[resultLine ?? context, starterLabel, editedBy].filter(Boolean).join(' · ')}
+            title={name} subtitle={[presentedContext, starterLabel, editedBy].filter(Boolean).join(' · ')}
             icon={identity}
             rightElement={statusControl}
             rightElementOutsidePressable={requestRef !== null}
             showChevron={false}
-            accessibilityLabel={[name, word, context, starterLabel, editedBy].filter(Boolean).join('. ')}
+            accessibilityLabel={[name, word, presentedContext, starterLabel, editedBy].filter(Boolean).join('. ')}
             onPress={() => router.push(runRoute as never)} />
     );
     const indentSteps = Math.max(Math.trunc(props.treeLevel ?? 0), 0) + depth;
@@ -320,7 +321,7 @@ export function WorkflowRunItemBody(props: WorkflowRunItemProps): React.ReactEle
                     <Pressable style={style} testID={`workflow-run-row:${props.runId}`}
                     onHoverIn={() => setHovered(true)} onHoverOut={() => setHovered(false)}
                     accessibilityRole="button" accessibilityState={{ selected: props.selected === true }}
-                    accessibilityLabel={[name, word, context, editedBy].filter(Boolean).join('. ')}
+                    accessibilityLabel={[name, word, presentedContext, editedBy].filter(Boolean).join('. ')}
                     onPress={() => router.push(runRoute as never)}>{content}</Pressable>
                 </WorkspaceDestinationRow>}>
                 {contextLine !== null || (!oneLine && starterLabel) ? <View style={styles.context}>

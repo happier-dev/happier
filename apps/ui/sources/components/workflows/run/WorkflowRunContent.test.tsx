@@ -2414,6 +2414,33 @@ describe('WorkflowRunContent', () => {
     ).toBeNull();
   });
 
+  it('names the answering Session when reopening Steps for a dynamically selected participant', async () => {
+    const participant = { kind: 'input', name: 'reviewer' } as const;
+    const definition = createWorkflowDefinitionFixture({
+      inputs: [{ name: 'reviewer', valueType: 'json', required: true }],
+      blocks: [{ kind: 'step', id: 'review', execution: { participant }, document: { text: 'Review', references: [], attachments: [] },
+        input: [], result: { kind: 'text' } }],
+    });
+    const root = createWorkflowInvocationIndexFixture({ id: 'root', lifecycle: 'completed' });
+    const answer = createWorkflowInvocationIndexFixture({ id: 'answer', parentRecordId: root.id, sequence: '1', lifecycle: 'completed' });
+    const materializedLeaves = [WorkflowMaterializedLeafV1Schema.parse({
+      sourceKey: '$root', blockId: 'review', kind: 'step', selection: {}, authoredWorkspace: { kind: 'inherit' },
+      executionTarget: { kind: 'detached_run' }, participantBindings: { reference: participant, selections: [] },
+    })];
+    const progress = WorkflowProgressEnvelopeV1Schema.parse({
+      kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: answer.attempt, logicalInvocationRecordId: answer.id,
+      invocationPath: { blockId: 'review', scope: [] },
+      execution: { kind: 'session', sessionId: 'answering-session', localInputId: 'review-input' },
+    });
+    const screen = await renderContent({ view: 'flow', definition, materializedLeaves, invocations: [root, answer],
+      selectedInvocationId: answer.id, invocationProgressById: new Map([[answer.id, progress]]),
+      sessionDisplayLabelsById: new Map([['answering-session', 'Release reviewer']]) });
+    try {
+      await screen.updateContent({ view: 'steps' });
+      expect(screen.findByTestId('workflow-run-steps-step-review-card-title')?.props.children).toBe('Release reviewer');
+    } finally { await screen.unmount(); }
+  });
+
   it('scopes nested Steps to the selected occurrence of a repeated Workflow call', async () => {
     const workflowRef = 'builtin:child-review';
     const definition = createWorkflowDefinitionFixture({ blocks: [{
@@ -6929,20 +6956,24 @@ describe('WorkflowRunContent Report card (Plan D UD4)', () => {
     ...overrides,
   });
 
-  it('reads a finished Debate as its rounds, each with its summary and answers', async () => {
+  it.each([1, 2])('reads a finished Debate with %i rounds, each with its summary and answers', async (roundCount) => {
+    const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+    await loadSyncSingletonForTests();
     const round = (text: string, digest: Record<string, Record<string, string>> | null) => ({ context: { throughSeq: 1 }, speakers: [], digest, outcomes: { allPassed: false, hasNext: true,
       nextParticipants: [], outcomeReferences: [{ runId: 'run-1', invocationRecordId: `answer-${text}`, kind: 'answer', result: text,
         participant: { kind: 'session', session: { serverId: 'server-1', sessionId: 'one' } } }] } });
     const screen = await finished({
       definition: createWorkflowDefinitionFixture({ ...reportDefinition(), blocks: [{ kind: 'wait', id: 'notes',
         document: { text: 'Rounds', references: [], attachments: [] } }] }),
-      result: [round('First view.', { 'choose-digest-author': { 'default-digest': 'They disagree.' } }), round('Second view.', null)],
+      result: [round('First view.', { 'choose-digest-author': { 'default-digest': 'They disagree.' } }), round('Second view.', null)].slice(0, roundCount),
     });
-    expect(screen.findByTestId('workflow-run-report-fields-round-1-answer-0')).not.toBeNull();
+    const answerId = roundCount === 1 ? 'workflow-run-report-fields-answer-0' : 'workflow-run-report-fields-round-1-answer-0';
+    expect(screen.findByTestId(answerId)).not.toBeNull();
     const text = screen.getTextContent();
     expect(text.indexOf('They disagree.')).toBeGreaterThan(-1);
     expect(text.indexOf('First view.')).toBeGreaterThan(text.indexOf('They disagree.'));
-    expect(text.indexOf('Second view.')).toBeGreaterThan(text.indexOf('First view.'));
+    if (roundCount === 2) expect(text.indexOf('Second view.')).toBeGreaterThan(text.indexOf('First view.'));
+    else expect(screen.findByTestId('workflow-run-report-fields-round-2-answer-0')).toBeNull();
     expect(text).not.toContain('Through Seq');
     await screen.unmount();
   });

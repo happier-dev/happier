@@ -162,7 +162,7 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import type { ExecutionRunPromptResponse } from '@/components/tools/shell/permissions/executionRunPromptResponseTarget';
 import { RunWorkNotifications } from '@/components/sessions/work/RunWorkNotifications';
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
-import { createWorkflowDefinitionRoute, createWorkflowInvocationRoute, createWorkflowRunRoute, readWorkflowFailedStepEditIntent, readWorkflowReviewIntent, readWorkflowRunAgainIntent, readWorkflowRunTarget, resolveWorkflowRunOccurrenceTarget } from '@/sync/domains/workflows/workflowRunRoute';
+import { createWorkflowDefinitionRoute, createWorkflowInvocationRoute, createWorkflowRunRoute, readWorkflowFailedStepEditIntent, readWorkflowReviewIntent, readWorkflowRunAgainIntent, readWorkflowRunTarget, resolveWorkflowRunOccurrenceTarget, type WorkflowRunRouteTarget } from '@/sync/domains/workflows/workflowRunRoute';
 import { WorkflowInvocationReview, type WorkflowInvocationReviewBuffers } from '../run/WorkflowInvocationReview';
 import { runNamesItsPreset, WorkflowOccurrenceRunContent, WorkflowOccurrenceRunDetails } from '../run/WorkflowOccurrenceRunContent';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
@@ -407,18 +407,18 @@ export function WorkflowRunScreen(props: Readonly<{
     const router = useDestinationRouter();
     const params = useDestinationParams<{ runId?: string | string[]; invocationId?: string | string[]; serverId?: string | string[];
         target?: string | string[]; automationId?: string | string[] }>();
-    const target = readWorkflowRunTarget(params);
+    const { runId: runParam, target: targetParam, automationId } = params;
+    const target = React.useMemo(() => readWorkflowRunTarget({ runId: runParam, target: targetParam, automationId }), [automationId, runParam, targetParam]);
     const hostActivelyViewed = useHostActivelyViewed();
     const destinationVisible = useDestinationVisibility();
     const activelyViewed = hostActivelyViewed && destinationVisible;
-    const runId = target?.runId ?? null;
     const invocationId = readWorkflowInvocationId(firstParam(params.invocationId));
     const serverId = firstParam(params.serverId);
     const title = t('workflows.run.title');
     const onBack = React.useCallback(() => {
-        if (runId !== null && invocationId !== null) router.replace(createWorkflowRunRoute(runId, serverId) as never);
+        if (target !== null && invocationId !== null) router.replace(createWorkflowRunRoute(target, serverId) as never);
         else safeRouterBack({ router, fallbackHref: '/workflows' });
-    }, [invocationId, router, runId, serverId]);
+    }, [invocationId, router, serverId, target]);
     const headerLeft = React.useCallback(({ tintColor }: Readonly<{ tintColor?: ColorValue }>) => (
         <DefaultBackButton testID="workflow-run-back" tintColor={tintColor} onPress={onBack} />
     ), [onBack]);
@@ -436,7 +436,7 @@ export function WorkflowRunScreen(props: Readonly<{
             own (as the editor): the column is where you came from (lab run-A). */}
         <NavigationBackChromeProvider control={columnVisible ? null : hosted ? pageBack : inheritedBack}>
             {target?.kind === 'occurrence' ? <WorkflowOccurrenceRunContent target={target} serverId={readSessionRouteServerId(params)} active={activelyViewed} workflowsEnabled={workflowsEnabled}
-                renderManagedRun={({ runId: managedRunId, occurrenceDetails, conversationTrigger }) => <WorkflowRunBody runId={managedRunId} workflowsEnabled={workflowsEnabled}
+                renderManagedRun={({ runId: managedRunId, occurrenceDetails, conversationTrigger }) => <WorkflowRunBody runId={managedRunId} routeTarget={target} workflowsEnabled={workflowsEnabled}
                     occurrenceDetails={occurrenceDetails} originConversationTrigger={conversationTrigger} onCloseInvocation={onBack} embedded={props.embedded === true}
                     acknowledgeFailure={props.acknowledgeFailure !== false} />} />
                 : target === null ? <RunStateFrame embedded={props.embedded === true}>
@@ -453,7 +453,7 @@ const selectMachineNeedsManagedName = (machine: Machine | null): boolean => read
 const selectMachineRevokedAt = (machine: Machine | null) => machine?.revokedAt;
 const selectMachineHomeDir = (machine: Machine | null): string | null => machine?.metadata?.homeDir ?? null;
 
-function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (run: WorkflowRunSummaryV1) => React.ReactNode;
+function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: WorkflowRunRouteTarget; occurrenceDetails?: (run: WorkflowRunSummaryV1) => React.ReactNode;
     originConversationTrigger?: WorkflowRunContentProps['originConversationTrigger']; onCloseInvocation: () => void; embedded?: boolean; acknowledgeFailure: boolean; workflowsEnabled: boolean }>): React.ReactElement {
     const openExecutionRunDetails = useOpenExecutionRunDetails();
     const { theme } = useUnistyles();
@@ -477,6 +477,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
     const params = useDestinationParams<{ runId?: string | string[]; invocationId?: string | string[]; serverId?: string | string[];
         editFailedStep?: string | string[]; review?: string | string[]; runAgain?: string | string[] }>();
     const runId = props.runId ?? readWorkflowRunId(firstParam(params.runId));
+    const routeTarget = props.routeTarget ?? runId;
     const requestedInvocationId = readWorkflowInvocationId(firstParam(params.invocationId));
     const editFailedStep = readWorkflowFailedStepEditIntent(params);
     const reviewIntent = readWorkflowReviewIntent(params);
@@ -586,13 +587,14 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
     // Undefined has not chosen a step yet; null is the person's explicit close.
     const [invocationSelection, setSelectedInvocationId] = React.useState<string | null | undefined>(requestedInvocationId ?? undefined);
     const followedOpeningIdRef = React.useRef<string | undefined>(undefined);
+    const routeServerId = exactServerId ?? activeAccountScope?.serverId;
     const selectInvocation = React.useCallback((invocationId: string) => {
         followedOpeningIdRef.current = undefined;
         setSelectedInvocationId(invocationId);
-        if (!detailsPaneAvailable && requestedInvocationId === null && runId !== null) {
-            router.push(createWorkflowInvocationRoute(runId, invocationId, activeAccountScope?.serverId) as never);
+        if (!detailsPaneAvailable && requestedInvocationId === null && routeTarget !== null) {
+            router.push(createWorkflowInvocationRoute(routeTarget, invocationId, routeServerId) as never);
         }
-    }, [activeAccountScope?.serverId, detailsPaneAvailable, requestedInvocationId, router, runId]);
+    }, [detailsPaneAvailable, requestedInvocationId, routeServerId, routeTarget, router]);
     const selectedInvocationId = invocationSelection ?? null;
     const [pendingOperation, setPendingOperation] = React.useState<PendingRunOperation | null>(null);
     /**
@@ -1481,13 +1483,13 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
     const openedReviewIntent = React.useRef<string | null>(null);
     React.useEffect(() => {
         if (!reviewIntent) openedReviewIntent.current = null;
-        if (!activelyViewed || detailsPaneAvailable || runId === null || reviewOpeningId === null
+        if (!activelyViewed || detailsPaneAvailable || routeTarget === null || reviewOpeningId === null
             || requestedInvocationId !== null || openedReviewIntent.current === contentIdentity) return;
         openedReviewIntent.current = contentIdentity;
         router.setParams({ review: undefined });
-        router.push(createWorkflowInvocationRoute(runId, reviewOpeningId, activeAccountScope?.serverId) as never);
-    }, [activeAccountScope?.serverId, activelyViewed, contentIdentity, detailsPaneAvailable, requestedInvocationId,
-        reviewIntent, reviewOpeningId, router, runId]);
+        router.push(createWorkflowInvocationRoute(routeTarget, reviewOpeningId, routeServerId) as never);
+    }, [activelyViewed, contentIdentity, detailsPaneAvailable, requestedInvocationId,
+        reviewIntent, reviewOpeningId, routeServerId, routeTarget, router]);
     const selectedInvocation = selectedInvocationId === null
         ? null
         : allInvocations.find((entry) => entry.id === selectedInvocationId) ?? null;

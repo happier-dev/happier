@@ -62,9 +62,10 @@ const PAGE_CURSOR_KEYS: ReadonlySet<string> = new Set(['cursor', 'nextCursor']);
  * A paged list (`{ items, cursor }`, as list Actions answer) reads as its items: an empty page reads as an
  * empty list, and the cursor is pagination plumbing. Anything else reads as itself.
  */
-function readListPage(value: JsonValue): JsonValue {
+function readListPage(value: JsonValue, fieldTitles?: Readonly<Record<string, string | undefined>>): JsonValue {
   if (!isObject(value) || !Array.isArray(value.items)) return value;
-  return Object.keys(value).every((key) => key === 'items' || PAGE_CURSOR_KEYS.has(key))
+  return Object.keys(value).every((key) => (key === 'items' || PAGE_CURSOR_KEYS.has(key))
+    && (fieldTitles === undefined || !Object.hasOwn(fieldTitles, key)))
     ? value.items
     : value;
 }
@@ -91,9 +92,12 @@ function holdsNestedRecord(input: JsonValue): boolean {
  * lines of its Technical details: one exact value per line under its path ("Writers · Web · Service id"), never
  * joined into one paragraph. Empty when every field reads as words in `readWorkflowResultRows`.
  */
-export function readWorkflowResultTechnicalLines(input: JsonValue): readonly TechnicalDetailsLine[] {
-  const value = readListPage(input);
-  if (!isObject(value) || readKnownResultRows(value) !== null) return [];
+export function readWorkflowResultTechnicalLines(
+  input: JsonValue,
+  fieldTitles?: Readonly<Record<string, string | undefined>>,
+): readonly TechnicalDetailsLine[] {
+  const value = readListPage(input, fieldTitles);
+  if (!isObject(value) || readKnownResultRows(value, fieldTitles) !== null) return [];
   const lines: TechnicalDetailsLine[] = [];
   const walk = (nested: JsonValue, path: readonly string[]): void => {
     const page = readListPage(nested);
@@ -111,7 +115,7 @@ export function readWorkflowResultTechnicalLines(input: JsonValue): readonly Tec
     for (const [name, field] of entries) walk(field, [...path, formatWorkflowFieldLabel(name)]);
   };
   for (const [name, field] of Object.entries(value)) {
-    if (holdsNestedRecord(field)) walk(field, [formatWorkflowFieldLabel(name)]);
+    if (holdsNestedRecord(field)) walk(field, [fieldTitles?.[name] ?? formatWorkflowFieldLabel(name)]);
   }
   return lines;
 }
@@ -219,7 +223,7 @@ export function readWorkflowResultRows(
   fieldTitles?: Readonly<Record<string, string | undefined>>,
   blockKind?: WorkflowProgressEnvelopeV1['blockKind'],
 ): readonly WorkflowResultReadingRow[] | null {
-  const value = readListPage(input);
+  const value = readListPage(input, fieldTitles);
   if (Array.isArray(value)) {
     if (value.length === 0) return null;
     return value.map((item, position) => {

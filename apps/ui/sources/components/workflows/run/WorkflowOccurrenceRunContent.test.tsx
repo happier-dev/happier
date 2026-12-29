@@ -6,7 +6,7 @@ import { HOSTED_DATA_VIEW_RESULT_PATH_V1 } from '@happier-dev/protocol/dataViews
 import { FOLDER_FILE_ARRIVED_EVENT_REF_V1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
@@ -36,7 +36,7 @@ import type { IModal } from '@/modal';
 import type { WorkflowEventPresentation } from '../events/useWorkflowEventPresentation';
 
 const routeParamsState = vi.hoisted(() => ({ id: 'a1', runId: 'run-1', serverId: undefined as string | undefined,
-    target: 'occurrence' as 'occurrence' | 'managed' }));
+    target: 'occurrence' as 'occurrence' | 'managed', invocationId: undefined as string | undefined }));
 const routerPushSpy = vi.hoisted(() => vi.fn());
 const routerReplaceSpy = vi.hoisted(() => vi.fn());
 const modalConfirmSpy = vi.hoisted(() => vi.fn(async () => false));
@@ -264,6 +264,21 @@ function privateDetail(row = run(), prefix = 'The admitted issue', observation?:
     });
 }
 
+async function createPullRequestOccurrence() {
+    const { buildAutomationConversationOccurrenceEvidenceV1 } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
+    const triggerId = AutomationTriggerIdSchema.parse('pr-comment-trigger');
+    // The daemon seals this evidence, pull request included; the immutable cause names only the trigger.
+    const evidence = buildAutomationConversationOccurrenceEvidenceV1({ accountMode: 'plain', bindingId: 'binding-1',
+        occurrenceId: 'github:comment:1', occurredAt: 10,
+        caller: { pluginId: 'happier.channels', contributionLocalId: 'provider/observation-ingest-v1', machineId: 'machine-a' },
+        sender: { principalId: 'github:user:7' }, text: '@happier review this', resultDelivery: { kind: 'none' },
+        hostEvidence: { sessionId: 'session-1', triggerId, triggerRevision: 0, triggerKind: 'prComment',
+            bindingId: 'binding-1', pullRequest: { repository: 'acme/widgets', number: 7 },
+            observationActorPrincipalId: 'github:user:7', actor: { principalId: 'github:user:7', repositoryWriteAccess: true } } });
+    const cause = { kind: 'conversation' as const, triggerId, occurredAt: 10, occurrenceKey: deriveAutomationOccurrenceKeyV1(evidence) };
+    return { triggerId, evidence, cause };
+}
+
 async function cache(rows: AutomationV3RunListItem[]) {
     const { storage } = await import('@/sync/domains/state/storage');
     await act(async () => { await storage.getState().setAutomationRuns('a1', rows, null); });
@@ -350,6 +365,7 @@ describe('canonical Run page occurrence target', () => {
         routeParamsState.runId = 'run-1';
         routeParamsState.serverId = undefined;
         routeParamsState.target = 'occurrence';
+        routeParamsState.invocationId = undefined;
         routerPushSpy.mockReset();
         routerReplaceSpy.mockReset();
         modalConfirmSpy.mockReset();
@@ -2438,20 +2454,21 @@ describe('canonical Run page occurrence target', () => {
         expect(screen.findByProps({ title: 'Source session', subtitle: 'message.sessionReferenceUnavailable' }).props.onPress).toBeUndefined();
     });
 
-    it.each(['occurrence', 'managed'] as const)('offers conditional attention-source recovery from the canonical interrupted Run (%s)', async target => {
+    it.each(['occurrence', 'managed', 'pull-request occurrence'] as const)('opens the canonical interrupted Run (%s)', async target => {
         const state = 'interrupted' as const;
         const { AutomationRunCauseSchema } = await import('@happier-dev/protocol/automations/run-cause');
         const triggerId = AutomationTriggerIdSchema.parse('attention-trigger');
         const occurredAt = 10;
         const requestEvidence = { event: 'userActionRequired' as const, sourceSessionId: 'session-source', sourceTurnId: 'turn-source',
             requestId: 'request-source', requestKind: 'user_action' as const };
-        const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId, triggerRevision: 1,
+        const pr = target === 'pull-request occurrence' ? await createPullRequestOccurrence() : null;
+        const cause = pr?.cause ?? AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId, triggerRevision: 1,
             triggerKind: 'sessionLifecycle', occurredAt,
             occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'sessionLifecycle', occurredAt, ...requestEvidence } }),
             evidence: { ...requestEvidence, attentionKind: 'decision', policy: { kind: 'everyMatch' } } });
         // The occurrence projection is deliberately older than the managed Run: only the managed
         // summary owns the outcome. The immutable cause says nothing about a later human answer.
-        const row = { ...run({ state: 'running', cause, triggerId, errorCode: null }), workflowRunState: 'running' as const };
+        const row = { ...run({ state: 'running', cause, triggerId: cause.triggerId, errorCode: null }), workflowRunState: 'running' as const };
         const workflowRun = await seedWorkflowSummary({ ...row, workflowRunState: state, errorCode: 'workflow_step_timeout' }, 2);
         const { machineId } = workflowRun;
         if (machineId === null) throw new Error('Expected the interrupted Run fixture to have an execution Machine');
@@ -2513,7 +2530,57 @@ describe('canonical Run page occurrence target', () => {
         harness.answer(serverId, DETAIL_PATH, { body: detail(row, {
             workflowRun: { recipeKind: 'workflow-v2', workflowRunId: row.id },
         }) });
-        routeParamsState.target = target;
+        routeParamsState.target = target === 'managed' ? target : 'occurrence';
+        if (pr !== null) {
+            harness.answer(serverId, DETAIL_PATH, { body: detail(row, {
+                workflowRun: { recipeKind: 'workflow-v2', workflowRunId: row.id },
+                triggerEvidenceEnvelope: createCanonicalJsonSigningInput({ t: 'plain', v: pr.evidence }),
+            }) });
+            routeParamsState.serverId = serverId;
+            const { Dimensions } = await import('react-native');
+            const phone = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 2, fontScale: 1 });
+            onTestFinished(() => { phone.mockRestore(); });
+            const runHref = `/workflows/runs/${row.id}?target=occurrence&automationId=${row.automationId}`;
+            const returnHref = `${runHref}&serverId=${encodeURIComponent(serverId)}`;
+            const stepHref = `${runHref}&invocationId=${leaf.id}&serverId=${encodeURIComponent(serverId)}`;
+            const openHref = async (href: string) => {
+                const params = new URLSearchParams(href.split('?')[1]);
+                routeParamsState.target = params.get('target') === 'occurrence' ? 'occurrence' : 'managed';
+                routeParamsState.id = params.get('automationId') ?? '';
+                routeParamsState.serverId = params.get('serverId') ?? undefined;
+                routeParamsState.invocationId = params.get('invocationId') ?? undefined;
+                return open(row);
+            };
+            const openFromMap = async (map: Awaited<ReturnType<typeof open>>) => {
+                await waitForHomeGovernance(() => {
+                    expect(map.findByTestId('workflow-run-flow-node-classify-attention')).toBeTruthy();
+                    expect(map.findAllByProps({ title: 'Cause' }).some(item => String(item.props.detail).includes('acme/widgets #7'))).toBe(true);
+                });
+                await map.pressByTestIdAsync('workflow-run-flow-node-classify-attention');
+                expect(routerPushSpy).toHaveBeenLastCalledWith(stepHref);
+                await map.unmount();
+                const inspector = await openHref(routerPushSpy.mock.lastCall?.[0]);
+                await waitForHomeGovernance(() => expect(inspector.findByTestId('workflow-run-selected-header.close')).toBeTruthy());
+                return inspector;
+            };
+
+            const inspector = await openFromMap(await open(row));
+            const renderBack = inspector.findAll(node => typeof node.props.options?.headerLeft === 'function')[0]?.props.options.headerLeft;
+            const header = await renderScreen(renderBack({}));
+            await header.pressByTestIdAsync('workflow-run-back');
+            expect(routerReplaceSpy).toHaveBeenLastCalledWith(returnHref);
+            await header.unmount();
+            await inspector.unmount();
+            const reopened = await openFromMap(await openHref(routerReplaceSpy.mock.lastCall?.[0]));
+            await reopened.pressByTestIdAsync('workflow-run-selected-header.close');
+            expect(routerReplaceSpy).toHaveBeenLastCalledWith(returnHref);
+            await reopened.unmount();
+            const returned = await openHref(routerReplaceSpy.mock.lastCall?.[0]);
+            await waitForHomeGovernance(() => expect(returned.findAllByProps({ title: 'Cause' })
+                .some(item => String(item.props.detail).includes('acme/widgets #7'))).toBe(true));
+            await returned.unmount();
+            return;
+        }
         const screen = await open(row);
         // The canonical Run opens the failed attempt; its recovery card owns the cause while open.
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('workflows.recovery.stepTimedOut'));
@@ -2540,17 +2607,7 @@ describe('canonical Run page occurrence target', () => {
     });
 
     it('names the pull request a PR comment start opened on the managed Run header and its cause', async () => {
-        const { buildAutomationConversationOccurrenceEvidenceV1 } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
-        const triggerId = AutomationTriggerIdSchema.parse('pr-comment-trigger');
-        // The daemon seals this evidence, pull request included; the immutable cause names only the trigger.
-        const evidence = buildAutomationConversationOccurrenceEvidenceV1({ accountMode: 'plain', bindingId: 'binding-1',
-            occurrenceId: 'github:comment:1', occurredAt: 10,
-            caller: { pluginId: 'happier.channels', contributionLocalId: 'provider/observation-ingest-v1', machineId: 'machine-a' },
-            sender: { principalId: 'github:user:7' }, text: '@happier review this', resultDelivery: { kind: 'none' },
-            hostEvidence: { sessionId: 'session-1', triggerId, triggerRevision: 0, triggerKind: 'prComment',
-                bindingId: 'binding-1', pullRequest: { repository: 'acme/widgets', number: 7 },
-                observationActorPrincipalId: 'github:user:7', actor: { principalId: 'github:user:7', repositoryWriteAccess: true } } });
-        const cause = { kind: 'conversation' as const, triggerId, occurredAt: 10, occurrenceKey: deriveAutomationOccurrenceKeyV1(evidence) };
+        const { triggerId, evidence, cause } = await createPullRequestOccurrence();
         const row = { ...run({ state: 'failed', errorCode: 'workflow_step_timeout', cause, triggerId }), workflowRunState: 'interrupted' as const };
         const summary = createWorkflowRunSummaryFixture({ id: row.id, ownerAccountId: 'account-a', machineId: 'machine-a',
             origin: { kind: 'automation', automationId: row.automationId, cause }, state: row.workflowRunState,
@@ -2591,6 +2648,24 @@ describe('canonical Run page occurrence target', () => {
         await screen.update(<WorkflowOccurrenceRunDetails target={target} serverId={serverId} active />);
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Cause'));
         expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(1);
+    });
+
+    it('keeps the Run visible and retries its Automation history independently', async () => {
+        harness.answer(serverId, DETAIL_PATH, { body: detail(run({ state: 'succeeded', errorCode: null })) });
+        harness.answer(serverId, LIST_PATH, { status: 503, body: { error: 'unavailable' } });
+        const screen = await open(null);
+        try {
+            await waitForHomeGovernance(() => {
+                expect(screen.getTextContent()).toContain('Succeeded');
+                expect(screen.findByTestId('automation-run-history-read-error')).toBeTruthy();
+                expect(screen.findByTestId('automation-run-detail-stale-refresh-error')).toBeNull();
+            });
+            harness.answer(serverId, LIST_PATH, { body: { runs: [], nextCursor: null } });
+            await screen.pressByTestIdAsync('automation-run-history-retry');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('automation-run-history-read-error')).toBeNull());
+            expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(1);
+            expect(harness.requestsFor(LIST_PATH)).toHaveLength(2);
+        } finally { await screen.unmount(); }
     });
 
     it('announces retry when a cold direct read and root-page refresh fail, then recovers', async () => {

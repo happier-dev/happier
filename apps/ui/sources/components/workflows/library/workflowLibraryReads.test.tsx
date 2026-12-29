@@ -1551,6 +1551,43 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
             expect(storage.getState().profileScope).toEqual({ serverId, accountId: 'account-a' });
         } finally { account.dispose(); }
     });
+    it('settles a failed addressed header even when its Workflow inventory is available', async () => {
+        await saved(definitionId, 'A workflow');
+        const serverB = await home.addHome({ name: 'B library', serverUrl: 'https://workflow-library-b.test',
+            accountId: 'account-b', active: false, currentAccount: true });
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        home.answer(serverB, '/v3/automations', { body: { automations: [], nextCursor: null } });
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const account = await captureLazyActionAccountContext(serverB);
+        try {
+            const bContent = createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'b-child',
+                document: { text: 'B child', references: [], attachments: [] } }] });
+            await createWorkflowDefinition({ definitionId, definition: bContent, metadata: { title: 'B workflow' }, accountLifetime: account.accountLifetime });
+            const active = await renderHook(() => useWorkflowDefinitionLibrary());
+            const addressed = await renderHook(() => useWorkflowDefinitionLibrary({ accountLifetime: account.accountLifetime }));
+            await waitLoaded(active); await waitLoaded(addressed);
+            expect(active.getCurrent().definitions[0]?.metadata?.title).toBe('A workflow');
+            expect(addressed.getCurrent().definitions[0]?.metadata?.title).toBe('B workflow');
+            const { useTriggerThenOptions } = await import('../triggers/useTriggerThenOptions');
+            const sets = [WorkflowTriggerSetV1Schema.parse({ automationId: 'addressed-habit', revision: 1,
+                enabled: true, health: 'available', target: { kind: 'workflow', ref: definitionId }, triggers: [] })];
+            const exactHeaders = () => home.requests.filter(request => new URL(request.path, request.serverUrl).pathname === '/v1/artifacts/read'
+                && request.input !== null && typeof request.input === 'object' && 'projection' in request.input
+                && request.input.projection === 'headers');
+            const inventoryBeforeLabels = artifactInventoryReads().length;
+            const headersBeforeLabels = exactHeaders().length;
+            const exactRead = 'POST /v1/artifacts/read';
+            home.answer(serverB, exactRead, { status: 503, body: { error: 'artifact_content_unavailable' } });
+            const labels = await renderHook(() => useTriggerThenOptions({ libraryEnabled: false,
+                accountLifetime: account.accountLifetime, sets }));
+            await waitForHomeGovernance(() => expect(exactHeaders()).toHaveLength(headersBeforeLabels + 1));
+            await waitForHomeGovernance(() => expect(labels.getCurrent().isWorkflowTitlePending(definitionId)).toBe(false));
+            expect(labels.getCurrent().resolveWorkflowTitle(definitionId)).toBeNull();
+            await labels.unmount();
+            expect(exactHeaders().at(-1)?.serverUrl).toContain('workflow-library-b.test');
+            expect(artifactInventoryReads()).toHaveLength(inventoryBeforeLabels);
+        } finally { account.dispose(); }
+    });
     it('settles a missing Account destination instead of inventing a pending read', async () => {
         storage.setState({ profileScope: null });
         const hook = await renderHook(() => useWorkflowRunWindow('destination:stopped-session'));

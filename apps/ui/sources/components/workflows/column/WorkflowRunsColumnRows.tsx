@@ -124,11 +124,11 @@ export const WorkflowRunsColumnRows = React.memo(
     if (model.rows.length === 0 && model.runs.status === 'failed')
       return framed(null);
     if (sections.length === 0) {
-      return framed(startingRows ?? (model.runs.status === 'loaded' ? (
+      return framed(startingRows ?? (model.noMatchTitle !== null || model.runs.status === 'loaded' ? (
         <EmptyState
           testID={`${props.testIDPrefix}:empty`}
           layout="line"
-          title={t('workflows.destination.runsEmpty')}
+          title={model.noMatchTitle ?? t('workflows.destination.runsEmpty')}
         />
       ) : null));
     }

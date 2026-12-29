@@ -141,8 +141,9 @@ export function createAdmittedWorkflowRunRoute(
 }
 
 /** Address one exact invocation while retaining the Run as the route owner. */
-export function createWorkflowInvocationRoute(runId: string, invocationId: string, serverId?: string | null): ReturnType<typeof createWorkflowRunRoute> {
-    return appendWorkflowRunHome(`${createWorkflowRunRoute(runId)}?invocationId=${encodeURIComponent(invocationId)}`, serverId);
+export function createWorkflowInvocationRoute(target: string | WorkflowRunRouteTarget, invocationId: string, serverId?: string | null): ReturnType<typeof createWorkflowRunRoute> {
+    const route = createWorkflowRunRoute(target);
+    return appendWorkflowRunHome(`${route}${route.includes('?') ? '&' : '?'}invocationId=${encodeURIComponent(invocationId)}`, serverId);
 }
 
 /**

@@ -326,6 +326,7 @@ export function WorkflowRunSteps(props: Readonly<{
             const choices: readonly Pick<WorkflowMaterializedLeafV1, 'selection' | 'participant' | 'role'>[] = exactSelection
                 ? [exactSelection] : progress && (leaf?.participantBindings || leaf?.engineBindings || leaf?.sessionBindings)
                     ? [] : participantChoices ?? leaf?.engineBindings?.selections ?? (leaf ? [leaf] : []);
+            const executionSessionLabel = sessionId === null ? undefined : props.sessionDisplayLabelsById?.get(sessionId);
             const identities = choices.map(choice => {
                 const { agentTarget: target } = choice.selection;
                 const modelId = readAuthoredSessionModelRef(choice.selection)?.modelId;
@@ -337,17 +338,17 @@ export function WorkflowRunSteps(props: Readonly<{
                         ?? t('session.collaboration.discussion.participants.session') : null;
                 // A continued Session need not carry an Agent selection or a participant binding.
                 // Its exact execution correspondence can still name the conversation that ran.
-                const sessionLabel = participantSessionLabel ?? (choice.role === undefined && target == null && sessionId !== null
-                    ? props.sessionDisplayLabelsById?.get(sessionId) : null);
+                const sessionLabel = participantSessionLabel ?? (choice.role === undefined && target == null ? executionSessionLabel : undefined);
                 const roleName = choice.role ? roleDisplayName(choice.role) : undefined;
                 const name = sessionLabel ?? roleName ?? engine?.label ?? t('workflows.input.unavailable');
                 return { target, modelId, name,
                     label: sessionLabel ?? ([roleName, engine?.label].filter(Boolean).join(' · ') || name) };
             });
+            const chosenSpeaker = identities.length === 0 ? executionSessionLabel : undefined;
             const enginePresentation = leaf === undefined ? undefined : {
                 agentType: identities.length === 1 ? resolveSessionAuthoringAgentId({ agentTarget: identities[0]!.target }) ?? undefined : undefined,
-                agentLabel: [...new Set(identities.map(identity => identity.name))].join(', ') || t('workflows.input.unavailable'),
-                engineLabel: [...new Set(identities.map(identity => identity.label))].join(', ') || t('workflows.input.unavailable'),
+                agentLabel: [...new Set(identities.map(identity => identity.name))].join(', ') || chosenSpeaker || t('workflows.input.unavailable'),
+                engineLabel: [...new Set(identities.map(identity => identity.label))].join(', ') || chosenSpeaker || t('workflows.input.unavailable'),
                 modelMode: identities.length === 1 ? identities[0]!.modelId : undefined,
             };
             const elapsed = formatWorkflowInvocationElapsedLabel(progress?.timing);

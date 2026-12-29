@@ -597,6 +597,8 @@ describe('opened habit History result', () => {
         // The real Action executor loads asynchronously; await its observable result.
         await waitForHomeGovernance(() => {
             expect(JSON.stringify(screen.tree.toJSON())).toContain('Kept the useful fact. Archived its predecessor.');
+            expect(screen.findHostByTestId('workflow-run-row:habit-run')?.props.accessibilityLabel)
+                .toContain('Kept the useful fact. Archived its predecessor.');
         });
         expect(storage.getState().workflowRunDetailsById[workflowRunStoreKey('habit-run')])
             .toMatchObject({ result: detail.result, finalOutputInvocationId: 'chosen-output' });

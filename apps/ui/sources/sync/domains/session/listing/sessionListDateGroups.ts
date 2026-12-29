@@ -19,7 +19,7 @@ function toLocalDateKey(timestamp: number): string {
 }
 
 /** Whole local calendar days between a timestamp and now: the one day boundary groups and their rows share. */
-function countCalendarDaysAgo(timestamp: number, nowMs: number): number {
+export function countCalendarDaysAgo(timestamp: number, nowMs: number): number {
     const groupDate = new Date(timestamp);
     const sessionDateOnly = new Date(groupDate.getFullYear(), groupDate.getMonth(), groupDate.getDate());
     const now = new Date(nowMs);

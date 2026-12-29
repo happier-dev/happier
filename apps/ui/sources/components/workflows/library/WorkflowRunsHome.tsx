@@ -353,14 +353,12 @@ export function WorkflowRunsPage(props: Readonly<{
   const failed = model.runs.status === 'failed' && model.rows.length === 0;
   const empty = failed ? (
     <WorkflowRunsReadFailure testID="workflow-runs:failed" runs={model.runs} size={failureSize} />
-  ) : model.binding.searchQuery.trim().length > 0 ? (
+  ) : model.noMatchTitle !== null ? (
     <EmptyState
       testID="workflow-runs:noMatch"
       layout="inline"
       iconName="magnifying-glass"
-      title={t('workflows.destination.noMatch', {
-        query: model.binding.searchQuery.trim(),
-      })}
+      title={model.noMatchTitle}
     />
   ) : model.runs.status === 'loaded' ? (
     <EmptyState

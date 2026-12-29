@@ -237,8 +237,8 @@ export function WorkflowReviewValue({ value, contract, blockKind, testIDPrefix: 
     // A producer's nested records (ids, hashes, timestamps) wait behind Technical details, one exact value per line,
     // never joined into the page as one paragraph (DESIGN-REVIEW-DEPLOY-2 Move receipt).
     const technicalLines = React.useMemo(
-        () => (rows ? readWorkflowResultTechnicalLines(value) : EMPTY_WORKFLOW_TECHNICAL_LINES),
-        [rows, value],
+        () => (rows ? readWorkflowResultTechnicalLines(value, titles) : EMPTY_WORKFLOW_TECHNICAL_LINES),
+        [rows, titles, value],
     );
     const technical = React.useMemo(
         () => (technicalLines.length === 0 ? null : (

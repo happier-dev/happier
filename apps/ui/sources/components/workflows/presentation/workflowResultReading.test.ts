@@ -88,6 +88,15 @@ describe('authored Workflow result JSON', () => {
             .toEqual([t('workflows.page.inspector.none'), 'Two fixed']);
     });
 
+    it('retains authored items and cursor when the producer declares those fields', () => {
+        const value = { items: ['First', 'Second'], cursor: 'chapter two' };
+        const titles = { items: 'Chapters', cursor: 'Reading position' };
+        expect(readWorkflowResultRows(value, titles)).toEqual([
+            expect.objectContaining({ label: 'Chapters', text: expect.stringContaining('First') }),
+            expect.objectContaining({ label: 'Reading position', text: 'chapter two' }),
+        ]);
+    });
+
     it('reads an empty list one way whether it arrives bare or as a page, and never shows the page cursor', () => {
         // FIN-DESIGN-ACCEPT-3 R3: `[]` in one place, "Items None / Cursor None" in another.
         const none = t('workflows.page.inspector.none');
