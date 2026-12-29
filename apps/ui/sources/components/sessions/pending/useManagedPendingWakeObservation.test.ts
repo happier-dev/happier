@@ -54,20 +54,16 @@ describe('managed pending wake protected observation', () => {
         });
         const retirement = new AbortController();
         const account = await captureLazyActionAccountContext(target.id, retirement.signal);
-        const authorization: PendingActivationAuthorizationV1 = { status: 'waiting', requestId: 'request-a', requestedAt: 10, managedWakeTargetV1: {
+        const authorizationFor = (sessionId: string): PendingActivationAuthorizationV1 => ({ status: 'waiting', requestId: 'request-a', requestedAt: 10, managedWakeTargetV1: {
             homeId: 'srv_home_a', managedId: 'managed-a', enrolledMachineId: 'guest-a', expectedIntentRevision: 1,
             controller, reason: 'admitted-work',
-            origin: { kind: 'session-input', session: { homeId: 'srv_home_a', sessionId: 'session-a' }, pendingRequestId: 'request-a', requestedAt: 10 },
-        } };
+            origin: { kind: 'session-input', session: { homeId: 'srv_home_a', sessionId }, pendingRequestId: 'request-a', requestedAt: 10 },
+        } });
         const mount = (sessionId: string = 'session-a') => {
-            const sessionAuthorization = sessionId === 'session-a' ? authorization : { ...authorization, managedWakeTargetV1: {
-                ...authorization.managedWakeTargetV1!,
-                origin: { kind: 'session-input', session: { homeId: 'srv_home_a', sessionId },
-                    pendingRequestId: 'request-a', requestedAt: 10 },
-            } };
+            const authorization = authorizationFor(sessionId);
             return renderHook(() => useManagedPendingWakeObservation({
                 sessionId, accountLifetime: account.accountLifetime,
-                authorization: sessionAuthorization,
+                authorization,
             }));
         };
         const hook = await mount();

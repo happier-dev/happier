@@ -609,7 +609,7 @@ describe('retired Automation routes', () => {
         route.params = { id: 'automation-42', serverId: serverB };
         homes.answer(serverB, '/v3/automations/automation-42', { body: automation() });
         const storage = browser!.storage;
-        const storagePrototype = browser!.window.Storage.prototype;
+        const storagePrototype: Storage = browser!.window.Storage.prototype;
         const readStorage = storagePrototype.getItem;
         const deniedRead = vi.fn();
         const lockedStorage = vi.spyOn(storagePrototype, 'getItem').mockImplementation(function (this: Storage, key: string) {
