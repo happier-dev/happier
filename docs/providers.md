@@ -2603,6 +2603,9 @@ remains usable. When admission excludes the current member, a replacement with
 fresh positive quota can restore admission even below that threshold. The quota
 precheck and switch pipeline use the same selector. Outside an incomplete probe,
 failure-driven usage-limit recovery still allows unknown quota evidence.
+The daemon skips a precautionary switch for a Session while recovery is handling
+a refusal from that Session's current pool member. A later eligible quota
+reading may request the switch after recovery releases that attempt.
 Codex quota observations carry an explicit block on ordinary included meters when
 none of them measures as exhausted; otherwise each window keeps its own measurement.
 Pool selection uses the shared meter exhaustion reader, while usage percentages

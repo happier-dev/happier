@@ -130,6 +130,7 @@ import { GENERIC_CONTINUATION_RESUME_PROMPT } from '../continuation/continuation
 import { createRuntimeAuthRecoverySchedulerForDaemon } from '../runtimeAuth/createRuntimeAuthRecoverySchedulerForDaemon';
 import { handleConnectedServiceRuntimeAuthFailureForSession } from '../runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
 import { RuntimeAuthRecoveryScheduler } from '../runtimeAuth/RuntimeAuthRecoveryScheduler';
+import { createConnectedServicePredictiveSwitchGuard } from '../accountGroups/switching/connectedServicePredictiveSwitchGuard';
 import { subscribeRuntimeAuthQuota } from '../usageLimitRecovery/subscribeRuntimeAuthQuota';
 import { dispatchConnectedServiceAutomaticQuotaResetNotificationAsync } from '../notifications/dispatchConnectedServiceQuotaLifecycleNotification';
 import {
@@ -8177,6 +8178,11 @@ describe('ConnectedServiceQuotasCoordinator', () => {
 
   it.each([
     'canonical_usage',
+    'during_refusal',
+    'during_refusal_without_report_id',
+    'before_refusal',
+    'other_refused_profile',
+    'other_refused_session',
     'unqualified_target',
     'exhausted_candidates',
     'marginal_candidate',
@@ -8189,6 +8195,27 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     'closed_gate',
   ] as const)('evaluates current soft-switch evidence through the canonical selector (%s)', async (scenario) => {
     let now = 1_000_000;
+    const sessionIdAfterAdoption = 'canonical-session-1';
+    const duringRefusal = scenario === 'during_refusal' || scenario === 'during_refusal_without_report_id';
+    const recoveryCase = duringRefusal || scenario === 'before_refusal'
+      || scenario === 'other_refused_profile' || scenario === 'other_refused_session';
+    const recoveringSessionId = scenario === 'other_refused_session' ? 'another-session' : sessionIdAfterAdoption;
+    const classification = {
+      kind: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'account',
+      serviceId: CODEX_QUALIFIED_SERVICE_ID, groupId: 'team',
+      profileId: scenario === 'other_refused_profile' ? 'backup' : 'active',
+      groupGeneration: 1, resetsAtMs: null, planType: null, rateLimits: null, source: 'structured_provider_error',
+    } as const;
+    const scheduler = new RuntimeAuthRecoveryScheduler({
+      nowMs: () => now,
+      recover: async () => { throw new Error('Expected the handler to settle the refusal'); },
+    });
+    onTestFinished(() => scheduler.dispose());
+    const beginRefusal = () => scheduler.beginClassifiedFailure({
+      ...(scenario === 'during_refusal_without_report_id' ? {} : { reportId: 'runtime-auth-report:overlapping-usage' }),
+      sessionId: recoveringSessionId, classification,
+    });
+    if (recoveryCase && scenario !== 'before_refusal') await beginRefusal();
     const accountUsageStore = createProviderAccountUsageStore();
     const runtimeQuotaSnapshots = new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore();
     const activeRemaining = scenario === 'forecast_only' ? 40 : scenario === 'above_threshold' || scenario === 'stale_cooldown'
@@ -8271,6 +8298,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       loadState,
       commitSwitch: async ({ toProfileId, expectedGeneration }) => {
         expect(expectedGeneration).toBe(group.generation);
+        if (scenario === 'before_refusal') await beginRefusal();
         commits.push(toProfileId);
         group = { ...group, activeConnectedAccountId: toProfileId, generation: group.generation + 1 };
         return await loadState();
@@ -8296,6 +8324,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       accountUsageStore,
       runtimeQuotaSnapshots,
       authGroupSwitchCoordinator: switcher,
+      ...(recoveryCase ? { predictiveSwitchGuard: createConnectedServicePredictiveSwitchGuard({ runtimeAuthRecovery: scheduler }) } : {}),
       groupSwitchCheckMinIntervalMs: scenario === 'shared_cadence' ? 60_000 : 0,
       groupSwitchCheckJitterMs: 0,
       ...(scenario === 'closed_gate' ? {
@@ -8325,7 +8354,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         }]),
       },
     });
-    coordinator.updateSpawnTargetSessionId({ pid: 123, sessionId: 'canonical-session-1', soleSessionOfProcess: true });
+    coordinator.updateSpawnTargetSessionId({ pid: 123, sessionId: sessionIdAfterAdoption, soleSessionOfProcess: true });
     const sessionId = runtimeRegistry.getByPid(123)?.sessionId;
     expect(sessionId).toBe('canonical-session-1');
     if (!sessionId) throw new Error('Expected the adopted canonical session');
@@ -8340,6 +8369,25 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       source: 'in_band' as const,
     };
     await coordinator.handleAccountUsageChanged(change);
+    if (duringRefusal) {
+      expect(group).toMatchObject({ activeConnectedAccountId: 'active', generation: 1 });
+      expect(applications).toEqual([]);
+      await expect(scheduler.markSucceededByKey({
+        sessionId: recoveringSessionId, serviceId: classification.serviceId, groupId: classification.groupId,
+        profileId: classification.profileId,
+      })).resolves.not.toBeNull();
+      now += 1_000;
+      const snapshot = buildConnectedGroupProviderAccountUsageSnapshot({
+        profileId: 'active', now, remainingPct: activeRemaining - 1, groupGeneration: 1, resetAtMs: now + 600_000,
+      });
+      accountUsageStore.recordSnapshot(snapshot, buildConnectedGroupProviderAccountUsageObservation({
+        profileId: 'active', groupGeneration: 1,
+      }));
+      await coordinator.handleAccountUsageChanged({ ...change, snapshot, recordId: snapshot.recordId });
+      expect(group).toMatchObject({ activeConnectedAccountId: 'backup', generation: 2 });
+      expect(applications).toEqual([{ sessionId, profileId: 'backup', generation: 2 }]);
+      return;
+    }
     if (scenario === 'exhausted_candidates' || scenario === 'shared_cadence' || scenario === 'unqualified_target') {
       expect(switchBeforeTurn).not.toHaveBeenCalled();
     }
@@ -8412,7 +8460,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         }));
       }
     } else {
-      if (scenario === 'canonical_usage') {
+      if (scenario === 'canonical_usage' || recoveryCase) {
         expect(commits).toEqual(['backup']);
         expect(group).toMatchObject({ activeConnectedAccountId: 'backup', generation: 2 });
         expect(applications).toEqual([{

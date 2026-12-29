@@ -10300,6 +10300,7 @@ export async function startDaemonSessionControlRuntime(
   });
   connectedServicePredictiveSwitchGuard =
     createConnectedServicePredictiveSwitchGuard({
+      runtimeAuthRecovery: runtimeAuthRecoveryScheduler,
       readTurnState: (sessionId) =>
         connectedServiceTurnDeferralQueue.getTurnLifecycleState(sessionId),
       resolvePredictiveSoftSwitchMode: async (input) =>

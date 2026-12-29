@@ -16,6 +16,7 @@ import { notifyDaemonConnectedServiceRuntimeAuthFailure, recoverExecutionRunConn
 import { isValidConnectedServiceRunMaterializeToken } from '@/daemon/connectedServices/runs/capabilityToken';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { RuntimeAuthRecoveryScheduler } from '@/daemon/connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler';
+import { createConnectedServicePredictiveSwitchGuard } from '@/daemon/connectedServices/accountGroups/switching/connectedServicePredictiveSwitchGuard';
 import { setImmediate } from 'node:timers/promises';
 import { AgentSessionRuntimeEventV1Schema } from '@happier-dev/protocol';
 import type { AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -1284,7 +1285,10 @@ describe('current Agent runtime daemon service authority client', () => {
     { lostDaemons: 2, stop: false },
     { lostDaemons: 3, stop: false },
     { lostDaemons: 2, stop: true },
-  ])('retains the refused turn with $lostDaemons lost daemons (Stop: $stop)', async ({ lostDaemons, stop }) => {
+    { lostDaemons: 1, stop: false, precautionaryMove: true },
+  ])('retains the refused turn ($lostDaemons lost daemons, Stop: $stop, competing move: $precautionaryMove)', async scenario => {
+    const { lostDaemons, stop } = scenario;
+    const precautionaryMove = 'precautionaryMove' in scenario && scenario.precautionaryMove;
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-retained-refusal-'));
     roots.push(happyHomeDir);
     const command = 'happier runner --existing-session session-1';
@@ -1360,10 +1364,12 @@ describe('current Agent runtime daemon service authority client', () => {
         return { ok: true, sessionId: authority.sessionId, localId: input.localId, waited: false };
       },
     });
+    const restartForSoftThreshold = vi.fn();
     type RecoverInput = Pick<Parameters<NonNullable<
       Parameters<typeof createDaemonControlApp>[0]['handleConnectedServiceRuntimeAuthFailure']
     >>[0], 'sessionId' | 'interruptedOriginId'>;
     const recover = vi.fn(async (input: RecoverInput) => {
+      if (precautionaryMove && (await predictiveGuard(switchRequest)).status === 'allow') restartForSoftThreshold();
       await dispatcher.enqueueInterruptedOriginContinuation({
         sessionId: input.sessionId, attemptId: input.interruptedOriginId!, interruptedOriginId: input.interruptedOriginId!,
         interruption: 'provider_failed_turn', recoveryKind: 'usage_limit', resumePromptMode: 'standard',
@@ -1371,6 +1377,9 @@ describe('current Agent runtime daemon service authority client', () => {
       return { status: 'noop' };
     });
     const scheduler = new RuntimeAuthRecoveryScheduler({ nowMs: Date.now, recover });
+    const predictiveGuard = createConnectedServicePredictiveSwitchGuard({ runtimeAuthRecovery: scheduler });
+    const switchRequest = { sessionId: authority.sessionId, serviceId, groupId: 'pool',
+      activeProfileId: 'a', reason: 'soft_threshold' } as const;
     const successor = createDaemonControlApp({
       getChildren: () => [], machineId: 'machine', controlToken: 'replacement-token',
       stopSession: async () => ({ status: 'not_found' }),
@@ -1440,6 +1449,7 @@ describe('current Agent runtime daemon service authority client', () => {
         classification: { kind: 'usage_limit' } });
       queue.pushIsolate({ text: 'Question 3', localId: 'message-3' }, mode);
       queue.pushIsolate({ text: 'Question 4', localId: 'message-4' }, mode);
+      if (precautionaryMove) queue.pushIsolate({ text: 'Question 5', localId: 'message-5' }, mode);
       await setImmediate();
       expect(vendorInputs).toEqual(['message-2']);
       for (let index = 1; index < lostDaemons; index++) {
@@ -1463,9 +1473,11 @@ describe('current Agent runtime daemon service authority client', () => {
         } else {
           expect(recover).toHaveBeenCalledOnce();
           expect(continuationId).toBeTruthy();
-          expect(vendorInputs).toEqual(['message-2', continuationId, 'message-3', 'message-4']);
+          const waiting = precautionaryMove ? ['message-3', 'message-4', 'message-5'] : ['message-3', 'message-4'];
+          expect(vendorInputs).toEqual(['message-2', continuationId, ...waiting]);
         }
       });
+      expect(restartForSoftThreshold).not.toHaveBeenCalled();
     } finally {
       termination?.requestTermination({ kind: 'signal', signal: 'SIGTERM' });
       await run?.catch(() => undefined);

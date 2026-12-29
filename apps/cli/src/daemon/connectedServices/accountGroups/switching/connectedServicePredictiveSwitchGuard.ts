@@ -1,4 +1,5 @@
 import type { ConnectedAccountServiceKey } from '@happier-dev/protocol';
+import type { RuntimeAuthRecoveryScheduler } from '../../runtimeAuth/RuntimeAuthRecoveryScheduler';
 import {
   evaluatePredictiveSoftSwitchPolicy,
   type PredictiveSoftSwitchCapability,
@@ -21,8 +22,10 @@ export type ConnectedServicePredictiveSwitchGuardResult =
 type ConnectedServicePredictiveSwitchTurnState = Readonly<{
   inFlight: boolean;
 }>;
+
 export function createConnectedServicePredictiveSwitchGuard(deps: Readonly<{
   readTurnState?: (sessionId: string) => ConnectedServicePredictiveSwitchTurnState | null;
+  runtimeAuthRecovery?: Pick<RuntimeAuthRecoveryScheduler, 'isHandlingRefusalFor'>;
   resolvePredictiveSoftSwitchMode?: (
     input: ConnectedServicePredictiveSwitchGuardInput,
   ) => PredictiveSoftSwitchCapability | Promise<PredictiveSoftSwitchCapability>;
@@ -40,6 +43,9 @@ export function createConnectedServicePredictiveSwitchGuard(deps: Readonly<{
       input.signal?.throwIfAborted();
       if (predictiveDecision.status === 'suppress') {
         return predictiveDecision;
+      }
+      if (input.reason === 'soft_threshold' && deps.runtimeAuthRecovery?.isHandlingRefusalFor(input)) {
+        return { status: 'suppress', reason: 'runtime_auth_recovery_in_flight' };
       }
     }
     return { status: 'allow' };

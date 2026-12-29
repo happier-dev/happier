@@ -13,6 +13,8 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import { createConnectedServicePredictiveSwitchGuard } from '@/daemon/connectedServices/accountGroups/switching/connectedServicePredictiveSwitchGuard';
+import { RuntimeAuthRecoveryScheduler } from '@/daemon/connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler';
 import { waitForSessionRunnerChildTurns } from '@/daemon/plannedRunnerRestart/waitForSessionRunnerChildTurns';
 import { ConnectedServiceSpawnNoEligibleMemberError } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
 import { prepareSessionRunnerRestartAdmission } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
@@ -452,6 +454,42 @@ it.each(['Home returns unknown', 'Home is unavailable', 'Home is unavailable bef
         });
     },
 );
+
+it('answers a resting Run while the Session owns a refusal in the same pool', { timeout: 90_000 }, async () => {
+    const pool = createPool();
+    const recovery = new RuntimeAuthRecoveryScheduler({
+        nowMs: Date.now,
+        recover: async () => { throw new Error('Expected the handler to own the refusal'); },
+    });
+    try {
+        const checkMove = createConnectedServicePredictiveSwitchGuard({ runtimeAuthRecovery: recovery });
+        await withIdleRun(pool, async ({ native, write, rows, read }) => {
+            await answerFirst(native, rows);
+            await vi.waitFor(async () => expect(await read()).toMatchObject({ turnInFlight: false }));
+            const sessionId = 'admitted-session';
+            const serviceId = 'happier.agent.codex/openai-codex';
+            await recovery.beginClassifiedFailure({
+                reportId: 'runtime-auth-report:foreground-refusal', sessionId,
+                classification: { kind: 'usage_limit', limitCategory: 'usage_limit',
+                    quotaScope: 'account', serviceId, groupId: 'pool', profileId: 'first account',
+                    resetsAtMs: null, planType: null, rateLimits: null, source: 'structured_provider_error' },
+            });
+            const [decision] = await Promise.all([
+                checkMove({ sessionId, serviceId, groupId: 'pool', activeProfileId: 'first account', reason: 'soft_threshold' }),
+                write('Run input during Session recovery'),
+            ]);
+            expect(decision.status).toBe('suppress');
+            await native.waitForInputs(2);
+            native.complete('Answer during Session recovery');
+            await vi.waitFor(async () => expect(await read()).toMatchObject({
+                turnInFlight: false, inputTurns: { last: { state: 'completed',
+                    inputIds: ['Run input during Session recovery'], result: { kind: 'text', value: 'Answer during Session recovery' } } },
+            }));
+            expect(handedOver(native)).toEqual([['before the change'], ['Run input during Session recovery']]);
+            expect(pool.used).toEqual(['first account']);
+        });
+    } finally { recovery.dispose(); }
+});
 
 it('reopens the same conversation for the next queued message after an idle exit', { timeout: 90_000 }, async () => {
     await withIdleRun(createPool(), async ({ native, write, rows, read }) => {

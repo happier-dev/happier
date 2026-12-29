@@ -1098,6 +1098,14 @@ type SupersededPendingProofIntent = Readonly<{
   intent: RuntimeAuthRecoveryIntent;
 }>;
 
+function isHandlingRuntimeAuthRefusal(intent: RuntimeAuthRecoveryIntent): boolean {
+  return intent.status === 'checking'
+    || (intent.status === 'waiting' && intent.nextRetryAtMs === null
+      && (intent.lastSettledTransition === 'working'
+        || (intent.lastSettledTransition === undefined && intent.attemptCount === 0
+          && intent.failureReason === 'classified_failure_reported')));
+}
+
 export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedulerLike {
   readonly #nowMs: () => number;
   readonly #baseBackoffMs: number;
@@ -2033,6 +2041,17 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
 
   readForSession(sessionId: string): ReadonlyArray<RuntimeAuthRecoveryIntent> {
     return this.#readForSession(sessionId);
+  }
+
+  isHandlingRefusalFor(input: Readonly<{
+    sessionId: string;
+    serviceId: RuntimeAuthRecoveryIntent['serviceId'];
+    groupId: string;
+    activeProfileId: string;
+  }>): boolean {
+    return this.#readSessionSnapshot([input.sessionId])(input.sessionId).some(intent =>
+      intent.serviceId === input.serviceId && intent.groupId === input.groupId
+      && intent.profileId === input.activeProfileId && isHandlingRuntimeAuthRefusal(intent));
   }
 
   classifyDirectSignInRefusal(
