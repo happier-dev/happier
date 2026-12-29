@@ -512,7 +512,8 @@ function result({ code, output }, minutes, worker) {
     if (!/^\{"(?:numTotalTestSuites|graph)"/u.test(line)) said.push(line);
     else try { reports.push(JSON.parse(line)); } catch { said.push('its report is cut in half'); }
   }
-  const reason = code === 124 ? `stopped after ${minutes} minutes` : tail(said.join('\n')) || `exit ${code}`;
+  const last = tail(said.join('\n'));
+  const reason = code === 124 ? `stopped after ${minutes} minutes${last && `; it said last: ${last}`}` : last || `exit ${code}`;
   return { code, output, worker, reports, reason: worker ? `${reason}, on ${worker}` : reason };
 }
 

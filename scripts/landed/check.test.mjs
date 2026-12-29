@@ -246,8 +246,11 @@ test('an interrupted reading leaves the one before as it was, and says so until 
     assert.match(page, new RegExp(`\\| apps/ui \\| 1 \\| 0 \\| [^\\n]*\\| ${complete.sha.slice(0, 11)}, tried ${now.sha.slice(0, 11)} and interrupted, see below`, 'u'));
     assert.match(page, new RegExp(`- not run: types of apps/ui: tried ${now.sha.slice(0, 11)}, interrupted after \\d+ s on right, 2 errors seen until then: [^\\n]*SIGTERM`, 'u'));
   }
+  write('apps/ui/package.json', JSON.stringify({ name: 'ui', scripts: { typecheck: 'echo building package b; exit 124' } }));
+  commit('fix: take too long', 'FOUR');
+  assert.match((await types()).packages['apps/ui'].reason, /stopped after \d+ minutes; it said last: [^\n]*building package b/u);
   says([]);
-  commit('fix: repair all', 'FOUR');
+  commit('fix: repair all', 'FIVE');
   const repaired = await types();
   assert.deepEqual([repaired.failures, repaired.packages['apps/ui'].reason], [{}, undefined]);
   assert.doesNotMatch(render({ types: repaired }, { restart: 'R' }), /tried|SIGTERM/u);
