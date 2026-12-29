@@ -123,12 +123,12 @@ describe('OperationsOutcomeGroup', () => {
   });
 
   it('shows acceptance on reopening with only the operation address, then shows the actual receipt', async () => {
-    const pending: OperationsRunOutcomeInput = {
+    const pending = {
       subject: { kind: 'deploymentEnvironment', serverId: 'srv', environmentId: 'env' },
       finding: { kind: 'workflow', runId: 'workflow-run', result: null },
       produced: { approvals: [], pullRequests: [], operations: [], receipts: [],
         pendingOperations: [{ serverId: 'srv', machineId: 'machine', operationId: 'accepted-operation' }] },
-    };
+    } satisfies OperationsRunOutcomeInput;
     const show = vi.spyOn(Modal, 'show').mockImplementation(() => 'modal');
     const renderOutcome = (outcome: OperationsRunOutcomeInput) => <InjectedAuthProvider credentials={null}>
       <OperationsOutcomeGroup input={outcome} testID="accepted" />

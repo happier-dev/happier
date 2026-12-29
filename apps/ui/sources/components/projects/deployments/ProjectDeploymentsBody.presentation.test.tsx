@@ -4,6 +4,7 @@ import { createDeploymentReadControllerV1, type DeploymentReadTransportV1 } from
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 const { View } = await import('react-native');
+import type { DestinationNavigation } from '@/components/appShell/workspace/destinationInstanceContext';
 import { AccountNoticeInvestigationBoundary } from '@/hooks/inbox/AccountNoticeInvestigationProvider';
 import { AppShellColumnContext } from '@/components/navigation/shell/appRail/appShellColumnContext';
 
@@ -103,14 +104,15 @@ describe('Environment detail in a split pane', () => {
         } });
         const plugin = { deploymentPlugin: 'app.plugin', deploymentPluginPage: 'jobs',
             deploymentPluginPath: '/recent', deploymentPluginView: 'detail' };
-        let currentParams: Record<string, string | undefined> = {};
+        type RouteParams = Parameters<NonNullable<DestinationNavigation['setParams']>>[0];
+        let currentParams: RouteParams = {};
         function RoutedPage() {
-            const [params, setParams] = React.useState<Record<string, string | undefined>>({
+            const [params, setParams] = React.useState<RouteParams>({
                 deploymentEnvironment: first.environment.id, ...plugin,
             });
             React.useLayoutEffect(() => { currentParams = params; }, [params]);
-            const navigation = React.useMemo(() => ({ push() {}, replace() {}, back() {},
-                setParams: (patch: Record<string, string | undefined>) => setParams(current => ({ ...current, ...patch })),
+            const navigation = React.useMemo<DestinationNavigation>(() => ({ push() {}, replace() {}, back() {},
+                setParams: patch => setParams(current => ({ ...current, ...patch })),
             }), []);
             return <AccountNoticeInvestigationBoundary>
                 <AppShellColumnContext.Provider value={{ present: true, columnVisible: false }}>

@@ -87,11 +87,13 @@ describe('Project deployments removal', () => {
 
 it('carries a detailed withdrawal refusal through Retry, and leaves canceled review idle', async () => {
     const { DeploymentBrokerGrantWithdrawRow } = await import('./DeploymentBrokerGrantWithdrawal');
-    const { requireActionSuccess } = await import('@/sync/ops/actions/actionResult');
+    const { requireActionSuccess: requireSuccess } = await import('@/sync/ops/actions/actionResult');
+    const requireActionSuccess: typeof requireSuccess = requireSuccess;
     const close: DeploymentBrokerGrantCloseV1 = { operation: 'grant.close', homeId: 'home', accountId: 'account-owner',
         resourceId: 'broker:grant:6f1d0c52-8d3e-4b7a-9f61-2c4e5a7b8d90', projectSourceId: 'source-app',
         environmentId: 'environment-staging', targetLinkId: 'target-link' };
-    const withdraw = vi.fn(async () => {})
+    const withdraw = vi.fn<React.ComponentProps<typeof DeploymentBrokerGrantWithdrawRow>['withdrawBrokerGrant']>()
+        .mockResolvedValue({ status: 'withdrawn', resourceRevision: 2, localEnrollment: 'removed' })
         .mockImplementationOnce(async () => { requireActionSuccess({ ok: false, errorCode: 'approval_canceled', error: 'approval_canceled' }); })
         .mockImplementationOnce(async () => { requireActionSuccess({ ok: false, errorCode: 'secret_missing', error: 'secret_missing',
             details: { deployable: false, missingRequiredSecretNames: ['GRANT_KEY'] } }); });

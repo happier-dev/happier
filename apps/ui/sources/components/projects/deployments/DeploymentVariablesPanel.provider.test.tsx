@@ -138,7 +138,8 @@ it('shows a phase collision without replacing either value and allows a retry', 
     await vi.waitFor(() => expect(card()?.props.diagnosticCode).toBe('duplicate_identity'));
     await act(async () => { draft.editor.putMany([], [environmentSecretBindingIdentityV1(bindings[1]!)]); });
     await tryBoth();
-    await vi.waitFor(() => expect(draft.editor.rows.map(({ binding }) => ({ phase: binding.phase, source: binding.source })))
+    await vi.waitFor(() => expect(draft.editor.rows.map(({ binding }) =>
+      binding.purpose === 'variable' ? { phase: binding.phase, source: binding.source } : binding))
       .toEqual(bindings.map(({ phase }) => ({ phase, source: bindings[0]!.source }))));
     expect(card()).toBeUndefined();
   } finally { await screen.unmount(); }

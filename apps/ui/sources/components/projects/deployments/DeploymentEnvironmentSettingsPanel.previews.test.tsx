@@ -62,10 +62,13 @@ it('keeps Workers Builds choices and shows a retryable continuation error', asyn
       readReceipt: async () => ({ ok: false, failure: { code: 'not_demanded', retryable: false } }),
     },
   });
+  const { id: environmentId, revision } = detail.environment;
   const updateWorkerBuilds = vi.fn<NonNullable<NonNullable<React.ComponentProps<typeof DeploymentEnvironmentSettingsPanel>['editing']>['actions']['updateWorkerBuilds']>>()
-    .mockResolvedValueOnce({ ok: true, workerBuildsOptions: { options: [{ value: 'one', label: 'First Worker' }], nextCursor: 'second' } })
+    .mockResolvedValueOnce({ ok: true, environmentId, revision,
+      workerBuildsOptions: { options: [{ value: 'one', label: 'First Worker' }], nextCursor: 'second' } })
     .mockRejectedValueOnce(new Error('read unavailable'))
-    .mockResolvedValueOnce({ ok: true, workerBuildsOptions: { options: [{ value: 'two', label: 'Second Worker' }] } });
+    .mockResolvedValueOnce({ ok: true, environmentId, revision,
+      workerBuildsOptions: { options: [{ value: 'two', label: 'Second Worker' }] } });
   const screen = await renderScreen(<ListPresentationProvider value="page">
     <DeploymentEnvironmentSettingsPanel detail={detail} controller={controller} definitionDocument={{ document: '', changed: false, change() {} }}
       lifetime={null} demand={{ mounted: false, visible: false, focused: false }} machineName={id => id} environmentTitle={() => null}

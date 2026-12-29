@@ -3842,14 +3842,23 @@ describe('Environment → Data → Database page (P9)', () => {
     }
   });
 
+  type DeployDatabase = NonNullable<React.ComponentProps<typeof DeploymentDatabasePage>['deploy']>;
+
+  function firstDatabaseDeployReceipt(environmentId: string, deploymentId: string) {
+    return DeploymentActionOutputSchemasV1['deployments.deploy'].parse({
+      ok: true, environmentId, revision: 2, deploymentId, deploymentRevision: 1, state: 'succeeded',
+    });
+  }
+
   it('shows a Deploy remedy instead of gone when a declared PostgreSQL database has never been deployed', async () => {
-    const deploy = vi.fn(async () => ({ ok: true as const, deploymentId: 'deployment-first' }));
+    const deploy = vi.fn<DeployDatabase>(async ({ environmentId }) =>
+      firstDatabaseDeployReceipt(environmentId, 'deployment-first'));
     const onOpenReceipt = vi.fn();
     const view = await renderDatabase({
       readDatabaseAutomations: true,
       neverDeployed: true,
       storedDefinition: true,
-      deploy: deploy as never,
+      deploy,
       onOpenReceipt,
     });
     try {
@@ -3869,7 +3878,8 @@ describe('Environment → Data → Database page (P9)', () => {
   });
 
   it('withholds the first database Deploy when its repository checkout cannot be prepared', async () => {
-    const deploy = vi.fn(async () => ({ ok: true as const, deploymentId: 'deployment-first' }));
+    const deploy = vi.fn<DeployDatabase>(async ({ environmentId }) =>
+      firstDatabaseDeployReceipt(environmentId, 'deployment-first'));
     const view = await renderDatabase({ readDatabaseAutomations: true, neverDeployed: true, deploy });
     try {
       expect(await view.settle(`${page}.deploy`)).not.toBeNull();
@@ -3882,7 +3892,10 @@ describe('Environment → Data → Database page (P9)', () => {
     const { Modal } = await import('@/modal');
     vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
     const effects: string[] = [];
-    const deploy = vi.fn(async () => { effects.push('deploy'); return { ok: true as const, deploymentId: 'first' }; });
+    const deploy = vi.fn<DeployDatabase>(async ({ environmentId }) => {
+      effects.push('deploy');
+      return firstDatabaseDeployReceipt(environmentId, 'first');
+    });
     const view = await renderDatabase({ readDatabaseAutomations: true, neverDeployed: true, deploy,
       observeFirstCheckout: () => { effects.push('open'); } });
     const approve = 'actions.confirmation-review.decision-approve';

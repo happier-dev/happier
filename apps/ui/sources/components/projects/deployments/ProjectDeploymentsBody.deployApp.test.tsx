@@ -77,6 +77,7 @@ it('keeps an addressed Environment open and restores its Deploy action when the 
   const controller = createDeploymentReadControllerV1({ scope, transport: {
     listEnvironments: async () => ({ ok: true, value: { items: [{ environment: detail.environment, title: 'Production' }], nextCursor: null } }),
     readEnvironment: async () => ({ ok: true, value: detail }),
+    readReceipt: async () => ({ ok: false, failure: { code: 'not_demanded', retryable: false } }),
     listHistory: async () => ({ ok: true, value: { ok: true, items: [], nextCursor: null } }),
   } });
   const previous = storage.getState();
