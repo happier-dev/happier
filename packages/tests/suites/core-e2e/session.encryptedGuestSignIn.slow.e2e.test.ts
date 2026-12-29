@@ -4,6 +4,11 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { describe, expect, it, onTestFailed, onTestFinished } from 'vitest';
 import { installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
+import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
+import { HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
+import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { ProviderConnectionIdSchema, normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers';
+import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { ActionOperationListV1ResponseSchema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/machineAccessActionFamily';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -112,12 +117,13 @@ async function readRunner(homeDir: string, sessionId: string): Promise<{ pid: nu
 
 /** An encrypted guest with their own AI account, and somebody else's computer they may use fully. */
 async function shareComputer(scenario: 'echo-user-text' | 'review-json', workspaceDir?: string,
-  guestJourney?: Readonly<{ mode?: 'plain' | 'e2ee'; holdProviderReceipt?: true; ownComputer?: true }>) {
+  guestJourney?: Readonly<{ mode?: 'plain' | 'e2ee'; holdProviderReceipt?: true; ownComputer?: true; plainOwner?: true }>) {
   onTestFinished(installPersonFirstUseAnswerBoundary());
   onTestFinished(installPersonTransientConfirmationBoundary());
   onTestFinished(installBundledPluginUiDeclarationsForTests([await readClaudeSignInDeclaration()]));
   const testDir = createRunDirs({ runLabel: 'core' }).testDir(`encrypted-guest-${randomUUID()}`);
   const plainGuest = guestJourney?.mode === 'plain';
+  const plainOwner = plainGuest || guestJourney?.plainOwner;
   const releaseProviderReceipt = join(testDir, 'release-provider-receipt');
   const reviewFailurePath = /^\/v1\/reviews(?:\/|$)/u;
   const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite',
@@ -133,18 +139,32 @@ async function shareComputer(scenario: 'echo-user-text' | 'review-json', workspa
     } : {}) }),
     serverEnv: {
       ...(guestJourney?.mode ? { HAPPIER_SERVER_LOG_FORMAT: 'json' } : {}),
-      ...(plainGuest ? { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
-        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain' } : {}),
+      ...(plainOwner ? { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } : {}),
+      ...(plainGuest ? { HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain' } : {}),
+      ...(guestJourney?.plainOwner ? { HAPPIER_FEATURE_PROVIDERS__ENABLED: '1' } : {}),
     } });
   onTestFinished(() => fixture.stop());
-  const accountMode = plainGuest ? { encryptionMode: 'plain' as const } : {};
+  const mixedModeGuest = guestJourney?.plainOwner ? await fixture.createAccount('guest') : undefined;
+  const homeOwner = mixedModeGuest ? await fixture.createAccount('home-owner') : undefined;
+  if (homeOwner) {
+    await fixture.claimHomeOwner(homeOwner);
+    const home = HomeGovernanceProjectionV1Schema.parse(await accept(homeOwner, 'home.governance.get', {}));
+    await accept(homeOwner, 'home.policy.set', {
+      expectedRevision: home.policy.revision, confirmWidening: true,
+      authenticationPolicy: { v: 1, permittedAccountModes: ['e2ee', 'plain'], recommendedProvisioningMode: 'plain' },
+    });
+  }
+  const accountMode = plainOwner ? { encryptionMode: 'plain' as const } : {};
   const owner = await fixture.createAccount('owner', accountMode);
-  const guest = guestJourney?.ownComputer ? owner : await fixture.createAccount('guest', accountMode);
-  await fixture.claimHomeOwner(owner);
+  const guest = mixedModeGuest ?? (guestJourney?.ownComputer ? owner : await fixture.createAccount('guest', accountMode));
+  if (!homeOwner) await fixture.claimHomeOwner(owner);
   if (guest !== owner) {
-    const team = TeamSummaryV1Schema.parse(await accept(owner, 'teams.create', { v: 1, name: 'Shared computer',
-      initialOwnerAccountId: accountIdOf(owner), requestKey: randomUUID() }));
-    await accept(owner, 'teams.members.add', { v: 1, teamId: team.id, accountId: accountIdOf(guest), role: 'member', historyAccess: 'all_existing' });
+    const teamOwner = homeOwner ?? owner;
+    const team = TeamSummaryV1Schema.parse(await accept(teamOwner, 'teams.create', { v: 1, name: 'Shared computer',
+      initialOwnerAccountId: accountIdOf(teamOwner), requestKey: randomUUID() }));
+    for (const member of homeOwner ? [owner, guest] : [guest]) {
+      await accept(teamOwner, 'teams.members.add', { v: 1, teamId: team.id, accountId: accountIdOf(member), role: 'member', historyAccess: 'all_existing' });
+    }
   }
   const agent = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: SHOP_NAMES, logFullStdin: true, scenario, keepLaunchConfigDir: true,
     ...(guestJourney?.holdProviderReceipt ? { runtimeContinuityReleaseFile: releaseProviderReceipt } : {}),
@@ -153,9 +173,9 @@ async function shareComputer(scenario: 'echo-user-text' | 'review-json', workspa
   if (guest !== owner) {
     await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
       principal: { kind: 'account', accountId: accountIdOf(guest) } });
-    await accept(owner, 'machines.access.prepareKeys', machine.target);
+    if (!mixedModeGuest) await accept(owner, 'machines.access.prepareKeys', machine.target);
   }
-  const connectedServices: Awaited<ReturnType<typeof connectEncryptedClaudeAccount>> = plainGuest
+  const connectedServices: Awaited<ReturnType<typeof connectEncryptedClaudeAccount>> = plainGuest || mixedModeGuest
     ? { v: 2, bindingsByServiceId: {} }
     : await connectEncryptedClaudeAccount(fixture.server.baseUrl, guest);
   return { fixture, owner, guest, agent, machine, connectedServices, testDir, releaseProviderReceipt };
@@ -1510,6 +1530,84 @@ it.each([
   }
 }, 480_000);
 
+
+it('starts a new Session and detached Review for an encrypted guest on a freshly plain Machine', async () => {
+  const workspaceDir = createRunDirs({ runLabel: 'core' }).testDir(`mixed-mode-review-${randomUUID()}`);
+  await initGitRepo({ repoDir: workspaceDir });
+  await writeFile(join(workspaceDir, 'README.md'), 'Committed line\n');
+  execGit(workspaceDir, ['add', 'README.md']);
+  execGit(workspaceDir, ['commit', '-m', 'Create the Review baseline']);
+  await writeFile(join(workspaceDir, 'README.md'), 'Changed line\n');
+
+  const shared = await shareComputer('review-json', workspaceDir, { plainOwner: true });
+  const { fixture, owner, guest, machine, agent } = shared;
+  const guestMode = await fetchJson(`${fixture.server.baseUrl}/v1/account/encryption/currentness`, {
+    headers: { Authorization: `Bearer ${guest.credentials.token}` },
+  });
+  expect(guestMode).toMatchObject({ status: 200, data: { mode: 'e2ee' } });
+  await guest.withPersonActionClient(async execute => {
+    const { act, start } = guestCalls(execute, shared);
+    const access = MachineAccessGrantsListResponseV1Schema.parse(await act('machines.access.grants.list', {
+      ...machine.target, includeAccessClass: true,
+    }));
+    expect(access.access).toMatchObject({
+      custodian: { accountId: accountIdOf(owner) }, resourceMode: 'plain', accessState: 'ready', effectiveAccessClass: 'full',
+    });
+    const connectionId = ProviderConnectionIdSchema.parse('pc_mixed_mode_guest_review');
+    const { secretRef } = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create'].parse(await act('secrets.create', {
+      name: 'Guest Provider key', kind: 'apiKey', value: randomUUID(),
+    }));
+    const modelId = 'mixed-mode-guest-model';
+    expect(await act('providers.connections.create_custom', {
+      action: 'createCustom', connectionId, savedSecretId: secretRef, enable: true, manualModels: [{ id: modelId }],
+      // The manual catalog and fake Agent issue no request to this address.
+      template: normalizeCustomProviderTemplateV1({
+        name: 'Guest Provider', protocol: 'anthropic', baseUrl: 'https://1.1.1.1', catalog: 'manual', credentialStyle: 'bearer',
+      }),
+    })).toMatchObject({ status: 'success' });
+    expect(await act('providers.connections.enabled.set', {
+      action: 'setEnabled', scope: 'machine', enabled: true, connectionId, machineId: machine.target.machineId,
+    })).toMatchObject({ status: 'success' });
+    const projection = DaemonProviderModelProjectionResponseV1Schema.parse(await act('providers.models.projection', {
+      machineId: machine.target.machineId, agentTargetKey: buildBackendTargetKeyV2(agentTarget), sourceConnectionId: connectionId,
+    }));
+    if (projection.status !== 'success') throw new Error(`Model picker refused: ${projection.error.code}`);
+    const selected = projection.groups.flatMap(group => group.rows).find(({ ref }) =>
+      'providerConnectionId' in ref && ref.providerConnectionId === connectionId && ref.modelId === modelId);
+    if (!selected) throw new Error('The saved guest model was missing from the picker');
+    const modelSelection = { v: 2, updatedAt: Date.now(), ref: {
+      source: 'account_provider_connection', agentTargetKey: buildBackendTargetKeyV2(agentTarget), providerConnectionId: connectionId, modelId,
+    } } as const;
+
+    const reviewPrompt = 'Review the workspace change with the guest Provider.';
+    const reviewStart = await execute('review.start', {
+      target: { kind: 'detached' }, cwd: workspaceDir, instructions: reviewPrompt, changeType: 'uncommitted',
+      reviewCommentAuthorIntent: 'open',
+      reviewers: [{ kind: 'model', launch: {
+        executionTarget: machine.target, directory: { kind: 'path', path: workspaceDir }, agentTarget, modelSelection,
+      } }],
+    }, { externalActionTarget: { kind: 'machine', machineId: machine.target.machineId } });
+    if (!reviewStart.ok) throw new Error(`Start Review refused: ${reviewStart.errorCode} ${JSON.stringify(reviewStart.details)}`);
+    const admitted = readReviewWorkflowStartActionResultV1(reviewStart);
+    if (!admitted?.reviewRound) throw new Error('The detached Review did not admit its first round');
+    const { runId } = admitted.workflow;
+    const waited = WorkflowRunWaitResultV1Schema.parse(await act('workflow.run.wait', {
+      runId, conditions: ['terminal', 'attention', 'paused'], timeoutSeconds: 120,
+    }));
+    const prompt = 'Open an ordinary Session with the guest Provider.';
+    await start({ modelSelection, initialInput: { text: prompt } });
+    await waitForFakeClaudeUserText(agent.logPath, text => text.includes(prompt));
+    if (waited.run.state !== 'succeeded') {
+      const listed = WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list', { runId, includeContent: true }));
+      const reasons = listed.invocationDetails?.map(({ progress }) => progress.reason).filter(Boolean);
+      throw new Error(`Fresh Review ${waited.run.state}: ${JSON.stringify(reasons)}`);
+    }
+    const comments = ReviewCommentListResponseV1Schema.parse(await act('reviews.comments.list', { reviewId: admitted.reviewRound.reviewId }));
+    expect(comments.items).toContainEqual(expect.objectContaining({ body: expect.stringContaining('Fake finding summary') }));
+    const invocations = (await readFakeClaudeLogEvents(agent.logPath)).filter(event => event.type === 'invocation' && event.mode === 'sdk');
+    expect(invocations.filter(event => Array.isArray(event.argv) && event.argv.includes(modelId)).length).toBeGreaterThanOrEqual(2);
+  }, { confirmation: 'direct' });
+}, 480_000);
 
 it.each(['e2ee', 'plain'] as const)('starts a detached Review with the guest’s Saved Secret Preset (%s)', async mode => {
   const workspaceDir = createRunDirs({ runLabel: 'core' }).testDir(`guest-detached-review-${randomUUID()}`);
