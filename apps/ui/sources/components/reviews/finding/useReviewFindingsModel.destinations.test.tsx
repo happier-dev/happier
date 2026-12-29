@@ -13,6 +13,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import type { ReviewRoundComparisonCaptureV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { createNewSessionComposerDocumentOwner } from '@/components/sessions/composer/newSessionComposerDocumentOwner';
 import { useReviewFindingsModel } from './useReviewFindingsModel';
@@ -87,6 +88,7 @@ it('retains the admitted Action refusal when asking a reviewer or implementing a
     const member: ReviewFindingsMember = { runId: 'reviewer-run', backendId: 'codex', reviewerLabel: 'Codex',
         sessionId: 'retained-session', followUp: { available: true }, questions: [], assumptions: [], findings: [],
         commentByFindingId: new Map(), originalByFindingId: {}, threadsByFindingId: {}, threadRefsByFindingId: {} };
+    storage.getState().applySessions([createSessionFixture({ id: 'retained-session', serverId })]);
     const hook = await mountModel(true, undefined, [root], [member]);
     try {
         await act(async () => { expect(await hook.getCurrent().askReviewers('Please explain this finding.')).toBe(false); });

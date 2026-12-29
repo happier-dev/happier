@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BACKUP_VAULT_CHECKOUT_EMAIL_PATH, type AccountPlanResponseV1, type PlanDefinitionV1 } from '@happier-dev/protocol';
 import { SESSION_RETENTION_SUMMARY_PATH_V1 } from '@happier-dev/protocol/retention/sessionRetentionSummaryV1';
 import { BILLING_PLAN_CANCEL_PATH_V1, BILLING_PLAN_CHANGE_PATH_V1, SERVER_MONITOR_ADD_ON_PACK_SIZE } from '@happier-dev/protocol/plans/accountPlanV1';
+import { SUPPORTER_PROFILE_PATH_V1 } from '@happier-dev/protocol/plans/supporterV1';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
 import { AccountAvatar } from '@/components/account/AccountAvatar';
@@ -461,15 +462,12 @@ describe('PlanSupporterScreen', () => {
                 supporter: isSupporter ? { active: true, since: 1, number: 7, recurringSince: null } : plan.supporter,
             } };
         } });
-        homes.answer(serverId, 'GET /v1/account/supporter', { select: () => {
+        homes.answer(serverId, `GET ${SUPPORTER_PROFILE_PATH_V1}`, { select: () => {
             profileReads += 1;
-            return { body: { record: {
-                number: 7, kind: 'supporter_once', grantedAt: 1, recurringActive: false, revokedAt: null,
-                code: 'a'.repeat(32), publicName: 'Ada Mercer',
-            } } };
+            return { body: { publicName: 'Ada Mercer', label: false } };
         } });
         const writes: unknown[] = [];
-        homes.answer(serverId, 'PATCH /v1/supporter/profile', { select: input => {
+        homes.answer(serverId, `PATCH ${SUPPORTER_PROFILE_PATH_V1}`, { select: input => {
             writes.push(input);
             return { body: { ok: true } };
         } });

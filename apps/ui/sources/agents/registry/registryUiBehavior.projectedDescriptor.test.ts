@@ -94,15 +94,13 @@ describe('daemon-projected agent UI behavior descriptors', () => {
         for (const connection of accountConnections.splice(0).reverse()) await connection.dispose();
     });
 
-    it('launches with the selected portable Home override instead of its legacy routing key or active Home', async () => {
-        const active = await activateServerAccount('https://opencode-active.example.test', 'account-a', 'srv_opencode_active');
+    it('leaves the selected OpenCode Home and its saved addresses for the Machine to resolve', async () => {
+        await activateServerAccount('https://opencode-active.example.test', 'account-a', 'srv_opencode_active');
         const { upsertServerProfileOnly } = await import('@/sync/domains/server/serverRuntime');
         const { setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
-        const selectedProfile = await upsertServerProfileOnly({ serverUrl: 'https://opencode-selected.example.test', name: 'Selected Home' });
-        const selected = await setServerProfileIdentityForUrl(selectedProfile.serverUrl, 'srv_opencode_selected');
+        const profile = await upsertServerProfileOnly({ serverUrl: 'https://opencode-selected.example.test', name: 'Selected Home' });
+        const selected = await setServerProfileIdentityForUrl(profile.serverUrl, 'srv_opencode_selected');
         if (!selected) throw new Error('Selected test Home identity could not be established');
-        expect(selected.id).not.toBe(selected.serverIdentityId);
-        expect(active.id).not.toBe(active.serverIdentityId);
         const settings = attachAgentPluginSettings(makeSettings(), { account: {
             opencodeBackendMode: 'server',
             opencodeServerBaseUrlByServerIdV1: {
@@ -114,46 +112,9 @@ describe('daemon-projected agent UI behavior descriptors', () => {
         expect(buildSpawnSessionExtrasFromUiState({
             agentId: 'opencode', settings, resumeSessionId: '', updatedAt: 123,
             newSessionOptions: { targetServerId: selected.id },
-        }).sessionConfigOptionOverrides?.overrides.opencodeServerBaseUrl)
-            .toEqual({ value: 'https://selected-opencode.example.test/', updatedAt: 123 });
-        expect(buildSpawnSessionExtrasFromUiState({
-            agentId: 'opencode', settings, resumeSessionId: '', updatedAt: 123,
-        }).sessionConfigOptionOverrides?.overrides.opencodeServerBaseUrl)
-            .toEqual({ value: 'https://active-opencode.example.test/', updatedAt: 123 });
-        expect(buildSpawnSessionExtrasFromUiState({
-            agentId: 'opencode', settings, resumeSessionId: '', updatedAt: 123,
-            newSessionOptions: { targetServerId: 'missing-routing-profile' },
-        }).sessionConfigOptionOverrides?.overrides).not.toHaveProperty('opencodeServerBaseUrl');
-    });
-
-    it('retains the actual predecessor routing-key Account carrier when no portable override exists', async () => {
-        const home = await activateServerAccount('https://opencode-predecessor.example.test', 'account-a', 'srv_opencode_predecessor');
-        // ../0.2 at f2dd8f01185784676b639cec5cf8a5ed79973301 writes this flat
-        // Account map through providerSettingsFieldBinding using snapshot.serverId.
-        const settings = makeSettings({
-            opencodeBackendMode: 'server',
-            opencodeServerBaseUrlByServerIdV1: { [home.id]: 'https://predecessor-opencode.example.test/path' },
-        });
-        expect(buildSpawnSessionExtrasFromUiState({
-            agentId: 'opencode', settings, resumeSessionId: '', updatedAt: 123,
-            newSessionOptions: { targetServerId: home.id },
-        }).sessionConfigOptionOverrides?.overrides.opencodeServerBaseUrl)
-            .toEqual({ value: 'https://predecessor-opencode.example.test/', updatedAt: 123 });
-    });
-
-    it.each(['', 'https://user:password@remote-opencode.example.test/'])('does not revive a legacy routing URL behind a present rejected portable override (%s)', async (portableValue) => {
-        const home = await activateServerAccount('https://opencode-rejected.example.test', 'account-a', 'srv_opencode_rejected');
-        const settings = attachAgentPluginSettings(makeSettings(), { account: {
-            opencodeBackendMode: 'server',
-            opencodeServerBaseUrlByServerIdV1: {
-                'srv_opencode_rejected': portableValue,
-                [home.id]: 'https://legacy-opencode.example.test/',
-            },
+        }).sessionConfigOptionOverrides).toEqual({ v: 1, updatedAt: 123, overrides: {
+            opencodeBackendMode: { value: 'server', updatedAt: 123 },
         } });
-        expect(buildSpawnSessionExtrasFromUiState({
-            agentId: 'opencode', settings, resumeSessionId: '', updatedAt: 123,
-            newSessionOptions: { targetServerId: home.id },
-        }).sessionConfigOptionOverrides?.overrides).not.toHaveProperty('opencodeServerBaseUrl');
     });
 
     it('exposes the parsed Agent-owned portable runtime choice without inventing presentation', () => {

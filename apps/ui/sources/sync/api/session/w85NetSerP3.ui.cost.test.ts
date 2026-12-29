@@ -287,18 +287,40 @@ describe('W85 UI serial network and decryption cost contracts', () => {
   it('readSessionPublicVisualNetworkConsequence decrypts external-shareable pages concurrently', async () => {
     const sessionId = 'e2ee-visual-w85';
     const { serverId, cipher } = await seedEncryptedHomeAndSession('E2EE Visual', 'https://visual-w85.test', sessionId, 91);
+    const itemId = 'published-visual';
+    const item = { ...sampleBoardItem, destination: 'transcript' };
+    const callId = 'publish-visual';
+    const visualCall = { role: 'agent', content: { type: 'codex', data: {
+      type: 'tool-call', callId, id: callId, name: 'session_board_item_upsert',
+      input: { sessionId, itemId, expectedItemRevision: null, destination: 'transcript', item },
+    } } };
+    const visualResult = { role: 'agent', content: { type: 'codex', data: {
+      type: 'tool-call-result', callId, id: 'published-visual-result', isError: false,
+      output: JSON.stringify({ v: 1, serverId, sessionId, destination: null, itemDestination: 'transcript',
+        result: { operation: 'upsert_item', itemId, outcome: 'created', itemRevision: VALID_REV } }),
+    } } };
+    const reference = { v: 1, references: [{ v: 1, itemId, itemRevision: VALID_REV,
+      sourceAddress: { serverId, sessionId } }] };
     const rows = await Promise.all(Array.from({ length: 12 }, async (_, index) => ({
       id: `v-${index + 1}`,
       seq: index + 1,
       localId: null,
       messageRole: 'agent',
       sidechainId: null,
-      content: { t: 'encrypted', c: await cipher.encryptRaw({ role: 'agent', content: { type: 'text', text: `vis ${index + 1}` } }) },
-      surfaceItemReference: null,
+      content: { t: 'encrypted', c: await cipher.encryptRaw(
+        index === 0 ? visualCall : index === 1 ? visualResult : { role: 'agent', content: { type: 'text', text: `vis ${index + 1}` } },
+      ) },
+      surfaceItemReference: index === 1 ? reference : null,
       createdAt: index + 1,
     })));
     homes.answer(serverId, `/v1/sessions/${sessionId}/messages`, {
       select: () => ({ body: { messages: rows, hasMore: false, nextBeforeSeq: null, nextAfterSeq: null, publicationBlocked: false } }),
+    });
+    homes.answer(serverId, `/v2/sessions/${sessionId}/system-records/record`, {
+      body: { record: { id: 'visual-row', revision: VALID_REV,
+        address: { owner: 'host', namespace: 'surface', kind: 'item.v1', localId: itemId },
+        content: { t: 'encrypted', c: await cipher.encryptRaw(item) }, createdAt: ISO, updatedAt: ISO,
+      } },
     });
 
     let decryptInFlight = 0;
@@ -320,7 +342,7 @@ describe('W85 UI serial network and decryption cost contracts', () => {
       sessionId,
     });
 
-    expect(res).toEqual({ status: 'ready', visualCount: 0, networkVisualCount: 0, policies: [] });
+    expect(res).toEqual({ status: 'ready', visualCount: 1, networkVisualCount: 0, policies: [] });
     expect(decryptPeak).toBeGreaterThanOrEqual(4);
   });
 });

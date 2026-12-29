@@ -3,6 +3,8 @@ import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1'
 
 import { renderHook, standardCleanup } from '@/dev/testkit';
 import { buildReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { storage } from '@/sync/domains/state/storage';
 
 import { useReviewFindingsModel, type ReviewFindingsMember } from './useReviewFindingsModel';
 
@@ -74,6 +76,7 @@ describe('useReviewFindingsModel finding-to-root matching cost contract', () => 
             comments,
         };
 
+        storage.getState().applySessions([createSessionFixture({ id: 'session-cost-1', serverId: 'server-1' })]);
         const hook = await renderHook(() =>
             useReviewFindingsModel({
                 members,

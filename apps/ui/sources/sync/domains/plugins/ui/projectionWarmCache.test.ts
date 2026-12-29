@@ -259,7 +259,7 @@ it('reports when another tab blocks saved-list removal in the browser record own
     vi.stubGlobal('indexedDB', indexedDB);
     vi.stubGlobal('IDBKeyRange', IDBKeyRange);
     vi.stubGlobal('window', new EventTarget());
-    vi.stubGlobal('document', {});
+    vi.stubGlobal('document', { getElementById: () => null });
     vi.resetModules();
     try {
         const { forgetStoredLists, forgetStoredAccounts, SavedListsRemovalError } = await import('@/sync/domains/state/forgetStoredAccounts');

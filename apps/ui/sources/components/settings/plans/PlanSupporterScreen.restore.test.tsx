@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, BILLING_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
-import { AccountSupporterPutRequestV1Schema, SupporterCodeV1Schema, type SupporterRecordFactsV1 } from '@happier-dev/protocol/plans/supporterV1';
+import { AccountSupporterPutRequestV1Schema, SUPPORTER_PROFILE_PATH_V1, SupporterCodeV1Schema, type SupporterRecordFactsV1 } from '@happier-dev/protocol/plans/supporterV1';
 
 import { renderScreen } from '@/dev/testkit';
 import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
@@ -495,6 +495,9 @@ describe('PlanSupporterScreen › Restore purchases', () => {
             offers: { ...plan.offers, billingReference: 'supporter_code' },
             supporter: { active: true, since: facts.grantedAt, number: facts.number, recurringSince: null },
         } });
+        homes.answer(serverId, `GET ${SUPPORTER_PROFILE_PATH_V1}`, {
+            status: 404, body: { error: 'Not found', path: SUPPORTER_PROFILE_PATH_V1, method: 'GET' },
+        });
         homes.answer(serverId, 'GET /v1/account/supporter', { body: { record: { ...facts, code } } });
         homes.answer(cloudId, 'POST /v1/supporter/lookup', { body: { ...facts, publicName: 'Ada Lovelace' } });
 
@@ -504,6 +507,7 @@ describe('PlanSupporterScreen › Restore purchases', () => {
             try {
                 await waitForHomeGovernance(() => expect(screen.findByTestId('plan-supporter-credits')).toBeTruthy());
                 expect(screen.findAllByTestId('plan-supporter-credits-switch')).toHaveLength(0);
+                expect(homes.requestsFor(SUPPORTER_PROFILE_PATH_V1)).toHaveLength(0);
                 expect(homes.requestsFor('/v1/account/supporter')).toHaveLength(0);
                 expect(homes.requestsFor('/v1/supporter/lookup')).toHaveLength(0);
 

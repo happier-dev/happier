@@ -63,13 +63,14 @@ it('reads an MCP App from the exact selected Session and preserves the refusal o
 it.each([
     { state: 'retired origin', rpcRefused: false, response: { ok: false, errorCode: MCP_APP_ORIGIN_UNAVAILABLE_CODE_V1, error: 'Private upstream error' }, action: 'rerun' },
     { state: 'stopped origin', rpcRefused: true, response: { ok: false as const, errorCode: 'target_unavailable', error: 'Private upstream error' }, action: 'resume' },
-    { state: 'live renderer', rpcRefused: false, response: { ok: true, result: { html: '<main>App</main>' } }, action: 'none' },
+    { state: 'live renderer that fails to load', rpcRefused: false, response: { ok: true, result: { html: '<main>App</main>' } }, action: 'reload' },
 ] as const)('keeps the ordinary MCP result and uses the recovery for a $state', async ({ rpcRefused, response, action }) => {
     const { createElement } = await import('react');
     const { renderScreen } = await import('@/dev/testkit/render/renderScreen');
     const { SessionResumeProvider } = await import('@/components/sessions/model/SessionResumeContext');
     const { default: McpAppToolResult } = await import('@/components/sessions/transcript/references/McpAppToolResult');
     const { t } = await import('@/text');
+    const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
     const accountId = 'mcp-recovery-reader';
     const serverId = await homes.addHome({ name: 'Selected Home', serverUrl: 'https://mcp-app-recovery.test',
         accountId, currentAccount: true, accountEncryptionMode: 'plain' });
@@ -81,14 +82,21 @@ it.each([
     if (rpcRefused) network.setRpcAckResponder(async () => response);
     else network.respond(readMethod, response);
     const onResumeSession = vi.fn(async () => true);
+    if (action === 'reload') {
+        vi.stubGlobal('window', Object.assign(new EventTarget(), { location: new URL('https://mcp-app-recovery.test') }));
+    }
     const screen = await renderScreen(createElement(SessionResumeProvider, { onResumeSession, children:
         createElement(McpAppToolResult, { serverId, sessionId, appRef: '75cc6f26-4d8c-4813-a3f7-257ae8827d1d',
             title: 'Forecast', input: { location: 'Paris' },
             result: { content: [{ type: 'text', text: 'Stored forecast result' }] }, contentDemand: true }),
     }));
     try {
-        // The Node renderer has no browser sandbox. An admitted live resource
-        // therefore reaches the renderer's real unavailable boundary.
+        const { act } = await import('react-test-renderer');
+        const findFrame = () => screen.findAll(node => node.type === 'iframe' && node.props['data-testid'] === 'transcript-mcp-app-frame')[0];
+        if (action === 'reload') {
+            await vi.waitFor(() => expect(findFrame()).toBeDefined());
+            await act(async () => { findFrame()!.props.onError(); });
+        }
         await vi.waitFor(() => expect(screen.findByTestId('transcript-mcp-app-unavailable')).not.toBeNull());
         expect(screen.getTextContent()).toContain('Stored forecast result');
         expect(screen.getTextContent()).not.toContain('Private upstream error');
@@ -96,10 +104,12 @@ it.each([
         if (action === 'rerun') {
             expect(screen.getTextContent()).toContain(t('session.mcpAppRerun'));
             expect(screen.findByTestId(actionTestId)).toBeNull();
-        } else if (action === 'none') {
-            // Loading it again can't help a client that can't isolate the App at all.
-            expect(screen.getTextContent()).toContain(t('browserShell.frame.errorTitle'));
-            expect(screen.findByTestId(actionTestId)).toBeNull();
+        } else if (action === 'reload') {
+            const failure = screen.findAllByType(SurfaceStateCard).find(card => card.props.testID === 'transcript-mcp-app-unavailable');
+            expect(failure?.props).toMatchObject({ diagnosticCode: 'load_failed', action: { label: t('browserShell.toolbar.reload') } });
+            await screen.pressByTestIdAsync(actionTestId);
+            await vi.waitFor(() => expect(findFrame()).toBeDefined());
+            expect(screen.getTextContent()).not.toContain('Stored forecast result');
         } else {
             expect(screen.getTextContent()).toContain(t('sessionGitPane.paused.resume'));
             await screen.pressByTestIdAsync(actionTestId);
@@ -108,6 +118,7 @@ it.each([
         expect(network.requests.map(request => request.method)).toEqual([readMethod]);
     } finally {
         await screen.unmount();
+        if (action === 'reload') vi.unstubAllGlobals();
     }
 });
 

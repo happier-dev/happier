@@ -250,7 +250,9 @@ describe('shared Team defaults through New Session', () => {
                 .toEqual([label !== 'Work', label !== 'Work']);
             expect(simple().profilePopover?.selectionAccessibilityLabel).toBe(label === 'Work' ? undefined
                 : 'newSession.wizardSection.startAs: newSession.wizardSection.profile, projects.sessionDefaults.notShared');
-            await act(async () => { await vi.waitFor(() => expect(sections()[0]!.options[2]!.subtitle).toBe('projects.sessionDefaults.notShared')); });
+            await act(async () => { await vi.waitFor(() => expect(sections()[0]!.options[2]!.subtitle).toBe(
+                'projects.sessionDefaults.notShared · projects.sessionDefaults.projectCrewRecovery',
+            )); });
             // Sections still loading have no rows yet.
             const laterIds = () => sections().slice(1).flatMap(section => (section.options ?? []).map(option => option.id));
             expect(laterIds()).not.toContain('crew:crew-web');
