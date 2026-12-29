@@ -485,9 +485,11 @@ function ProjectServicePlacementControlsBody(props: React.ComponentProps<typeof 
 
   const desiredName = runsOn?.kind === 'primary'
     ? t('projectServices.thisMachine', { name: sourceName })
+    : label.missing
+      ? t('projectServices.destinationMissing')
     : runsOn?.kind === 'workers' && runsOn.destination.kind === 'pool'
-      ? [t('projectServices.anyWorker'), label.name].filter(Boolean).join(' · ')
-      : (label.name ?? (label.missing ? t('projectServices.destinationMissing') : null));
+      ? label.name ? `${t('projectServices.anyWorker')} · ${label.name}` : null
+      : label.name;
   const actualName = displayedActual
     ? displayedActual.machineId === props.source.machineId
       ? t('projectServices.thisMachine', { name: sourceName })
@@ -519,7 +521,7 @@ function ProjectServicePlacementControlsBody(props: React.ComponentProps<typeof 
           ? t('projectServices.primaryOnly')
           : moveBlockedReason
           ? moveBlockedReason
-          : stoppedBeforeStart && desiredName
+          : stoppedBeforeStart && desiredName && !label.missing
           ? t('projectServices.willStartOn', { name: desiredName })
           : undefined;
   // Where it runs, as a plain statement: the subtitle on a phone, the lab's helper line under the rows on a

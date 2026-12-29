@@ -2173,6 +2173,21 @@ describe('Service Runs on through the placement and relocation Actions', () => {
     expect(screen.findByTestId('placement.move')).toBeNull();
   });
 
+  it('explains a deleted saved pool without promising the next start there', async () => {
+    const poolId = '00000000-0000-4000-8000-000000000032';
+    const saved = {
+      runsOn: { kind: 'workers', destination: { kind: 'pool', poolId, selection: 'automatic' } },
+      unavailable: 'fail',
+    } as const;
+    const missing = await setup({ running: false, saved, poolIds: [], currentAccount: true });
+    await vi.waitFor(() => expect(missing.screen.getTextContent()).toContain('projectServices.destinationMissing'));
+    expect(missing.screen.getTextContent()).not.toContain('projectServices.willStartOn');
+    await missing.screen.unmount();
+
+    const available = await setup({ running: false, saved, poolIds: [poolId], currentAccount: true });
+    await vi.waitFor(() => expect(available.screen.getTextContent()).toContain('projectServices.anyWorker · Build'));
+  });
+
   it('saves a stopped service’s same-pool change from Ask to Automatic', async () => {
     const poolId = '00000000-0000-4000-8000-000000000032';
     const { screen, writes } = await setup({ running: false, saved: {
