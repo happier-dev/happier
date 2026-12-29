@@ -25,7 +25,7 @@ import type { MachineSessionSecretGrantSubjectV1 } from '../../deployments/machi
 import { ConnectedServiceBindingsV2IngressSchema, type ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '../../connect/connectedServiceUxDiagnostics.js';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '../../connect/qualifiedConnectedAccountPersistence.js';
-import { readTeamCredentialProviderModelSelection, SessionTeamCredentialBindingIntentsV1Schema, type SessionTeamCredentialBindingIntentListV1, type SessionTeamCredentialBindingIntentV1 } from '../../teams/credentials/sessionBindingIntentV1.js';
+import { findAssignedProviderModelCredentialBinding, readTeamCredentialProviderModelSelection, SessionTeamCredentialBindingIntentsV1Schema, type SessionTeamCredentialBindingIntentListV1, type SessionTeamCredentialBindingIntentV1 } from '../../teams/credentials/sessionBindingIntentV1.js';
 import type { SessionModelSelection } from '../../providers/selection/v2.js';
 import type { ConnectedServiceCredentialRevisionV1 } from '../../connect/connectedServiceSchemas.js';
 import type { QualifiedConnectedAccountCredentialPayloadV1 } from '../../connect/qualifiedConnectedAccountContentEnvelope.js';
@@ -361,8 +361,14 @@ export function readRestrictedSpawnTeamSelectionV1(input: Readonly<{
   if (model && model.deliveryMode !== 'vendor-native') {
     const { teamId, resourceId, expectedResourceRevision, deliveryMode, agentTargetKey, modelId } = model;
     const slot = { kind: 'provider_model' as const };
+    const authored = findAssignedProviderModelCredentialBinding(input.teamCredentialBindings);
+    const exactSelection = deliveryMode === 'direct' && authored?.deliveryMode === 'direct'
+      && authored.teamId === teamId && authored.resourceId === resourceId
+      && authored.expectedResourceRevision === expectedResourceRevision
+      && authored.providerModelSelection?.agentTargetKey === agentTargetKey && authored.providerModelSelection.modelId === modelId
+      ? authored.providerModelSelection : undefined;
     selected.push({ pick: { v: 1, slot, teamId, resourceId, expectedResourceRevision, deliveryMode,
-      providerModelSelection: { agentTargetKey, modelId } },
+      providerModelSelection: exactSelection ?? { agentTargetKey, modelId } },
       ...(deliveryMode === 'direct' ? { direct: { use: { slot }, credential: { kind: 'teamCredential', teamId, resourceId, resourceRevision: expectedResourceRevision } } } : {}) });
   }
   return selected;

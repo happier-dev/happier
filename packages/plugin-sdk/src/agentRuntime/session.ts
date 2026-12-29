@@ -144,6 +144,8 @@ export type AgentSessionProviderBinding = Readonly<{
         resourceRevision: number;
         /** Default supplied by the admitted broker for an omitted Agent option. */
         reasoningEffortDefault?: string;
+        /** Effective effort for the first native configuration of an admitted Direct binding. */
+        reasoningEffortAtAdmission?: string;
       }> | Readonly<{ kind: 'connected_account';
         purpose: Readonly<{ consumer: Readonly<{ pluginId: string; localId: string }>; purpose: string }>;
         account: Readonly<{ service: Readonly<{ pluginId: string; localId: string }>; accountId: string }>;

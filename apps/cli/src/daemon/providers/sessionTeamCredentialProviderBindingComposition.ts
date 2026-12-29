@@ -165,8 +165,9 @@ export async function openDaemonSessionTeamCredentialProviderBinding(input: Bind
         binding: { v: 1, slot: { kind: 'provider_model' }, resourceId: input.resourceId,
           expectedResourceRevision: input.expectedResourceRevision,
           deliveryMode: input.deliveryMode, teamId: input.teamId,
-          ...(input.application ? { providerModelSelection: { agentTargetKey: input.agentTargetKey,
-            modelId: input.modelId, application: input.application, executionMachineId: dependencies.machineId } } : {}),
+          ...(input.acceptedDirectSelection ? { providerModelSelection: input.acceptedDirectSelection }
+            : input.application ? { providerModelSelection: { agentTargetKey: input.agentTargetKey, modelId: input.modelId,
+              application: input.application, executionMachineId: dependencies.machineId } } : {}),
           ...(input.nativeDelivery ? { nativeDelivery: input.nativeDelivery } : {}) },
         lease, materializationBaseDir: join(dependencies.happyHomeDir, 'providers', 'materialized'),
         signal: input.signal,

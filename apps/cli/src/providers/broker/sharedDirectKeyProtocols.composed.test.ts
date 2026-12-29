@@ -1,4 +1,5 @@
 import { plainShareAdmission } from './teamCredentialShareAdmission.testkit';
+import { createServer } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,7 +9,12 @@ import {
   ProviderSettingsV1Schema, formatSharedSavedSecretRefV1, sealSavedSecretResourceStoredContentV1, splitProviderSettingsV1,
   type ProviderContributionV1,
 } from '@happier-dev/protocol';
-import { TeamCredentialDirectMaterialPayloadV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import { applyNativeAgentConfigurationUpdate, projectNativeAgentProviderBindingConfiguration } from '@happier-dev/agent-session-host/nativeSessionConfiguration';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID, readProviderReasoningEffortOption } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import { sessionModelSelectionV2TeamBindingIntent } from '@happier-dev/protocol/providers/selection/v2';
+import { readRestrictedSpawnTeamSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { readTeamDirectModelReasoningV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { computeTeamCredentialSourceMemberKeyV1, TeamCredentialDirectMaterialPayloadV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
@@ -16,7 +22,10 @@ import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/
 import { resolveProviderConnectionForMachine, type ProviderContributionRegistryView } from '@/providers/registry';
 import { createProviderProbeHttpClient } from '@/providers/probe/client';
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
+import { projectDirectProviderConnectionSourceCatalog } from '@/providers/modelManagement/directProviderConnectionSourceCatalog';
+import { createProviderOperationLifetime } from '@/providers/operationLifetime';
 import { createRuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
+import { normalizeSessionTeamCredentialLaunch } from '@/session/services/sessionTeamCredentialLaunch';
 import { readSessionTeamCredentialApplications } from '@/session/services/sessionTeamCredentialProviderCatalog';
 import { projectTeamCredentialProviderModels } from '../../../../server/sources/app/teams/credentials/providerModelProjection';
 import { OPENAI_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/openai-models/src/provider/contribution';
@@ -29,6 +38,11 @@ import { PLUGIN_MANIFEST as CLAUDE_MANIFEST } from '../../../../../packages/plug
 import { CLAUDE_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../packages/plugins/claude/src/agent/providerBinding/adapter';
 import { PLUGIN_MANIFEST as GROK_MANIFEST } from '../../../../../packages/plugins/grok/src/manifest';
 import { GROK_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../packages/plugins/grok/src/agent/providerBinding';
+import { PLUGIN_MANIFEST as OPENCODE_MANIFEST } from '../../../../../packages/plugins/opencode/src/manifest';
+import { OPENCODE_CONFIG_CONTENT_ENV_KEY, OPENCODE_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../packages/plugins/opencode/src/agent/providerBinding/adapter';
+import { asRecord } from '../../../../../packages/plugins/opencode/src/agent/runtime/server/openCodeParsing';
+import { readOpenCodeProviderConfigPart } from '../../../../../packages/plugins/opencode/src/agent/providerBinding/runtime';
+import { normalizeOpenCodePromptConfigUpdate, projectOpenCodeSessionConfiguration } from '../../../../../packages/plugins/opencode/src/agent/runtime/server/promptConfig';
 import { GROK_CONNECTED_ACCOUNT_LAUNCH } from '../../../../../packages/plugins/grok/src/agent/connectedAccount';
 import { resolveProviderConnectionDirectSourceSnapshot } from './providerConnectionSource';
 import { createProviderConnectionTeamCredentialSourceSnapshot } from './teamCredentialSourceSnapshot';
@@ -40,6 +54,7 @@ const agents = {
   codex: { manifest: CODEX_MANIFEST, adapter: CODEX_PROVIDER_BINDING_ADAPTER_V1, targetKey: 'agent:happier.agent.codex/codex' },
   claude: { manifest: CLAUDE_MANIFEST, adapter: CLAUDE_PROVIDER_BINDING_ADAPTER_V1, targetKey: 'agent:happier.agent.claude/claude' },
   grok: { manifest: GROK_MANIFEST, adapter: GROK_PROVIDER_BINDING_ADAPTER_V1, targetKey: 'agent:happier.agent.grok/grok' },
+  opencode: { manifest: OPENCODE_MANIFEST, adapter: OPENCODE_PROVIDER_BINDING_ADAPTER_V1, targetKey: 'agent:happier.agent.opencode/opencode' },
 } as const;
 const providers = { openai: OPENAI_PROVIDER_CONTRIBUTION, openrouter: OPENROUTER_PROVIDER_CONTRIBUTION };
 
@@ -123,7 +138,82 @@ async function shareConnection(providerId: keyof typeof providers, contribution:
     binding: { v: 1, slot: { kind: 'provider_model' }, resourceId: 'resource', expectedResourceRevision: 1, deliveryMode: 'direct' },
     lease, materializationBaseDir: directory, signal: new AbortController().signal,
     readCatalog: async () => rows, openTeamDirect: async () => ({ ok: true, payload }) });
-  return { offer, publish, start };
+  const startLent = async () => {
+    const payload = publish();
+    const agentId = 'opencode';
+    const agentTargetKey = agents[agentId].targetKey;
+    const application = readSessionTeamCredentialApplications({ lease, agentId, agentTargetKey })
+      .find(candidate => 'implementationIdentity' in candidate && candidate.implementationIdentity.pluginId === pluginId)!;
+    const modelId = 'fixture/probed-reasoning';
+    const sourceMemberKey = computeTeamCredentialSourceMemberKeyV1(payload.sourceMember);
+    const response = await projectDirectProviderConnectionSourceCatalog({
+      request: { machineId: 'member-machine', agentTargetKey, providerConnection: { connectionId,
+        expectedConnectionSecurityFingerprint: connectionSecurityFingerprint }, application,
+        directCatalog: { teamId: payload.teamId, resourceId: payload.resourceId,
+          expectedResourceRevision: payload.resourceRevision, sourceMemberKey, sourceVersion: payload.sourceVersion } },
+      open: async () => ({ ok: true, payload }),
+      registry,
+      lifetime: createProviderOperationLifetime({}),
+      resolveParsers: async () => ({ parsersByFormat: OPENROUTER_CATALOG_PARSERS }),
+      client: createProviderProbeHttpClient({ resolveAddresses: async () => ['1.1.1.1'], transport: async () => ({
+        status: 200, headers: {}, body: Buffer.from(JSON.stringify({ data: [
+          { id: modelId, name: 'Binary reasoning', supported_parameters: ['reasoning'],
+            reasoning: { mandatory: false, default_enabled: false } },
+        ] })),
+      }) }),
+    });
+    const row = projectTeamCredentialProviderModels({ resourceId: payload.resourceId, teamId: payload.teamId,
+      resourceRevision: payload.resourceRevision, agentTargetKey, application, source, allowedModelIds: null,
+      deliveryMode: 'direct', reasoningEffort: { allowedValues: ['on'], defaultValue: 'on' }, response,
+      directMaterialReferences: [{ sourceMemberKey, sourceVersion: payload.sourceVersion }],
+    }).models.find(row => row.descriptor.id === modelId)!;
+    const effort = readProviderReasoningEffortOption(row.descriptor);
+    expect(effort?.options?.map(option => option.value)).toEqual(['on']);
+    const { kind: _kind, ...ref } = row.selection;
+    const modelSelection = { v: 2 as const, updatedAt: 1, ref: { source: 'team_resource' as const, ...ref } };
+    const intent = sessionModelSelectionV2TeamBindingIntent(modelSelection);
+    if (intent.resourceId === null || !intent.providerModelSelection) throw new Error('Expected the model pick');
+    const reasoning = readTeamDirectModelReasoningV1(row.descriptor);
+    const { options } = await normalizeSessionTeamCredentialLaunch({
+      options: { directory, modelSelection,
+        teamCredentialBindings: [{ ...intent, providerModelSelection: { ...intent.providerModelSelection, reasoning } }] },
+      agentId, agentTargetKey, usesSessionGrants: true, contributions: lease.registry.contributes,
+      applications: readSessionTeamCredentialApplications({ lease, agentId, agentTargetKey }),
+      readCatalog: async () => { throw new Error('The lent start must not read the catalog again'); },
+    });
+    const [selected] = readRestrictedSpawnTeamSelectionV1({ connectedServices: undefined, modelSelection: options.modelSelection,
+      teamCredentialBindings: options.teamCredentialBindings }) ?? [];
+    if (!selected) throw new Error('Expected the restricted start to carry the model pick');
+    const binding = selected.pick;
+    return openSessionTeamCredentialProviderBinding({
+      sessionId: 'session', machineId: 'member-machine', agentId, agentTargetKey, modelId, binding,
+      lease, materializationBaseDir: directory, signal: new AbortController().signal, lentDirectMaterial: payload,
+      readCatalog: async () => { throw new Error('The lent start must not read the catalog again'); },
+    });
+  };
+  const startAdmitted = (modelId: string, allowedProtocols: ('openai-chat' | 'openai-responses')[], vendorUrl: string,
+    agentId: 'codex' | 'opencode' = 'opencode') => {
+    const payload = publish();
+    if (payload.material.kind !== 'provider_api_key') throw new Error('Expected the same-key Provider share');
+    const { runtimeBinding } = payload.material;
+    expect(runtimeBinding.endpoints.map(endpoint => endpoint.protocol)).toEqual(expect.arrayContaining(['openai-chat', 'openai-responses']));
+    const lentDirectMaterial = { ...payload, material: { ...payload.material, runtimeBinding: {
+      ...runtimeBinding, endpoints: runtimeBinding.endpoints.map(endpoint => ({ ...endpoint, normalizedUrl: vendorUrl })),
+    } } };
+    const agentTargetKey = agents[agentId].targetKey;
+    // The Home transaction checks this accepted record without a named application.
+    const providerModelSelection = { agentTargetKey, modelId, directAdmission: {
+      allowedProtocols, ...(agentId === 'opencode' ? { reasoningEffort: { allowedValues: ['off', 'on'], value: 'on' } } : {}),
+    } };
+    return openSessionTeamCredentialProviderBinding({
+      sessionId: 'session', machineId: 'member-machine', agentId, agentTargetKey, modelId,
+      binding: { v: 1, slot: { kind: 'provider_model' }, resourceId: 'resource', teamId: 'team',
+        expectedResourceRevision: 1, deliveryMode: 'direct', providerModelSelection },
+      lease, materializationBaseDir: directory, signal: new AbortController().signal, lentDirectMaterial,
+      readCatalog: async () => { throw new Error('The lender is offline'); },
+    });
+  };
+  return { offer, publish, start, startLent, startAdmitted };
 }
 
 it.each([
@@ -142,6 +232,15 @@ it.each([
   await opened?.cleanup();
 });
 
+it('opens Responses for Codex when the admitted share lists Chat first', async () => {
+  const share = await shareConnection('openai');
+  const opened = await share.startAdmitted('gpt-5.1', ['openai-chat', 'openai-responses'], 'https://api.openai.com/v1', 'codex');
+  onTestFinished(() => opened.cleanup());
+  expect(opened.providerBinding.upstream.protocol).toBe('openai-responses');
+  await expect(share.startAdmitted('gpt-5.1', ['openai-chat'], 'https://api.openai.com/v1', 'codex'))
+    .rejects.toMatchObject({ code: 'provider_incompatible_with_agent' });
+});
+
 it('keeps an address that needs a second key with its owner', async () => {
   const [transport] = OPENAI_PROVIDER_CONTRIBUTION.credential.transports;
   const complete = await shareConnection('openai');
@@ -156,5 +255,76 @@ it('keeps an address that needs a second key with its owner', async () => {
   expect(material.runtimeBinding.endpoints.map(endpoint => endpoint.protocol)).toEqual(['openai-responses']);
   expect((await partial.offer('grok', 'direct')).map(row => row.application.protocol)).toEqual(['openai-responses']);
   // A choice for an address the member did not receive never falls back to a shared one.
-  await expect(partial.start('grok', await complete.offer('grok', 'direct'))).rejects.toThrow('team_credential_provider_selection_changed');
+  await expect(partial.start('grok', await complete.offer('grok', 'direct'))).rejects.toMatchObject({ code: 'provider_incompatible_with_agent' });
+});
+
+it('starts a lent OpenRouter model with the reasoning choice admitted by its Team catalog', async () => {
+  const opened = await (await shareConnection('openrouter')).startLent();
+  try {
+    expect(opened?.providerBinding.model.thinkingControl).toBe('reasoning-enabled');
+    const effort = opened && readProviderReasoningEffortOption(opened.providerBinding.model);
+    expect(effort?.currentValue).toBe('on');
+    expect(effort?.options?.map(option => option.value)).toEqual(['on']);
+    const nativeConfig = opened?.environmentOverlay.find(entry => entry.name === OPENCODE_CONFIG_CONTENT_ENV_KEY)?.value;
+    if (!nativeConfig) throw new Error('Expected the OpenCode launch configuration');
+    const config = JSON.parse(nativeConfig);
+    expect(opened?.providerBinding.upstream.protocol).toBe('openai-responses');
+    expect(Object.values(config.provider)).toEqual([expect.objectContaining({
+      models: { 'fixture/probed-reasoning': expect.objectContaining({
+        variants: { on: { extraBody: { reasoning: { enabled: true } } } },
+      }) },
+    })]);
+  } finally {
+    await opened?.cleanup();
+  }
+});
+
+it.each([
+  { name: 'omitted effort', protocol: 'openai-responses', model: 'fixture/probed-reasoning', running: false },
+  { name: 'excluded same-key protocol', protocol: 'openai-chat', model: 'fixture/probed-reasoning', running: false },
+  { name: 'running model change', protocol: 'openai-responses', model: 'fixture/replacement', running: true },
+] as const)('uses the admitted route and effort on the first vendor request for $name', async ({ protocol, model, running }) => {
+  const requests: unknown[] = [];
+  const server = createServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    requests.push({ path: request.url, authorization: request.headers.authorization,
+      body: JSON.parse(Buffer.concat(chunks).toString()) });
+    response.end('{}');
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  onTestFinished(() => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Missing vendor address');
+  const share = await shareConnection('openrouter');
+  const opened = await share.startAdmitted(model, [protocol], `http://127.0.0.1:${address.port}/v1`);
+  if (!opened) throw new Error('Expected a materialized Direct binding');
+  onTestFinished(() => opened.cleanup());
+  const unset = { value: null, updatedAtMs: 1 };
+  const initial = { model: { ...unset, value: 'fixture/previous-model' }, mode: unset, permissionIntent: unset,
+    options: running ? { [PROVIDER_REASONING_EFFORT_OPTION_ID]: { value: 'off', updatedAtMs: 1 } } : {} };
+  const configuration = running
+    ? applyNativeAgentConfigurationUpdate(initial, { modelId: model, providerBinding: opened.providerBinding }).request
+    : projectNativeAgentProviderBindingConfiguration(initial, opened.providerBinding);
+  const env = Object.fromEntries(opened.environmentOverlay.flatMap(entry => entry.value === undefined ? [] : [[entry.name, entry.value]]));
+  const config = readOpenCodeProviderConfigPart(opened.providerBinding, env, configuration.options);
+  const prompt = normalizeOpenCodePromptConfigUpdate(projectOpenCodeSessionConfiguration(configuration, running).updates[0]!);
+  // OpenCode's external process boundary consumes the real adapter config and prompt variant.
+  const [providerId, ...modelParts] = String(config?.model).split('/');
+  const modelId = modelParts.join('/');
+  const provider = asRecord(asRecord(config?.provider)?.[providerId]);
+  const nativeModel = asRecord(asRecord(provider?.models)?.[modelId]);
+  const variant = prompt.variant ? asRecord(asRecord(nativeModel?.variants)?.[prompt.variant]) : undefined;
+  const chat = provider?.npm === '@ai-sdk/openai-compatible';
+  const options = asRecord(provider?.options);
+  const baseURL = options?.baseURL;
+  const keyName = /^\{env:(.+)\}$/.exec(String(options?.apiKey))?.[1];
+  if (typeof baseURL !== 'string' || !keyName) throw new Error('Expected the native upstream and credential reference');
+  const response = await fetch(baseURL + (chat ? '/chat/completions' : '/responses'), {
+    method: 'POST', headers: { authorization: `Bearer ${env[keyName]}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ model: modelId, ...(chat ? variant : asRecord(variant?.extraBody)) }),
+  });
+  expect(response.ok).toBe(true);
+  expect(requests).toEqual([{ path: protocol === 'openai-chat' ? '/v1/chat/completions' : '/v1/responses',
+    authorization: 'Bearer shared-team-key', body: { model, reasoning: { enabled: true } } }]);
 });

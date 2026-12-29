@@ -4087,6 +4087,13 @@ custodian. The execution Machine qualifies the chosen endpoint against its Agent
 adapter and opens that entry of the Direct material. An incompatible application reaches
 Session launch as `provider_incompatible_with_agent`.
 
+At Session start and on a model change, Home accepts the selected Direct
+application when one is named. Otherwise the execution Machine matches the
+sealed endpoints to the Agent within the protocols the share allows. When the
+share limits reasoning effort, Home admits the requested value or the share's
+default if the member leaves it unset. The first request uses that effort and
+the sealed key without contacting the lender or probing the model again.
+
 After Direct delivery, the running Session uses its execution Machine's accepted
 source context and existing in-session model publication path. An Agent's model
 observation replaces the prior declared list in the Session picker, including a

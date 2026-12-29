@@ -183,14 +183,22 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
     input.onRefusal?.('grants.connected_account_missing');
     return { connectedAccountMissing: true };
   };
-  // The Agent may ask for a Team model only once the Home has the member's pick. What was picked is the start's, never the Home's later answer.
+  // An exact model pick consumes Home's accepted Direct application and effort.
   const readRecordedModel = async (grants: RestrictedDaemonSessionGrants, readSignal?: AbortSignal): Promise<RestrictedDaemonSessionGrants | null> => {
     if (!grants.teamModel) return grants;
     const { binding: picked } = grants.teamModel;
     const recorded = await input.readRecordedTeamModel?.(sessionId, readSignal);
-    return recorded?.slot.kind === 'provider_model' && recorded.resourceId === picked.resourceId && recorded.deliveryMode === picked.deliveryMode
-      && recorded.teamId === picked.teamId
-      ? { ...grants, teamModel: { ...grants.teamModel, binding: { ...picked, expectedResourceRevision: recorded.expectedResourceRevision } } } : null;
+    if (recorded?.slot.kind !== 'provider_model' || recorded.resourceId !== picked.resourceId
+      || recorded.deliveryMode !== picked.deliveryMode || recorded.teamId !== picked.teamId) return null;
+    const { providerModelSelection, ...binding } = picked;
+    const admitted = recorded.providerModelSelection;
+    if (picked.deliveryMode === 'direct' && providerModelSelection && admitted && (admitted.agentTargetKey !== providerModelSelection.agentTargetKey
+      || admitted.modelId !== providerModelSelection.modelId)) return null;
+    const selection = picked.deliveryMode === 'direct' && admitted ? admitted : providerModelSelection && {
+      agentTargetKey: providerModelSelection.agentTargetKey, modelId: providerModelSelection.modelId,
+    };
+    return { ...grants, teamModel: { ...grants.teamModel, binding: { ...binding,
+      expectedResourceRevision: recorded.expectedResourceRevision, ...(selection ? { providerModelSelection: selection } : {}) } } };
   };
   const signIn = { scope: { v: 1 as const, homeId, machineId, installationId }, token, serverId: authority.projection.serverId };
   const confirmed = await readConfirmedRestrictedMachineInstallation(signIn)

@@ -285,6 +285,29 @@ describe('Session Team launch composition', () => {
     } finally { http.mockRestore(); }
   });
 
+  it('carries the picked Direct effort and observed option through an ordinary fresh launch', async () => {
+    const offered = resource.providerModels[0]!;
+    const direct = { ...offered, selection: { ...offered.selection, deliveryMode: 'direct' as const },
+      direct: { sourceMemberKey: 'source-member', sourceVersion: offered.sourceRevision } };
+    const reasoning = { thinkingControl: 'reasoning-enabled' as const,
+      option: { id: 'reasoning_effort', name: 'Thinking', type: 'select', currentValue: 'on',
+        options: [{ value: 'off', name: 'Off' }, { value: 'on', name: 'On' }] } };
+    const model = { agentTargetKey: target, modelId: direct.selection.modelId };
+    const ref = { source: 'team_resource' as const, ...model, teamId: resource.teamId, resourceId: resource.id,
+      expectedResourceRevision: resource.resourceRevision, deliveryMode: 'direct' as const };
+    const intent = { v: 1 as const, slot: { kind: 'provider_model' as const }, teamId: ref.teamId,
+      resourceId: ref.resourceId, expectedResourceRevision: ref.expectedResourceRevision, deliveryMode: ref.deliveryMode,
+      providerModelSelection: { ...model, reasoning, requestedReasoningEffort: 'off' } };
+    const result = await normalizeSessionTeamCredentialLaunch({
+      options: { directory: options.directory, modelSelection: { v: 2, updatedAt: 1, ref }, teamCredentialBindings: [intent] },
+      agentId: 'codex', agentTargetKey: target, executionMachineId: 'worker', contributions: readCurrentContributionRegistry(),
+      applications, readCatalog: async () => [{ ...resource, mayReceiveDirect: true, providerModels: [direct] }],
+    });
+    expect(result.options.teamCredentialBindings?.[0]).toMatchObject({ providerModelSelection: {
+      ...model, application: direct.application, executionMachineId: 'worker', reasoning, requestedReasoningEffort: 'off',
+    } });
+  });
+
   it('chooses the custodian ordered usable Provider delivery for a fresh implicit model source', async () => {
     const brokered = resource.providerModels[0]!;
     const direct = { ...brokered, selection: { ...brokered.selection, deliveryMode: 'direct' as const },

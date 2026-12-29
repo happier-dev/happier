@@ -949,14 +949,19 @@ const DaemonProviderReasoningEffortSupportV1Schema = lazyZodSchema(() => z.union
   })),
 ]));
 
+const teamCredentialProtocolByRequestKind = {
+  openai_responses: 'openai-responses',
+  openai_chat_completions: 'openai-chat',
+  anthropic_messages: 'anthropic',
+} as const;
+
 export function readTeamCredentialRequestProtocolKindForApplicationV1(protocol: string) {
-  return protocol === 'openai-responses'
-    ? 'openai_responses'
-    : protocol === 'openai-chat'
-      ? 'openai_chat_completions'
-      : protocol === 'anthropic'
-        ? 'anthropic_messages'
-        : null;
+  return (Object.keys(teamCredentialProtocolByRequestKind) as Array<keyof typeof teamCredentialProtocolByRequestKind>)
+    .find(kind => teamCredentialProtocolByRequestKind[kind] === protocol) ?? null;
+}
+
+export function readTeamCredentialApplicationProtocolForRequestKindV1(kind: keyof typeof teamCredentialProtocolByRequestKind) {
+  return teamCredentialProtocolByRequestKind[kind];
 }
 
 export const DaemonProviderTeamCredentialRequestPolicySupportV1Schema = lazyZodSchema(() => z.strictObject({

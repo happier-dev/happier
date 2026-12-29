@@ -33,8 +33,10 @@ import { readProviderLaunchCredentialRedactionValues } from '@/providers/spawn/r
 import { resolveProviderCredentialPlaintextAsync } from '@/providers/spawn/credentials';
 import { IrohNativeOperationError, MACHINE_HTTP_LOCAL_CAPABILITY_HEADER } from '@happier-dev/iroh-native/node';
 import { readMachinesUnreachableCode } from '@/daemon/peer/iroh/machineCarrier';
-import { ProviderModelDescriptorV1Schema } from '@happier-dev/protocol/models/descriptor';
-import { readProviderReasoningEffortOption } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import { ProviderModelDescriptorV1Schema, type ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
+import { formatReasoningEffortTierLabel, isProviderThinkingSwitchValue, PROVIDER_REASONING_EFFORT_OPTION_ID, readProviderReasoningEffortOption } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import type { SessionTeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { PROVIDER_REQUEST_ROUTING_FORMATS_V1 } from '@happier-dev/protocol/providers/requestRoutingV1';
 import { mergeProviderCatalogV1 } from '@happier-dev/protocol/providers/catalog/merge';
 import {
   encodeProviderBrokerModelIdHeaders,
@@ -593,6 +595,9 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
     }
     return await materializeSessionTeamCredentialNativeBinding({ ...input, consumer, row, binding: input.binding, opened });
   }
+  const selection = input.binding.providerModelSelection;
+  const allowedProtocols = selection?.directAdmission?.allowedProtocols;
+  const admittedEffort = selection?.directAdmission?.reasoningEffort;
   if (input.binding.deliveryMode === 'direct' && input.lentDirectMaterial) {
     const { material, sourceMember, sourceVersion } = input.lentDirectMaterial;
     if (material.kind !== 'provider_api_key') throw new Error('team_credential_direct_material_invalid');
@@ -601,7 +606,8 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
     const applications = readSessionTeamCredentialApplications(input);
     const exact = input.binding.providerModelSelection?.application;
     const match = applications.map(query => {
-      if (exact && !matchesTeamCredentialProviderApplicationV1(query, exact)) return null;
+      if ((allowedProtocols && !allowedProtocols.includes(query.protocol))
+        || (exact && !matchesTeamCredentialProviderApplicationV1(query, exact))) return null;
       const endpoint = findTeamDirectProviderEndpoint(material.runtimeBinding, exact ?? query);
       return endpoint ? { endpoint, application: { ...query, endpointTemplateId: endpoint.endpointTemplateId } } : null;
     }).find(match => match !== null);
@@ -613,11 +619,14 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
       manualModels: material.runtimeBinding.custom?.manualModels ?? [],
       probeState: { snapshot: null, staleProbeModels: [] },
     }).rows.find(row => row.descriptor.id === input.modelId)?.descriptor;
+    const usesOpenRouterReasoning = source.facts.endpointTemplates.some(endpoint =>
+      endpoint.requestRouting?.format === PROVIDER_REQUEST_ROUTING_FORMATS_V1.openRouter);
     const descriptor = await assertTeamCredentialModelAdmission({
       lease: input.lease, agentId: input.agentId, signal: input.signal,
       model: {
         application: match.application,
-        descriptor: ProviderModelDescriptorV1Schema.parse(knownModel ?? { id: input.modelId, name: input.modelId }),
+        descriptor: projectDirectTeamCredentialModel(knownModel ?? { id: input.modelId, name: input.modelId },
+          selection, usesOpenRouterReasoning),
         sourceFacts: { endpoint: { id: template.id, protocol: template.protocol, capabilities: template.capabilities,
           modelIdPattern: template.modelIdPattern }, credential: source.facts.credential,
           compatibilityOverrides: source.facts.compatibilityOverrides },
@@ -629,12 +638,15 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
       ...input, materializationScopeId, resourceId: input.binding.resourceId,
       resourceRevision: input.lentDirectMaterial.resourceRevision,
       descriptor, sourceRevision: sourceVersion, sharedEndpoint: match.endpoint, credentialValue: material.value,
+      ...(admittedEffort ? { reasoningEffortAtAdmission: admittedEffort.value } : {}),
     });
   }
   const application = input.binding.deliveryMode === 'direct' ? input.binding.providerModelSelection?.application : undefined;
   const rows = await input.readCatalog(input.signal, application);
   const row = rows.find((candidate) => (
-    candidate.selection.resourceId === input.binding.resourceId
+    (!allowedProtocols || allowedProtocols.includes(candidate.application.protocol))
+    && (!application || matchesTeamCredentialProviderApplicationV1(application, candidate.application))
+    && candidate.selection.resourceId === input.binding.resourceId
     && candidate.selection.deliveryMode === input.binding.deliveryMode
     && candidate.selection.agentTargetKey === input.agentTargetKey
     && candidate.selection.modelId === input.modelId
@@ -646,7 +658,7 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
       throw new Error('team_credential_direct_material_not_current');
     }
     const descriptor = await assertTeamCredentialModelAdmission({ lease: input.lease, agentId: input.agentId,
-      model: { ...row, deliveryMode: 'direct' }, signal: input.signal });
+      model: { ...row, descriptor: projectDirectTeamCredentialModel(row.descriptor, selection), deliveryMode: 'direct' }, signal: input.signal });
     if (!input.openTeamDirect) throw new Error('team_credential_direct_material_unavailable');
     const direct = row.direct;
     let openedDirectPayload: unknown;
@@ -682,6 +694,7 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
       ...input, materializationScopeId, resourceId: row.selection.resourceId,
       resourceRevision: row.selection.expectedResourceRevision,
       descriptor, sourceRevision: row.sourceRevision, sharedEndpoint, credentialValue: resolved.credential.value,
+      ...(admittedEffort ? { reasoningEffortAtAdmission: admittedEffort.value } : {}),
     });
   }
 
@@ -714,6 +727,35 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
   });
 }
 
+/** Translate Home's decision to native model options, without selecting another effort. */
+function projectDirectTeamCredentialModel(
+  model: ProviderModelDescriptorV1,
+  selection: SessionTeamCredentialProviderModelSelectionV1 | undefined,
+  usesOpenRouterReasoning = false,
+) {
+  const reasoning = selection?.reasoning;
+  const admitted = selection?.directAdmission?.reasoningEffort;
+  if (!admitted && reasoning === undefined) return ProviderModelDescriptorV1Schema.parse(model);
+  const declared = readProviderReasoningEffortOption(model) ?? reasoning?.option;
+  const option = admitted ? {
+    id: PROVIDER_REASONING_EFFORT_OPTION_ID, name: declared?.name ?? 'Thinking', type: 'select',
+    currentValue: admitted.value,
+    options: admitted.allowedValues.map(value => declared?.options?.find(choice => choice.value === value)
+      ?? { value, name: formatReasoningEffortTierLabel(value) }),
+  } : reasoning?.option;
+  const thinkingControl = admitted && isProviderThinkingSwitchValue(admitted.value)
+    ? usesOpenRouterReasoning ? 'reasoning-enabled' : model.thinkingControl
+    : reasoning?.thinkingControl ?? model.thinkingControl;
+  return ProviderModelDescriptorV1Schema.parse({
+    ...model, thinkingControl,
+    capabilities: { ...model.capabilities, reasoningControls: option ? 'supported' : 'unsupported' },
+    modelOptions: [
+      ...model.modelOptions?.filter(option => option.id !== PROVIDER_REASONING_EFFORT_OPTION_ID) ?? [],
+      ...(option ? [option] : []),
+    ],
+  });
+}
+
 function directEndpointUnavailable() {
   return new SessionTeamCredentialLaunchUnavailableError('provider_incompatible_with_agent', 'agent_requirements', undefined,
     'The shared provider has no endpoint this agent can use.');
@@ -732,7 +774,12 @@ async function materializeDirectTeamCredentialBinding(input: Readonly<{
   sourceRevision: string;
   sharedEndpoint: TeamDirectProviderRuntimeBinding['endpoints'][number];
   credentialValue: string;
+  reasoningEffortAtAdmission?: string;
 }>): Promise<SessionTeamCredentialProviderBinding> {
+  if (input.reasoningEffortAtAdmission !== undefined
+    && readProviderReasoningEffortOption(input.descriptor)?.currentValue !== input.reasoningEffortAtAdmission) {
+    throw new SessionTeamCredentialLaunchUnavailableError('provider_incompatible_with_agent', 'agent_requirements');
+  }
   const { credentialTransport, ...endpoint } = input.sharedEndpoint;
 
   input.signal.throwIfAborted();
@@ -776,6 +823,7 @@ async function materializeDirectTeamCredentialBinding(input: Readonly<{
         kind: 'team_resource',
         resourceId: input.resourceId,
         resourceRevision: input.resourceRevision,
+        ...(input.reasoningEffortAtAdmission !== undefined ? { reasoningEffortAtAdmission: input.reasoningEffortAtAdmission } : {}),
       },
       model: input.descriptor,
       upstream: {

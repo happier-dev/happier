@@ -34,18 +34,23 @@ import type { RuntimeConfigUpdateOutcomeV1, RuntimeTurnConfigUpdate } from './ru
 export function projectNativeAgentProviderBindingConfiguration(
     configuration: AgentSessionConfigurationSnapshot,
     providerBinding: AgentSessionOpenRequest['providerBinding'],
+    appliesBindingAdmission = true,
 ): AgentSessionConfigurationSnapshot {
     // The host refuses unlisted tools when the Agent asks. Where no tool is listed, no mode may act without asking.
     const allowsNoTool = configuration.unlistedTools === 'deny' && !configuration.allowedTools?.length;
-    const effortDefault = providerBinding?.source?.kind === 'team_resource' ? providerBinding.source.reasoningEffortDefault : undefined;
-    const appliesDefault = effortDefault !== undefined && configuration.options[PROVIDER_REASONING_EFFORT_OPTION_ID]?.value == null
-        && providerBinding && readProviderReasoningEffortOption(providerBinding.model)?.options?.some(option => option.value === effortDefault);
+    const source = providerBinding?.source?.kind === 'team_resource' ? providerBinding.source : undefined;
+    const defaultEffort = source?.reasoningEffortAtAdmission ?? source?.reasoningEffortDefault;
+    const admittedEffort = appliesBindingAdmission ? source?.reasoningEffortAtAdmission : undefined;
+    const effort = admittedEffort ?? (defaultEffort !== undefined
+        && configuration.options[PROVIDER_REASONING_EFFORT_OPTION_ID]?.value == null
+        && providerBinding && readProviderReasoningEffortOption(providerBinding.model)?.options?.some(option => option.value === defaultEffort)
+        ? defaultEffort : undefined);
     return {
         ...configuration,
         ...(allowsNoTool ? { permissionIntent: { ...configuration.permissionIntent, value: 'read-only' as const } } : {}),
         ...(providerBinding ? { model: { ...configuration.model, value: providerBinding.model.id } } : {}),
-        ...(appliesDefault ? { options: { ...configuration.options,
-            [PROVIDER_REASONING_EFFORT_OPTION_ID]: { value: effortDefault, updatedAtMs: configuration.model.updatedAtMs },
+        ...(effort !== undefined ? { options: { ...configuration.options,
+            [PROVIDER_REASONING_EFFORT_OPTION_ID]: { value: effort, updatedAtMs: configuration.model.updatedAtMs },
         } } : {}),
     };
 }
@@ -75,8 +80,10 @@ export function applyNativeAgentConfigurationUpdate(
     const effort = current.options[PROVIDER_REASONING_EFFORT_OPTION_ID];
     // An effort chosen for the model before stays only where the next one offers it.
     const { [PROVIDER_REASONING_EFFORT_OPTION_ID]: _effort, ...otherOptions } = current.options;
-    const options = nextModel && nextModel.id !== currentProviderBinding?.model.id && effort
-        && !offersModelReasoningEffort(nextModel.modelOptions, effort.value) ? otherOptions : current.options;
+    const nextSource = update.providerBinding?.source;
+    const hasAdmittedEffort = nextSource?.kind === 'team_resource' && nextSource.reasoningEffortAtAdmission !== undefined;
+    const options = hasAdmittedEffort || (nextModel && nextModel.id !== currentProviderBinding?.model.id && effort
+        && !offersModelReasoningEffort(nextModel.modelOptions, effort.value)) ? otherOptions : current.options;
     const workspaceWrites = update.workspaceWrites ?? (getWorkspaceWrites ? getWorkspaceWrites() : current.workspaceWrites);
     const intent = AgentSessionConfigurationSnapshotV1Schema.parse({
         ...(current.allowedTools === undefined ? {} : { allowedTools: current.allowedTools }),
@@ -99,7 +106,7 @@ export function applyNativeAgentConfigurationUpdate(
             }
             : options,
     });
-    const applied = projectNativeAgentProviderBindingConfiguration(intent, update.providerBinding ?? currentProviderBinding);
+    const applied = projectNativeAgentProviderBindingConfiguration(intent, update.providerBinding ?? currentProviderBinding, Boolean(update.providerBinding));
     return {
         // The share's default is runtime configuration, never stored as member intent.
         snapshot: { ...applied, options: intent.options },

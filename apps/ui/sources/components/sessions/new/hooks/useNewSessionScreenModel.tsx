@@ -110,6 +110,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { Modal } from '@/modal';
 import { admitTeamCredentialSelection } from '@/components/sessions/teamCredentials/teamCredentialSelection';
 import {
+    findCurrentTeamCredentialProviderModel,
     resourceHasAvailableTeamCredentialProviderModel,
 } from '@/components/sessions/teamCredentials/teamCredentialProviderModelCurrentness';
 import { useUsableSavedSecrets } from '@/components/secrets/useSavedSecretCatalog';
@@ -195,6 +196,8 @@ import { readBackendTargetRefV2, type BackendTargetRefV2, type PersistedBackendT
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { createPersonalSessionModelSelection, isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId, sessionModelSelectionV2TeamBindingIntent } from '@happier-dev/protocol/providers/selection/v2';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import { readTeamDirectModelReasoningV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import type { WindowsRemoteSessionLaunchMode } from '@happier-dev/protocol/sessions/metadata/windowsRemoteSessionLaunchMode';
 import type {
     SessionTeamCredentialBindingIntentListV1,
@@ -2295,10 +2298,23 @@ export function useNewSessionScreenModel(input?: Readonly<{
         resources: teamCredentialCatalog.resources,
         resourceStatusByKey: teamCredentialCatalog.resourceStatusByKey,
     });
-    const teamCredentialProviderBinding = React.useMemo(() => modelSelectionForAuthoring?.v === 2
-        && modelSelectionForAuthoring.ref.source === 'team_resource'
-        ? sessionModelSelectionV2TeamBindingIntent(modelSelectionForAuthoring)
-        : undefined, [modelSelectionForAuthoring]);
+    const teamCredentialProviderBinding = React.useMemo(() => {
+        if (modelSelectionForAuthoring?.v !== 2 || modelSelectionForAuthoring.ref.source !== 'team_resource') return undefined;
+        const binding = sessionModelSelectionV2TeamBindingIntent(modelSelectionForAuthoring);
+        if (binding.resourceId === null || binding.deliveryMode !== 'direct' || !binding.providerModelSelection) return binding;
+        const ref = modelSelectionForAuthoring.ref;
+        const resource = teamCredentialCatalog.resources.find(resource => resource.teamId === ref.teamId && resource.id === ref.resourceId);
+        const row = resource && findCurrentTeamCredentialProviderModel(resource, { kind: 'team_credential_provider_model', ...ref });
+        const reasoning = row?.availability === 'available' && row.descriptor.thinkingControl
+            ? readTeamDirectModelReasoningV1(row.descriptor) ?? null
+            : undefined;
+        const requestedReasoningEffort = sessionConfigOptionOverrides?.overrides[PROVIDER_REASONING_EFFORT_OPTION_ID]?.value;
+        return { ...binding, providerModelSelection: { ...binding.providerModelSelection,
+            ...(row?.availability === 'available' && modelMachineId ? { application: row.application, executionMachineId: modelMachineId } : {}),
+            ...(reasoning !== undefined ? { reasoning } : {}),
+            ...(typeof requestedReasoningEffort === 'string' ? { requestedReasoningEffort } : {}),
+        } };
+    }, [modelSelectionForAuthoring, teamCredentialCatalog.resources, modelMachineId, sessionConfigOptionOverrides]);
     const setAcpSessionModeIdAndRemember = React.useCallback<React.Dispatch<React.SetStateAction<string | null>>>((next) => {
         const current = currentEngineSelectionRef.current.acpSessionModeId;
         const value = typeof next === 'function'

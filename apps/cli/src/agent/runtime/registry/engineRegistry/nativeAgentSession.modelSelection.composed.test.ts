@@ -25,11 +25,11 @@ const selection = { agentTargetKey: `backend:${agentId}`, providerConnectionId: 
 async function readOpenedConfiguration(metadata: Readonly<Record<string, unknown>>, launchSelection = false, providerBinding?: AgentSessionProviderBinding, delivery: 'factory' | 'late' | 'team' | 'attached-team' = 'factory', replaceTeamModel: boolean | 'revision' | 'clear' = false, modelObservation?: Readonly<{
     reported: AgentSessionModel;
     published: AgentSessionModel;
-}>) {
+}>, laterEffort?: string) {
     const contributions = createExternalContributionFixtures(agentId);
     const teamBinding: SessionTeamCredentialBindingIntentV1 = {
         v: 1, slot: { kind: 'provider_model' }, resourceId: 'shared-resource',
-        expectedResourceRevision: 3, deliveryMode: 'brokered', teamId: 'shared-team',
+        expectedResourceRevision: 3, deliveryMode: laterEffort ? 'direct' : 'brokered', teamId: 'shared-team',
     };
     // A Connected Account binding starts from the person's choice of that account; the launch handoff carries the same choice.
     const connectedAccountSelection = providerBinding?.source?.kind === 'connected_account' ? {
@@ -134,6 +134,19 @@ async function readOpenedConfiguration(metadata: Readonly<Record<string, unknown
     } as never);
     try {
         expect(opens).toHaveLength(1);
+        if (laterEffort && providerBinding?.source.kind === 'team_resource') {
+            const effortId = PROVIDER_REASONING_EFFORT_OPTION_ID;
+            expect(opens[0]!.configuration?.options[effortId]?.value).toBe(providerBinding.source.reasoningEffortAtAdmission);
+            await sessionClient.updateMetadata(metadata => applyAcpConfigOptionIntentSessionMetadata(metadata, {
+                v: 1, configId: effortId, value: laterEffort, updatedAt: 9,
+            }));
+            const updated = await created.operations.updateSessionRuntimeConfig?.({ configOption: { id: effortId, value: laterEffort } });
+            expect(updated?.status).toBe('applied');
+            expect(appliedEffort).toBe(laterEffort);
+            await created.operations.resetOrDisposeRuntime('runtime_recovery', { kind: 'create' });
+            expect(opens).toHaveLength(2);
+            return AgentSessionConfigurationSnapshotV1Schema.parse(opens[1]!.configuration);
+        }
         if (replaceTeamModel) {
             const nextModelId = 'muse-spark-1.3';
             const expectedResourceRevision = replaceTeamModel === 'revision' ? 4 : 3;
@@ -262,6 +275,19 @@ async function readOpenedConfiguration(metadata: Readonly<Record<string, unknown
 }
 
 describe('native model selection provenance', () => {
+    it('keeps the later Direct effort when the native runtime stops and reopens', async () => {
+        const effortId = PROVIDER_REASONING_EFFORT_OPTION_ID;
+        const binding: AgentSessionProviderBinding = {
+            source: { kind: 'team_resource', resourceId: 'shared-resource', resourceRevision: 3, reasoningEffortAtAdmission: 'off' },
+            upstream: { protocol: 'openai-responses', normalizedUrl: 'http://127.0.0.1:8741/v1', credential: 'apiKey' },
+            model: { id: selection.modelId, name: 'Selected model', capabilities: { reasoningControls: 'supported' }, modelOptions: [{
+                id: effortId, name: 'Thinking', type: 'select', currentValue: 'off',
+                options: [{ value: 'off', name: 'Off' }, { value: 'on', name: 'On' }],
+            }] }, materialization: { v: 1, kind: 'spawnEnv' },
+        };
+        const reopened = await readOpenedConfiguration({}, true, binding, 'team', false, undefined, 'on');
+        expect(reopened.options[effortId]?.value).toBe('on');
+    });
     it.each(['factory', 'late'] as const)('delivers the admitted managed Connected Account binding through %s before native open', async delivery => {
         const binding: AgentSessionProviderBinding = {
             source: { kind: 'connected_account', purpose: { consumer: { pluginId: 'acme.agent', localId: 'agent' }, purpose: 'inference' },

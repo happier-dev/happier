@@ -9,6 +9,7 @@ import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessi
 import { sealAdmittedMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { TeamCredentialDirectMaterialPayloadV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import type { SessionTeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { Agent, createServer, request as requestHttp } from 'node:http';
 import { join, resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
@@ -529,7 +530,8 @@ it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as con
     credentials: { token, encryption: null },
     additionalPluginIds: ['happier.provider.cliproxyapi'],
     openTeamCredentialProviderBinding: async input => {
-      opened.push({ lent: input.lentDirectMaterial, signIn: input.providerSettingsOperationContext, accountId: input.brokerAuthority?.accountId });
+      opened.push({ lent: input.lentDirectMaterial, signIn: input.providerSettingsOperationContext,
+        accountId: input.brokerAuthority?.accountId, acceptedDirectSelection: input.acceptedDirectSelection });
       if (deliveryMode === 'brokered') {
         const application = projectAgentProviderBrokerApplications({ registry: h.plugin.registry.contributes, agentTargetKey,
           acceptedProtocols: ['openai-responses'] }).find(candidate =>
@@ -617,7 +619,15 @@ it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as con
   };
   const signedByThisComputer = { bearer: 'Bearer ' + token, start: 'signed-start', signed: true };
   const get = vi.mocked(axios.get).getMockImplementation()!;
-  let recorded: typeof binding | null = binding;
+  const acceptedDirectSelection: SessionTeamCredentialProviderModelSelectionV1 | undefined = deliveryMode === 'direct' ? {
+    ...binding.providerModelSelection,
+    reasoning: { thinkingControl: 'reasoning-enabled',
+      option: { id: 'reasoning_effort', type: 'select', name: 'Reasoning', currentValue: 'on', options: [{ value: 'on', name: 'On' }] } },
+    directAdmission: { allowedProtocols: ['openai-responses'], reasoningEffort: { allowedValues: ['on'], value: 'on' } },
+  } : undefined;
+  let recorded: (Omit<typeof binding, 'providerModelSelection'> & {
+    providerModelSelection: SessionTeamCredentialProviderModelSelectionV1;
+  }) | null = acceptedDirectSelection ? { ...binding, providerModelSelection: acceptedDirectSelection } : binding;
   vi.mocked(axios.get).mockImplementation(async (url, options) => {
     if (!String(url).endsWith(`/v2/sessions/${h.sessionId}`)) return get(url, options);
     expect(signedAs(options?.headers)).toEqual(signedByThisComputer);
@@ -653,7 +663,7 @@ it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as con
   const open = (resourceId = 'resource', modelId = 'team-model') => h.dispatch({ kind: 'provider_broker.binding.open', requestId: `open-${resourceId}`,
     resourceId, expectedResourceRevision: 3, agentTargetKey, modelId });
   expect(await open()).toMatchObject({ ok: true, result: { kind: 'provider_broker.binding' } });
-  expect(opened).toEqual([{ lent, signIn: undefined, accountId: attribution.accountId }]);
+  expect(opened).toEqual([{ lent, signIn: undefined, accountId: attribution.accountId, acceptedDirectSelection }]);
   await expect(open('another-resource')).rejects.toMatchObject({ code: 'team_credential_provider_selection_not_current' });
   if (deliveryMode === 'brokered') {
     recorded = { ...binding, resourceId: 'replacement-resource' };

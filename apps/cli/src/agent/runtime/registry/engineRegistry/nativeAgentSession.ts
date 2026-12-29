@@ -20,6 +20,7 @@ import { resolveConfiguredNativeHomePath } from '@happier-dev/plugin-sdk/fs';
 import { CODEX_NATIVE_HOME } from '@happier-dev/protocol/agents/codex/native-home-policy';
 import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { readSessionModelSelectionProviderConnectionId, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { offersModelReasoningEffort, PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { omitAccountsReplacedByProvider, withoutAccountsReplacedByProvider } from './leftOutConnectedAccounts';
 import { projectNativeProviderReplacementEnvironment } from './nativeProviderReplacementEnvironment';
 import { createSessionHolderAdoptedTurnReader, hasSessionHolderAdoptToken } from '@/subprocess/supervision/sessionHolder';
@@ -3159,9 +3160,17 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             const nativeOpenFacts = machineAllowedPermissionIntents
                 ? Object.freeze({ machineAllowedPermissionIntents })
                 : null;
+            const openingExistingBinding = replacementReason === 'runtime_recovery'
+                || (!replacementReason && (openIntent.kind === 'resume' || sessionInput.resume.existingSessionId !== undefined));
+            const savedEffort = openInputs.configuration.options[PROVIDER_REASONING_EFFORT_OPTION_ID];
+            const keepsLaterEffort = openingExistingBinding && savedEffort !== undefined
+                && savedEffort.updatedAtMs > openInputs.configuration.model.updatedAtMs
+                && offersModelReasoningEffort(openInputs.providerBinding?.model.modelOptions, savedEffort.value);
             openInputs = Object.freeze({
                 ...openInputs,
-                configuration: projectNativeAgentProviderBindingConfiguration(projectToolListForAgent(openInputs.configuration), openInputs.providerBinding),
+                configuration: projectNativeAgentProviderBindingConfiguration(
+                    projectToolListForAgent(openInputs.configuration), openInputs.providerBinding, !keepsLaterEffort,
+                ),
             });
             const agentEnvironment = hostRuntimeParams.agentEnvironment;
             if (agentEnvironment) {

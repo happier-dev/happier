@@ -1383,6 +1383,7 @@ export async function startDaemonSessionControlRuntime(
         providerSettingsOperationContext?: SavedSecretOperationContextV1;
         /** The key another person's device opened for this Session, or null when this computer holds it no longer. Nothing else is read for it. */
         lentDirectMaterial?: import('@happier-dev/protocol/teams').TeamCredentialDirectMaterialPayloadV1 | null;
+        acceptedDirectSelection?: import('@happier-dev/protocol/teams/credentials/sessionBindingIntentV1').SessionTeamCredentialProviderModelSelectionV1;
         /** Reads the Team's offer for a Session whose person's sign-in isn't here. */
         homeDomainAction?: ActionExecutorDeps['homeDomainAction'];
         brokerAuthority?: ReturnType<typeof createScopedSessionTeamModelReads>['brokerAuthority'];
@@ -16031,7 +16032,8 @@ export async function startDaemonSessionControlRuntime(
                     return { teamId, deliveryMode: teamBinding.deliveryMode, expectedResourceRevision: teamBinding.expectedResourceRevision,
                       ...(application ? { application } : {}),
                       ...(teamBinding.deliveryMode === 'direct' ? { acceptedDirect: { ...teamBinding, teamId,
-                        providerModelSelection: { agentTargetKey: operation.agentTargetKey, modelId: operation.modelId } } } : {}),
+                        providerModelSelection: teamBinding.providerModelSelection
+                          ?? { agentTargetKey: operation.agentTargetKey, modelId: operation.modelId } } } : {}),
                       ...(teamBinding.nativeDelivery ? { nativeDelivery: teamBinding.nativeDelivery } : {}) };
                   })();
                   if (!binding) throw new SessionTeamCredentialLaunchUnavailableError();
@@ -16052,8 +16054,9 @@ export async function startDaemonSessionControlRuntime(
                     if (material) tracked.lentTeamModelMaterial = material;
                     const retained = tracked.lentTeamModelMaterial;
                     lentDirectMaterial = retained?.teamId === accepted.teamId && retained?.resourceId === accepted.resourceId
-                      ? retained : null;
+                      && retained.resourceRevision === accepted.expectedResourceRevision ? retained : null;
                   }
+                  const acceptedDirectSelection = binding.acceptedDirect?.providerModelSelection;
                   const placedBroker = binding.deliveryMode === 'brokered'
                     && operation.consumer?.kind !== 'execution_run' && sessionAgentRunsInManagedTarget(tracked);
                   const providerTarget = placedBroker ? tracked.sessionProviderTarget : undefined;
@@ -16070,6 +16073,7 @@ export async function startDaemonSessionControlRuntime(
                   agentTargetKey: operation.agentTargetKey,
                   modelId: operation.modelId,
                   ...(lentDirectMaterial !== undefined ? { lentDirectMaterial } : {}),
+                  ...(acceptedDirectSelection ? { acceptedDirectSelection } : {}),
                   ...(signedReads ? { homeDomainAction: signedReads.homeDomainAction, brokerAuthority: signedReads.brokerAuthority } : {}),
                   ...(providerTarget ? { exposeEndpoint: input => exposeManagedTargetProviderConsumer({ ...input, target: providerTarget }) } : {}),
                   ...(operation.consumer?.kind === 'execution_run' ? {} : (() => {

@@ -281,11 +281,18 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
     admitted: [{ v: 1, slot: { kind: 'provider_model' }, resourceId,
       teamId: row.selection.teamId, expectedResourceRevision: row.selection.expectedResourceRevision, deliveryMode }],
   });
-  if (fresh) teamCredentialBindings = teamCredentialBindings?.map(binding => binding.slot.kind === 'provider_model' && binding.resourceId !== null
-    ? { ...binding, providerModelSelection: { agentTargetKey: row.selection.agentTargetKey, modelId: row.selection.modelId,
+  if (fresh) teamCredentialBindings = teamCredentialBindings?.map(binding => {
+    if (binding.slot.kind !== 'provider_model' || binding.resourceId === null) return binding;
+    const authored = binding.providerModelSelection;
+    const sameDirectModel = binding.deliveryMode === 'direct' && authored?.agentTargetKey === row.selection.agentTargetKey
+      && authored.modelId === row.selection.modelId;
+    return { ...binding, providerModelSelection: { agentTargetKey: row.selection.agentTargetKey, modelId: row.selection.modelId,
+      ...(sameDirectModel && authored.reasoning !== undefined ? { reasoning: authored.reasoning } : {}),
+      ...(sameDirectModel && authored.requestedReasoningEffort !== undefined ? { requestedReasoningEffort: authored.requestedReasoningEffort } : {}),
       ...(input.executionMachineId ? { application: row.application, executionMachineId: input.executionMachineId } : {}),
       ...(row.nativeSource ? { nativeSource: { sourceRevision: row.sourceRevision, providerTicket: row.nativeSource.providerTicket } } : {}),
-    }, ...(row.selection.nativeDelivery ? { nativeDelivery: row.selection.nativeDelivery } : {}) } : binding);
+    }, ...(row.selection.nativeDelivery ? { nativeDelivery: row.selection.nativeDelivery } : {}) };
+  });
   const { kind: _kind, ...teamModelRef } = row.selection;
   return { options: { ...options, teamCredentialBindings,
     modelSelection: { v: 2, updatedAt: options.modelSelection?.updatedAt ?? Date.now(),

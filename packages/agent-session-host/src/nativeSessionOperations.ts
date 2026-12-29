@@ -441,9 +441,10 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             return projected;
         }
 
-        // A broker-issued default also identifies the reasoning effort policy.
+        // A Team-issued default or Direct admission also identifies the reasoning effort policy.
         // Unrestricted shares project only the admitted context window.
-        const limited = providerBinding.source.reasoningEffortDefault !== undefined;
+        const limited = providerBinding.source.reasoningEffortDefault !== undefined
+            || providerBinding.source.reasoningEffortAtAdmission !== undefined;
         const contextWindowTokens = model.contextWindowTokens;
         if (!limited && contextWindowTokens === undefined) return projected;
         const models = projected.models?.slice() ?? [];

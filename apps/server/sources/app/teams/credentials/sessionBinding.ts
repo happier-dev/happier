@@ -1,4 +1,4 @@
-import { SessionTeamCredentialBindingIntentsV1Schema, SessionTeamCredentialProviderModelSelectionV1Schema, encodeSessionTeamCredentialSlotKeyV1, type SessionTeamCredentialBindingIntentListV1, type SessionTeamCredentialSlotV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { SessionTeamCredentialBindingIntentsV1Schema, SessionTeamCredentialProviderModelSelectionV1Schema, encodeSessionTeamCredentialSlotKeyV1, readTeamDirectModelReasoningV1, type SessionTeamCredentialBindingIntentListV1, type SessionTeamCredentialSlotV1, type SessionTeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import {
@@ -19,10 +19,11 @@ import { StoredSessionTeamCredentialNativeSelectionV1Schema, readSessionTeamCred
 import type { ManagedControllerCurrentnessV1, ManagedCredentialInstallInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { admitTeamCredentialSourceModelRowsV1 } from '@happier-dev/protocol/rpc/providers';
 import { projectProviderBindingAuthorizationTicketReferenceV1 } from '@happier-dev/protocol/providers/grants/v1';
-import { readTeamCredentialSessionUseRequirementV1, TeamCredentialRequestPolicyV1Schema, type PlannedSessionTeamCredentialContextV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { readTeamCredentialSessionUseRequirementV1, TeamCredentialRequestPolicyV1Schema, type TeamCredentialRequestPolicyV1, type PlannedSessionTeamCredentialContextV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { ProjectSourcesReadInputV1 } from '@happier-dev/protocol/projects/sources/projectSourceRefV1';
 import { readProjectSourceCustodyInTx, resolveProjectSourceAccessInTx } from '@/app/projects/sources/projectSourceService';
-import { isTeamCredentialModelAllowed, projectTeamCredentialProviderModels } from './providerModelProjection';
+import { readTeamCredentialApplicationProtocolForRequestKindV1, readTeamCredentialRequestProtocolKindForApplicationV1 } from '@happier-dev/protocol/rpc/providers';
+import { isTeamCredentialModelAllowed, projectMemberReasoningEffort, projectTeamCredentialProviderModels } from './providerModelProjection';
 import { type SessionTeamCredentialBindingRejectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
 import { TEAM_CREDENTIAL_ROUTES_V1, type TeamCredentialRouteV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { readTeamConnectedAccountSessionGrantEnvelopeV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
@@ -305,6 +306,15 @@ export async function writeParsedSessionTeamCredentialBindingsInTx(
         string,
         Awaited<ReturnType<typeof validateAdmittedSessionTeamCredentialResourceInTx>>
     >();
+    const retainedDirect = replacement?.resourceId != null && replacement.deliveryMode === 'direct'
+        && !replacement.providerModelSelection?.application
+        ? await tx.sessionTeamCredentialBinding.findFirst({
+            where: { sessionId: input.sessionId, slotKind: persistedSlotKind(replacement.slot, 'direct'),
+                slotKey: Buffer.from(key(replacement.slot)), resourceId: replacement.resourceId,
+                resourceRevision: replacement.expectedResourceRevision },
+            select: { nativeDeliveryJson: true },
+        }) : null;
+    let directSelection: SessionTeamCredentialProviderModelSelectionV1 | undefined;
     for (const [index, intent] of input.intents.entries()) {
         if (intent.resourceId === null) continue;
         if (!input.authentication) return { ok: false, reason: "authentication_required" };
@@ -347,8 +357,19 @@ export async function writeParsedSessionTeamCredentialBindingsInTx(
                 validatedResourceRouteByKey.set(validationKey, resolved);
             }
         }
-        const admitted = validateResolvedSessionTeamCredentialBindingIntent(resolved, intent);
+        const nextModel = intent.providerModelSelection;
+        const previous = intent === replacement && retainedDirect?.nativeDeliveryJson
+            ? SessionTeamCredentialProviderModelSelectionV1Schema.parse(JSON.parse(retainedDirect.nativeDeliveryJson)) : undefined;
+        if (intent === replacement && intent.deliveryMode === 'direct' && resolved.ok
+            && resolved.resource.requestPolicyJson !== null && !nextModel && !previous) {
+            return { ok: false, reason: 'invalid_input' };
+        }
+        const retainedApplication = previous?.agentTargetKey === nextModel?.agentTargetKey ? previous?.application : undefined;
+        const admitted = validateResolvedSessionTeamCredentialBindingIntent(resolved, nextModel && retainedApplication
+            ? { ...intent, providerModelSelection: { ...nextModel, application: retainedApplication,
+                executionMachineId: previous?.executionMachineId } } : intent);
         if (!admitted.ok) return admitted;
+        if (admitted.directSelection !== undefined) directSelection = admitted.directSelection;
         if (intent.deliveryMode === 'vendor-native') {
             if (!resolved.ok || intent.slot.kind !== 'provider_model') return { ok: false, reason: 'invalid_input' };
             const selection = StoredSessionTeamCredentialNativeSelectionV1Schema.shape.providerSelection.safeParse(intent.providerModelSelection);
@@ -391,13 +412,6 @@ export async function writeParsedSessionTeamCredentialBindingsInTx(
     if (!reuseNative && (input.replaceExisting || replacement)) {
         await publishNativeCredentialPolicyChangesInTx(tx, { sessionIds: [input.sessionId] });
     }
-    // The resource ID belongs to one Team, checked above when the intent names it.
-    const retainedDirect = replacement?.resourceId != null && replacement.deliveryMode === 'direct' && !replacement.providerModelSelection
-        ? await tx.sessionTeamCredentialBinding.findFirst({
-            where: { sessionId: input.sessionId, slotKind: persistedSlotKind(replacement.slot, 'direct'), slotKey: Buffer.from(key(replacement.slot)),
-                resourceId: replacement.resourceId, resourceRevision: replacement.expectedResourceRevision },
-            select: { nativeDeliveryJson: true },
-        }) : null;
     if (input.replaceExisting) {
         await tx.sessionTeamCredentialBinding.deleteMany({ where: { sessionId: input.sessionId,
             ...(reuseNative ? { slotKind: { not: 'provider_model:vendor-native' } } : {}) } });
@@ -429,9 +443,10 @@ export async function writeParsedSessionTeamCredentialBindingsInTx(
                 resourceId: intent.resourceId,
                 resourceRevision: intent.expectedResourceRevision,
                 nativeManagedId: native?.safeFacet.managedId ?? null,
-                // Slot kind identifies the payload. Direct and brokered bindings retain just the person's exact model.
+                // The slot kind identifies the payload. Direct retains Home's complete selection in the existing row.
                 nativeDeliveryJson: native ? JSON.stringify(native) : intent.deliveryMode !== 'vendor-native' && intent.providerModelSelection
-                    ? JSON.stringify({ agentTargetKey: intent.providerModelSelection.agentTargetKey, modelId: intent.providerModelSelection.modelId })
+                    ? JSON.stringify(directSelection ?? { agentTargetKey: intent.providerModelSelection.agentTargetKey,
+                        modelId: intent.providerModelSelection.modelId })
                     : intent === replacement ? retainedDirect?.nativeDeliveryJson ?? null : null,
             });
         }
@@ -1355,9 +1370,7 @@ function projectQualifiedNativeDeliveryCensus(qualified: Extract<QualifiedNative
     return { ok: true, bindings, ownedBindings: bindings, desiredBindings } as const;
 }
 
-/** Read the accepted resource/route with its current revision for a new attach.
- * The stored selection revision is not a continuing policy fence; broker use
- * still rechecks current authority without rewriting that original witness. */
+/** Read the accepted binding. Broker attach uses current authority independently of its stored witness. */
 export async function readAcceptedSessionTeamCredentialProviderModelBindingInTx(
     tx: Tx,
     sessionId: string,
@@ -1410,7 +1423,8 @@ export async function readAcceptedSessionTeamCredentialProviderModelBindingsInTx
                     ? SessionTeamCredentialProviderModelSelectionV1Schema.parse(JSON.parse(row.nativeDeliveryJson))
                     : undefined;
                 result.set(id, { status: 'fulfilled', value: { v: 1, slot: { kind: 'provider_model' }, resourceId: row.resourceId,
-                    expectedResourceRevision: native ? row.resourceRevision : row.resource.revision, deliveryMode, teamId: row.resource.teamId,
+                    expectedResourceRevision: deliveryMode === 'brokered' ? row.resource.revision : row.resourceRevision,
+                    deliveryMode, teamId: row.resource.teamId,
                     ...(modelSelection ? { providerModelSelection: modelSelection } : {}),
                     ...(native?.ok ? { providerModelSelection: native.binding.providerModelSelection, nativeDelivery: native.binding.safeFacet } : {}) } });
             } catch (reason) { result.set(id, { status: 'rejected', reason }); }
@@ -1587,26 +1601,57 @@ export async function validateSessionTeamCredentialBindingIntentsInTx(
 function validateResolvedSessionTeamCredentialBindingIntent(
     result: SessionTeamCredentialResourceValidationResult,
     intent: SessionTeamCredentialBindingIntentListV1[number],
-): SessionTeamCredentialBindingWriteResult {
+): Extract<SessionTeamCredentialBindingWriteResult, { ok: false }>
+    | Readonly<{ ok: true; directSelection?: SessionTeamCredentialProviderModelSelectionV1 }> {
     if (!result.ok) return result;
     if (intent.resourceId !== null && intent.teamId !== undefined && result.binding.teamId !== intent.teamId) {
         return { ok: false, reason: "invalid_input" };
     }
     // The member's picked Direct model is admitted here, before their device publishes the sealed key.
-    if (intent.resourceId !== null && intent.slot.kind === "provider_model" && result.binding.deliveryMode === "direct"
-        && result.resource.requestPolicyJson !== null) {
+    if (intent.resourceId === null || intent.slot.kind !== "provider_model" || result.binding.deliveryMode !== "direct") {
+        return { ok: true };
+    }
+    const selected = intent.providerModelSelection;
+    if (!selected) return { ok: true };
+    let policy: TeamCredentialRequestPolicyV1 | undefined;
+    if (result.resource.requestPolicyJson !== null) {
         let decoded: unknown;
         try { decoded = JSON.parse(result.resource.requestPolicyJson); } catch { return { ok: false, reason: "resource_corrupt" }; }
-        const policy = TeamCredentialRequestPolicyV1Schema.safeParse(decoded);
-        if (!policy.success) return { ok: false, reason: "resource_corrupt" };
-        const allowed = policy.data.allowedModelIds;
-        // An intent that restates the resource names no model; there is nothing new to admit.
-        if (allowed !== null && intent.providerModelSelection
-            && !isTeamCredentialModelAllowed(allowed, intent.providerModelSelection.modelId)) {
-            return { ok: false, reason: "model_not_allowed" };
-        }
+        const parsed = TeamCredentialRequestPolicyV1Schema.safeParse(decoded);
+        if (!parsed.success) return { ok: false, reason: "resource_corrupt" };
+        policy = parsed.data;
     }
-    return { ok: true };
+    const { allowedModelIds, allowedProtocolKinds, reasoningEffort } = policy ?? {};
+    const { directAdmission: _claimed, requestedReasoningEffort, nativeSource: _native, ...authored } = selected;
+    if (!isTeamCredentialModelAllowed(allowedModelIds ?? null, authored.modelId)) {
+        return { ok: false, reason: "model_not_allowed" };
+    }
+    const applicationProtocol = authored.application?.protocol;
+    const protocolKind = applicationProtocol && readTeamCredentialRequestProtocolKindForApplicationV1(applicationProtocol);
+    if (applicationProtocol && allowedProtocolKinds && (!protocolKind || !allowedProtocolKinds.includes(protocolKind))) {
+        return { ok: false, reason: "invalid_input" };
+    }
+    const allowedProtocols = applicationProtocol ? undefined
+        : allowedProtocolKinds?.map(readTeamCredentialApplicationProtocolForRequestKindV1);
+    const value = reasoningEffort ? requestedReasoningEffort ?? reasoningEffort.defaultValue : undefined;
+    if (reasoningEffort && value !== undefined && !reasoningEffort.allowedValues.includes(value)) {
+        return { ok: false, reason: "invalid_input" };
+    }
+    const reasoning = authored.reasoning;
+    const projected = reasoning && reasoningEffort ? readTeamDirectModelReasoningV1(projectMemberReasoningEffort({
+        id: authored.modelId,
+        name: authored.modelId,
+        capabilities: { reasoningControls: 'supported' },
+        thinkingControl: reasoning.thinkingControl,
+        modelOptions: [reasoning.option],
+    }, reasoningEffort)) ?? null : reasoning;
+    return { ok: true, directSelection: { ...authored,
+        ...(projected !== undefined ? { reasoning: projected } : {}),
+        ...(allowedProtocols || value !== undefined ? { directAdmission: {
+            ...(allowedProtocols ? { allowedProtocols } : {}),
+            ...(reasoningEffort && value !== undefined ? { reasoningEffort: { allowedValues: reasoningEffort.allowedValues, value } } : {}),
+        } } : {}),
+    } };
 }
 
 /**
@@ -2032,7 +2077,8 @@ export async function validatePlannedSessionTeamCredentialBindingIntentInTx(
         plannedSession: input.plannedSession,
         authentication: input.authentication,
     });
-    return validateResolvedSessionTeamCredentialBindingIntent(result, input.intent);
+    const admitted = validateResolvedSessionTeamCredentialBindingIntent(result, input.intent);
+    return admitted.ok ? { ok: true } : admitted;
 }
 
 /**

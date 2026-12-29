@@ -20,6 +20,7 @@ import {
     grantRequiredTeamVisibilityAndValidateBindingInTx,
     resolvePlannedRunnerCredentialSelectionBindingInTx,
     validatePlannedSessionTeamCredentialResourceInTx,
+    validateSessionTeamCredentialBindingIntentInTx,
     validateExistingSessionTeamCredentialResourceInTx,
     writeSessionTeamCredentialBindingsInTx,
     readAcceptedSessionTeamCredentialProviderModelBindingInTx,
@@ -467,11 +468,86 @@ describe("planned Session Team credential selection (SQLite)", () => {
         await expect(read()).resolves.toMatchObject(replacement);
     });
 
-    it.each(['named', 'omitted'] as const)('accepts a %s restatement of the existing Direct model binding', async restatement => {
+    it('records only the share’s reasoning choices for a Direct model picked by a Team member', async () => {
+        const f = await createNativeSessionTeamCredentialFixture();
+        const resource = await db.teamCredentialResource.update({ where: { id: f.credential.id }, data: {
+            disclosureCeiling: JSON.stringify({ policy: { preferredAllowedModes: ['direct'] } }),
+            requestPolicyJson: JSON.stringify({ allowedModelIds: ['working-model'], allowedProtocolKinds: null,
+                reasoningEffort: { allowedValues: ['on'], defaultValue: 'on' } }),
+        } });
+        await db.teamCredentialMemberGrant.updateMany({ where: { resourceId: resource.id }, data: { deliveryMode: '["direct"]' } });
+        const intent = sessionModelSelectionV2TeamBindingIntent({ v: 2, updatedAt: 12, ref: {
+            source: 'team_resource', agentTargetKey: f.application.agentTargetKey, modelId: 'working-model',
+            resourceId: resource.id, expectedResourceRevision: resource.revision, deliveryMode: 'direct', teamId: f.team.id,
+        } });
+        if (intent.resourceId === null || !intent.providerModelSelection) throw new Error('Expected a Direct model pick');
+        const choices = [{ value: 'off', name: 'Off' }, { value: 'on', name: 'On' }];
+        const reasoned = { ...intent, providerModelSelection: { ...intent.providerModelSelection,
+            reasoning: { thinkingControl: 'reasoning-enabled', option: {
+                id: 'reasoning_effort', name: 'Reasoning', type: 'select', currentValue: 'off', options: choices,
+            } } } };
+        await expect(inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, {
+            sessionId: f.session.id, accountId: f.creator.id, intents: [reasoned], authentication: TEST_AUTHENTICATION,
+        }))).resolves.toEqual({ ok: true });
+        const read = () => inTx(tx => readAcceptedSessionTeamCredentialProviderModelBindingInTx(tx, f.session.id));
+        await expect(read()).resolves.toMatchObject({ providerModelSelection: { reasoning: { option: {
+            currentValue: 'on', options: [choices[1]],
+        } } } });
+        await db.teamCredentialResource.update({ where: { id: resource.id }, data: { revision: { increment: 1 } } });
+        await expect(read()).resolves.toMatchObject({ expectedResourceRevision: resource.revision,
+            providerModelSelection: { modelId: 'working-model', reasoning: { option: {
+                currentValue: 'on', options: [choices[1]],
+            } }, directAdmission: { reasoningEffort: { allowedValues: ['on'], value: 'on' } } } });
+    });
+
+    it('rejects a fresh restricted Direct binding with no model before writing a grantable row', async () => {
         const f = await createNativeSessionTeamCredentialFixture();
         const resource = await db.teamCredentialResource.update({ where: { id: f.credential.id }, data: {
             disclosureCeiling: JSON.stringify({ policy: { preferredAllowedModes: ['direct'] } }),
             requestPolicyJson: JSON.stringify({ allowedModelIds: ['working-model'], allowedProtocolKinds: null, reasoningEffort: null }),
+        } });
+        await db.teamCredentialMemberGrant.updateMany({ where: { resourceId: resource.id }, data: { deliveryMode: '["direct"]' } });
+        const binding = { v: 1, slot: { kind: 'provider_model' }, resourceId: resource.id, teamId: f.team.id,
+            expectedResourceRevision: resource.revision, deliveryMode: 'direct' };
+        await expect(inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, {
+            sessionId: f.session.id, accountId: f.creator.id, intents: [binding], authentication: TEST_AUTHENTICATION,
+        }))).resolves.toEqual({ ok: false, reason: 'invalid_input' });
+        await expect(inTx(tx => readAcceptedSessionTeamCredentialProviderModelBindingInTx(tx, f.session.id))).resolves.toBeNull();
+    });
+
+    it('admits the Direct protocol and omitted default at birth and on a replacement model', async () => {
+        const f = await createNativeSessionTeamCredentialFixture();
+        const resource = await db.teamCredentialResource.update({ where: { id: f.credential.id }, data: {
+            disclosureCeiling: JSON.stringify({ policy: { preferredAllowedModes: ['direct'] } }),
+            requestPolicyJson: JSON.stringify({ allowedModelIds: ['working-model', 'replacement-model'],
+                allowedProtocolKinds: ['openai_chat_completions', 'openai_responses'], reasoningEffort: { allowedValues: ['off', 'on'], defaultValue: 'on' } }),
+        } });
+        await db.teamCredentialMemberGrant.updateMany({ where: { resourceId: resource.id }, data: { deliveryMode: '["direct"]' } });
+        const select = (modelId: string) => ({
+            v: 1, slot: { kind: 'provider_model' }, resourceId: resource.id, expectedResourceRevision: resource.revision,
+            deliveryMode: 'direct', teamId: f.team.id, providerModelSelection: { agentTargetKey: f.application.agentTargetKey, modelId },
+        });
+        const write = (intent: unknown) => inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, {
+            sessionId: f.session.id, accountId: f.creator.id, intents: [intent], authentication: TEST_AUTHENTICATION,
+        }));
+        const read = () => inTx(tx => readAcceptedSessionTeamCredentialProviderModelBindingInTx(tx, f.session.id));
+        const first = select('working-model');
+        await expect(write(first)).resolves.toEqual({ ok: true });
+        await expect(write({ ...first, providerModelSelection: { ...first.providerModelSelection,
+            application: { ...f.application, protocol: 'anthropic' }, executionMachineId: f.guest.id,
+        } })).resolves.toEqual({ ok: false, reason: 'invalid_input' });
+        const directAdmission = { allowedProtocols: ['openai-chat', 'openai-responses'], reasoningEffort: { allowedValues: ['off', 'on'], value: 'on' } };
+        await expect(read()).resolves.toMatchObject({ providerModelSelection: { modelId: 'working-model', directAdmission } });
+        await expect(write(select('replacement-model'))).resolves.toEqual({ ok: true });
+        await expect(read()).resolves.toMatchObject({ providerModelSelection: { modelId: 'replacement-model', directAdmission } });
+    });
+
+    it.each(['named', 'omitted'] as const)('accepts a %s restatement of the existing Direct model binding', async restatement => {
+        const f = await createNativeSessionTeamCredentialFixture();
+        const resource = await db.teamCredentialResource.update({ where: { id: f.credential.id }, data: {
+            disclosureCeiling: JSON.stringify({ policy: { preferredAllowedModes: ['direct'] } }),
+            requestPolicyJson: JSON.stringify({ allowedModelIds: ['working-model'],
+                allowedProtocolKinds: ['openai_responses'], reasoningEffort: { allowedValues: ['on'], defaultValue: 'on' } }),
         } });
         await db.teamCredentialMemberGrant.updateMany({ where: { resourceId: resource.id }, data: { deliveryMode: '["direct"]' } });
         const intent = sessionModelSelectionV2TeamBindingIntent({ v: 2, updatedAt: 12, ref: {
@@ -485,8 +561,14 @@ describe("planned Session Team credential selection (SQLite)", () => {
         await expect(write(intent)).resolves.toEqual({ ok: true });
         if (intent.resourceId === null) throw new Error('Expected a selected Team resource');
         const { providerModelSelection, ...binding } = intent;
-        await expect(write(restatement === 'named' ? { ...binding, providerModelSelection } : binding))
-            .resolves.toEqual({ ok: true });
+        const restated = restatement === 'named' ? { ...binding, providerModelSelection } : binding;
+        const read = () => inTx(tx => readAcceptedSessionTeamCredentialProviderModelBindingInTx(tx, f.session.id));
+        const accepted = await read();
+        await expect(write(restated)).resolves.toEqual({ ok: true });
+        await expect(inTx(tx => validateSessionTeamCredentialBindingIntentInTx(tx, {
+            sessionId: f.session.id, accountId: f.creator.id, intent: restated, authentication: TEST_AUTHENTICATION,
+        }))).resolves.toEqual({ ok: true });
+        await expect(read()).resolves.toEqual(accepted);
     });
 
     it("retains the accepted native model and source on the exact managed guest without granting controller access", async () => {

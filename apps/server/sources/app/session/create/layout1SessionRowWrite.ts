@@ -517,9 +517,12 @@ export async function insertLayout1SessionRowInTx(
         });
         if (!bindingResult.ok) throw new SessionTeamCredentialBindingError(bindingResult.reason);
         if (teamCredentialBindings.length > 0) {
+            // Access must still be current at publication. The accepted row owns the model decision.
+            const resourceIntents = teamCredentialBindings.map(intent => intent.resourceId !== null && intent.deliveryMode === 'direct'
+                ? { ...intent, providerModelSelection: undefined } : intent);
             beforeAccountChangePublication(tx, [prepared.accountId], async client => {
                 const current = await validateSessionTeamCredentialBindingIntentsInTx(client, {
-                    sessionId: session.id, accountId: prepared.accountId, intents: teamCredentialBindings,
+                    sessionId: session.id, accountId: prepared.accountId, intents: resourceIntents,
                     authentication: params.authentication,
                 });
                 if (!current.ok) throw new SessionTeamCredentialBindingError(current.reason);

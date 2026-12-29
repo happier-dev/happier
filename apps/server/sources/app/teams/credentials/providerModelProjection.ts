@@ -186,7 +186,7 @@ export function isTeamCredentialModelAllowed(allowedModelIds: readonly string[] 
     return allowedModelIds === null || allowedModelIds.includes(modelId);
 }
 
-function projectMemberReasoningEffort(
+export function projectMemberReasoningEffort(
     descriptor: ProviderModelDescriptorV1,
     policy: NonNullable<TeamCredentialRequestPolicyV1['reasoningEffort']>,
 ): ProviderModelDescriptorV1 {
