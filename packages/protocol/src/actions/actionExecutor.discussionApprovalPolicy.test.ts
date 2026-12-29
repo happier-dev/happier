@@ -118,29 +118,47 @@ describe('completed answers to a verified person in Discussion', () => {
 });
 
 describe('Discussion direct-user creation policy', () => {
-  it('keeps a cross-Account draft private when the terminal return lacks a signed requester binding', async () => {
-    const state = harness();
+  it.each([
+    { policy: 'drafts_for_approval', errorCode: 'approval_requester_unavailable' },
+    { policy: 'when_addressed', errorCode: 'approval_context_unavailable' },
+  ] as const)('classifies a cross-Account native answer with an unreadable profile under $policy', async ({ policy, errorCode }) => {
+    const state = harness(policy);
     const requestLocalId = 'original-input';
     const acceptedTurnId = 'original-turn';
     const home = 'srv_home';
     const addressing = { discussionId: input.discussionId, messageId: input.replyTarget.messageId,
       throughSeq: 1, participantSessionId: 'receiver' };
     const localId = deriveSessionMessageReplyReturnLocalIdV1({ sessionId: 'receiver', localId: requestLocalId, acceptedTurnId });
-    const result = await state.executor.execute('discussion.reply', { ...input, localId }, { ...context,
-      actionCaller: { kind: 'host' }, actionRequestId: localId,
+    const terminal: ActionExecutorContext = { ...context,
+      actionCaller: { kind: 'host' }, actionRequestId: localId, verifiedPersonDiscussionAnswer: true,
       discussionReplyReturn: { serverId: home, requestLocalId, acceptedTurnId },
       sessionInputSource: { sourceSessionId: 'receiver', sourceInputId: requestLocalId, sourceTurnId: acceptedTurnId,
         via: 'action', discussionAddressing: addressing },
       actionRequestAttributionV1: { requestRef: requestLocalId, requester: { serverId: home, accountId: 'bob' },
         persona: { serverId: home, sessionId: 'receiver' }, origin: { kind: 'discussion',
           discussion: { serverId: home, discussionId: addressing.discussionId }, messageId: addressing.messageId } },
+    };
+    const result = await state.executor.execute('discussion.reply', { ...input, localId }, {
+      ...terminal, approvalProfileId: 'unreadable-profile', approvalProfile: {
+        profile: null, resolution: { status: 'missing', requestedId: 'unreadable-profile' },
+      },
     });
-    expect(result).toMatchObject({ ok: false, errorCode: 'approval_requester_unavailable' });
+    expect(result).toMatchObject({ ok: false, errorCode });
     expect(state.stored()).toBeNull();
     expect(state.publications).toHaveLength(0);
     if (result.ok) throw new Error('Expected an approval admission refusal');
     expect(classifySessionMessageReplyPublicationFailureV1(result.errorCode, 'action_admission'))
-      .toEqual({ code: 'approval_requester_unavailable', phase: 'action_admission', retryable: true });
+      .toEqual({ code: errorCode, phase: 'action_admission', retryable: true });
+    if (policy === 'when_addressed') {
+      expect(await state.executor.execute('discussion.reply', { ...input, localId }, {
+        ...terminal, approvalProfileId: 'unreadable-profile', approvalProfile: {
+          profile: ApprovalProfileV1Schema.parse({ id: 'unreadable-profile', name: 'Standard' }),
+          resolution: { status: 'available', requestedId: 'unreadable-profile' },
+        },
+      })).toMatchObject({ ok: true, result: { message: { id: 'answer-message' } } });
+      expect(state.stored()).toBeNull();
+      expect(state.publications).toHaveLength(1);
+    }
   });
 
   it('prepares participant policy once for the same admitted dispatch and reads it afresh for a new request', async () => {

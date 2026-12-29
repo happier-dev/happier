@@ -13,9 +13,10 @@ import { deriveSessionMessageReplyReturnLocalIdV1, SessionMessageReplyAccountMut
 import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
-import { createSessionInputReplyProgressInTx, mutateSessionMessageReplyForAccountInTx } from '@/app/session/messages/sessionMessageReply';
+import { createSessionInputReplyProgressInTx, listSessionMessageRepliesPendingForMachineInTx, mutateSessionMessageReplyForAccountInTx } from '@/app/session/messages/sessionMessageReply';
 import { createDiscussion, postDiscussionMessage } from './mutations';
 import { inviteDiscussionParticipant, listDiscussionParticipants, setDiscussionParticipantPolicy } from './accessService';
 import { readDiscussionMessages } from './queries';
@@ -32,6 +33,67 @@ describe('Approved Discussion publication settlement (SQLite)', () => {
         } });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
+
+    it('shows the asker a released native return and accepts another question for the same participant', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const asker = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await makeShareEligibleForTest(owner.id, [asker.id]);
+        const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+        const participant = { kind: 'session' as const, sessionId: session.id };
+        const created = await createDiscussion({ authentication, actorAccountId: owner.id, request: {
+            creationLocalId: randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Colleague questions' } },
+            firstMessage: { localId: randomUUID(), content: { t: 'plain', v: document('Start') }, mentionedAccountIds: [] },
+            participants: [{ kind: 'account', accountId: asker.id }],
+        } });
+        if (!created.ok) throw new Error(created.error);
+        const discussionId = created.value.discussion.id;
+        expect(await inviteDiscussionParticipant({ authentication, actorAccountId: owner.id, discussionId,
+            request: { participant, answerPolicy: 'drafts_for_approval' } })).toMatchObject({ ok: true });
+
+        async function ask(text: string) {
+            const content = { v: 1 as const, parts: [{ t: 'mention' as const, participant }, { t: 'text' as const, text }] };
+            const posted = await postDiscussionMessage({ authentication, actorAccountId: asker.id, discussionId,
+                request: buildDiscussionMutationRequestBodyV1({ kind: 'post', localId: randomUUID(),
+                    content: { t: 'plain', v: content }, authoredContent: content, mentionedAccountIds: [], mentionedSessionIds: [session.id] }) });
+            if (!posted.ok) throw new Error(posted.error);
+            return posted.value.message;
+        }
+        const question = await ask('First question');
+        const discussion = { discussionId, messageId: question.id, throughSeq: question.seq, participantSessionId: session.id };
+        const requestLocalId = deriveDiscussionFollowInputLocalIdV1(discussion);
+        const acceptedTurnId = 'colleague-answer-turn', machineId = 'colleague-answer-machine';
+        const outcome = { kind: 'answer' as const, result: { sessionId: session.id, messageId: 'native-answer' } };
+        const progress = await inTx(tx => createSessionInputReplyProgressInTx(tx, { accountId: owner.id,
+            requestSessionId: session.id, reply: { mode: 'return', discussion } }));
+        if (!progress) throw new Error('Original reply admission failed');
+        await db.sessionMessage.create({ data: { sessionId: session.id, seq: 1, localId: requestLocalId,
+            messageRole: 'user', content: { t: 'plain', v: {} }, replyDisposition: 'return_pending', replyTargetMachineId: machineId,
+            inputAdmissionReceipt: SessionInputAdmissionReceiptV1Schema.parse({ v: 1, issuer: 'authenticatedMachine',
+                discussionAddressing: discussion, admittedTarget: { homeId: 'srv_home', accountId: owner.id,
+                    sessionId: session.id, machineId, installationId: 'installation' } }),
+            replyProgress: { ...progress, acceptedTurnId, disposition: 'return_pending', outcome } } });
+        const recovery = () => inTx(tx => listSessionMessageRepliesPendingForMachineInTx(tx, {
+            authentication, accountId: owner.id, machineId, machineVerified: true,
+        }));
+        expect((await recovery()).entries).toMatchObject([{ requestSessionId: session.id, requestLocalId }]);
+
+        const failure = { code: 'approval_requester_unavailable' as const, phase: 'action_admission' as const, retryable: false };
+        expect(await inTx(tx => mutateSessionMessageReplyForAccountInTx(tx, { authentication, accountId: owner.id,
+            sessionId: session.id, localId: requestLocalId, kind: 'discussion_publication', discussionId,
+            messageId: question.id, acceptedTurnId, publication: { kind: 'failed', failure } })))
+            .toMatchObject({ ok: true, progress: { disposition: 'released', outcome, returnPublication: { kind: 'failed', failure } } });
+        expect((await recovery()).entries).toEqual([]);
+
+        const nextQuestion = await ask('Second question');
+        const read = await readDiscussionMessages({ authentication, actorAccountId: asker.id, discussionId });
+        if (!read.ok) throw new Error(read.error);
+        const messages = DiscussionMessagesResponseV1Schema.parse(read.value).messages;
+        expect(messages).toHaveLength(3);
+        expect(messages.find(message => message.id === question.id)?.participantDeliveryV1)
+            .toEqual([{ participantSessionId: session.id, disposition: 'failed', failure }]);
+        expect(messages.find(message => message.id === nextQuestion.id)?.participantDeliveryV1)
+            .toEqual([{ participantSessionId: session.id, disposition: 'pending' }]);
+    });
 
     it.each(['policy_withdrawn', 'transient', 'settlement_ack_lost', 'settlement_unavailable'] as const)(
         'settles the original through draft Post and preserves retry semantics (%s)', async scenario => {

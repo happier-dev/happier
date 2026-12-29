@@ -6329,7 +6329,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ...(requiredHandoffTargetApproval ? { handoffTargetReplacementApproval: requiredHandoffTargetApproval } : {}),
           approvalScope, globalEnvironmentScope,
         });
-        if (!created.ok) return created;
+        if (!created.ok) {
+          // A verified terminal answer can reach approval while its Session profile is unreadable.
+          // Keep the approval context retryable when the participant allows direct answers.
+          if (discussionAnswerNeedsProfileReview && discussionPolicy?.ok && discussionPolicy.exactPersonDiscussionAnswer
+            && !discussionDraftReviewRequired && created.errorCode === 'approval_requester_unavailable'
+            && created.failureCause?.phase === 'approval.origin.requester_confirmation') return approvalContextUnavailable();
+          return created;
+        }
         const { request, artifactId } = created;
         // Retained native reads keep exact-daemon/deferred replay, but their
         // original host still owns its interest until that recorded result.
