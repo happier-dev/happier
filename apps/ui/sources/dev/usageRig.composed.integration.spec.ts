@@ -5,6 +5,8 @@ import { withAuthenticatedTestApp } from '../../../server/sources/app/api/testki
 import { registerAccountUsageRoutes } from '../../../server/sources/app/api/routes/account/registerAccountUsageRoutes';
 import { registerAccountEncryptionRoutes } from '../../../server/sources/app/api/routes/account/registerAccountEncryptionRoutes';
 import { kvRoutes } from '../../../server/sources/app/api/routes/kv/kvRoutes';
+import { settleUsageCount } from '../../../server/sources/app/usage/counted/usageCount';
+import { finishUsageCountDiscovery, seedCountedUsageEvents } from '../../../server/sources/app/usage/counted/usageCount.testkit';
 import { getUsageQueryKey, normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { UsageQueryAccountContext } from '../sync/api/account/usageQueryResource';
@@ -23,8 +25,6 @@ const ORIGINAL_FAILURES = [
 ];
 const PERIODS = [{ id: 'Month', days: 30 }, { id: 'Year', days: 365 }];
 
-type RequestObservation = Readonly<{ path: string; status: number; bytes: number; elapsedMs: number }>;
-
 function makeContext(accountId: string, request: UsageQueryAccountContext['request'], serverId: string): UsageQueryAccountContext {
     const credentials: AuthCredentials = { token: accountId };
     const lifetime = {
@@ -41,7 +41,10 @@ function makeContext(accountId: string, request: UsageQueryAccountContext['reque
 
 describe('Usage RIG: production-scale client/server data path', () => {
     let harness: LightSqliteHarness;
-    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-usage-rig-', initAuth: false }); }, 120_000);
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-usage-rig-', initAuth: false });
+        await finishUsageCountDiscovery();
+    }, 120_000);
     afterAll(async () => { resetServerFeaturesClientForTests(); if (harness) await harness.close(); });
 
     it('distinguishes unrequested model breakdowns from field loss for every original failing cell', async () => {
@@ -49,10 +52,10 @@ describe('Usage RIG: production-scale client/server data path', () => {
         const claudeSession = await db.session.create({ data: { accountId: account.id, tag: 'usage-rig-claude', encryptionMode: 'plain', metadata: '{}' }, select: { id: true } });
         const codexSession = await db.session.create({ data: { accountId: account.id, tag: 'usage-rig-codex', encryptionMode: 'plain', metadata: '{}' }, select: { id: true } });
         const rows = seedUsageRigAccountingRows(account.id, claudeSession.id, codexSession.id);
-        for (let offset = 0; offset < rows.length; offset += 1_000) await db.usageEvent.createMany({ data: rows.slice(offset, offset + 1_000) });
-        const observations: RequestObservation[] = [];
-        const failures: Array<Record<string, unknown>> = [];
-        const table: Array<Record<string, unknown>> = [];
+        for (let offset = 0; offset < rows.length; offset += 1_000) await seedCountedUsageEvents({ data: rows.slice(offset, offset + 1_000) });
+        await settleUsageCount(account.id);
+        const expectedTotal = rows.reduce((sum, row) => sum + row.totalTokens, 0);
+        let accountingRequests = 0;
 
         await withAuthenticatedTestApp(app => {
             registerAccountUsageRoutes(app);
@@ -61,14 +64,12 @@ describe('Usage RIG: production-scale client/server data path', () => {
         }, async app => {
             const { readUiUsageQueryBatch } = await import('../sync/api/account/usageQueryResource');
             const request: UsageQueryAccountContext['request'] = async (path, init) => {
-                const started = performance.now();
+                if (new URL(path, 'http://usage-rig.test').pathname === '/v2/usage/query-batch') accountingRequests += 1;
                 const bodyValue = init ? init.body : undefined;
                 const body = bodyValue == null ? undefined : String(bodyValue);
                 const response = await app.inject({ method: init?.method ?? 'GET', url: path,
                     headers: { 'x-test-user-id': account.id, ...(init?.headers ? Object.fromEntries(new Headers(init.headers).entries()) : {}) },
                     ...(body === undefined ? {} : { payload: body }) });
-                const elapsedMs = performance.now() - started;
-                observations.push({ path, status: response.statusCode, bytes: Buffer.byteLength(response.body), elapsedMs });
                 const headers = new Headers();
                 for (const [name, value] of Object.entries(response.headers)) if (value !== undefined) headers.set(name, String(value));
                 return new Response(response.statusCode === 204 ? null : response.body, { status: response.statusCode, headers });
@@ -90,52 +91,38 @@ describe('Usage RIG: production-scale client/server data path', () => {
                         includeQuota: false, includeQuotaHistory: false,
                         breakdown: modelControl ? [...view.breakdown, 'model'] : [...view.breakdown],
                     });
-                    const before = observations.length;
-                    const started = performance.now();
-                    try {
-                        // One query per acquisition: grouped requests and prior Resource
-                        // results cannot mask a single-cell producer/reader field loss.
-                        const batch = await readUiUsageQueryBatch(context, { queries: [query] });
-                        const slice = batch.results.find(item => item.key === getUsageQueryKey(query));
-                        expect(slice?.pending, cell).toBe(false);
-                        expect(slice?.errorCode, cell).toBeUndefined();
-                        const decoded = UsageAnalyticsQueryResponseSchema.parse(slice?.accounting);
-                        expect(decoded.totals.eventCount, cell).toBe(rows.length);
-                        const expectedTotal = rows.reduce((sum, row) => sum + row.totalTokens, 0);
-                        expect(decoded.totals.tokens.total, cell).toBe(expectedTotal);
-                        // Every requested dimension partitions the complete fixture.
-                        // No synthetic residual can make a missing category pass.
-                        for (const dimension of query.breakdown) {
-                            const groups = decoded.breakdowns?.[dimension] ?? [];
-                            expect(groups.length, `${cell}/${dimension}`).toBe(2);
-                            for (const category of ['input', 'output', 'reasoning', 'cacheRead', 'cacheWrite', 'total'] as const) {
-                                expect(groups.reduce((sum, group) => sum + (group.tokens[category] ?? 0), 0), `${cell}/${dimension}/${category}`)
-                                    .toBe(decoded.totals.tokens[category]);
-                            }
+                    const before = accountingRequests;
+                    // One query per acquisition: grouped requests and prior Resource
+                    // results cannot mask a single-cell producer/reader field loss.
+                    const batch = await readUiUsageQueryBatch(context, { queries: [query] });
+                    const slice = batch.results.find(item => item.key === getUsageQueryKey(query));
+                    expect(slice?.pending, cell).toBe(false);
+                    expect(slice?.errorCode, cell).toBeUndefined();
+                    const decoded = UsageAnalyticsQueryResponseSchema.parse(slice?.accounting);
+                    expect(decoded.totals.eventCount, cell).toBe(rows.length);
+                    expect(decoded.totals.tokens.total, cell).toBe(expectedTotal);
+                    // Every requested dimension partitions the complete fixture.
+                    // No synthetic residual can make a missing category pass.
+                    for (const dimension of query.breakdown) {
+                        const groups = decoded.breakdowns?.[dimension] ?? [];
+                        expect(groups.length, `${cell}/${dimension}`).toBe(2);
+                        for (const category of ['input', 'output', 'reasoning', 'cacheRead', 'cacheWrite', 'total'] as const) {
+                            expect(groups.reduce((sum, group) => sum + (group.tokens[category] ?? 0), 0), `${cell}/${dimension}/${category}`)
+                                .toBe(decoded.totals.tokens[category]);
                         }
-                        const models = decoded.breakdowns?.model;
-                        if (modelControl) expect(models?.map(row => row.key).sort(), cell).toEqual(['claude-3-5-sonnet', 'gpt-5-mini']);
-                        else expect(models, `${cell}: response honors requested dimensions`).toBeUndefined();
-                        const requests = observations.slice(before);
-                        expect(requests.filter(row => new URL(row.path, profile.serverUrl).pathname === '/v2/usage/query-batch'), cell).toHaveLength(1);
-                        table.push({ cell, requestedDimensions: query.breakdown, returnedDimensions: Object.keys(decoded.breakdowns ?? {}),
-                            bytes: requests.reduce((sum, row) => sum + row.bytes, 0), requests: requests.length,
-                            seconds: (performance.now() - started) / 1000, eventCount: decoded.totals.eventCount,
-                            verdict: modelControl ? 'requested models and token categories preserved' : 'unrequested model correctly omitted' });
-                    } catch (error) {
-                        failures.push({ cell, error: error instanceof Error ? error.message : String(error), requests: observations.slice(before) });
                     }
+                    const models = decoded.breakdowns?.model;
+                    if (modelControl) expect(models?.map(row => row.key).sort(), cell).toEqual(['claude-3-5-sonnet', 'gpt-5-mini']);
+                    else expect(models, `${cell}: response honors requested dimensions`).toBeUndefined();
+                    expect(accountingRequests - before, cell).toBe(1);
                 }
             }
             const refusal = await request('/v2/usage/query', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ filters: { sessionIds: ['missing-usage-rig-session'] } }) });
-            if (refusal.status !== 404) failures.push({ cell: 'typed-refusal/missing-session', error: `status:${refusal.status}` });
+            expect(refusal.status).toBe(404);
             const zero = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' }, select: { id: true } });
             const zeroResponse = await app.inject({ method: 'POST', url: '/v2/usage/query', headers: { 'x-test-user-id': zero.id }, payload: { includeSeries: true } });
-            if (zeroResponse.statusCode !== 200 || UsageAnalyticsQueryResponseSchema.parse(zeroResponse.json()).totals.eventCount !== 0) failures.push({ cell: 'zero-summary-account', error: `status:${zeroResponse.statusCode}` });
+            expect(zeroResponse.statusCode).toBe(200);
+            expect(UsageAnalyticsQueryResponseSchema.parse(zeroResponse.json()).totals.eventCount).toBe(0);
         });
-        console.info(JSON.stringify({ scope: 'six original single-cell model-category failures plus six requested-model controls',
-            excludes: ['mounted preset matrix', 'provider quota history', 'reconnect lifecycle'],
-            fixture: { usageEvents: rows.length, claudeEvents: 8500, claudeDays: 13, codexEvents: 36500, codexDays: 22 }, table, failures }));
-        expect(failures, JSON.stringify({ table, failures })).toEqual([]);
     }, 600_000);
 });

@@ -5,7 +5,7 @@ import { setImmediate as nextTask } from 'node:timers/promises';
 import type { Server as SocketIoServer } from 'socket.io';
 import { getUsageQueryKey, normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryBatchResponseSchema, UsageEventIngestRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { UsageAnalyticsQueryBatchRequestSchema, UsageEventIngestRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { accountRoutes } from '../../../server/sources/app/api/routes/account/accountRoutes';
 import { registerAuthPingRoute } from '../../../server/sources/app/api/routes/auth/registerAuthPingRoute';
 import { changesRoutes } from '../../../server/sources/app/api/routes/changes/changesRoutes';
@@ -16,6 +16,8 @@ import { registerSessionListingRoutes } from '../../../server/sources/app/api/ro
 import { registerSessionOrganizationRoutes } from '../../../server/sources/app/api/routes/session/registerSessionOrganizationRoutes';
 import { createAuthenticatedTestApp } from '../../../server/sources/app/api/testkit/sqliteFastify';
 import { enableMonitoring } from '../../../server/sources/app/api/utils/enableMonitoring';
+import { settleUsageCount } from '../../../server/sources/app/usage/counted/usageCount';
+import { finishUsageCountDiscovery, seedCountedUsageEvents } from '../../../server/sources/app/usage/counted/usageCount.testkit';
 import { db } from '../../../server/sources/storage/db';
 import { createAccountTokenForTests, createLightSqliteHarness } from '../../../server/sources/testkit/lightSqliteHarness';
 import { installLocalStorageMock } from '../auth/storage/tokenStorage.web.testHelpers';
@@ -43,6 +45,7 @@ it.each([
     const app = createAuthenticatedTestApp({ authentication: 'real' });
     let closeSocket: (() => Promise<void>) | undefined;
     try {
+        await finishUsageCountDiscovery();
         enableMonitoring(app);
         registerAuthPingRoute(app);
         accountRoutes(app);
@@ -87,7 +90,7 @@ it.each([
             const now = Date.now();
             const session = await db.session.create({ data: { accountId: account.id, tag: 'usage-rig-reconnect',
                 encryptionMode: 'plain', metadata: '{}', createdAt: new Date(now - 3 * USAGE_RIG_DAY) }, select: { id: true } });
-            await db.usageEvent.createMany({ data: Array.from({ length: duringGap ? 1 : 6 }, (_, index) => {
+            await seedCountedUsageEvents({ data: Array.from({ length: duringGap ? 1 : 6 }, (_, index) => {
                 const tokens = (index + 1) * 10;
                 return { accountId: account.id, sessionId: session.id, observedAt: new Date(now - (1 + index % 2) * USAGE_RIG_DAY),
                     externalKey: `rig-reconnect-${index}`, agentId: 'codex', modelId: `rig-model-${index}`, source: 'codex_app_server',
@@ -95,15 +98,15 @@ it.each([
                     cacheWriteTokens: 0, totalTokens: tokens, estimatedCostUsd: tokens / 100, costSource: 'pricing_estimate', currency: 'USD',
                     metadata: { usageAccounting: { path: 'runtime', status: 'available', historyComplete: true } } };
             }) });
+            await settleUsageCount(account.id);
             const credentials = { token: await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user' }) };
             const coldCursor = createDeferred<void>();
             onTestFinished(() => coldCursor.resolve());
             let heldCursor = false;
             let cursorAnchored = false;
-            const accountingRequests: Array<{ issuedAt: number; queries: number; detail: number;
-                ranges: Array<{ startMs?: number; endMs?: number }>; sessions: number; cursorAnchored: boolean;
-                status?: number; aborted?: boolean; modelTotals?: number[] }> = [];
-            const accountingReplies: Promise<void>[] = [];
+            const accountingRequests: Array<{
+                ranges: Array<{ startMs?: number; endMs?: number }>; cursorAnchored: boolean; status?: number;
+            }> = [];
             const home = await restoreServerAccountForTest({ serverUrl: origin, credentials, requestOwnsReachabilityProbes: true,
                 request(input, init) {
                     const path = new URL(String(input)).pathname;
@@ -117,23 +120,13 @@ it.each([
                     }
                     if (path === '/v2/usage/query-batch' && typeof init?.body === 'string') {
                         const body = UsageAnalyticsQueryBatchRequestSchema.parse(JSON.parse(init.body));
-                        const observation: typeof accountingRequests[number] = { issuedAt: Date.now(), queries: body.queries.length, detail: body.contributionQueries?.length ?? 0,
-                            ranges: body.queries.map(query => query.dateRange ?? {}),
-                            sessions: body.queries.reduce((count, query) => count + (query.filters?.sessionIds?.length ?? 0), 0), cursorAnchored };
+                        const observation: typeof accountingRequests[number] = {
+                            ranges: body.queries.map(query => query.dateRange ?? {}), cursorAnchored,
+                        };
                         accountingRequests.push(observation);
                         return fetch(input, init).then(response => {
                             observation.status = response.status;
-                            if (duringGap && response.ok) {
-                                accountingReplies.push(response.clone().text().then(text => {
-                                    observation.modelTotals = text.trim().split('\n').flatMap(line =>
-                                        UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(line)).results.flatMap(result =>
-                                            'value' in result && result.value.modelTimeline?.length ? [result.value.totals.tokens.total] : []));
-                                }));
-                            }
                             return response;
-                        }, error => {
-                            observation.aborted = init.signal?.aborted;
-                            throw error;
                         });
                     }
                     return fetch(input, init);
@@ -152,10 +145,8 @@ it.each([
                 expect(input).not.toBeNull();
                 const entry = getUsageQueryResourceStore(context).getEntry({ hostRead: 'usage.query', input: projectNativeJsonValueForTransport(input!) });
                 const beforeCold = accountingRequests.length;
-                const coldEvents: Array<{ receivedAt: number; source?: string; changesCatchUp?: true; firstConnect?: true }> = [];
-                const stopColdEvents = subscribeHomeAccountChange(({ source, changesCatchUp, firstConnect }) => {
-                    coldEvents.push({ receivedAt: Date.now(), source, changesCatchUp, firstConnect });
-                }, { serverIds: [serverId], reconnect: { readNotCurrent: () => true } });
+                const stopColdEvents = subscribeHomeAccountChange(() => {},
+                    { serverIds: [serverId], reconnect: { readNotCurrent: () => true } });
                 const release = entry.subscribe(() => {}, true);
                 try {
                     await expect.poll(() => heldCursor && entry.getSnapshot().pending !== 'idle', { timeout: 20_000 }).toBe(true);
@@ -191,16 +182,14 @@ it.each([
                         });
                         expect(ingest.status).toBe(200);
                         await ingest.json();
+                        await settleUsageCount(account.id);
                         expect(accountingRequests).toHaveLength(beforeCold);
                         coldCursor.resolve();
                         socketAdmission.resolve();
                         await expect.poll(() => apiSocket.getSocketId(), { timeout: 20_000 }).toBeTruthy();
                         await expect.poll(() => typeof settledTokens(), { timeout: 20_000 }).toBe('number');
-                        await Promise.all(accountingReplies);
                         const overviewTokens = decodeUsageQueryResource(entry.getSnapshot().value!).results
                             .find(row => row.key === getUsageQueryKey(preset.inventory))?.accounting?.totals.tokens.total;
-                        console.info(JSON.stringify({ kind: 'usage-accounting-initial-gap', seeded: 10, committed: 15, shown: settledTokens(), observedAt,
-                            overviewTokens, accountingRequests: accountingRequests.slice(beforeCold), coldEvents }));
                         expect(settledTokens()).toBe(15);
                         expect(overviewTokens).toBe(15);
                         expect(accountingRequests.slice(beforeCold)).toEqual([expect.objectContaining({ cursorAnchored: true, status: 200 })]);
@@ -261,6 +250,7 @@ it.each([
                             });
                             expect(ingest.status).toBe(200);
                             expect(await ingest.json()).toMatchObject({ success: true });
+                            await settleUsageCount(account.id);
                             expect(settledTokens()).toBe(210);
                             recoverSocket.resolve();
                         }
@@ -276,10 +266,6 @@ it.each([
                         expect(entry.getSnapshot().pending).toBe('idle');
                         expect(entry.getSnapshot().value).toBe(retained);
                         expect(accountingRequests.length - beforeReconnect).toBe(0);
-                        console.info(JSON.stringify({ kind: 'usage-accounting-reconnect', startupAccountingRequests: accountingRequests.slice(0, beforeCold),
-                            coldAccountingRequests: accountingRequests.slice(beforeCold, beforeReconnect), coldEvents,
-                            reconnectAccountingRequests: accountingRequests.length - beforeReconnect, events: 6, tokens: modelMix.total,
-                            namedSeries: modelMix.keys.length - 1, otherTokens: modelMix.keys.at(-1)?.totalTokens }));
                     } finally { observe(); }
 
                     const missingQuery = normalizeUsageQuery({ ...preset!.inventory, session: 'missing-usage-rig-session' });
@@ -296,7 +282,6 @@ it.each([
                         expect(slice?.sources).toContainEqual({ source: 'accounting', status: 'error', errorCode: 'denied' });
                         expect(slice?.accounting).toBeUndefined();
                         expect(accountingRequests.length - beforeRefusal).toBe(1);
-                        console.info(JSON.stringify({ kind: 'usage-accounting-refusal', code: 'denied', accountingRequests: accountingRequests.length - beforeRefusal }));
                     } finally { releaseRefusal(); }
                 } finally { coldCursor.resolve(); socketAdmission.resolve(); stopColdEvents(); release(); }
             } finally { await home.dispose(); }

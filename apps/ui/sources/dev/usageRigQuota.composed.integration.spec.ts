@@ -40,6 +40,8 @@ import { registerSessionOrganizationRoutes } from '../../../server/sources/app/a
 import { registerSessionReadBatchRoute } from '../../../server/sources/app/api/routes/session/registerSessionReadBatchRoute';
 import { kvRoutes } from '../../../server/sources/app/api/routes/kv/kvRoutes';
 import { machinesRoutes } from '../../../server/sources/app/api/routes/machines/machinesRoutes';
+import { settleUsageCount } from '../../../server/sources/app/usage/counted/usageCount';
+import { finishUsageCountDiscovery } from '../../../server/sources/app/usage/counted/usageCount.testkit';
 import { markAccountProjectionChanges, markSessionAccountsChanged } from '../../../server/sources/app/changes/markAccountChanged';
 import { createAuthenticatedTestApp } from '../../../server/sources/app/api/testkit/sqliteFastify';
 import { enableMonitoring } from '../../../server/sources/app/api/utils/enableMonitoring';
@@ -265,6 +267,7 @@ describe('Usage RIG: mixed Provider quota at retained-history scale', () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-usage-rig-quota-', initAuth: true, initEncrypt: true,
             env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '', HAPPIER_FEATURE_CONNECTED_SERVICES__ENABLED: '1',
                 HAPPIER_FEATURE_CONNECTED_SERVICES_QUOTAS__ENABLED: '1', HAPPIER_USAGE_MODEL_PRICE_FETCH_ENABLED: 'false' } });
+        await finishUsageCountDiscovery();
         app = createAuthenticatedTestApp({ authentication: 'real', bodyLimit: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 });
         const began = new WeakMap<object, number>();
         app.addHook('onRequest', async request => {
@@ -1435,6 +1438,7 @@ describe('Usage RIG: mixed Provider quota at retained-history scale', () => {
                 cost: { reportedUsd: null, estimatedUsd: null, currency: 'USD' },
             }));
         }
+        await settleUsageCount(account.id);
         const context = await restoreRigAccount(origin, account.id, { token });
         const { serverId } = context.accountLifetime.scope;
         const executor = createActionExecutor({
@@ -1514,6 +1518,7 @@ describe('Usage RIG: mixed Provider quota at retained-history scale', () => {
             input: projectNativeJsonValueForTransport({ queries: [query] }) });
         const release = entry.subscribe(() => {}, true);
         const expectTotal = async (total: number) => {
+            await settleUsageCount(account.id);
             await entry.refresh();
             const { value } = entry.getSnapshot();
             const result = value && decodeUsageQueryResource(value).results[0];
