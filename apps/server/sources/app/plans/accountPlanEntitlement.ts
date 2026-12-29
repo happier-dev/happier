@@ -1186,8 +1186,7 @@ export class HostedGrowthPlacementPlanError extends Error {
 export async function requireHostedGrowthPlacementPlanInTx(tx: Tx, accountId: string, env: NodeJS.ProcessEnv, now = new Date()): Promise<void> {
     const hosted = await readHostedAccountLimitsInTx(tx, accountId, env, now, { includeVoiceBilling: false });
     if (!hosted.ok) throw new HostedGrowthPlacementPlanError(hosted.error);
-    if (hosted.allowances.growthGscSyncsPerMonth.kind === 'disabled'
-        && hosted.allowances.growthSocialJobsPerMonth.kind === 'disabled') {
+    if (Object.values(GROWTH_LIMIT_KEY_BY_METRIC).every(key => hosted.allowances[key].kind === 'disabled')) {
         throw new HostedGrowthPlacementPlanError('growth_plan_required');
     }
 }

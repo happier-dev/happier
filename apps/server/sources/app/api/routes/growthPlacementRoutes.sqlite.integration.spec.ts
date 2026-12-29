@@ -1182,7 +1182,8 @@ it.each(['plain', 'e2ee'] as const)('imports a maximum Machine export page throu
     expect(await store.listSiteRows(site, 'seoHistory', { take: rows.length })).toEqual(rows);
 });
 
-it('requires a funded plan and a deliberate hosted opt-in before admitting Cloud placement', async () => {
+it.each(['growthCrawlPagesPerMonth', 'growthGscSyncsPerMonth', 'growthSocialJobsPerMonth'] as const)(
+    'requires a funded plan and hosted opt-in for Cloud placement with %s alone', async (meter) => {
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
     const siteId = randomUUID();
@@ -1193,7 +1194,7 @@ it('requires a funded plan and a deliberate hosted opt-in before admitting Cloud
     vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', HAPPIER_CLOUD_ORIGIN);
     vi.stubEnv('HAPPIER_PLANS__CONFIG', JSON.stringify({ v: 1, graceDays: 30, supporter: null,
         plans: [{ id: 'pro', name: 'Pro', limits: { sessionRetentionDays: null, subagentRetentionDays: null,
-            toolOutputRetentionDays: null, pinnedSessions: null, artifactStorageBytes: null, growthGscSyncsPerMonth: 31 },
+            toolOutputRetentionDays: null, pinnedSessions: null, artifactStorageBytes: null, [meter]: 31 },
         prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }] }],
         teams: { freeSeats: 0, limitsFromPlanId: 'pro', seatPrices: [{ interval: 'month', amountMinor: 2400, currency: 'usd' }] },
     }));
