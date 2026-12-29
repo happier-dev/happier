@@ -1069,7 +1069,8 @@ export function createCliWorkflowFamily(
             if (!admitted.ok) return admitted;
             const openRepositoryForRun = (ingress?: WorkflowIngressContextV1) =>
               openRepository(input.projectTarget, admitted.workspaceRef, args.context, ingress);
-            return { ok: true, prepareWorkspace: admitted.prepare, openRepository: openRepositoryForRun };
+            return { ok: true, prepareWorkspace: admitted.prepare, openRepository: openRepositoryForRun,
+              ...(admitted.workspaceRef ? { checkoutRootPath: admitted.workspaceRef.rootPath } : {}) };
           },
           restoreWorkspace: async (workspace, accepted) => {
             const { restoreRecordedWorkflowWorkspace } = await import("@/daemon/workflows/resolveWorkflowWorkspace");

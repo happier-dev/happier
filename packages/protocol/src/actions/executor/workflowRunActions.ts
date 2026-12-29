@@ -860,6 +860,7 @@ export type WorkflowAccountRunActionDeps = Readonly<{
     signal?: AbortSignal;
   }>) => Promise<Readonly<{
     ok: true;
+    checkoutRootPath?: string;
     openRepository?: (ingress?: WorkflowIngressContextV1) => Promise<WorkflowRepositoryRunSourceV1>;
     prepareWorkspace: (definition: WorkflowDefinitionV1) => Promise<WorkflowAcceptedWorkspaceTargetPreparation>;
   }> | Extract<WorkflowAcceptedWorkspaceTargetPreparation, { ok: false }>>;
@@ -1834,19 +1835,18 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     if (inputSource.kind === 'inline' && !replaySource && (!checkedInline?.valid || !normalizedInline)) {
       throw workflowError('invalid_input');
     }
-    if (reviewCloudPlacement) {
-      const resolved = await readStartDefinition(args, inputSource, ingressContext, replaySource, checkedInline);
-      if (resolved.kind === 'existing') throw workflowError('continuation_unavailable');
-      const inputs = await resolveWorkflowContextInputsV1({ definition: resolved.definition,
+    const prepareCloudApproval = async (definition: WorkflowDefinitionV1, project: WorkflowProjectTargetV1,
+      testSelection?: WorkflowAcceptedSnapshotV1['testSelection'], resolveWorkflow?: (ref: string) => Promise<WorkflowDefinitionV1>): Promise<CloudApproval> => {
+      const inputs = await resolveWorkflowContextInputsV1({ definition,
         inputs: startInputs, originSessionId });
-      const preview = await materializeWorkflowTriggerActionDefinition({ definition: resolved.definition, inputs,
-        project: admittedTarget, executionTarget, deferTargetAvailability: true, resolveWorkflow: async ref => {
+      const preview = await materializeWorkflowTriggerActionDefinition({ definition, inputs, testSelection,
+        project, executionTarget, deferTargetAvailability: true, resolveWorkflow: resolveWorkflow ?? (async ref => {
           const child = await resolveWorkflowDefinitionRefV1(ref, { readPluginWorkflows: deps.readPluginWorkflows,
             readArtifact: artifactId => readSavedDefinitionForStart(artifactId, args.context),
             ...(args.context.signal ? { signal: args.context.signal } : {}) });
           if (!child) throw workflowError('source_unavailable');
           return child.definition;
-        } });
+        }) });
       if (!preview.materialized.ok) throw workflowError(preview.materialized.error.code, preview.materialized.error);
       const scope = { definition: preview.program.definition, frozenChildren: preview.program.children,
         materializedLeaves: preview.materialized.materializedLeaves };
@@ -1861,9 +1861,14 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         request.context.signal?.throwIfAborted();
         if (!deps.acquireWorkflowPlacement) throw workflowError('target_unavailable');
         try {
-          return await deps.acquireWorkflowPlacement({ start: input, project: admittedTarget, context: request.context });
+          return await deps.acquireWorkflowPlacement({ start: input, project, context: request.context });
         } finally { deps.assertCurrent?.(); }
       } } };
+    };
+    if (reviewCloudPlacement && !input.testSelection) {
+      const resolved = await readStartDefinition(args, inputSource, ingressContext, replaySource, checkedInline);
+      if (resolved.kind === 'existing') throw workflowError('continuation_unavailable');
+      return await prepareCloudApproval(resolved.definition, admittedTarget);
     }
     const rootConfirmation = args.context.externalActionExecutionAuthorization?.binding.workflowRequesterConfirmation;
     const requesterConfirmation = rootConfirmation?.runId === input.runId ? rootConfirmation : undefined;
@@ -2250,7 +2255,6 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           'workflow_materialization_context', 'materialization_owner_unavailable').details);
       }
       let materialization = await materializationPromise;
-      missingAgents = materialization.missingAgents;
       const readArtifactDefinition = materialization.effects.readWorkflowDefinition;
       const resolveSessionTarget = materialization.effects.resolveSessionTarget;
       const readChild = (ref: Parameters<NonNullable<typeof readArtifactDefinition>>[0]) =>
@@ -2296,6 +2300,16 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           },
         }) : undefined);
       const noMatchingTests = testSelection?.tests.length === 0;
+      if (reviewCloudPlacement && !noMatchingTests) {
+        const approval = await prepareCloudApproval(definition, admittedTarget, testSelection, async ref => {
+          const parsed = parseWorkflowDefinitionRefV1(ref);
+          const child = parsed && await materialization.effects.readWorkflowDefinition?.(parsed);
+          if (!child) throw workflowError('source_unavailable');
+          return child.definition;
+        });
+        return { kind: 'cloud' as const, approval };
+      }
+      if (!noMatchingTests) missingAgents = materialization.missingAgents;
       if (requestSelection && !noMatchingTests) {
         projectTarget = await prepareProject();
         workspaceAdmission = await readWorkspaceAdmission();
@@ -2334,11 +2348,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
       const prepare = workspaceAdmission?.prepareWorkspace
         ?? (deps.prepareWorkspace ? (definition: WorkflowDefinitionV1) => deps.prepareWorkspace!({ projectTarget, definition }) : undefined);
+      const emptyCheckoutRootPath = noMatchingTests && source.kind === 'repo'
+        ? (await readWorkspaceAdmission())?.checkoutRootPath : projectTarget.directory;
+      if (noMatchingTests && !emptyCheckoutRootPath) throw workflowError('target_unavailable',
+        actionStartTargetUnavailableV1(args.context, 'workflow_workspace', 'workspace_unavailable').details);
       if (!replaySource && !noMatchingTests && !prepare) throw workflowError('target_unavailable', actionStartTargetUnavailableV1(args.context,
         'workflow_workspace', 'workspace_unavailable').details);
       const preparedWorkspace = replaySource ? { ok: true as const, workspaceTarget: replaySource.accepted.workspaceTarget }
         : noMatchingTests ? { ok: true as const, workspaceTarget: {
-          project: { machineId: projectTarget.machineId, directory: projectTarget.directory, checkoutRootPath: projectTarget.directory,
+          project: { machineId: projectTarget.machineId, directory: projectTarget.directory, checkoutRootPath: emptyCheckoutRootPath!,
             ...(projectTarget.workspaceRefId ? { workspaceRefId: projectTarget.workspaceRefId } : {}) },
           ...(projectTarget.sessionPlacement ? { sessionPlacement: projectTarget.sessionPlacement } : {}),
         } }
@@ -2630,7 +2648,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         ...(reviewCostDecision ? { approvedOperation: reviewCostDecision } : {}),
         ...(executionSeed ? { executionSeed } : {}),
         ...(openedSeed?.triggerEventValues === undefined ? {} : { triggerEventValues: openedSeed.triggerEventValues }) };
-      if (!reviewedFiles.some(file => file.consent !== 'trusted')) return { kind: 'prepared' as const, snapshot };
+      if (noMatchingTests || !reviewedFiles.some(file => file.consent !== 'trusted')) return { kind: 'prepared' as const, snapshot };
       // The approved review replays this snapshot without another look at the computer.
       const missing = missingAgents?.refusal();
       if (missing) throw workflowError('target_unavailable', missing);
@@ -2640,6 +2658,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     };
     const preparedStart = reviewedSources ? { kind: 'prepared' as const, snapshot: reviewedSources.accepted } : await materialize();
     if (preparedStart.kind === 'existing') return preparedStart.prepared;
+    if (preparedStart.kind === 'cloud') return preparedStart.approval;
     const { snapshot } = preparedStart;
     const repositoryReview = 'repositoryReview' in preparedStart ? preparedStart.repositoryReview : undefined;
     const admittedCallerMode = readController().effectivePermissionMode;
