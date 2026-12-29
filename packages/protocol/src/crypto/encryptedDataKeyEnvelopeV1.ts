@@ -1,7 +1,7 @@
 import tweetnacl from 'tweetnacl';
 
 import { decodeBase64 } from './base64.js';
-import { openBoxBundle, sealBoxBundle } from './boxBundle.js';
+import { openBoxBundle, sealBoxBundle, type BoxBundleKeyAgreement } from './boxBundle.js';
 import { openXWingBoxV1, sealXWingBoxV1, type XWingBoxDigest, type XWingDraft11Kem, type XWingDraft11Recipient } from './xWingBoxV1.js';
 import {
   ENCRYPTED_DATA_KEY_ENVELOPE_SUITES,
@@ -129,7 +129,7 @@ export function openEncryptedDataKeyEnvelopeV1(params: Readonly<{
   | Readonly<{ recipientSecretKeyOrSeed?: Uint8Array; selfWrappingKey?: Uint8Array }>
   | SelfMaterial
   | Readonly<{ recipient: XWingDraft11Recipient }> & OtherMaterial<Pick<XWingDraft11Kem, 'decapsulate'>>
-)): Uint8Array | null {
+), legacyKeyAgreement?: BoxBundleKeyAgreement): Uint8Array | null {
   const { envelope } = params;
   const tag = readEncryptedDataKeyEnvelopeV1Tag(envelope);
   if (tag === ENCRYPTED_DATA_KEY_OTHER_TAG && 'recipient' in params) {
@@ -152,6 +152,6 @@ export function openEncryptedDataKeyEnvelopeV1(params: Readonly<{
   const opened = openBoxBundle({
     bundle: envelope.subarray(1),
     recipientSecretKeyOrSeed: params.recipientSecretKeyOrSeed,
-  });
+  }, legacyKeyAgreement);
   return opened?.byteLength === ENCRYPTED_DATA_KEY_V1_BYTES ? opened : null;
 }

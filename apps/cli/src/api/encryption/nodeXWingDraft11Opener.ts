@@ -17,6 +17,16 @@ const nativeCrypto = crypto as unknown as Omit<typeof crypto, 'createPrivateKey'
   decapsulate(key: crypto.KeyObject, ciphertext: Uint8Array): Buffer;
 };
 
+export function deriveNodeX25519SharedSecret(ephemeral: Uint8Array, recipient: Uint8Array): Uint8Array {
+  const privateKey = nativeCrypto.createPrivateKey({ key: recipient, format: 'raw-private', asymmetricKeyType: 'x25519' });
+  return agreeX25519(privateKey, ephemeral);
+}
+
+function agreeX25519(privateKey: crypto.KeyObject, ephemeral: Uint8Array): Buffer {
+  const publicKey = nativeCrypto.createPublicKey({ key: ephemeral, format: 'raw-public', asymmetricKeyType: 'x25519' });
+  return crypto.diffieHellman({ privateKey, publicKey });
+}
+
 export function createNodeXWingDraft11Opener(): Pick<XWingDraft11KeygenKem, 'keygen' | 'decapsulate'> {
   const keys = new WeakMap<Uint8Array, { mlKem: crypto.KeyObject; x25519: crypto.KeyObject; x25519Public: Buffer }>();
 
@@ -40,10 +50,9 @@ export function createNodeXWingDraft11Opener(): Pick<XWingDraft11KeygenKem, 'key
       const recipient = keys.get(secretKey);
       if (!recipient) throw new Error('X-Wing recipient is outside this read');
       const ephemeral = ciphertext.subarray(mlKemCiphertextBytes);
-      const publicKey = nativeCrypto.createPublicKey({ key: ephemeral, format: 'raw-public', asymmetricKeyType: 'x25519' });
       const mlKemSecret = nativeCrypto.decapsulate(recipient.mlKem, ciphertext.subarray(0, mlKemCiphertextBytes));
       try {
-        const x25519Secret = crypto.diffieHellman({ privateKey: recipient.x25519, publicKey });
+        const x25519Secret = agreeX25519(recipient.x25519, ephemeral);
         try {
           return crypto.createHash('sha3-256').update(mlKemSecret).update(x25519Secret)
             .update(ephemeral).update(recipient.x25519Public).update(label).digest();

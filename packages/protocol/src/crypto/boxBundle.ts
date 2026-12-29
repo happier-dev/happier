@@ -11,6 +11,16 @@ import { isValidBoxBundlePublicKey } from './boxPublicKeyValidation.js';
 export { BOX_BUNDLE_MIN_BYTES, BOX_BUNDLE_NONCE_BYTES, BOX_BUNDLE_PUBLIC_KEY_BYTES };
 export { isValidBoxBundlePublicKey } from './boxPublicKeyValidation.js';
 
+/** A host can supply X25519 while the Box format and authenticated open stay here. */
+export type BoxBundleKeyAgreement = (publicKey: Uint8Array, secretKey: Uint8Array) => Uint8Array;
+
+// TweetNaCl exposes its HSalsa20 primitive at runtime but omits lowlevel from its declarations.
+const boxHsalsa20 = (tweetnacl as unknown as {
+  lowlevel: { crypto_core_hsalsa20(out: Uint8Array, input: Uint8Array, key: Uint8Array, constant: Uint8Array): void };
+}).lowlevel.crypto_core_hsalsa20;
+const hsalsaInput = new Uint8Array(16);
+const hsalsaConstant = new TextEncoder().encode('expand 32-byte k');
+
 export function deriveBoxSecretKeyFromSeed(seed: Uint8Array): Uint8Array {
   // libsodium crypto_box_seed_keypair uses SHA-512(seed) and takes the first 32 bytes as the scalar.
   return sha512(seed).slice(0, 32);
@@ -56,7 +66,7 @@ export function sealBoxBundle(params: {
 export function openBoxBundleWithSecretKey(params: {
   bundle: Uint8Array;
   recipientSecretKey: Uint8Array;
-}): Uint8Array | null {
+}, keyAgreement?: BoxBundleKeyAgreement): Uint8Array | null {
   const bundle = params.bundle;
   if (bundle.length < BOX_BUNDLE_MIN_BYTES) {
     return null;
@@ -74,6 +84,18 @@ export function openBoxBundleWithSecretKey(params: {
   if (!isValidBoxBundlePublicKey(ephemeralPublicKey)) return null;
 
   try {
+    if (keyAgreement) {
+      const sharedSecret = keyAgreement(ephemeralPublicKey, params.recipientSecretKey);
+      const boxKey = new Uint8Array(tweetnacl.secretbox.keyLength);
+      try {
+        boxHsalsa20(boxKey, hsalsaInput, sharedSecret, hsalsaConstant);
+        const opened = tweetnacl.secretbox.open(boxed, nonce, boxKey);
+        return opened ? new Uint8Array(opened) : null;
+      } finally {
+        sharedSecret.fill(0);
+        boxKey.fill(0);
+      }
+    }
     const opened = tweetnacl.box.open(boxed, nonce, ephemeralPublicKey, params.recipientSecretKey);
     return opened ? new Uint8Array(opened) : null;
   } catch {
@@ -84,17 +106,17 @@ export function openBoxBundleWithSecretKey(params: {
 export function openBoxBundle(params: {
   bundle: Uint8Array;
   recipientSecretKeyOrSeed: Uint8Array;
-}): Uint8Array | null {
+}, keyAgreement?: BoxBundleKeyAgreement): Uint8Array | null {
   if (params.recipientSecretKeyOrSeed.length !== tweetnacl.box.secretKeyLength) return null;
   const direct = openBoxBundleWithSecretKey({
     bundle: params.bundle,
     recipientSecretKey: params.recipientSecretKeyOrSeed,
-  });
+  }, keyAgreement);
   if (direct) return direct;
 
   // Retain the released CLI seed interpretation only at this compatibility seam.
-  return openBoxBundleWithSecretKey({
-    bundle: params.bundle,
-    recipientSecretKey: deriveBoxSecretKeyFromSeed(params.recipientSecretKeyOrSeed),
-  });
+  const recipientSecretKey = deriveBoxSecretKeyFromSeed(params.recipientSecretKeyOrSeed);
+  try {
+    return openBoxBundleWithSecretKey({ bundle: params.bundle, recipientSecretKey }, keyAgreement);
+  } finally { recipientSecretKey.fill(0); }
 }

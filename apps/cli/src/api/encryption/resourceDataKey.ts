@@ -3,7 +3,7 @@ import { mayRecognizeOwnedSavedSecretIdV1, recognizesOwnedSavedSecretIdV1 } from
 import { AccountRecipientKeyUnavailableError, requireAccountSealCurrentnessProofV1, requireOwnAccountSealRecipientV1, sealAccountRecipientDataKey, type AdmittedAccountSealRecipient } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import tweetnacl from 'tweetnacl';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag, sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { decodeEncryptedDataKeyEnvelopeV1Base64, readEncryptedDataKeyEnvelopeV1Tag, sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, deriveSavedSecretOwnerKeyV1, type DataKeySelfBindingV1, type ResourceDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
 import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
@@ -18,7 +18,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { decodeBase64, encodeBase64, getRandomBytes } from '@/api/encryption';
 import { withStoredCredentialRecoveryHistory } from '@/api/client/storedCredentialRecoveryHistory';
 
-import { createResourceDataKeyRootOpener, type ResourceDataKeyHistory } from './resourceDataKeyRead';
+import { createResourceDataKeyRootOpener, openLegacyResourceDataKeyEnvelope, type ResourceDataKeyHistory } from './resourceDataKeyRead';
 
 export type ResourceDataKey<Binding extends ResourceSelfBinding = ResourceSelfBinding> =
   | Readonly<{ mode: 'plain'; dataKey: null; dataEncryptionKey: null }>
@@ -201,7 +201,7 @@ export function openOwnResourceDataKeyEnvelope(params: Readonly<{
     if (encryption.type === 'rotatedContent' || encryption.type === 'legacy' && encryption.recoveryLocator) return null;
     const recipientSecretKeyOrSeed = resolveAccountContentSecretKey(encryption);
     try {
-      return openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed });
+      return openLegacyResourceDataKeyEnvelope(envelope, recipientSecretKeyOrSeed);
     } finally {
       recipientSecretKeyOrSeed.fill(0);
     }
@@ -249,7 +249,7 @@ export function openPredecessorResourceDataKeyEnvelopeFromHistory(params: Readon
   if (tag === ENCRYPTED_DATA_KEY_LEGACY_TAG) {
     const recovered = encryption.type === 'dataKey' ? undefined : encryption.legacyContentKey;
     const recipientSecretKeyOrSeed = recovered ?? history?.legacyContentKey;
-    return recipientSecretKeyOrSeed ? openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed }) : null;
+    return recipientSecretKeyOrSeed ? openLegacyResourceDataKeyEnvelope(envelope, recipientSecretKeyOrSeed) : null;
   }
   if (!history || (tag !== ENCRYPTED_DATA_KEY_SELF_TAG && tag !== ENCRYPTED_DATA_KEY_OTHER_TAG)) return null;
   let roots: ReturnType<typeof createResourceDataKeyRootOpener> | undefined;
@@ -390,7 +390,7 @@ export async function openResourceDataKey<Binding extends ResourceSelfBinding>(p
     const older = await readOlder(async scope => {
       if (!scope) return null;
       const key = recovered ?? (await scope.read())?.legacyContentKey;
-      return key ? openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: key }) : null;
+      return key ? openLegacyResourceDataKeyEnvelope(envelope, key) : null;
     });
     if (!older) throw new ResourceDataKeyUnavailableError();
     return { mode: 'e2ee', dataKey: older, dataEncryptionKey, historical: true };

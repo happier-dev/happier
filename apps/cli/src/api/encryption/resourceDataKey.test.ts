@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import tweetnacl from 'tweetnacl';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 
 import { requireAccountEncryptionCredentials } from '@/api/client/encryptionKey';
@@ -7,12 +8,12 @@ import { requireAccountSettingsEncryptionCredentials } from '@/settings/accountS
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { createResourceDataKeyRead } from './resourceDataKeyRead';
 
-import { createResourceDataKey, openResourceDataKey, requireOwnAccountSealRecipient } from './resourceDataKey';
+import { createResourceDataKey, openOwnResourceDataKeyEnvelope, openResourceDataKey, requireOwnAccountSealRecipient } from './resourceDataKey';
 import type { AdmittedAccountSealRecipient } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { deriveKey } from '@/utils/deriveKey';
 import { openSessionDataEncryptionKey } from '@/api/client/openSessionDataEncryptionKey';
-import { decodeEncryptedDataKeyEnvelopeV1Base64, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag, sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -23,6 +24,45 @@ describe('resource data key envelopes', () => {
   const credentials = {
     token: 'owner', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) },
   };
+
+  it('opens released Box envelopes with native key agreement and the same acceptance rules', () => {
+    const secret = randomBytes(32);
+    const dataKey = randomBytes(32);
+    const keyPair = tweetnacl.box.keyPair.fromSecretKey(secret);
+    const direct = sealOwnResourceDataKeyEnvelopeV1({ purpose: 'artifact', dataKey, randomBytes,
+      predecessorPublicKey: keyPair.publicKey });
+    const seed = sealOwnResourceDataKeyEnvelopeV1({ purpose: 'artifact', dataKey, randomBytes,
+      predecessorPublicKey: deriveBoxPublicKeyFromSeed(secret) });
+    const lowOrder = direct.slice();
+    lowOrder.fill(0, 1, 1 + keyPair.publicKey.length);
+    const tampered = direct.slice();
+    tampered[tampered.length - 1] ^= 1;
+    const cases = [
+      { envelope: direct, key: secret, accepted: true },
+      { envelope: seed, key: secret, accepted: true },
+      { envelope: lowOrder, key: secret, accepted: false },
+      { envelope: direct.subarray(0, -1), key: secret, accepted: false },
+      { envelope: Uint8Array.from([...direct, 0]), key: secret, accepted: false },
+      { envelope: direct, key: secret.subarray(1), accepted: false },
+      { envelope: tampered, key: secret, accepted: false },
+    ];
+    const expected = cases.map(({ envelope, key, accepted }) => {
+      const opened = openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: key });
+      expect(opened ? Buffer.from(opened) : null).toEqual(accepted ? dataKey : null);
+      return opened;
+    });
+    const jsBoxOpen = vi.spyOn(tweetnacl.box, 'open');
+    try {
+      const actual = cases.map(({ envelope, key }) => openOwnResourceDataKeyEnvelope({
+        envelope, credentials: { encryption: { type: 'dataKey', publicKey: keyPair.publicKey, machineKey: key } },
+      }));
+      expect(actual).toEqual(expected);
+      for (const opened of actual) {
+        if (opened) expect([opened.byteOffset, opened.buffer.byteLength]).toEqual([0, dataKey.length]);
+      }
+      expect(jsBoxOpen).not.toHaveBeenCalled();
+    } finally { jsBoxOpen.mockRestore(); }
+  });
 
   it('requires exactly one source of recipient custody at compilation', () => {
     type BirthInput = Parameters<typeof createResourceDataKey>[0];

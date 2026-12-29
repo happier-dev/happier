@@ -2,9 +2,15 @@ import { createHash, createHmac } from 'node:crypto';
 
 import { createRecoverySelectedResealHistoryReader } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { createAccountDataKeyRootOpenerV1 } from '@happier-dev/protocol/crypto/accountDataKeyReadV1';
+import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { xWingDraft11Kem } from '@happier-dev/protocol/crypto/xWingDraft11Kem';
 
-import { createNodeXWingDraft11Opener, hasNodeXWingDraft11 } from './nodeXWingDraft11Opener';
+import { createNodeXWingDraft11Opener, deriveNodeX25519SharedSecret, hasNodeXWingDraft11 } from './nodeXWingDraft11Opener';
+
+export function openLegacyResourceDataKeyEnvelope(envelope: Uint8Array, recipientSecretKeyOrSeed: Uint8Array): Uint8Array | null {
+  return openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed },
+    hasNodeXWingDraft11() ? deriveNodeX25519SharedSecret : undefined);
+}
 
 export function createResourceDataKeyRootOpener() {
   const kem = hasNodeXWingDraft11() ? createNodeXWingDraft11Opener() : xWingDraft11Kem;
