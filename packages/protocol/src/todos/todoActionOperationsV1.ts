@@ -377,6 +377,9 @@ export async function executeInternalTaskAction(args: Readonly<{
     });
     const graphRefusal = async (previous: TodoItemV1 | null, todo: TodoItemV1, ownerAccountId: string) => {
       if (!addsGraphEdges(previous, todo, ownerAccountId)) return undefined;
+      // Nothing waits for a new Task yet: only its group can, and only when it waits for another Task itself.
+      if (previous === null && (todo.parentId === undefined
+        || !todo.blockedBy?.some(blocker => readTaskBlockerAddressV1(blocker, ownerAccountId)))) return undefined;
       const inventory = await graphLoader(resources !== null).membership();
       if (!inventory) return 'task_content_unavailable';
       const existing = inventory.rows.filter(row => row.ownerAccountId !== ownerAccountId || row.todo.id !== todo.id);

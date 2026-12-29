@@ -815,8 +815,16 @@ describe('registered internal Happier task source', () => {
       if (before.kind !== 'present') throw new Error('Expected the created task');
       const version = rows.get('todo.new-task')!.version;
       expect(before.snapshot).toHaveProperty('version', version);
+      const newBlockers = [{ source, ...localRef }, ...externalBlockers];
+      // Begun work goes on: it takes no new condition, and its other fields stay editable.
+      const begun = initialStatusId === 'started';
+      if (begun) {
+        expect(await kit.invokeAction('tasks/edit-v1', { ...aggregateAddress, expectedVersion: version, fields: { blockedBy: newBlockers } }, invocation()))
+          .toMatchObject({ kind: 'refused', reason: 'task_blocker_added_after_start' });
+      }
+      const blockersAfterEdit = begun ? externalBlockers : newBlockers;
       const edited = TriageTaskWriteResultV1Schema.parse(await measureWrite('edit', () => kit.invokeAction('tasks/edit-v1', { ...aggregateAddress,
-        expectedVersion: version, fields: { title: 'Edited once', blockedBy: [{ source, ...localRef }, ...externalBlockers] } }, invocation())));
+        expectedVersion: version, fields: { title: 'Edited once', ...(begun ? {} : { blockedBy: newBlockers }) } }, invocation())));
       expect(edited).toMatchObject({ kind: 'applied', observation: { snapshot: { version: version + 1 } } });
       for (const [action, fields] of [['tasks/edit-v1', { fields: { title: 'Stale edit' } }],
         ['tasks/transition-v1', { transitionId: 'completed' }]] as const) {
@@ -858,19 +866,20 @@ describe('registered internal Happier task source', () => {
         kind: 'read', instance, linkedSessions: [{ sessionId: 'work-session' }],
       });
       expect(TriageGetResultV1Schema.parse(await kit.invokeAction('internal/tasks/get-v1', address))).toMatchObject({ kind: 'present',
-        snapshot: { title: 'Edited once', relations: { parent: { entryId: 'old-task' }, blockedBy: [{ source, ...localRef }, ...externalBlockers] } },
-        taskFields: { blockedBy: [{ source, ...localRef }, ...externalBlockers] } });
+        snapshot: { title: 'Edited once', relations: { parent: { entryId: 'old-task' }, blockedBy: blockersAfterEdit } },
+        taskFields: { blockedBy: blockersAfterEdit } });
       expect(await kit.invokeAction('internal/tasks/read-session-links-v1', { v: 1, instance, sessionIds: ['work-session'] }))
         .toMatchObject({ kind: 'sessionSet', slices: [{ sessionId: 'work-session', result: { kind: 'complete', links: [{ localRef: address.localRef }] } }] });
       expect(await measureWrite('unlink', () => kit.invokeAction('internal/tasks/link-session-v1', { ...address, sessionId: 'work-session', linked: false }))).toEqual({ status: 'unlinked' });
       expect(rows.get('todo.old-task')?.value).toEqual(predecessor);
       expect(rows.get('todo.new-task')?.value).toMatchObject({ id: 'new-task', title: 'Edited once', done: true,
-        notes: 'Keep the whole\nmultiline note', parentId: 'old-task', blockedBy: ['old-task', ...externalBlockers],
+        notes: 'Keep the whole\nmultiline note', parentId: 'old-task', blockedBy: [...(begun ? [] : ['old-task']), ...externalBlockers],
         labels: ['personal'], linkedSessions: {}, createdBy: scope.accountId });
       expect(rows.get('todo.index')?.value).toEqual({ undoneOrder: ['old-task'], completedOrder: ['new-task'] });
       expect([...rows.keys()].sort()).toEqual(['todo.index', 'todo.new-task', 'todo.old-task']);
       expect(writeCosts).toEqual(['create', 'edit', 'transition', 'link', 'unlink'].map(operation => ({
-        operation, inventoryReads: 0, inventoryBodiesOpened: 0,
+        // Only a new condition reads the inventory, once: a circle can't be refused without it.
+        operation, ...(operation === 'edit' && !begun ? { inventoryReads: 1, inventoryBodiesOpened: 2 } : { inventoryReads: 0, inventoryBodiesOpened: 0 }),
       })));
     } finally { await kit.dispose(); }
   });
