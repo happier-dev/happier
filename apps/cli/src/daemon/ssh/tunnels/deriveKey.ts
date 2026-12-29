@@ -28,7 +28,7 @@ export function deriveSshTunnelKey(request: SshTunnelKeyInput): string {
     serverId: normalizeOptionalText(request.serverId) ?? null,
     ssh: {
       target: normalizeTarget(request.ssh.target),
-      port: request.ssh.port ?? 22,
+      port: request.ssh.port ?? null,
       auth: request.ssh.auth,
       // A saved host can present its key through a different temporary file on every Connect.
       identityFile: remoteHostId === null ? normalizeOptionalText(request.ssh.identityFile) ?? null : null,
