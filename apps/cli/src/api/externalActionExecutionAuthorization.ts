@@ -761,7 +761,7 @@ export function createReviewedSecondOpinionSessionCreationAuthorization(input: R
         ...(input.context.signal ? { signal: input.context.signal } : {}) }) : null;
     if (!admitted?.discussionParticipantLaunch
       || body.originKind !== 'discussion' || !sameStrictJsonValue(body.discussionParticipant, ref)
-      || !body.discussionParticipantLaunch || !modelParticipantLaunchesEqual(admitted.discussionParticipantLaunch, body.discussionParticipantLaunch)
+      || !body.discussionParticipantLaunch || !modelParticipantLaunchesEqual(body.discussionParticipantLaunch, admitted.discussionParticipantLaunch)
       || body.tag !== deriveSessionCreationTagV1({ callerCreationNamespace: JSON.stringify(['discussion-participant', ref.discussionId]),
         creationKey: ref.participantSlotId })) throw new Error('discussion_model_creation_authorization_unavailable');
     return { v: 1, sourceExecution, machineAdmission,
