@@ -211,7 +211,12 @@ export function createAppShellAction(accountContext?: LazyActionAccountContext):
                     ...(context.signal ? { cancelSignal: { isCancelled: () => context.signal?.aborted === true } } : {}),
                 },
             });
-            return { results: result.results.map(({ target, status }) => ({ serverId: target.serverId, sessionId: target.sessionId, status })) };
+            return { results: result.results.map(({ target, status, reasonCode }) => ({
+                serverId: target.serverId,
+                sessionId: target.sessionId,
+                status,
+                ...(status === 'failed' && reasonCode ? { reasonCode } : {}),
+            })) };
         }
         const { draftId } = AppShellActionInputSchemas[actionId].parse(input);
         const unavailable = () => actionId === 'session.draft.delete'

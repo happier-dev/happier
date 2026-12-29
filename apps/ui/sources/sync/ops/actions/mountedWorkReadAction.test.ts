@@ -89,16 +89,19 @@ it.each([5, 40, 200])('marks %i Inbox Sessions with one Home write and reports t
         const targets = Array.from({ length: total }, (_, index) => ({ serverId: home.serverId, sessionId: `unread-${index}` }));
         const response = await createFixtureActionExecute()('inbox.mark_all_read', { targets },
             { surface: 'voice', serverId: home.serverId, runtimeAccountId: 'reader' });
-        expect(response).toEqual({ ok: true, result: { results: targets.map((target, index) => ({
-            ...target, status: index === 0 ? 'failed' : 'succeeded',
-        })) } });
+        expect(response).toEqual({ ok: true, result: { results: targets.map((target, index) => (
+            index === 0 ? { ...target, status: 'failed', reasonCode: 'forbidden' } : { ...target, status: 'succeeded' }
+        )) } });
+        if (!response.ok) throw new Error('Expected per-Session results');
+        expect(AppShellActionOutputSchemas['inbox.mark_all_read'].parse(response.result)).toEqual(response.result);
         expect(writes).toEqual(['/v2/sessions/read-state']);
     } finally { await disconnect(); await home.dispose(); }
 });
 
 it.each([
-    { enabled: false }, { approvalRequiredSurfaces: ['ui'] },
-])('keeps the Inbox unread when the Home’s manual read policy blocks the write (%j)', async policy => {
+    { policy: { enabled: false }, reasonCode: 'action_disabled' },
+    { policy: { approvalRequiredSurfaces: ['ui'] }, reasonCode: 'action_interactive_review_required' },
+])('keeps the Inbox unread when the Home’s manual read policy blocks the write (%j)', async ({ policy, reasonCode }) => {
     installDisconnectedServerSocketBoundary();
     const writes: unknown[] = [];
     const home = await serveSessionActionHome({
@@ -119,7 +122,9 @@ it.each([
         const targets = ['a', 'b'].map(sessionId => ({ serverId: home.serverId, sessionId }));
         const response = await createFixtureActionExecute()('inbox.mark_all_read', { targets },
             { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: home.serverId });
-        expect(response).toEqual({ ok: true, result: { results: targets.map(target => ({ ...target, status: 'failed' })) } });
+        expect(response).toEqual({ ok: true, result: { results: targets.map(target => ({
+            ...target, status: 'failed', reasonCode,
+        })) } });
         expect(writes).toEqual([]);
     } finally { await disconnect(); await home.dispose(); }
 });

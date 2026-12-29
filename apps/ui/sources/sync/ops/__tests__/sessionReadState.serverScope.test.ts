@@ -105,7 +105,7 @@ describe('sessionSetManualReadStateWithServerScope (real Action and scoped trans
         reply = async () => Response.json({ error: 'credential_scope_denied' }, { status: 403 });
         const { t } = await import('@/text');
         await expect(setReadState('sid-1', 'read', { serverId: home.id }))
-            .resolves.toEqual({ success: false, message: t('errors.permissionDenied') });
+            .resolves.toEqual({ success: false, errorCode: 'credential_scope_denied', message: t('errors.permissionDenied') });
         expect(storage.getState().sessions['sid-1']).toBe(original);
     });
 
@@ -147,7 +147,7 @@ describe('sessionSetManualReadStateWithServerScope (real Action and scoped trans
             v: 1, actions: { 'session.read_state.set': { enabled: false } },
         } }), 1);
         await expect(setReadState('sid-1', 'read', { serverId: home.id }))
-            .resolves.toEqual({ success: false, message: 'action_disabled' });
+            .resolves.toEqual({ success: false, errorCode: 'action_disabled', message: 'action_disabled' });
         expect(mutations).toEqual([]);
         expect(storage.getState().sessions['sid-1']).toBe(original);
     });
@@ -206,7 +206,7 @@ describe('sessionSetManualReadStateWithServerScope (real Action and scoped trans
             return Response.json({ error: 'session_not_tracked', viewer: quiet() }, { status: 409 });
         };
         await expect(setReadState('sid-1', 'read', { serverId: home.id }))
-            .resolves.toEqual({ success: false, message: 'session_not_tracked' });
+            .resolves.toEqual({ success: false, errorCode: 'session_not_tracked', message: 'session_not_tracked' });
         expect(storage.getState().sessions['sid-1'].viewer).toEqual(quiet());
     });
 
@@ -214,7 +214,7 @@ describe('sessionSetManualReadStateWithServerScope (real Action and scoped trans
         seedSession({ viewer: tracking() });
         reply = async () => Response.json({ error: 'session_not_tracked', viewer: quiet() }, { status: 409 });
         const result = await setReadState('sid-1', 'read', { serverId: home.id });
-        expect(result).toEqual({ success: false, message: 'session_not_tracked' });
+        expect(result).toEqual({ success: false, errorCode: 'session_not_tracked', message: 'session_not_tracked' });
         expect(storage.getState().sessions['sid-1'].viewer).toEqual(quiet());
     });
 
@@ -228,7 +228,7 @@ describe('sessionSetManualReadStateWithServerScope (real Action and scoped trans
             return Response.json({ success: true, state: 'unread', lastViewedSessionSeq: 6, didChange: true });
         };
         await expect(setReadState('sid-1', 'unread', { serverId: home.id }))
-            .resolves.toEqual({ success: false, message: 'session_account_changed' });
+            .resolves.toEqual({ success: false, errorCode: 'session_account_changed', message: 'session_account_changed' });
         expect(replacement).toBeDefined();
         expect(storage.getState().sessions['sid-1']).toBe(replacement);
     });
@@ -257,7 +257,7 @@ describe('sessionSetManualReadStateWithServerScope (real Action and scoped trans
                 if (context.scope === 'scoped') await context.release?.();
             }
             await expect(setReadState('sid-1', 'read', { serverId: home.id }))
-                .resolves.toEqual({ success: false, message: 'unavailable' });
+                .resolves.toEqual({ success: false, errorCode: 'unavailable', message: 'unavailable' });
             expect(mutations).toEqual([]);
             expect(boundary.httpRequests.filter(request => request.url.endsWith('/read-state'))).toEqual([]);
             expect(boundary.httpRequests.every(request => new URL(request.url).origin === home.serverUrl)).toBe(true);
@@ -409,7 +409,7 @@ describe('sessionSetManualReadStateWithServerScope (real Action and scoped trans
         const original = seedSession();
         reply = async () => Response.json(SessionReadStateRouteForbiddenResponseV1Schema.parse({ error: 'Forbidden' }), { status: 403 });
         await expect(setReadState('sid-1', 'unread', { serverId: home.id }))
-            .resolves.toEqual({ success: false, message: 'forbidden' });
+            .resolves.toEqual({ success: false, errorCode: 'forbidden', message: 'forbidden' });
         expect(storage.getState().sessions['sid-1']).toBe(original);
     });
 });

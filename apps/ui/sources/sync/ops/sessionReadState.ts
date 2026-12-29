@@ -39,6 +39,7 @@ export type SessionSetManualReadStateResponse = Readonly<{
     readState?: SessionManualReadState;
     lastViewedSessionSeq?: number | null;
     didChange?: boolean;
+    errorCode?: string;
     message?: string;
 }>;
 
@@ -202,10 +203,11 @@ async function settleManualReadState(
     // `not_started` viewer is not a reason to refuse the request locally. A
     // Home that does refuse still answers `session_not_tracked`, handled below.
     const cachedSession = readCachedSession();
+    const accountChanged = { success: false, errorCode: 'session_account_changed', message: 'session_account_changed' };
     try {
-        if (!isCurrentAccount()) return { success: false, message: 'session_account_changed' };
+        if (!isCurrentAccount()) return accountChanged;
         const outcome = await write();
-        if (!isCurrentAccount()) return { success: false, message: 'session_account_changed' };
+        if (!isCurrentAccount()) return accountChanged;
         if (!outcome.ok) {
             if (outcome.error === 'session_not_tracked') {
                 sync.invalidateSessionListSnapshot(targetServerId);
@@ -221,16 +223,20 @@ async function settleManualReadState(
                     });
                 }
             }
-            return { success: false, message: outcome.error === 'credential_scope_denied'
-                ? resolveActionExecutionFailureMessage({ ok: false, errorCode: outcome.error, error: outcome.error }, outcome.error) ?? outcome.error
-                : outcome.error };
+            return {
+                success: false,
+                errorCode: outcome.error,
+                message: outcome.error === 'credential_scope_denied'
+                    ? resolveActionExecutionFailureMessage({ ok: false, errorCode: outcome.error, error: outcome.error }, outcome.error) ?? outcome.error
+                    : outcome.error,
+            };
         }
         const parsed = outcome.value;
         // A conversation the Agent keeps has no position on the Home. Its read mark is in the Session's own details.
         const keptOutside = cachedSession !== undefined && readExternalSessionLink(ownerMetadataForAttention(cachedSession)) !== null;
         if (keptOutside) await sync.patchSessionMetadataWithRetry(sessionId, metadata =>
             applyManualReadStateToMetadata({ metadata, readState }) ?? metadata, { serverId: targetServerId });
-        if (!isCurrentAccount()) return { success: false, message: 'session_account_changed' };
+        if (!isCurrentAccount()) return accountChanged;
         const settledReadState = parsed.state === 'empty' ? (keptOutside ? readState : undefined) : parsed.state;
         retireSnapshot();
         applyReadStateToLocalState({
@@ -293,6 +299,6 @@ export async function sessionsMarkReadWithServerScope(
             }
             return { ok: true, value: row };
         }, retireSnapshot);
-        return outcome.success ? { sessionId, ok: true } : { sessionId, ok: false, code: outcome.message };
+        return outcome.success ? { sessionId, ok: true } : { sessionId, ok: false, code: outcome.errorCode };
     }));
 }

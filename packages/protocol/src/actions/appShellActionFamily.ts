@@ -287,6 +287,7 @@ export const AppShellActionOutputSchemas = lazyActionSpecRecord(() => ({
   }), z.strictObject({ status: z.literal('automation_attention'), ...AutomationV3RunListResponseSchema.shape })]),
   'inbox.mark_all_read': z.strictObject({ results: z.array(lazyZodSchema(() => z.extend(InboxTargetSchema, {
     status: z.enum(['succeeded', 'failed', 'skipped', 'cancelled']),
+    reasonCode: z.optional(z.string()),
   }))) }),
   'session.draft.delete': z.strictObject({ status: z.enum(['deleted', 'missing', 'launch_custody', 'unavailable']) }),
   'inbox.notice.dismiss': AccountNoticeDismissResultV1Schema,
