@@ -9,6 +9,7 @@ import {
 import { petAddOutcomeOfImport, petAddOutcomeWithUndo, type PetAddOutcomeState } from '@/components/pets/add/petAddOutcomeModel';
 import { usePetAddUndo, usePetImport, type PetImportUndo } from '@/components/pets/source/usePetImport';
 import { usePetSettingsOpeners } from '@/components/pets/add/usePetSettingsOpeners';
+import { presentPetSelectionFailure } from '@/components/pets/source/presentPetSelectionFailure';
 import { usePetSelectionAction } from '@/components/pets/source/usePetSelectionAction';
 import { BUILT_IN_PET_SUBTITLE_KEYS } from '@/components/settings/pets/devicePetSelector/constants';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -85,7 +86,7 @@ function BuiltInPetListing(props: Readonly<{ petId: BuiltInPetId }>) {
       onOpenFeatures={open.features}
       onMakeCompanion={() =>
         fireAndForget(
-          selectPet({ petRef: { kind: 'builtIn', petId: props.petId } }),
+          selectPet({ petRef: { kind: 'builtIn', petId: props.petId } }).then(presentPetSelectionFailure),
           { tag: 'StorePetListing.companion' },
         )
       }
@@ -246,7 +247,7 @@ function RegistryPetListing(
                     kind: 'accountPet',
                     accountPetId: held.accountPetId,
                   },
-                }),
+                }).then(presentPetSelectionFailure),
                 { tag: 'StorePetListing.companion' },
               ),
           }

@@ -12,6 +12,7 @@ import {
     resolveBuiltInPetPackage,
 } from '@/components/pets/builtIns/builtInPetRegistry';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
+import { presentPetSelectionFailure } from '@/components/pets/source/presentPetSelectionFailure';
 import { usePetSelectionAction } from '@/components/pets/source/usePetSelectionAction';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { t } from '@/text';
@@ -104,7 +105,12 @@ export function PetsSettingsScreen() {
     const applyLocalSettings = useApplyLocalSettings();
     const settingsScope = useStorage((state) => state.settingsScope);
     const resetPositionAction = useMountedActionExecution(settingsScope);
-    const selectPet = usePetSelectionAction();
+    const executePetSelection = usePetSelectionAction();
+    const selectPet = React.useCallback<typeof executePetSelection>(async (input, operation) => {
+        const result = await executePetSelection(input, operation);
+        if (!operation?.signal?.aborted) presentPetSelectionFailure(result);
+        return result;
+    }, [executePetSelection]);
     const companionEnabled = useFeatureEnabled('pets.companion');
     const syncEnabled = useFeatureEnabled('pets.sync');
     const accountImportTarget = syncEnabled && administrationTargetSelection.selectedTargetServerMatchesActiveAccount

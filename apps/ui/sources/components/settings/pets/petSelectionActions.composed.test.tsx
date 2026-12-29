@@ -4,7 +4,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 
-import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -31,10 +31,11 @@ import { createActionSettingsProvider } from '../../../../../cli/src/settings/ac
 
 const routerPush = vi.hoisted(() => vi.fn());
 const confirmAction = vi.hoisted(() => vi.fn(async () => false));
+const alertAction = vi.hoisted(() => vi.fn());
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
-vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: { confirm: confirmAction } }).module);
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: { confirm: confirmAction, alert: alertAction } }).module);
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: routerPush } }).module);
 vi.mock('socket.io-client', async importOriginal =>
@@ -42,12 +43,14 @@ vi.mock('socket.io-client', async importOriginal =>
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
+const { StorePetListingController } = await import('@/components/store/StorePetListingController');
+const { t } = await import('@/text');
 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
 const { createUiClientActionReverseHandler } = await import('@/sync/ops/actions/clientActionReverseDispatch');
 const { useSelectedPetPackage } = await import('@/components/pets/source/useSelectedPetPackage');
 const originalState = storage.getState();
 const originalAuth = getCurrentAuth();
-afterEach(() => { standardCleanup(); setCurrentAuth(originalAuth); storage.setState(originalState, true); routerPush.mockClear(); confirmAction.mockReset(); confirmAction.mockResolvedValue(false); });
+afterEach(() => { standardCleanup(); setCurrentAuth(originalAuth); storage.setState(originalState, true); routerPush.mockClear(); alertAction.mockClear(); confirmAction.mockReset(); confirmAction.mockResolvedValue(false); });
 
 const manifest = { id: 'local-cat', displayName: 'Local cat', description: 'A local cat companion.', spritesheetPath: 'spritesheet.webp' };
 const localPet = ImportedLocalPetPackageV1Schema.parse({ sourceKey: 'managed:local-cat', petId: manifest.id,
@@ -86,6 +89,53 @@ async function setup(policy: 'off' | 'ask' | 'allowed') {
 }
 
 describe('pet selection through the canonical Action', () => {
+    it.each(['device row', 'Store listing'] as const)('shows the refusal from a %s and keeps the selected companion', async (surface) => {
+        const account = await setup('off');
+        try {
+            if (surface === 'device row') storage.getState().applyLocalSettings({ petsSelectedPetOverride: { kind: 'inherit' } });
+            const selected = await renderHook(useSelectedPetPackage);
+            const current = selected.getCurrent().source;
+            const screen = await renderScreen(surface === 'device row' ? <PetsSettingsScreen />
+                : <StorePetListingController reference={{ kind: 'builtIn', petId: 'milo' }} size="details" />);
+            await screen.pressByTestIdAsync(surface === 'device row'
+                ? 'settings-pets-select-source-local-local-cat' : 'store.pet.listing:companion');
+            expect(selected.getCurrent().source).toEqual(current);
+            expect(account.settingsWrites).toEqual([]);
+            expect(alertAction).toHaveBeenCalledWith(t('common.error'), t('actionConfirmations.turnedOffUnnamedMessage'));
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+
+    it('says that a pet from a stale Account library row is unavailable', async () => {
+        const account = await setup('allowed');
+        try {
+            const screen = await renderScreen(<PetsSettingsScreen />);
+            const request = account.request.getMockImplementation()!;
+            account.request.mockImplementation(async (input, init) => new URL(String(input)).pathname === '/v1/account/pets'
+                ? Response.json({ ok: true, pets: [] }) : request(input, init));
+            const selected = await renderHook(useSelectedPetPackage);
+            await screen.pressByTestIdAsync('settings-pets-select-source-account-local-cat');
+            expect(selected.getCurrent().source).toMatchObject({ kind: 'happierManagedLocal', sourceKey: localPet.sourceKey });
+            expect(account.settingsWrites).toEqual([]);
+            expect(alertAction).toHaveBeenCalledWith(t('common.error'), t('errors.actionTargetUnavailable'));
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+
+    it('keeps selection feedback quiet while a confirmation is open and after cancellation', async () => {
+        const account = await setup('ask');
+        const decision = createDeferred<boolean>();
+        confirmAction.mockReturnValue(decision.promise);
+        try {
+            const screen = await renderScreen(<PetsSettingsScreen />);
+            await act(async () => { void screen.pressByTestIdAsync('settings-pets-built-in-source-milo'); });
+            await vi.waitFor(() => expect(confirmAction).toHaveBeenCalledOnce());
+            expect(alertAction).not.toHaveBeenCalled();
+            await act(async () => { decision.resolve(false); });
+            expect(alertAction).not.toHaveBeenCalled();
+            expect(storage.getState().localSettings.petsSelectedPetOverride).toEqual({ kind: 'happierManagedLocal', sourceKey: localPetKey(account.scope.serverId) });
+            expect(account.settingsWrites).toEqual([]);
+        } finally { decision.resolve(false); standardCleanup(); await account.dispose(); }
+    });
+
     it('keeps the selected package on its Machine when another Machine discovers the same package', async () => {
         const account = await setup('allowed');
         const preferences = bindMachineAdministrationTargetPreferencesFixture(account.scope);
