@@ -28,7 +28,7 @@ import { SIDE_CHAT_ACTION_IDS } from "@happier-dev/protocol/actions/sideChatActi
 import { isActionExecutableFromStandaloneMcp } from "@happier-dev/protocol/actions/actionToolExposure";
 import { isHomeDomainActionIdV1 } from "@happier-dev/protocol/actions/homeDomainActionFamily";
 import { WORKFLOW_ACTION_IDS_V1, WorkflowActionOutputSchemasV1 } from "@happier-dev/protocol/workflows/actionsV1";
-import { prepareExternalActionResponseEnvelopeV1 } from "@happier-dev/protocol/actions";
+import { createActionExecutor, prepareExternalActionResponseEnvelopeV1 } from "@happier-dev/protocol/actions";
 import {
     buildAccountStoredContentCompatibilityHttpHeadersV1,
     CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
@@ -76,6 +76,9 @@ import { createProjectSourceInTx } from "@/app/projects/sources/projectSourceSer
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { inTx } from "@/storage/inTx";
 import { connect } from "../../../../../../../packages/sdk/src/index";
+import { createAccountServerActionDeps } from "../../../../../../cli/src/api/accountServerActionDeps";
+import { createCliProjectSourceActionDeps } from "../../../../../../cli/src/session/actions/projectSourceActionDeps";
+import { registerReviewReadRoutes } from "@/app/reviews/readRoutes";
 import { registerTeamRoutes } from "@/app/teams/registerTeamRoutes";
 import { registerTeamMemberRoutes } from "@/app/teams/memberships/registerTeamMemberRoutes";
 import { registerTeamBillingRoutes } from "@/app/billing/registerTeamBillingRoutes";
@@ -737,6 +740,59 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
             expect(await mcp(USAGE_QUERY_ACTION_ID_V1, { queries: [{ period: { relative: "all" } }] })).toMatchObject({
                 isError: true, value: { errorCode: "e2ee_machine_required" },
             });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("returns the same clear read payloads from Home MCP and the Machine Action ports", async () => {
+        vi.stubEnv("HAPPIER_FEATURE_TEAMS__ENABLED", "1");
+        const { accountId } = await createRotatedE2eeAccount({ seed: 56 });
+        const tokenId = crypto.randomUUID();
+        const { token } = await auth.createApiToken({
+            accountId, tokenId,
+            label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, tokenId, "Clear read parity"),
+        });
+        const machineBearer = await auth.createToken(accountId, undefined,
+            { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const team = await db.team.create({ data: {
+            name: "Clear read parity", memberships: { create: { accountId, role: "owner" } },
+        } });
+        const serverId = await getOrCreateServerIdentityId();
+        const app = createComposedParityApp();
+        projectSourceRoutes(app);
+        registerTeamRoutes(app);
+        registerAccountUsageRoutes(app);
+        registerReviewReadRoutes(app);
+        try {
+            const origin = await app.listen({ host: "127.0.0.1", port: 0 });
+            const deps = createAccountServerActionDeps({ token: machineBearer, serverId, serverIdentityId: serverId,
+                serverHttpBaseUrl: origin });
+            const executor = createActionExecutor({
+                ...deps,
+                ...createCliProjectSourceActionDeps({
+                    serverHttpBaseUrl: origin,
+                    admitAccount: selectedServerId => selectedServerId === serverId ? null
+                        : { ok: false, errorCode: "action_target_mismatch", error: "action_target_mismatch" },
+                    // The Machine credential is the transport boundary of this comparison.
+                    resolveRequestHeaders: () => ({ authorization: `Bearer ${machineBearer}` }),
+                }),
+            });
+            for (const { actionId, input, shape } of [
+                { actionId: PROJECT_SOURCE_LIST_ACTION_ID_V1, input: { serverId }, shape: { sources: [] } },
+                { actionId: "teams.list", input: { v: 1, scope: "member", archived: "active" },
+                    shape: { items: [expect.objectContaining({ id: team.id })] } },
+                { actionId: USAGE_PRICE_ACTION_IDS.get, input: {}, shape: { v: 1, modelCount: expect.any(Number) } },
+                { actionId: "reviews.list", input: {}, shape: { items: [], cursor: null } },
+            ] as const) {
+                const home = await callMcpAction(app, token, actionId, input);
+                expect(home, actionId).toMatchObject({ failed: false, body: shape });
+                const machine = await executor.execute(actionId, input, {
+                    surface: "mcp", authority: "present_user", serverId, serverIdentityId: serverId,
+                    runtimeAccountId: accountId, actionRequestId: crypto.randomUUID(),
+                });
+                expect(machine, actionId).toEqual({ ok: true, result: home.body });
+            }
         } finally {
             await app.close();
         }

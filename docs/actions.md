@@ -6089,6 +6089,15 @@ token with no selection gets `e2ee_machine_required` with `retryWith: "machineId
 when it needs a Machine. Plain Accounts keep Home's own read when the grant
 allows it and no Machine is given.
 
+On an E2EE Account with saved Action settings, an untargeted Full access MCP
+connection with encrypted-content consent uses its own online Machine to check
+saved settings for safe Home-domain reads the Machine can run, usage prices,
+Team credential entitlements, and Workflow starter list and resolution. Home
+continues to answer its clear reads without consent or an online own Machine.
+Once a Machine is selected, its error is returned if it becomes unavailable.
+Action discovery, Temporary Computer capability previews and Workflow Run
+summaries retain their existing placement.
+
 An Account owner can withdraw encrypted-content consent while its connection
 proof is unavailable. Home then removes consent and the saved proof, including
 any earlier profile rules carried for that proof. Permitted clear reads on Home

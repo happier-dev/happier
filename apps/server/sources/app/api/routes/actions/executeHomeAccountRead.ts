@@ -101,6 +101,7 @@ type HomeAccountRead = Readonly<{
     content: "clear" | "account";
     externalHttp?: true;
     allowsExplicitMachine?: true;
+    checksSettingsOnOwnMachine?: true;
     execute: (input: unknown, request: FastifyRequest, context: ActionExecutorContext, app: Fastify) => Promise<ActionExecuteResult>;
 }>;
 
@@ -283,6 +284,7 @@ const accountReadPorts = new Map<ActionId, HomeAccountRead>([
     }],
     [USAGE_PRICE_ACTION_IDS.get, {
         content: "clear",
+        checksSettingsOnOwnMachine: true,
         externalHttp: true,
         execute: async input => {
             const selection = UsageModelPriceReadInputSchema.parse(input);
@@ -291,6 +293,7 @@ const accountReadPorts = new Map<ActionId, HomeAccountRead>([
     }],
     [TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1, {
         content: "clear",
+        checksSettingsOnOwnMachine: true,
         externalHttp: true,
         execute: async (input, request, _context, app) => {
             if (!await isServerFeatureEnabledForHome("teams.credentialResources", { request })) {
@@ -325,11 +328,13 @@ const accountReadPorts = new Map<ActionId, HomeAccountRead>([
     [DEPLOYMENT_DATA_PAGE_ACTION_ID_V1, { content: "account", externalHttp: true, execute: pageHomeDeploymentData }],
     ["workflow.starters.list", {
         content: "clear",
+        checksSettingsOnOwnMachine: true,
         externalHttp: true,
         execute: (input, _request, context) => getCatalogActionExecutor().execute("workflow.starters.list", input, context),
     }],
     ["workflow.starters.resolve", {
         content: "clear",
+        checksSettingsOnOwnMachine: true,
         externalHttp: true,
         execute: (input, _request, context) => getCatalogActionExecutor().execute("workflow.starters.resolve", input, context),
     }],

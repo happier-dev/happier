@@ -286,10 +286,19 @@ cancelling a Workflow Run, get `e2ee_machine_required` too. Your own Machine rea
 your choice and follows it. To allow such a change without a question, give the connection
 **Limited** access and pick the Action there: your Home can read that choice.
 
-Your Home can't see which Actions you switched off for assistants, either. Your own Machine
-refuses them, but your Home still answers a few reads that hold no encrypted content, such as usage
-prices or the list of Workflow templates. To keep an assistant from those too, give its
-connection **Limited** access and leave them out.
+Your Home can't see which Actions you switched off for assistants. When a **Full** access
+connection has access to encrypted content and one of your own Machines is online, that
+Machine checks your saved choices for supported reads, including usage prices and
+Workflow templates. It refuses Actions you switched off and asks before running Actions
+you set to **Ask first**. Home still handles Action discovery, Temporary Computer capability
+previews, Workflow Run summaries, and reads that already select a target or cannot run on
+your Machine.
+
+With access to encrypted content off or none of your own Machines online, Home still
+answers the clear reads it can serve. If a Machine goes offline after taking a call, the
+assistant gets the Machine call's error. When none of your own Machines are online, **Limited**
+access is the only way to keep an assistant from a clear read that Home can serve. Leave the
+Action out of the connection's grant.
 
 With it on:
 
