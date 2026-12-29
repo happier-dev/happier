@@ -501,6 +501,8 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
         const measured = await operations(() => send(f));
         expect(measured.result).toMatchObject({ ok: true, activationTarget: { machinePublication: { target: { machineId: f.machine.id } } } });
         console.info('PENDING_SEND_OPS', measured.operations.length, JSON.stringify(measured.operations));
+        // A Send without helpers has no return bookkeeping. Count reads and writes across the whole path.
+        expect(measured.operations).toHaveLength(23);
         // The lock audience reads stored placement and its controllers once (single writer: nothing to re-check);
         // Machine admission runs once under the lock and arming reuses it. RED (HEAD 16752d681eb): 26 placement reads.
         expect(count(measured.operations, placementRead)).toBe(7);
