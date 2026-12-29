@@ -126,6 +126,7 @@ export type HomeGovernanceRejectionCode =
     | "home_billing_invalid_meter"
     | "home_billing_invalid_plan"
     | "home_billing_provider_managed"
+    | "home_billing_plan_changed"
     | "home_billing_operation_unsupported"
     | "home_billing_provider_unavailable"
     | "home_billing_batch_conflict"
