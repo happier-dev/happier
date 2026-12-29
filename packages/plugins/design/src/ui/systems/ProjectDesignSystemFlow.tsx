@@ -21,10 +21,7 @@ import type { DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
 import type { RegistryDesignImport } from '../../sources/readRegistryDesignEvidence.js';
 import { adoptPublishedDesignSystem, createDesignSystemArtifact, type DesignTeamOwner } from '../designArtifactWrites.js';
 import { readDesignHandoff, errorMessage, type PresentDesignFailure } from '../designMessages.js';
-import type {
-  DesignProjectSystemFlow,
-  DesignStudioProject,
-} from '../designStudioRoutes.js';
+import { designStudioProjectCheckoutAddress, type DesignProjectSystemFlow, type DesignStudioProject } from '../designStudioRoutes.js';
 import { DesignStylesheet } from '../DesignStylesheet.js';
 import { DESIGN_EDITOR_CSS } from '../editor/designEditorCss.js';
 import { DesignRegistryBrowser, type DesignRegistryHost } from './DesignRegistryBrowser.js';
@@ -74,11 +71,8 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
   const { executeAction, signal, serverId, project, phone, initialRepoEvidence } = props;
   const options = useMemo(() => ({ signal }), [signal]);
   const checkout = useMemo(
-    () =>
-      project?.checkout
-        ? { projectKey: project.projectKey, workspace: project.checkout }
-        : undefined,
-    [project?.checkout, project?.projectKey],
+    () => project ? designStudioProjectCheckoutAddress(project) : undefined,
+    [project],
   );
   const repoRef = useMemo(
     () => project ? repoReference(project.name, checkout) : undefined,

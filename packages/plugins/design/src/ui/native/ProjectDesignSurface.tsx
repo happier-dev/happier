@@ -54,6 +54,7 @@ import {
   designStudioSystemPath,
   type PublishedDesignSystemScope,
   designStudioWorkPath,
+  designStudioProjectCheckoutAddress,
   openDesignStudio,
   type DesignProjectSystemFlow,
   type DesignStudioLaunch,
@@ -885,12 +886,13 @@ export function ProjectDesignPage({
   // One read of the checkout through `sources/extract`: unchanged says so here; changed carries the validated evidence
   // into Studio's repo flow so Studio blends and previews without extracting the checkout a second time.
   const refreshFromRepo = async (card: SystemCard) => {
-    if (!project.checkout || refresh.state === 'reading') return;
+    const checkout = designStudioProjectCheckoutAddress(project);
+    if (!checkout || refresh.state === 'reading') return;
     setRefresh({ state: 'reading' });
     try {
       const result = (await hostApi.executeAction(DESIGN_ACTION_IDS.extract, {
         kind: 'repo',
-        checkout: { projectKey: project.projectKey, workspace: project.checkout },
+        checkout,
       })) as { evidence?: { revision?: unknown } } | null;
       const revision = result?.evidence?.revision;
       if (typeof revision !== 'string') throw new Error(say('plugins.design.ui.theRepoCouldNotBe', 'The repo could not be read.'));

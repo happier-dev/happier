@@ -6,7 +6,7 @@
 import { z } from 'zod/v4';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { DiscussionMessageRefV1Schema } from '@happier-dev/plugin-sdk/actions';
+import { DiscussionMessageRefV1Schema, type WorkspaceAddressV1 } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactActionInputSchemasV1, ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 
 import { DesignRepoRefSchema, type DesignRepoRef } from '../actions/designRepoContracts.js';
@@ -151,6 +151,14 @@ export const DesignStudioProjectSchema = z.object({
     .optional(),
 });
 export type DesignStudioProject = z.infer<typeof DesignStudioProjectSchema>;
+
+export function designStudioProjectCheckoutAddress(
+  { projectKey, checkout }: Pick<DesignStudioProject, 'projectKey' | 'checkout'>,
+): { projectKey: string; workspace: WorkspaceAddressV1 } | undefined {
+  if (!checkout) return undefined;
+  const { serverId, workspaceId, machineId, rootPath } = checkout;
+  return { projectKey, workspace: { serverId, workspaceId, machineId, rootPath } };
+}
 
 /** The draft and destination from Social’s Design visual. The destination suggests the first frame size. */
 const DesignSocialDraftSchema = z.object({

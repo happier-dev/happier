@@ -3259,6 +3259,39 @@ it('imports the selected Project checkout’s DESIGN.md through the Home starter
   expect(replacePageLocation).toHaveBeenCalledWith('system/imported', expect.anything());
 });
 
+it('extracts a named Machine’s Project checkout into the Studio preview', async () => {
+  const workspace = { serverId: 'home', workspaceId: 'landing', machineId: 'machine', rootPath: '/work/landing' };
+  const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+    worktreeEnvironment: {
+      readDotenv: async () => undefined,
+      listDotenv: async () => undefined,
+      async readFiles({ paths, ...scope }) {
+        expect(scope).toEqual({ projectKey: 'landing', workspace });
+        return paths.map(path => path === 'DESIGN.md'
+          ? new TextEncoder().encode('# Marsh Notes\n\n## Voice\nLeave room for field observations.')
+          : undefined);
+      },
+    },
+  } });
+  const actions = { async execute(id: string | { localId: string }, value: JsonValue, options?: ActionExecutionOptions) {
+    expect(id).toEqual({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.extract });
+    expect(options?.machineId).toBe(workspace.machineId);
+    return daemon.invokeAction(DESIGN_ACTION_IDS.extract, value, { surface: 'plugin' });
+  } } as ActionsService;
+  const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions } });
+  onTestFinished(async () => { await account.dispose(); await daemon.dispose(); });
+  const { root } = await mountStudio({
+    subPath: 'project/create-repo',
+    launchInput: { project: { projectKey: 'landing', name: 'Landing', checkout: { ...workspace, machineName: 'Marsh workstation' } } },
+    workAction: (id, value) => account.invokeAction(id, value as JsonValue, { surface: 'ui', accountScope: { serverId: 'home', accountId: 'designer' } }),
+  });
+
+  await act(async () => button(root, 'Extract').click());
+
+  expect(root.querySelector('[role="alert"]')?.textContent).toBeUndefined();
+  expect(root.textContent).toContain('Leave room for field observations.');
+});
+
 it('says how to reopen a Project flow whose Project facts a restored page no longer has', async () => {
   const { root, executeAction } = await mountStudio({
     subPath: 'project/registry',
