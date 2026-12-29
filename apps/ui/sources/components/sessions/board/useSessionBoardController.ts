@@ -104,7 +104,7 @@ export type SessionBoardCommand =
         size?: WidgetSizeV1;
         title: string;
     }>
-    | Readonly<{ kind: 'item.edit'; itemId: string }>
+    | Readonly<{ kind: 'item.edit'; itemId: string; editorOwnerId?: string }>
     /** A configured widget's name follows its title, so the copy keeps it wherever it goes. */
     | Readonly<{ kind: 'item.rename'; itemId: string; title: string }>
     /** One configured widget copy's bindings (Edit inputs, in-card repair). */
@@ -552,6 +552,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
         [input.serverId, input.sessionId],
     );
     const continuity = useSessionBoardContinuity(boardAddress);
+    const activateEditor = continuity?.editorHandoff.activate;
     const [localRequestedViewId, setLocalRequestedViewId] = React.useState<string | null>(null);
     const requestedViewId = continuity ? continuity.controller.requestedViewId : localRequestedViewId;
     const setRequestedViewId = continuity?.viewSelection.request ?? setLocalRequestedViewId;
@@ -1140,10 +1141,26 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
                 const opened = projected.state.item;
                 const openedRevision = projected.revision;
                 const source = opened.source;
+                const activateRequestedEditor = () => command.editorOwnerId ? activateEditor?.(command.editorOwnerId) : undefined;
+                const replaceEditedDraft = async (replace: () => void) => {
+                    const open = async () => {
+                        const handoff = activateRequestedEditor();
+                        if (handoff) await handoff;
+                        replace();
+                    };
+                    if (activeDraftItemId() !== null && current.beforeReplaceNoteDraft) {
+                        await current.beforeReplaceNoteDraft(open);
+                    } else {
+                        await open();
+                    }
+                };
                 if (source.kind === 'hostedHtml') {
                     const initialHtml = readSessionBoardHostedHtmlItemText(opened);
                     if (initialHtml === null) return;
-                    if (hostedHtmlDraftRef.current?.itemId === command.itemId) return;
+                    if (hostedHtmlDraftRef.current?.itemId === command.itemId) {
+                        await activateRequestedEditor();
+                        return;
+                    }
                     const replace = () => {
                         setNoteDraft(null);
                         setHostedHtmlDraft({
@@ -1154,11 +1171,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
                             baseItem: opened,
                         });
                     };
-                    if (activeDraftItemId() !== null && current.beforeReplaceNoteDraft) {
-                        await current.beforeReplaceNoteDraft(replace);
-                    } else {
-                        replace();
-                    }
+                    await replaceEditedDraft(replace);
                     return;
                 }
                 // The same predicate the card's menu uses, so an offered Edit
@@ -1169,7 +1182,10 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
                 // Clicking Edit again must not recreate the hook and discard its live
                 // draft. Moving to another Note uses the exact same guard as Add and
                 // From plugins, so every draft-replacing Board intent has one owner.
-                if (noteDraftRef.current?.itemId === command.itemId) return;
+                if (noteDraftRef.current?.itemId === command.itemId) {
+                    await activateRequestedEditor();
+                    return;
+                }
                 const replace = () => {
                     setHostedHtmlDraft(null);
                     setNoteDraft({
@@ -1180,11 +1196,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
                         baseItem: opened,
                     });
                 };
-                if (activeDraftItemId() !== null && current.beforeReplaceNoteDraft) {
-                    await current.beforeReplaceNoteDraft(replace);
-                } else {
-                    replace();
-                }
+                await replaceEditedDraft(replace);
                 return;
             }
 
@@ -1559,6 +1571,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
             }
         }
     }, [
+        activateEditor,
         activeDraftItemId,
         present,
         isApprovalTarget,

@@ -248,6 +248,38 @@ function mutableLayout(layout: SessionBoardLayoutV1) {
 }
 
 describe('SessionBoardSurface', () => {
+    it('restores Board view scroll without another native content size event', async () => {
+        const scrollTo = vi.fn();
+        const screen = await renderScreen(
+            <SessionBoardContinuityProvider {...ADDRESS}>
+                <Harness snapshot={snapshot({
+                    layout: { v: 1, tabs: [
+                        { id: 'overview', title: '', items: [{ itemId: 'note-1', width: 'medium' }] },
+                        { id: 'research', title: 'Research', items: [{ itemId: 'note-2', width: 'medium' }] },
+                    ] },
+                    items: [{ itemId: 'note-1', item: note('Plan') }, { itemId: 'note-2', item: note('Research') }],
+                })} />
+            </SessionBoardContinuityProvider>,
+            { createNodeMock: () => ({ scrollTo }) },
+        );
+        const scrollToOffset = async (y: number) => {
+            await act(async () => screen.findByTestId('session-board-scroll')?.props.onScroll({
+                nativeEvent: { contentOffset: { x: 0, y }, layoutMeasurement: { width: 800, height: 600 }, contentSize: { width: 800, height: 1500 } },
+            }));
+        };
+
+        await scrollToOffset(240);
+        scrollTo.mockClear();
+        await screen.pressByTestIdAsync('session-board-views-view-research');
+        expect(scrollTo).toHaveBeenLastCalledWith({ y: 0, animated: false });
+        await scrollToOffset(120);
+
+        await screen.pressByTestIdAsync('session-board-views-view-overview');
+        expect(scrollTo).toHaveBeenLastCalledWith({ y: 240, animated: false });
+        await screen.pressByTestIdAsync('session-board-views-view-research');
+        expect(scrollTo).toHaveBeenLastCalledWith({ y: 120, animated: false });
+    });
+
     it('opens Add and rerenders the split Board without an uncached external-store snapshot', async () => {
         const report = vi.spyOn(console, 'error').mockImplementation(() => {});
         try {

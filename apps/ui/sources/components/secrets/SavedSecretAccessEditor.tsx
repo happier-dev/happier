@@ -30,7 +30,7 @@ import {
     type SavedSecretGrantDraft,
 } from '@/components/sharing/secrets/savedSecretGrantDraft';
 import { SavedSecretShareSheet } from '@/components/sharing/secrets/SavedSecretShareSheet';
-import { savedSecretAudiencePresentations } from '@/components/sharing/secrets/useSavedSecretShareController';
+import { useSavedSecretAudiencePresentations } from '@/components/sharing/secrets/useSavedSecretShareController';
 import { announceShareGrantRemovals } from '@/components/sharing/shareAnnouncements';
 
 /** Whose Saved Secret this is and who it reaches. A secret nobody else uses yet is the same target with an empty audience. */
@@ -174,6 +174,8 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
         setFailure(null);
     }, [targetIdentity]);
 
+    const retainedNames = useSavedSecretAudiencePresentations(props.scope, entry.audience);
+
     if (parsed?.kind !== 'shared_resource' || entry.revision === null || entry.encryptionMode === null) {
         return (
             <View style={styles.body}>
@@ -196,7 +198,7 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
         setFailure(null);
         try {
         const announceSavedAudience = () => announceShareGrantRemovals(
-            Object.values(savedSecretAudiencePresentations(entry.audience, props.scope.accountId, null)), draft);
+            Object.values(retainedNames), draft);
         const finishApproved = async () => {
             if (!targetMounted.current || currentTargetIdentity.current !== targetIdentity) return;
             setSaving(true);
@@ -304,7 +306,7 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
                 draft={draft}
                 onChange={setDraft}
                 disabled={saving || props.approvalPending}
-                retainedAudience={entry.audience ?? undefined}
+                retainedNames={retainedNames}
                 link={entry.storage?.kind === 'external' ? { provider: entry.storage.providerLabel ?? t('secretsSettings.vaultTitle'),
                     item: entry.name ?? t('secrets.catalog.unavailableName') } : null}
             />

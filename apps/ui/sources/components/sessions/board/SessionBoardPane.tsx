@@ -302,6 +302,7 @@ export function SessionBoardPane(props: SessionBoardPaneProps): React.ReactEleme
                 resolveActionBinding={resolveActionBinding}
                 navigationOnly={navigationOnly}
                 retained={retained}
+                {...(interactive ? { editorOwnerId } : {})}
                 {...(interactive && mounted ? {
                     onViewFocusTargetChange: mounted.onViewFocusTargetChange,
                     onViewActionsFocusTargetChange: mounted.onViewActionsFocusTargetChange,

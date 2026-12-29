@@ -72,7 +72,7 @@ export type SessionBoardContinuity = Readonly<{
      */
     editorHandoff: Readonly<{
         activeOwnerId: string | null;
-        activate: (ownerId: string) => void;
+        activate: (ownerId: string) => Promise<void>;
         deactivate: (ownerId: string) => void;
         registerFlush: (ownerId: string, flush: EditorDraftFlush) => () => void;
     }>;
@@ -145,7 +145,14 @@ function QualifiedSessionBoardContinuityProvider(props: React.PropsWithChildren<
         mountedRef.current = true;
         return () => { mountedRef.current = false; };
     }, []);
-    const [presentationPositionsRef] = React.useState(() => ({ current: new Map<string, SessionBoardPresentationPosition>() }));
+    const [presentationPositions] = React.useState<SessionBoardContinuity['presentationPositions']>(() => {
+        const positions = new Map<string, SessionBoardPresentationPosition>();
+        return {
+            read: (key) => positions.get(key) ?? null,
+            write: (key, position) => { positions.set(key, position); },
+            clear: (key) => { positions.delete(key); },
+        };
+    });
     const activeGuardRef = React.useRef<GuardedTransition | null>(null);
     const [activeEditorOwnerId, setActiveEditorOwnerId] = React.useState<string | null>(null);
     const activeEditorOwnerRef = React.useRef<string | null>(null);
@@ -171,10 +178,11 @@ function QualifiedSessionBoardContinuityProvider(props: React.PropsWithChildren<
             setActiveEditorOwnerId(nextOwnerId);
         };
         editorHandoffRef.current = editorHandoffRef.current.then(handoff, handoff);
+        return editorHandoffRef.current;
     }, []);
     const activateEditor = React.useCallback((ownerId: string) => {
         desiredEditorOwnerRef.current = ownerId;
-        applyEditorHandoff();
+        return applyEditorHandoff();
     }, [applyEditorHandoff]);
     const deactivateEditor = React.useCallback((ownerId: string) => {
         // A stale retained placement must not clear a newer placement's request
@@ -244,11 +252,7 @@ function QualifiedSessionBoardContinuityProvider(props: React.PropsWithChildren<
                 deactivate: deactivateEditor,
                 registerFlush: registerEditorFlush,
             },
-            presentationPositions: {
-                read: (key) => presentationPositionsRef.current.get(key) ?? null,
-                write: (key, position) => { presentationPositionsRef.current.set(key, position); },
-                clear: (key) => { presentationPositionsRef.current.delete(key); },
-            },
+            presentationPositions,
         };
     }, [
         // React state tuples are fresh on every render; their values and stable
@@ -265,6 +269,7 @@ function QualifiedSessionBoardContinuityProvider(props: React.PropsWithChildren<
         lastOutcome[0],
         retainedMutation[0],
         noteDraft[0],
+        presentationPositions,
         props.address,
         registerEditorFlush,
         request,

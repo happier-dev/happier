@@ -1260,10 +1260,11 @@ export async function refreshTeamGroups(
     scope: ServerAccountScope,
     address: TeamAddress,
     archived: 'active' | 'archived',
+    signal?: AbortSignal,
 ): Promise<void> {
     const target = groupsTargetFor(scope, address, archived);
     if (!target) return;
-    await groupsLoader.refresh(target);
+    await groupsLoader.refresh(target, signal);
 }
 
 /** Observes one exact Group under the Home, Account and Team that own it. */
