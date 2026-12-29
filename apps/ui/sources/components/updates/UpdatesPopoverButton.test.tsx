@@ -138,6 +138,26 @@ function updatableStudio() {
 const { UpdatesPopoverButton } = await import('./UpdatesPopoverButton');
 
 describe('UpdatesPopoverButton', () => {
+    it('opens the developer pill on fixture machines and keeps Update off the live transport', async () => {
+        await activateAccount();
+        seedMachines([updatableStudio()]);
+        rpc.machineRpc.mockClear();
+        const { default: UpdatesDemoScreen } = await import('@/app/(app)/dev/updates-demo');
+        const screen = await renderScreen(<UpdatesDemoScreen />);
+        await screen.pressByTestIdAsync('updates-demo.pill.available');
+        const overlay = await vi.waitFor(() => {
+            const popovers = screen.findAllByTestId('updates.content.popover');
+            expect(popovers.length).toBeGreaterThan(1);
+            return popovers[0]!;
+        });
+        expect(overlay.findAllByProps({ testID: 'updates.machine.thisComputer' }).length).toBeGreaterThan(0);
+        await act(async () => {
+            overlay.findAllByProps({ testID: 'updates.machine.thisComputer.action' })
+                .find(node => typeof node.props.onPress === 'function')!.props.onPress();
+        });
+        expect(rpc.machineRpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.MACHINES_CLI_UPDATE_REMOTE)).toHaveLength(0);
+    });
+
     afterEach(async () => {
         standardCleanup();
         await connection?.dispose(); connection = undefined;

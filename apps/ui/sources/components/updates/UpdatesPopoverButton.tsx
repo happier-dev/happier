@@ -105,6 +105,8 @@ export const UpdatesPopoverButton = React.memo(function UpdatesPopoverButton(pro
     /** Where the host draws the count itself (the app rail's one badge owner), the mark carries none. */
     hostDrawsCount?: boolean;
     testID?: string;
+    /** Optional content supplied by the embedding surface. */
+    renderContent?: () => React.ReactNode;
     /** A rail item in More keeps this popover owner and supplies the menu-row trigger. */
     renderTrigger?: (state: Readonly<{ onPress: (event?: unknown) => void; open: boolean; accessibilityLabel: string }>) => React.ReactNode;
 }>) {
@@ -196,9 +198,11 @@ export const UpdatesPopoverButton = React.memo(function UpdatesPopoverButton(pro
                             surfaceChrome="theme"
                             containerStyle={{ width: Math.min(maxWidth, UPDATES_POPOVER_WIDTH) }}
                         >
-                            <React.Suspense fallback={null}>
-                                <LazyUpdatesPopoverContent close={close} />
-                            </React.Suspense>
+                            {props.renderContent ? props.renderContent() : (
+                                <React.Suspense fallback={null}>
+                                    <LazyUpdatesPopoverContent close={close} />
+                                </React.Suspense>
+                            )}
                         </FloatingOverlay>
                     )}
                 </Popover>
