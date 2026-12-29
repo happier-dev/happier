@@ -623,7 +623,9 @@ describe('generated-key provisioning on a Plain Home', () => {
       const signedIn = member && afterwards === 'answers';
       expect(loginWithCredentials).toHaveBeenCalledTimes(signedIn ? 1 : 0);
       if (signedIn) {
-        const kept = decodeBase64(loginWithCredentials.mock.calls[0]![0].secret!, 'base64url');
+        const credentials = loginWithCredentials.mock.calls[0]?.[0];
+        if (!credentials || !('secret' in credentials) || !credentials.secret) throw new Error('Expected the retained sign-in key');
+        const kept = decodeBase64(credentials.secret, 'base64url');
         expect(encodeBase64(sodium.crypto_sign_seed_keypair(kept).publicKey)).toBe(home.registered().publicKey);
         // Whether the seat still waits for approval was in the lost answer; the Team's own page asks.
         expect(onAuthenticated.mock.calls[0]![0]).not.toHaveProperty('teamId');

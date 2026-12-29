@@ -138,7 +138,7 @@ export const WorkflowPanel = React.memo(function WorkflowPanel(props: WorkflowPa
     useEscapeLayer({
         enabled: backSlot !== null || backLocked,
         priority: ESCAPE_LAYER_PRIORITIES.pane,
-        onEscape: () => backSlot?.onBack(),
+        onEscape: () => { backSlot?.onBack(); },
     });
     // A step that draws Back itself (in its row on a computer, or a dead end's pill on any device) claims the slot.
     const cornerBack = !inRow;
