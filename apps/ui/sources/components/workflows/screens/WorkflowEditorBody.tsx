@@ -1604,11 +1604,15 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const savedRuns = props.currentWorkflowRef ? latestRunSummary.summaries?.get(props.currentWorkflowRef) : undefined;
     const includeRepositoryRun = React.useCallback(({ summary }: WorkflowRunListRow) => {
         const source = summary?.sourceWorkflow;
-        const workspace = source?.checkout?.workspace;
-        const machineId = workspace?.kind === 'managed' ? workspace.controller.machineId : workspace?.machineId;
-        return source?.workflow === props.repositoryWorkflowRef && props.repositoryBranch !== undefined
-            && source?.branch === props.repositoryBranch && workspace?.workspaceId === repositoryWorkspaceId
-            && machineId === repositoryMachineId;
+        if (!source || source.workflow !== props.repositoryWorkflowRef) return false;
+        if (source.branch !== undefined && source.branch !== props.repositoryBranch) return false;
+        const workspace = source.checkout?.workspace;
+        // Earlier Runs recorded the checkout only in the accepted workspace target.
+        if (workspace === undefined) {
+            return summary?.where?.workspaceRefId === repositoryWorkspaceId && summary?.where?.machineId === repositoryMachineId;
+        }
+        const machineId = workspace.kind === 'managed' ? workspace.controller.machineId : workspace.machineId;
+        return workspace.workspaceId === repositoryWorkspaceId && machineId === repositoryMachineId;
     }, [props.repositoryWorkflowRef, props.repositoryBranch, repositoryMachineId, repositoryWorkspaceId]);
     const repositoryWindow = useWorkflowRunWindow(repositoryMachineId === undefined ? 'all' : `machine-history:${repositoryMachineId}`, {
         ...(props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime }),

@@ -1415,7 +1415,7 @@ describe('editor workflow composer', () => {
         }
     });
 
-    it('loads another page to find a completed Run from this repository file and workspace', async () => {
+    it.each(['recorded branch', 'unknown branch', 'legacy checkout'] as const)('loads another page to find a completed Run from this repository file and workspace (%s)', async provenance => {
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
         const { WorkflowRepositoryEditorRoute } = await import('./WorkflowRepositoryEditor');
@@ -1426,6 +1426,7 @@ describe('editor workflow composer', () => {
         const path = '.happier/workflows/history.yaml';
         const workflow = `repo:${path}`;
         const digest = 'a'.repeat(64);
+        const branch = 'release';
         const project = { machineId: 'machine-1', directory: '/repo', workspaceRefId: 'this-checkout' };
         const definition = createWorkflowDefinitionFixture({ blocks: [
             { kind: 'wait', id: 'check', document: { text: 'Check the release', references: [], attachments: [] } },
@@ -1433,22 +1434,28 @@ describe('editor workflow composer', () => {
         const document = { kind: 'happier.workflow', version: 1, title: 'Release history', definition } as const;
         const read = await answerExternalActionAccountForHome(home, appliedHome.serverId, {
             machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.definition.get',
-            execute: () => ({ workflow, path, digest, consent: 'trusted', document, yaml: 'kind: happier.workflow' }),
+            execute: () => ({ workflow, path, digest, branch, consent: 'trusted', document, yaml: 'kind: happier.workflow' }),
         });
         runBoundaries.set(new URL(appliedHome.serverUrl).origin, read);
-        const stored = async (id: string, workspaceRefId: string, runWorkflow: string) => {
+        const stored = async (id: string, workspaceRefId: string, runWorkflow: string, runBranch: string | null | undefined, recordedCheckout = true) => {
             const run = createWorkflowRunSummaryFixture({ id, state: 'succeeded', workflowCustodyState: 'settled' });
             return await acceptedStorage({ run, definition, authoredDefinition: definition, callerAccess: { canEdit: true },
                 checkpoint: null, acceptedContext: {
-                    startedBy: 'user', source: { kind: 'repo', workflow: runWorkflow, digest }, inputs: {},
+                    startedBy: 'user', source: { kind: 'repo', workflow: runWorkflow, digest,
+                        ...(runBranch === undefined ? {} : { branch: runBranch }),
+                        ...(recordedCheckout ? { checkout: { projectKey: 'release-project', workspace: { serverId: lifetime.scope.serverId,
+                            workspaceId: workspaceRefId, machineId: project.machineId, rootPath: project.directory } } } : {}) }, inputs: {},
                     machineId: project.machineId, executionTarget: { kind: 'session' }, origin: { kind: 'direct' },
                     materializedLeaves: [], frozenChildren: {}, workspaceTarget: { project: { ...project,
                         workspaceRefId, checkoutRootPath: project.directory } },
                 } });
         };
-        const matching = await stored('matching-history', project.workspaceRefId, workflow);
-        const otherProject = await stored('same-file-other-checkout', 'other-checkout', workflow);
-        const otherFile = await stored('other-file-same-checkout', project.workspaceRefId, 'repo:.happier/workflows/other.yaml');
+        const matching = await stored('matching-history', project.workspaceRefId, workflow,
+            provenance === 'recorded branch' ? branch : undefined, provenance !== 'legacy checkout');
+        const otherProject = await stored('same-file-other-checkout', 'other-checkout', workflow, undefined, provenance !== 'legacy checkout');
+        const otherFile = await stored('other-file-same-checkout', project.workspaceRefId, 'repo:.happier/workflows/other.yaml', branch);
+        const otherBranch = await stored('same-checkout-other-branch', project.workspaceRefId, workflow, 'other-branch');
+        const detached = await stored('same-checkout-detached-head', project.workspaceRefId, workflow, null);
         const pages: ReturnType<typeof WorkflowRunListRequestV1Schema.parse>[] = [];
         const detailIds: string[] = [];
         const page = (rows: readonly (typeof matching)[], nextCursor?: string) => ({ body: {
@@ -1462,7 +1469,7 @@ describe('editor workflow composer', () => {
                 const request = WorkflowRunListRequestV1Schema.parse(input.request);
                 pages.push(request);
                 return request.cursor === 'next-history-page' ? page([matching])
-                    : request.machineId === project.machineId ? page([otherProject, otherFile], 'next-history-page') : page([]);
+                    : request.machineId === project.machineId ? page([otherProject, otherFile, otherBranch, detached], 'next-history-page') : page([]);
             }
             if (input.operation === 'get' && 'runId' in input) {
                 detailIds.push(String(input.runId));
