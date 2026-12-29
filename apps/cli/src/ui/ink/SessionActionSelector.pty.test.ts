@@ -29,6 +29,8 @@ it('keeps the marked Session visible through paging and resize, then selects it'
     `,
   ], {
     cwd: fileURLToPath(new URL('../../../', import.meta.url)),
+    // Ink buffers frames in CI mode, but this test drives a live terminal.
+    env: { ...process.env, CI: 'false', CONTINUOUS_INTEGRATION: 'false' },
     name: 'xterm-256color',
     cols: 80,
     rows: 24,

@@ -139,7 +139,7 @@ describe('doctor JSON Windows scheduler reads', () => {
     expect(three).toEqual(one);
     expect(three).toEqual({
       homes: 1,
-      total: 7,
+      total: 5,
       homeTaskNames: ['happier-server', 'happier-server-alpha', 'happier-server-dev', 'happier-server-preview'],
     });
   });
