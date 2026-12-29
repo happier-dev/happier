@@ -61,6 +61,8 @@ export type PrivateLabelSealInputV1 = Readonly<{
     value: string;
     signal?: AbortSignal;
 }>;
+type PrivateLabelCensusRefusal = Readonly<{ error: 'encryption_unavailable' }>;
+
 type PrivateLabelSealBatchInputV1 = Readonly<{
     owner: PrivateLabelRecipientCensusOwnerV1;
     labels: readonly Pick<PrivateLabelSealInputV1, 'binding' | 'value'>[];
@@ -126,14 +128,18 @@ export function createPrivateLabelClientForAccountContext(context: PrivateLabelA
         }, signal);
         assertContextCurrent(context, signal);
         if (!response) return null;
+        if (!response.ok && response.body && typeof response.body === 'object'
+            && 'error' in response.body && response.body.error === 'encryption_unavailable') {
+            return { error: response.body.error } satisfies PrivateLabelCensusRefusal;
+        }
         const census = PrivateLabelRecipientCensusResponseV1Schema.safeParse(response.body);
         return response.ok && census.success ? census.data : null;
     }
 
-    async function sealMany(input: PrivateLabelSealBatchInputV1): Promise<PrivateLabelStoredV1[] | null> {
+    async function sealManyWithRefusal(input: PrivateLabelSealBatchInputV1): Promise<PrivateLabelStoredV1[] | PrivateLabelCensusRefusal | null> {
         assertContextCurrent(context, input.signal);
         const census = await requestRecipientCensus(input.owner, input.signal);
-        if (!census) return null;
+        if (!census || 'error' in census) return census;
         let contentEncryptionMode: 'plain' | 'e2ee' | null;
         try {
             contentEncryptionMode = await context.resolveContentEncryptionMode(input.signal);
@@ -145,7 +151,7 @@ export function createPrivateLabelClientForAccountContext(context: PrivateLabelA
         if (!contentEncryptionMode) return null;
         // The authenticated captured Account decides encryption mode. The census is
         // an audience read and must agree before any label content is created.
-        if (!census || census.contentEncryptionMode !== contentEncryptionMode) return null;
+        if (census.contentEncryptionMode !== contentEncryptionMode) return null;
         try {
             assertContextCurrent(context, input.signal);
             const labels: PrivateLabelStoredV1[] = [];
@@ -191,10 +197,20 @@ export function createPrivateLabelClientForAccountContext(context: PrivateLabelA
         }
     }
 
-    async function seal(input: PrivateLabelSealInputV1): Promise<PrivateLabelStoredV1 | null> {
-        const labels = await sealMany({ owner: input.owner, labels: [{ binding: input.binding, value: input.value }],
+    async function sealMany(input: PrivateLabelSealBatchInputV1): Promise<PrivateLabelStoredV1[] | null> {
+        const result = await sealManyWithRefusal(input);
+        return Array.isArray(result) ? result : null;
+    }
+
+    async function sealWithRefusal(input: PrivateLabelSealInputV1): Promise<PrivateLabelStoredV1 | PrivateLabelCensusRefusal | null> {
+        const result = await sealManyWithRefusal({ owner: input.owner, labels: [{ binding: input.binding, value: input.value }],
             ...(input.signal ? { signal: input.signal } : {}) });
-        return labels?.[0] ?? null;
+        return Array.isArray(result) ? result[0] ?? null : result;
+    }
+
+    async function seal(input: PrivateLabelSealInputV1): Promise<PrivateLabelStoredV1 | null> {
+        const result = await sealWithRefusal(input);
+        return result && 'error' in result ? null : result;
     }
 
     async function open(input: PrivateLabelOpenInputV1): Promise<string | null> {
@@ -246,7 +262,7 @@ export function createPrivateLabelClientForAccountContext(context: PrivateLabelA
         }
     }
 
-    return { seal, sealMany, open, rewrap };
+    return { seal, sealWithRefusal, sealMany, open, rewrap };
 }
 
 /**

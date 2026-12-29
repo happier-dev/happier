@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PrivateLabelRecipientCensusResponseV1Schema } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusResponseV1Schema } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import type { TeamCredentialResourceSummaryV1, TeamCredentialSourceCandidateV1 } from '@happier-dev/protocol/teams';
 
 import { collectRenderedTestIds, renderScreen, standardCleanup, teamCapabilitiesFixture, teamCredentialPoolProfileFixture, teamCredentialResourceFixture, teamCredentialSourceCandidateFixture, teamCredentialViewerFixture, teamSummaryFixture } from '@/dev/testkit';
@@ -224,6 +224,23 @@ describe('sharing a credential with a Team', () => {
         await screen.pressByTestIdAsync('team-credential-create-submit');
         await vi.waitFor(() => expect(agreed()).toEqual([{
             accountIds: ['pool-account-work', 'pool-account-new'], unencryptedRecipients: false }]));
+    });
+
+    it('explains unavailable label encryption and leaves the credential draft unsaved', async () => {
+        const serverId = await addHome();
+        const censusPath = PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH;
+        harness.answer(serverId, censusPath, { status: 409, body: { error: 'encryption_unavailable' } });
+        const screen = await renderScreen(<TeamCredentialCreateScreen serverId={serverId} teamId="team-1" />);
+        await chooseSource(screen);
+        await appears(screen, 'team-credential-create-accounts:pool-account-work');
+        act(() => screen.changeTextByTestId('team-credential-create-name', 'Studio credential'));
+        await screen.pressByTestIdAsync('team-credential-create-submit');
+        await vi.waitFor(() => expect(harness.requestsFor(censusPath)).toHaveLength(1));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('connectedServices.errors.catalogEncryptionUnavailable'));
+        expect(screen.getTextContent()).not.toContain('teams.errors.generic');
+        expect(screen.findByTestId('team-credential-create-name')?.props).toMatchObject({ value: 'Studio credential', editable: true });
+        expect(harness.requestsFor(CREATE_PATH)).toHaveLength(0);
+        expect(routerReplace).not.toHaveBeenCalled();
     });
 
     it.each([

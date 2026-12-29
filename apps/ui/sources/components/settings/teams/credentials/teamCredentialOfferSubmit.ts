@@ -1,5 +1,6 @@
 import type { TeamCredentialResourceCreateInputV1, TeamCredentialResourceSummaryV1 } from '@happier-dev/protocol/teams';
 
+import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import type { TeamCredentialShareInput } from '@/sync/domains/teams/teamCredentialShareContract';
@@ -26,6 +27,7 @@ export type TeamCredentialOfferInput = Readonly<{
 
 export type TeamCredentialOfferOutcome =
     | TeamCredentialOutcome<TeamCredentialResourceSummaryV1>
+    | Readonly<{ kind: 'failed'; failure: HomeDomainFailure<'encryption_unavailable'> }>
     | Readonly<{ kind: 'name_unsealed' }>;
 
 /**
@@ -34,12 +36,15 @@ export type TeamCredentialOfferOutcome =
  * runs once. A pending approval still throws to the caller, which owns where that approval is shown.
  */
 export async function submitTeamCredentialOffer(input: TeamCredentialOfferInput): Promise<TeamCredentialOfferOutcome> {
-    const displayName = await createPrivateLabelClient(input.scope).seal({
+    const displayName = await createPrivateLabelClient(input.scope).sealWithRefusal({
         owner: { kind: 'team', teamId: input.address.teamId },
         binding: teamCredentialDisplayNameBinding(input.resourceId),
         value: input.name.trim(),
     });
     if (displayName === null) return { kind: 'name_unsealed' };
+    if ('error' in displayName) {
+        return { kind: 'failed', failure: { kind: 'conflict', code: displayName.error, retryable: false } };
+    }
     return await createTeamCredentialResource({
         ...(input.confirmedByPresentUser ? { confirmedByPresentUser: true } : {}),
         scope: input.scope,

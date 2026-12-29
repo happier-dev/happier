@@ -523,6 +523,8 @@ export function credentialFailureMessage(
             return failure.details && typeof failure.details === 'object'
                 && 'message' in failure.details && typeof failure.details.message === 'string'
                 ? failure.details.message : t('common.unavailable');
+        case 'encryption_unavailable':
+            return t('connectedServices.errors.catalogEncryptionUnavailable');
         case 'share_requires_account_key':
             return t('teams.credentials.share.keyBody');
         case 'share_record_unavailable':
