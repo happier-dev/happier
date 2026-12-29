@@ -720,10 +720,12 @@ describe('mounted Voice Brief request', () => {
             expect(message.messagePublications).toBeGreaterThan(0);
             const attention = await capture('new permission request', async () => {
                 const target = storage.getState().sessions[targetId]!;
+                const now = Date.now();
                 const changed = { ...target, viewer: undefined, agentStateVersion: target.agentStateVersion + 1,
+                    active: true, activeAt: now, pendingRequestObservedAt: now,
                     pendingPermissionRequestCount: 1, pendingVersion: (target.pendingVersion ?? 0) + 1,
-                    updatedAt: Date.now(), agentState: { requests: {
-                        req_1: { tool: 'Bash', kind: 'permission' as const, arguments: {}, createdAt: Date.now() },
+                    updatedAt: now, agentState: { requests: {
+                        req_1: { tool: 'Bash', kind: 'permission' as const, arguments: {}, createdAt: now },
                     }, completedRequests: {} } };
                 const next = { ...changed, viewer: createSessionOwnerViewerFixture(changed) };
                 const record = SessionCurrentProjectionRecordV1Schema.parse({ ...createPlainSessionByIdResponseFixture(next).session, viewer: next.viewer });
@@ -747,7 +749,7 @@ describe('mounted Voice Brief request', () => {
             expect(message.metadataRowsRead).toBeLessThanOrEqual(1);
             expect(message.replacedCandidates).toBeLessThanOrEqual(1);
             expect(message.targetCandidateSeq).toBe(message.targetSessionSeq);
-            expect(attention).toMatchObject({ sourceCensus: sessionCount, candidates: sessionCount, needsYou: 1 });
+            expect(attention).toMatchObject({ sourceCensus: sessionCount, candidates: sessionCount, inboxNeedsYou: 1, needsYou: 1 });
             expect(attention.overviewRowsRead).toBeLessThanOrEqual(1);
             expect(attention.metadataRowsRead).toBeLessThanOrEqual(1);
             expect(attention.replacedCandidates).toBeLessThanOrEqual(1);

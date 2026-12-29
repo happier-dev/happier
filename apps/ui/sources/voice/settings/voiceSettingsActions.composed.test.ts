@@ -6,6 +6,8 @@ import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/
 import { SETTINGS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { AccountSettingsStoredContentEnvelopeSchema } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
 import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
+import { refreshSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCatalogEngine';
+import { getSavedSecretCatalogSnapshot } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import type { SpeechOptions } from 'expo-speech';
 import { createVoiceSpeechOutputBoundary } from '@/dev/testkit/harness/voiceSpeechOutputBoundary';
 import * as backgroundTasks from '@/utils/system/fireAndForget';
@@ -45,7 +47,9 @@ describe('Voice declarations through the default Settings Action and Account per
         const persistedSettings = account.persistedRawSettings;
         if (persistedSettings === null) throw new Error('Expected persisted Account settings after migration');
         expect(persistedSettings.secrets).toBeUndefined();
-        expect(account.resources).toMatchObject([{ entry: { name: 'Previous account key', materialStatus: 'ready' } }]);
+        expect(account.resources).toMatchObject([{ entry: { name: mode === 'plain' ? 'Previous account key' : null, materialStatus: 'ready' } }]);
+        await refreshSavedSecretCatalog(account.scope, { includeMaterial: false });
+        expect(getSavedSecretCatalogSnapshot(account.scope)?.data).toMatchObject([{ name: 'Previous account key', materialStatus: 'ready' }]);
     });
 
     it('keeps an unacknowledged hosted mode out of Account settings even with agent approval waived', async () => {
