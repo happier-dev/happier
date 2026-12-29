@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { ActionApprovalRequestCreatedResultSchema, projectUnexpectedActionFailureV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readProjectSetupConsentFailureV1, type ProjectSetupConsentFailureDetailsV1 } from '@happier-dev/protocol/actions/projectActionFamily';
+import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1, LOCAL_SERVICE_RESTART_MANAGED_ACTION_ID_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
 
 import { awaitActionApprovalResult, createActionApprovalContinuation, type ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import type { UiActionExecutorContext } from '@/sync/ops/actions/defaultActionExecutor';
@@ -83,15 +84,16 @@ export async function executeLocalServiceActionWithAdmission(input: Readonly<{
 }> & LocalServiceActionInvocationOptions): Promise<unknown> {
     const { admission, request } = input;
     if (!isLocalServiceActionAdmissionCurrent(admission)) return cancelLocalServiceAction();
+    // The issuing view owns review and receipt observation. The Account Action
+    // executor owns submitted Start and managed Restart through completion.
+    const actionOwnsExecution = request.actionId === LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1
+        || request.actionId === LOCAL_SERVICE_RESTART_MANAGED_ACTION_ID_V1;
     const context: UiActionExecutorContext = { ...request.context,
         ...(admission.expectedAccountId ? { expectedAccountId: admission.expectedAccountId } : {}),
-        // Closing the issuing view retires its reviews/receipt observation, not a
-        // person's submitted Start. The Action executor captures Home/Account
-        // authority and owns native execution independently of this UI lifetime.
-        ...(admission.signal && request.actionId !== 'localServices.launcher.start' ? { signal: admission.signal } : {}),
+        ...(admission.signal && !actionOwnsExecution ? { signal: admission.signal } : {}),
     };
     let dispatched = false;
-    const retired = () => dispatched && request.actionId === 'localServices.launcher.start'
+    const retired = () => dispatched && actionOwnsExecution
         ? projectUnexpectedActionFailureV1(null, context.actionRequestId ?? undefined) : cancelLocalServiceAction();
     const outcome = await awaitActionApprovalResult<unknown, Readonly<{ value: unknown }>>({
         async execute(callbacks) {

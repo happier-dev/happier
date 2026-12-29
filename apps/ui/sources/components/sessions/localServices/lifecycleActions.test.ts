@@ -397,6 +397,33 @@ describe('local service lifecycle action helpers', () => {
         expect(target.serviceState).toBe('running');
     });
 
+    it('completes a submitted managed Restart when the Services view closes during Stop', async () => {
+        const view = new AbortController();
+        const oldListenerStopped = Promise.withResolvers<void>();
+        const finishStop = Promise.withResolvers<void>();
+        // The daemon at the transport boundary starts a replacement only if its request survives Stop.
+        const replacement = Promise.withResolvers<'running' | 'stopped'>();
+        const runtimeActionExecute: RuntimeActionExecute = async request => {
+            const input = LocalServiceActionRequestV1Schema.parse(request.input);
+            oldListenerStopped.resolve();
+            await finishStop.promise;
+            const cancelled = request.context.signal?.aborted === true;
+            replacement.resolve(cancelled ? 'stopped' : 'running');
+            return { v: 1, requestId: input.requestId, action: input.action,
+                ...(cancelled ? { status: 'failed', reasonCode: 'plugin_managed_server_aborted' } : { status: 'succeeded' }) };
+        };
+        const hook = await renderHook(() => useManagedLocalServiceControlAction({
+            runtimeActionExecute, machineId: 'machine-a', serverId: 'home-a', signal: view.signal,
+        }));
+        const restart = hook.getCurrent()!(managedCopyTarget(), 'localServices.actions.restartManaged',
+            { expectedEffectDigest: 'reviewed-current-effect' });
+        await oldListenerStopped.promise;
+        view.abort();
+        finishStop.resolve();
+        await expect(replacement.promise).resolves.toBe('running');
+        expect(readLocalServiceActionOutcome(await restart)).toMatchObject({ kind: 'outcome_unknown' });
+    });
+
     it('terminates a classified Project listener only by the inventory identity it was offered', async () => {
         const requests: Parameters<RuntimeActionExecute>[0][] = [];
         const runtimeActionExecute: RuntimeActionExecute = async request => { requests.push(request); return {}; };
