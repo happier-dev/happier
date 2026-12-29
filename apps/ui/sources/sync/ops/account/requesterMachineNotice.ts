@@ -14,10 +14,9 @@ import { t } from '@/text';
 import { keepHyphenatedNameTogether, readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
 import { presentRequesterMachineNotice } from '@/components/machines/managed/requesterDisclosureNotice';
 import { kvList } from '@/sync/api/account/apiKv';
-import { resolveAccountStorageContext } from '@/sync/encryption/accountStorageContext';
 import { subscribeKvPrefixChanges } from '@/sync/engine/socket/kvUpdateDispatcher';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { createAccountKvJsonTransport, openUiAccountKvJsonRow } from './accountKvJsonTransport';
+import { createAccountKvJsonTransport, openUiAccountKvJsonRow, resolveUiAccountKvJsonReadContext } from './accountKvJsonTransport';
 
 const REQUESTER_MACHINE_NOTICE_PAGE_LIMIT = 100;
 
@@ -105,9 +104,7 @@ export function observeRequesterMachineNotices(account: NoticeAccount): () => vo
         }
     };
     const catchUp = async () => {
-        const context = await resolveAccountStorageContext(credentials, {
-            request, usage: 'identity', ...(readIdentity ? { readIdentity } : {}),
-        });
+        const context = await resolveUiAccountKvJsonReadContext(credentials, { request, readIdentity });
         let afterKey: string | undefined;
         while (shouldContinue()) {
             const { items } = await kvList(credentials, {
