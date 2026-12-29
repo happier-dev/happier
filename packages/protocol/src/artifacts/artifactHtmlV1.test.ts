@@ -98,7 +98,20 @@ describe('Artifact HTML bundle V1', () => {
     expect(buildArtifactHtmlDocumentV1(input)).toContain(
       `srcset="${inline} 1x, data:image/png;base64,${local.contentBase64} 2x"`,
     );
-    expect(() => buildArtifactHtmlDocumentV1(source('missing.png'))).toThrow('missing.png');
+  });
+
+  it('opens a page that names a missing picture, and refuses it only for an author who can still add the file', () => {
+    const input = { ...artifactHtmlBundleFromBodyV1('<h1>Trip</h1><img src="img/missing.png" alt="The harbour"><img src="there.png">'
+      + '<div style="background: url(gone.png)"></div>'), requestedCapabilities: { network: 'open' as const } };
+    input.files['there.png'] = { mime: 'image/png', contentBase64: 'AQID' };
+
+    const html = buildArtifactHtmlDocumentV1(input);
+    expect(html).toContain('<h1>Trip</h1>');
+    expect(html).toContain('src="data:image/png;base64,AQID"');
+    // Never a relative address: with an open network the browser would ask the Home for it.
+    expect(html).toContain('<img src="https://happier-bundle.invalid/img/missing.png" alt="The harbour">');
+    expect(html).toContain('https://happier-bundle.invalid/gone.png');
+    expect(() => buildArtifactHtmlDocumentV1(input, { refuseMissingAssets: true })).toThrow('missing.png');
   });
 
   it('carries a page module once: the entry script imports the copy local reads use', () => {

@@ -275,7 +275,7 @@ describe('mounted document preview', () => {
         expect(host.readOpenableContent).toHaveBeenCalledTimes(1);
     });
 
-    it('opens EPUB chapters with commented CSS references and still rejects live missing assets', async () => {
+    it('opens EPUB chapters with commented CSS references, and a chapter whose picture is missing', async () => {
         const image = 'cover';
         const host = fileHost(zip([
             ['META-INF/container.xml', '<container><rootfiles><rootfile full-path="Book/package.opf"/></rootfiles></container>'],
@@ -299,6 +299,6 @@ describe('mounted document preview', () => {
         const css = Buffer.from(stylesheet ?? '', 'base64').toString('utf8');
         expect(css).toContain(`url("data:image/png;base64,${Buffer.from(image).toString('base64')}")`);
         expect(css).toContain('content: "/* url(ignored.png)"');
-        expect(() => buildArtifactHtmlDocumentV1(bad.bundle)).toThrow('missing.png');
+        expect(buildArtifactHtmlDocumentV1(bad.bundle)).toMatch(/happier-bundle\.invalid\/Book\/missing\.png[^]*Chapter/);
     });
 });

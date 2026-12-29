@@ -69,6 +69,16 @@ describe('ArtifactHtmlBody', () => {
         expect((await openGuest(screen)).received.html).toContain('<h1>Report</h1>');
     });
 
+    it('shows the page when a picture it names is not among its files', async () => {
+        setPlatform('web');
+        const bundle = artifactHtmlBundleFromBodyV1('<h1>Report</h1><img src="img/chart.png" alt="Sales by month">');
+        const screen = await renderBody(<ArtifactHtmlBody {...props} readPreview={async () => ({ bundle })} />);
+        const { received } = await openGuest(screen);
+        expect(screen.findByTestId('artifact:htmlPreviewFailed')).toBeNull();
+        expect(received.html).toContain('<h1>Report</h1>');
+        expect(received.html).toContain('alt="Sales by month"');
+    });
+
     it('shows a failed private read without mounting a guest', async () => {
         setPlatform('web');
         const screen = await renderBody(<ArtifactHtmlBody {...props} readPreview={async () => { throw new Error('Private read unavailable'); }} />);

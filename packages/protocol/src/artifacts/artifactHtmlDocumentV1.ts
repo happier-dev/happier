@@ -70,6 +70,8 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
   externalHttpLinks?: boolean;
   requestedCapabilities?: UiSurfaceCapabilityRequestV1;
   networkOff?: boolean;
+  /** An author who can still add a forgotten file is told; a reader gets the page with that picture shown as missing. */
+  refuseMissingAssets?: boolean;
   /** Generated archive scripts are trusted only after the host verifies their bytes. */
   generatedArtifactNonce?: string;
   /**
@@ -102,7 +104,7 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
   // Physical names are not URL references. Escape URL metacharacters exactly
   // once while retaining the browser's spelling for ordinary path characters.
   const virtualUrl = (path: string): string => new URL(path.replace(/[%#?]/gu, character => encodeURIComponent(character)), BUNDLE_ORIGIN + '/').href;
-  const resolvePath = (reference: string, from: string): string | null => {
+  const locate = (reference: string, from: string): string | null => {
     if (reference.startsWith('data:') || reference.startsWith('#')) return null;
     const url = new URL(reference, virtualUrl(from));
     if (url.origin !== BUNDLE_ORIGIN) return null;
@@ -116,8 +118,11 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
       if (part === '..') segments.pop();
       else if (part && part !== '.') segments.push(part);
     }
-    const path = decodeURIComponent(url.pathname.slice(1));
-    if (!Object.hasOwn(bundle.files, path)) throw new Error('HTML bundle asset is missing: ' + path);
+    return decodeURIComponent(url.pathname.slice(1));
+  };
+  const resolvePath = (reference: string, from: string): string | null => {
+    const path = locate(reference, from);
+    if (path !== null && !Object.hasOwn(bundle.files, path)) throw new Error('HTML bundle asset is missing: ' + path);
     return path;
   };
   const parsed = parseHtml(text(bundle.entrypoint));
@@ -241,8 +246,11 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
   const resolving = new Set<string>();
   const cssFrameStack: Array<{ hitAncestors: Set<string>; deps: Set<string> }> = [];
   const assetUrl = (reference: string, from: string): string => {
-    const path = resolvePath(reference, from);
+    const path = (options.refuseMissingAssets ? resolvePath : locate)(reference, from);
     if (path === null) return reference;
+    // As in any browser, one missing picture or stylesheet leaves the rest of the page. The bundle's own address
+    // never resolves, so the browser marks the picture and nothing is asked of the Home.
+    if (!Object.hasOwn(bundle.files, path)) return virtualUrl(path);
     const suffix = new URL(reference, virtualUrl(from)).hash;
     const asset = bundle.files[path];
     const mime = asset.mime.toLowerCase();
