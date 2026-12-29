@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { ExecutionRunIntentSchema } from '@happier-dev/protocol';
+import { EXECUTION_RUN_INTENT_POLICY_MATRIX } from '@happier-dev/protocol/execution/runs/index';
 
 import {
   buildExecutionRunProfileCatalog,
@@ -141,8 +142,19 @@ describe('executionRun intent profile registry', () => {
     expect(listExecutionRunSupportedIntents().slice().sort()).toEqual(ExecutionRunIntentSchema.options.slice().sort());
 
     for (const intent of ExecutionRunIntentSchema.options) {
+      expect(EXECUTION_RUN_INTENT_POLICY_MATRIX).toHaveProperty(intent);
       expect(resolveExecutionRunIntentProfile(intent).intent).toBe(intent);
     }
+  });
+
+  it('keeps execution policies for voice and memory hints', () => {
+    expect(EXECUTION_RUN_INTENT_POLICY_MATRIX.voice_agent.allowedRunClasses).toEqual(['long_lived']);
+    expect(EXECUTION_RUN_INTENT_POLICY_MATRIX.voice_agent.allowedIoModes).toEqual(['streaming']);
+    expect(EXECUTION_RUN_INTENT_POLICY_MATRIX.voice_agent.allowedRetentionPolicies).toEqual(['resumable']);
+
+    expect(EXECUTION_RUN_INTENT_POLICY_MATRIX.memory_hints.allowedRunClasses).toEqual(['bounded']);
+    expect(EXECUTION_RUN_INTENT_POLICY_MATRIX.memory_hints.allowedIoModes).toEqual(['request_response']);
+    expect(EXECUTION_RUN_INTENT_POLICY_MATRIX.memory_hints.allowedRetentionPolicies).toEqual(['ephemeral']);
   });
 
   it('does not expose the built-in profile map as an unmanaged registry bypass', () => {
