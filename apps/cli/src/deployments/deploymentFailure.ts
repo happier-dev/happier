@@ -21,6 +21,7 @@ import { DeploymentFailureRecoveryV1Schema, DeploymentImageResolutionFailureV1Sc
 import { readDeploymentBackupMaintenanceFailureEvidenceV1 } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentBuildSupportV1Schema, DeploymentMissingRequiredSecretsV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
+import { AUTOMATIC_DEPLOYMENT_ENVIRONMENT_OWNER_CHANGED_MESSAGE_V1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { MachineCarrierError } from '@/daemon/peer/iroh/machineCarrier';
 import type { DeploymentArtifactReadFailureV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { ManagedMachineControllerError, readManagedNativeFailureDetails } from '@/machines/managed/controllerErrors';
@@ -267,8 +268,11 @@ function readAuthoredDeploymentFailure(errorCode: string, error: unknown, phase:
         ?? (!isPluginError(error) && normalized?.errorCode === errorCode ? normalizedDetails : undefined);
     const authoredRecovery = isRecord(normalizedDetails) && normalizedDetails.name === 'PluginError'
         && PluginDiagnosticRemediationV1Schema.safeParse(normalizedDetails.remediation).success;
+    const ownerChangeRemedy = errorCode === 'source_unavailable'
+        && normalized?.error === AUTOMATIC_DEPLOYMENT_ENVIRONMENT_OWNER_CHANGED_MESSAGE_V1;
     const failure: ActionExecuteFailure = { ...(normalized?.errorCode === errorCode ? normalizedMetadata : {}),
-        ok: false, errorCode, error: normalized?.errorCode === errorCode && (authoredRecovery || errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED)
+        ok: false, errorCode, error: normalized?.errorCode === errorCode
+            && (authoredRecovery || ownerChangeRemedy || errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED)
             ? normalized.error : errorCode,
         ...(retainedDetails === undefined ? {} : { details: retainedDetails }),
         ...(cause === undefined ? {} : { failureCause: cause }) };

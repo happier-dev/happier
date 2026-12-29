@@ -1,4 +1,5 @@
 import { isTeamAuthenticationFailureCode, presentTeamAuthenticationFailure, presentTeamEntryUnavailableReason } from '@/components/teams/entry/teamAuthenticationFailure';
+import { AUTOMATIC_DEPLOYMENT_ENVIRONMENT_OWNER_CHANGED_MESSAGE_V1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { readRoleLeftOutV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
@@ -485,7 +486,10 @@ function resolveWorkflowProblemCopy(
         return { ...present(null, { ...GENERIC_SHAPE, repair: 'none' }), message: t('managedMachines.creation.fullAccessAfterCreation') };
     if (code === null && error instanceof WorkflowActionError && error.rawCode === 'creation_canceled')
         return { ...present(null, { ...GENERIC_SHAPE, repair: 'none', accessibilitySemantics: 'status' }), message: t('workflows.runState.cancelled') };
-    const failure = error instanceof WorkflowActionError ? error.failure : null;
+    const workflowError = error instanceof WorkflowActionError ? error : null;
+    const failure = workflowError?.failure;
+    const ownerChange = describeWorkflowEnvironmentOwnerChange(workflowError?.rawCode ?? code, failure?.error ?? workflowError?.actionFailure?.error);
+    if (ownerChange) return { ...present(code, GENERIC_RUN_FAILURE), message: ownerChange };
     if (failure?.errorCode === 'currentness_conflict' || failure?.errorCode === 'invalid_input' || failure?.errorCode === 'run_access_denied') {
         const copy = readWorkflowOperationProblemCopyV1(failure.errorCode, failure.details);
         if (copy.key !== WORKFLOW_OPERATION_PROBLEM_COPY_V1[failure.errorCode].key) {
@@ -685,6 +689,11 @@ export function describeWorkflowStepSignInRefusal(code: string, recordedMessage:
     return cause ? `${name}: ${cause}` : null;
 }
 
+export function describeWorkflowEnvironmentOwnerChange(code: string | null, message?: string): string | null {
+    return code === 'source_unavailable' && message === AUTOMATIC_DEPLOYMENT_ENVIRONMENT_OWNER_CHANGED_MESSAGE_V1
+        ? t('workflows.problem.deploymentEnvironmentOwnerChanged') : null;
+}
+
 /** Worker replies can carry either a known Run cause or ordinary result text. */
 export function describeKnownWorkflowRunFailure(
     code: string, recordedMessage?: string, machineLabel?: string | null,
@@ -693,6 +702,8 @@ export function describeKnownWorkflowRunFailure(
         ...present(null, GENERIC_RUN_FAILURE),
         message: t('workflows.problem.deploymentEnvironmentUnavailable', { machine: machineLabel?.trim() || null }),
     };
+    const ownerChange = describeWorkflowEnvironmentOwnerChange(code, recordedMessage);
+    if (ownerChange) return { ...present(null, GENERIC_RUN_FAILURE), message: ownerChange };
     const otherPersonRefusal = readOtherPersonRefusalForViewV1(recordedMessage);
     if (otherPersonRefusal) return { ...present(null, GENERIC_RUN_FAILURE), message: otherPersonRefusal };
     const signInRefusal = describeWorkflowStepSignInRefusal(code, recordedMessage);
@@ -761,7 +772,9 @@ export function describeKnownWorkflowRunFailure(
 export function presentWorkflowStepFailure(failure: PluginUiActionFailureV1): PluginUiActionFailurePresentationV1 {
     const runFallback = failure.errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED
         ? undefined : describeKnownWorkflowRunFailure(failure.errorCode, failure.error)?.message;
-    return presentActionExecutionFailure(failure, runFallback);
+    const presentation = presentActionExecutionFailure(failure, runFallback);
+    const ownerChange = describeWorkflowEnvironmentOwnerChange(failure.errorCode, failure.error);
+    return ownerChange ? { ...presentation, reason: ownerChange } : presentation;
 }
 
 /**

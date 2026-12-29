@@ -12,6 +12,8 @@ import { PrivateBrokerDeploymentEffectReviewV1Schema } from './deploymentBrokerE
 
 export { DeploymentHostedCredentialPinV1Schema };
 
+export const AUTOMATIC_DEPLOYMENT_ENVIRONMENT_OWNER_CHANGED_MESSAGE_V1 = 'This Environment has a new owner. Open the trigger and save it again.';
+
 /** Authored deploy operands shared by deployment and token preparation. */
 export const DeploymentDeploySemanticInputV1Schema = lazyZodSchema(() => z.strictObject({
   serverId: DeploymentIdentifierV1Schema,

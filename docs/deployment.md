@@ -4598,6 +4598,13 @@ on `workflow.trigger.add`. The update Action changes that selected trigger's
 private configuration through `patch.deployment`; `null` removes it. This
 configuration is stored with the existing mode-aware Automation Workflow
 context. Routing/filter configuration alone is not an Action approval.
+For encrypted Accounts, saving any kind of trigger records the owners of the
+fixed Environments it uses in the sealed Workflow payload. An accepted automatic
+Run keeps those owners with its steps and checks them when opening Environment
+metadata. The existing approval renewal refreshes the mover's own triggers on a
+Team move. Other affected Runs ask the person to open the trigger and save it
+again. Plain Accounts, manual Deploys, and triggers without an owner for the
+selected Environment follow the current Environment owner.
 
 The same add/update Actions use the generic `actionApproval: 'automatic' | 'ask'`
 choice (`patch.actionApproval` on update). Automatic records that person's exact

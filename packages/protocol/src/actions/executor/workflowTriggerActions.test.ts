@@ -1,4 +1,5 @@
 import type { KeptWorkflowStartV1 } from '../../automations/automationArmedWorkflowMaterialV1.js';
+import type { ArtifactOwnerV1 } from '../../artifacts/artifactOwnerV1.js';
 import tweetnacl from 'tweetnacl';
 import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '../externalActionExecutionAuthorization.js';
 import { createEmptyActionAutomationPortV1 } from './actionAutomationAdmission.testkit.js';
@@ -58,7 +59,9 @@ import { SessionInitialTriggerAdmissionV1Schema } from '../../sessions/creation/
 import { normalizeWorkflowActionThrownError } from './workflowAccountActions.js';
 import { projectMachineActionRpcFailure, readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { createAccountHealthCheckSourceReaderV1, createAccountWorkflowTriggerActions, readAccountStoredPluginEventTriggerV1 } from './workflowTriggerAccountHost.js';
-import { createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
+import { createAccountScopedCryptoMaterialSnapshotV1, resolveAccountContentSecretKey, sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
+import { deriveAccountContentRootV2 } from '../../crypto/keyDerivation.js';
+import { openAccountRecoveryHistoryV1, sealAccountRecoveryHistoryV1 } from '../../auth/recoveryHistoryV1.js';
 import { isAvailableE2eeAutomationAccountEncryptionV1, type AdmittedAutomationAccountEncryptionV1 } from '../../automations/automationAccountCurrentnessV1.js';
 import { AutomationSourceSelectorIdV1Schema } from '../../automations/automationOccurrenceV1.js';
 import { DeploymentEnvironmentHeaderV1Schema, DeploymentBackupRunInputV1Schema } from '../../deployments/deploymentActionsV1.js';
@@ -3295,14 +3298,30 @@ describe('person-saved exact-input trigger consent', () => {
       : { kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
         writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
           material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } }) };
+    let owner: ArtifactOwnerV1 = { kind: 'account', accountId: 'owner' };
+    const deploymentAction = vi.fn(async () => ({ ok: true, targetLinks: [], environment: DeploymentEnvironmentHeaderV1Schema.parse({
+      v: 1, id: 'staging', serverId: 'home', projectSourceId: 'source', revision: 1, owner, protection: 'nonProduction',
+      purpose: 'standard', deployerMode: 'managers', dataEditorMode: 'managers', dataAgentAccess: 'none',
+      controllerMachineId: project.machineId, runtimeTargetLinkId: 'runtime', contentArtifactId: 'environment-content',
+      contentHeaderVersion: 1, contentBodyVersion: 1, createdByAccountId: 'owner', createdAtMs: 1, updatedAtMs: 1,
+      capabilities: { editData: false, role: 'manager', read: true, deploy: true, manage: true,
+        manageBindings: true, manageTargets: true, delete: true },
+    }) }));
     let nextId = 0;
     const host = { automations: f.deps.automations, resolveWorkflow: f.deps.resolveWorkflow,
       resolveEncryption: async () => encryption, randomBytes: (length: number) => new Uint8Array(length).fill(3),
       newId: () => `00000000-0000-4000-8000-${String(++nextId).padStart(12, '0')}`,
-      nativeAccount: { accountId: 'owner', serverId: 'home', isCurrent: async () => true } };
+      deploymentAction, nativeAccount: { accountId: 'owner', serverId: 'home', isCurrent: async () => true } };
     const actions = createAccountWorkflowTriggerActions(host);
     const saved = await actions.add({ target: { kind: 'inline', definition: deploymentWorkflowDefinition() }, project, trigger: deploymentEventTrigger,
-      deployment: {}, actionApproval: 'ask' });
+      deployment: {}, actionApproval: 'ask' }, { surface: 'ui' });
+    const readOwners = () => {
+      const row = f.rows.get(saved.set.automationId);
+      if (row?.executionRecipe?.v !== 2) throw new Error('Expected the saved trigger');
+      const opened = openAutomationStoredWorkflowDefinitionV2({ workflow: row.executionRecipe.workflow, encryption });
+      if (opened.kind !== 'available') throw new Error('Expected the saved trigger to open');
+      return opened.definition.fixedEnvironmentOwners;
+    };
     const child = { action: 'workflow.trigger.update' as const, role: 'trigger-reapproval', input: {
       automationId: saved.set.automationId, triggerId: saved.triggerId!, expectedRevision: saved.set.revision,
       patch: { actionApproval: 'automatic' as const },
@@ -3320,6 +3339,7 @@ describe('person-saved exact-input trigger consent', () => {
         // Root review facts survive JSON; the issuer's child evidence does not.
         await expect(actions.update(child.input, JSON.parse(JSON.stringify(context))))
           .rejects.toMatchObject({ code: 'approval_required' });
+        owner = { kind: 'team', teamId: 'team' };
         const result = await port.invoke(child);
         if (!result.ok) return result;
         const written = WorkflowTriggerWriteResultV1Schema.parse(result.result);
@@ -3336,6 +3356,11 @@ describe('person-saved exact-input trigger consent', () => {
     };
     expect(await executor.execute('projects.sources.moveToTeam', input, context))
       .toEqual({ ok: true, result: { kind: 'partial', childOperations: [] } });
+    if (mode === 'e2ee') expect(readOwners()).toEqual({ staging: owner });
+    else {
+      expect(readOwners()).toBeUndefined();
+      expect(deploymentAction).not.toHaveBeenCalled();
+    }
     const reloaded = createAccountWorkflowTriggerActions(host);
     expect((await reloaded.list({ scope: 'account_all' })).sets[0]?.context?.actionApprovals)
       .toMatchObject([{ triggerId: saved.triggerId, operation: { approvedBy: { accountId: 'owner' } } }]);
@@ -3992,6 +4017,81 @@ describe('Account source watcher assignment', () => {
     if (mode === 'e2ee') expect(sealedPreview()).toEqual(deploymentPreview);
     expect(environmentReads).toBe(2);
     expect(f.rows.size).toBe(1);
+  });
+
+  it('seals fixed scheduled Environment owners on App and CLI saves, copies, and recovery key rotation', async () => {
+    const f = fixture();
+    const secret = new Uint8Array(32).fill(7);
+    const encryption: AdmittedAutomationAccountEncryptionV1 = { kind: 'available',
+      witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+        material: { type: 'legacy', secret } }) };
+    let activeEncryption = encryption;
+    let environmentReadable = true;
+    const owners: Record<'staging' | 'production', ArtifactOwnerV1> = { staging: { kind: 'account', accountId: 'staging-owner' },
+      production: { kind: 'team', teamId: 'production-team' } };
+    const actions = createAccountWorkflowTriggerActions({ automations: f.deps.automations,
+      resolveEncryption: async () => activeEncryption, randomBytes: length => new Uint8Array(length).fill(3),
+      resolveWorkflow: f.deps.resolveWorkflow, newId: () => crypto.randomUUID(),
+      deploymentAction: async (_id, input) => {
+        if (!environmentReadable) return { ok: false, errorCode: 'permission_denied' };
+        if (!('environmentId' in input) || (input.environmentId !== 'staging' && input.environmentId !== 'production')) throw new Error('Expected a fixed Environment');
+        return { ok: true, targetLinks: [], environment: DeploymentEnvironmentHeaderV1Schema.parse({
+          v: 1, id: input.environmentId, serverId: input.serverId, projectSourceId: 'project', revision: 1,
+          owner: owners[input.environmentId], protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+          dataEditorMode: 'managers', dataAgentAccess: 'none', controllerMachineId: project.machineId,
+          runtimeTargetLinkId: 'runtime', contentArtifactId: 'environment-content', contentHeaderVersion: 1,
+          contentBodyVersion: 1, createdByAccountId: 'staging-owner', createdAtMs: 1, updatedAtMs: 1,
+          capabilities: { editData: false, role: 'manager', read: true, deploy: true, manage: true,
+            manageBindings: true, manageTargets: true, delete: true },
+        }) };
+      },
+    });
+    const target = { kind: 'inline' as const, definition: WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {},
+      blocks: Object.keys(owners).map(environmentId => ({ kind: 'action', id: environmentId, actionId: 'deployments.environments.get',
+        input: { serverId: { kind: 'literal', value: 'home' }, environmentId: { kind: 'literal', value: environmentId } } })),
+    }) };
+    const saved = await actions.add({ target, project, executionTarget: { kind: 'detached_run' }, trigger }, { surface: 'ui' });
+    const read = (automationId = saved.set.automationId) => {
+      const stored = f.rows.get(automationId);
+      if (stored?.executionRecipe?.v !== 2) throw new Error('Expected a stored workflow trigger');
+      const opened = openAutomationStoredWorkflowDefinitionV2({ workflow: stored.executionRecipe.workflow, encryption: activeEncryption });
+      if (opened.kind !== 'available') throw new Error('Expected the saved trigger to open with the active key');
+      return opened.definition;
+    };
+    expect(read()).toHaveProperty('fixedEnvironmentOwners', owners);
+    expect(saved.set.context).not.toHaveProperty('fixedEnvironmentOwners');
+    owners.staging = { kind: 'team', teamId: 'staging-team' };
+    await actions.update({ automationId: saved.set.automationId, triggerId: saved.triggerId,
+      expectedRevision: saved.set.revision, patch: { display: { name: 'Updated schedule', description: null } } }, { surface: 'cli' });
+    expect(read()).toHaveProperty('fixedEnvironmentOwners', owners);
+    const savedOwners = { ...owners };
+    owners.staging = { kind: 'account', accountId: 'new-staging-owner' };
+    const copied = await actions.add({ target, project, executionTarget: { kind: 'detached_run' }, trigger }, { surface: 'ui' });
+    expect(copied.set.automationId).not.toBe(saved.set.automationId);
+    expect(read(copied.set.automationId).fixedEnvironmentOwners).toEqual(owners);
+    expect(read().fixedEnvironmentOwners).toEqual(savedOwners);
+
+    const recoverySecret = new Uint8Array(32).fill(8);
+    const contentRoot = deriveAccountContentRootV2(recoverySecret);
+    const scope = { homeId: 'home', accountId: 'account', locator: new Uint8Array(32).fill(9) };
+    const capsule = sealAccountRecoveryHistoryV1({
+      scope, recoverySecret, legacyContentKey: resolveAccountContentSecretKey({ type: 'legacy', secret }),
+      legacySecretboxKey: secret, predecessorContentRoots: [deriveAccountContentRootV2(secret)],
+      randomBytes: length => new Uint8Array(length).fill(4),
+    });
+    activeEncryption = {
+      kind: 'available', witness: { mode: 'e2ee', version: 2, contentKeyFingerprint: 'rotated' },
+      rotatedContentKeyFingerprint: 'rotated', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+      material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'contentRoot', contentRoot } }),
+      readPredecessorHistory: async () => openAccountRecoveryHistoryV1({ scope, capsule, contentRoot }),
+    };
+    expect(() => read(copied.set.automationId)).toThrow('with the active key');
+    environmentReadable = false;
+    await actions.update({ automationId: copied.set.automationId, triggerId: copied.triggerId,
+      expectedRevision: copied.set.revision, patch: { display: { name: 'Resealed schedule', description: null } } }, { surface: 'cli' });
+    expect(read(copied.set.automationId).fixedEnvironmentOwners).toEqual(owners);
   });
 
   it.each(['plain', 'e2ee'] as const)('updates a person-chosen %s platform observation period without replacing its enrollment or checkpoint identity', async mode => {

@@ -739,6 +739,8 @@ export type ActionExecutorContext = Readonly<{
   actionAutomationAdmission?: import('./actionSettlement.js').ActionAutomationInvocationV1;
   /** Admitted Run cause carried privately to its child Actions. */
   workflowAutomationCause?: import('../../automations/automationRunCause.js').AutomationRunCause;
+  /** Saved Environment owner carried by the exact admitted automatic Deploy leaf. */
+  automaticDeploymentOwner?: Readonly<{ environmentId: string; owner: import('../../artifacts/artifactOwnerV1.js').ArtifactOwnerV1 }>;
   /** Host-bound source Session project identity for scoped sessionAttention approval bounds. */
   sessionAttentionProjectId?: string | null;
   /** Existing invocation's host transport, retained across contributed dispatch; never wire authority. */
@@ -3654,6 +3656,7 @@ export type ActionExecutorDeps = Readonly<{
     reportStale?: ReportApprovalOriginStale;
     /** The daemon reports this only when a portable Home passed its own currentness check. */
     onVerifiedDaemonReplayHome?: (homeId: string) => void;
+    onVerifiedWorkflowDeploymentOwner?: (owner: NonNullable<ActionExecutorContext['automaticDeploymentOwner']>) => void;
     /** Verified native Discussion replay retains the same admitted result in host-private context. */
     onVerifiedCanvasDiscussionReplay?: (bind: <T extends ActionExecutorContext>(context: T) => T) => void;
   }>) => Promise<boolean>;

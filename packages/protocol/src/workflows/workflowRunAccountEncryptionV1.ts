@@ -44,7 +44,10 @@ export async function convertWorkflowRunAccountEncryptionV1(params: Readonly<{
     : { ...prepared.runCrypto, randomBytes: params.randomBytes };
   const acceptedSnapshotEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
     ...sealMode, binding: { ...binding, purpose: 'accepted_snapshot' },
-    acceptedSnapshot: { ...accepted.content, ...(visibleTeamId ? { visibleTeamId } : {}) },
+    acceptedSnapshot: { ...accepted.content, ...(visibleTeamId ? { visibleTeamId } : {}),
+      materializedLeaves: sealMode.mode === 'plain'
+        ? accepted.content.materializedLeaves.map(({ automaticDeploymentOwner: _owner, ...leaf }) => leaf)
+        : accepted.content.materializedLeaves },
   }));
   let checkpointEnvelope: string | null = null;
   if (source.checkpointEnvelope !== null) {

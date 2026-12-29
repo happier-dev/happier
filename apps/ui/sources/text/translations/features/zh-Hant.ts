@@ -26356,6 +26356,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         scheduledKeyNotAllowed: 'Happier 無法再使用此金鑰。請重新允許或選擇其他金鑰。',
         scheduledSignInNotAllowed: ({ name }: { name: string }) => `這個 Home 不能讀取「${name}」。請開啟此工作流程的觸發器並在那裡允許，或為此步驟選擇其他項目。`,
         deploymentEnvironmentUnavailable: ({ machine }: { machine: string | null }) => machine ? `無法從 ${machine} 部署此環境。` : '此環境無法部署。',
+        deploymentEnvironmentOwnerChanged: "此環境已有新的擁有者。請開啟觸發器並重新儲存。",
         automationResourceConsentRequired: '共用資源需取得許可才能在無人值守時使用。請資源擁有者或團隊管理員允許團隊自動化使用該資源。',
         encryptedContentUnavailable: '執行此操作的電腦無法開啟或儲存所需的加密內容。如果那台電腦沒有你的加密金鑰，在工作階段開始前等待你回答的自動化，只有當你自己在 Happier 應用程式中啟動此操作時才能在那裡執行。步驟只能在那裡使用在那台電腦上執行且由工作流程指定的工作階段。',
         runMovedOn: '執行已繼續推進。請重新整理後再試一次。',

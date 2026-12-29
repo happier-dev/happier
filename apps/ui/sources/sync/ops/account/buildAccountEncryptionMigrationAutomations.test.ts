@@ -281,7 +281,8 @@ describe('Account transition Automation recovery', () => {
                     writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                     kind: 'automation_template_payload', material: historicalMaterial,
                     payload: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
-                        display: { name: 'Private workflow', description: 'Keep this title private' } },
+                        display: { name: 'Private workflow', description: 'Keep this title private' },
+                        fixedEnvironmentOwners: { staging: { kind: 'team', teamId: 'team' } } },
                     randomBytes: length => new Uint8Array(length).fill(3),
                 }) },
                 triggerEvidence: null,
@@ -291,6 +292,7 @@ describe('Account transition Automation recovery', () => {
                 if (parsed.kind !== 'available' || parsed.recipe.workflow.t !== 'plain') throw new Error('expected plain Workflow recipe');
                 const payload = parsed.recipe.workflow.v;
                 if (payload === null || typeof payload !== 'object' || Array.isArray(payload) || !('display' in payload)) throw new Error('expected Workflow display');
+                expect(payload).not.toHaveProperty('fixedEnvironmentOwners');
                 return payload.display;
             },
         },

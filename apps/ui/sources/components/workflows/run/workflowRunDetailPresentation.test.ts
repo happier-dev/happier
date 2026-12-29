@@ -19,9 +19,10 @@ import {
     summarizeWorkflowInvocationCoverage,
 } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 
-import { t } from '@/text';
+import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, SUPPORTED_LANGUAGE_CODES, t } from '@/text';
 import { describeWorkflowStepProviderRefusalV1, describeWorkflowStepSignInRefusalV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
-import { describeKnownWorkflowRunFailure, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { describeKnownWorkflowRunFailure, presentWorkflowStepFailure, resolveWorkflowProblemPresentation, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { resolveManagedMachineWorkStatus } from '@/components/work/status/resolveWorkStatusTone';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -475,6 +476,46 @@ describe('managed workflow Run presentation', () => {
             logicalInvocationRecordId: root.id, invocationPath: { blockId: '$root', scope: [] } });
         expect(projectWorkflowInvocationRecovery({ ...params, progress: rootProgress }).failureCause)
             .toMatchObject({ code: 'code_step_failed', headline: 'A required result was missing' });
+    });
+    it('shows how to repair an automatic Deploy with a changed Environment owner in the selected language', async () => {
+        const code = 'source_unavailable';
+        const recordedMessage = 'This Environment has a new owner. Open the trigger and save it again.';
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: code });
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed', runId: run.id });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1', blockKind: 'action', attempt: '0',
+            logicalInvocationRecordId: invocation.id,
+            invocationPath: { blockId: 'deploy', scope: [] },
+            reason: { code, message: recordedMessage },
+        });
+        const previousLanguage = getPreferredLanguage();
+        await preloadTranslations('fr');
+        setPreferredLanguageFromSettings('fr');
+        try {
+            const failure = projectWorkflowRunFailure({ run, invocation, progress, machineHomeDirectory: null,
+                structure: new Map(), projection: null });
+            const localized = 'Cet environnement a un nouveau propriétaire. Ouvrez le déclencheur et enregistrez-le de nouveau.';
+            expect(failure && formatWorkflowRunFailureCauseLine(failure)).toBe(localized);
+            expect(failure?.recovery.failureCause).toMatchObject({ kind: 'reported_failure', code, message: null });
+            expect(describeKnownWorkflowRunFailure(code, recordedMessage)?.message).toBe(localized);
+            const actionFailure = { ok: false as const, errorCode: code, error: recordedMessage };
+            expect(presentWorkflowStepFailure(actionFailure).reason).toBe(localized);
+            expect(resolveWorkflowProblemPresentation(new WorkflowActionError({ message: recordedMessage, rawCode: code, actionFailure })).message)
+                .toBe(localized);
+            expect(describeKnownWorkflowRunFailure(code, 'The Repository is unavailable.')?.message)
+                .toBe(resolveWorkflowRunProblemPresentation(run)?.message);
+            expect(describeKnownWorkflowRunFailure('invalid_input', recordedMessage)?.message)
+                .toBe(describeKnownWorkflowRunFailure('invalid_input')?.message);
+            for (const language of SUPPORTED_LANGUAGE_CODES.filter(language => language !== 'en' && language !== 'fr')) {
+                await preloadTranslations(language);
+                setPreferredLanguageFromSettings(language);
+                const message = describeKnownWorkflowRunFailure(code, recordedMessage)?.message;
+                expect(message, language).toBe(t('workflows.problem.deploymentEnvironmentOwnerChanged'));
+                expect(message, language).not.toBe(recordedMessage);
+            }
+        } finally {
+            setPreferredLanguageFromSettings(previousLanguage);
+        }
     });
     it('never assigns a failure cause from later Machine reachability (R5 03:42–04:58 / 10:28)', () => {
         const run = createWorkflowRunSummaryFixture({ state: 'failed', finishedAt: '2026-10-19T04:58:00.000Z' });

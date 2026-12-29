@@ -64,6 +64,7 @@ import {
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readWorkflowActionApprovalSettlement, type WorkflowActionApprovalContext } from './actionApproval';
+import { readAutomaticDeploymentOwnerForWorkflowAction } from './workflowAutomaticDeploymentOwner';
 import { isWorkflowInlineAccountReadAction, isWorkflowInlineAccountReadWithoutResult } from './actionReadRecovery';
 import { WorkflowInvocationSettlementFailure } from './invocationSettlementFailure';
 import { createWorkflowActionRequestIdV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
@@ -3679,6 +3680,7 @@ async function executeActionBlock(
       assertWorkflowAbortSignal(context);
     };
     const reviewVerification = await resolveWorkflowReviewVerification(leaf, runtime);
+    const automaticDeploymentOwner = readAutomaticDeploymentOwnerForWorkflowAction(frozen, actionId, input);
     const boardSourceReceipts: Promise<WorkflowPaidWorkSourceV1 | undefined>[] = [];
     const builtActionContext: WorkflowActionApprovalContext = { ...await context.holds.track(() => context.deps.action!.buildContext({ runId: context.runId, invocationRecordId, authorization: context.authorization,
       source: context.source, sourceKey: context.sourceKey, frozenChildrenSavedBy: context.frozenChildrenSavedBy,
@@ -3695,6 +3697,7 @@ async function executeActionBlock(
       ...(context.deps.settleActionObservation && actionId === REPORTS_BOARD_DIGEST_ACTION_ID_V1
         ? { retainBoardDigestSourceUsage: (usage: Promise<WorkflowPaidWorkSourceV1 | undefined>) => { boardSourceReceipts.push(usage); } } : {}),
       ...(reviewVerification ? { reviewVerification } : {}),
+      ...(automaticDeploymentOwner ? { automaticDeploymentOwner } : {}),
       ...(actionId === REVIEW_START_ACTION_ID_V1 && context.reviewEngineAdmissionReads
         ? { reviewEngineAdmissionReads: context.reviewEngineAdmissionReads() } : {}),
       ...(selected.admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1: selected.admittedPresetSecretBindingsV1 } : {}),

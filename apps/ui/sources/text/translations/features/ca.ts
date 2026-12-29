@@ -26476,6 +26476,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         scheduledKeyNotAllowed: 'Happier ja no pot fer servir aquesta clau. Torna-la a permetre o tria’n una altra.',
         scheduledSignInNotAllowed: ({ name }: { name: string }) => `Aquest Home no pot llegir «${name}». Obre l’activador del flux de treball i permet-ho allà, o tria’n un altre per a aquest pas.`,
         deploymentEnvironmentUnavailable: ({ machine }: { machine: string | null }) => machine ? `Aquest entorn no està disponible per desplegar des de ${machine}.` : 'Aquest entorn no està disponible per al desplegament.',
+        deploymentEnvironmentOwnerChanged: "Aquest entorn té un propietari nou. Obre el disparador i torna'l a desar.",
         automationResourceConsentRequired: 'Un recurs compartit necessita permís per executar-se sense supervisió. Demana al propietari o a un administrador de l’equip que permeti les automatitzacions de l’equip.',
         encryptedContentUnavailable: 'L’ordinador que executa això no ha pogut obrir o desar un contingut xifrat que cal aquí. Si aquest ordinador no té la teva clau de xifratge, una automatització que espera la teva resposta abans d’iniciar una sessió només hi funciona si ho inicies tu a l’app de Happier. Un pas només hi pot fer servir una sessió si s’executa en aquell ordinador i el flux de treball la indica.',
         runMovedOn: 'L’execució ha avançat. Actualitza i torna-ho a provar.',

@@ -131,6 +131,8 @@ export const AutomationStoredWorkflowDefinitionV2Schema = lazyZodSchema(() => z.
     ...DeploymentPreviewTemplateRefV1Schema.shape,
     owner: z.optional(ArtifactOwnerV1Schema),
   })),
+  // Encrypted triggers remember who owned each fixed Environment when it was saved.
+  fixedEnvironmentOwners: z.optional(z.record(z.string().check(z.minLength(1)), ArtifactOwnerV1Schema)),
   /** Explicit choice on the trigger set, including Account settings. Older values may be inherited. */
   approvalProfileChosen: z.optional(z.literal(true)),
   workspace: z.optional(z.strictObject({

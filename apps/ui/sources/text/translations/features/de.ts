@@ -25974,6 +25974,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         scheduledKeyNotAllowed: 'Happier darf diesen Schlüssel nicht mehr verwenden. Erlaube es wieder oder wähle einen anderen.',
         scheduledSignInNotAllowed: ({ name }: { name: string }) => `Dieses Home darf „${name}“ nicht lesen. Öffne den Auslöser des Workflows und erlaube es dort oder wähle für diesen Schritt etwas anderes.`,
         deploymentEnvironmentUnavailable: ({ machine }: { machine: string | null }) => machine ? `Diese Umgebung steht für Deployments von ${machine} aus nicht zur Verfügung.` : 'Diese Umgebung steht für Deployments nicht zur Verfügung.',
+        deploymentEnvironmentOwnerChanged: "Diese Umgebung hat einen neuen Eigentümer. Öffne den Auslöser und speichere ihn erneut.",
         automationResourceConsentRequired: 'Für die unbeaufsichtigte Nutzung einer freigegebenen Ressource ist eine Freigabe erforderlich. Bitte den Eigentümer oder einen Team-Admin, Team-Automatisierungen zuzulassen.',
         encryptedContentUnavailable: 'Der ausführende Computer konnte etwas Verschlüsseltes, das hier gebraucht wird, nicht öffnen oder speichern. Hat er deinen Verschlüsselungsschlüssel nicht, funktioniert dort eine Automatisierung, die vor dem Start einer Session auf deine Antwort wartet, nur, wenn du dies selbst in der Happier-App startest. Ein Schritt kann dort eine Session nur nutzen, wenn sie auf diesem Computer läuft und der Workflow sie nennt.',
         runMovedOn: 'Der Lauf ist weitergelaufen. Aktualisiere und versuche es noch einmal.',

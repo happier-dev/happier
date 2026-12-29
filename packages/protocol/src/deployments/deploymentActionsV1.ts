@@ -1477,6 +1477,13 @@ export function isDeploymentEnvironmentUpdateControllerPlacedInputV1(input: unkn
     || patch.ownServer !== undefined;
 }
 
+export function readDeploymentEnvironmentOperandV1(actionId: string, input: unknown): DeploymentEnvironmentGetInputV1 | undefined {
+  if (!isDeploymentActionIdV1(actionId)) return undefined;
+  const { serverId, environmentId } = readRecord(input);
+  const reference = DeploymentEnvironmentGetInputV1Schema.safeParse({ serverId, environmentId });
+  return reference.success ? reference.data : undefined;
+}
+
 /** Identifies existing Environment Actions that use installed deployment placement. */
 export function isDeploymentEnvironmentPlacementActionV1(
   actionId: string, input: unknown, placement: ActionExecutionPlacement,

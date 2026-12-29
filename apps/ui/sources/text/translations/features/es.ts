@@ -26398,6 +26398,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         scheduledKeyNotAllowed: 'Happier ya no puede usar esta clave. Permítela de nuevo o elige otra.',
         scheduledSignInNotAllowed: ({ name }: { name: string }) => `Este Home no puede leer «${name}». Abre el activador del flujo de trabajo y permítelo allí, o elige otro para este paso.`,
         deploymentEnvironmentUnavailable: ({ machine }: { machine: string | null }) => machine ? `Este entorno no está disponible para desplegar desde ${machine}.` : 'Este entorno no está disponible para el despliegue.',
+        deploymentEnvironmentOwnerChanged: "Este entorno tiene un nuevo propietario. Abre el disparador y vuelve a guardarlo.",
         automationResourceConsentRequired: 'Un recurso compartido necesita permiso para usarse sin supervisión. Pide a su propietario o a un administrador del equipo que permita las automatizaciones del equipo.',
         encryptedContentUnavailable: 'El ordenador que ejecuta esto no pudo abrir o guardar algo cifrado que hace falta aquí. Si ese ordenador no tiene tu clave de cifrado, una automatización que espera tu respuesta antes de iniciar una sesión solo funciona ahí si inicias esto tú en la app de Happier. Un paso solo puede usar allí una sesión si se ejecuta en ese ordenador y el flujo de trabajo la indica.',
         runMovedOn: 'La ejecución avanzó. Actualiza e inténtalo de nuevo.',

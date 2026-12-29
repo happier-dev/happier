@@ -228,6 +228,14 @@ export async function buildAccountEncryptionMigrationAutomations(params: Readonl
             kind, material: target.material, payload, randomBytes: getRandomBytes,
         }) },
     );
+    const convertWorkflowDefinitionPayload = async (serialized: string) => {
+        let payload = await open(serialized, 'automation_template_payload');
+        if (target === undefined && payload !== null && typeof payload === 'object' && !Array.isArray(payload)) {
+            const { fixedEnvironmentOwners: _owners, ...plainPayload } = payload as Record<string, unknown>;
+            payload = plainPayload;
+        }
+        return seal(payload, 'automation_template_payload');
+    };
     const convert = async (serialized: string | null, kind: AccountScopedBlobKind) =>
         serialized === null ? null : seal(await open(serialized, kind), kind);
     const convertCurrentDefinition = async (templateCiphertext: string, expectedTemplateVersion: number): Promise<string | null> => {
@@ -235,11 +243,6 @@ export async function buildAccountEncryptionMigrationAutomations(params: Readonl
             const serialized = JSON.stringify(value);
             if (serialized === undefined) throw new Error('automation_stored_content_unavailable');
             return serialized;
-        };
-        const convertTemplateEnvelope = async (envelope: unknown) => {
-            const converted = await convert(serializeJson(envelope), 'automation_template_payload');
-            if (converted === null) throw new Error('automation_stored_content_unavailable');
-            return JSON.parse(converted);
         };
         const replaceRecipeEnvelope = async (field: 'template' | 'workflow'): Promise<string> => {
             let raw: unknown;
@@ -252,8 +255,10 @@ export async function buildAccountEncryptionMigrationAutomations(params: Readonl
                 throw new Error('automation_stored_content_unavailable');
             }
             const recipe = raw as Record<string, unknown>;
-            return serializeJson({ ...recipe, templateVersion: expectedTemplateVersion + 1,
-                [field]: await convertTemplateEnvelope(recipe[field]) });
+            const envelope = serializeJson(recipe[field]);
+            const converted = field === 'workflow' ? await convertWorkflowDefinitionPayload(envelope)
+                : seal(await open(envelope, 'automation_template_payload'), 'automation_template_payload');
+            return serializeJson({ ...recipe, templateVersion: expectedTemplateVersion + 1, [field]: JSON.parse(converted) });
         };
         const action = parseAutomationStoredDefinitionExecutionRecipeV1(templateCiphertext);
         if (action.kind === 'available') {
@@ -290,7 +295,7 @@ export async function buildAccountEncryptionMigrationAutomations(params: Readonl
                     : JSON.parse(seal(await open(JSON.stringify(triggerEvidence), 'automation_trigger_evidence'), 'automation_trigger_evidence')) });
         }
         const retained = createStoredReadSchema(AutomationRunExecutionInputV1Schema).safeParse(raw);
-        if (!retained.success) return await convert(serialized, 'automation_template_payload');
+        if (!retained.success) return await convertWorkflowDefinitionPayload(serialized);
         return JSON.stringify({ ...retained.data,
             templateCiphertext: await convertLegacyTemplate(runId, retained.data.templateCiphertext) });
     };

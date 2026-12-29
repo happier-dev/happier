@@ -12,6 +12,7 @@ import { PluginSourceCustodyV1Schema } from '../plugins/runtime/sourceCustody.js
 import { workflowDefinitionDisplayTitleV1 } from './workflowStepLabel.js';
 import { WorkflowDefinitionTitleV1Schema } from './workflowDefinitionTitleV1.js';
 import { ReviewScopeSchema } from '../reviews/scope.js';
+import { ArtifactOwnerV1Schema } from '../artifacts/artifactOwnerV1.js';
 
 import {
   WorkflowDefinitionBaseSchema,
@@ -181,6 +182,8 @@ const MaterializedPresetBindings = () => z.optional(AdmittedPresetSecretBindings
 
 export const WorkflowMaterializedLeafV1Schema = lazyZodSchema(() => z.strictObject({
   approvalProfileSource: z.optional(WorkflowApprovalProfileSourceV1Schema),
+  /** Environment owner saved on the trigger that admitted this automatic Deploy. */
+  automaticDeploymentOwner: z.optional(ArtifactOwnerV1Schema),
   sourceKey: z.string().check(z.minLength(1)), blockId: z.string().check(z.minLength(1)),
   kind: z.enum(['step', 'action', 'workflow', 'wait', 'code', 'finish']),
   selection: WorkflowAcceptedStepExecutionSelectionV1Schema,

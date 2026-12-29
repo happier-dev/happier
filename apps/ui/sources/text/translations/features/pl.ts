@@ -26487,6 +26487,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         scheduledKeyNotAllowed: 'Happier nie może już używać tego klucza. Zezwól na to ponownie albo wybierz inny.',
         scheduledSignInNotAllowed: ({ name }: { name: string }) => `Ten Home nie może odczytać „${name}”. Otwórz wyzwalacz przepływu pracy i zezwól na to tam albo wybierz dla tego kroku coś innego.`,
         deploymentEnvironmentUnavailable: ({ machine }: { machine: string | null }) => machine ? `Tego środowiska nie można wdrożyć z komputera ${machine}.` : 'Tego środowiska nie można wdrożyć.',
+        deploymentEnvironmentOwnerChanged: "To środowisko ma nowego właściciela. Otwórz wyzwalacz i zapisz go ponownie.",
         automationResourceConsentRequired: 'Używanie udostępnionego zasobu bez nadzoru wymaga zgody. Poproś właściciela lub administratora zespołu o zezwolenie na automatyzacje zespołu.',
         encryptedContentUnavailable: 'Komputer, który to wykonuje, nie mógł otworzyć lub zapisać potrzebnej tu zaszyfrowanej treści. Jeśli nie ma twojego klucza szyfrowania, automatyzacja, która przed rozpoczęciem sesji czeka na twoją odpowiedź, działa tam tylko wtedy, gdy uruchomisz to samodzielnie w aplikacji Happier. Krok może tam użyć sesji tylko wtedy, gdy działa ona na tamtym komputerze i przepływ pracy ją wskazuje.',
         runMovedOn: 'Uruchomienie poszło dalej. Odśwież i spróbuj ponownie.',

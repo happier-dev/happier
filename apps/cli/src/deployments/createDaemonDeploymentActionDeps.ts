@@ -60,6 +60,7 @@ import { deploymentPreparationOperationForActionV1 } from '@happier-dev/protocol
 import { createDeploymentPreparationContentArtifactIdV1, createDeploymentRolloutRecoveryPublicationV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { z } from 'zod/mini';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { sameArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import type { MachineVitalsSampleV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
@@ -67,7 +68,7 @@ import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, Deploy
 import { hasDeploymentReceiptContentV1 } from '@happier-dev/protocol/deployments/deploymentHeadersV1';
 import type { DeploymentNativeCleanupWarningV1 } from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { DeploymentDeployInputV1Schema } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
+import { AUTOMATIC_DEPLOYMENT_ENVIRONMENT_OWNER_CHANGED_MESSAGE_V1, DeploymentDeployInputV1Schema } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { DeploymentTeardownInputV1Schema, DeploymentTeardownPreparedInputV1Schema } from '@happier-dev/protocol/deployments/deploymentTeardownRequestV1';
 import { DeploymentEnvironmentCreateInputV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentCreateV1';
 import { DeploymentEnvironmentCreateIntentInputV1Schema, DeploymentTemplateInstantiateInputV1Schema } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
@@ -469,6 +470,11 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         if ('ok' in loaded && !loaded.ok && 'errorCode' in loaded) return refuse(loaded);
         const detail = DeploymentEnvironmentGetResultV1Schema.parse(loaded);
         if (!detail.ok) return refuse({ ok: false, errorCode: detail.error, error: detail.error, details: detail });
+        const expected = context.automaticDeploymentOwner;
+        if (expected?.environmentId === environmentId && !sameArtifactOwnerV1(expected.owner, detail.environment.owner)) {
+            return refuse({ ok: false, errorCode: 'source_unavailable', effectAttempted: false,
+                error: AUTOMATIC_DEPLOYMENT_ENVIRONMENT_OWNER_CHANGED_MESSAGE_V1 });
+        }
         return detail;
     };
     const sizeAdmissions = new WeakMap<ActionExecutorContext, ReturnType<typeof createEnvironmentDatabaseReaderAdmission>>();
@@ -1205,7 +1211,13 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         accountId, machineId: host.machineId, installationId: identity.installationId, context,
                         nextAction: { operation, requestKey: input.requestKey } }, {
                         readOperation: host.readOperation,
-                        readReceipt: (header, context) => openDeploymentReceiptForHost(header, context, { open, assertCurrent }),
+                        async readReceipt(header, context) {
+                            // Recovery can open and update an interrupted receipt before Deploy preparation.
+                            if (context.automaticDeploymentOwner?.environmentId === environmentId) {
+                                await readEnvironmentMetadata({ environmentId, context });
+                            }
+                            return openDeploymentReceiptForHost(header, context, { open, assertCurrent });
+                        },
                         writeTransition: targetHost.writeTransition,
                         readInProgress: () => readReceiptsInProgress(environmentId, context),
                     });

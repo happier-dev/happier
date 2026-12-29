@@ -690,7 +690,7 @@ export async function validateWorkflowSessionContentPlacementV1(input: WorkflowD
   return forest.ok ? readWorkflowSessionContentPlacementRefusalV1(forest.definitions.values(), placement) : forest.error;
 }
 
-function workflowInputDefaults(definition: WorkflowDefinitionV1): WorkflowResolvedInputsV1 {
+export function workflowInputDefaults(definition: WorkflowDefinitionV1): WorkflowResolvedInputsV1 {
   return Object.fromEntries(definition.inputs.filter(input => input.default !== undefined).map(input => [input.name, input.default!]));
 }
 

@@ -224,6 +224,36 @@ export function projectWorkflowRequesterScopeTargets(row: Pick<AutomationDefinit
   });
 }
 
+type FixedEnvironment = Readonly<{ serverId: string; environmentId: string }>;
+type EnvironmentOwner = NonNullable<NonNullable<AutomationStoredWorkflowDefinitionV2['deploymentPreview']>['owner']>;
+
+async function captureFixedEnvironmentOwners(params: WorkflowCodecParams, context: AutomationStoredWorkflowDefinitionV2,
+  references: readonly FixedEnvironment[], caller?: ActionExecutorContext,
+  openedPreview?: { reference: FixedEnvironment; owner: EnvironmentOwner }) {
+  const { deploymentAction } = params;
+  const unique = new Map(references.map(reference => [JSON.stringify(reference), reference]));
+  const owners = (await Promise.all([...unique.values()].map(async reference => {
+    const { serverId, environmentId } = reference;
+    if (openedPreview?.reference.serverId === serverId && openedPreview.reference.environmentId === environmentId) {
+      return [environmentId, openedPreview.owner] as const;
+    }
+    if (caller && deploymentAction) {
+      const loaded = await deploymentAction('deployments.environments.get', reference, caller);
+      const result = DeploymentEnvironmentGetResultV1Schema.safeParse(loaded);
+      if (result.success && result.data.ok) {
+        const { environment } = result.data;
+        if (environment.id === environmentId && environment.serverId === serverId) {
+          return [environmentId, environment.owner] as const;
+        }
+      }
+    }
+    const previous = context.fixedEnvironmentOwners;
+    return previous && Object.hasOwn(previous, environmentId) ? [environmentId, previous[environmentId]] as const : undefined;
+  }))).filter(entry => entry !== undefined);
+  if (owners.length) context.fixedEnvironmentOwners = Object.fromEntries(owners);
+  else delete context.fixedEnvironmentOwners;
+}
+
 type WorkflowCodecParams = Pick<WorkflowTriggerAccountHostParams, 'resolveEncryption' | 'randomBytes' | 'deploymentAction'>;
 
 function openWorkflowEnvelope(raw: unknown, current: AvailableAutomationAccountEncryptionV1,
@@ -238,10 +268,12 @@ async function sealWorkflowContextWithMeta(params: WorkflowCodecParams, input: R
   templateVersion: number; context: AutomationStoredWorkflowDefinitionV2;
   caller?: ActionExecutorContext;
   deploymentEnvironment?: AutomationStoredWorkflowDefinitionRecipeV2['deploymentEnvironment'];
+  fixedEnvironments?: readonly FixedEnvironment[];
 }>) {
   const payload = AutomationStoredWorkflowDefinitionV2Schema.parse(input.context);
   const preview = payload.deploymentPreview && { serverId: payload.deploymentPreview.serverId, environmentId: payload.deploymentPreview.environmentId };
   let deploymentEnvironment = input.deploymentEnvironment;
+  let openedPreview: { reference: FixedEnvironment; owner: EnvironmentOwner } | undefined;
   const attached = preview !== undefined && deploymentEnvironment?.serverId === preview.serverId
     && deploymentEnvironment.environmentId === preview.environmentId && deploymentEnvironment.previewRole === 'preview_admission';
   // A maintenance pass has no caller and leaves a missing owner to the next save by a person.
@@ -257,9 +289,16 @@ async function sealWorkflowContextWithMeta(params: WorkflowCodecParams, input: R
     if (environment.id !== preview.environmentId || environment.serverId !== preview.serverId) unavailable('invalid_action_output');
     if (!attached) deploymentEnvironment = { ...preview, projectSourceId: environment.projectSourceId, previewRole: 'preview_admission' };
     payload.deploymentPreview = { ...preview, owner: environment.owner };
+    openedPreview = { reference: preview, owner: environment.owner };
   }
   const current = await params.resolveEncryption();
-  const workflow = isAvailableE2eeAutomationAccountEncryptionV1(current)
+  const encrypted = isAvailableE2eeAutomationAccountEncryptionV1(current);
+  if (!encrypted) {
+    delete payload.fixedEnvironmentOwners;
+  } else if (input.fixedEnvironments !== undefined) {
+    await captureFixedEnvironmentOwners(params, payload, input.fixedEnvironments, input.caller, openedPreview);
+  }
+  const workflow = encrypted
     ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: current.writePolicy, kind: 'automation_template_payload',
       material: current.material.material, payload, randomBytes: params.randomBytes }) }
     : { t: 'plain' as const, v: payload };
@@ -1487,7 +1526,14 @@ if (trigger.kind === 'sessionLifecycle') {
     },
     newId: params.newId,
     newTriggerId: params.newTriggerId,
-    ...(params.prepareArm ? { prepareArm: params.prepareArm } : {}),
+    ...(params.prepareArm ? {
+      prepareArm: params.prepareArm,
+      captureArmedEnvironmentOwners: async (context, environments, caller) => {
+        if (isAvailableE2eeAutomationAccountEncryptionV1(await params.resolveEncryption())) {
+          await captureFixedEnvironmentOwners(params, context, environments, caller);
+        } else delete context.fixedEnvironmentOwners;
+      },
+    } : {}),
     ...(params.preparePrivateGscSchedule ? { preparePrivateGscSchedule: params.preparePrivateGscSchedule } : {}),
     ...(params.registerPrivateProvisionArm ? { registerPrivateProvisionArm: params.registerPrivateProvisionArm } : {}),
     ...(params.withdrawPrivateProvisionArm ? { withdrawPrivateProvisionArm: params.withdrawPrivateProvisionArm } : {}),

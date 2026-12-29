@@ -7063,6 +7063,8 @@ describe('installed deployment storage and target composition', () => {
                         envelope: parseWorkflowStoredContentEnvelopeV1(storage.acceptedEnvelope()!) });
                     expect(snapshot).toMatchObject({ kind: 'available', content: { approvedOperation: { parent, approvedBy: { accountId: 'owner' } },
                         materializedLeaves: [{ actionInput: { sha, requestKey: journeyCause.kind === 'trigger' ? journeyCause.occurrenceKey : '', whenBusy: 'supersede' } }] } });
+                    if (snapshot.kind !== 'available') throw new Error('Expected the accepted Run to open');
+                    expect(snapshot.content.materializedLeaves[0]).not.toHaveProperty('automaticDeploymentOwner');
                 }
                 expect(completedInputs).toEqual([expect.objectContaining({ ok: true }), expect.objectContaining({ ok: true })]);
                 expect(triggerDeployRequests).toHaveLength(deployRequestsBeforeJourneys + 2);
