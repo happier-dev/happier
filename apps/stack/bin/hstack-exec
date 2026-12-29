@@ -250,7 +250,7 @@ run_scoped() { # memory-limit folders(newline separated) command...
   limit=$1 folders=$2; shift 2
   unit=hstack-run-$$-$(date +%s)
   [ -n "${XDG_RUNTIME_DIR-}" ] || [ ! -d "/run/user/$(id -u)" ] || export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-  [ -n "$large" ] && more='' || more=' With --large it may use more.'
+  [ -n "$large" ] || [ "$limit" = 20G ] && more='' || more=' With --large it may use more.'
   # esbuild and the TypeScript compiler let their memory grow far beyond what they need: a whole CLI build
   # took 19.9 GB without this limit, 13.7 GB with it, in the same time.
   export GOMEMLIMIT="${GOMEMLIMIT:-7GiB}"
@@ -481,7 +481,7 @@ free_memory() { # GB-that-stay-free
   if [ "$starting" -gt 0 ]; then memory=$((${memory:-0} - starting)) what="$what, less what runs that just started will use"; fi
 }
 
-# How many runs a worker takes: one large one per 32 GB, which may use 16 GB (20 with --large), and one small one per
+# How many runs a worker takes: one large one per 32 GB, which may use 20 GB, and one small one per
 # 16 GB, which may use 8. Small are runs that name their test files and runs of a patch.
 default_places() { # size
   places=$(memory_gb MemTotal); [ "$1" = small ] && places=$((${places:-0} / 16)) || places=$((${places:-0} / 32))
@@ -492,7 +492,7 @@ default_places() { # size
 emergency_memory() { local total; total=$(memory_gb MemTotal); if [ "${total:-0}" -ge 100 ]; then echo 10; else echo 0; fi; }
 
 # What has to be free beyond that, in GB, before a run starts.
-needed_memory() { if [ "$1" = small ]; then echo 12; elif [ -n "$large" ]; then echo 24; else echo 20; fi; }
+needed_memory() { if [ "$1" = small ]; then echo 12; else echo 24; fi; }
 
 # What has to be free on the disk, in GB. The small runs measured on 27 December 2026 wrote 0.3 to 2.6 GB.
 needed_disk() { if [ "$1" = small ]; then echo 12; else echo 20; fi; }
@@ -797,7 +797,7 @@ run_there() {
   # Runs that wait for the same thing go in the order they came, the types of one package before all other small runs. Each holds a lock on its mark, so one that was killed counts no more.
   turn=
   if [ -z "$target" ]; then
-    turn=$answers/turn.$size${large:+.20}.$needs.${first:-0}; mkdir -p "$turn"; turn=$turn/$front$(date +%s%N).$$
+    turn=$answers/turn.$size.$needs.${first:-0}; mkdir -p "$turn"; turn=$turn/$front$(date +%s%N).$$
     exec 7>"$turn"; lock 7
     kind=${turn%/*}; kind=${kind##*/turn.}
   fi
@@ -883,7 +883,7 @@ ahead() { # places
 # for ten seconds: each question is a login, and many of them kept a full worker busy. First line: when it answered.
 ask_worker() {
   name=$one mine=$own/answer.$one
-  file=$answers/$one.$size${large:+.20}.$needs.${first:-0}.$(printf %s "$host $ssh_config $places $small $path runs" | cksum | cut -d' ' -f1)
+  file=$answers/$one.$size.$needs.${first:-0}.$(printf %s "$host $ssh_config $places $small $path runs" | cksum | cut -d' ' -f1)
   echo "$file" >"$own/file.$one"
   exec 5>"$file.lock"; lock 5
   cp "$file" "$mine" 2>/dev/null

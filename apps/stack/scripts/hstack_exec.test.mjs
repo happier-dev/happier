@@ -838,7 +838,7 @@ test('a named test that needs more memory than a small run gets a large place wi
   // What runs without systemd has no limit.
   const limit = (...options) => run('--worker', ...options, '--', 'sh', '-c',
     'systemctl --user show-environment >/dev/null 2>&1 || { echo none; exit; }; cat "/sys/fs/cgroup$(sed -n s/^0:://p /proc/self/cgroup)/memory.max"').stdout.trim();
-  for (const [gigabytes, ...options] of [[16], [20, '--large']]) assert.match(limit(...options), new RegExp(`^(${gigabytes * 2 ** 30}|none)$`));
+  for (const options of [[], ['--large']]) assert.match(limit(...options), new RegExp(`^(${20 * 2 ** 30}|none)$`));
 });
 
 test('a run with --queue-first gets the next place, also before one that asks more often', { skip, timeout: 60_000 }, async t => {
@@ -913,7 +913,7 @@ case "$*" in *MemAvailable*/proc/meminfo) echo ${free} ;; *MemTotal*/proc/meminf
   for (const [total, says] of [[30, false], [64, true]]) {
     memory(10, total);
     const first = wait('--queue-first', '--', 'echo', 'first');
-    await first.says('10 GB of memory free, needs 20');
+    await first.says('10 GB of memory free, needs 24');
     assert.equal(existsSync(mark), says, `${total} GB`);
     first.child.kill();
     await first.ended;
@@ -1264,7 +1264,7 @@ case "$*" in *MemAvailable*/proc/meminfo) echo ${gb} ;; *MemTotal*/proc/meminfo)
   t.after(() => first.kill());
   while (!said.includes('runs')) await sleep(50, null, { signal: t.signal });
   const second = run('--worker', '--', 'echo', 'second');
-  assert.match(second.stderr, /w: 19 GB of memory free, less what runs that just started will use, needs 20/);
+  assert.match(second.stderr, /w: 19 GB of memory free, less what runs that just started will use, needs 24/);
   assert.equal(second.stdout, 'second\n', 'the first run has ended, so nothing is kept for it');
   // Small runs grow to less, and after two minutes they use what they will use.
   const small = start('--worker', '--', 'sh', '-c', 'echo small; sleep 30', 'a.test.mjs');
@@ -1290,15 +1290,19 @@ case "$*" in *MemAvailable*/proc/meminfo) echo ${gb} ;; *MemTotal*/proc/meminfo)
   const waits = async (one, why) => { let said = ''; one.stderr.on('data', data => { said += data; }); while (!said.includes(why)) await sleep(50, null, { signal: t.signal }); };
   free(15); started('10 minutes ago');
   const large = start('--worker', '--', 'echo', 'large');
+  // With and without --large they need the same and wait in one line: those that needed less always took the memory first.
+  const second = start('--worker', '--large', '--', 'echo', 'second');
+  t.after(() => second.kill());
   t.after(() => large.kill());
-  await waits(large, 'needs 20');
+  await waits(large, 'needs 24');
+  while (readdirSync(join(repo, '.git/direct-tests/answers/turn.large.-.0')).length < 2) await sleep(50, null, { signal: t.signal });
   assert.equal(run('--worker', '--', 'echo', 'a.test.mjs').stdout, 'a.test.mjs\n');
   started('21 minutes ago');
   const small = start('--worker', '--', 'echo', 'b.test.mjs');
   t.after(() => small.kill());
   await waits(small, 'w: a large run has waited here');
   free(40);
-  assert.deepEqual(await Promise.all([large, small].map(one => once(one, 'close'))), [[0, null], [0, null]]);
+  assert.deepEqual(await Promise.all([large, second, small].map(one => once(one, 'close'))), [[0, null], [0, null], [0, null]]);
 });
 
 test('a run that waits says of each worker why it cannot take it', { skip, timeout: 60_000 }, async t => {
