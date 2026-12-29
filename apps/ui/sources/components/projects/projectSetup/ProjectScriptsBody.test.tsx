@@ -882,6 +882,29 @@ describe('ProjectScriptsBody setup affordance', () => {
     await vi.waitFor(() => expect(screen.findByTestId('project-manifest-editor.script:test')).toBeTruthy());
   });
 
+  it('saves a reopened new project file without restoring a removed preselected script', async () => {
+    isolateManifestDrafts();
+    shared.inspection = { definition: { basis: { kind: 'absent' }, document: null }, detection,
+      importCandidates: [{ source: nativeRef('test'), usage: 'script', availability: 'available', preselected: true }] };
+    const screen = await render('page', 'scripts.create');
+    const script = 'project-manifest-editor.script:test';
+    await screen.pressByTestIdAsync('scripts.create');
+    await vi.waitFor(() => expect(screen.findByTestId(script)).toBeTruthy());
+    await screen.pressByTestIdAsync(script);
+    await screen.pressByTestIdAsync(`${script}.remove`);
+    expect(screen.findByTestId(script)).toBeNull();
+
+    await screen.pressByTestIdAsync('project-manifest-editor.back');
+    await screen.pressByTestIdAsync('scripts.create');
+    const save = 'project-manifest-editor.save';
+    await vi.waitFor(() => expect(screen.findByTestId(save)?.props.disabled).toBe(false));
+    shared.responses['projects.manifest.update'] = { status: 'saved', ...presentDefinition({ version: 1, scripts: {} }) };
+    await screen.pressByTestIdAsync(save);
+    const update = shared.calls.find(call => call.actionId === 'projects.manifest.update');
+    expect(update?.input.expectedBasis).toEqual({ kind: 'absent' });
+    expect(JSON.parse(update?.input.bytes).scripts ?? {}).toEqual({});
+  });
+
   it('opens the author document without native discovery and reads compact imports only on disclosure', async () => {
     isolateManifestDrafts();
     shared.inspection = { definition: presentDefinition(declared), detection,

@@ -12,6 +12,7 @@ import {
   ProjectNativeRefV1Schema,
   ProjectWorktreePortsV1Schema,
   ProjectServiceRuntimeV1Schema,
+  type ProjectDefinitionImportCandidateV1,
   type ProjectWorktreePortsV1,
   type ProjectServiceRuntimeV1,
   type ProjectDevcontainerSelectionV1,
@@ -28,6 +29,8 @@ import {
   readWorkspaceFileEditorDraft,
   type WorkspaceFileEditorDraft,
 } from '@/components/workspaces/files/details/workspaceFileDetails/workspaceFileEditorDraft';
+
+import { getProjectManifestImportSelection } from './projectManifestImportSelection';
 
 // The qualified workspace remains captured by the editor; focus never selects a write target.
 export type ProjectManifestEditorWorkspace = ProjectDefinitionWorkspace;
@@ -111,6 +114,7 @@ export function createProjectManifestEditorModel(
     originalText: null,
     text: persisted.editorText,
   } : null);
+  let seedPending = !restored && startsUnsaved(input.definition);
   let basis = restored?.basis ?? input.definition.basis;
   let originalText = restored?.originalText ?? (sameBasis(basis, input.definition.basis) ? bytesOf(input.definition) : null);
   let current = input.definition;
@@ -174,8 +178,19 @@ export function createProjectManifestEditorModel(
     return snapshot.draft.status === 'valid';
   }
   const getSnapshot = (): ProjectManifestEditorSnapshot => snapshot;
-  return {
+  const model = {
     getSnapshot,
+    seedFromDetection(candidates: readonly ProjectDefinitionImportCandidateV1[]): void {
+      if (!seedPending) return;
+      seedPending = false;
+      for (const candidate of getProjectManifestImportSelection(candidates).selected) {
+        model.importNative({
+          usage: candidate.usage,
+          ...(candidate.usage === 'setup' ? {} : { name: candidate.source.target }),
+          source: candidate.source,
+        });
+      }
+    },
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => {
@@ -215,7 +230,9 @@ export function createProjectManifestEditorModel(
         names.add(requirement.data.name);
         return [requirement.data];
       });
-      return additions.length === 0 || edit([{ kind: 'set', path: ['environmentVariables'], value: [...existing, ...additions] }]);
+      return additions.length === 0 || edit(additions.map((value, offset) => ({
+        kind: 'set', path: ['environmentVariables', existing.length + offset], value,
+      })));
     },
     /** The person decides how a declared name is supplied and whether launch needs it (plan A §4). */
     setEnvironmentRequirement(name: string, patch: Readonly<{ kind?: EnvVarRequirement['kind']; required?: boolean }>) {
@@ -224,13 +241,22 @@ export function createProjectManifestEditorModel(
       const index = existing.findIndex(requirement => requirement.name === name);
       if (index < 0) return false;
       const parsed = EnvVarRequirementSchema.safeParse({ ...existing[index], ...patch });
-      return parsed.success && edit([{ kind: 'set', path: ['environmentVariables', index], value: parsed.data }]);
+      if (!parsed.success) return false;
+      const edits: ProjectManifestDocumentEdit[] = [];
+      if (patch.kind !== undefined) {
+        edits.push({ kind: 'set', path: ['environmentVariables', index, 'kind'], value: parsed.data.kind });
+      }
+      if (patch.required !== undefined) {
+        edits.push({ kind: 'set', path: ['environmentVariables', index, 'required'], value: parsed.data.required });
+      }
+      return edit(edits);
     },
     removeEnvironmentRequirement(name: string) {
       if (snapshot.draft.status !== 'valid') return false;
       const existing = snapshot.draft.manifest.environmentVariables ?? [];
-      if (!existing.some(requirement => requirement.name === name)) return false;
-      return edit([{ kind: 'set', path: ['environmentVariables'], value: existing.filter(requirement => requirement.name !== name) }]);
+      const index = existing.findIndex(requirement => requirement.name === name);
+      if (index < 0) return false;
+      return edit([{ kind: 'remove', path: ['environmentVariables', index] }]);
     },
     importNative(
       selection: Readonly<{
@@ -470,6 +496,7 @@ export function createProjectManifestEditorModel(
       }
     },
   };
+  return model;
 }
 
 export type ProjectManifestEditorModel = ReturnType<
