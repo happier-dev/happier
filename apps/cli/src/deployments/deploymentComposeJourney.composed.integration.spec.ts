@@ -933,7 +933,7 @@ describe.skipIf(process.platform !== 'linux')('personal Compose deployment conti
         reloadConfiguration();
     });
     afterAll(async () => { homeEnv.restore(); reloadConfiguration(); if (home) await home.close(); });
-    it.each(['stored', 'stored-no-health', 'repository', 'folder-git', 'folder-plain', 'stored-pulling', 'railpack', 'railpack-offline', 'railpack-committing', 'railpack-offline-committing'] as const)('prepares a native deployment through MCP from %s without caller Machine custody or managed enrollment', async sourceKind => {
+    it.each(['stored', 'stored-no-health', 'repository', 'folder-git', 'folder-plain', 'image', 'stored-pulling', 'railpack', 'railpack-offline', 'railpack-committing', 'railpack-offline-committing'] as const)('prepares a native deployment through MCP from %s without caller Machine custody or managed enrollment', async sourceKind => {
         const cleanup: Array<() => Promise<void>> = [];
         try {
             vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
@@ -1098,19 +1098,24 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                     definition: { from: 'folder', workspaceId,
                         compose: { path: 'compose.yaml', profiles: [], services: ['web'] } },
                     firstTargetLink: { machines: [{ machineId: home.machineId, installationId: home.installationId }] },
-                } : isRailpack ? {
-                    name: 'Railpack bare repository',
+                } : sourceKind === 'image' ? {
+                    name: 'Image from registry',
                     retainPreviousDeployments: 1,
-                    definition: { from: 'repository', ref: 'main', railpack: { framework: 'staticfile', port: 8080 } },
+                    definition: { from: 'image', image: image.registryReference, port: 8080 },
+                    firstTargetLink: { machines: [{ machineId: home.machineId, installationId: home.installationId }] },
+                } : isRepository ? {
+                    name: 'MCP repository',
+                    retainPreviousDeployments: 1,
+                    definition: { from: 'repository', ref: 'main', ...(isRailpack
+                        ? { railpack: { framework: 'staticfile', port: 8080 } }
+                        : { compose: { path: 'compose.yaml', profiles: [], services: ['web'] } }) },
                     firstTargetLink: { machines: [{ machineId: home.machineId, installationId: home.installationId }] },
                 } : {
                     preparedEnvironmentId,
                     ...await prepare(DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, { name: 'MCP native', retainPreviousDeployments: 1,
-                        definition: sourceKind === 'repository' ? { kind: 'repository', ref: 'main',
-                            compose: { path: 'compose.yaml', profiles: [], services: ['web'] } }
-                            : { kind: 'stored', contentRevision: 1, document,
-                                composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`,
-                                profiles: [], services: ['web'] }, bindings: [] }),
+                        definition: { kind: 'stored', contentRevision: 1, document,
+                            composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`,
+                            profiles: [], services: ['web'] }, bindings: [] }),
                     firstTargetLink: { machines: [{ machineId: home.machineId, installationId: home.installationId }],
                         ...await prepare(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, {}) },
                 }),
@@ -1127,11 +1132,11 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
             cleanup.push(async () => { await client.close(); await mcp.close(); });
             await mcp.connect(serverTransport); await client.connect(clientTransport);
-            const requestDeploymentReview = async () => {
+            const requestDeploymentReview = async (recovery?: Pick<ReturnType<typeof DeploymentContentV1Schema.parse>, 'sourceMethod' | 'onFailure' | 'services'>) => {
                 const result = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute', arguments: {
                     actionId: 'deployments.deploy', input: { serverId: home.serverId,
                         environmentId: environment.environmentId, targetLinkId: detail.environment.runtimeTargetLinkId,
-                        requestKey: randomUUID(), ...(sha ? { sha } : {}) },
+                        requestKey: randomUUID(), ...(sha ? { sha } : {}), ...recovery },
                 } }));
                 expect(result.isError, JSON.stringify(result)).not.toBe(true);
                 const content = result.content.find(item => item.type === 'text');
@@ -1622,6 +1627,75 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                     totalBytes: Buffer.byteLength(editedDocument + 'compose.yaml\n' + gitIgnoreRules + (isGitFolder ? trackedContent : '')),
                     excludedPaths: ['.env.local', 'ignored.txt'],
                 } } } } });
+            }
+            if (isFolder || sourceKind === 'image' || sourceKind === 'repository') {
+                const address = { serverId: home.serverId, environmentId: environment.environmentId };
+                const service = sourceKind === 'image' ? 'app' : 'web';
+                const inspectContainerState = (id: string) => JSON.parse(execFileSync(docker.executablePath,
+                    ['inspect', '--type', 'container', id], { encoding: 'utf8' }))[0]?.State?.Status;
+                const approveDeploy = (review: typeof approval) => settlePublicApproval(invokeRaw, { ok: true, result: review });
+                const readReceiptContent = async (deploymentId: string) => {
+                    const receipt = DeploymentReceiptGetResultV1Schema.parse(await invoke('deployments.receipts.get', { ...address, deploymentId }));
+                    if (!receipt.ok) throw new Error(receipt.error);
+                    if (!receipt.deployment.contentArtifactId) throw new Error('Expected the native receipt artifact');
+                    const artifact = await nativeDeploymentArtifacts(home).read(receipt.deployment.contentArtifactId);
+                    if (typeof artifact?.body !== 'string') throw new Error('Expected the settled native deployment content');
+                    return { receipt: receipt.deployment, content: DeploymentContentV1Schema.parse(JSON.parse(artifact.body)) };
+                };
+                const requireServing = async (result: ActionExecuteResult, imageConfig: string) => {
+                    if (!result.ok) throw new Error(`Deployment refused: ${result.errorCode}`);
+                    const deployment = DeploymentReceiptResultV1Schema.parse(result.result);
+                    if (!deployment.ok || !('deploymentId' in deployment)) throw new Error('Expected the settled native deployment');
+                    expect(deployment.state).toBe('succeeded');
+                    const latest = DeploymentEnvironmentGetResultV1Schema.parse(await invoke('deployments.environments.get', address));
+                    if (!latest.ok) throw new Error(latest.error);
+                    expect(latest.targetLinks).toContainEqual(expect.objectContaining({ id: detail.environment.runtimeTargetLinkId,
+                        activeDeploymentId: deployment.deploymentId }));
+                    expect(await docker.readRunningImageConfig(service)).toBe(imageConfig);
+                    const containers = await docker.readContainerIds();
+                    expect(containers).toHaveLength(1);
+                    expect(inspectContainerState(containers[0])).toBe('running');
+                    return deployment.deploymentId;
+                };
+                const firstId = await requireServing(await approveDeploy(approval), image.configDigest);
+                const first = await readReceiptContent(firstId);
+                expect(first.content.sourceIntent?.kind).toBe(sourceKind === 'image' ? 'stored' : isFolder ? 'folder' : 'repository');
+                if (sourceKind === 'folder-git') {
+                    const brokenImage = await docker.registerImage('web', 'broken');
+                    await docker.failImageHealth(brokenImage.configDigest);
+                    const composeWith = (reference: string) => JSON.stringify({ services: { web: { image: reference } } });
+                    await writeFile(join(repositoryPath, 'compose.yaml'), composeWith(brokenImage.registryReference));
+                    const failed = await approveDeploy(await requestDeploymentReview({ onFailure: 'rollbackAll' }));
+                    const unhealthy = { phase: 'activate', code: 'native_failed',
+                        failureCause: { errorCode: 'deployment_health_check_failed' } };
+                    expect(failed).toMatchObject({ ok: false, details: { failure: unhealthy } });
+                    const history = DeploymentReceiptListResultV1Schema.parse(await invoke('deployments.receipts.list', address));
+                    if (!history.ok) throw new Error(history.error);
+                    const failedReceipt = history.items.find(row => row.state === 'failed');
+                    if (!failedReceipt) throw new Error('History must retain the failed attempt');
+                    const failure = await readReceiptContent(failedReceipt.id);
+                    expect(failure.content.failure).toMatchObject(unhealthy);
+                    expect(await docker.readRunningImageConfig('web')).toBe(image.configDigest);
+
+                    const containerIds = await docker.readContainerIds();
+                    expect(containerIds).toHaveLength(1);
+                    execFileSync(docker.executablePath, ['container', 'stop', ...containerIds]);
+                    expect(inspectContainerState(containerIds[0])).toBe('exited');
+                    const fixedImage = await docker.registerImage('web', 'fixed');
+                    await writeFile(join(repositoryPath, 'compose.yaml'), composeWith(fixedImage.registryReference));
+                    // The receipt UI retries folder deployments from the current saved definition.
+                    const { sourceMethod, onFailure, services } = failure.content;
+                    const retry = await requestDeploymentReview({ sourceMethod, onFailure, services });
+                    const retryId = await requireServing(await approveDeploy(retry), fixedImage.configDigest);
+                    expect(retryId).not.toBe(failedReceipt.id);
+                    expect(await readReceiptContent(failedReceipt.id)).toEqual(failure);
+
+                    const rolledBack = await requireServing(await settlePublicApproval(invokeRaw,
+                        await invokeRaw('deployments.rollback', { ...address, deploymentId: firstId, requestKey: randomUUID() })),
+                    image.configDigest);
+                    expect((await readReceiptContent(rolledBack)).receipt.rollbackOfDeploymentId).toBe(firstId);
+                    expect(await readReceiptContent(firstId)).toEqual(first);
+                }
             }
             if (sourceKind === 'stored-no-health') {
                 // Docker's inspect reply has no health payload when the image and Compose both omit a check.
