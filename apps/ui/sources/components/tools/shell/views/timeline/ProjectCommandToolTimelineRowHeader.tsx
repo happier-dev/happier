@@ -100,6 +100,7 @@ export const ProjectCommandToolTimelineRowHeader = React.memo(
         : null;
     const rightElement =
       call.kind === 'wait' &&
+      tool.state === 'running' &&
       live &&
       !isActionOperationTerminal(live.snapshot.state) ? (
         <LiveRunAccessory startedAt={startedAt} />

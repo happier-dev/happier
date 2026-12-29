@@ -137,6 +137,34 @@ describe('agent Project command tool rows', () => {
     }
   });
 
+  it('shows a completed observation while the task is still active', async () => {
+    actionOperationStore.mergeSnapshots({
+      serverId: 'home',
+      snapshots: [{ ...accepted, revision: 2, state: 'running', startedAt: 5 }],
+    });
+    const tool = { ...waitTool, state: 'completed' as const };
+    const screen = await renderScreen(
+      <>
+        <ProjectCommandToolTimelineRowHeader
+          header={header}
+          call={readTranscriptProjectCommandCall(runTool)!}
+          tool={runTool}
+          serverId="home"
+        />
+        <ProjectCommandToolTimelineRowHeader
+          header={header}
+          call={readTranscriptProjectCommandCall(tool)!}
+          tool={tool}
+          serverId="home"
+        />
+      </>,
+    );
+    expect(screen.getTextContent()).toContain('Running on hz-build-1');
+    expect(screen.getTextContent()).toContain('Waited for test');
+    expect(screen.findByTestId('project-command-tool.live')).toBeNull();
+    await screen.unmount();
+  });
+
   it('reads the accepted run and its wait from the one live operation', async () => {
     const screen = await renderScreen(
       <>
