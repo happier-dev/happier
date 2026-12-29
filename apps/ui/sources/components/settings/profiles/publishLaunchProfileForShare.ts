@@ -1,4 +1,4 @@
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { LaunchProfileArtifactReferenceV1Schema } from '@happier-dev/protocol/launchProfiles/launchProfileArtifactV1';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -10,7 +10,8 @@ export type LaunchProfileSharePublication =
     | Readonly<{ kind: 'published'; artifactId: string }>
     /** An Action setting asks for approval first: the profile is published once it is approved. */
     | Readonly<{ kind: 'awaitingApproval'; approvalArtifactId: string }>
-    | Readonly<{ kind: 'secretValues' | 'failed' }>;
+    | Readonly<{ kind: 'secretValues' }>
+    | Readonly<{ kind: 'failed'; failure?: ActionExecuteFailure }>;
 
 /**
  * A saved inline profile becomes shareable by moving it, value-free, into its own Artifact
@@ -27,7 +28,7 @@ export async function publishLaunchProfileForShare(
     });
     if (!result.ok) {
         const secretValues = result.errorCode === 'profile_contains_secret_values' || result.error === 'profile_contains_secret_values';
-        return { kind: secretValues ? 'secretValues' : 'failed' };
+        return secretValues ? { kind: 'secretValues' } : { kind: 'failed', failure: result };
     }
     const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
     if (approval.success) return { kind: 'awaitingApproval', approvalArtifactId: approval.data.artifactId };

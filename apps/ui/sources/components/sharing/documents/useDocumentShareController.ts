@@ -112,7 +112,7 @@ export function presentDocumentShareFailure(code: string, failure?: unknown): Sh
     }
 }
 
-function presentGrantActionFailure(result: unknown): DocumentShareIssue {
+export function presentDocumentShareActionFailure(result: unknown): DocumentShareIssue {
     const issue = presentDocumentShareFailure(result ? readFailureCode(result) : 'artifact_access_failed', result);
     const actionFailure = readActionFailureEnvelope(result);
     return actionFailure ? { ...issue, actionFailure } : issue;
@@ -313,7 +313,7 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
         const available = parsed?.success && (requestedAudience === undefined || parsed.data.missingAudience !== undefined);
         setState((previous) => available && parsed?.success
             ? { ...previous, phase: 'ready', response: parsed.data, reviewedIdentity: identity, issue: undefined }
-            : { ...previous, phase: 'error', issue: presentGrantActionFailure(result) });
+            : { ...previous, phase: 'error', issue: presentDocumentShareActionFailure(result) });
     }, [artifactId, execute, identity, scope?.serverId, scope?.accountId, requestedAudience]);
     React.useEffect(() => { void load(); void loadReview(); }, [load, loadReview]);
 
@@ -331,7 +331,7 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
         }).catch(() => null);
         const parsed = result?.ok ? ArtifactAccessGrantMutationResponseV1Schema.safeParse(result.result) : null;
         const issue = parsed?.success ? parsed.data.access === null ? presentDocumentShareFailure('artifact_access_revoked') : null
-            : presentGrantActionFailure(result);
+            : presentDocumentShareActionFailure(result);
         // The receipts of a deployment target follow its share.
         if (!issue && mutation.actionId === 'artifact.access.grants.set' && kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1) {
             await sync.deliverArtifactKeysAfterShare(scope);

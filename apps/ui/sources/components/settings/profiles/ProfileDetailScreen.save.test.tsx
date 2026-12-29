@@ -95,6 +95,7 @@ async function setupAcknowledgedSave(options: Readonly<{
     holdInitialCatalog?: boolean;
     wrapChatCodeBlocks?: boolean;
     teams?: boolean;
+    publishTurnedOff?: boolean;
     machines?: readonly ReturnType<typeof createPlainMachineRowFixture>[];
 }> = {}) {
         await loadSyncSingletonForTests();
@@ -152,8 +153,9 @@ async function setupAcknowledgedSave(options: Readonly<{
             if (path === '/v2/account/settings') return Response.json({ version: 1, content: { t: 'plain',
                 v: {
                     ...(options.wrapChatCodeBlocks === undefined ? {} : { wrapChatCodeBlocks: options.wrapChatCodeBlocks }),
-                    ...(options.teams ? { actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
-                        approvalWaivedSurfaces: { 'launch_profiles.create': ['ui'] },
+                    ...(options.teams || options.publishTurnedOff ? { actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
+                        ...(options.teams ? { approvalWaivedSurfaces: { 'launch_profiles.create': ['ui'] } } : {}),
+                        ...(options.publishTurnedOff ? { actions: { 'launch_profiles.publish': { enabled: false } } } : {}),
                     }) } : {}),
                 } } });
             if (path === ACP_CATALOG_ROWS_ROUTE_V1 && options.emptyAgentCatalog) {
@@ -1411,6 +1413,49 @@ describe('Profile editor acknowledged save', () => {
             expect(navigation.replace).toHaveBeenCalledWith(`/settings/profiles/${copied.id}`, undefined);
         }
         expect(save.writtenId()).toBeNull();
+    });
+
+    it.each(['Preset detail', 'Crew linked offer'] as const)('explains why Publish preset is turned off in %s', async presentation => {
+        const source = { ...createEmptyCustomProfile(), name: 'Release prep' };
+        const { scope } = await setupAcknowledgedSave({ publishTurnedOff: true, initialRecord: {
+            v: 1, id: source.id, definition: { kind: 'inline', profile: source },
+            enabled: true, promptStack: [], skillSeeds: [], secretBindings: {},
+        } });
+        const message = t('actionConfirmations.turnedOffUnnamedMessage');
+        if (presentation === 'Preset detail') {
+            const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'profile', profileId: source.id }} />);
+            const menu = await vi.waitFor(() => {
+                const node = screen.findAll(candidate => candidate.props.testID === 'settings.profiles.detail.menu'
+                    && Array.isArray(candidate.props.actions)).at(0);
+                expect(node).toBeDefined();
+                return node!;
+            });
+            const share = menu.props.actions.find((action: { id: string }) => action.id === 'share');
+            expect(share).toBeDefined();
+            await act(async () => { await share.onSelect(); });
+            expect(alerts).toHaveBeenCalledWith(t('roles.profiles.shareFailedTitle'), message);
+            return;
+        }
+
+        const { useLinkedDocumentShareOffer } = await import('@/components/sharing/documents/useLinkedDocumentShareOffer');
+        const linked = {
+            status: 'ready',
+            rows: [{ ref: source.id, kind: LAUNCH_PROFILE_ARTIFACT_KIND_V1, presetId: source.id, title: source.name }],
+            audience: [{ kind: 'account', accountId: 'bob' }],
+            nextCursor: null,
+            dismiss: () => {}, retry: () => {}, loadMore: () => {},
+        } satisfies NonNullable<Parameters<typeof useLinkedDocumentShareOffer>[0]['linked']>;
+        let observed: ReturnType<typeof useLinkedDocumentShareOffer>['offer'];
+        function LinkedOffer() {
+            const { offer, run } = useLinkedDocumentShareOffer({ scope, kind: CREW_ARTIFACT_KIND_V1, linked, grants: [] });
+            observed = offer;
+            return run;
+        }
+        await renderScreen(<LinkedOffer />);
+        await act(async () => { observed?.choices[0]?.share?.(); });
+        await vi.waitFor(() => expect(observed?.choices[0]?.issue).toMatchObject({
+            code: 'action_disabled', message, actionFailure: { errorCode: 'action_disabled' },
+        }));
     });
 
     // A disabled Save says why, from the same decision that disables it.

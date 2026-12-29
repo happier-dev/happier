@@ -35,6 +35,7 @@ import type { AcknowledgePresetSave, PresetIdentityEditor } from '@/components/p
 import { getProfileDisplayName } from '@/components/profiles/profileDisplay';
 import { useProfilesListModel } from '@/components/profiles/useProfilesListModel';
 import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
+import { presentDocumentShareActionFailure } from '@/components/sharing/documents/useDocumentShareController';
 import { PageHeader, PageHeaderActionButton, type PageHeaderMetaFact } from '@/components/ui/layout/PageHeader';
 import { PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { useNewSessionEntryRouter } from '@/components/sessions/new/navigation/newSessionEntry';
@@ -113,7 +114,7 @@ async function publishProfileOrExplain(
             ]);
             return null;
         case 'failed':
-            Modal.alert(t('roles.profiles.shareFailedTitle'));
+            Modal.alert(t('roles.profiles.shareFailedTitle'), presentDocumentShareActionFailure(publication.failure).message);
             return null;
     }
 }
