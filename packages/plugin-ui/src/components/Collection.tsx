@@ -4538,7 +4538,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
                         {...(ruledInsetPx === null ? {} : { ruledInsetPx })}
                         {...(props.testID === undefined ? {} : { testID: props.testID })}
                       />
-                    ) : stageOnSheetEdge ? (
+                    ) : hasRows ? null /* Rows folded into their bands are not an empty Collection. */ : stageOnSheetEdge ? (
                       // The stage already stands on the sheet edge, so a line in the empty slot steps only the rest of
                       // the way to the page's text edge (WAVE-ACCEPT-1117C: it sat a whole text inset further in).
                       <HappierColumnEdgeContext.Provider value={pageColumnEdgePx + stageEdgeInsetPx}>{props.empty}</HappierColumnEdgeContext.Provider>

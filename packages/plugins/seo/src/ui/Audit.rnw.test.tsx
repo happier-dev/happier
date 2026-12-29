@@ -108,6 +108,16 @@ describe('the site audit', () => {
     expect(mounted.text()).toContain('Retired rich results');
   });
 
+  it('never says there are no issues while a folded band holds one', async () => {
+    mounted = await mountSeo(() => <SeoAudit {...props({
+      issues: issues.filter((issue) => issue.severity === 'Info'),
+      noIssues: <>No issues. Every page reads well.</>,
+    })} />);
+    mounted.measure('seo-audit:stage', 1200);
+    expect(await mounted.queryByRole('button', { name: 'Show, Info' })).toBeDefined();
+    expect(mounted.text()).not.toContain('No issues. Every page reads well.');
+  });
+
   it('opens an issue beside the list: how a share looks, what the pages send, the pages, and one pinned fix', async () => {
     const p = props({ openIssueId: social.id });
     mounted = await mountSeo(() => <SeoAudit {...p} />);
