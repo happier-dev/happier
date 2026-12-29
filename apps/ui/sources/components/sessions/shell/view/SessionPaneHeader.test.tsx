@@ -258,6 +258,33 @@ describe('SessionPaneHeader', () => {
         expect(screen.getTextContent()).toContain('2 need you');
     });
 
+    it('restores Follow when the guest pill leaves at the same header width', async () => {
+        const { useDetailsTabHeaderActionsCompact } = await import('@/components/appShell/panes/details/header/DetailsTabHeader');
+        function Controls({ showGuest }: { showGuest: boolean }) {
+            const compact = useDetailsTabHeaderActionsCompact();
+            return <>
+                {showGuest ? React.createElement('Text', null, 'Guest') : null}
+                {!compact ? React.createElement('Text', null, 'Follow') : null}
+            </>;
+        }
+        const header = (showGuest: boolean) => <SessionPaneHeader title="Fix settings modal remount" rightElement={<Controls showGuest={showGuest} />} />;
+        const screen = await renderScreen(header(true));
+        const layout = async (testID: string, width: number) => {
+            await act(async () => {
+                screen.findHostByTestId(testID)!.props.onLayout?.({ nativeEvent: { layout: { width, height: 20, x: 0, y: 0 } } });
+            });
+        };
+        await layout('session-header.actions', 180);
+        await layout('session-header.root', 320);
+        await layout('session-header.actions', 120);
+        expect(screen.getTextContent()).not.toContain('Follow');
+
+        await screen.update(header(false));
+        await layout('session-header.actions', 40);
+        await layout('session-header.actions', 100);
+        expect(screen.getTextContent()).toContain('Follow');
+    });
+
     it('keeps the storage badge and folds the Agent badge when the header compacts', async () => {
         const screen = await renderScreen(<SessionPaneHeader title="ALPHA project handoff"
             subtitle="worktrees/alpha-handoff-2026" badges={['External', 'Codex']}

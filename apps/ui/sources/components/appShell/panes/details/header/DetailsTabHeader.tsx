@@ -158,9 +158,8 @@ export const DetailsTabHeader = React.memo(function DetailsTabHeader(props: Deta
     const onNavigationPlane = useContainingGlassSurfaceGroup() === 'sidebar';
     // An entity page's navigation band on a phone stays a band; elsewhere a phone takes the large title.
     const largeTitle = phone && !props.navigation;
-    // Entity headers keep their actions beside the title and compact them when room runs short. Their
-    // full width is measured only in the full form, so taking the compact form never flips the decision back.
-    const [entityFit, setEntityFit] = React.useState({ root: 0, actions: 0 });
+    // The full width decides fit. A change after the compact layout settles asks for a fresh full measurement.
+    const [entityFit, setEntityFit] = React.useState({ root: 0, actions: 0, compactActions: null as number | null });
     const actionsCompact = props.actionsFit === 'compact' && entityFit.root > 0 && entityFit.actions > 0
         && entityFit.root - metrics.paddingStartPx - metrics.paddingEndPx - entityFit.actions < entityFit.actions;
     const [band, setBand] = React.useState({ root: 0, actions: 0, controls: 0, trailing: 0, lineEnd: 0, trailingMenu: false });
@@ -378,9 +377,17 @@ export const DetailsTabHeader = React.memo(function DetailsTabHeader(props: Deta
     const entityActions = props.actionsFit === 'compact' && (props.actions || buttons || menu || paneControls) ? (
         <View style={styles.bandActions}>
             {props.actions ? (
-                <View testID={`${testID}.actions`} style={styles.measured} onLayout={actionsCompact ? undefined : (event) => {
+                <View testID={`${testID}.actions`} style={styles.measured} onLayout={(event) => {
                     const width = Math.round(event.nativeEvent.layout.width);
-                    setEntityFit((current) => current.actions === width ? current : { ...current, actions: width });
+                    setEntityFit((current) => {
+                        if (!actionsCompact) {
+                            return current.actions === width && current.compactActions === null ? current
+                                : { ...current, actions: width, compactActions: null };
+                        }
+                        if (current.compactActions === width) return current;
+                        if (current.compactActions === null) return { ...current, compactActions: width };
+                        return { ...current, actions: 0, compactActions: null };
+                    });
                 }}>
                     <DetailsTabHeaderActionsCompactContext.Provider value={actionsCompact}>{props.actions}</DetailsTabHeaderActionsCompactContext.Provider>
                 </View>
