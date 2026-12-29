@@ -169,7 +169,7 @@ describe('limited API token made by another token', () => {
 
   it('opens with its maker\'s statement, and says who receives the key of a started Session', async () => {
     const f = await childFixture();
-    const opened = { request: { input }, sessionDataKey: new Uint8Array(32).fill(4) };
+    const opened = { request: { input }, sessionDataKey: new Uint8Array(32).fill(4), verifiedChild: true };
     expect(await f.call(f.sign())).toEqual({ ...opened, recipientTokenId: makerId, recipientPublicKey: f.statement.recipientPublicKey });
     const recipientPublicKey = f.statement.computers[0]!.installationXWingPublicKey;
     expect(await f.call(f.sign({ recipientPublicKey }))).toEqual({ ...opened, recipientTokenId: childId, recipientPublicKey });
