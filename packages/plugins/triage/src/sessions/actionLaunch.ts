@@ -131,6 +131,11 @@ export function readTriageActionDirectoryRefusalV1(
         ? TRIAGE_SAVE_ACTION_DEFAULTS_WORKSPACE_MODE_REASON_V1 : undefined;
 }
 
+export type TriageCheckingMachineV1 = Readonly<{
+    target: Extract<TriageActionPlacementV1, { kind: 'pinned' }>['target'];
+    directory?: string;
+}>;
+
 export function resolveTriageActionPlacementV1(input: Readonly<{
     /** The pressed action's declared mode. Read first, and never overridden. */
     workspaceMode: TriageWorkspaceModeV1;
@@ -139,8 +144,8 @@ export function resolveTriageActionPlacementV1(input: Readonly<{
     forge?: TriageForgeIdentityV1;
     /** Machine explicitly chosen in the current request. */
     selectedMachine?: Extract<TriageActionPlacementV1, { kind: 'pinned' }>['target'];
-    /** Machine that checks the failing service: where the work runs when no preference or Project places it. */
-    checkingMachine?: Extract<TriageActionPlacementV1, { kind: 'pinned' }>['target'];
+    /** The subject's Machine and any exact folder it supplied. */
+    checkingMachine?: TriageCheckingMachineV1;
     /** Exact accepted Source workspace; its Project owns reachability. */
     workspace?: TriageSelectedWorkspaceScopeV1;
     projects: readonly TriageProjectCandidateV1[];
@@ -153,10 +158,13 @@ export function resolveTriageActionPlacementV1(input: Readonly<{
     registryComplete?: boolean;
 }>): TriageActionPlacementV1 {
     const preference = input.profile?.placement;
-    const machine = input.selectedMachine ?? (preference === undefined ? input.checkingMachine : undefined);
+    const checkingMachine = preference === undefined ? input.checkingMachine : undefined;
+    const machine = input.selectedMachine ?? checkingMachine?.target;
     if (machine && !input.workspace) {
+        const directory = input.selectedMachine === undefined ? checkingMachine?.directory : undefined;
         return { kind: 'pinned', target: machine, candidates: [],
-            ...(input.workspaceMode === 'reference_only' ? { directoryIntent: { kind: 'managed' } } : {}) };
+            ...(input.workspaceMode === 'reference_only' ? { directoryIntent: { kind: 'managed' } }
+                : directory === undefined ? {} : { directory }) };
     }
     const directoryIntent = resolveLaunchProfilePlacementDirectoryIntentV1(preference);
     const refusal = readTriageActionDirectoryRefusalV1(input.workspaceMode, directoryIntent);

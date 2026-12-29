@@ -15,10 +15,12 @@ import { resolvesTriageUnknownSessionStartV1 } from '../ui/header/sessionStartOu
 import { canShareTriageNewSessionCheckoutV1, triageActionDefaultSeedV1, requestTriageNewSessionAuthoringV1 } from './newSessionAuthoring.js';
 import { readTriageEntrySessionFactsV1 } from './readEntrySessionFacts.js';
 import { readTriageCreationResumeV1 } from './entrySessionStartController.js';
+import { readTriageReviewPlacementsV1 } from './reviewPlacement.js';
 import {
     readTriageActionExecutionPlacementV1,
     type TriageActionExecutionPlacementV1,
     type TriageActionPlacementV1,
+    type TriageCheckingMachineV1,
     resolveTriageActionCheckoutV1,
     resolveTriageActionPlacementV1,
 } from '../sessions/actionLaunch.js';
@@ -548,7 +550,7 @@ function intersectTriageBulkCandidatesV1(
 export function resolveTriageBulkSeedPlacementV1(input: Readonly<{
     workspaceMode: TriageActionV1['workspaceMode'];
     preferences?: Parameters<typeof resolveTriageActionPlacementV1>[0]['profile'];
-    entries: readonly Pick<TriageBulkSelectedEntryV1, 'repository'>[];
+    entries: readonly (Pick<TriageBulkSelectedEntryV1, 'repository'> & { checkingMachine?: TriageCheckingMachineV1 })[];
     projects: Parameters<typeof resolveTriageActionPlacementV1>[0]['projects'];
     registryComplete: boolean;
 }>): TriageBulkSeedPlacementV1 {
@@ -560,6 +562,7 @@ export function resolveTriageBulkSeedPlacementV1(input: Readonly<{
             workspaceMode: input.workspaceMode,
             ...(input.preferences === undefined ? {} : { profile: input.preferences }),
             ...(entry.repository === undefined ? {} : { forge: entry.repository }),
+            checkingMachine: entry.checkingMachine,
             projects: input.projects,
             registryComplete: input.registryComplete,
         });
@@ -778,17 +781,6 @@ export function createTriageBulkEntrySessionsController(
                 // for a shared/seed destination, independently for each unit
                 // of the per-entry destination.
                 const placementFailure = registry.status === 'unavailable' ? registry.failure : undefined;
-                const placementFor = (
-                    entries: readonly Pick<TriageBulkSelectedEntryV1, 'repository'>[],
-                ): TriageBulkSeedPlacementV1 => resolveTriageBulkSeedPlacementV1({
-                    workspaceMode: action.workspaceMode,
-                    ...(preferences === undefined ? {} : { preferences }),
-                    entries,
-                    projects: registry.status === 'read' ? registry.projects : [],
-                    // An apparent exact match in part of the registry remains
-                    // ambiguous; every unit consumes the same completeness fact.
-                    registryComplete: registry.status === 'read' && registry.complete,
-                });
                 const checkoutIntent = resolveTriageActionCheckoutV1(action.workspaceMode, preferences);
                 if (checkoutIntent === 'preparedReviewWorkspace') {
                     // Search observations need not include exact PR revisions. Acquire missing
@@ -833,6 +825,26 @@ export function createTriageBulkEntrySessionsController(
                     setPhase(unavailable('checkoutRequiresNewSessionAuthoring'));
                     return;
                 }
+
+                const units = plan.status === 'seedNewSession' ? [] : plan.units.map(unit => ({
+                    unit, explicitSettlement: request.settlementForEntries?.(unit.entries),
+                }));
+                const checkingMachines = await readTriageReviewPlacementsV1(host,
+                    plan.status === 'seedNewSession' ? plan.entries
+                        : units.flatMap(({ unit, explicitSettlement }) => explicitSettlement === undefined ? unit.entries : []),
+                    action.workspaceMode, preferences, controller.signal);
+                if (retired.current) return;
+                if (stopped || controller.signal.aborted) { setPhase(IDLE); return; }
+                const placementFor = (entries: readonly TriageBulkSelectedEntryV1[]): TriageBulkSeedPlacementV1 =>
+                    resolveTriageBulkSeedPlacementV1({
+                        workspaceMode: action.workspaceMode,
+                        ...(preferences === undefined ? {} : { preferences }),
+                        entries: entries.map(entry => ({ repository: entry.repository, checkingMachine: checkingMachines.get(entry.key) })),
+                        projects: registry.status === 'read' ? registry.projects : [],
+                        // An apparent exact match in part of the registry remains
+                        // ambiguous; every unit consumes the same completeness fact.
+                        registryComplete: registry.status === 'read' && registry.complete,
+                    });
 
                 if (plan.status === 'seedNewSession') {
                     const placement = placementFor(plan.entries);
@@ -893,14 +905,13 @@ export function createTriageBulkEntrySessionsController(
                 // before the first side effect; cancellation therefore still
                 // has an honest "nothing started" outcome.
                 const inputs: Array<TriageBulkRetryContextV1['inputs'][number]> = [];
-                for (const unit of plan.units) {
+                for (const { unit, explicitSettlement } of units) {
                     const placement = placementFor(unit.entries);
                     const placementCandidates = placement.kind === 'none' ? [] : placement.candidates.map(projectTriageSessionPlacementCandidateV1);
                     const projectQuery = checkoutIntent === 'preparedReviewWorkspace'
                         ? unit.entries[0]?.repository === undefined ? undefined : { kind: 'repository' as const, repository: unit.entries[0].repository }
                         : { kind: 'saved' as const };
                     setPhase(CHOOSING);
-                    const explicitSettlement = request.settlementForEntries?.(unit.entries);
                     const draft = explicitSettlement === undefined ? await requestTriageNewSessionDraft(
                         host,
                         {

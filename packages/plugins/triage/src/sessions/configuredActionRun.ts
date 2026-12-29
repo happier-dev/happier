@@ -324,7 +324,7 @@ export async function runTriageConfiguredHandoffV1(
     const healthPlacement = healthRead ? resolveTriageActionPlacementV1({ workspaceMode: action.workspaceMode,
         profile: healthRead.explicitMachineChoice ? undefined : references.profile?.preferences, forge: repository,
         ...(health?.explicitMachineChoice ? { selectedMachine: health.machine } : {}),
-        ...(health?.checksSubject ? { checkingMachine: health.machine } : {}),
+        ...(health?.checksSubject ? { checkingMachine: { target: health.machine } } : {}),
         ...(health?.workspace ? { workspace: health.workspace } : {}),
         projects: registry?.status === 'read' ? registry.projects : [],
         registryComplete: registry?.status === 'read' && registry.complete }) : undefined;

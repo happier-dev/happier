@@ -33,6 +33,7 @@ import type {
     TriageStartEntrySessionResultV1,
 } from '../actions/entrySessionProtocol.js';
 import { planTriageActionDeliveryV1 } from '../sessions/actionDelivery.js';
+import { readTriageReviewPlacementsV1 } from './reviewPlacement.js';
 import {
     readTriageActionExecutionPlacementV1,
     readTriageActionLaunchDirectoryV1,
@@ -1043,11 +1044,18 @@ export function createTriageEntrySessionStartController(
                 }
 
                 // 2. Placement, in the one stated precedence.
+                const placementSignal = selectionLifetime.signal;
+                const checkingMachine = request.settlement === undefined && !preference.directory && request.repository === undefined
+                    ? (await readTriageReviewPlacementsV1(host, [{ key: request.entryRef.entryId, entryRef: request.entryRef }],
+                        action.workspaceMode, preferences, placementSignal)).get(request.entryRef.entryId)
+                    : undefined;
+                if (retired.current) return;
+                if (placementSignal.aborted) { setPhase(IDLE); return; }
                 const placement = preference.directory
                     ? null
                     : prefetchedRegistry !== undefined || request.repository === undefined
                         ? resolveTriageActionPlacementFromRegistryV1(action, preferences, request.repository, prefetchedRegistry,
-                            action.target.kind === 'reviewStart' ? request.sourceInstance.source : undefined)
+                            action.target.kind === 'reviewStart' ? request.sourceInstance.source : undefined, checkingMachine)
                         : await resolvePlacement({ ...request, action }, preferences);
                 if (retired.current) return;
                 const identificationFailure = placement?.repositoryIdentificationFailure;
