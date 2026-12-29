@@ -117,9 +117,11 @@ import {
 import {
     classifyAccountServiceOAuthCallbackFailure,
     classifyOAuthProviderRejection,
+    describeAccountServiceFailure,
     describeHomeOAuthFinalizeFailure,
     describeHomeNotAnswering,
     describeOAuthSignInFailure,
+    describeSignInError,
     type AccountServiceFailureCode,
 } from '@/components/account/auth/accountServiceFailurePresentation';
 import { TeamInvitationPostAuthContinuationV1Schema } from '@happier-dev/protocol/teams';
@@ -1447,10 +1449,14 @@ function OAuthProviderReturnBody() {
                 if (failure === 'cancelled') {
                     publishCancelledSignIn(iconName);
                 } else if (flow !== 'auth') {
-                    const message = error === 'oauth_not_configured'
-                        ? t('friends.providerGate.notConfigured', { provider: provider.displayName ?? providerId })
-                        : error === 'invalid_state' ? t('errors.oauthStateMismatch') : t('errors.operationFailed');
-                    await Modal.alert(t('common.error'), message);
+                    if (error === 'oauth_not_configured') {
+                        await Modal.alert(t('common.error'), t('friends.providerGate.notConfigured', { provider: provider.displayName ?? providerId }));
+                    } else if (error === 'invalid_state') {
+                        await Modal.alert(t('common.error'), t('errors.oauthStateMismatch'));
+                    } else {
+                        const { title, body } = describeAccountServiceFailure(failure);
+                        await Modal.alert(title, body);
+                    }
                 }
                 let passwordEnrollmentReturnTo = '/settings/account/security';
                 let authenticationReturnTo: Href = '/';
@@ -1824,11 +1830,16 @@ function OAuthProviderReturnBody() {
                 });
                 return lifecycle.kind === 'completed';
             };
-            const describeConnectFailure = (error: unknown): string => {
+            const alertConnectFailure = async (error: unknown): Promise<void> => {
+                const homeUrl = connectTarget?.serverUrl ?? getActiveServerSnapshot().serverUrl;
                 if (isHomeIdentityMismatch(error)) {
-                    return t('errors.homeIdentityMismatch', { home: resolveHomeDisplayAddressForUrl(connectTarget?.serverUrl ?? getActiveServerSnapshot().serverUrl) });
+                    await Modal.alert(t('common.error'), t('errors.homeIdentityMismatch', { home: resolveHomeDisplayAddressForUrl(homeUrl) }));
+                } else if (error instanceof HappyError) {
+                    await Modal.alert(t('common.error'), mapFinalizeErrorToMessage(error.message));
+                } else {
+                    const { title, body } = describeSignInError(error, homeUrl);
+                    await Modal.alert(title, body);
                 }
-                return error instanceof HappyError ? mapFinalizeErrorToMessage(error.message) : t('errors.operationFailed');
             };
             const presentTeamConnectFailure = async (error: unknown): Promise<boolean> => {
                 if (!(error instanceof HappyError) || !isTeamAuthenticationFailureCode(error.message)) return false;
@@ -1855,7 +1866,7 @@ function OAuthProviderReturnBody() {
                     if (!await finalizeConnectAndAdoptCredential({ pending, username })) return;
                 } catch (e) {
                     if (await presentTeamConnectFailure(e)) return;
-                    await Modal.alert(t('common.error'), describeConnectFailure(e));
+                    await alertConnectFailure(e);
                 } finally {
                     safeSetBusy(false);
                 }
@@ -1896,7 +1907,9 @@ function OAuthProviderReturnBody() {
                     try {
                         await withConnectRequestContext((context) => provider.cancelConnectPending(credentials, pending, context));
                     } catch (error) {
-                        await Modal.alert(t('common.error'), isHomeIdentityMismatch(error) ? describeConnectFailure(error) : t('errors.operationFailed'));
+                        // The person cancelled and nothing was connected, whether or not the Home could clear its own note of it.
+                        if (isHomeIdentityMismatch(error)) await alertConnectFailure(error);
+                        else publishCancelledSignIn(iconName);
                     } finally {
                         await finalizeConnectNavigation();
                     }
@@ -1926,12 +1939,12 @@ function OAuthProviderReturnBody() {
                             await finalizeConnectNavigation();
                             return;
                         }
-                        await Modal.alert(t('common.error'), describeConnectFailure(e));
+                        await alertConnectFailure(e);
                         await finalizeConnectNavigation();
                         return;
                     }
 
-                    await Modal.alert(t('common.error'), describeConnectFailure(e));
+                    await alertConnectFailure(e);
                     await finalizeConnectNavigation();
                     return;
                 } finally {

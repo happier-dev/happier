@@ -6,6 +6,7 @@ import { parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { encodeBase64 } from '@/encryption/base64';
 import { authenticationErrorMessage } from '@/auth/flows/authenticationErrorMessage';
+import { describeSignInError } from '@/components/account/auth/accountServiceFailurePresentation';
 import { WelcomeActionCard } from '@/components/onboarding/preAuth/WelcomeActionCard';
 import { StepFieldHelp, StepForm, StepQuietAction, type HostedStepPrimary } from '@/components/onboarding/unauthShell/StepFormParts';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -175,7 +176,7 @@ export const SecretKeyEntryForm = React.memo(function SecretKeyEntryForm(props: 
             } else {
                 setError(result.error instanceof TypeError
                     || result.error instanceof HappyError && (result.error.kind === 'network' || result.error.kind === 'server')
-                    ? t('welcome.serverUnavailableTitle') : result.message ?? t('errors.operationFailed'));
+                    ? t('welcome.serverUnavailableTitle') : result.message ?? describeSignInError(result.error).title);
             }
             inputRef.current?.focus();
         } finally {
