@@ -34,6 +34,7 @@ import {
     CommunityIndexReportDetailsInputV1Schema,
     CommunityIndexReportParamsV1Schema,
     CommunityIndexReportReceiptV1Schema,
+    CommunityIndexReportsQueryV1Schema,
     CommunityIndexReportsV1Schema,
     CommunityIndexRestrictedV1Schema,
     CommunityIndexSlugParamsV1Schema,
@@ -264,8 +265,12 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
         ...request.body, slug: request.params.slug, kind: 'appeal_counter_notice', reporterAccountId: request.userId,
     })));
 
-    app.get(homeDomainActionPathForMethod(action.reports, 'GET'), { ...admittedAction(action.reports), schema: { response: { 200: CommunityIndexReportsV1Schema } } }, async (request, reply) =>
-        sendResult(reply, await readCommunityIndexOperatorReports(request.userId)));
+    app.get(homeDomainActionPathForMethod(action.reports, 'GET'), {
+        ...admittedAction(action.reports),
+        schema: { querystring: CommunityIndexReportsQueryV1Schema, response: { 200: CommunityIndexReportsV1Schema } },
+    }, async (request, reply) => {
+        return sendResult(reply, await readCommunityIndexOperatorReports(request.userId, request.query));
+    });
     for (const operation of ['restrict', 'restore', 'verificationGrant', 'verificationRevoke'] as const) {
         app.post(homeDomainActionPathForMethod(action[operation], 'POST'), {
             ...admittedAction(action[operation]), schema: { params, body: CommunityIndexModerateInputV1Schema, response: { 200: CommunityIndexModerationReceiptV1Schema } },

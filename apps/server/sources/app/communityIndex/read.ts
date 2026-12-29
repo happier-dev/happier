@@ -182,6 +182,47 @@ function decodeVersionPayload(payloadBytes: Uint8Array): RegistryItemPayloadV1 {
     return payload;
 }
 
+function projectStoredVersion(
+    summary: RegistryItemV1['summary'],
+    version: { createdAt: Date; payloadBytes: Uint8Array },
+): RegistryItemV1 {
+    const payload = decodeVersionPayload(version.payloadBytes);
+    const themeMetadata = themeMetadataForPayload(payload);
+    return {
+        summary: themeMetadata ? { ...summary, themeMetadata } : summary,
+        payload,
+        fetchedAt: version.createdAt.getTime(),
+    };
+}
+
+/** The moderation owner admits the report before reading any listing content. */
+export async function readReportedListingInTx(tx: Tx, listingId: string, compareVersion?: string) {
+    const listing = await tx.communityIndexListing.findUniqueOrThrow({
+        where: { id: listingId },
+        select: {
+            ...listingFields, status: true,
+            versions: { where: publishedVersionWhere, select: versionFields, orderBy: versionOrder },
+        },
+    });
+    const latest = listing.versions[0];
+    const earlier = compareVersion === undefined ? undefined : listing.versions.find(version => version.version === compareVersion);
+    const selected = [latest, earlier].flatMap(version => version ? [version.id] : []);
+    const bytes = selected.length ? await tx.communityIndexVersion.findMany({
+        where: { id: { in: selected } },
+        select: { id: true, payloadBytes: true },
+    }) : [];
+    const stored = new Map(bytes.map(({ id, payloadBytes }) => [id, payloadBytes]));
+    const project = (version: typeof latest | undefined) => {
+        if (!version) return null;
+        const payloadBytes = stored.get(version.id);
+        return payloadBytes ? projectStoredVersion(summaryForVersion(listing, version), { ...version, payloadBytes }) : null;
+    };
+    return {
+        id: listingId, status: listing.status, preview: project(latest), comparison: project(earlier),
+        versions: listing.versions.map(({ version, changelog, createdAt }) => ({ version, changelog, createdAt: createdAt.getTime() })),
+    };
+}
+
 async function readWorkflowPreview(tx: Tx, versionId: string) {
     const { payloadBytes } = await tx.communityIndexVersion.findUniqueOrThrow({
         where: { id: versionId },
@@ -232,10 +273,8 @@ export async function readCommunityIndexVersion(
         const payloadBytes = eagerPayload
             ? exact.payloadBytes
             : (await tx.communityIndexVersion.findUniqueOrThrow({ where: { id: exact.id }, select: { payloadBytes: true } })).payloadBytes;
-        const payload = decodeVersionPayload(payloadBytes);
-        const themeMetadata = themeMetadataForPayload(payload);
         return { status: 'ready', etag, value: {
-            summary: themeMetadata ? { ...summary, themeMetadata } : summary, payload, fetchedAt: exact.createdAt.getTime(),
+            ...projectStoredVersion(summary, { createdAt: exact.createdAt, payloadBytes }),
             ...(creatorProfile ? { creatorProfile } : {}),
             ...(listingDetails ? { listingDetails } : {}),
         } };

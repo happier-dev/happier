@@ -3,13 +3,14 @@ import type { CommunityIndexReportKindV1Schema } from '@happier-dev/protocol/reg
 import { AccountNoticeArtifactBodyV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 
 import { writeAccountNotice } from '@/app/activity/writeAccountNotice';
-import { recordHomeAdministrationEventInTx } from '@/app/home/audit/homeAdministrationEvents';
+import { listHomeAdministrationEventsInTx, recordHomeAdministrationEventInTx } from '@/app/home/audit/homeAdministrationEvents';
 import { acquireHomeGovernanceAdmissionInTx, publishHomeGovernanceChangedInTx, readHomeGovernanceChangeAccountIdsInTx } from '@/app/home/governance/governanceChanges';
 import { authorizeHomeGovernanceMutationInTx } from '@/app/home/governance/homeCapabilities';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { log } from '@/utils/logging/log';
 import { writeCommunityIndexCatalogRevisionInTx } from './catalogRevision';
 import { purgeCommunityIndexListingInTx } from './erase';
+import { readReportedListingInTx } from './read';
 
 type ReportKind = z.infer<typeof CommunityIndexReportKindV1Schema>;
 const notFound = { status: 404, body: { error: 'community_index_not_found' } } as const;
@@ -69,8 +70,27 @@ export async function submitCommunityIndexReport(input: Readonly<{
     return { status: 201, body: saved.body } as const;
 }
 
-export async function readCommunityIndexOperatorReports(actorAccountId: string) {
+export async function readCommunityIndexOperatorReports(actorAccountId: string, query: Readonly<{
+    reportId?: string;
+    compareVersion?: string;
+}> = {}) {
     return inReadSnapshot(async tx => {
+        if (query.reportId !== undefined) {
+            const report = await tx.communityIndexReport.findUnique({
+                where: { id: query.reportId },
+                select: { id: true, listing: { select: { id: true, publisherAccountId: true } } },
+            });
+            const admission = await authorizeHomeGovernanceMutationInTx(tx, {
+                actorAccountId,
+                request: { operation: 'manage_community_index', targetAccountId: report?.listing.publisherAccountId ?? null },
+            });
+            if (admission.status === 'rejected') return admission.code === 'home_account_not_found' ? notFound : forbidden;
+            if (report?.id !== query.reportId) return notFound;
+            const listing = await readReportedListingInTx(tx, report.listing.id, query.compareVersion);
+            const history = await listHomeAdministrationEventsInTx(tx, { targetId: listing.id });
+            if (history.status !== 'ok') throw new Error('Listing history read without a cursor failed');
+            return { status: 200, body: { reports: [], listing: { ...listing, history: history.result } } } as const;
+        }
         const admission = await authorizeHomeGovernanceMutationInTx(tx, { actorAccountId, request: { operation: 'view' } });
         if (admission.status === 'rejected') return forbidden;
         const rows = await tx.communityIndexReport.findMany({

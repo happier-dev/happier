@@ -208,6 +208,49 @@ async function openReport(
   });
 }
 
+const REPORT_LISTING_PATH = `${REPORTS_PATH}?reportId=${REPORTS[0].id}`;
+const REPORT_COMPARISON_PATH = `${REPORT_LISTING_PATH}&compareVersion=1.0.0`;
+
+function reportedListingFixture() {
+  const pack = (version: string, label: string) => ({
+    summary: { sourceId: 'community', kind: 'asset', itemId: REPORTS[0].slug, title: 'Pricing icons', version,
+      assetPackMetadata: { itemType: 'icon', itemCount: 1 } },
+    payload: { kind: 'asset', version, itemType: 'icon',
+      items: [{ id: 'pricing', label, mediaType: 'image/png',
+        contentBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZ1EAAAAASUVORK5CYII=' }] },
+    fetchedAt: REPORTS[0].createdAt,
+  });
+  const listing = {
+    id: 'listing-pricing',
+    status: 'restricted',
+    preview: pack('2.0.0', 'Updated pricing icon'),
+    comparison: null,
+    versions: [
+      { version: '2.0.0', changelog: 'Updated the pricing icon', createdAt: REPORTS[0].createdAt },
+      { version: '1.0.0', changelog: null, createdAt: REPORTS[0].createdAt - 1000 },
+    ],
+    history: {
+      items: [{
+        id: 'listing-restriction',
+        at: REPORTS[0].createdAt,
+        actor: { kind: 'account', accountId: 'account-ari', profile: null },
+        target: { kind: 'community_index_listing', id: 'listing-pricing', profile: null },
+        action: 'community_index.listing.restricted',
+        summary: { slug: REPORTS[0].slug, reason: 'Attribution review' },
+      }],
+      nextCursor: null,
+    },
+  };
+  return { listing, olderVersion: pack('1.0.0', 'Original pricing icon') };
+}
+
+async function openReportedListing(home: string) {
+  const screen = await renderReports(home);
+  await openReport(screen, REPORTS[0].id);
+  await screen.pressByTestIdAsync('home-community-report-listing');
+  return screen;
+}
+
 async function finishDecision(
   screen: Awaited<ReturnType<typeof renderReports>>,
   path: string,
@@ -243,6 +286,7 @@ afterEach(() => {
 });
 
 describe('HomeAdministrationCommunityReportsScreen', () => {
+
   it('explains why a direct link cannot open reports on an Index-disabled Home', async () => {
     const home = await addHome(undefined, false);
     harness.answer(home, `GET ${REPORTS_PATH}`, { status: 404, body: { error: 'not_found' } });
@@ -469,6 +513,86 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
         '/v1/community-index/operator/reports/report-notice/dismiss',
       ),
     ).toHaveLength(0);
+  });
+
+  it('opens a restricted listing and compares a retained version from its report', async () => {
+    const home = await addHome();
+    const { listing, olderVersion } = reportedListingFixture();
+    harness.answer(home, `GET ${REPORT_LISTING_PATH}`, { body: { reports: [], listing } });
+    harness.answer(home, `GET ${REPORT_COMPARISON_PATH}`, {
+      body: { reports: [], listing: { ...listing, comparison: olderVersion } },
+    });
+    const screen = await openReportedListing(home);
+    await waitForHomeGovernance(() => {
+      expect(textUnder(screen.findByTestId('store.asset.gallery'))).toContain('Updated pricing icon');
+      expect(textUnder(screen.findByTestId('home-community-report-versions'))).toContain('Updated the pricing icon');
+      expect(screen.findByTestId('home-activity-row:listing-restriction')).not.toBeNull();
+    });
+    await screen.pressByTestIdAsync('home-community-report-version:1.0.0');
+    await waitForHomeGovernance(() => {
+      const text = textUnder(screen.root).replaceAll('|', '');
+      expect(text).toContain('Original pricing icon');
+    });
+  });
+
+  it('keeps the listing and the open comparison visible while the report queue refreshes the listing', async () => {
+    const home = await addHome();
+    const { listing, olderVersion } = reportedListingFixture();
+    harness.answer(home, `GET ${REPORT_LISTING_PATH}`, { body: { reports: [], listing } });
+    harness.answer(home, `GET ${REPORT_COMPARISON_PATH}`, {
+      body: { reports: [], listing: { ...listing, comparison: olderVersion } },
+    });
+    const screen = await openReportedListing(home);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('home-community-report-version:1.0.0')).not.toBeNull());
+    await screen.pressByTestIdAsync('home-community-report-version:1.0.0');
+    const comparisonText = () => textUnder(screen.root).replaceAll('|', '');
+    await waitForHomeGovernance(() => expect(comparisonText()).toContain('Original pricing icon'));
+
+    const refreshed = { ...listing, versions: listing.versions.map(version => ({ ...version, changelog: 'Refreshed version note' })) };
+    const response = Promise.withResolvers<void>();
+    harness.answer(home, `GET ${REPORT_LISTING_PATH}`, { respondAfter: response.promise, body: { reports: [], listing: refreshed } });
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const previousReads = harness.requestsFor(REPORT_LISTING_PATH).length;
+    try {
+      await act(async () => publishHomeAccountChange(home, [HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1]));
+      await waitForHomeGovernance(() => expect(harness.requestsFor(REPORT_LISTING_PATH)).toHaveLength(previousReads + 1));
+      expect(comparisonText()).toContain('Original pricing icon');
+      expect(textUnder(screen.findByTestId('store.asset.gallery'))).toContain('Updated pricing icon');
+    } finally {
+      response.resolve();
+    }
+    await waitForHomeGovernance(() => {
+      expect(textUnder(screen.findByTestId('home-community-report-versions'))).toContain('Refreshed version note');
+      expect(comparisonText()).toContain('Original pricing icon');
+    });
+  });
+
+  it('alerts on a failed Compare and keeps the listing, versions, and activity available', async () => {
+    const home = await addHome();
+    const { listing, olderVersion } = reportedListingFixture();
+    harness.answer(home, `GET ${REPORT_LISTING_PATH}`, { body: { reports: [], listing } });
+    harness.answer(home, `GET ${REPORT_COMPARISON_PATH}`, { status: 503, body: { error: 'unavailable' } });
+    const screen = await openReportedListing(home);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('home-community-report-version:1.0.0')).not.toBeNull());
+    await screen.pressByTestIdAsync('home-community-report-version:1.0.0');
+    await waitForHomeGovernance(() => expect(modalState.alerts).toHaveLength(1));
+    expect(textUnder(screen.findByTestId('store.asset.gallery'))).toContain('Updated pricing icon');
+    expect(textUnder(screen.findByTestId('home-community-report-versions'))).toContain('Updated the pricing icon');
+    expect(screen.findByTestId('home-activity-row:listing-restriction')).not.toBeNull();
+
+    harness.answer(home, `GET ${REPORT_COMPARISON_PATH}`, {
+      body: { reports: [], listing: { ...listing, comparison: olderVersion } },
+    });
+    await screen.pressByTestIdAsync('home-community-report-version:1.0.0');
+    await waitForHomeGovernance(() => expect(textUnder(screen.root).replaceAll('|', '')).toContain('Original pricing icon'));
+  });
+
+  it('shows the existing older-Home message when the Home only returns the queue', async () => {
+    const home = await addHome();
+    harness.answer(home, `GET ${REPORT_LISTING_PATH}`, { body: { reports: REPORTS } });
+    const screen = await openReportedListing(home);
+    await waitForHomeGovernance(() => expect(textUnder(screen.root)).toContain('homeGovernance.unsupportedBody'));
+    expect(screen.findByTestId('home-community-report-restrict')).not.toBeNull();
   });
 
   it('lets an operator restore the listing from its original report without an appeal', async () => {

@@ -51,7 +51,7 @@ import { HomeBillingPersonSection } from './billing/HomeBillingPersonSection';
 import { HomeConsoleBackScope, useHomeConsoleFeatures } from './HomeConsoleNavigation';
 import { isHomeConsoleDestinationAvailable } from './homeConsoleDestinations';
 import type { HomeAdministrationContext } from './homeAdministrationContext';
-import { homeAdministrationPeoplePath, homeAdministrationPersonActivityPath } from './homeAdministrationRoutes';
+import { homeAdministrationPeoplePath, homeAdministrationTargetActivityPath } from './homeAdministrationRoutes';
 import {
     homeAccountStatusLabel,
     homeActionUnavailableReasonLabel,
@@ -583,7 +583,7 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
                         testID="home-account-activity-all"
                         icon="clock-counter-clockwise"
                         title={t('homeGovernance.person.showAllActivity')}
-                        onPress={() => router.push(homeAdministrationPersonActivityPath(context.scope.serverId, detail.accountId) as never)}
+                        onPress={() => router.push(homeAdministrationTargetActivityPath(context.scope.serverId, detail.accountId) as never)}
                     />
                 ) : undefined}
             >

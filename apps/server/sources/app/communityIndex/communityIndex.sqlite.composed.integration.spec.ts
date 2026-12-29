@@ -1232,6 +1232,22 @@ describe('Community Index through the server API', () => {
             expect(await readReportedListing()).toMatchObject({ slug: 'weekly-review', title: 'Weekly review system', listingOperation: 'restrict' });
             const moderation = '/v1/community-index/operator/listings/weekly-review';
             expect((await send('POST', `${moderation}/restrict`, operatorToken, { reason: 'Attribution review' })).statusCode).toBe(200);
+            const reportListingUrl = `${moderationReportsPath}?reportId=${encodeURIComponent(report.json().id)}&compareVersion=1.0.0`;
+            expect((await app.inject(reportListingUrl)).statusCode).toBe(401);
+            expect((await app.inject({ url: reportListingUrl, headers: bearer(readerToken) })).statusCode).toBe(403);
+            const reportListing = await app.inject({ url: reportListingUrl, headers: bearer(operatorToken) });
+            expect(reportListing.statusCode, reportListing.body).toBe(200);
+            expect(reportListing.headers['cache-control']).toBe('no-store');
+            expect(reportListing.json().listing).toMatchObject({
+                status: 'restricted',
+                preview: { summary: { version: '2.0.0' }, payload: second },
+                comparison: { summary: { version: '1.0.0' }, payload },
+                versions: [{ version: '2.0.0' }, { version: '1.0.0' }],
+                history: { items: [expect.objectContaining({
+                    action: 'community_index.listing.restricted',
+                    summary: { slug: 'weekly-review', reason: 'Attribution review' },
+                })] },
+            });
             const restricted = await app.inject({ url: exactUrl, headers: { ...warmHeaders, origin: 'https://happier.dev' } });
             expect(restricted.statusCode).toBe(403);
             expect(restricted.json()).toEqual({ status: 'restricted', reason: 'Attribution review' });
@@ -1293,6 +1309,29 @@ describe('Community Index through the server API', () => {
                 expect.objectContaining({ action: 'community_index.listing.restored',
                     summary: { slug: 'weekly-review', reason: 'Confirmed' } }),
             ]));
+
+            const purged = await send('POST', `${moderation}/purge`, operatorToken, { version: '1.0.0', reason: 'Remove the first version' });
+            expect(purged.statusCode, purged.body).toBe(200);
+            const afterPurge = await app.inject({ url: reportListingUrl, headers: bearer(operatorToken) });
+            expect(afterPurge.statusCode, afterPurge.body).toBe(200);
+            expect(afterPurge.json().listing).toMatchObject({
+                preview: { summary: { version: '3.0.0' }, payload: third },
+                comparison: null,
+                versions: [{ version: '3.0.0' }, { version: '2.0.0' }],
+            });
+
+            const withdrawn = await app.inject({ method: 'DELETE', url: path, headers: bearer(creatorToken) });
+            expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+            expect((await app.inject(`${path}/versions/3.0.0`)).statusCode).toBe(404);
+            expect((await app.inject(reportListingUrl)).statusCode).toBe(401);
+            for (const token of [readerToken, creatorToken]) {
+                expect((await app.inject({ url: reportListingUrl, headers: bearer(token) })).statusCode).toBe(403);
+            }
+            const afterWithdrawal = await app.inject({ url: reportListingUrl, headers: bearer(operatorToken) });
+            expect(afterWithdrawal.statusCode, afterWithdrawal.body).toBe(200);
+            expect(afterWithdrawal.json().listing).toMatchObject({
+                status: 'withdrawn', preview: { summary: { version: '3.0.0' }, payload: third }, comparison: null,
+            });
         }, { authentication: 'real', bodyLimit: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 });
     });
 

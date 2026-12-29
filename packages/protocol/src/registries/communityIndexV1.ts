@@ -1,10 +1,11 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { HomeAuditListResultV1Schema } from '../home/governance/audit.js';
 import { CommunityIndexSlugV1Schema, CommunityIndexVersionV1Schema } from './communityIndexAssetAddressV1.js';
 import { CommunityIndexCreatorProfileV1Schema } from './communityIndexCreatorProfileV1.js';
 import { CommunityIndexIndexedTextV1Schema as indexedText, CommunityIndexListingDetailsV1Schema } from './communityIndexListingMetadataV1.js';
 import { RegistryAssetMediaTypeV1Schema } from './registryAssetPackV1.js';
-import { RegistryItemPayloadV1Schema, RegistryItemSummaryV1Schema } from './registryItemsV1.js';
+import { RegistryItemPayloadV1Schema, RegistryItemSummaryV1Schema, RegistryItemV1Schema } from './registryItemsV1.js';
 import { COMMUNITY_INDEX_HTTP_PATH_V1, RegistryKindV1Schema } from './registrySourcesV1.js';
 
 export { COMMUNITY_INDEX_HTTP_PATH_V1, CommunityIndexSlugV1Schema, CommunityIndexVersionV1Schema };
@@ -165,7 +166,23 @@ export const CommunityIndexReportV1Schema = z.strictObject({
   status: z.enum(['open', 'triaged', 'resolved', 'dismissed']), createdAt: count,
   listingOperation: z.optional(z.nullable(z.enum(['restrict', 'restore']))),
 });
-export const CommunityIndexReportsV1Schema = z.strictObject({ reports: z.array(CommunityIndexReportV1Schema) });
+export const CommunityIndexReportsQueryV1Schema = z.strictObject({
+  reportId: z.optional(indexedText),
+  compareVersion: z.optional(CommunityIndexVersionV1Schema),
+}).check(z.refine(query => query.compareVersion === undefined || query.reportId !== undefined));
+
+export const CommunityIndexReportedListingV1Schema = lazyZodSchema(() => z.strictObject({
+  id: z.string(),
+  status: z.enum(['live', 'restricted', 'withdrawn', 'erased', 'purged']),
+  preview: z.nullable(RegistryItemV1Schema),
+  comparison: z.nullable(RegistryItemV1Schema),
+  versions: z.array(CommunityIndexVersionSummaryV1Schema),
+  history: HomeAuditListResultV1Schema,
+}));
+export const CommunityIndexReportsV1Schema = lazyZodSchema(() => z.strictObject({
+  reports: z.array(CommunityIndexReportV1Schema),
+  listing: z.optional(CommunityIndexReportedListingV1Schema),
+}));
 export const CommunityIndexModerateInputV1Schema = z.strictObject({ reason: nonemptyText });
 export const CommunityIndexPurgeInputV1Schema = z.strictObject({
   ...CommunityIndexModerateInputV1Schema.shape,

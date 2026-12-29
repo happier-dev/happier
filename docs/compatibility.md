@@ -21397,6 +21397,12 @@ New readers accept omission of this field. Use matching 0.3 Protocol and SDK
 readers with a Home that emits it in the closed reply. The 0.2 source has no
 Community Index. Stored listings, reports and audit events retain their schemas.
 
+The operator report read still returns the queue when called without a report ID.
+Matching 0.3 readers can request `reportId` to include the listing's latest retained
+preview, version list and Home Activity. `compareVersion` also returns a retained
+version of that listing. The same listing-specific authority used for decisions
+admits this detail read. Purged content is unavailable.
+
 ## Store Bot template lineage (unreleased 0.3)
 
 Store-imported Bot Artifact copies retain their existing `storeCopy.lineage`

@@ -84,7 +84,6 @@ const ActivityList = React.memo(function ActivityList(props: Readonly<{
 }>) {
     const { context, targetId } = props;
     const canView = isActiveHomeAccountStatus(context.projection.viewer.status);
-    // Opened from a person's page, the list is about that person only (`home.audit.list{targetId}`).
     const audit = useHomeAuditList({
         scope: context.scope,
         enabled: canView,

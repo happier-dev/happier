@@ -2,7 +2,6 @@ import { CommunityListingVerificationControls } from './CommunityListingVerifica
 import * as React from 'react';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import {
   DetailsPaneHost,
   type DetailsPaneContent,
@@ -36,7 +35,7 @@ import { HomeAdministrationSection } from './HomeAdministrationSection';
 import { useHomeConsoleFeatures } from './HomeConsoleNavigation';
 import { isHomeConsoleDestinationAvailable } from './homeConsoleDestinations';
 import type { HomeAdministrationContext } from './homeAdministrationContext';
-import { homeAdministrationActivityPath } from './homeAdministrationRoutes';
+import { CommunityReportListing } from './CommunityReportListing';
 import { homeGovernanceFailureNotice } from './homeGovernanceLabels';
 import {
   communityReportKindLabel,
@@ -110,10 +109,12 @@ function CommunityReportPane(
     report: CommunityIndexReportV1;
     context: HomeAdministrationContext;
     onChanged: () => void;
+    readAt: number | null;
   }>,
 ) {
   const { report, context, onChanged } = props;
-  const router = useRouter();
+  const [listingOpen, setListingOpen] = React.useState(false);
+  const lifetime = context.credentialLifetime;
   const [pending, setPending] = React.useState<DecisionOperation | null>(null);
   const inFlightRef = React.useRef(false);
   const canDecide =
@@ -216,6 +217,20 @@ function CommunityReportPane(
           mode="info"
         />
       </ItemGroup>
+      {lifetime ? (
+        <>
+          <ItemGroup>
+            <Item
+              testID="home-community-report-listing"
+              title={t('capabilities.store.listingLabel')}
+              subtitle={report.slug}
+              selected={listingOpen}
+              onPress={() => setListingOpen(open => !open)}
+            />
+          </ItemGroup>
+          {listingOpen ? <CommunityReportListing lifetime={lifetime} reportId={report.id} readAt={props.readAt} /> : null}
+        </>
+      ) : null}
       <ItemGroup
         title={t('homeGovernance.communityReports.decision')}
         surface="none"
@@ -306,15 +321,6 @@ function CommunityReportPane(
           onPress={() => {
             void triage();
           }}
-        />
-        <Item
-          testID="home-community-report-history"
-          icon={<Icon name="clock" />}
-          title={t('homeGovernance.communityReports.history')}
-          subtitle={t('homeGovernance.communityReports.historyDescription')}
-          onPress={() =>
-            router.push(homeAdministrationActivityPath(context.scope.serverId))
-          }
         />
       </ItemGroup>
     </>
@@ -483,6 +489,7 @@ function CommunityReportsQueue(
                 report={openReport}
                 context={context}
                 onChanged={refresh}
+                readAt={snapshot.readAt}
               />
             ),
           }
@@ -501,7 +508,7 @@ function CommunityReportsQueue(
               ),
             }
           : null,
-    [addressedReportMissing, context, openReport, refresh],
+    [addressedReportMissing, context, openReport, refresh, snapshot.readAt],
   );
 
   return (

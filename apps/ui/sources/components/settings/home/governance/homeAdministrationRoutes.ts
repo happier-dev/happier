@@ -131,9 +131,9 @@ export function homeAdministrationUsagePath(serverId: string): `/settings/home/$
     return `${homeAdministrationOverviewPath(serverId)}/usage`;
 }
 
-/** The audit trail narrowed to events about one person (`home.audit.list{targetId}`). */
-export function homeAdministrationPersonActivityPath(serverId: string, accountId: string): `/settings/home/${string}/activity?targetId=${string}` {
-    return `${homeAdministrationActivityPath(serverId)}?targetId=${encodeURIComponent(accountId)}`;
+/** The audit trail narrowed to one target (`home.audit.list{targetId}`). */
+export function homeAdministrationTargetActivityPath(serverId: string, targetId: string): `/settings/home/${string}/activity?targetId=${string}` {
+    return `${homeAdministrationActivityPath(serverId)}?targetId=${encodeURIComponent(targetId)}`;
 }
 
 /**

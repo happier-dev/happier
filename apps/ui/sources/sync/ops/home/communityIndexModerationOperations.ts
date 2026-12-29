@@ -1,5 +1,5 @@
 import { COMMUNITY_INDEX_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { CommunityIndexReportsV1Schema } from '@happier-dev/protocol/registries';
+import { CommunityIndexReportsV1Schema, CommunityIndexReportedListingV1Schema } from '@happier-dev/protocol/registries';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
@@ -14,6 +14,7 @@ export type CommunityIndexReportsV1 = ReturnType<
   typeof CommunityIndexReportsV1Schema.parse
 >;
 export type CommunityIndexReportV1 = CommunityIndexReportsV1['reports'][number];
+export type CommunityIndexReportedListingV1 = ReturnType<typeof CommunityIndexReportedListingV1Schema.parse>;
 
 /**
  * The Home's Community Index moderation, as its operators reach it: the open queue and its
@@ -34,6 +35,30 @@ export function listCommunityIndexReports(
     input: {},
     parse: (value) => CommunityIndexReportsV1Schema.safeParse(value),
   });
+}
+
+export async function readCommunityIndexReportedListing(params: Readonly<{
+  scope: ServerAccountScope;
+  reportId: string;
+  compareVersion?: string;
+  signal: AbortSignal;
+  isCurrent: () => boolean;
+}>): Promise<HomeGovernanceQueryOutcome<CommunityIndexReportedListingV1>> {
+  const outcome = await queryHomeGovernanceAction({
+    scope: params.scope,
+    signal: params.signal,
+    isCurrent: params.isCurrent,
+    actionId: COMMUNITY_INDEX_ACTION_IDS_V1.reports,
+    input: { reportId: params.reportId, ...(params.compareVersion ? { compareVersion: params.compareVersion } : {}) },
+    parse: (value) => {
+      const result = CommunityIndexReportsV1Schema.safeParse(value);
+      return result.success ? { success: true, data: result.data.listing } : result;
+    },
+  });
+  if (outcome.kind === 'failed') return outcome;
+  // Older Homes answer the same Action with just the report queue.
+  if (!outcome.value) return { kind: 'failed', failure: { kind: 'unsupported', code: null, retryable: false } };
+  return { kind: 'succeeded', value: outcome.value };
 }
 
 export type CommunityIndexModerationDecision =

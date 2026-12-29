@@ -1,4 +1,4 @@
-import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { StoreListingVersionRow } from './StoreListingVersionRow';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -84,12 +84,6 @@ type MyListing = Extract<
 >['value']['listings'][number];
 type ListingStatus = MyListing['status'];
 type NavigationHref = Parameters<ReturnType<typeof useRouter>['push']>[0];
-
-const LISTING_VERSION_DATE = Object.freeze({ dateStyle: 'medium' } as const);
-
-function formatListingVersionDate(createdAt: number): string {
-  return formatWithCachedDateTimeFormatter(createdAt, undefined, LISTING_VERSION_DATE);
-}
 
 const HEADER_MARK_PX = 40;
 const LIST_LAYOUT = {
@@ -955,26 +949,11 @@ function ListingDetail(
           >
             {listing.status !== 'withdrawn' ? <ListingVersionSource destination={destination} listing={listing} reload={props.reload} /> : null}
             {versions.map((version) => (
-              <Item
+              <StoreListingVersionRow
                 key={version.version}
                 testID={`store.mine.version.${version.version}`}
-                title={t('capabilities.store.community.mine.versionLabel', {
-                  version: version.version,
-                })}
-                subtitle={version.changelog ?? undefined}
-                detail={formatListingVersionDate(version.createdAt)}
-                titleAccessory={
-                  version.version === current?.version ? (
-                    <StatusPill
-                      testID={`store.mine.version.${version.version}.current`}
-                      variant="neutral"
-                      hideDot
-                      label={t('capabilities.store.community.mine.current')}
-                    />
-                  ) : undefined
-                }
-                mode="info"
-                showChevron={false}
+                version={version}
+                current={version.version === current?.version}
               />
             ))}
           </ItemGroup>
