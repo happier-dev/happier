@@ -511,7 +511,7 @@ describe('ProjectDetailScreen active worktree selection', () => {
             method === RPC_METHODS.SCM_STATUS_SNAPSHOT ? { success: true, snapshot: {
                 ...scm, branch: { ...scm.branch, head: payload?.cwd === worktreePath ? sibling.branch : 'main' },
             } } : { success: false, errorCode: 'FEATURE_UNSUPPORTED' });
-        storage.getState().updateWorkspaceScmSnapshot({ serverId: runtime.serverId, machineId: workspaceRef.machineId, rootPath: '/repo' }, scm);
+        storage.getState().updateWorkspaceScmSnapshot({ serverId: runtime.serverId, machineId: 'machine-1', rootPath: '/repo' }, scm);
         projectRows = createPlainProjectAccountRowListFixture({ workspaceRefs: [workspaceRef] });
         const oldCheckouts = storage.getState().projectAccountRows?.workspaceRefs ?? [];
         storage.getState().applyProjectAccountRowsForScope(scope, createProjectAccountRowsFixture(scope, { workspaceRefs: [workspaceRef] }), 'census', {

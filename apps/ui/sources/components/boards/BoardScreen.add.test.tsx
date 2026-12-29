@@ -342,7 +342,7 @@ describe('What a person may do on a Board somebody shared with them', () => {
         const sideChat = { openDraft: vi.fn() } as unknown as NonNullable<React.ContextType<typeof SideChatContext>>;
         const screen = await mountBoard(undefined, undefined, undefined, true, sharedTextWidget(), 'view',
             board => board, <ObserveCommands />, false, { sideChat });
-        const commandKeys = () => inventory?.read().map(command => command.key) ?? [];
+        const commandKeys = () => inventory?.read().map(command => 'key' in command ? command.key : undefined) ?? [];
         try {
             await screen.expectReady('board-header.view-only');
             await screen.expectReady('board-header.ask-agent');
