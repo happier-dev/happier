@@ -11,6 +11,7 @@ import { buildSessionHandoffWorkspaceAction, defaultProjectWorkspaceContentSelec
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { resolveWorkspaceRefByAddress, resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
 
+import { isAtRoot } from '@/utils/path/browseSegments';
 import { resolveAbsolutePath } from '@/utils/path/pathUtils';
 
 export type ProjectOpenSubject =
@@ -156,17 +157,22 @@ function splitDestination(path: string, machineHomeDir?: string | null): { paren
   const trimmed = resolveAbsolutePath(path.trim(), machineHomeDir ?? undefined).replace(/[\\/]+$/u, '');
   const at = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
   if (at < 0 || at === trimmed.length - 1) return null;
-  return { parent: at === 0 ? trimmed.slice(0, 1) : trimmed.slice(0, at), name: trimmed.slice(at + 1) };
+  const throughSeparator = trimmed.slice(0, at + 1);
+  const parent = at === 0 || (at === 2 && isAtRoot(throughSeparator)) ? throughSeparator : trimmed.slice(0, at);
+  return { parent, name: trimmed.slice(at + 1) };
 }
 
 /** Retain every unfinished choice. Building this document executes nothing. */
 export function buildProjectOpenDraft(state: ProjectOpenChoiceState): OpenProjectDraftSelectionV1 {
   const subject = state.subject;
   const option = resolveProjectOpenUseOptions(state).find(candidate => candidate.use === state.use);
-  const exact = option?.from && (subject?.kind === 'workspace' || state.checkoutId === option.from.id)
-    ? workspaceAddressFromRefV2(option.from)
-    : subject?.kind === 'workspace' ? subject.workspace
-      : state.checkoutAddress?.workspaceId === state.checkoutId ? state.checkoutAddress : undefined;
+  const chosen = option?.from;
+  const exact = subject?.kind === 'source' && state.use === 'copy'
+    ? chosen ? workspaceAddressFromRefV2(chosen) : undefined
+    : chosen && (subject?.kind === 'workspace' || state.checkoutId === chosen.id)
+      ? workspaceAddressFromRefV2(chosen)
+      : subject?.kind === 'workspace' ? subject.workspace
+        : state.checkoutAddress?.workspaceId === state.checkoutId ? state.checkoutAddress : undefined;
   const source = subject?.kind === 'source' && subject.source.repository ? {
     kind: 'source' as const, id: subject.source.id, revision: subject.source.revision, selector: subject.source.repository,
     ...(subject.source.defaultRef ? { defaultRef: subject.source.defaultRef } : {}),

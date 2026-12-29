@@ -78,6 +78,26 @@ const base: ProjectOpenChoiceState = {
 };
 
 describe('Project Open choices', () => {
+  it('reopens Source Copy without using the previous local checkout', () => {
+    const local = checkout('local', 'devbox', '/here');
+    const remote = checkout('remote', 'mac', '/there');
+    const other = checkout('other', 'linux', '/elsewhere');
+    const checkouts = [local, remote, other];
+    const previous = buildProjectOpenDraft({ ...base, checkouts, use: 'existing',
+      checkoutId: local.id, checkoutAddress: workspaceAddressFromRefV2(local) });
+    const copy = buildProjectOpenDraft({ ...projectOpenChoiceStateFromDraft(previous, checkouts, null),
+      use: 'copy', destination: '/copied' });
+    expect.soft(buildProjectOpenInput(copy, checkouts)).toBeNull();
+    expect.soft(buildProjectOpenInput({ ...copy, editing: previous.editing }, checkouts)).toBeNull();
+    const reopened = projectOpenChoiceStateFromDraft(OpenProjectDraftSelectionV1Schema.parse(copy), checkouts, null);
+    expect(resolveProjectOpenUseOptions(reopened).find(option => option.use === 'copy')?.from).toBeNull();
+    expect(buildProjectOpenInput(buildProjectOpenDraft(reopened), checkouts)).toBeNull();
+    expect(buildProjectOpenInput(buildProjectOpenDraft({ ...reopened, checkoutId: remote.id,
+      checkoutAddress: workspaceAddressFromRefV2(remote) }), checkouts)).toMatchObject({
+      source: { checkout: workspaceAddressFromRefV2(remote) }, materialization: { kind: 'sync', targetPath: '/copied' },
+    });
+  });
+
   it('starts a copy from a folder without Git with All files', () => {
     const folder: WorkspaceRefV1 = { id: 'notes', serverId: 'home', machineId: 'mac',
       rootPath: '/home/me/notes', createdAtMs: 1 };
@@ -167,6 +187,18 @@ describe('Project Open choices', () => {
     const draft = buildProjectOpenDraft({ ...state, use: 'clone', destination: '/home/me/src/repo' });
     expect(OpenProjectDraftSelectionV1Schema.safeParse(draft).success).toBe(true);
     expect(buildProjectOpenInput(draft, state.checkouts)).toBeNull();
+  });
+
+  it.each([
+    ['D:\\app', 'D:\\'],
+    ['D:/app', 'D:/'],
+    ['D:\\clones\\app', 'D:\\clones'],
+    ['/app', '/'],
+  ])('keeps the absolute parent of clone destination %s through draft and submit', (destination, parent) => {
+    const draft = buildProjectOpenDraft({ ...base, use: 'clone', destination });
+    const materialization = { kind: 'clone', destinationParentPath: parent, destinationDirectoryName: 'app' };
+    expect(draft.materialization).toEqual(materialization);
+    expect(buildProjectOpenInput(draft, [])?.materialization).toEqual(materialization);
   });
 
   it('retains a direct repository selection through the same canonical clone editor', () => {
