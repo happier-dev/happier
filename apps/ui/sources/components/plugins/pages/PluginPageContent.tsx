@@ -551,7 +551,9 @@ export function PluginPageContent(props: Readonly<{
     const hosted = useDestinationInstanceKey() !== null;
     const pageLabel = page?.label;
     const takeEntryBack = React.useCallback(() => {
-        if (!consumePageBack()) router.replace(rootPath as Parameters<typeof router.replace>[0]);
+        if (consumePageBack()) return;
+        if (router.canGoBack()) router.back();
+        else router.replace(rootPath as Parameters<typeof router.replace>[0]);
     }, [consumePageBack, rootPath, router]);
     const headerFallbackLeft = React.useCallback(() => <DefaultBackButton label={pageLabel} onPress={takeEntryBack} />,
         [pageLabel, takeEntryBack]);
@@ -590,9 +592,11 @@ export function PluginPageContent(props: Readonly<{
         title: entityLabel?.trim() || (chromeTitle ?? ''),
         headerTitle,
         ...(mainScreen ? { headerBackVisible: false } : {}),
-        ...(headerBack ? hosted ? { headerFallbackLeft: headerBack } : ownChromeHeaderLeft(headerBack) : {}),
+        // An addressed detail opened over another destination returns through the host's history.
+        ...(headerBack ? hosted && !(phoneEntry && stackBack)
+            ? { headerFallbackLeft: headerBack } : ownChromeHeaderLeft(headerBack) : {}),
         ...ownChromeHeaderRight(() => routeActions),
-    }), [chromeTitle, entityLabel, headerBack, headerTitle, hosted, mainScreen, routeActions]);
+    }), [chromeTitle, entityLabel, headerBack, headerTitle, hosted, mainScreen, phoneEntry, routeActions, stackBack]);
     // A phone's top-level collection page (an app page whose header is its Collection toolbar) leads with its name as
     // its large title under the navigation row, as the Inbox tab does (lab `merged-list` 390, `phone-P4`); the bar then
     // carries Back and the page's controls only. Wide layouts keep the name in the toolbar row.
