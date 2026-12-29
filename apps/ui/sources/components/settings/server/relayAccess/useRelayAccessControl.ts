@@ -280,8 +280,8 @@ export function useRelayAccessControl(options: RelayAccessControlOptions = {}): 
     }, [actionRelaySnapshot, actionSnapshot, refreshStatus]);
 
     const activeTaskSnapshot = React.useMemo<SystemTaskRunState | null>(() => {
-        const snapshot = actionSnapshot?.result ? null : actionSnapshot ?? (statusSnapshot?.result ? null : statusSnapshot);
-        return snapshot ?? null;
+        if (actionSnapshot && !actionSnapshot.result) return actionSnapshot;
+        return statusSnapshot && !statusSnapshot.result ? statusSnapshot : null;
     }, [actionSnapshot, statusSnapshot]);
 
     const isBusy = !mountedAction.ready || mountedAction.approval.approvalPending || (activeTaskSnapshot != null && activeTaskSnapshot.result == null);

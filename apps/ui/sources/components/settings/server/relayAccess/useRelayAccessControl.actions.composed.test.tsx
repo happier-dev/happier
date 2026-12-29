@@ -152,6 +152,47 @@ async function openRelay(actionsSettingsV1: unknown, identity?: Readonly<{ accou
     return { relay, host, serverId, issued };
 }
 
+it('keeps the status read active after Relay configuration finishes', async () => {
+    const { relay } = await openRelay({ v: 1, approvalWaivedSurfaces: { 'relay.access.configure': ['ui'] } }, undefined, true);
+    const statusTaskIds = () => bridge.taskIds.filter((_, index) => bridge.specs[index]?.kind === 'relay.access.status.v1');
+    const statusTaskId = await waitForHomeGovernance(() => {
+        const [id] = statusTaskIds();
+        if (!id || !bridge.listeners.has(id)) throw new Error('Expected initial status read');
+        return id;
+    });
+    await act(async () => {
+        bridge.listeners.get(statusTaskId)?.onResult({ protocolVersion: 1, taskId: statusTaskId, ok: true,
+            data: { configured: false, providerId: null, selection: null, status: { state: 'disabled', shareUrl: null, details: null } } });
+    });
+    const url = 'https://relay.example.test';
+    const selection = relaySelection('lan', { url });
+    const configured = { configured: true, providerId: 'lan', selection,
+        status: { state: 'enabled', shareUrl: url, details: null } };
+    const action: { taskId?: string | null } = {};
+    await act(async () => { action.taskId = await relay.getCurrent().configure({ config: selection }); });
+    if (!action.taskId) throw new Error('Expected configuration task');
+    const actionId = action.taskId;
+    await waitForHomeGovernance(() => expect(bridge.listeners.has(actionId)).toBe(true));
+    await act(async () => {
+        bridge.listeners.get(actionId)?.onResult({ protocolVersion: 1, taskId: actionId, ok: true, data: configured });
+    });
+
+    const refreshTaskId = await waitForHomeGovernance(() => {
+        const [, id] = statusTaskIds();
+        if (!id || !bridge.listeners.has(id)) throw new Error('Expected status read after configuration');
+        return id;
+    });
+    expect(relay.getCurrent().activeTaskSnapshot).toMatchObject({ taskId: refreshTaskId, result: null });
+    expect(relay.getCurrent().isBusy).toBe(true);
+
+    await act(async () => {
+        bridge.listeners.get(refreshTaskId)?.onResult({ protocolVersion: 1, taskId: refreshTaskId, ok: true, data: configured });
+    });
+    expect(relay.getCurrent().activeTaskSnapshot).toBeNull();
+    expect(relay.getCurrent().isBusy).toBe(false);
+    expect(relay.getCurrent().snapshot).toMatchObject({ status: { shareUrl: url } });
+});
+
 it('signed-in local Reach and Runtime controls obey disabled Actions before native launch', async () => {
     const { relay, serverId } = await openRelay({ v: 1, actions: {
         'relay.access.status': { enabled: false }, 'relay.access.configure': { enabled: false },
