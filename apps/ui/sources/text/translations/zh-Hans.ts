@@ -10516,6 +10516,7 @@ export const zhHans: TranslationStructure = {
         unavailable: '无法检查',
         selectorFallback: '会话',
         retryHint: '从输入框再次发送，即可只重试未送达的。',
+        retryOneHint: '请从输入框再次发送。',
         unsureHint: '可能已送达。再次发送前，请先查看该会话。',
         summaryAnswered: ({ count }: { count: number }) => `${count} 个已回答`,
         summaryPassed: ({ count }: { count: number }) => `${count} 个已跳过`,

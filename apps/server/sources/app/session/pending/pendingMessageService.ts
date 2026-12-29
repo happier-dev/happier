@@ -4987,7 +4987,7 @@ async function commitResolvedPendingDelivery(
     const primaryTurn = params.existing.targetExecutionRunId == null ? acceptedTurn : undefined;
     const publishedTurn = primaryTurn && await tx.sessionTurn.findUnique({
         where: { sessionId_turnId: { sessionId: params.sessionId, turnId: primaryTurn.turnId } },
-        select: { sessionId: true, turnId: true, status: true, transcriptAnchorsJson: true },
+        select: { sessionId: true, turnId: true, status: true, transcriptAnchorsJson: true, lastRuntimeIssueJson: true },
     });
     if (primaryTurn && !publishedTurn) return { ok: false, error: "turn-publication-pending" };
 

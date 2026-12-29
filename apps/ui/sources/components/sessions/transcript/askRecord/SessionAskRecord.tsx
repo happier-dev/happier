@@ -16,7 +16,7 @@ import {
   type InvocationReadState as SessionMessageInvocationReadState,
   type SessionMessageInvocationTarget,
 } from '@/components/sessions/transcript/references/useSessionMessageInvocation';
-import { presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentSessionRuntimeIssue, readUnexplainedTurnReason } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { useTranscriptSessionIdentity } from '@/components/sessions/transcript/references/useTranscriptSessionIdentity';
 import { useSessionMachineName } from '@/components/sessions/agents/presentation/useSessionMachineName';
 import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
@@ -50,7 +50,7 @@ function describeAskFailure(target: SessionMessageInvocationTarget): string | nu
   if (target.status !== 'failed') return null;
   if (target.runtimeIssueV1) {
     const issue = presentSessionRuntimeIssue(target.runtimeIssueV1, { sessionRestart: 'unavailable' });
-    if (!issue.unexplained) return issue.summary;
+    return readUnexplainedTurnReason(issue, target.runtimeIssueV1) ?? issue.summary;
   }
   return target.code ? resolveActionExecutionErrorMessage({ code: target.code }, '', { closedCodesOnly: true }) : null;
 }
@@ -557,6 +557,8 @@ export function SessionAskRecordContent(
     (target) => describeTargetState(target, reply).failed,
   );
   const headerStateId = `session-ask-record-state:${record.sourceRowId}`;
+  // A line about the one Session asked starts under its "Asked"; a group's starts under the group's list.
+  const hint = group ? styles.hint : styles.hintUnderAsked;
   const headerPill = group ? (
     <TargetStatePill testID={headerStateId} state={{
       variant: 'neutral',
@@ -675,7 +677,7 @@ export function SessionAskRecordContent(
         </View>
       </View>
       {singleFailure ? (
-        <Text variant="meta" style={[styles.hint, { color: theme.colors.text.secondary }]}>
+        <Text variant="meta" style={[hint, { color: theme.colors.text.secondary }]}>
           {singleFailure}
         </Text>
       ) : null}
@@ -718,18 +720,18 @@ export function SessionAskRecordContent(
         </View>
       ) : null}
       {!group && first && waitsForAnswer(first, reply) ? (
-        <WaitingComputerLine target={first} serverId={props.serverId} style={styles.hint} />
+        <WaitingComputerLine target={first} serverId={props.serverId} style={hint} />
       ) : null}
       {[...new Set(targets.flatMap((target) => target.status === 'held' ? [describeSessionInputHeldCause(target.code)] : []))]
         .map((heldCopy) => heldCopy === null ? null : (
-          <Text key={heldCopy} variant="meta" style={[styles.hint, { color: theme.colors.text.tertiary }]}>
+          <Text key={heldCopy} variant="meta" style={[hint, { color: theme.colors.text.tertiary }]}>
             {heldCopy}
           </Text>
         ))}
       {targets.some((target) => target.answerWaitingForDelivery) ? (
         <Text
           variant="meta"
-          style={[styles.hint, { color: theme.colors.text.tertiary }]}
+          style={[hint, { color: theme.colors.text.tertiary }]}
           testID={`session-ask-record-waiting-answer:${record.sourceRowId}`}
         >
           {t('session.askRecord.answerWaitingForComputer')}
@@ -738,17 +740,17 @@ export function SessionAskRecordContent(
       {record.origin === 'composer' && targets.some((target) => target.status === 'failed') ? (
         <Text
           variant="meta"
-          style={[styles.hint, { color: theme.colors.text.tertiary }]}
+          style={[hint, { color: theme.colors.text.tertiary }]}
           testID={`session-ask-record-retry:${record.sourceRowId}`}
         >
-          {t('session.askRecord.retryHint')}
+          {t(group ? 'session.askRecord.retryHint' : 'session.askRecord.retryOneHint')}
         </Text>
       ) : null}
       {/* An unknown delivery may have arrived: the person checks it before sending again, so no retry is offered. */}
       {targets.some((target) => target.status === 'unknown') ? (
         <Text
           variant="meta"
-          style={[styles.hint, { color: theme.colors.text.tertiary }]}
+          style={[hint, { color: theme.colors.text.tertiary }]}
           testID={`session-ask-record-unsure:${record.sourceRowId}`}
         >
           {t('session.askRecord.unsureHint')}
@@ -885,5 +887,9 @@ const styles = StyleSheet.create((theme) => ({
   hint: {
     marginTop: theme.space.s6,
     marginLeft: EVENT_ICON_CONTAINER_SIZE + theme.space.s4 + 1 + theme.space.s10,
+  },
+  hintUnderAsked: {
+    marginTop: theme.space.s6,
+    marginLeft: EVENT_ICON_CONTAINER_SIZE + theme.space.s10,
   },
 }));

@@ -286,6 +286,7 @@ describe('Ask record row', () => {
         const screen = await renderScreen(<AppSessionTranscriptSourceProvider sessionId="source" serverId={serverId}>
             <SessionAskRecord message={message} sessionId="source" serverId={serverId} />
         </AppSessionTranscriptSourceProvider>);
+        expect(screen.getTextContent()).toContain(t('session.askRecord.retryHint'));
         const rowContains = (id: string, reason: string) => screen.findHostByTestId(`session-ask-record-target:${id}`)
             ?.findAll(node => typeof node.type === 'string' && node.children.includes(reason)).length;
         const unavailable = t('errors.actionTargetUnavailable');
@@ -294,6 +295,29 @@ describe('Ask record row', () => {
         expect(rowContains('a', inputUnavailable)).toBe(0);
         expect(rowContains('b', inputUnavailable)).toBeGreaterThan(0);
         expect(rowContains('b', unavailable)).toBe(0);
+        await screen.unmount();
+    });
+
+    it('says that an Ask stopped before its start was stopped', async () => {
+        const serverId = await homes.addHome({ name: 'Ask record', serverUrl: 'https://ask-record.test', accountId: 'alice', currentAccount: true });
+        await activateHome(serverId);
+        const message = composerEntry(serverId, 'bot', [['bot', { ok: false, errorCode: 'cancelled', error: 'cancelled' }]]);
+        const screen = await renderScreen(<AppSessionTranscriptSourceProvider sessionId="source" serverId={serverId}>
+            <SessionAskRecord message={message} sessionId="source" serverId={serverId} />
+        </AppSessionTranscriptSourceProvider>);
+        expect(screen.getTextContent()).toContain(t('voiceSurface.actionCanceled'));
+        expect(screen.getTextContent()).not.toContain(t('approvals.failureUnworded'));
+        await screen.unmount();
+    });
+
+    it('offers to send a single failed Ask again, without speaking of several', async () => {
+        const serverId = await homes.addHome({ name: 'Ask record', serverUrl: 'https://ask-record.test', accountId: 'alice', currentAccount: true });
+        await activateHome(serverId);
+        const message = composerEntry(serverId, 'bot', [['bot', refused]]);
+        const screen = await renderScreen(<AppSessionTranscriptSourceProvider sessionId="source" serverId={serverId}>
+            <SessionAskRecord message={message} sessionId="source" serverId={serverId} />
+        </AppSessionTranscriptSourceProvider>);
+        expect(screen.findHostByTestId(`session-ask-record-retry:${message.id}`)?.children.join('')).toBe(t('session.askRecord.retryOneHint'));
         await screen.unmount();
     });
 
@@ -311,16 +335,21 @@ describe('Ask record row', () => {
         await screen.unmount();
     });
 
-    it('shows the known reason for a failed answer to a single Ask', async () => {
+    it.each([
+        { issue: { source: 'agent_session_error', code: 'provider_endpoint_unavailable', failureCause: { phase: 'turn', failureReason: 'unknown' } },
+            reason: 'session.providerEndpointFailure.unavailable' },
+        { issue: { source: 'stream_error', code: 'session_host_lost' }, reason: 'session.transcriptTurnEnd.cutOff' },
+        // No known cause, and the Agent's own words stay in its Session: still say that it stopped with an error.
+        { issue: { source: 'agent_session_error', code: 'opencode_empty_provider_response', failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error' } },
+            reason: 'errors.agentStoppedWithError' },
+    ] as const)('shows why the asked Session failed under a single Ask ($issue.code)', async ({ issue, reason }) => {
         const serverId = await homes.addHome({ name: 'Ask record', serverUrl: 'https://ask-record.test', accountId: 'alice', currentAccount: true });
         await activateHome(serverId);
         homes.answer(serverId, 'POST /v2/sessions/messages/replies/read-batch', { body: { results: [{
             sessionId: 'bot', localId: 'attempt', reply: { v: 1, status: 'available', progress: {
                 v: 1, mode: 'return', humanOrigin: { sessionId: 'source' }, disposition: 'returned',
                 outcome: { kind: 'failed', runtimeIssueV1: {
-                    v: 1, scope: 'primary_session', status: 'failed', occurredAt: 12,
-                    source: 'agent_session_error', code: 'provider_endpoint_unavailable',
-                    failureCause: { phase: 'turn', failureReason: 'unknown' },
+                    v: 1, scope: 'primary_session', status: 'failed', occurredAt: 12, ...issue,
                 } },
             } },
         }] } });
@@ -329,7 +358,7 @@ describe('Ask record row', () => {
             <SessionAskRecord message={message} sessionId="source" serverId={serverId} />
         </AppSessionTranscriptSourceProvider>);
         await vi.waitFor(() => expect(label(screen, `session-ask-record-state:${message.id}`)).toBe(t('session.askRecord.notAnswered')));
-        expect(screen.getTextContent()).toContain(t('session.providerEndpointFailure.unavailable'));
+        expect(screen.getTextContent()).toContain(t(reason));
         await screen.unmount();
     });
 

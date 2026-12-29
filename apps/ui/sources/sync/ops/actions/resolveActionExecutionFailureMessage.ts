@@ -455,6 +455,12 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === INPUT_STOPPED_BEFORE_READ) return t('session.runtimeFailure.inputStopped');
     if (code === 'database_outcome_unknown') return t('plugins.database.failure.database_outcome_unknown');
     const transient = readTransientFailure(record, options);
+    // This read comes before the send: whatever became of the read, nothing was sent, and the Ask record says so too.
+    const read = code === 'session_input_target_unavailable' ? asRecord(record.failureCause) : null;
+    if (read?.phase === 'session.message.input_schema'
+        && (transient?.effectMayHaveApplied || isActionOutcomeUnknownErrorCodeV1(read.errorCode))) {
+        return t('session.pendingMessages.admissionRejected.targetUnavailable');
+    }
     if (transient) return !options?.safeToRetry && transient.effectMayHaveApplied ? t('toolView.pending.unknownDescription') : transient.message;
     // An unconfirmed effect keeps its recovery even when its transport cause is known.
     // One neutral sentence for every surface; drag-and-drop keeps its own list wording at its own call sites.
@@ -583,7 +589,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     // The Home names neither person, so the sentence holds for whichever of the two has no username.
     if (code === 'username-required') return t('friends.bothNeedUsername');
     if (code === 'friends-disabled') return t('friends.disabled');
-    if (code === 'cancelled') return t('approvals.failureUnworded');
+    if (code === 'cancelled') return t('voiceSurface.actionCanceled');
     if (code === 'admission_unavailable') return t('session.startFailure.cause.admission_unavailable');
     if (code === 'role_policy_unenforceable') return t('errors.rolePolicyUnenforceable');
     if (code === 'compose_docker_tool_unavailable') return t('errors.machineComposeDockerToolUnavailable');

@@ -11376,6 +11376,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
           unavailable: 'Не удалось проверить',
           selectorFallback: 'Сессии',
           retryHint: 'Отправьте снова из поля ввода, чтобы повторить только недоставленные.',
+          retryOneHint: 'Отправьте снова из поля ввода.',
           unsureHint: 'Возможно, сообщение дошло. Проверьте эту сессию, прежде чем отправлять снова.',
           summaryAnswered: ({ count }: { count: number }) => `ответили: ${count}`,
           summaryPassed: ({ count }: { count: number }) => `пропустили: ${count}`,

@@ -9,7 +9,7 @@ import { SessionMessageReplyProgressV1Schema, deriveSessionMessageReplyReturnLoc
     type SessionMessageReplyMachineMutationV1, type SessionMessageReplyMachinePendingPageV1,
     type SessionMessageReplySourceTurnReleaseV1, type SessionMessageReplySourceTurnReleaseResultV1, type SessionMessageReplyAccountMutationV1,
     SessionMessageReplyPendingHintV1Schema, type SessionMessageDiscussionReplyReturnV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
-import { parseStoredSessionTurnTranscriptAnchors } from '@/app/session/turns/parseSessionTurnState';
+import { parseStoredSessionRuntimeIssue, parseStoredSessionTurnTranscriptAnchors } from '@/app/session/turns/parseSessionTurnState';
 import { resolveEffectiveSessionAccessForSessionsInTx, resolveSessionAccessForOperation, type EffectiveSessionAccess } from '@/app/session/access/sessionAccess';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { backgroundDeliveryAuthentication } from '@/app/session/access/sessionAccessAuthentication';
@@ -1282,7 +1282,7 @@ async function hasOnlyOriginalTurnInputInTx(tx: Tx, original: Original, turnId: 
 
 /** Runs inside the canonical turn transaction: exact inputs, exact final, no latest-text inference. */
 export async function projectSessionInputRepliesFromTurnInTx(tx: Tx, turn: Readonly<{
-    sessionId: string; turnId: string; status: string; transcriptAnchorsJson: string | null;
+    sessionId: string; turnId: string; status: string; transcriptAnchorsJson: string | null; lastRuntimeIssueJson: string | null;
 }>, lateAcceptedLocalId?: string): Promise<void> {
     const terminal = ['completed', 'failed', 'cancelled'].includes(turn.status);
     if (!terminal && lateAcceptedLocalId !== undefined) return;
@@ -1342,6 +1342,8 @@ export async function projectSessionInputRepliesFromTurnInTx(tx: Tx, turn: Reado
             }
         }
     }
+    // Why the turn failed, in the recovery facts custody may keep; the Agent's own words stay in its transcript.
+    const issue = turn.status === 'failed' ? parseStoredSessionRuntimeIssue(turn.lastRuntimeIssueJson) : null;
     for (const identity of inputKeys) {
         const original = originals.get(replyKey(identity));
         if (!original?.progress || original.progress.acceptedTurnId && original.progress.acceptedTurnId !== turn.turnId) continue;
@@ -1353,7 +1355,8 @@ export async function projectSessionInputRepliesFromTurnInTx(tx: Tx, turn: Reado
             && progress.outcome?.kind === 'cancelled' && !('result' in progress.outcome)
             && progress.disposition !== 'returned';
         if (terminal && (!progress.outcome || receivesCancelledPartial)) {
-            progress = { ...progress, outcome: turn.status === 'failed' ? { kind: 'failed' }
+            progress = { ...progress, outcome: turn.status === 'failed'
+                ? { kind: 'failed', ...(issue ? { runtimeIssueV1: projectSessionRuntimeIssueMetadataV1(issue) } : {}) }
                 : turn.status === 'cancelled' ? { kind: 'cancelled', ...(final ? { result: { sessionId: turn.sessionId, messageId: final.id } } : {}) }
                 : final ? { kind: 'answer', result: { sessionId: turn.sessionId, messageId: final.id } } : { kind: 'terminal_no_result' } };
         }

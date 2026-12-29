@@ -144,10 +144,23 @@ describe('Action failure presentation', () => {
             .toBe(t('session.startFailure.cause.admission_unavailable'));
     });
 
+    it('says that stopped work was stopped, without pointing to details the surface may not draw', () => {
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: 'cancelled', error: 'cancelled' }, 'Fallback'))
+            .toBe(t('voiceSurface.actionCanceled'));
+    });
+
     it('says to take over a conversation begun outside first, not that it is gone', () => {
         const said = resolveActionExecutionFailureMessage({ ok: false, errorCode: 'session_input_target_unavailable', error: 'x',
             failureCause: { phase: 'session.message.target_takeover', errorClass: 'Error', errorCode: 'takeover_required', httpStatus: null } }, 'fallback');
         expect(said).toMatch(/take it over first/i);
+    });
+
+    it.each(['action_outcome_unknown', 'database_transaction_timeout'])('says that nothing was sent when the read before the send ended in %s', errorCode => {
+        const said = (phase: string) => resolveActionExecutionFailureMessage({ ok: false, errorCode: 'session_input_target_unavailable', error: 'x',
+            failureCause: { phase, errorClass: 'Error', errorCode, httpStatus: null } }, 'Fallback');
+        expect(said('session.message.input_schema')).toBe(t('session.pendingMessages.admissionRejected.targetUnavailable'));
+        // The send itself is another matter: it may have arrived.
+        expect(said('session.message.send')).not.toBe(t('session.pendingMessages.admissionRejected.targetUnavailable'));
     });
 
     it('says an API token is gone when the Home no longer has the selected one', () => {

@@ -1769,8 +1769,12 @@ describe('original Session input reply custody', () => {
             expect(await applySessionTurnMutation({ actorUserId: account.id, authentication, mutation: { v: 1, sessionId: session.id,
                 turnId: localId, mutationId: randomUUID(), action, observedAt: ++observedAt,
                 ...(action === 'fail' ? { issue: { v: 1, scope: 'primary_session', status: 'failed', code: 'native_task_failed',
-                    source: 'agent_session_error', occurredAt: observedAt } } : {}) } })).toMatchObject({ ok: true });
-            expect((await db.sessionMessage.findUniqueOrThrow({ where: { id: input.id } })).replyProgress).toMatchObject({ acceptedTurnId: localId, outcome: { kind } });
+                    source: 'agent_session_error', occurredAt: observedAt, sanitizedPreview: 'Private native diagnostic' } } : {}) } })).toMatchObject({ ok: true });
+            const { replyProgress } = await db.sessionMessage.findUniqueOrThrow({ where: { id: input.id } });
+            expect(replyProgress).toMatchObject({ acceptedTurnId: localId, outcome: { kind } });
+            // The asker learns why the turn failed, without the asked Session's own words.
+            if (kind === 'failed') expect(replyProgress).toMatchObject({ outcome: { runtimeIssueV1: { code: 'native_task_failed' } } });
+            expect(JSON.stringify(replyProgress)).not.toContain('Private native diagnostic');
         }
     });
 

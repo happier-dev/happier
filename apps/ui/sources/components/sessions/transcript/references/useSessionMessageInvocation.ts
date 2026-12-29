@@ -10,6 +10,7 @@ import { readSessionMessageReplies, sessionMessageReplyKey } from '@/sync/api/se
 import { subscribeSessionMessageReplyInvalidation } from '@/sync/runtime/sessionMessageReplyInvalidation';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readSessionMessageInvocation, type SessionMessageInvocationEntry } from './readSessionMessageInvocation';
+import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 
@@ -133,6 +134,8 @@ export function projectSessionMessageInvocationRead(input: Readonly<{
         const status = outcome ? outcomeStatus(outcome.kind) : answer ? outcomeStatus(answer.outcome)
             : row.immediate.outcome ? outcomeStatus(row.immediate.outcome)
             : row.immediate.status === 'held' && !(reply?.status === 'available' && reply.progress.acceptedTurnId) ? 'held' : row.immediate.status === 'outcomeUnknown' ? 'unknown'
+            // A send cut off at the Home's database may have arrived, as the failure dialog says.
+            : readTransientAvailabilityFailure(row.immediate.code)?.effectMayHaveApplied ? 'unknown'
             : row.immediate.status === 'rejected' || row.immediate.status === 'failed' ? 'failed'
             : row.immediate.status === 'cancelled' ? 'cancelled' : 'queued';
         const resultRef: CoordinationMessageRefV1 | null = outcome

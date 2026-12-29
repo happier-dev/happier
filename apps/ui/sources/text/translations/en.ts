@@ -11581,6 +11581,7 @@ const enSession = {
     unavailable: 'Couldn’t check',
     selectorFallback: 'Sessions',
     retryHint: 'Send again from the composer to retry only the ones that didn’t go through.',
+    retryOneHint: 'Send it again from the composer.',
     unsureHint: 'It may have arrived. Check that session before you send again.',
     summaryAnswered: ({ count }: { count: number }) => `${count} answered`,
     summaryPassed: ({ count }: { count: number }) => `${count} passed`,

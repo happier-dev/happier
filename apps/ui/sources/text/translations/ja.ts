@@ -11139,6 +11139,7 @@ localTailscale: {
           unavailable: '確認できませんでした',
           selectorFallback: 'セッション',
           retryHint: '届かなかったものだけを再試行するには、入力欄からもう一度送信してください。',
+          retryOneHint: '入力欄からもう一度送信してください。',
           unsureHint: '届いている可能性があります。もう一度送る前に、そのセッションを確認してください。',
           summaryAnswered: ({ count }: { count: number }) => `回答${count}件`,
           summaryPassed: ({ count }: { count: number }) => `パス${count}件`,

@@ -9254,6 +9254,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               unavailable: '無法檢查',
               selectorFallback: '工作階段',
               retryHint: '從輸入框再次傳送，即可只重試未送達的。',
+              retryOneHint: '請從輸入框再次傳送。',
               unsureHint: '可能已送達。再次傳送前，請先查看該工作階段。',
               summaryAnswered: ({ count }: { count: number }) => `${count} 個已回答`,
               summaryPassed: ({ count }: { count: number }) => `${count} 個已略過`,

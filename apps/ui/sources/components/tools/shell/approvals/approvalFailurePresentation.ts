@@ -103,6 +103,8 @@ export function presentApprovalFailure(
     if (code === 'machine_manage_required') return { reason: t('toolView.actionOutcome.cause.machineManageRequired'), code };
     if (code === 'workflow_check_project_required') return { reason: t('workflows.triggers.checks.projectRequired'), code };
     if (code === 'preview_changed') return { reason: t('session.collaboration.discussion.secondOpinion.previewChanged'), code };
+    // An approval draws Technical details with the code, so its sentence may point there.
+    if (code === 'cancelled') return { reason: t('approvals.failureUnworded'), code };
     if (code === 'conflict') return { reason: t('approvals.conflictFailure'), code: null };
     if (code === 'review_comment_conflict') return { reason: t('approvals.conflictFailure'), code };
     if (code === 'database_edit_conflict') return { reason: t('approvals.databaseConflictFailure'), code };

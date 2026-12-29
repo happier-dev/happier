@@ -70,6 +70,17 @@ describe('source Session messaging invocation', () => {
             status: status === 'outcomeUnknown' ? 'unknown' : 'failed', resultRef: null }] });
         expect(homes.requestsFor('/v2/sessions/messages/replies/read-batch')).toHaveLength(0);
     });
+    it.each([['database_transaction_timeout', 'unknown'], ['session_input_target_unavailable', 'failed']] as const)(
+        'reads a send that ended in %s as %s', async (errorCode, status) => {
+        const serverId = await homes.addHome({ name: 'Cut off', serverUrl: 'https://invocation-cut-off.test', accountId: 'alice', currentAccount: true });
+        const message = createToolCallMessageFixture({ id: 'cut-off-call', tool: { ...createToolCallMessageFixture().tool,
+            name: 'mcp__happier__action_execute', input: { actionId: 'session.message.send', input: {
+                sessionId: 'receiver', message: 'Question', reply: 'return', localId: 'cut-off' } },
+            result: { ok: false, errorCode, error: errorCode } } });
+        const hook = await renderHook(useSessionMessageInvocation, { initialProps: { scope: { serverId, accountId: 'alice' },
+            sessionId: 'source', message, active: true } });
+        expect(hook.getCurrent()).toMatchObject({ status: 'ready', targets: [{ status }] });
+    });
     it('reuses the native tool anchor and inline result without fetching or inventing a receiver request id', async () => {
         const serverId = await homes.addHome({ name: 'Native', serverUrl: 'https://invocation-native.test', accountId: 'alice', currentAccount: true });
         const binding = getActionSpec('session.message.send').bindings?.mcpToolName;
