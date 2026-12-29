@@ -8,6 +8,7 @@ import R10_BROWSER from '../engines/diagram/browser.data.js';
 import * as accordion from '../scenes/browser/accordion.js';
 import * as desk from '../scenes/browser/desk.js';
 import * as fog from '../scenes/browser/fog.js';
+import * as frog from '../scenes/browser/frog.js';
 import * as movie from '../scenes/browser/movie.js';
 import * as pin from '../scenes/browser/pin.js';
 import * as robot from '../scenes/browser/robot.js';
@@ -314,6 +315,21 @@ export default {
 
     {
       type: 'custom',
+      id: 'your-chrome',
+      title: 'Seen it in your Chrome?<br>Got it.',
+      lede: 'Point at something in the browser you use all day, signed in as you are. One element, the whole tab or an error lands in your session.',
+      html: frog.html + facts([
+        ['It only moves when you do', 'Until you press, nothing on the page is touched. Password and one-time-code fields are blanked before anything leaves.'],
+        ['Straight to the right chat', 'Send it to the session you are in, to another one, or to a new Side Chat.'],
+        ['Errors with their reason', 'The request that failed comes along, with secrets removed.'],
+        ['Chrome and Firefox', 'Press the button in the toolbar, or use its shortcut. In Chrome, a session can also work in tabs you hand to it.'],
+      ]),
+      mount: frog.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
       id: 'devtools',
       title: 'It looks fine.<br>It has a broken bone.',
       lede: 'DevTools are built in: console, network, elements and more, for you and your agent. Find the failing request, and hand it over with one press.',
@@ -434,6 +450,7 @@ export default {
         { icon: 'pointer', href: '#take-control', title: 'Watch live, take control, and hand back', text: 'Watch the agent\'s cursor live, tap Take control to pause it for 2FA or a click, then Hand back.' },
         { icon: 'devices', href: '#take-control', title: 'Floating viewer on desktop and phone', text: 'Float the live browser over chat on desktop or dock it above the thumb bar on your phone.' },
         { icon: 'palette', href: '#mark-up', title: 'Attach page and markup', text: 'Pick the exact element, number the steps, draw, crop and blur, or use the browser extension to send a tab, selected element, or console error to a chosen Session or Side Chat on demand.' },
+        { icon: 'pointer', href: '#your-chrome', title: 'Send it from your own Chrome', text: 'One element, a whole tab or a console error, from the browser you are signed in to.' },
         { icon: 'browser', href: '#spotlights', title: 'Start a Session from a tab', text: 'Choose New group from this tab in the browser extension. Pick a Session in Happier, or send a first message from a new draft with the tab attached.' },
         { icon: 'search', href: '#devtools', title: 'DevTools built in', text: 'Console, network, elements, storage and performance, and send a summary straight to chat.' },
         { icon: 'pointer', href: '#take-control', title: 'Check a link before opening it', text: 'Hover over a link in managed Browser or the desktop App to see its destination in the status bar.' },

@@ -138,3 +138,13 @@
   .ed--software-factory .fy-r .wl-stop b { font-size: 12px; }
   .ed--software-factory .fy-p > canvas { height: 380px; }
 }
+/* The dog with the tennis balls (#assigned) */
+.ed--software-factory .fy-g { position: relative; }
+.ed--software-factory .fy-g > canvas { display: block; width: 100%; height: clamp(430px, 31vw, 520px); }
+.ed--software-factory .fy-g b { font-weight: 500; }
+.ed--software-factory .fy-g__k { display: flex; justify-content: center; gap: 4px; width: fit-content; margin: 28px auto 0; padding: 5px; border-radius: 16px; background: var(--fill); }
+.ed--software-factory .fy-g__k button { min-height: 42px; padding: 0 18px; border-radius: 12px; font-size: 15.5px; font-weight: 500; color: var(--fg-2); transition: color .2s, background .2s; }
+.ed--software-factory .fy-g__k button:hover { color: var(--fg); }
+.ed--software-factory .fy-g__k button[aria-pressed="true"] { color: var(--fg); background: var(--fill-2); }
+.ed--software-factory .fy-g__n { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+@media (max-width: 819px) { .ed--software-factory .fy-g > canvas { height: 400px; } }

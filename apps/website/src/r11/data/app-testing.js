@@ -1,13 +1,15 @@
 // App testing (/features/app-testing): an agent uses your app the way a person does while you watch or take over; what it did
 // becomes a test that runs again without AI, on a pull request, in CI or on a schedule. Every picture is a frame of the one
 // approved design (.happier/design-lab/qa-1216), with its example app Ledger and the change "Add saved filters".
-// Five live scenes (../scenes/app-testing) open its chapters: the royal food taster, a crime scene with DO NOT MERGE tape, the chair testing
-// machine, a drawing slate you shake clean, and one door with a new sign. What they say comes from the same example.
+// #simulators: the devices.simulator.* Actions and the App's own device tools (simulatorDeviceToolsTranslations.ts); a push is iPhone only.
+// Six live scenes (../scenes/app-testing) open its chapters: the royal food taster, a crime scene with DO NOT MERGE tape, the chair testing
+// machine, a drawing slate you shake clean, one door with a new sign, and a photo studio with painted backdrops. What they say comes from the same example.
 import { facts } from '../scenes/markup.js';
 import * as chairs from '../scenes/app-testing/chairs.js';
 import * as crime from '../scenes/app-testing/crime.js';
 import * as door from '../scenes/app-testing/door.js';
 import * as slate from '../scenes/app-testing/slate.js';
+import * as studio from '../scenes/app-testing/studio.js';
 import * as taster from '../scenes/app-testing/taster.js';
 
 const S = [2880, 1880];
@@ -207,6 +209,19 @@ export default {
     },
 
     {
+      type: 'custom',
+      id: 'simulators',
+      title: 'Tokyo, at night,<br>without leaving the room.',
+      lede: 'Start an iPhone simulator or an Android emulator on your computer and use it from wherever you are. Send it to another city, make it dark, make the text huge.',
+      ...scene(studio, [
+        ['In your hand, or on your desk', 'See its screen on your phone, your laptop or in a browser. Tap, type, pinch, and turn it on its side.'],
+        ['What a phone runs into', 'Location, dark mode, text size, and what the app may use: camera, photos, microphone, contacts. Open a deep link, or send a push to the iPhone.'],
+        ['Your agent has the same hands', 'It reads the screen like a screen reader does, taps, types and takes pictures. Only one of you drives at a time.'],
+        ['What it needs', 'A Mac for iPhone simulators. Android emulators run on macOS, Windows and Linux.'],
+      ]),
+    },
+
+    {
       type: 'spotlights',
       id: 'at-a-glance',
       label: 'All tests and automation',
@@ -259,7 +274,8 @@ export default {
         ['Does a saved test use AI every time it runs?', 'No. Saved steps replay without a model, so a suite is quick and uses no tokens. If one step needs judgement, such as “does this layout look right?”, you can leave that step to an agent.'],
         ['Where are my tests stored?', 'You choose: in your repository, as files in <code>.happier/workflows</code> that go through review like the rest of your code, or only in Happier. Saving writes the file; you decide when to commit it.'],
         ['Can I keep my Playwright tests?', 'Yes. Add your Playwright command to a suite and it runs with the rest. Its own report opens from the result.'],
-        ['Which apps can it test?', 'Web apps at any browser size, iOS apps in the simulator on a Mac, and apps on a computer an agent can control. Saved tests replay in browsers and the iPhone simulator.'],
+        ['Which apps can it test?', 'Web apps at any browser size, iOS apps in the simulator on a Mac, Android apps in the emulator, and apps on a computer an agent can control. Saved tests replay in browsers and the iPhone simulator.'],
+        ['Do I need a real phone to test my app?', 'Not for most of it. A simulator or emulator on your computer has the location, the dark mode, the text size and the permissions you give it, and you reach it from any of your devices. Android emulators type plain letters, numbers and common symbols, so check accents and emoji on a real one.'],
         ['Will it touch my production data?', 'A run starts from the data you chose: your own reset script, a fresh local database or a separate branch. Copying production data is a separate choice with a privacy warning.'],
         ['Can a test fix itself while it runs?', 'No. A run that can’t find a button stops and says so. Happier then suggests a repair, you accept it, and the test has to pass again on its own.'],
       ],

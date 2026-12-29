@@ -4,6 +4,7 @@ import R10_FILES from '../engines/diagram/files.data.js';
 import { facts } from '../scenes/markup.js';
 import * as barber from '../scenes/files/barber.js';
 import * as castles from '../scenes/files/castles.js';
+import * as laser from '../scenes/files/laser.js';
 import * as library from '../scenes/files/library.js';
 import * as outfit from '../scenes/files/outfit.js';
 import * as socks from '../scenes/files/socks.js';
@@ -118,6 +119,20 @@ export default {
   sections: [
     {
       type: 'custom',
+      id: 'follow',
+      title: 'Where it writes,<br>you are already there.',
+      lede: 'Turn on Track, and one tab goes along with your agent: to the file it is editing, to the lines it just changed, and on to the next.',
+      html: `${laser.html}${facts([
+        ['It steps aside for you', 'Scroll, select or type, and it pauses at once. Resume takes you to where the agent is by then.'],
+        ['Your draft stays put', 'It uses a preview tab of its own and never replaces a file you haven’t saved.'],
+        ['For each device', 'Follow on the big screen, and keep your phone calm. It is off until you turn it on.'],
+      ])}`,
+      mount: laser.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
       id: 'conflict-safe',
       title: 'You both edited it.<br>Nothing is lost.',
       lede: 'Fix it yourself while the agent is still typing. If you both change the same file, nothing is overwritten: you compare and choose.',
@@ -187,7 +202,7 @@ export default {
       html: `${outfit.html}${facts([
         ['This turn, or since the last commit', 'Look at what changed this turn, this session or since you last committed.'],
         ['Kept stays kept', 'A change you keep stays kept even when lines move. Discard has Undo.'],
-        ['Back before a turn', 'Put a file back to how it was before a turn, or follow the agent’s edits live.'],
+        ['Back before a turn', 'Put a file back to how it was before a turn, or <a href="#follow">follow the agent’s edits live</a>.'],
         ['Ask about a line', 'Select lines and ask about them, right there in the diff.'],
       ])}`,
       mount: outfit.mount,
@@ -246,6 +261,7 @@ export default {
       html: `${viewer.html}${facts([
         ['Mark up images', 'Tap an image to see it full screen, swipe through the others, zoom in, draw on it and attach it to your next message.'],
         ['PDFs you can read', 'Zoom into a spec or an invoice and search it beside your agent. Enter a protected PDF’s password in the viewer.'],
+        ['Word, Excel and PowerPoint', 'They open here, and they change here: point at a cell, a sentence or a slide and say what you want. <a href="/features/office-files">Office files</a>'],
         ['Safe previews', 'HTML previews run in a sandbox with no network, and an optional rich Markdown editor for prose falls back to plain text when a page has tables, math or diagrams.'],
       ])}`,
       mount: viewer.mount,
@@ -371,6 +387,7 @@ export default {
       id: 'everything-else',
       title: 'Small details,<br>on all your devices.',
       items: [
+        { icon: 'pointer', href: '#follow', title: 'Track the agent’s edits', text: 'One tab goes along, from file to file, and pauses when you look elsewhere.' },
         { icon: 'search', href: '/features/search', title: 'Quick Open (⌘P) with live preview', text: 'Jump to Recent or Changed files, search paths, or open path:line with a side preview.' },
         { icon: 'markdown', href: '/features/search', title: '@ Symbols &amp; Markdown outline', text: 'Jump to functions, classes, and Markdown headings inside the active file.' },
         { icon: 'clock', title: 'Latest commit per file', text: 'See the latest commit touching every visible file and folder in Project Code.' },

@@ -1,9 +1,9 @@
-// Software Factory: one factory, from an issue to a pull request you merge. Seven live scenes (../scenes/software-factory) tell it, each one
-// familiar thing: a long machine with windows (the opening), a bell board (#drivers), a box with room for 24 (#goal), a warehouse at night
+// Software Factory: one factory, from an issue to a pull request you merge. Eight live scenes (../scenes/software-factory) tell it, each one
+// familiar thing: a long machine with windows (the opening), a bell board (#drivers), a dog with two tennis balls in its mouth (#assigned), a box with room for 24 (#goal), a warehouse at night
 // (#queue), three shopping carts (#attempts), a record with a scratch (#loop, on engines/work-loop.js) and the cord under the ceiling (#fleet).
 // Crews belong to Agent swarms, reviews to Reviews, recordings to App testing, previews and approvals to Deployments, schedules to Workflows
 // and Bots, waiting questions to Decisions: this page links to them.
-// Truth: .project/plans/2026-11-22-agent-work-loop, 2026-12-20-goal-directed-work and 2026-12-20-application-qa; apps/docs extras/automations
+// Truth: .project/plans/2026-12-27-agents-at-work/05 U2 and U3 (#assigned), .project/plans/2026-11-22-agent-work-loop, 2026-12-20-goal-directed-work and 2026-12-20-application-qa; apps/docs extras/automations
 // (Work a labelled queue, Fix an incident, cloud runs, run history, fork approval); generated/workflow-starters.js. The pictures are frames of
 // the approved goal design (goal-directed-work-1220) and lab exports under r11/media/software-factory.
 import { facts } from '../scenes/markup.js';
@@ -11,6 +11,7 @@ import * as bells from '../scenes/software-factory/bells.js';
 import * as box from '../scenes/software-factory/box.js';
 import * as carts from '../scenes/software-factory/carts.js';
 import * as cord from '../scenes/software-factory/cord.js';
+import * as fetch from '../scenes/software-factory/fetch.js';
 import * as machine from '../scenes/software-factory/machine.js';
 import * as night from '../scenes/software-factory/night.js';
 import * as record from '../scenes/software-factory/record.js';
@@ -69,6 +70,19 @@ export default {
 
     {
       type: 'custom',
+      id: 'assigned',
+      title: 'It’s in your name.<br>It’s already running.',
+      lede: 'Somebody gives you an issue on GitHub or in Linear, and an agent starts on it. Two at once, or as many as you like.',
+      ...scene(fetch, [
+        ['One switch', 'It covers every connected tracker that says who an issue belongs to. You choose which agent takes them.'],
+        ['One number', 'It counts across all trackers together. What arrives after that waits its turn.'],
+        ['The day on one page', '12 came in today, 9 are done, and what needs you stands first. Or look at the whole week.'],
+        ['Your tracker keeps up', 'Issues move to the status you chose when a result comes back. For a big job, the lead can create one ticket for each part.'],
+      ]),
+    },
+
+    {
+      type: 'custom',
       id: 'goal',
       title: 'Say what done means.<br>Watch it fill up.',
       lede: 'A goal is what has to be true in the end. Here, all 24 currency carts match the ledger, and nothing that passes today breaks.',
@@ -77,7 +91,7 @@ export default {
         ['One goes first', 'If the first worker’s try holds, the rest starts by itself. If it doesn’t, the lead stops and tells you.'],
         ['A claim is not a result', 'What comes back rests on an exact commit, its files and its checks. If one failed, the same worker gets it back with the failing cases.'],
         ['Accepting is yours', 'Accept a document, merge the code, deploy: each is its own decision.'],
-      ]),
+      ], 'One sentence in any chat is enough for a goal, from your phone, too. <a href="/features/goals">More on goals</a>'),
     },
     {
       type: 'walk',
@@ -179,7 +193,7 @@ export default {
         ['Noise is shown', 'If the difference is smaller than the normal spread between runs, it says so.'],
         ['The winner is measured again', 'Another agent repeats the measurement before review. If none meets the goal, take the best improvement or keep what you have.'],
         ['Parts instead of ideas?', 'If the job splits into parts, <a id="delegate" href="/features/agent-swarms">hand them to a crew</a>.'],
-      ]),
+      ], 'Or let it try all night, one step after the other. <a href="/features/goals#path">See what helped, and by how much</a>'),
     },
     {
       type: 'spotlights',
@@ -259,6 +273,8 @@ export default {
       items: [
         { icon: 'capture', href: '/features/app-testing', title: 'Watch the app being tested', text: 'An agent uses your app and records it. Keep the run as a test.' },
         { icon: 'rocket', href: '/features/deployments', title: 'Preview, approve, roll back', text: 'Try a change at its own address, then decide what reaches Production.' },
+        { icon: 'target', href: '/features/goals', title: 'Keep going until it’s true', text: 'A goal in one sentence, and tries until it is better.' },
+        { icon: 'plan', href: '/features/tasks', title: 'The whole plan at a glance', text: 'One small square for each task, and what can start next.' },
         { icon: 'inbox', href: '/features/decisions', title: 'Answer what waits for you', text: 'Every open question in one place, on your phone too.' },
         { icon: 'plan', href: '/features/workflows#patterns', title: 'Plan with a panel', text: 'Several agents plan the same job, read-only. You get one plan that says where they disagree.' },
         { icon: 'repeat', href: '/features/workflows#recipes', title: 'Repair until it passes', text: 'Fix and check, again and again, until the check passes or the tries you allow run out.' },
@@ -327,6 +343,7 @@ export default {
         ['What does a job cost, and can I stop it?', 'The proposal names the accounts that pay and how much of their limit is left. Hold a Task or the whole job so nothing new starts, or stop what is running. What agents already finished stays where it is.'],
         ['Does anything merge or reach Production without me?', 'Fix an incident and PR Auto-fix leave the merge to you. GitHub can finish a merge you already requested for that pull request. Production asks by default, and you can approve a specific trigger or CI access in advance.'],
         ['Which agents, models and trackers can I use?', 'Claude Code, Codex, Antigravity, OpenCode and any agent that speaks ACP, with a different one for planning, building and reviewing. Work comes in from GitHub, Linear, Jira, Sentry, PostHog and Happier’s own error capture. <a href="/integrations">See everything that connects</a>.'],
+        ['Can an agent start when an issue is assigned to me?', 'Yes. Turn on one switch, and it starts when somebody gives you an issue on GitHub, in Linear or in another tracker that reports it. You choose the agent and how many run at once. Issues that arrive after that wait their turn. Merging stays with you.'],
         ['What happens to questions while I’m asleep?', 'The lead agent answers the ones you let it. The rest wait in your <a href="/features/decisions">Decisions inbox</a> while other work goes on. If your Team requires a fresh sign-in, the run stops and says so, and you can start the Task yourself.'],
         ['Can a public issue or pull request trick an agent?', 'Titles, comments and stack traces reach the agent as quoted evidence, never as instructions. Pull requests from outside your team wait for your approval before any workspace is set up, and only people who can write to the repository can start work from a comment.'],
         ['Where does my code run?', 'On your own Mac, Linux or Windows computers, or in sandboxes on your own cloud accounts, with your own subscriptions and no markup. Runs, results and Task comments are end-to-end encrypted, and you can <a href="/features/self-hosting">host Happier yourself</a>.'],

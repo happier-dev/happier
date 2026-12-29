@@ -10,12 +10,12 @@ it('has every chapter a jump link or a saved link points to', () => {
     page();
     const jumps = [...document.querySelectorAll<HTMLAnchorElement>('a[href^="#"]')].map((a) => a.getAttribute('href')!.slice(1));
     expect(jumps.length).toBeGreaterThan(10);
-    for (const id of [...jumps, 'sources-wall', 'gets', 'handoff', 'explain-evidence', 'custom-actions', 'bulk', 'merge-readiness', 'pr-watch', 'error-to-fix', 'tasks', 'source-writes', 'security-findings', 'more', 'under-hood', 'faq']) expect(document.getElementById(id), id).not.toBeNull();
+    for (const id of [...jumps, 'sources-wall', 'gets', 'handoff', 'explain-evidence', 'custom-actions', 'bulk', 'merge-readiness', 'pr-watch', 'error-to-fix', 'tasks', 'organise', 'shipped', 'source-writes', 'security-findings', 'more', 'under-hood', 'faq']) expect(document.getElementById(id), id).not.toBeNull();
 });
 
 it('reads completely before a script runs', () => {
     page();
-    for (const text of ['Review requested', 'Investigate sends right away', 'Who it happened to stays with you.', 'Fix with a test first', '11 started, 1 is unclear.', 'Here it is: restoreCart', 'Push 1 commit and reply?', 'Blocked: 1 required check failed', 'Nothing is written until you press OK.']) expect(document.body.textContent).toContain(text);
+    for (const text of ['Review requested', 'Investigate sends right away', 'Who it happened to stays with you.', 'Fix with a test first', '11 started, 1 is unclear.', 'Here it is: restoreCart', 'Push 1 commit and reply?', 'Blocked: 1 required check failed', 'Nothing is written until you press OK.', '12 issues, 3 agents, 1 answer.', 'Woof. All day. Woof.', 'Issue closed', '212 of 214 work']) expect(document.body.textContent).toContain(text);
     expect(document.querySelectorAll('h1')).toHaveLength(1);
 });
 

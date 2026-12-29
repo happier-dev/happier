@@ -55,3 +55,13 @@
   .ed--app-testing .at-m > canvas { height: 400px; } .ed--app-testing .at-m ol { top: 400px; } .ed--app-testing .at-m li { top: -48px; width: 74px; margin-left: -37px; font-size: 11px; } .ed--app-testing .at-m .at-m__n { top: 96px; right: auto; left: 16px; }
   .ed--app-testing .at-s > canvas { height: 430px; } .ed--app-testing .at-d > canvas { height: 360px; }
 }
+/* The photo studio (#simulators) */
+.ed--app-testing #simulators { --say: rgba(255, 255, 255, .86); --loud: #fff; overflow: clip; margin-top: clamp(96px, 9vw, 144px); padding-block: clamp(72px, 7vw, 112px); background: #1a4c56; }
+:root[data-theme="dark"] .ed--app-testing #simulators { background: #0f2b32; }
+.ed--app-testing #simulators h2, .ed--app-testing #simulators .sc-facts b { color: var(--loud); }
+.ed--app-testing #simulators :is(.ed-lede, .sc-facts) { color: var(--say); }
+.ed--app-testing #simulators .sc-facts { border-color: rgba(255, 255, 255, .24); }
+.ed--app-testing .at-p { position: relative; display: grid; justify-items: center; }
+.ed--app-testing .at-p > canvas { display: block; width: 100%; height: clamp(500px, 37vw, 570px); }
+.ed--app-testing .at-p b { font-weight: 500; } .ed--app-testing .at-p p { margin: 0; }
+@media (max-width: 819px) { .ed--app-testing .at-p > canvas { height: 420px; } .ed--app-testing .at-p .at-keys button { padding: 0 11px; font-size: 14px; } }

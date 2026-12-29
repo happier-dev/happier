@@ -358,3 +358,19 @@
   .ed--issues .jg__t { left: auto; right: calc(-50vw + var(--gutter)); width: 268px; } .ed--issues .jg__t pre { font-size: 11.5px; } .ed--issues .jg__pr i:not(.mk) { display: none; } .ed--issues .jg__t small { display: none; }
   .ed--issues .bk__x { left: -250px; bottom: 196px; }
 }
+/* The siesta (#organise) */
+.ed--issues .si { position: relative; }
+.ed--issues .si > canvas { width: 100%; height: clamp(560px, 41vw, 660px); }
+.ed--issues :is(.si__l, .hs__l) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.ed--issues .si__b { position: absolute; z-index: 2; left: 0; top: 0; padding: 9px 15px !important; border-radius: 14px; font-size: 17px; font-weight: 600; white-space: nowrap; color: #2a1d24; background: #fffaf0; opacity: 0; transition: opacity .2s; pointer-events: none; }
+.ed--issues :is(.si, .hs) .is-keys { margin-top: 30px; }
+/* Hopscotch (#shipped) */
+.ed--issues .hs { position: relative; }
+.ed--issues .hs > canvas { width: 100%; height: clamp(440px, 32vw, 520px); }
+.ed--issues .hs__m { position: absolute; z-index: 2; min-height: 46px; padding: 0 24px; border-radius: 14px; font-size: 17px; font-weight: 600; color: #241a04; background: #ffdd78; box-shadow: 0 10px 26px -10px rgba(0, 0, 0, .6); transform: translate(-50%, -50%) scale(.8); opacity: 0; visibility: hidden; transition: opacity .2s, transform .3s var(--ease-out), visibility .2s; }
+.ed--issues .hs__m[data-on] { opacity: 1; visibility: visible; transform: translate(-50%, -50%); }
+@media (max-width: 819px) {
+  .ed--issues .si > canvas { height: 640px; }
+  .ed--issues .hs > canvas { height: 380px; }
+  .ed--issues .si__b { font-size: 14px; }
+}

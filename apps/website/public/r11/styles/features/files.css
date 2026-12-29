@@ -112,3 +112,7 @@
 
 /* Close eyebrow above the planet close heading. */
 .ed--files .ed-close__in .ed-eyebrow { margin-bottom: 10px; }
+/* ── The cat and the red dot (#follow) ── */
+.ed--files .lz > canvas { height: clamp(460px, 33.5vw, 560px); cursor: pointer; }
+.ed--files .lz .fl-go { color: var(--on-btn); background: var(--btn); }
+@media (max-width: 819px) { .ed--files .lz > canvas { height: 430px; } }

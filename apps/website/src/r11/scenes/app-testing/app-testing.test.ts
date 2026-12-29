@@ -8,12 +8,12 @@ afterEach(() => { document.body.innerHTML = ''; });
 
 it('keeps every place other pages and saved links point to', () => {
     open();
-    for (const id of ['how-it-works', 'spotlights', 'before-after', 'starting-state', 'repair', 'where', 'at-a-glance', 'overview', 'automation', 'more', 'faq']) expect(document.querySelectorAll(`#${id}`), id).toHaveLength(1);
+    for (const id of ['how-it-works', 'spotlights', 'before-after', 'starting-state', 'repair', 'where', 'simulators', 'at-a-glance', 'overview', 'automation', 'more', 'faq']) expect(document.querySelectorAll(`#${id}`), id).toHaveLength(1);
 });
 
 it('reads completely before a script runs', () => {
     const said = open();
-    for (const text of ['84 rows', 'Expected: still 42 rows', 'without a model', 'its own branch', 'caught in a local inbox', 'only a new run can turn the test green', 'Playwright', '.happier/workflows']) expect(said).toContain(text);
+    for (const text of ['84 rows', 'Expected: still 42 rows', 'without a model', 'its own branch', 'caught in a local inbox', 'only a new run can turn the test green', 'Playwright', '.happier/workflows', 'as far as the phones know', 'send a push to the iPhone']) expect(said).toContain(text);
     expect(document.querySelectorAll('h1')).toHaveLength(1);
 });
 

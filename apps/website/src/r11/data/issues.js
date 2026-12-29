@@ -6,6 +6,7 @@
 // may be attached from definition.ts (insert confirmation); watch modes from triage prWatch strings and docs code/pull-requests (Account default
 // Notify, three fixing rounds, no force-push or merge); a local run is `act` on your Machine and never clears CI; Sentry confirmations from
 // packages/plugins/sentry/src/accountActions.ts; CLI ids from the bundled Action help.
+// #organise and #shipped: .project/plans/2026-12-27-agents-at-work/05 (U1, U2) with design/many-agents.md and design/issue-to-shipped.md.
 // Captures: r11/media/issues, 2x exports (2880x1800 desk, 780x1688 phone) of LAB:prs-and-issues c7-merged, c8-alert and t1-tasks.
 import { CODE_HOSTS, ERROR_SOURCES, TRACKERS, wallOf } from '../engines/works-with.js';
 import { facts } from '../scenes/markup.js';
@@ -14,9 +15,11 @@ import * as coffee from '../scenes/issues/coffee.js';
 import * as dandelion from '../scenes/issues/dandelion.js';
 import * as flock from '../scenes/issues/flock.js';
 import * as giraffe from '../scenes/issues/giraffe.js';
+import * as hopscotch from '../scenes/issues/hopscotch.js';
 import * as jigsaw from '../scenes/issues/jigsaw.js';
 import * as remote from '../scenes/issues/remote.js';
 import * as sieve from '../scenes/issues/sieve.js';
+import * as siesta from '../scenes/issues/siesta.js';
 import * as tubes from '../scenes/issues/tubes.js';
 
 const DESK = [2880, 1800];
@@ -39,6 +42,8 @@ const EXTRAS = [
   more('/features/files', 'GitHub PR files and Viewed marks', 'Review long PRs in Happier.', 'file'),
   more('#sources-wall', 'Write your own source', 'A plugin adds any tracker.', 'cube'),
   more('/features/teams', 'Shared Happier tasks', 'Share a task to view or edit, end-to-end encrypted.', 'team'),
+  more('/features/ci-releases', 'Runs, logs and releases', 'Read a failed job, run it again and publish the release.', 'pulse'),
+  more('/features/tasks', 'Plans with many tasks', 'See what can start, what waits and who has it.', 'plan'),
   more('#pr-watch', 'CI, releases and PR watch', 'See why Merge is blocked and let the session that opened a PR see it through CI.', 'clock'),
 ];
 
@@ -130,7 +135,7 @@ export default {
         ['It sits next to Ask and Fix', 'On every entry you offer it on: pull requests, issues, error groups, deploys or Workflow Runs. Pressing it opens a session with the entry attached.'],
         ['Yours to set', 'A prompt from your Prompt Library, a preset with its agent, what it needs to run, and whether it waits in the composer or sends straight away. <a href="/features/actions#your-actions">Make one, step by step</a>'],
         ['One after the other', 'Select several and run it as a session each, or one session for all. With <a href="/features/reviews#cards-p-habits">Review after each turn</a> on, every turn is reviewed before fixes come back to you.'],
-        ['Or without a press', 'Label GitHub issues <code>agent-ok</code>, and your <a href="/features/software-factory">software factory</a> Workflow takes each one to a pull request.'],
+        ['Or without a press', 'Label GitHub issues <code>agent-ok</code>, and your <a href="/features/software-factory">software factory</a> Workflow takes each one to a pull request. Or let work <a href="/features/software-factory#assigned">start when an issue is given to you</a>.'],
       ]),
       mount: coffee.mount,
       bleed: true,
@@ -147,6 +152,21 @@ export default {
         ['Only what fits', 'An entry your Action isn’t offered on stays where it is, with the reason beside it.'],
       ]),
       mount: dandelion.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'organise',
+      title: 'Twelve issues.<br>Three real problems.',
+      lede: 'Select them and let one agent organise the work. What is about the same thing goes together, and a question just gets its answer.',
+      html: siesta.html + facts([
+        ['No list to write', 'What you selected are the pieces, from the first moment. Nobody types a plan, and no extra Task is made for it.'],
+        ['You see the split first', 'How many agents, how many at once, on which computers, and whether each fix gets a pull request of its own. Change any of it, also while they work.'],
+        ['Fewer agents than issues', 'Say 214 open issues turn out to be 61 problems: 23 need an answer, 38 a fix. Then 38 agents are plenty, twelve at a time. <a href="/features/agent-swarms#room">As many as your computers carry</a>'],
+        ['Findings, too', 'What a <a href="/features/reviews">review</a> found can be organised the same way.'],
+      ]),
+      mount: siesta.mount,
       bleed: true,
     },
 
@@ -190,6 +210,21 @@ export default {
         ['A hint, not proof', 'It isn’t GitHub’s runner, so a local pass never clears CI. Merge waits for GitHub.'],
       ]),
       mount: jigsaw.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'shipped',
+      title: 'Is it live?<br>One line knows.',
+      lede: 'Reviewed, merged, deployed, issue closed. Each step appears once it has really happened, and merging is your yes.',
+      html: hopscotch.html + facts([
+        ['What was tried stands beside it', 'Before and now, and the cases somebody really ran: 212 of 214 work, and the two that don’t come first.'],
+        ['No empty steps', 'If no deployment is known, none is shown. A library simply has a shorter line.'],
+        ['Merged on GitHub?', 'It counts here, too. And if your tracker closes the issue by itself, you aren’t asked again.'],
+        ['The way there', 'Follow the checks, read a red log and publish the release. <a href="/features/ci-releases">CI and releases</a>'],
+      ]),
+      mount: hopscotch.mount,
       bleed: true,
     },
 
@@ -288,6 +323,7 @@ export default {
         // Hand off
         { icon: 'agent', href: '#handoff', title: 'One press to the right agent', text: 'Ask, Fix, Investigate, Review or Explain, with the evidence attached.' },
         { icon: 'subagents', href: '#bulk', title: 'Many entries at once', text: 'One session for all, a session each, or one draft with all of them.' },
+        { icon: 'layers', href: '#organise', title: 'Many issues, one organised job', text: 'Issues about the same thing go to one agent, and questions get an answer.' },
         { icon: 'plan', href: '#handoff', title: 'Orchestrate a big issue', text: 'An Orchestrator plans it and splits it across agents.' },
         { icon: 'target', href: '#explain-evidence', title: 'Choose the evidence', text: 'Add the occurrence you pick; personal data never reaches the agent.' },
         { icon: 'workflow', href: '#custom-actions', title: 'Your own Actions', text: 'Saved prompts on your agent and profile, run on many entries at once.' },
@@ -299,6 +335,7 @@ export default {
         { icon: 'check', href: '#tasks', title: 'Tickets without the tracker', text: 'Create, edit, move and comment on Linear, Jira and GitHub issues.' },
         { icon: 'pointer', href: '#source-writes', title: 'Resolve at the source', text: 'Resolve, archive, suppress or assign, each write confirmed.' },
         { icon: 'branch', href: '#error-to-fix', title: 'Fix PR linked to the alert', text: 'The fix and its checks stay on the error that started it.' },
+        { icon: 'rocket', href: '#shipped', title: 'From issue to shipped', text: 'Reviewed, merged, deployed, closed: one line that never guesses.' },
         // Automate and trust
         { icon: 'terminal', href: '#under-hood', title: 'Every operation is an Action', text: 'Agents, MCP and the CLI use the same operations you do.' },
         { icon: 'key', href: '#under-hood', title: 'Read live, sync encrypted', text: 'Provider data stays at its source; your setup syncs end-to-end encrypted.' },
@@ -410,6 +447,7 @@ app ──OTLP──▶ Happier collector
         ['Can errors be investigated automatically?', 'Yes, when you opt in. Watched Sentry and PostHog alerts check every 5 minutes by default and reuse one Inbox item per source and issue. They wait in your Inbox unless you configure an Action that starts a session on your chosen Machine and agent.'],
         ['Does Happier copy my GitHub, Linear, Jira or Sentry data?', 'No. Entries are read live from their source through your own machine running the Happier daemon. Only configured sources, pins, saved Views, Session links and Actions sync, end-to-end encrypted. Native exceptions and Happier tasks are stored in your Account, end-to-end encrypted.'],
         ['Can I act on many entries at once?', 'Yes. Select several entries and pick an Action, then choose <strong>One session for all</strong>, <strong>A session each</strong>, or <strong>Attach to New Session</strong> to put them all in one draft. Progress shows as each one starts, you can stop it, and any start Happier could not confirm offers Try again.'],
+        ['Can one agent sort many issues and hand them out?', 'Yes. Select them and let an agent organise it. It reads them, puts those about the same thing together, answers what only needs an answer and gives each fix to one agent, usually with a pull request of its own. You see the split and the number of agents first, and you can change both while they work.'],
         ['Can I create and update Linear, Jira or GitHub issues from Happier?', 'Yes. Tasks lists Linear, Jira, GitHub issues and Happier tasks beside your pull requests. Create a task where it belongs, edit, transition and comment from its detail, or make one from an error, linked to its origin. Every write confirms first.'],
         ['Can I delete a GitHub comment from Happier?', 'Yes. You can delete your own issue and pull request comments, including line-review replies. Happier asks you to confirm before deleting.'],
         ['Does Happier handle GitHub security alerts?', 'Yes, when you turn them on. Dependabot and code-scanning alerts show GitHub’s own open, fixed and dismissed state with their history. Dismiss with a reason or reopen, open the existing Dependabot PR, or hand the alert to your agent to fix. Dismissing hides a finding; it doesn’t fix it.'],

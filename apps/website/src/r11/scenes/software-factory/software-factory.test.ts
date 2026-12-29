@@ -8,12 +8,12 @@ afterEach(() => { document.body.innerHTML = ''; });
 
 it('keeps every place other pages and saved links point to', () => {
     open();
-    for (const id of ['drivers', 'goal', 'night', 'queue', 'attempts', 'delegate', 'verify', 'pr-arrival', 'loop', 'fleet', 'more', 'faq']) expect(document.querySelectorAll(`#${id}`), id).toHaveLength(1);
+    for (const id of ['drivers', 'assigned', 'goal', 'night', 'queue', 'attempts', 'delegate', 'verify', 'pr-arrival', 'loop', 'fleet', 'more', 'faq']) expect(document.querySelectorAll(`#${id}`), id).toHaveLength(1);
 });
 
 it('reads completely before a script runs', () => {
     const said = open();
-    for (const text of ['agent-ok', 'Work a labelled queue claims each one in order', 'stops at PR opened', '22 of 24 match', 'Never two agents on one Task', 'Batch price lookups', 'logged as skipped, never replayed', 'pr-2493.preview.acme.dev', 'Merge pull request']) expect(said).toContain(text);
+    for (const text of ['agent-ok', 'Work a labelled queue claims each one in order', 'stops at PR opened', '22 of 24 match', 'Never two agents on one Task', 'Batch price lookups', 'logged as skipped, never replayed', 'pr-2493.preview.acme.dev', 'Merge pull request', '12 came in today, 9 are done', 'The third waits until there is room']) expect(said).toContain(text);
     expect(document.querySelectorAll('h1')).toHaveLength(1);
 });
 
