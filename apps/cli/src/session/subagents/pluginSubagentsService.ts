@@ -350,7 +350,6 @@ export function createPluginSubagentsService(params: Readonly<{
       assertCurrent();
       const parentSessionId = assertParent(query.parentSessionId);
       if (query.signal?.aborted) fail('plugin_operation_aborted');
-      await reconcile(query.signal);
       const limit = boundedLimit(query.limit, 50);
       const groupId = query.groupId === undefined
         ? undefined
@@ -363,6 +362,7 @@ export function createPluginSubagentsService(params: Readonly<{
         snapshots.delete(query.cursor);
         if (snapshot.queryKey !== queryKey) fail('plugin_subagent_cursor_invalid');
       } else {
+        await reconcile(query.signal);
         const refs = await params.store.listCustody({ parentSessionId, ...(groupId ? { groupId } : {}) });
         if (query.signal?.aborted) fail('plugin_operation_aborted');
         assertCurrent();
