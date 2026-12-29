@@ -2,7 +2,7 @@ import { HomeCarrierPolicyError } from '@happier-dev/cli-common/homeEnrollment';
 import { ACCOUNT_DIRECTORY_ERROR_CODES_V1, AccountDirectoryErrorCodeV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { isHomeIdentityMismatch } from '@/auth/flows/authenticationFailure';
 import { resolveHomeDisplayAddressForUrl } from '@/components/settings/server/homeDisplayName';
-import { AccountDirectoryRequestError } from '@/sync/api/accountDirectory/accountDirectoryClient';
+import { AccountDirectoryRequestError, AccountDirectoryResponseError } from '@/sync/api/accountDirectory/accountDirectoryClient';
 import { readHomeTransportFailure } from '@/sync/http/client';
 import { NonRetryableServerResponseError, RetryableServerResponseError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { t } from '@/text';
@@ -272,7 +272,9 @@ export function describeAccountHomeUnlinkFailure(
                 return unreachable(result.reason);
         }
     }
-    if (readHomeTransportFailure(result.error) !== null) return t('errors.scmOutcomeUnknown');
+    if (result.error instanceof AccountDirectoryResponseError || readHomeTransportFailure(result.error) !== null) {
+        return t('errors.scmOutcomeUnknown');
+    }
     if (result.error instanceof AccountDirectoryRequestError) {
         if (result.error.status === 401) return t('server.homes.signInAgainTitle', { name: homeName });
         if (result.error.status === 403) return t('errors.permissionDenied');
