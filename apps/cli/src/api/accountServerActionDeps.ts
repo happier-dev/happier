@@ -1,3 +1,4 @@
+import { TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
 import { MACHINE_OWNER_SHARE_WRITE_INCOMPLETE } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createRecoverySelectedResealHistoryReader } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { isCommunityIndexPublisherActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
@@ -280,6 +281,8 @@ export function createAccountServerActionDeps(input: Readonly<{
   machineId?: string;
   /** Called immediately before a Home Action request is handed to Axios. */
   onRequestIssued?: () => void;
+  /** Transport deadline for the optional pre-Send entitlement observation. */
+  credentialEntitlementReadTimeoutMs?: number;
   /** Existing Machine installation key used only for Home-authorized external Action requests. */
   externalActionMachineRequestPrivateKey?: ExternalActionMachineRequestSigningKey;
   externalActionMachineInstallationId?: string;
@@ -393,6 +396,7 @@ export function createAccountServerActionDeps(input: Readonly<{
     replayAmbiguousOnce?: boolean;
     accept?: string;
     exactEndpointUrl?: string;
+    timeoutMs?: number;
   }>): Promise<Readonly<{ ok: true; response: AxiosResponse<unknown> }> | ActionExecuteFailure> => {
     const mutation = params.sideEffectClass !== 'none' && params.sideEffectClass !== 'read';
     // An already-aborted signal proves this adapter has not handed request
@@ -410,9 +414,9 @@ export function createAccountServerActionDeps(input: Readonly<{
         ...(params.exactEndpointUrl ? { maxRedirects: 0 } : {}),
         ...(params.body === undefined ? {} : { data: params.body }),
         headers: { ...params.headers, 'Content-Type': 'application/json', ...(params.accept ? { Accept: params.accept } : {}) },
-        // The Action signal owns cancellation; Home's transaction owner may
-        // recover across several attempts. This phase has no shorter deadline.
-        timeout: 0,
+        // The Action signal owns cancellation. Optional credential discovery
+        // also uses the connected-services transport's existing read deadline.
+        timeout: params.timeoutMs ?? 0,
         ...(params.signal ? { signal: params.signal } : {}),
         validateStatus: () => true,
       });
@@ -2120,6 +2124,8 @@ export function createAccountServerActionDeps(input: Readonly<{
           ...(request.body === undefined ? {} : { body: request.body }),
           ...(signal ? { signal } : {}),
           ...(certificateGateway ? { exactEndpointUrl: certificateGateway } : {}),
+          ...(actionId === TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 && input.credentialEntitlementReadTimeoutMs !== undefined
+            ? { timeoutMs: input.credentialEntitlementReadTimeoutMs } : {}),
           sideEffectClass,
         });
         if (!dispatch.ok) return dispatch;

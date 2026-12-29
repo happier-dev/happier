@@ -83,3 +83,16 @@ export function projectTeamCredentialLaunchFailure(error: unknown, phase: TeamCr
   return error instanceof SessionTeamCredentialLaunchUnavailableError ? error
     : new SessionTeamCredentialLaunchUnavailableError(readTeamCredentialLaunchFailureCode(error) ?? fallback, phase, error);
 }
+
+/** A Direct grant was explicitly withdrawn before this input could have an effect. */
+export function createDirectCredentialWithdrawalError(scope: 'team' | 'personal') {
+  const code = 'session_team_credential_binding_rejected';
+  const failureCause = {
+    code, phase: 'turn_start', failureReason: 'permission_denied', providerErrorCode: 'access_removed', retryable: false,
+    actionCause: { phase: 'providers.team_credential.direct', errorClass: 'Error', errorCode: 'access_removed',
+      httpStatus: null, nativeErrorReason: scope },
+  } satisfies NonNullable<SessionRuntimeIssueV1['failureCause']>;
+  return Object.assign(new Error(scope === 'team' ? 'Team credential access was removed.' : 'Access withdrawn'), {
+    code, failureCause, details: { v: 1 as const, source: 'team_credential' as const },
+  });
+}

@@ -537,6 +537,7 @@ export type ConnectedAccountPurposeBindingOwner =
       subjectId: string;
       purposes: readonly QualifiedConnectedAccountPurposeV1[];
       bindings: readonly QualifiedConnectedAccountPurposeBindingV1[];
+      directMaterialResources?: readonly Pick<SessionTeamDirectMaterialOrigin, 'resourceId' | 'teamId'>[];
     }> | null;
     /**
      * Canonical immutable launch snapshot for either a primary Agent session or one exact
@@ -2118,7 +2119,11 @@ export function createConnectedAccountPurposeBindingOwner(
       if (!state || !state.isSubjectCurrent()) return null;
       return Object.freeze({ subjectId: state.subjectId,
         purposes: state.purposes,
-        bindings: state.bindings });
+        bindings: state.bindings,
+        ...(state.directMaterialOriginByPurposeKey.size > 0 ? {
+          directMaterialResources: Object.freeze([...state.directMaterialOriginByPurposeKey.values()]
+            .map(({ resourceId, teamId }) => Object.freeze({ resourceId, teamId }))),
+        } : {}) });
     },
     resolveBindingIntentSelection,
     prepareOperationSelection,

@@ -11,6 +11,7 @@ import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalA
 import { addRestrictedSessionRuntimeCallProof } from '@/api/session/client/transport/restrictedSessionRuntimeCallProof';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { rethrowUnavailableRestrictedHomeRead } from '@/daemon/sessionEncryption/requesterCurrentness';
+import { readWithdrawnInstalledSessionGrants } from '@/session/transport/http/restrictedSessionGrantRead';
 import { fetchRestrictedSessionAttachDetail } from '@/session/transport/http/sessionsHttp';
 
 import { readScopedSessionRequester, type StoppedScopedSession } from '../sessionRegistry';
@@ -27,7 +28,20 @@ export async function readScopedSessionHomeAuthority(home: ScopedSessionHome, re
     serverIdentityId: requester.homeServerIdentityId, serverHttpBaseUrl: home.serverHttpBaseUrl, target: start.binding.target,
     installationId: installation.installationId, privateKey: installation.privateKey, rootAdmitted: true });
   const authority = authorization && readRestrictedSessionHttpAuthority(authorization, home.token);
-  return authorization && authority ? { authorization, authority } : null;
+  if (!authorization || !authority) return null;
+  return { authorization, authority,
+    async readWithdrawnDirectGrants(sessionId: string, resourceIds: ReadonlySet<string>, timeoutMs: number, signal?: AbortSignal) {
+      try {
+        return await readWithdrawnInstalledSessionGrants({
+          sessionId, serverUrl: authority.projection.serverHttpBaseUrl, binding: authorization.binding,
+          installationPrivateKey: installation.privateKey, authorizeRequest: request => authority.authorizeRequest(request, signal), signal,
+        }, resourceIds, timeoutMs);
+      } catch {
+        signal?.throwIfAborted();
+        return null;
+      }
+    },
+  };
 }
 
 /** Lets this Machine make a scoped Session's own Home calls itself. Does nothing, and returns null, for other Sessions. */

@@ -43,6 +43,7 @@ import {
     AgentRuntimeDaemonTurnPayloadV1Schema,
     ComposerStagedMediaAdmissionSettlementV1Schema,
 } from './agentRuntimeRunnerProtocol';
+import { createDirectCredentialWithdrawalError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE, TURN_ADMISSION_CONNECTED_SERVICE_POOL_PENDING, TURN_ADMISSION_TEAM_CREDENTIAL_BINDING_NOT_CURRENT } from './agentRuntimeDaemonServiceProtocol';
 import type {
     SessionModelTransitionProviderTargetAuthorizer,
@@ -2109,6 +2110,11 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
             }
             const refusal = response.ok && response.result.kind === 'turn.admission' && response.result.status === 'denied'
                 ? response.result.reason : null;
+            if (refusal === 'access_removed' && response.ok && response.result.kind === 'turn.admission'
+                && response.result.status === 'denied' && response.result.credentialScope) {
+                const { details, failureCause } = createDirectCredentialWithdrawalError(response.result.credentialScope);
+                throw Object.assign(createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect'), { details, failureCause });
+            }
             const canRecover = refusal === TURN_ADMISSION_TEAM_CREDENTIAL_BINDING_NOT_CURRENT
                 || refusal === TURN_ADMISSION_CONNECTED_SERVICE_POOL_PENDING;
             throw Object.assign(createNativeAgentSessionEffectBoundaryError(

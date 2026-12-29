@@ -429,6 +429,27 @@ describe('getPendingMessageVisualState', () => {
         expect(message).toContain(onTheRun.reset);
     });
 
+    it.each(['team', 'personal'] as const)('shows a withdrawn %s Direct grant on the input that was not sent', scope => {
+        const { deliveryBlockedPresentation } = getPendingMessageVisualState(pendingMessage({
+            pendingDeliveryStatus: 'blocked',
+            pendingDeliveryBlockedReason: 'team_access_removed',
+            pendingDeliveryDisposition: 'rejected_before_effect',
+            pendingDeliveryRuntimeIssue: {
+                v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1,
+                source: 'team_credential', code: 'session_team_credential_binding_rejected',
+                failureCause: {
+                    phase: 'turn_start', failureReason: 'permission_denied', providerErrorCode: 'access_removed',
+                    actionCause: { phase: 'providers.team_credential.direct', errorClass: 'Error',
+                        errorCode: 'access_removed', httpStatus: null, nativeErrorReason: scope },
+                },
+            },
+        }));
+        expect(deliveryBlockedPresentation).toMatchObject({
+            statusLabelKey: 'session.askRecord.notSent',
+            message: t(scope === 'team' ? 'session.startFailure.teamCredentialBinding.access_removed' : 'session.accessWithdrawn'),
+        });
+    });
+
     it('shows the provider authentication refusal on the exact blocked input', () => {
         const state = getPendingMessageVisualState(pendingMessage({
             pendingDeliveryStatus: 'blocked',

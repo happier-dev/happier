@@ -11,8 +11,8 @@ import {
   type TeamCredentialProviderApplicationQueryV1,
   type TeamCredentialProviderApplicationV1,
 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
-import { readSessionTeamCredentialResourceCatalog } from './sessionTeamCredentialCatalog';
-import { SessionTeamCredentialLaunchUnavailableError } from './sessionTeamCredentialLaunchError';
+import { isDirectCredentialResourceWithdrawn, readSessionTeamCredentialResourceCatalog } from './sessionTeamCredentialCatalog';
+import { createDirectCredentialWithdrawalError, SessionTeamCredentialLaunchUnavailableError } from './sessionTeamCredentialLaunchError';
 import { projectTeamCredentialLaunchReadinessRefusal } from './sessionTeamCredentialReadiness';
 
 /** Discover the worker's applications once; exact revalidation reads only its selected application. */
@@ -53,8 +53,18 @@ export async function readSessionTeamCredentialProviderModels(input: Readonly<{
     ...(input.executionMachineId ? { executionMachineId: input.executionMachineId } : {}),
     ...(input.sessionId ? { sessionId: input.sessionId } : {}),
     ...(input.brokerModelId ? { brokerModel: { resourceId: input.resourceId, modelId: input.brokerModelId } } : {}),
+    requireAccountShares: input.deliveryMode === 'direct' && input.teamId === null,
+  }).catch(error => {
+    if (input.deliveryMode === 'direct' && error instanceof SessionTeamCredentialBindingRejectedError
+      && error.reason === 'access_removed') {
+      throw createDirectCredentialWithdrawalError(input.teamId ? 'team' : 'personal');
+    }
+    throw error;
   });
   const resource = resources.find(candidate => candidate.id === input.resourceId);
+  if (input.deliveryMode === 'direct' && isDirectCredentialResourceWithdrawn(resource)) {
+    throw createDirectCredentialWithdrawalError(input.teamId ? 'team' : 'personal');
+  }
   if (resource) {
     if (resource.readiness.kind === 'policy_denied' && resource.readiness.reason) {
       throw new SessionTeamCredentialBindingRejectedError(resource.readiness.reason);

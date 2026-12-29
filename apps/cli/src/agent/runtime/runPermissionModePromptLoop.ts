@@ -64,7 +64,7 @@ import { isAbortLikeError } from '@/agent/runtime/lifecycle/classifyAbortLikeErr
 import { INPUT_STOPPED_PREVIEW, SESSION_TEAM_ACCOUNT_NOT_RESTORED_PREVIEW } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
 import { readSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
 import { shouldReopenAfterPersonalProviderCredentialRefusal } from '@/providers/lifecycle/shouldReopenAfterPersonalProviderCredentialRefusal';
-import { isConnectedServicePoolAdmissionPending, isStaleTeamEndpointAdmissionRefusal } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
+import { isConnectedServicePoolAdmissionPending, isDirectCredentialWithdrawalAdmissionRefusal, isStaleTeamEndpointAdmissionRefusal } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
 import { TURN_ADMISSION_TEAM_CREDENTIAL_BINDING_NOT_CURRENT } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { isAgentNativeResumeIdentityMismatchError } from '@/session/agentTransition/agentNativeReturn';
 import {
@@ -101,7 +101,7 @@ import type { ReadyNotificationTurnContext } from '@/agent/runtime/notifications
 import { SESSION_MODEL_UNCONFIRMED_DIAGNOSTIC } from '@/providers/sessions/sessionModelTransitionCoordinator';
 import type { HostedSessionModelTransitionResult, RunPromptWithActiveModelSelection, SessionModelTransitionRestart } from '@/providers/sessions/sessionModelTransitionCoordinator';
 import type { SessionRouteModelTransitionDividerV2 } from '@happier-dev/protocol/sessions/agentTransitionDivider';
-import { INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE, TEAM_ACCESS_REMOVED } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 export { projectSessionComposerAttachmentDispatchInput } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
@@ -2122,7 +2122,8 @@ export async function runPermissionModePromptLoop(opts: {
           ? opts.runtime.sendTurnPrompt(dispatchPrompt, {
             ...promptDeliveryMeta, onBeforeProviderSend: markProviderSend,
             hostRetainsInputOnAdmissionFailure: error =>
-              isStaleTeamEndpointAdmissionRefusal(error) || isConnectedServicePoolAdmissionPending(error),
+              isStaleTeamEndpointAdmissionRefusal(error) || isConnectedServicePoolAdmissionPending(error)
+                || isDirectCredentialWithdrawalAdmissionRefusal(error),
           })
           : Object.keys(promptDeliveryMeta).length === 0
             ? opts.runtime.sendTurnPrompt(dispatchPrompt)
@@ -2147,7 +2148,8 @@ export async function runPermissionModePromptLoop(opts: {
           beganTurn = true;
           const reopenedSend = opts.runtime.sendTurnPrompt(dispatchPrompt, {
             ...promptDeliveryMeta, onBeforeProviderSend: markProviderSend,
-            hostRetainsInputOnAdmissionFailure: isConnectedServicePoolAdmissionPending,
+            hostRetainsInputOnAdmissionFailure: error =>
+              isConnectedServicePoolAdmissionPending(error) || isDirectCredentialWithdrawalAdmissionRefusal(error),
           });
           startActiveTurnPendingPump(togetherOpeningLocalId);
           await reopenedSend;
@@ -2171,7 +2173,8 @@ export async function runPermissionModePromptLoop(opts: {
       }
     } catch (error) {
       const awaitingPool = isConnectedServicePoolAdmissionPending(error);
-      if (awaitingPool) {
+      const directCredentialWithdrawn = isDirectCredentialWithdrawalAdmissionRefusal(error);
+      if (awaitingPool || directCredentialWithdrawn) {
         stopActiveTurnPendingPump();
         beganTurn = false;
       }
@@ -2181,9 +2184,13 @@ export async function runPermissionModePromptLoop(opts: {
       }
       observeBindingRefusal(error);
       const preparation = readStructuredInputPreparationFailure(error);
-      const preTurnFailure = !beganTurn && !isAbortLikeError(error)
-        ? readPreTurnFailure(error)
-        : null;
+      const failureBeforeEffect = !beganTurn && !isAbortLikeError(error) ? readPreTurnFailure(error) : null;
+      const withdrawalCause = directCredentialWithdrawn ? readSessionRuntimeFailureCause(error) : null;
+      const preTurnFailure = withdrawalCause && failureBeforeEffect
+        ? { ...failureBeforeEffect, reason: TEAM_ACCESS_REMOVED, retryable: false,
+          diagnostic: { code: 'session_team_credential_binding_rejected', severity: 'error' as const,
+            details: { source: 'team_credential', failureCause: withdrawalCause } } }
+        : failureBeforeEffect;
       if (awaitingPool || (preTurnFailure?.retryable && error !== null && typeof error === 'object'
         && 'status' in error && error.status === 'preparation_pending')) {
         await releaseReplaySeedBeforeProviderDispatch().catch(() => undefined);

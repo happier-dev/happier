@@ -386,7 +386,9 @@ export function getPendingDeliveryBlockedReasonPresentation(
             labelKey: 'session.pendingMessages.deliveryBlockedReasons.teamAccessRemoved',
             statusLabelKey: message.pendingDeliveryDisposition === 'rejected_before_effect'
                 ? 'session.askRecord.notSent' : 'session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain',
-            message: t('session.accessWithdrawn'),
+            message: issue?.failureCause?.actionCause?.phase === 'providers.team_credential.direct'
+                && issue.failureCause.actionCause.nativeErrorReason === 'team'
+                ? t('session.startFailure.teamCredentialBinding.access_removed') : t('session.accessWithdrawn'),
             isUnknown: false,
         };
     }

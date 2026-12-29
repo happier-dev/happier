@@ -161,11 +161,22 @@ export async function readSessionMemberTeamIds(input: Readonly<{
   return teamIds;
 }
 
+export function isDirectCredentialResourceWithdrawn(resource: TeamCredentialResourceCatalogEntryV1 | undefined): boolean {
+  // A successful absence or a visible offer with Direct delivery removed is
+  // conclusive. An unavailable source alone says nothing about the grant.
+  if (!resource) return true;
+  if (resource.allowedRoutes) return !resource.allowedRoutes.includes('direct');
+  // A legacy row confirms withdrawal only if it still grants the other route.
+  // Rows with both flags unset can also describe an unreadable source.
+  return !resource.mayReceiveDirect && resource.mayBroker;
+}
+
 type CatalogInput = Readonly<{
   homeDomainAction: NonNullable<ActionExecutorDeps['homeDomainAction']>;
   teamIds?: readonly string[];
   resourceId?: string;
   resourceIds?: readonly string[];
+  requireAccountShares?: boolean;
   onDiscoveryFailures?: (failures: readonly TeamCredentialResourceDiscoveryPageV1['failures'][number][]) => void;
   applications: readonly TeamCredentialProviderApplicationQueryV1[];
   executionMachineId?: string;
@@ -193,7 +204,7 @@ async function readDiscoveredSessionTeamCredentialResources(
         ...(cursor ? { cursor } : {}),
       },
       context: { surface: 'cli' }, ...(input.signal ? { signal: input.signal } : {}),
-    }, ...(!cursor && includeAccountShares ? { onUnsupported: async () => {
+    }, ...(!cursor && includeAccountShares && !input.requireAccountShares ? { onUnsupported: async () => {
       if (!resourceIds) return legacyDiscovery;
       // Preserve the exact batch and its typed refusals on a Home predating this opt-in.
       includeAccountShares = false;
@@ -226,6 +237,31 @@ async function readDiscoveredSessionTeamCredentialResources(
     cursor = parsed.data.nextCursor;
   } while (cursor);
   return [...mergeTeamCredentialCatalogResourcesV1(pages, null, { requireProviderModels: input.applications.length > 0 }).values()];
+}
+
+/** Observe only the exact Direct share from the recipient’s retained Session binding. */
+export async function readDirectCredentialWithdrawal(input: Readonly<{
+  homeDomainAction: NonNullable<ActionExecutorDeps['homeDomainAction']>;
+  resourceId: string;
+  teamId?: string | null;
+  executionMachineId: string;
+  signal?: AbortSignal;
+}>): Promise<boolean> {
+  try {
+    const rows = await readSessionTeamCredentialResourceCatalog({
+      homeDomainAction: input.homeDomainAction,
+      resourceIds: [input.resourceId],
+      teamIds: input.teamId ? [input.teamId] : [],
+      requireAccountShares: !input.teamId,
+      applications: [],
+      executionMachineId: input.executionMachineId,
+      signal: input.signal,
+    });
+    return isDirectCredentialResourceWithdrawn(rows.find(row => row.id === input.resourceId));
+  } catch (error) {
+    input.signal?.throwIfAborted();
+    return error instanceof SessionTeamCredentialBindingRejectedError && error.reason === 'access_removed';
+  }
 }
 
 /** One recipient lookup for the requested applications, scoped to a selection when supplied. */

@@ -1,3 +1,6 @@
+import { resolveConnectedServicesServerApiTimeoutMs } from '@/api/client/connectedServicesServerApiTimeout';
+import { readSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
+import { createDirectCredentialWithdrawalError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { isSignedInOnAnotherAccountsMachine } from '../sessionEncryption/ownMachineAccountKeys';
 import { offersModelReasoningEffort } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { createScopedConnectedAccountGrantRefusal, readScopedSessionGrants } from '../spawn/readScopedSessionGrants';
@@ -339,6 +342,7 @@ import { createProjectServiceRelocationRoute } from '@/daemon/local/services/act
 import { createLocalServicesDaemonFeatureGate } from '@/daemon/local/services/featureGate';
 import type { createManagedServicesOwner, ProjectManagedServiceHandle } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
+import { readDirectCredentialWithdrawal } from '@/session/services/sessionTeamCredentialCatalog';
 import { dispatchOriginalAccountAction, mintExternalActionExecutionAuthorization, verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import type { SessionSpawnDirectTargetTransport } from '@/session/actions/createCliActionDeps';
 import type { ExternalSessionPluginAdmissionOwner } from '@/session/actions/externalSessions/pluginExternalSessionAdmissionOwner';
@@ -14542,6 +14546,7 @@ export async function startDaemonSessionControlRuntime(
   // A brokered Session endpoint is this daemon process's tunnel listener,
   // pinned to the resource revision it opened at. Absent: never opened here.
   const sessionBrokeredTeamEndpointCurrentness = new WeakMap<TrackedSession, 'current' | 'not_current'>();
+  const sessionDirectModelBinding = new WeakMap<TrackedSession, { resourceId: string; teamId: string | null } | null>();
   const readSessionBrokeredTeamEndpoint = (tracked: TrackedSession | null | undefined): RunnerSessionBrokeredTeamEndpoint => {
     if (!tracked || !usesBrokeredTeamModel(tracked)) return 'not_brokered';
     // A runner retained across a daemon restart still holds its predecessor's endpoint.
@@ -16169,6 +16174,53 @@ export async function startDaemonSessionControlRuntime(
                 reason: TURN_ADMISSION_CONNECTED_SERVICE_POOL_PENDING } };
             }
             return await authorizeRunnerAgentTurnAdmission({ retainedAgent, witness: request.operation.witness,
+              ...(!executionRunSnapshotId && trackedSession && !isActivatedExecutionRunFactoryBinding(retainedAgent) ? {
+                readDirectCredentialWithdrawal: async () => {
+                  const requester = trackedSession.requesterSessionRuntimeContext;
+                  const scoped = trackedSession.scopedSessionRequester;
+                  const restricted = scoped?.start && scoped.start.binding.sealsRequesterSignIn !== true ? scoped : undefined;
+                  const bootstrap = requester?.bootstrap;
+                  const belongsToAnotherAccount = isAnotherAccountsSession(trackedSession, params.externalActionAccountId ?? null);
+                  if (!restricted && !bootstrap && belongsToAnotherAccount) return null;
+
+                  const launched = trackedSession.spawnOptions?.teamCredentialBindings?.find(binding =>
+                    binding.slot.kind === 'provider_model' && binding.resourceId !== null && binding.deliveryMode === 'direct');
+                  const directModel = trackedSession.lentTeamModelMaterial?.payload ?? (launched?.resourceId
+                    ? { resourceId: launched.resourceId, teamId: launched.teamId === undefined
+                      ? trackedSession.spawnOptions?.primaryTeamId : launched.teamId } : null);
+                  const openedModel = sessionDirectModelBinding.get(trackedSession);
+                  const model = openedModel === undefined ? directModel : openedModel;
+                  const owners = [trackedSession.lentConnectedAccountsOwner, requester
+                    ?? (!belongsToAnotherAccount ? params.sessionConnectedAccountProcessRuntime : undefined)];
+                  const resources = new Map<string, { resourceId: string; teamId?: string | null }>();
+                  if (model) resources.set(model.resourceId, model);
+                  for (const owner of owners) {
+                    for (const resource of owner?.readSessionPurposeBindingSnapshot(sessionId)?.directMaterialResources ?? []) {
+                      resources.set(resource.resourceId, resource);
+                    }
+                  }
+                  if (!resources.size) return null;
+
+                  const installedHome = { token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl };
+                  const credentialEntitlementReadTimeoutMs = resolveConnectedServicesServerApiTimeoutMs();
+                  if (restricted) {
+                    const signed = await readScopedSessionHomeAuthority(installedHome, restricted);
+                    return signed ? await signed.readWithdrawnDirectGrants(
+                      sessionId, new Set(resources.keys()), credentialEntitlementReadTimeoutMs, context.signal,
+                    ) : null;
+                  }
+                  const home = bootstrap ? { token: bootstrap.credentials.token,
+                    serverId: bootstrap.attribution.serverId, serverHttpBaseUrl: bootstrap.serverHttpBaseUrl } : installedHome;
+                  const { homeDomainAction } = createAccountServerActionDeps({ ...home, credentialEntitlementReadTimeoutMs });
+                  if (!homeDomainAction) return null;
+                  for (const resource of resources.values()) {
+                    if (await readDirectCredentialWithdrawal({ ...resource, homeDomainAction, executionMachineId: params.machineId, signal: context.signal })) {
+                      return resource.teamId ? 'team' as const : 'personal' as const;
+                    }
+                  }
+                  return null;
+                },
+              } : {}),
               ...(request.operation.sealedGitIdentityV1 ? { sealedGitIdentityV1: request.operation.sealedGitIdentityV1 } : {}),
               ...(request.operation.keepsGitName ? { keepsGitName: true } : {}),
               ...(executionRunSnapshotId ? {} : { brokeredTeamEndpoint: readSessionBrokeredTeamEndpoint(trackedSession),
@@ -16446,6 +16498,7 @@ export async function startDaemonSessionControlRuntime(
               throw new SessionTeamCredentialLaunchUnavailableError();
             }
             let opened;
+            let directModel: { resourceId: string; teamId: string | null } | null = null;
             const timing = { sessionId };
             let finishRequesterCustody: ReturnType<typeof startSessionLaunchPhase> | undefined =
               startSessionLaunchPhase('team_binding_requester_custody', timing);
@@ -16524,6 +16577,11 @@ export async function startDaemonSessionControlRuntime(
                       token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl,
                     }, sessionId, scoped, { teamSelection, readRecordedTeamModel: async () => accepted }, signal, signedStart ?? undefined);
                     if (read && ('refusal' in read || 'withheld' in read)) {
+                      const reason = 'withheld' in read ? read.withheld
+                        : 'reason' in read.refusal ? read.refusal.reason : undefined;
+                      if (reason === 'access_removed') {
+                        throw createDirectCredentialWithdrawalError(accepted.teamId ? 'team' : 'personal');
+                      }
                       const error = createScopedConnectedAccountGrantRefusal(read);
                       if (error) throw error;
                     }
@@ -16533,6 +16591,7 @@ export async function startDaemonSessionControlRuntime(
                     lentDirectMaterial = retained && retained.payload.teamId === accepted.teamId && retained.payload.resourceId === accepted.resourceId
                       && retained.grantRevision === accepted.expectedResourceRevision ? retained.payload : null;
                   }
+                  if (binding.deliveryMode === 'direct') directModel = { resourceId: operation.resourceId, teamId: binding.teamId };
                   const acceptedDirectSelection = binding.acceptedDirect?.providerModelSelection;
                   const placedBroker = binding.deliveryMode === 'brokered'
                     && operation.consumer?.kind !== 'execution_run' && sessionAgentRunsInManagedTarget(tracked);
@@ -16618,6 +16677,12 @@ export async function startDaemonSessionControlRuntime(
               if (error instanceof LentConnectedAccountsRefusedError) {
                 return { ok: false as const, error: { code: error.code, message: error.message } };
               }
+              const withdrawal = readSessionRuntimeFailureCause(error);
+              if (withdrawal?.code === 'session_team_credential_binding_rejected'
+                && withdrawal.providerErrorCode === 'access_removed'
+                && withdrawal.actionCause?.phase === 'providers.team_credential.direct') {
+                return { ok: false as const, error: { code: 'access_removed', message: 'access_removed', failureCause: withdrawal.actionCause } };
+              }
               const providerError = ProviderErrorV1Schema.safeParse(error);
               if (providerError.success) {
                 return {
@@ -16666,7 +16731,10 @@ export async function startDaemonSessionControlRuntime(
               throw new SessionTeamCredentialLaunchUnavailableError();
             }
             // This daemon now holds the Session's endpoint; read only for a brokered binding.
-            if (!bindingId) sessionBrokeredTeamEndpointCurrentness.set(tracked, 'current');
+            if (!bindingId) {
+              sessionBrokeredTeamEndpointCurrentness.set(tracked, 'current');
+              sessionDirectModelBinding.set(tracked, directModel);
+            }
             if (bindingId)
               providerBrokerBindingReleaseById.set(bindingId, {
                 sessionId,

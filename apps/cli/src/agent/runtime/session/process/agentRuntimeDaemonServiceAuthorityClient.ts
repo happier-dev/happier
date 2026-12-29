@@ -1,3 +1,4 @@
+import { createDirectCredentialWithdrawalError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { REASONING_EFFORT_NOT_ALLOWED } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { SessionBrokerApplicationFailureEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import { randomUUID } from 'node:crypto';
@@ -432,6 +433,11 @@ export async function openCurrentRunnerTeamCredentialProviderBinding(
     return response.result;
   }
   if (!response.ok) {
+    if (response.error.code === 'access_removed'
+      && response.error.failureCause?.phase === 'providers.team_credential.direct') {
+      const scope = response.error.failureCause.nativeErrorReason;
+      if (scope === 'team' || scope === 'personal') throw createDirectCredentialWithdrawalError(scope);
+    }
     if (response.error.failureCause?.phase === PROVIDER_BROKER_CARRIER_OPEN_PHASE) {
       throw Object.assign(new Error(response.error.message), {
         code: response.error.code,

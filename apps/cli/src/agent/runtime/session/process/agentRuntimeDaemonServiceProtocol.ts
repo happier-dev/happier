@@ -727,6 +727,7 @@ function createProviderBindingResultSchemas() {
       kind: z.literal('turn.admission'),
       status: z.literal('denied'),
       reason: OpaqueIdSchema,
+      credentialScope: z.optional(z.enum(['team', 'personal'])),
     }),
   ] as const;
 }

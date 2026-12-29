@@ -24,33 +24,20 @@ export type ProjectSessionGrantAuthenticationFailure = Readonly<{
   projectAuthenticationFailure: typeof projectSessionGrantAuthenticationFailed;
 }>;
 
-/**
- * Reads the new Session's own grants with the installed Action and its installation proof.
- * Returns each asked-for credential's opened content keyed by its subject, the credentials that aren't there, or `null` when
- * any is unreadable. An unopened Project grant for this exact Session and installation has its own refusal.
- * A Team credential Home withholds ends the read with the Team owner's reason: it will not come back for this birth.
- */
-export async function readInstalledRestrictedSessionGrants(input: Readonly<{
+type InstalledRestrictedSessionGrantReader = Readonly<{
   sessionId: string;
   serverUrl: string;
   binding: Pick<ExternalActionExecutionAuthorizationBindingV1, 'serverIdentityId' | 'accountId' | 'custodianAccountId' | 'machineId' | 'installationId'>;
   installationPrivateKey: string;
-  installationXWingSeed: Uint8Array;
-  credentials: readonly MachineSessionSecretGrantSubjectV1['credential'][];
-  /** Those of them the Session goes on without: one that isn't there is left out of the answer. */
-  optional?: readonly MachineSessionSecretGrantSubjectV1['credential'][];
-  /** A selection made after start belongs to ordinary Project use. */
-  skipSelectedProject?: boolean;
-  /** The key this Session's messages use, asked for once its grants are there, also when none is asked for: its person's App
-   * publishes both. `null` for a plain Session, `undefined` when it can't be opened. */
-  readSessionCipher(): Promise<SessionDataKeyCipher | null | undefined>;
   authorizeRequest(request: Readonly<{ method: string; path: string; body: unknown }>):
     Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
   signal?: AbortSignal;
   onHttpRefusal?: (status: number, grantRefusal?: string) => void;
-}>): Promise<ReadonlyMap<string, OpenedRestrictedSessionGrant> | Readonly<{ withheld: SessionSecretGrantWithheldV1['reason'] }>
-  | Readonly<{ missing: readonly MachineSessionSecretGrantSubjectV1['credential'][] }>
-  | RestrictedSessionGrantRefusal | ProjectSessionGrantAuthenticationFailure | null> {
+}>;
+
+async function readInstalledRestrictedSessionGrantEnvelopes(input: InstalledRestrictedSessionGrantReader, timeoutMs?: number): Promise<
+  Extract<SessionSecretGrantResultV1, { ok: true }> | RestrictedSessionGrantRefusal | null
+> {
   input.signal?.throwIfAborted();
   const { machineId, installationId, custodianAccountId } = input.binding;
   const body = { operation: 'read', sessionId: input.sessionId, machineId, installationId } as const;
@@ -61,7 +48,8 @@ export async function readInstalledRestrictedSessionGrants(input: Readonly<{
   const headers = await input.authorizeRequest({ method: 'POST', path, body: request });
   if (!headers) return null;
   const response = await axios.post<unknown>(`${input.serverUrl}${path}`, request, { headers,
-    signal: input.signal, maxRedirects: 0, validateStatus: () => true }).catch(error => {
+    signal: input.signal, maxRedirects: 0, validateStatus: () => true,
+    ...(timeoutMs !== undefined ? { timeout: timeoutMs } : {}) }).catch(error => {
     input.signal?.throwIfAborted();
     rethrowUnavailableRestrictedHomeRead(error);
     throw error;
@@ -83,17 +71,56 @@ export async function readInstalledRestrictedSessionGrants(input: Readonly<{
     input.onHttpRefusal?.(response.status);
     return null;
   }
+  return result.data;
+}
+
+/** Home's refusal for an already lent Direct share. No ciphertext needs to be opened for Send. */
+export async function readWithdrawnInstalledSessionGrants(
+  input: InstalledRestrictedSessionGrantReader,
+  resourceIds: ReadonlySet<string>,
+  timeoutMs: number,
+): Promise<'team' | 'personal' | null> {
+  const result = await readInstalledRestrictedSessionGrantEnvelopes(input, timeoutMs);
+  if (!result || 'refusal' in result) return null;
+  const withdrawn = result.withheld?.find(({ subject, reason }) => subject.credential.kind === 'teamCredential'
+    && resourceIds.has(subject.credential.resourceId) && reason === 'access_removed');
+  return withdrawn?.subject.credential.kind === 'teamCredential' ? withdrawn.subject.credential.teamId ? 'team' : 'personal' : null;
+}
+
+/**
+ * Reads the new Session's own grants with the installed Action and its installation proof.
+ * Returns each asked-for credential's opened content keyed by its subject, the credentials that aren't there, or `null` when
+ * any is unreadable. An unopened Project grant for this exact Session and installation has its own refusal.
+ * A Team credential Home withholds ends the read with the Team owner's reason: it will not come back for this birth.
+ */
+export async function readInstalledRestrictedSessionGrants(input: InstalledRestrictedSessionGrantReader & Readonly<{
+  installationXWingSeed: Uint8Array;
+  credentials: readonly MachineSessionSecretGrantSubjectV1['credential'][];
+  /** Those of them the Session goes on without: one that isn't there is left out of the answer. */
+  optional?: readonly MachineSessionSecretGrantSubjectV1['credential'][];
+  /** A selection made after start belongs to ordinary Project use. */
+  skipSelectedProject?: boolean;
+  /** The key this Session's messages use, asked for once its grants are there, also when none is asked for: its person's App
+   * publishes both. `null` for a plain Session, `undefined` when it can't be opened. */
+  readSessionCipher(): Promise<SessionDataKeyCipher | null | undefined>;
+}>): Promise<ReadonlyMap<string, OpenedRestrictedSessionGrant> | Readonly<{ withheld: SessionSecretGrantWithheldV1['reason'] }>
+  | Readonly<{ missing: readonly MachineSessionSecretGrantSubjectV1['credential'][] }>
+  | RestrictedSessionGrantRefusal | ProjectSessionGrantAuthenticationFailure | null> {
+  const result = await readInstalledRestrictedSessionGrantEnvelopes(input);
+  if (!result || 'refusal' in result) return result;
+  const { machineId, installationId } = input.binding;
+  const body = { sessionId: input.sessionId, machineId, installationId };
   const subjectKey = (credential: MachineSessionSecretGrantSubjectV1['credential']) =>
     machineSecretGrantSubjectKey({ v: 1, kind: 'session', ...body, credential });
   const asked = new Set(input.credentials.map(subjectKey));
-  const withheld = result.data.withheld?.find(entry => asked.has(machineSecretGrantSubjectKey(entry.subject)));
+  const withheld = result.withheld?.find(entry => asked.has(machineSecretGrantSubjectKey(entry.subject)));
   if (withheld) return Object.freeze({ withheld: withheld.reason });
   const opened = new Map<string, OpenedRestrictedSessionGrant>();
   // Match a Saved Secret by resource first, then apply the revision pinned at start.
   const indexedKey = (credential: MachineSessionSecretGrantSubjectV1['credential']) =>
     subjectKey(credential.kind === 'savedSecret' ? { ...credential, resourceRevision: 0 } : credential);
-  const delivered = Map.groupBy(result.data.grants, grant => indexedKey(grant.credential));
-  const matches = new Map<string, (typeof result.data.grants)[number]>();
+  const delivered = Map.groupBy(result.grants, grant => indexedKey(grant.credential));
+  const matches = new Map<string, (typeof result.grants)[number]>();
   const missing = [];
   for (const credential of input.credentials) {
     const candidates = delivered.get(indexedKey(credential))?.filter(({ credential: brought }) =>

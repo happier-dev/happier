@@ -19,7 +19,7 @@ import { createModelIntentV2MetadataCasCandidate } from '@happier-dev/agents/ses
 import { once } from 'node:events';
 import { createNativeAgentRuntimeSessionPlanFixture, createExternalContributionFixtures, createLease,
     createSessionHostServiceOwners } from './registry/engineRegistry/nativeAgentSession.composed.testkit';
-import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
+import { createDirectCredentialWithdrawalError, SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import { SessionTurnPublicationRejectedError } from '@/api/session/client/transport/mutations/deliverSessionTurnMutation';
 import { spawnSupervisedPluginProcess } from '@/plugins/runtime/exec/processSupervisor';
@@ -40,6 +40,9 @@ import { createSessionProviderInputConsumer } from './session/input/sessionProvi
 import { createSessionProviderInputConsumerSessionAdapter } from './waitForNextPermissionModeMessage';
 import { createSessionPromptPlanResolver } from '@/agent/prompting/coding/sessionPromptPlan';
 import { WITHHELD_SESSION_ACCOUNT } from './lifecycle/withheldSessionAccount';
+import { installEmptyProjectAccountRowsHttpBoundary } from '@/testkit/http/projectAccountRows';
+import { createLifecycleParams } from './session/loop/lifecycle.testkit';
+import { runSessionLoopLifecycle } from './session/loop/lifecycle';
 
 function createReplacementProviderHandoff(
     selection: Readonly<{ agentTargetKey: string; providerConnectionId: string; modelId: string }>,
@@ -1159,7 +1162,17 @@ it('hands over the claimed input when final authorization finds a newer connecte
     }
 });
 
-it.each(['admission', 'runtime_event', 'clear', 'daemon_restart', 'daemon_restart_bump', 'daemon_restart_model_removed', 'daemon_restart_access_removed'] as const)('reopens the retained Team broker job after two turns, withdrawal and restoration (%s)', async (recoveryPath) => {
+it.each(['admission', 'runtime_event', 'clear', 'daemon_restart', 'daemon_restart_bump', 'daemon_restart_model_removed', 'daemon_restart_access_removed', 'direct_withdrawal', 'direct_withdrawal_then_end'] as const)('reopens the retained Team broker job after two turns, withdrawal and restoration (%s)', async (recoveryPath) => {
+    const directWithdrawal = recoveryPath.startsWith('direct_withdrawal');
+    const endWhileWithdrawn = recoveryPath === 'direct_withdrawal_then_end';
+    if (directWithdrawal) onTestFinished(installEmptyProjectAccountRowsHttpBoundary());
+    const transitions: string[] = [];
+    const nativeListeners = new Set<number>();
+
+    const observeProviderInputSettlement = vi.fn(async (settlement: { localId: string }) => {
+        transitions.push(`settled:${settlement.localId}`);
+        return true;
+    });
     const refusalDelivery = recoveryPath === 'runtime_event' ? 'runtime_event' : 'admission';
     const daemonRestart = recoveryPath.startsWith('daemon_restart');
     const reopenRefusal = recoveryPath === 'daemon_restart_model_removed' ? 'model_not_allowed'
@@ -1177,6 +1190,7 @@ it.each(['admission', 'runtime_event', 'clear', 'daemon_restart', 'daemon_restar
         { batcher: combinePermissionModeQueuedPrompts });
     const session = createMutableApiSessionClientFixture({ sessionId: 'session-1',
         metadata: createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0 }), overrides: {
+            ...(directWithdrawal ? { observeProviderInputSettlement } : {}),
             enqueueSessionEventCommitted: async () => ({ persisted: true, delivered: false }),
             enqueueAgentMessageCommitted: async () => ({ persisted: true, delivered: false }),
         } });
@@ -1188,6 +1202,7 @@ it.each(['admission', 'runtime_event', 'clear', 'daemon_restart', 'daemon_restar
     const admittedRevisions: number[] = [];
     const sealedNames: Array<readonly [string, string | undefined]> = [];
     const completed: string[] = [];
+    const dispatched: string[] = [];
     const opens: string[] = [];
     const failures: unknown[] = [];
     const plan = await createNativeAgentRuntimeSessionPlanFixture({
@@ -1206,6 +1221,11 @@ it.each(['admission', 'runtime_event', 'clear', 'daemon_restart', 'daemon_restar
         // Daemon new-turn admission is an RPC boundary; the host path beneath it is real.
         authorizeNewTurn: async witness => {
             sealedNames.push([witness.inputId, witness.sealedGitIdentityV1]);
+            if (!available && directWithdrawal) throw Object.assign(
+                createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect'), {
+                    details: { v: 1, source: 'team_credential' },
+                    failureCause: createDirectCredentialWithdrawalError('team').failureCause,
+                });
             if (!available && refusalDelivery === 'admission') throw new SessionTurnPublicationRejectedError({
                 code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
             if (daemonRestartedWithoutReopen) throw Object.assign(createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect'), {
@@ -1219,9 +1239,13 @@ it.each(['admission', 'runtime_event', 'clear', 'daemon_restart', 'daemon_restar
             if (rejectReopen && reopenRefusal) {
                 throw new SessionTeamCredentialLaunchUnavailableError(reopenRefusal);
             }
-            if (!available) throw new Error('resource_forbidden');
+            if (!available) {
+                if (directWithdrawal) throw createDirectCredentialWithdrawalError('team');
+                throw new Error('resource_forbidden');
+            }
             daemonRestartedWithoutReopen = false;
-            admittedRevisions.push(revision);
+            const admittedRevision = revision;
+            admittedRevisions.push(admittedRevision);
             return { providerBinding: { source: { kind: 'team_resource', resourceId: 'resource', resourceRevision: revision },
                 model: { id: 'model', name: 'Model' }, materialization: { v: 1, kind: 'spawnEnv' },
                 upstream: { protocol: 'openai-responses', normalizedUrl: 'http://127.0.0.1:8741/v1', credential: 'apiKey' } },
@@ -1237,6 +1261,7 @@ it.each(['admission', 'runtime_event', 'clear', 'daemon_restart', 'daemon_restar
                 emittedAtMs: ++sequence, sequence, ...event } as AgentSessionRuntimeEvent);
             return {
                 send: async input => {
+                    dispatched.push(...input.inputIds);
                     emit({ kind: 'provider-session-id', providerSessionId: 'provider-conversation' });
                     emit({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
                     emit({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
@@ -1253,8 +1278,12 @@ it.each(['admission', 'runtime_event', 'clear', 'daemon_restart', 'daemon_restar
                     }
                     return { status: 'admitted' as const };
                 },
-                watch(value) { listener = value; return { dispose() { listener = undefined; } }; },
-                dispose: async () => undefined,
+                watch(value) {
+                    nativeListeners.add(admittedRevision);
+                    listener = value;
+                    return { dispose() { listener = undefined; nativeListeners.delete(admittedRevision); } };
+                },
+                dispose: async () => { transitions.push(`retired:${admittedRevision}`); },
             };
         } } },
         sessionInput: buildPluginSessionBindingInput({
@@ -1262,7 +1291,7 @@ it.each(['admission', 'runtime_event', 'clear', 'daemon_restart', 'daemon_restar
             directory: '/tmp/team-recovery', backendTarget: { kind: 'backend', backendId: agentId },
             modelSelection: { v: 1, updatedAt: 1, ref: { agentTargetKey: 'backend:' + agentId, providerConnectionId: null, modelId: 'model' } },
             teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' }, resourceId: 'resource', teamId: 'team',
-                expectedResourceRevision: 4, deliveryMode: 'brokered' }],
+                expectedResourceRevision: 4, deliveryMode: directWithdrawal ? 'direct' : 'brokered' }],
         }),
     });
     if (!plan.config.createSessionRuntime) throw new Error('Missing factory');
@@ -1271,7 +1300,7 @@ it.each(['admission', 'runtime_event', 'clear', 'daemon_restart', 'daemon_restar
         setThinking: () => undefined, memoryRecallGuidanceEnabled: false } as never);
     queue.push({ text: 'first', localId: 'first', sealedGitIdentityV1: 'sealed-name' }, { permissionMode: 'default' });
     try {
-        await runPermissionModePromptLoop({ providerName: 'Test', agentMessageType: 'codex', explicitPermissionMode: undefined, session, messageQueue: queue,
+        const loopOptions: Parameters<typeof runPermissionModePromptLoop>[0] = { providerName: 'Test', agentMessageType: 'codex', explicitPermissionMode: undefined, session, messageQueue: queue,
             permissionHandler, runtime: created.operations,
             createOverrideSynchronizer: () => ({ syncFromMetadata() {}, async flushPendingAfterStart() {} }),
             messageBuffer: new MessageBuffer(), shouldExit: () => abort.signal.aborted, getAbortSignal: () => abort.signal,
@@ -1285,19 +1314,60 @@ it.each(['admission', 'runtime_event', 'clear', 'daemon_restart', 'daemon_restar
                     if (recoveryPath !== 'daemon_restart') revision = 5;
                     rejectReopen = reopenRefusal !== null;
                 } else if (index === 2) { revision = 5; available = false; }
-                if (index === 3 && !daemonRestart) { revision = 6; available = true; }
+                if (!daemonRestart && index === (directWithdrawal ? 4 : 3)) { revision = 6; available = true; }
                 const prompts = recoveryPath === 'clear'
                     ? ['first', 'second', 'withdrawn', '/clear', 'restored']
                     : daemonRestart ? ['first', 'second', 'after-restart']
+                    : endWhileWithdrawn ? ['first', 'second', 'withdrawn']
+                    : directWithdrawal ? ['first', 'second', 'withdrawn', 'still-withdrawn', 'restored']
                     : ['first', 'second', 'withdrawn', 'restored'];
+                if (directWithdrawal && (index === 3 || index === 4)) {
+                    if (index === 3) expect(transitions).not.toContain('retired:4');
+                    expect(dispatched).toEqual(['first', 'second']);
+                }
                 if (index === prompts.length) { abort.abort(); return; }
                 const text = prompts[index]!;
                 queue.push({ text, localId: text === '/clear' ? 'clear' : text }, { permissionMode: 'default' });
             }, currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode() {}, setCurrentPermissionModeUpdatedAt() {},
             formatPromptErrorMessage: String, registerProviderAcceptedEffect: () => undefined,
             onPromptFailure: async error => { failures.push(error); },
-        });
-        if (daemonRestart) {
+        };
+        if (directWithdrawal) {
+            const lifecycle = createLifecycleParams();
+            await runSessionLoopLifecycle({
+                ...lifecycle, session, runtime: created.operations, hookRuntime: created.operations,
+                permissionHandler, permissionModeState: { ...lifecycle.permissionModeState, messageQueue: queue },
+                deps: {
+                    ...lifecycle.deps, cleanupBackendRunResourcesFn: undefined,
+                    runPermissionModePromptLoopFn: ({ runtime }) => runPermissionModePromptLoop({ ...loopOptions, runtime }),
+                },
+            });
+            expect(lifecycle.happyMcpServerStop).toHaveBeenCalledOnce();
+            expect(nativeListeners.size).toBe(0);
+            expect(transitions.filter(transition => transition.startsWith('retired:')))
+                .toEqual(endWhileWithdrawn ? ['retired:4'] : ['retired:4', 'retired:6']);
+        } else {
+            await runPermissionModePromptLoop(loopOptions);
+        }
+        if (directWithdrawal) {
+            const rejected = endWhileWithdrawn ? ['withdrawn'] : ['withdrawn', 'still-withdrawn'];
+            const answered = endWhileWithdrawn ? ['first', 'second'] : ['first', 'second', 'restored'];
+            expect(completed).toEqual(answered);
+            expect(dispatched).toEqual(answered);
+            expect(opens).toEqual(endWhileWithdrawn ? ['create'] : ['create', 'resume']);
+            expect(bindingAdmissions).toBe(endWhileWithdrawn ? 1 : 3);
+            expect(failures).toHaveLength(rejected.length);
+            for (const localId of rejected) {
+                const refusals = observeProviderInputSettlement.mock.calls.filter(([settlement]) => settlement.localId === localId);
+                expect(refusals).toHaveLength(1);
+                expect(refusals[0]?.[0]).toMatchObject({
+                    kind: 'rejected_before_effect', reason: 'team_access_removed', retryable: false,
+                    diagnostic: { code: 'session_team_credential_binding_rejected', details: { source: 'team_credential',
+                        failureCause: { code: 'session_team_credential_binding_rejected', providerErrorCode: 'access_removed',
+                            actionCause: { nativeErrorReason: 'team' } } } },
+                });
+            }
+        } else if (daemonRestart) {
             expect(bindingAdmissions).toBe(1);
             if (reopenRefusal) {
                 expect(completed).toEqual(['first', 'second']);

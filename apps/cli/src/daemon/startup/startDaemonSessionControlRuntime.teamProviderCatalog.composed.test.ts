@@ -637,6 +637,9 @@ it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as con
     return { bearer: sent.get('Authorization'), start: sent.get(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER), signed: Boolean(sent.get(EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER)) };
   };
   const signedByThisComputer = { bearer: 'Bearer ' + token, start: 'signed-start', signed: true };
+  let directTurnRead: 'granted' | 'withdrawn' | undefined;
+  const signedTurnReads: string[] = [];
+  const catalogReadsDuringSend: string[] = [];
   const get = vi.mocked(axios.get).getMockImplementation()!;
   const acceptedDirectSelection: SessionTeamCredentialProviderModelSelectionV1 | undefined = deliveryMode === 'direct' ? {
     ...binding.providerModelSelection,
@@ -661,6 +664,13 @@ it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as con
       expect(deliveryMode).toBe('direct');
       expect(signedAs(options?.headers)).toEqual(signedByThisComputer);
       expect(body).toMatchObject({ operation: 'read', sessionId: h.sessionId, machineId: 'machine', installationId });
+      if (directTurnRead && grant) {
+        signedTurnReads.push(directTurnRead);
+        const { sealedContent: _sealed, ...subject } = grant;
+        return { status: 200, data: directTurnRead === 'granted'
+          ? { ok: true, grants: [grant] }
+          : { ok: true, grants: [], withheld: [{ subject, reason: 'access_removed' }] } };
+      }
       return { status: 200, data: { ok: true, grants: storedGrants, withheld } };
     }
     if (String(url).endsWith(PROVIDER_BROKER_OPEN_HTTP_PATH_V1)) {
@@ -674,6 +684,7 @@ it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as con
     const discover = path === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1;
     if (!list && !discover) return post(url, body, options);
     expect(signedAs(options?.headers)).toEqual(signedByThisComputer);
+    if (directTurnRead) catalogReadsDuringSend.push(path);
     expect(body).toMatchObject({ sessionId: h.sessionId, executionMachineId: 'machine',
       ...(list ? { teamId: 'team', resourceId: recorded?.resourceId } : { teamIds: ['team'], resourceIds: [recorded?.resourceId] }) });
     if (!recorded) throw new Error('Unaccepted resource was sent to the catalog');
@@ -684,6 +695,19 @@ it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as con
     resourceId, expectedResourceRevision: 3, agentTargetKey, modelId });
   expect(await open()).toMatchObject({ ok: true, result: { kind: 'provider_broker.binding' } });
   expect(opened).toEqual([{ lent, signIn: undefined, accountId: attribution.accountId, acceptedDirectSelection }]);
+  if (deliveryMode === 'direct') {
+    const ask = (id: string) => h.dispatch({ kind: 'turn.admission.authorize', requestId: id, keepsGitName: true,
+      witness: { turnId: id, inputId: id, userMessageSeq: null, userMessageSeqs: [] } });
+    directTurnRead = 'granted';
+    await expect(ask('first-signed-input')).resolves.toMatchObject({ ok: true, result: { status: 'admitted' } });
+    directTurnRead = 'withdrawn';
+    await expect(ask('second-signed-input')).resolves.toMatchObject({
+      ok: true, result: { status: 'denied', reason: 'access_removed', credentialScope: 'team' },
+    });
+    expect(signedTurnReads).toEqual(['granted', 'withdrawn']);
+    expect(catalogReadsDuringSend).toEqual([]);
+    directTurnRead = undefined;
+  }
   await expect(open('another-resource')).rejects.toMatchObject({ code: 'team_credential_provider_selection_not_current' });
   if (deliveryMode === 'brokered') {
     recorded = { ...binding, resourceId: 'replacement-resource' };
@@ -709,7 +733,10 @@ it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as con
     const { sealedContent: _replacementSecret, ...subject } = replacementGrant;
     withheld = [{ subject, reason: 'access_removed' }];
     const opensBeforeWithdrawal = opened.length;
-    await expect(open(replacement.resourceId, 'replacement-model')).rejects.toMatchObject({ code: 'access_removed' });
+    await expect(open(replacement.resourceId, 'replacement-model')).resolves.toMatchObject({
+      ok: false,
+      error: { code: 'access_removed', failureCause: { phase: 'providers.team_credential.direct', nativeErrorReason: 'team' } },
+    });
     expect(opened).toHaveLength(opensBeforeWithdrawal);
     await expect(open()).rejects.toMatchObject({ code: 'team_credential_provider_selection_not_current' });
     expect(opened).toHaveLength(opensBeforeWithdrawal);
@@ -1629,5 +1656,140 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
   } finally {
     await removeAgentRuntimeDaemonServiceAuthorityIfOwned({ happyHomeDir: configuration.happyHomeDir,
       publicReleaseRing: configuration.publicReleaseRing, path, capabilityDigest: published.capabilityDigest });
+  }
+});
+
+it.each([
+  ...(['plain', 'e2ee'] as const).flatMap(mode => [
+    { mode, grant: 'Team', agent: 'codex', teamId: 'lending-team', serviceId: 'openai-codex', placement: 'requester' },
+    { mode, grant: 'personal', agent: 'claude', teamId: null, serviceId: 'claude-subscription', placement: 'requester' },
+  ]),
+  { mode: 'e2ee', grant: 'Team', agent: 'codex', teamId: 'lending-team', serviceId: 'openai-codex', placement: 'guest' },
+] as const)('refuses the next Send when a $placement $agent Session loses its $grant Direct sign-in ($mode)', async ({ mode, agent, teamId, serviceId, placement }) => {
+  const { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } = await import(
+    '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn');
+  const { createAccountEncryptionCurrentnessRequestFixture } = await import('@/testkit/backends/sessionFixtures');
+  const requesterCredentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.fixture`,
+    encryption: mode === 'e2ee' ? { type: 'legacy' as const, secret: new Uint8Array(32).fill(91) } : null };
+  const h = await createInstalledProjectAgentDaemonFixture(
+    () => boundary.control, agent, true, undefined, undefined, {
+      freshRequesterCustody: true, requesterCredentials,
+      readAdditionalHttpResponse: async (url, config) => {
+        if (config?.headers?.Authorization !== `Bearer ${requesterCredentials.token}`) return undefined;
+        if (url.endsWith('/v1/account/encryption/currentness')) return createAccountEncryptionCurrentnessRequestFixture(requesterCredentials)();
+        if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode, updatedAt: 1 } };
+        if (mode === 'e2ee' && url.endsWith('/v2/account/settings')) return { status: 200, data: { content: null, version: 0 } };
+        return undefined;
+      },
+    });
+  expect(h.requester.bootstrap.accountEncryptionMode).toBe(mode);
+  if (placement === 'guest') {
+    const { attribution, homeServerIdentityId } = h.requester.bootstrap;
+    if (!homeServerIdentityId) throw new Error('The guest retained no Home identity');
+    expect(attribution.accountId).not.toBe('custodian');
+    h.tracked.scopedSessionRequester = { attribution, homeServerIdentityId, start: {
+      v: 1, token: 'signed-full-start', binding: {
+        actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
+        accountId: attribution.accountId, custodianAccountId: 'custodian', serverIdentityId: homeServerIdentityId,
+        machineId: 'machine', installationId: 'installation', requestId: 'guest-start', requestEnvelopeDigest: 'a'.repeat(43),
+        target: { kind: 'machine', machineId: 'machine' }, sealsRequesterSignIn: true,
+      },
+    } };
+  }
+  const resourceId = 'shared-sign-in';
+  const service = { pluginId: `happier.agent.${agent}`, localId: serviceId };
+  const registry = h.plugin.registry;
+  const snapshot = resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
+    agentId: agent, contributions: registry.contributes,
+    catalogEntry: await registry.acquireAgentCatalogEntry?.(agent) ?? null,
+    bindings: { v: 2, bindingsByServiceId: {
+      [`${service.pluginId}/${service.localId}`]: {
+        source: 'team_resource', resourceId, deliveryMode: 'direct',
+        disclosedMember: { service, accountId: 'lent-sign-in' },
+      },
+    } },
+  });
+  expect(snapshot?.directMaterialOrigins).toEqual([expect.objectContaining({ resourceId })]);
+  if (!snapshot) throw new Error('The launch did not select the Direct sign-in');
+  const lease = h.requester.activateSessionPurposeBindings({ sessionId: h.sessionId, ...snapshot,
+    directMaterialOrigins: snapshot.directMaterialOrigins?.map(origin => teamId ? { ...origin, teamId } : origin) });
+  onTestFinished(() => lease.dispose());
+
+  const available = TeamCredentialResourceCatalogEntryV1Schema.parse({
+    id: resourceId, teamId, displayName: null, resourceRevision: 1,
+    readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: true,
+    allowedRoutes: ['direct', 'brokered'], directMaterialState: 'current', sessionUsePolicy: 'personal_allowed',
+    sourcePresentation: { kind: 'connected_service', service }, connectedServiceSelections: [], providerModels: [],
+  });
+  const brokerUnavailable = { kind: 'broker_unavailable' as const, reason: 'application_unavailable' as const };
+  const limitReached = { kind: 'limit_reached' as const, resetsAtUtc: '2027-01-01T00:00:00Z' };
+  let state: 'available' | 'offline' | 'stalled' | 'broker_unavailable' | 'broker_only_offline' | 'broker_only_limit' | 'withdrawn' = 'available';
+  const reads: string[] = [];
+  let stalledUrl: string | undefined;
+  let homeAcceptedSend = false;
+  const post = vi.mocked(axios.post).getMockImplementation()!;
+  vi.mocked(axios.post).mockImplementation(async (url, data, options) => {
+    if (new URL(String(url)).pathname !== TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) return post(url, data, options);
+    const query = TeamCredentialResourceDiscoverInputV1Schema.parse(data);
+    expect(query).toMatchObject({ resourceIds: [resourceId], teamIds: teamId ? [teamId] : [] });
+    expect(new URL(String(url)).origin).toBe(new URL(h.requester.bootstrap.serverHttpBaseUrl).origin);
+    expect(options?.headers?.Authorization).toBe(`Bearer ${h.requester.bootstrap.credentials.token}`);
+    reads.push(state);
+    if (state === 'offline') throw new Error('Test Home connection lost');
+    if (state === 'stalled' && stalledUrl) {
+      return axios.create().post(stalledUrl, data, { ...options, proxy: false });
+    }
+    const resource = state === 'broker_unavailable' ? { ...available, readiness: brokerUnavailable }
+      : state === 'broker_only_offline' || state === 'broker_only_limit'
+        ? { ...available, mayReceiveDirect: false, allowedRoutes: ['brokered'],
+          readiness: state === 'broker_only_offline' ? brokerUnavailable : limitReached }
+        : available;
+    return { status: 200, data: { resources: state === 'withdrawn' ? [] : [resource], failures: [], nextCursor: null } };
+  });
+
+  const replies: string[] = [];
+  async function send(inputId: string) {
+    const response = await h.dispatch({ kind: 'turn.admission.authorize', requestId: inputId,
+      keepsGitName: true, witness: { turnId: inputId, inputId, userMessageSeq: null, userMessageSeqs: [] } });
+    if (response.ok && response.result.kind === 'turn.admission' && response.result.status === 'admitted') replies.push(inputId);
+    return response;
+  }
+
+  await expect(send('first')).resolves.toMatchObject({ ok: true, result: { status: 'admitted' } });
+  state = 'offline';
+  await expect(send('offline')).resolves.toMatchObject({ ok: true, result: { status: 'admitted' } });
+  state = 'broker_unavailable';
+  await expect(send(state)).resolves.toMatchObject({ ok: true, result: { status: 'admitted' } });
+  for (const refusal of ['broker_only_offline', 'broker_only_limit', 'withdrawn'] as const) {
+    state = refusal;
+    await expect(send(refusal)).resolves.toMatchObject({ ok: true, result: { status: 'denied', reason: 'access_removed',
+      credentialScope: teamId ? 'team' : 'personal' } });
+  }
+  expect(replies).toEqual(['first', 'offline', 'broker_unavailable']);
+  state = 'available';
+  await expect(send('shared-again')).resolves.toMatchObject({ ok: true, result: { status: 'admitted' } });
+  expect(reads).toEqual(['available', 'offline', 'broker_unavailable', 'broker_only_offline', 'broker_only_limit', 'withdrawn', 'available']);
+
+  if (mode === 'plain' && teamId) {
+    const home = createServer(request => {
+      request.resume();
+      homeAcceptedSend = true;
+    });
+    await new Promise<void>(resolve => home.listen(0, '127.0.0.1', resolve));
+    onTestFinished(async () => {
+      home.closeAllConnections();
+      await new Promise<void>(resolve => home.close(() => resolve()));
+    });
+    const address = home.address();
+    if (!address || typeof address === 'string') throw new Error('Home fixture did not listen');
+    stalledUrl = `http://127.0.0.1:${address.port}${TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1}`;
+    vi.stubEnv('HAPPIER_CONNECTED_SERVICES_API_TIMEOUT_MS', '1000');
+    try {
+      state = 'stalled';
+      await expect(send(state)).resolves.toMatchObject({ ok: true, result: { status: 'admitted' } });
+      expect(homeAcceptedSend).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   }
 });
