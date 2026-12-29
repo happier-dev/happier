@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 
 import { workflowStepPromptLabel } from '@happier-dev/protocol/workflows';
 import { workflowBlockCardName, workflowBlockReferenceLabel, workflowDefinitionPromptTitle } from './workflowBlockLabel';
@@ -12,12 +14,15 @@ const AGENT_TARGET = {
 };
 
 describe('workflowBlockLabel', () => {
-    it('shows only the inline reference label in a prompt-derived card name', () => {
+    it('shows the saved chip label in a prompt-derived card name', () => {
+        const ref = buildMentionRefForKindV1(MENTION_KIND_V1.workflowInput, '0');
+        const token = formatInlineReferenceTokenV1({ label: 'Previous draft', ref });
         const block = { kind: 'step' as const, id: 'review', document: {
-            text: 'ECHO Prior result: [Check (JavaScript)](happier-ref:workflowInput:0)\nContinue.',
-            references: [], attachments: [],
-        }, input: [], result: { kind: 'text' as const } };
-        expect(workflowBlockCardName(block)).toBe('ECHO Prior result: Check (JavaScript)');
+            text: `Check ${token}\nContinue.`,
+            references: [{ kind: MENTION_KIND_V1.workflowInput, ref, token, label: 'Release notes' }], attachments: [],
+        }, input: [{ kind: 'result' as const, producer: { blockId: 'draft', scope: { kind: 'current' as const } }, path: [] }],
+        result: { kind: 'text' as const } };
+        expect(workflowBlockCardName(block)).toBe('Check Release notes');
     });
 
     it('uses an authored name before kind, prompt or catalog labels and falls back when blank', () => {

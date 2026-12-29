@@ -7,6 +7,9 @@ import type { TriggerTargetV1 } from './triggers/triggerTargetV1.js';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
 import { ReviewScopeSchema, type ReviewScope } from '../reviews/scope.js';
 import { REVIEW_START_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { placePositionlessComposerReferences, readComposerReferenceChipLabelV1 } from '../runtime/input/inlineReferenceTokenV1.js';
+import { MentionRefV1Schema, type MentionRefV1 } from '../runtime/input/mentionRefV1.js';
+import { projectInlineReferenceLabelsV1 } from '../sessions/messages/sessionInputReferenceProjectionV1.js';
 
 /** Executable trigger sets retain this storage label; it is never an authored display name. */
 export const WORKFLOW_TRIGGER_SET_STORAGE_NAME = 'Workflow triggers';
@@ -119,19 +122,22 @@ export function workflowBlockReferenceLabel(block: WorkflowBlock): string {
 
 /** Prompt-derived fallback for private authoring and Run detail when no name is authored. */
 export function workflowStepPromptLabel(step: Pick<WorkflowStep, 'document'>): string | null {
-  return workflowPromptTextLabel(step.document.text);
+  return workflowPromptTextLabel(step.document.text, step.document.references);
 }
 
-function workflowPromptTextLabel(text: string): string | null {
-  const firstNonemptyLine = text
-    .split(/\r?\n/u)
-    .map((line) => line.trim())
-    .find((line) => line.length > 0);
-  if (firstNonemptyLine === undefined) return null;
+function workflowPromptTextLabel(text: string, references: readonly MentionRefV1[]): string | null {
+  const firstLine = text.trimStart().split(/\r?\n/u, 1)[0]!.trimEnd();
+  if (!firstLine) return null;
+  let label = '';
+  let cursor = 0;
+  for (const reference of placePositionlessComposerReferences({ text: firstLine, references })) {
+    label += projectInlineReferenceLabelsV1(firstLine.slice(cursor, reference.start));
+    label += readComposerReferenceChipLabelV1(reference) ?? reference.token;
+    cursor = reference.end;
+  }
+  label += projectInlineReferenceLabelsV1(firstLine.slice(cursor));
   // Preserve the existing visual bound without changing the authored prompt.
-  return firstNonemptyLine.length > 60
-    ? `${firstNonemptyLine.slice(0, 60)}…`
-    : firstNonemptyLine;
+  return label.length > 60 ? `${label.slice(0, 60)}…` : label;
 }
 
 /** An unnamed Run names its first executable leaf and the remaining authored steps. */
@@ -144,9 +150,12 @@ export function workflowDefinitionDisplayTitleV1(blocks: readonly unknown[]): st
     steps += 1;
     if (title !== null) continue;
     const name = typeof block.name === 'string' ? block.name.trim() : '';
-    const text = readJsonRecord(block.document)?.text;
-    title = name || ((block.kind === 'step' || block.kind === 'wait') && typeof text === 'string'
-      ? workflowPromptTextLabel(text) : block.kind === 'action' ? workflowSetupInstallTitle(block) : null)
+    const document = readJsonRecord(block.document);
+    title = name || ((block.kind === 'step' || block.kind === 'wait') && typeof document?.text === 'string'
+      ? workflowPromptTextLabel(document.text, readJsonArray(document.references).flatMap(reference => {
+        const parsed = MentionRefV1Schema.safeParse(reference);
+        return parsed.success ? [parsed.data] : [];
+      })) : block.kind === 'action' ? workflowSetupInstallTitle(block) : null)
       || workflowExecutableLeafDefaultLabel(block.kind);
   }
   return title !== null && steps > 1 ? `${title} and ${steps - 1} more` : title;

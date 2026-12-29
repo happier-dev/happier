@@ -10,6 +10,8 @@ import { validateWorkflowDefinition } from './workflowValidationV1.js';
 import { walkWorkflowBlocks } from './workflowV1.js';
 import { buildReviewStepsWorkflowV1 } from './builtins/reviewAndConverge.js';
 import { ReviewStartInputSchema } from '../reviews/reviewStart.js';
+import { formatInlineReferenceTokenV1 } from '../runtime/input/inlineReferenceTokenV1.js';
+import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '../runtime/input/mentionRefV1.js';
 
 const step: WorkflowStep = {
   kind: 'step', id: 'work', document: { text: '', references: [], attachments: [] },
@@ -75,6 +77,20 @@ describe('workflow step label', () => {
     const label = `${'A'.repeat(60)}…`;
     expect(workflowStepPromptLabel(named)).toBe(label);
     expect(formatWorkflowStepSessionTitle({ step: named, stepOrdinal: '3' })).toBe(`3 · ${name}`);
+  });
+
+  it('uses the placed chip labels before shortening an unnamed prompt for a Run', () => {
+    const ref = buildMentionRefForKindV1(MENTION_KIND_V1.workflowInput, '0');
+    const token = formatInlineReferenceTokenV1({ label: 'Previous draft', ref });
+    const label = 'Review the revised release notes and compare them with the approved plan';
+    const unnamed: WorkflowStep = { ...step, document: {
+      ...step.document,
+      text: `\r\n Check ${token} and report findings\r\nUse the checklist`,
+      references: [{ kind: MENTION_KIND_V1.workflowInput, ref, token, label }],
+    }, input: [{ kind: 'result', producer: { blockId: 'draft', scope: { kind: 'current' } }, path: [] }] };
+    const title = `${`Check ${label} and report findings`.slice(0, 60)}…`;
+    expect(workflowStepPromptLabel(unnamed)).toBe(title);
+    expect(workflowDefinitionDisplayTitleV1([unnamed])).toBe(title);
   });
 
   it('names an unnamed step Session from its prompt and ordinal instead of the project folder (FIN M3)', () => {

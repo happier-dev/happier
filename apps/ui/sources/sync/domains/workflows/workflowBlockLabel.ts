@@ -1,7 +1,7 @@
 import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1, type WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 import type { ArmedWorkflowFailingStepV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { getBuiltinWorkflowCatalogV1 } from '@happier-dev/protocol/workflows';
-import { readWorkflowSetupInstallPackagesV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
+import { readWorkflowSetupInstallPackagesV1, workflowStepPromptLabel } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { scanInlineReferenceTokensV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { projectInlineReferenceLabelsV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
@@ -70,7 +70,7 @@ export function workflowProducerReferenceLabel(
 /** What names a block on its card, in the List and on the Canvas: an unnamed step is told apart by what it asks for. */
 export function workflowBlockCardName(block: WorkflowBlock, fallbackLabel?: string): string {
   if (block.name?.trim() || fallbackLabel !== undefined) return workflowBlockReferenceLabel(block, fallbackLabel);
-  return (block.kind === 'step' || block.kind === 'wait' ? readWorkflowPromptPreview(block.document.text, 'firstLine') : null)
+  return (block.kind === 'step' || block.kind === 'wait' ? workflowStepPromptLabel(block) : null)
     ?? workflowBlockReferenceLabel(block);
 }
 
@@ -135,12 +135,10 @@ export function resolveWorkflowUnnamedHeading(block: WorkflowBlock): WorkflowUnn
 }
 
 /** Read the authored prompt with embedded references shown as their labels. */
-export function readWorkflowPromptPreview(text: string, extent: 'full' | 'firstLine' | 'firstSentence'): string | null {
+export function readWorkflowPromptPreview(text: string, extent: 'full' | 'firstSentence'): string | null {
   const prompt = text.trim();
   let end: number | undefined;
-  if (extent === 'firstLine') {
-    end = /\r?\n/u.exec(prompt)?.index;
-  } else if (extent === 'firstSentence') {
+  if (extent === 'firstSentence') {
     const punctuation = /[.!?\n]/gu;
     let boundary = punctuation.exec(prompt);
     if (boundary !== null) {
@@ -192,5 +190,5 @@ function firstWorkflowStep(blocks: readonly WorkflowBlock[]): WorkflowStep | nul
  */
 export function workflowDefinitionPromptTitle(definition: WorkflowDefinitionV1): string | null {
   const step = firstWorkflowStep(definition.blocks);
-  return step === null ? null : readWorkflowPromptPreview(step.document.text, 'firstLine');
+  return step === null ? null : workflowStepPromptLabel(step);
 }
