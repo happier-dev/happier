@@ -230,6 +230,7 @@ export class ConnectedServiceRuntimeRegistry {
           connectedServicesBindingsRaw: currentForSession.connectedServicesBindingsRaw,
           connectedServiceSelectionsEnv: currentForSession.connectedServiceSelectionsEnv,
           agentLaunchMaterials: currentForSession.agentLaunchMaterials,
+          agentLaunchTarget: currentForSession.agentLaunchTarget,
           materializationKey: currentForSession.materializationKey,
           connectedServiceMaterializationIdentityV1:
             currentForSession.connectedServiceMaterializationIdentityV1,
@@ -862,7 +863,8 @@ export class ConnectedServiceRuntimeRegistry {
       : previous?.runtimeIdentityKey === runtimeIdentityKey ? previous.agentLaunchMaterials : undefined;
     const agentLaunchTarget = patch.agentLaunchMaterials ? { runtimeHome: patch.agentLaunchMaterials.runtimeHome,
       ...(patch.agentLaunchMaterials.memberIdentity ? { memberIdentity: patch.agentLaunchMaterials.memberIdentity } : {}) }
-      : previous?.agentId === agentId && previous.materializationKey === materializationKey ? previous.agentLaunchTarget : undefined;
+      : patch.agentLaunchTarget ?? (previous?.agentId === agentId && previous.materializationKey === materializationKey
+        ? previous.agentLaunchTarget : undefined);
     const base = {
       pid,
       agentId,

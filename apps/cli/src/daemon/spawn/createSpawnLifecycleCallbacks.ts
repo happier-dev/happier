@@ -13,7 +13,8 @@ import {
 import type { SessionTrackingKey } from '../sessions/sessionTrackingKey';
 import { removeSessionMarkerIfOwned } from '../sessionRegistry';
 import type { ConnectedServiceMaterializedStateObservationBinding } from '../connectedServices/materialization/materializer';
-import type { AgentLaunchMaterialization } from '../agentIsolation/agentLaunchMaterials';
+import { HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY } from '../connectedServices/connectedServiceChildEnvironment';
+import type { AgentLaunchMaterialization, AgentLaunchMaterializationTarget } from '../agentIsolation/agentLaunchMaterials';
 
 type SpawnResourceCleanup = () => void | Promise<void>;
 type SessionAttachCleanup = () => Promise<void>;
@@ -82,12 +83,13 @@ export function createSpawnLifecycleCallbacks<
   }>) => void;
   registerConnectedServiceRuntimeTarget?: (target: Readonly<{
     agentLaunchMaterials?: AgentLaunchMaterialization;
+    agentLaunchTarget?: AgentLaunchMaterializationTarget;
     pid: number;
     agentId: CatalogAgentId | null;
     sessionId?: string;
     spawnTrackingKey?: string;
     sessionDirectory?: string;
-    connectedServicesBindingsRaw: ConnectedServicesBindingsRaw;
+    connectedServicesBindingsRaw?: ConnectedServicesBindingsRaw;
     connectedServiceSelectionsEnv?: Readonly<Record<string, string>>;
     connectedServiceSelectionsEnvRaw?: string;
     materializationKey: string;
@@ -117,54 +119,58 @@ export function createSpawnLifecycleCallbacks<
     spawnTrackingKey: SessionTrackingKey,
     canonicalSessionId?: string,
   ): void => {
-    if (!params.hasConnectedServiceAuth() || !params.connectedServicesBindingsRaw) {
-      return;
-    }
-    const sessionId =
-      canonicalSessionId?.trim()
-      || params.sessionId?.trim()
-      || '';
-    params.registerConnectedServiceRefreshTarget?.({
-      pid,
+    const managed = params.hasConnectedServiceAuth();
+    const bindings = managed ? params.connectedServicesBindingsRaw : undefined;
+    const root = params.connectedServiceSelectionsEnv?.[HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY];
+    const sessionId = canonicalSessionId?.trim() || params.sessionId?.trim() || '';
+    const target = { pid, ...(sessionId ? { sessionId } : {}), spawnTrackingKey };
+    const runtimeTarget = {
+      ...target,
       agentId: params.catalogAgentId,
-      ...(sessionId ? { sessionId } : {}),
-      spawnTrackingKey,
-      connectedServicesBindingsRaw: params.connectedServicesBindingsRaw,
-      ...(typeof params.connectedServiceSelectionsEnvRaw === 'string'
-        ? { connectedServiceSelectionsEnvRaw: params.connectedServiceSelectionsEnvRaw }
-        : {}),
-      materializationKey: params.materializationKey,
-    });
-    params.registerConnectedServiceQuotaTarget?.({
-      pid,
-      ...(sessionId ? { sessionId } : {}),
-      spawnTrackingKey,
-      connectedServicesBindingsRaw: params.connectedServicesBindingsRaw,
-      ...(typeof params.connectedServiceSelectionsEnvRaw === 'string'
-        ? { connectedServiceSelectionsEnvRaw: params.connectedServiceSelectionsEnvRaw }
-        : {}),
-    });
-    params.registerConnectedServiceRuntimeTarget?.({
-      ...(params.agentLaunchMaterials ? { agentLaunchMaterials: params.agentLaunchMaterials } : {}),
-      pid,
-      agentId: params.catalogAgentId,
-      ...(sessionId ? { sessionId } : {}),
-      spawnTrackingKey,
       ...(typeof params.sessionDirectory === 'string' && params.sessionDirectory.trim().length > 0
         ? { sessionDirectory: params.sessionDirectory.trim() }
         : {}),
-      connectedServicesBindingsRaw: params.connectedServicesBindingsRaw,
-      ...(params.connectedServiceSelectionsEnv
-        ? { connectedServiceSelectionsEnv: params.connectedServiceSelectionsEnv }
-        : {}),
-      ...(typeof params.connectedServiceSelectionsEnvRaw === 'string'
-        ? { connectedServiceSelectionsEnvRaw: params.connectedServiceSelectionsEnvRaw }
-        : {}),
       materializationKey: params.materializationKey,
-      ...(params.connectedServiceMaterializationIdentityV1
-        ? { connectedServiceMaterializationIdentityV1: params.connectedServiceMaterializationIdentityV1 }
-        : {}),
-    });
+    };
+    const launchMaterials = params.agentLaunchMaterials;
+    if (bindings) {
+      const managedSelection = {
+        connectedServicesBindingsRaw: bindings,
+        ...(typeof params.connectedServiceSelectionsEnvRaw === 'string'
+          ? { connectedServiceSelectionsEnvRaw: params.connectedServiceSelectionsEnvRaw }
+          : {}),
+      };
+      params.registerConnectedServiceRefreshTarget?.({
+        ...target,
+        ...managedSelection,
+        agentId: params.catalogAgentId,
+        materializationKey: params.materializationKey,
+      });
+      params.registerConnectedServiceQuotaTarget?.({ ...target, ...managedSelection });
+      params.registerConnectedServiceRuntimeTarget?.({
+        ...runtimeTarget,
+        ...managedSelection,
+        ...(launchMaterials ? { agentLaunchMaterials: launchMaterials } : {}),
+        ...(params.connectedServiceSelectionsEnv
+          ? { connectedServiceSelectionsEnv: params.connectedServiceSelectionsEnv }
+          : {}),
+        ...(params.connectedServiceMaterializationIdentityV1
+          ? { connectedServiceMaterializationIdentityV1: params.connectedServiceMaterializationIdentityV1 }
+          : {}),
+      });
+      return;
+    }
+    // Lent launch auth supplies a private home outside managed credential refresh and quotas.
+    if (!managed && root) {
+      params.registerConnectedServiceRuntimeTarget?.({
+        ...runtimeTarget,
+        connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY]: root },
+        ...(launchMaterials ? { agentLaunchTarget: {
+          runtimeHome: launchMaterials.runtimeHome,
+          ...(launchMaterials.memberIdentity ? { memberIdentity: launchMaterials.memberIdentity } : {}),
+        } } : {}),
+      });
+    }
   };
 
   const registerSpawnResourceCleanupForSessionNow = (trackingKey: SessionTrackingKey): void => {

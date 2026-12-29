@@ -18337,7 +18337,8 @@ export async function startDaemonSessionControlRuntime(
               // A guest whose Account stays closed here can't change accounts while the Session runs, so what they lent
               // at its start is the whole answer. A start without that list lent none.
               const lentOnly = keepsAccountContentClosed(tracked, params.externalActionAccountId);
-              if (!readRegistered() && lentOnly && tracked.spawnOptions) {
+              // A registration without an account list only names the Session's private folder.
+              if (!readRegistered()?.connectedServicesBindingsRaw.bindingsByServiceId && lentOnly && tracked.spawnOptions) {
                 return connectedServiceRuntimeRegistry.projectAppliedBindings(
                   omitAccountsReplacedAtStart(tracked, tracked.spawnOptions.connectedServices ?? { v: 2, bindingsByServiceId: {} }));
               }

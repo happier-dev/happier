@@ -1,4 +1,4 @@
-import { access, mkdtemp, readdir, readFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { expect, it } from 'vitest';
@@ -11,6 +11,12 @@ import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
 import { authorizeCurrentAgentRuntimeDaemonModelTransition, dispatchCurrentRunnerDaemonPluginService } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
 import { RunnerDaemonProviderTransitionPreparationV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
+import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
+import { prepareDaemonSpawnLifecycle } from '@/daemon/spawn/prepareDaemonSpawnLifecycle';
+import { MANAGED_RUN_FIXTURE_NATIVE_HOME_ENV } from '@/providers/lifecycle/managedRunLaunch.testkit';
+import { resolveExecutionRunChildSelection } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
+import { readProcessIdentityByPid } from '@/daemon/processIdentity';
+import { hashProcessCommand } from '@/daemon/sessionRegistry';
 import { adoptTrackedSessionRunnerIdentity } from '@/daemon/sessions/sessionReportCorrelation';
 import { createAttachedManagedRunFixture, createAttachedManagedRunControlTransport } from './startDaemonSessionControlRuntime.accountManagedRun.testkit';
 
@@ -258,6 +264,111 @@ it('refuses native-home Provider staging for an isolated requester without an ad
       providerTransition: { agentTargetKey: fixture.fixture.agentTargetKey, providerConnectionId: connectionId, modelId },
     })).rejects.toMatchObject({ code: 'provider_switch_unsupported' });
     expect(await staged()).toEqual(before);
+  } finally {
+    await transport.cleanup();
+    await fixture.cleanup();
+  }
+});
+
+it('keeps a reopened guest\'s private home for Provider switches and lent selection for attached Runs', { timeout: 60_000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'happier-provider-relent-'));
+  const machineHome = join(directory, 'machine-native');
+  const privateHome = join(directory, 'guest-native');
+  const processEnv = { NODE_ENV: 'test', [MANAGED_RUN_FIXTURE_NATIVE_HOME_ENV]: machineHome };
+  const { fixture, transport, send } = await createRequesterProviderFixture({ directory, materializeInNativeHome: true, processEnv });
+  const { requester, tracked } = fixture;
+  try {
+    if (!requester || !tracked.happySessionId) throw new TypeError('Expected an issued requester and an existing Session');
+    await mkdir(join(machineHome, 'sessions'), { recursive: true });
+    await mkdir(join(privateHome, 'sessions'), { recursive: true });
+    await writeFile(join(machineHome, 'sessions', 'machine-history'), 'Machine history');
+    await writeFile(join(privateHome, 'sessions', 'guest-history'), 'Guest history');
+    const registry = requester.connectedServiceRuntimeRegistry;
+    const lentSelection = { v: 2, bindingsByServiceId: {
+      'happier.agent.claude/anthropic': { source: 'connected', selection: 'profile', profileId: 'lent' },
+    } } as const;
+    // The resumed launch already materialized the grant and assigned it to the existing Session.
+    const launch = await prepareDaemonSpawnLifecycle({
+      runnerAgentSessionBootstrap: null,
+      normalizedExistingSessionId: '',
+      sessionAttachPayload: null,
+      extraEnv: {},
+      extraEnvForChild: {
+        [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
+          kind: 'profile', serviceId: 'happier.agent.claude/anthropic', profileId: 'lent',
+        }]),
+      },
+      providerBindingLaunchHandoff: null,
+      processEnv,
+      effectiveConnectedServicesBindings: lentSelection,
+      connectedServiceSelectionsEnv: {
+        [HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY]: privateHome,
+        ANTHROPIC_API_KEY: 'synthetic-lent-key',
+      },
+      agentLaunchMaterials: {
+        runtimeHome: privateHome,
+        environment: { ANTHROPIC_API_KEY: 'synthetic-lent-key' },
+        selectedMaterials: [{ relativePath: 'auth.json', contentBase64: Buffer.from('synthetic-lent-key').toString('base64') }],
+      },
+      catalogAgentId: fixture.fixture.agentId,
+      connectedServiceAuthSessionId: tracked.happySessionId,
+      materializationKey: 'reopened-session-home',
+      hasConnectedServiceAuth: false,
+      connectedServiceRefreshCoordinator: null,
+      connectedServiceQuotasCoordinator: null,
+      connectedServiceRuntimeRegistry: registry,
+      requesterSessionRuntimeContext: requester,
+      spawnResourceCleanupByKey: fixture.spawnResourceCleanupByKey,
+      sessionAttachCleanupByKey: new Map(),
+      setPendingSessionAttachCleanup() {},
+      getSpawnResourceCleanupOnExit: () => null,
+      onSpawnResourceCleanupArmed() {},
+    });
+    launch.spawnLifecycleCallbacks.registerConnectedServiceSpawnTarget(tracked.pid, tracked.trackingKey);
+
+    const transition = send({ kind: 'plugin_services.prepare_v1', requestId: 'relent-home', invocationId: 'relent-home',
+      providerTransition: { agentTargetKey: fixture.fixture.agentTargetKey, providerConnectionId: connectionId, modelId },
+    });
+    await expect(transition).resolves.toMatchObject({ providerTransition: { handoff: {
+      sessionBindingMetadata: { connectionId, model: { id: modelId } },
+    } } });
+    const response = await transition;
+    if (!response || typeof response !== 'object') throw new TypeError('Expected Provider transition response');
+    const { environmentOverlay } = RunnerDaemonProviderTransitionPreparationV1Schema.parse(Reflect.get(response, 'providerTransition'));
+    const stagedHome = environmentOverlay.find(entry => entry.name === MANAGED_RUN_FIXTURE_NATIVE_HOME_ENV)?.value;
+    if (!stagedHome) throw new TypeError('Expected staged Provider home');
+    await expect(readdir(join(stagedHome, 'sessions'))).resolves.toEqual(['guest-history']);
+    const target = registry.getSessionTarget(tracked.pid, tracked.happySessionId, tracked.trackingKey);
+    expect(target).toMatchObject({
+      agentLaunchTarget: { runtimeHome: privateHome },
+      connectedServicesBindingsRaw: {},
+      connectedServiceSelections: [],
+      connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY]: privateHome },
+      boundProfiles: [],
+      activeBindings: [],
+    });
+    expect(target?.agentLaunchMaterials).toBeUndefined();
+    expect(target?.connectedServiceSelectionsEnv).not.toHaveProperty('ANTHROPIC_API_KEY');
+
+    // The attached Run reads the closed Account's admitted launch selection through the daemon.
+    const readApplied = fixture.control?.readAppliedSessionConnectedServices;
+    const spawnOptions = tracked.spawnOptions;
+    const identity = await readProcessIdentityByPid(tracked.pid);
+    if (!readApplied || !spawnOptions?.backendTarget || !identity?.processStartTimeMs || !identity.command) {
+      throw new TypeError('Expected the applied selection reader and a live Session runner');
+    }
+    tracked.runnerProcessIdentity = { pid: tracked.pid, processStartTimeMs: identity.processStartTimeMs,
+      processCommandHash: hashProcessCommand(identity.command) };
+    tracked.scopedSessionRequester = { attribution: requester.bootstrap.attribution, homeServerIdentityId: 'home' };
+    tracked.spawnOptions = { ...spawnOptions, connectedServices: lentSelection };
+    const applied = await readApplied({ runnerPid: tracked.pid, sessionId: tracked.happySessionId, agentId: fixture.fixture.agentId });
+    expect(applied).toEqual({ status: 'applied', connectedServices: lentSelection });
+    const backendTarget = spawnOptions.backendTarget;
+    expect(resolveExecutionRunChildSelection({
+      backendTarget,
+      lifecycle: 'attached',
+      parent: applied.status === 'applied' ? { ...applied, backendTarget, modelId: null } : applied,
+    })).toMatchObject({ selectionSource: 'inherited', connectedServices: lentSelection });
   } finally {
     await transport.cleanup();
     await fixture.cleanup();
