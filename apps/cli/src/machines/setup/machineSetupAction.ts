@@ -1,3 +1,4 @@
+import { applyManagedMachineRepair } from './applyManagedMachineRepair';
 import { prepareMachineSetupSecretEnvironment } from './secretEnvironment';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { PluginError } from '@happier-dev/plugin-sdk';
@@ -490,6 +491,16 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
         }
       };
       try {
+        if ('repair' in input && input.repair !== undefined) {
+          if (mode !== 'apply' || authorization.binding.managedContinuation || admission?.role !== 'manage'
+            || !context.verifyMachineAdmissionCurrent) return fail('machine_access_denied');
+          return await applyManagedMachineRepair({
+            repair: input.repair, homeId: input.homeId, machineId: input.machineId, operationId, admission,
+            verifyCurrent: context.verifyMachineAdmissionCurrent, ownerUpdate: operation.operationOwnerUpdate,
+            installation: params.installation, administrator: params.apiMachine.captureMachineAdminAccess(),
+            request, signal: cancellationSignal,
+          });
+        }
         const desired = params.apiMachine.captureMachineSetupDesired();
         const current = await desired.read();
         if (current.status !== 'ready') return fail(`machine_setup_content_${current.status}`);

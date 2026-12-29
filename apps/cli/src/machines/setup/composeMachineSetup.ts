@@ -216,6 +216,7 @@ export function createCombinedMachineSetupActionDeps(host: Readonly<{
       resolvedSources?: MachineSetupPlanResultV1['resolvedSources'] }>[] = [];
     for (const [targetIndex, target] of input.targets.entries()) {
       if (context.signal?.aborted) return failure('cancelled');
+      if (target.repair) continue;
       let exclusions = target.exclusions ?? [];
       let observedPlan: MachineSetupPlanResultV1 | undefined;
       const opaqueSources = target.sources.some(source => source.kind === 'accountPresetOpaque');

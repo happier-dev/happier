@@ -552,6 +552,13 @@ export async function revokeMachineInTx(
                 },
                 data: { active: false, revokedAt, contentRootUpgradeV1: getActivePrismaRuntime().DbNull },
             }).then(decodeMachineStoredContent);
+            const withdrawn = await fencedTx.machineRepairCredential.deleteMany({ where: { machineId: params.machineId } });
+            if (withdrawn.count > 0) {
+                const { retireManagedRepairHomeMonitorsInTx } = await import('@/app/workers/homeMonitorPlacement');
+                const { eraseManagedRepairReturnsInTx } = await import('./machineAutomaticRestart');
+                await retireManagedRepairHomeMonitorsInTx(fencedTx, params.accountId, [params.machineId]);
+                await eraseManagedRepairReturnsInTx(fencedTx, params.accountId, [params.machineId]);
+            }
             await endMachineUsageLimitWaitsInTx(fencedTx, params.machineId);
             const deleted = await fencedTx.accessKey.deleteMany({
                 where: {

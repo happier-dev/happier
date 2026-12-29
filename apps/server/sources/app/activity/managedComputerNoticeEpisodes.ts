@@ -19,19 +19,34 @@ export function eraseManagedComputerNoticeEpisodesForAccountInTx(tx: Tx, account
     return tx.simpleCache.deleteMany({ where: { key: { startsWith: managedComputerNoticeAccountPrefix(accountId) } } });
 }
 
+function readEpisodeKey(accountId: string, source: ManagedComputerNoticeSourceV1, subject: readonly string[]) {
+    return managedComputerNoticeAccountPrefix(accountId) + createHash('sha256').update(JSON.stringify([source.cause, ...subject])).digest('hex');
+}
+
+async function settleEpisodeInTx(tx: Tx, accountId: string, source: ManagedComputerNoticeSourceV1, key: string, phase: Phase) {
+    if (phase === 'recovered') {
+        await tx.simpleCache.deleteMany({ where: { key } });
+    } else if (!await tx.simpleCache.findUnique({ where: { key }, select: { key: true } })
+        && await writeManagedComputerNoticeInTx(tx, accountId, source)) {
+        await tx.simpleCache.create({ data: { key, value: 'open' } });
+    }
+}
+
+/** Called inside the pairing or trust-refusal transaction under the Account publication lock. */
+export function settleMachineRepairTrustEpisodeInTx(tx: Tx, accountId: string, machineId: string, phase: Phase) {
+    const source = { kind: 'host', topic: 'managed_computer', cause: 'ssh_host_key_changed',
+        target: { kind: 'machine', id: machineId } } as const;
+    return settleEpisodeInTx(tx, accountId, source, readEpisodeKey(accountId, source, ['machine', machineId]), phase);
+}
+
 async function publishEpisode(accountId: string, source: ManagedComputerNoticeSourceV1,
     subject: readonly string[], phase: Phase) {
-    const key = managedComputerNoticeAccountPrefix(accountId) + createHash('sha256').update(JSON.stringify([source.cause, ...subject])).digest('hex');
+    const key = readEpisodeKey(accountId, source, subject);
     const active = await db.simpleCache.findUnique({ where: { key }, select: { key: true } });
     if (Boolean(active) === (phase === 'open')) return;
     await inTx(async tx => {
         await acquireAccountChangePublicationLocksInTx(tx, [accountId], { intent: 'exclusive' });
-        if (phase === 'recovered') {
-            await tx.simpleCache.deleteMany({ where: { key } });
-        } else if (!await tx.simpleCache.findUnique({ where: { key }, select: { key: true } })
-            && await writeManagedComputerNoticeInTx(tx, accountId, source)) {
-            await tx.simpleCache.create({ data: { key, value: 'open' } });
-        }
+        await settleEpisodeInTx(tx, accountId, source, key, phase);
     }, { transactionClass: 'artifact-create', isolationLevel: 'Serializable' });
 }
 

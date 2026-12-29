@@ -3225,6 +3225,7 @@ model Machine {
     grants MachineGrant[]
     keyEnvelopes MachineKeyEnvelope[]
     managedResource ManagedMachine?
+    repairCredential MachineRepairCredential?
     brokeredTeamCredentialResources TeamCredentialResource[]
     id                 String      @id
     kind               MachineKind @default(persistent)
@@ -3257,6 +3258,9 @@ model Machine {
     contentRootUpgradeV1 Json?
     /// Canonical MachineMaintenancePolicyV1 (maintenanceWindowV1 + standing reboot/update grants).
     maintenancePolicyV1 Json?
+    /// Automatic service restart and all server reboot claims survive custody withdrawal.
+    repairServiceOccurrence String?
+    repairRebootOccurrence String?
     contentPublicKeyFingerprint String?
     /// [MachineOperationProtocolCapabilitiesV1]
     operationProtocolCapabilities Json?
@@ -3298,6 +3302,20 @@ model Machine {
     // Native indexes in the provider migration SQL:
     // Machine_active_live_id_idx: (id) WHERE active AND revokedAt IS NULL AND replacedByMachineId IS NULL.
     // PG/SQLite partial predicates; MySQL full-key counterparts (not representable in Prisma).
+}
+
+model MachineRepairCredential {
+    machineId       String  @id
+    machine         Machine @relation(fields: [machineId], references: [id], onDelete: Cascade)
+    homeId          String
+    installationId  String
+    setupId         String
+    address         String
+    port            Int
+    repairPublicKey String
+    trustFailure    String?
+    hostKey         String?
+    sealedKey       String
 }
 
 // Durable compute custody exists before ordinary Machine enrollment. The

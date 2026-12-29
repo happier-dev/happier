@@ -108,7 +108,7 @@ import type { AutomationPresetPoolSelection } from "./automationPresetPoolSelect
 import { ManagedRefusalCodeV1Schema } from "@happier-dev/protocol/machines/managed/managedRefusalCodeV1";
 import type { MachineDaemonPresenceSocketServer } from "@/app/machines/machineDaemonPresence";
 import type { WorkflowLifecyclePoolSelections } from "./automationRunLifecycleAdmission";
-import { homeMonitorEnvironmentId, homeMonitorEnvironmentWhere, isHomeMonitorTrigger, readStoredHomeMonitor } from '@/app/workers/homeMonitorStorage';
+import { homeMonitorEnvironmentId, homeMonitorEnvironmentWhere, isHomeMonitorTrigger, outsideManagedRepairHomeMonitorWhere, readStoredHomeMonitor } from '@/app/workers/homeMonitorStorage';
 import { HostedGrowthPlacementPlanError, requireHostedGrowthPlacementPlanInTx } from '@/app/plans/accountPlanEntitlement';
 import { readCloudGrowthLearningTemplate } from '@/app/growth/verifiedCloudGrowthJobs';
 import { readCloudWorkflowTemplateRecipientInTx } from '@/app/workflows/settleCloudWorkflowTemplateOutput';
@@ -1474,6 +1474,7 @@ export async function loadAutomationTx(
         where: {
             id: params.automationId,
             accountId: params.accountId,
+            ...outsideManagedRepairHomeMonitorWhere,
             ...(params.includeDeleted ? {} : { deletedAt: null }),
         },
         select: automationListItemSelect,
@@ -1853,7 +1854,7 @@ async function loadAutomationAccountEncryptionMigrationRowsInTx(
     accountId: string,
 ): Promise<AutomationAccountEncryptionMigrationRow[]> {
     return await tx.automation.findMany({
-        where: { accountId },
+        where: { accountId, ...outsideManagedRepairHomeMonitorWhere },
         select: automationMigrationDefinitionSelect,
         orderBy: { id: "asc" },
     });
@@ -3259,7 +3260,7 @@ async function clearLoadedAutomationsForAccountInTx(params: Readonly<{
     if (
         deleted.count !== params.rows.length
         || await params.tx.automation.count({
-            where: { accountId: params.accountId },
+            where: { accountId: params.accountId, ...outsideManagedRepairHomeMonitorWhere },
             take: 1,
         }) !== 0
     ) {
@@ -7497,6 +7498,7 @@ export async function runAutomationNow(params: {
 }
 
 const listedAutomationVisibility = {
+    ...outsideManagedRepairHomeMonitorWhere,
     deletedAt: null,
     triggers: { none: { consentForAutomationId: { not: null } } },
 };
@@ -7522,7 +7524,7 @@ export async function listAutomationRuns(params: AutomationRunListParams): Promi
     );
     if (params.automationId !== undefined) {
         const automationExists = await db.automation.findFirst({
-            where: { id: params.automationId, accountId: params.accountId },
+            where: { id: params.automationId, accountId: params.accountId, ...outsideManagedRepairHomeMonitorWhere },
             select: { id: true },
         });
         if (!automationExists) return null;

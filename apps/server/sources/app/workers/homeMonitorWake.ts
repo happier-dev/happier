@@ -4,11 +4,11 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { configuredHomeMonitorWhere } from './homeMonitorStorage';
 import { publishHomeWorkerWake, subscribeHomeWorkerWake } from './homeWorkerWake';
 
-export function publishHomeMonitorWake(): void {
-    publishHomeWorkerWake('monitor');
+export function publishHomeMonitorWake(cancelRepairMachineId?: string): void {
+    publishHomeWorkerWake('monitor', cancelRepairMachineId);
 }
 
-export function subscribeHomeMonitorWake(wake: () => void, redisEnabled: boolean): () => void {
+export function subscribeHomeMonitorWake(wake: (cancelRepairMachineId?: string) => void, redisEnabled: boolean): () => void {
     return subscribeHomeWorkerWake('monitor', wake, redisEnabled);
 }
 

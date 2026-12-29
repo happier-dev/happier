@@ -1,9 +1,9 @@
 import { expect, it, vi } from 'vitest';
 import { readDeploymentPreparation } from '@happier-dev/protocol/actions/executor/approvalPreparation';
-import { MachineSetupApplyInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { buildMachineRepairSetupApplyInputV1, MachineSetupApplyInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import * as workflowPreparation from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
-import { createCombinedMachineSetupActionDeps } from './composeMachineSetup';
+import { buildMachineSetupWorkflow, createCombinedMachineSetupActionDeps } from './composeMachineSetup';
 
 it('observes independent Machines concurrently and retains the requested review order', async () => {
   const sources = [{ kind: 'direct' as const, setup: {} }];
@@ -62,4 +62,29 @@ it('parses the reviewed Setup Apply and resolves its Workflow host once per prep
     parse.mockRestore();
     resolveHost.mockRestore();
   }
+});
+
+it('carries reviewed SSH repair unchanged into the one native Setup leaf', async () => {
+  const repair = { kind: 'install', address: 'repair.example', port: 2222 } as const;
+  const input = buildMachineRepairSetupApplyInputV1('home', 'machine', repair);
+  const unexpectedEffect = async () => { throw new Error('Review must not run a software plan or a native effect'); };
+  const host = createCombinedMachineSetupActionDeps({
+    readDeps: createUnavailableActionTransportDeps,
+    targetPlan: unexpectedEffect,
+    readHostFacts: async () => ({ machines: [{ machineId: 'machine', online: true }] }),
+    orchestrationDirectory: '/setup',
+    startCombined: unexpectedEffect,
+    waitForRun: unexpectedEffect,
+    readInvocations: unexpectedEffect,
+  });
+  const result = await readDeploymentPreparation(
+    { ...createUnavailableActionTransportDeps(), ...host }, 'machines.setup.apply', input,
+    { surface: 'cli', authority: 'present_user' },
+  );
+  expect(result).toMatchObject({ input, preview: { targets: [{ repair }], childCount: 1 } });
+  const [leaf] = buildMachineSetupWorkflow(input).blocks;
+  expect(leaf).toMatchObject({ actionId: 'machines.setup.apply', input: { targets: { kind: 'literal', value: input.targets } } });
+  expect(MachineSetupApplyInputV1Schema.safeParse({ ...input, targets: [{ ...input.targets[0],
+    sources: [{ kind: 'direct', setup: { items: [{ kind: 'agent', agentId: 'codex' }] } }],
+  }] }).success).toBe(false);
 });

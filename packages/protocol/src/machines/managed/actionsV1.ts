@@ -1,3 +1,4 @@
+import { MachineRepairAccessV1Schema, type MachineRepairAccessV1 } from './repairCredentialV1.js';
 import { MachineSecurityInspectResultV1Schema } from '../security/machineSecurityInspectV1.js';
 import { HomeComputerFundingV1Schema } from './homeComputeV1.js';
 import { ManagedAdmissionPresetContentV1Schema, type ManagedAdmissionPresetContentV1 } from './managedMachinePresetContentCarrierV1.js';
@@ -180,7 +181,12 @@ export const MachineSetupApplyTargetV1Schema = lazyZodSchema(() => z.extend(Mach
   exclusions: MachineSetupSourceProposalV1Schema.shape.exclusions, removeItemKeys: MachineSetupSourceProposalV1Schema.shape.removeItemKeys,
   removalPlans: z.optional(z.array(MachineSetupRemovalPlanV1Schema)),
   appChildren: z.optional(z.array(MachineSetupAppChildV1Schema)),
-}));
+  repair: z.optional(MachineRepairAccessV1Schema),
+}).check(z.refine(input => input.repair === undefined || input.desiredRevision === 0 && input.recipePlans.length === 0
+  && input.sources.length === 1 && input.sources[0]?.kind === 'direct' && Object.keys(input.sources[0].setup).length === 0
+  && input.exclusions === undefined && input.removeItemKeys === undefined && input.removalPlans === undefined
+  && input.appChildren === undefined && input.candidatePreset === undefined && input.preset === undefined,
+  { message: 'SSH repair access is a standalone Machine Setup operation.' })));
 export type MachineSetupApplyTargetV1 = z.infer<typeof MachineSetupApplyTargetV1Schema>;
 export const MachineSetupApplyInputV1Schema: z.ZodMiniObject<{
     homeId: ReturnType<typeof id>;
@@ -189,7 +195,9 @@ export const MachineSetupApplyInputV1Schema: z.ZodMiniObject<{
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   homeId: id(), machineId: id(), targets: z.array(MachineSetupApplyTargetV1Schema).check(z.minLength(1)),
 }).check(z.refine(input => new Set(input.targets.map(target => JSON.stringify([target.homeId, target.machineId]))).size === input.targets.length,
-  { message: 'Setup targets must be unique.' })));
+  { message: 'Setup targets must be unique.' }), z.refine(input => !input.targets.some(target => target.repair !== undefined)
+    || input.targets.length === 1 && input.targets[0]?.homeId === input.homeId && input.targets[0]?.machineId === input.machineId,
+  { message: 'SSH repair access belongs to this single Machine.' })));
 export type MachineSetupApplyInputV1 = z.infer<typeof MachineSetupApplyInputV1Schema>;
 export const MachineSetupPlanInputV1Schema = lazyZodSchema(() => z.strictObject({
   homeId: id(), machineId: id(), sources: z.optional(MachineSetupSourceApplyV1Schema),
@@ -348,6 +356,11 @@ export function machineSetupApplyTargetFromPlanV1(
     ...(plan.removalPlans === undefined ? {} : { removalPlans: plan.removalPlans }),
     ...(plan.appChildren === undefined ? {} : { appChildren: plan.appChildren }),
   });
+}
+
+export function buildMachineRepairSetupApplyInputV1(homeId: string, machineId: string, repair: MachineRepairAccessV1): MachineSetupApplyInputV1 {
+  return buildMachineSetupTargetApplyInput({ homeId, machineId, repair, desiredRevision: 0,
+    sources: [{ kind: 'direct', setup: {} }], recipePlans: [] });
 }
 
 /** A single exact native target remains an ordinary canonical Apply operand. */

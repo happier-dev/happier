@@ -1,3 +1,5 @@
+import { MACHINE_REPAIR_ACTION_IDS_V1 } from '../machines/managed/repairActionIdsV1.js';
+import { MachineRepairRefusalV1Schema } from '../machines/managed/repairCredentialV1.js';
 export { splitCommunityIndexPublisherRequestV1, type CommunityIndexPublisherDestinationV1 } from './communityIndexPublisher.js';
 import { ReviewCreationAudienceErrorV1Schema } from '../reviews/reviewCreationAudienceV1.js';
 import { ReviewHumanErrorV1Schema } from '../reviews/reviewHumanV1.js';
@@ -101,6 +103,7 @@ export const HOME_DOMAIN_ACTION_IDS_V1 = [
   ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1,
   MACHINE_MAINTENANCE_GET_ACTION_ID_V1,
   MACHINE_MAINTENANCE_SET_ACTION_ID_V1,
+  ...Object.values(MACHINE_REPAIR_ACTION_IDS_V1),
   MACHINE_DRIVE_REACH_GET_ACTION_ID_V1,
   MACHINE_DRIVE_REACH_SET_ACTION_ID_V1,
   ACCOUNT_MACHINE_DRIVE_REACH_GET_ACTION_ID_V1,
@@ -232,14 +235,16 @@ export function isHomeClearInputActionSpecV1(spec: Readonly<{
   }
   // A UUID selects the current Account's root. The Action policy still governs approval.
   const signedRootRevoke = spec.id === ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1;
+  const clearRepair = Object.values(MACHINE_REPAIR_ACTION_IDS_V1).some(actionId => actionId === spec.id);
   return spec.surfaces.api === true
-    && (signedRootRevoke || (spec.safety === 'safe'
+    && (signedRootRevoke || clearRepair || (spec.safety === 'safe'
       && (spec.sideEffectClass === 'read' || HOME_CLEAR_INPUT_WRITE_ACTION_IDS_V1.has(spec.id))))
     && spec.serverTransport !== undefined
     && isHomeDomainActionIdV1(spec.id);
 }
 
 const HOME_DOMAIN_ERROR_SCHEMAS_V1 = [
+  MachineRepairRefusalV1Schema,
   PluginAvailabilityIntentReadErrorV1Schema,
   CommunityIndexActionErrorV1Schema,
   ArtifactQuotaExceededV1Schema,

@@ -79,12 +79,19 @@ let storedPolicy: MachineMaintenancePolicyV1;
 let getCalls: Array<Record<string, unknown>>;
 let setCalls: Array<Record<string, unknown>>;
 let failGetOnce: boolean;
+let repairState: 'ready' | 'off' | 'authentication_failed' | null;
 let customGetHandler:
   | ((body: Record<string, unknown>) => Promise<Response> | Response | undefined)
   | undefined;
 let customSetHandler:
   | ((body: MachineMaintenanceSetInputV1) => Promise<Response> | Response | undefined)
   | undefined;
+
+function projectStoredPolicy(includeServiceRestart: unknown): MachineMaintenancePolicyV1 {
+  if (includeServiceRestart === true) return storedPolicy;
+  const { serviceRestart: _serviceRestart, ...grants } = storedPolicy.grants;
+  return { ...storedPolicy, grants };
+}
 
 beforeEach(async () => {
   resetScopedHomeActionExecutorsForTests();
@@ -96,6 +103,7 @@ beforeEach(async () => {
   getCalls = [];
   setCalls = [];
   failGetOnce = false;
+  repairState = null;
   customGetHandler = undefined;
   customSetHandler = undefined;
 
@@ -119,6 +127,11 @@ beforeEach(async () => {
       },
     ],
     route: async (req) => {
+      if (req.path === '/v1/machines/repair/get') {
+        return repairState
+          ? Response.json({ state: repairState })
+          : Response.json({ error: 'not_found' }, { status: 404 });
+      }
       if (req.path === '/v1/machines/maintenance/get') {
         const body = (req.body ?? {}) as Record<string, unknown>;
         getCalls.push(body);
@@ -131,7 +144,7 @@ beforeEach(async () => {
         return Response.json({
           ok: true,
           machineId: String(body.machineId ?? MACHINE_ID),
-          policy: storedPolicy,
+          policy: projectStoredPolicy(body.includeServiceRestart),
         });
       }
       if (req.path === '/v1/machines/maintenance/set') {
@@ -147,7 +160,7 @@ beforeEach(async () => {
         return Response.json({
           ok: true,
           machineId: body.machineId,
-          policy: storedPolicy,
+          policy: projectStoredPolicy(body.includeServiceRestart),
         });
       }
       return undefined;
@@ -258,6 +271,45 @@ describe('MachineMaintenanceSection', () => {
     expect(start()?.props.value).toBe('02:30');
     expect(getCalls).toHaveLength(2);
     expect(setCalls).toHaveLength(0);
+  });
+
+  it('only shows the saved service restart grant while the Home says SSH repair is ready', async () => {
+    repairState = 'off';
+    storedPolicy = { ...storedPolicy, grants: { ...storedPolicy.grants, serviceRestart: 'automatic' } };
+    const screen = await renderScreen(
+      <MachineMaintenanceSection
+        serverId={serverId}
+        machineId={MACHINE_ID}
+        machineName="shop-prod"
+        canManage={true}
+      />,
+    );
+
+    const grantRow = (kind: string) => findTestInstanceByTypeWithProps(screen, SegmentedChoiceItem, {
+      testID: `${prefix}:grant-${kind}`,
+    });
+    const publishMachineChange = () => React.act(async () => {
+      publishHomeAccountChange(serverId, [MACHINE_ID], { changeKinds: ['machine'], feedPageConsumed: true });
+    });
+
+    await vi.waitFor(() => expect(grantRow('reboot')?.props.value).toBe('ask'));
+    expect(grantRow('serviceRestart')).toBeUndefined();
+    expect(getCalls[0]).toEqual({ machineId: MACHINE_ID });
+
+    repairState = 'ready';
+    await publishMachineChange();
+    await vi.waitFor(() => expect(grantRow('serviceRestart')?.props.value).toBe('automatic'));
+    expect(getCalls[1]).toEqual({ machineId: MACHINE_ID, includeServiceRestart: true });
+
+    await React.act(async () => grantRow('serviceRestart')?.props.onChange('off'));
+    await vi.waitFor(() => expect(grantRow('serviceRestart')?.props.value).toBe('off'));
+    expect(setCalls).toEqual([{ machineId: MACHINE_ID, includeServiceRestart: true, grants: { serviceRestart: 'off' } }]);
+
+    repairState = 'authentication_failed';
+    await publishMachineChange();
+    await vi.waitFor(() => expect(grantRow('serviceRestart')).toBeUndefined());
+    expect(grantRow('reboot')?.props.value).toBe('ask');
+    expect(screen.findByTestId(`${prefix}:repair-authentication-failed`)).toBeTruthy();
   });
 
   it('enables and disables the maintenance window via machines.maintenance.set', async () => {

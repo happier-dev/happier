@@ -661,6 +661,16 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         }
 
         if (workerRoles.has('monitor_worker')) {
+            if (!presenceTimeouts) {
+                const { resumeLocalAutomaticRestartDeadlines, stopLocalMachinePresenceTimeout } = await import('@/app/presence/timeout');
+                const resume = resumeLocalAutomaticRestartDeadlines().catch(error => {
+                    log({ module: 'presence-timeout', level: 'warn', err: error }, 'Automatic restart deadlines could not be resumed');
+                });
+                onShutdown('keepAlive:monitor-return-deadlines', async () => {
+                    await stopLocalMachinePresenceTimeout();
+                    await resume;
+                });
+            }
             const { startHomeMonitorWorker } = await import('@/app/workers/homeMonitorWorker');
             const homeMonitorWorker = startHomeMonitorWorker({ redisEnabled: shouldEnableRedisAdapter,
                 readMachinePresence: await roleWork?.machinePresenceReader(apiListenerOwner ?? undefined) });

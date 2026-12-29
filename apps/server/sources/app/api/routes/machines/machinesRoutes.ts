@@ -87,6 +87,7 @@ import { registerMachineAdmissionRoutes } from "./registerMachineAdmissionRoutes
 import { registerMachineInstallationDataKeyRoutes } from "./registerMachineInstallationDataKeyRoutes";
 import { registerAlwaysOnServerEnrollmentRoutes } from './registerAlwaysOnServerEnrollmentRoutes';
 import { registerMachineMaintenanceRoutes } from './registerMachineMaintenanceRoutes';
+import { registerManagedRepairActions } from './registerManagedRepairActions';
 import { registerMachineSessionMessageReplyRoutes } from './registerMachineSessionMessageReplyRoutes';
 import { registerMachinePoolRoutes } from "./pools/registerMachinePoolRoutes";
 import { prepareMachineRunsEndPoolSelections } from '@/app/automations/automationRunLifecycleAdmission';
@@ -404,6 +405,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
     registerMachineInstallationDataKeyRoutes(app);
     registerAlwaysOnServerEnrollmentRoutes(app);
     registerMachineMaintenanceRoutes(app);
+    registerManagedRepairActions(app);
     registerMachineSessionMessageReplyRoutes(app);
     registerMachineAccessRoutes(app);
     registerMachineDriveReachRoutes(app);

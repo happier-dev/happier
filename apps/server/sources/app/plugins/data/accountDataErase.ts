@@ -1066,6 +1066,8 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
                 : { status: "already-deleted" as const };
         }
         await retireTeamArtifactsForAccountErasureInTx(tx, input.accountId, precondition.teamArtifactsLosingCustody);
+        // Retirement can commit even when external cleanup leaves the Account in place.
+        await clearManagedServerEnrollmentsInTx(tx, input.accountId);
         await withdrawHostedEscrowArmsInTx(tx, input.accountId, input.now ?? new Date());
         for (const team of precondition.soleOwnerTeams) {
             await enqueueEndingTeamBillingInTx(tx, team, process.env);
@@ -1376,7 +1378,6 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             await clearAccountPlanAddOnsInTx(publicationTx, deletedAccountId);
             await clearProviderPlanCandidatesInTx(publicationTx, deletedAccountId);
             await clearBillingReconcileEpochInTx(publicationTx, deletedAccountId);
-            await clearManagedServerEnrollmentsInTx(publicationTx, deletedAccountId);
             await eraseMachineRecoveryNoticeRequestsForAccountInTx(publicationTx, deletedAccountId);
             await eraseManagedComputerNoticeEpisodesForAccountInTx(publicationTx, deletedAccountId);
             await releaseErasedAccountCloudGrowthUsageInTx(publicationTx, deletedAccountId);

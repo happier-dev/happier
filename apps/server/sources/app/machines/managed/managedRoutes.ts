@@ -1,6 +1,11 @@
 import { randomBytes } from 'node:crypto';
 import { sealTerminalProvisioningV3TokenOnlyPayload } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
 import { readScheduledEnrollmentRefusalInTx, retireScheduledEnrollmentInTx } from './managedScheduledEnrollment';
+import { MACHINE_REPAIR_SETUP_PATH_V1, MachineRepairSetupRequestV1Schema, MachineRepairPrepareResponseV1Schema,
+    MachineRepairCompleteResponseV1Schema } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
+import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { beginManagedRepairSetup, finishManagedRepairSetup } from './managedRepairCustody';
+import { normalizeManagedRepairAddress } from './runManagedRepairSsh';
 import { projectMachineInstallationRecipient } from '@/app/machines/installationProof';
 import type { Prisma } from '@prisma/client';
 import { decodeBase64, encodeBase64, encodeHex } from 'privacy-kit';
@@ -471,6 +476,28 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
             if (request.body.homeId !== await readCurrentServerIdentityId(process.env, tx)) return reply.send({ source: null });
             const birth = await readManagedCreationBirthInTx(tx, { accountId: request.userId, managedId: request.body.managedId });
             return reply.send({ source: birth?.source ?? null });
+        }));
+    app.post(MACHINE_REPAIR_SETUP_PATH_V1, { preHandler: app.authenticate,
+        schema: { body: MachineRepairSetupRequestV1Schema } },
+        async (request, reply) => respond(reply, async () => {
+            const body = request.body;
+            requireManagedControllerProof(request, body.machineId, [MACHINE_SETUP_APPLY_ACTION_ID_V1]);
+            if (request.externalActionExecutionAuthorizationBinding?.managedContinuation || body.repair.kind !== 'install') {
+                throw new ManagedMachineError('permission_denied');
+            }
+            const target = { actorAccountId: request.userId, machineId: body.machineId, signal: request.signal };
+            if (body.phase === 'prepare') return MachineRepairPrepareResponseV1Schema.parse(await beginManagedRepairSetup({
+                ...target, address: body.repair.address, port: body.repair.port,
+            }));
+            if (body.receipt.body.address !== normalizeManagedRepairAddress(body.repair.address) || body.receipt.body.port !== body.repair.port) {
+                return { ok: false, error: 'setup_stale' };
+            }
+            const completed = await finishManagedRepairSetup({ ...target, receipt: body.receipt });
+            if (!('result' in completed)) return completed;
+            const { outcome, cleanupWarning } = completed.result;
+            return MachineRepairCompleteResponseV1Schema.parse({
+                ok: completed.ok, result: { outcome, ...(cleanupWarning ? { cleanupWarning } : {}) },
+            });
         }));
     app.post('/v1/machines/setup/resolve', { preHandler: app.authenticate,
         schema: { body: MachineSetupResolveInputV1Schema, response: { 200: MachineSetupResolveResultV1Schema } } },

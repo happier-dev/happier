@@ -1,0 +1,467 @@
+import { decodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { buildMachineRepairSetupApplyInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MACHINE_REPAIR_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/repairActionIdsV1';
+import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { encodeExternalActionResolvedTargetV1, encodeReviewedActionChildHttpProofV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+    EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, EXTERNAL_ACTION_REVIEWED_CHILD_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
+import { MACHINE_REPAIR_SETUP_PATH_V1, MachineRepairPrepareResponseV1Schema } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
+import { openArtifactStoredContentBytes } from '@/app/artifacts/artifactStoredContent';
+import { createSignedDiscussionHttpFixture } from '@/app/api/routes/actions/discussionExecutionAuthorization.testkit';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { randomBytes, randomUUID } from 'node:crypto';
+import type { Socket } from 'socket.io';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { computeMachineRepairSetupReceiptDigestV1 } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
+
+import { machineUpdateHandler } from '@/app/api/socket/machineUpdateHandler';
+import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '@/app/api/socket/machineSocketInstallationProof';
+import { updateMachineInstallationIdentityInTx } from '@/app/machines/installationIdentityUpdate';
+import { revokeMachineInTx } from '@/app/machines/machineMutations';
+import { expireAutomaticMachineRestart, readManagedRepairReturn } from '@/app/machines/machineAutomaticRestart';
+import { parseStoredMaintenancePolicy } from '@/app/machines/machineMaintenancePolicy';
+import { executeManagedRepairAction } from '@/app/machines/managed/managedRepairActions';
+import { beginManagedRepairSetup, finishManagedRepairSetup } from '@/app/machines/managed/managedRepairCustody';
+import { managedServerEnrollmentKey, setManagedServerEnrollmentInTx } from '@/app/plans/accountPlanEntitlement';
+import { createMachinePresenceDeadlineOwner, resolvePresenceTimeoutConfig, stopLocalMachinePresenceTimeout } from '@/app/presence/timeout';
+import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
+import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
+import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
+import { createFakeSocket, getSocketHandler } from '@/app/api/testkit/socketHarness';
+
+import { refreshManagedRepairHomeMonitorInTx } from './homeMonitorPlacement';
+import { managedRepairMonitorSubject } from './homeMonitorStorage';
+import { publishHomeMonitorWake } from './homeMonitorWake';
+import { startHomeMonitorWorker } from './homeMonitorWorker';
+
+const ssh = vi.hoisted(() => ({ command: vi.fn(), remote: vi.fn() }));
+vi.mock('@happier-dev/cli-common/ssh', async importOriginal => ({
+    ...await importOriginal<typeof import('@happier-dev/cli-common/ssh')>(),
+    runOpenSshCommand: ssh.command,
+    runOpenSshRemoteCommand: ssh.remote,
+}));
+
+const startAt = Date.parse('2026-12-20T22:30:00Z');
+const initialBoot = startAt - 3_600_000;
+const bootReply = 'BOOTED_AT=' + initialBoot + '\n';
+const accountIds = new Set<string>();
+let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
+beforeAll(async () => { harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'repair-monitor-', initEncrypt: true, initAuth: true }); }, 180_000);
+afterAll(async () => { await harness?.close(); });
+beforeEach(() => { vi.stubEnv('HAPPIER_PRESENCE_MACHINE_TIMEOUT_MS', '45000'); });
+afterEach(async () => {
+    await stopObservationWorkers();
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    await stopLocalMachinePresenceTimeout();
+    await db.automationTrigger.updateMany({ where: { automation: { accountId: { in: [...accountIds] } } },
+        data: { enabled: false, scheduledAt: null } });
+    accountIds.clear();
+    ssh.remote.mockReset();
+});
+
+const successfulSsh = { status: 0, stdout: '', stderr: '' };
+
+async function installRepair(accountId: string, serviceRestart: 'automatic' | 'ask' | 'off' = 'automatic', setup = true, address = 'repair.example') {
+    const machineId = randomUUID();
+    const installationId = randomUUID();
+    const keys = deriveEd25519KeyPair(randomBytes(32));
+    await db.machine.create({ data: {
+        id: machineId, accountId, metadata: '{}', installationId, installationPublicKey: Uint8Array.from(keys.publicKey),
+        active: true, lastActiveAt: new Date(startAt - 700_000),
+        maintenancePolicyV1: { v: 1, window: { v: 1, schedule: { kind: 'daily', timeZone: 'UTC', startTime: '22:00', endTime: '02:00' } },
+            grants: { reboot: 'automatic', serviceRestart, osUpdates: 'ask', happierUpdates: 'ask' } },
+    } });
+    if (setup) {
+        await db.simpleCache.create({ data: { key: managedServerEnrollmentKey(accountId, machineId), value: 'alwaysOn' } });
+        const input = { actorAccountId: accountId, machineId, address, port: 2222, signal: new AbortController().signal };
+        ssh.command.mockResolvedValue(successfulSsh);
+        ssh.remote.mockResolvedValueOnce(successfulSsh);
+        const begun = await beginManagedRepairSetup(input);
+        if (!begun.ok) throw new Error(begun.error);
+        const body = { ...begun.setup, hostKey: begun.setup.publicKey };
+        const proof = signMachineInstallationProof({
+            privateKey: keys.secretKey,
+            payload: { version: 1, installationId, machineId, accountId,
+                machineRepairSetup: { requestBodyDigest: computeMachineRepairSetupReceiptDigestV1(body) } },
+        });
+        expect(await finishManagedRepairSetup({ ...input, receipt: { body, proof } })).toMatchObject({ ok: true });
+        ssh.remote.mockClear();
+    } else {
+        await inTx(tx => refreshManagedRepairHomeMonitorInTx(tx, { accountId, machineId, enabled: true, now: new Date(startAt) }));
+    }
+    return { accountId, machineId, installationId };
+}
+
+async function newAccount() {
+    const { id } = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    accountIds.add(id);
+    return id;
+}
+
+const observationWorkers: ReturnType<typeof startHomeMonitorWorker>[] = [];
+
+async function stopObservationWorkers() {
+    await Promise.all(observationWorkers.splice(0).map(worker => worker.stop()));
+}
+
+async function observe(atMs: number, replicas = 1) {
+    vi.setSystemTime(atMs);
+    while (observationWorkers.length < replicas) {
+        observationWorkers.push(startHomeMonitorWorker({ now: Date.now, arm: () => () => {} }));
+    }
+    publishHomeMonitorWake();
+    await Promise.all(observationWorkers.map(worker => worker.settled()));
+}
+
+function commands() {
+    return ssh.remote.mock.calls.map(([input]) => input.remoteCommand[0]);
+}
+
+async function ready(source: { accountId: string; machineId: string; installationId: string }, bootedAt: number) {
+    const socket = Object.assign(createFakeSocket({ data: { clientType: 'machine-scoped', machineId: source.machineId,
+        [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: source.installationId } }), { disconnect: vi.fn() });
+    machineUpdateHandler(source.accountId, socket as unknown as Socket, { operationSocketBatchLimits: {
+        ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 } } });
+    const ack = vi.fn();
+    await getSocketHandler(socket, 'machine-automatic-restart')({ phase: 'ready', bootedAt }, ack);
+    expect(ack).toHaveBeenLastCalledWith({ ok: true });
+}
+
+it('uses the offline threshold and starts one repair across replicas; an authenticated same-boot return settles a silent service recovery', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: startAt });
+    const actionId = MACHINE_SETUP_APPLY_ACTION_ID_V1;
+    const f = await createSignedDiscussionHttpFixture(actionId, [], false, undefined, { machineReads: true });
+    const homeId = await getOrCreateServerIdentityId();
+    const machineId = f.machine.id;
+    const installationId = f.machine.installationId!;
+    const accountId = f.account.id;
+    const source = { accountId, machineId, installationId };
+    accountIds.add(accountId);
+    await db.machine.update({ where: { id: machineId }, data: { active: true, lastActiveAt: new Date(startAt - 700_000),
+        maintenancePolicyV1: { v: 1, window: { v: 1, schedule: { kind: 'daily', timeZone: 'UTC', startTime: '22:00', endTime: '02:00' } },
+            grants: { reboot: 'automatic', serviceRestart: 'automatic', osUpdates: 'ask', happierUpdates: 'ask' } } } });
+    await db.simpleCache.create({ data: { key: managedServerEnrollmentKey(accountId, machineId), value: 'alwaysOn' } });
+    try {
+        const repair = { kind: 'install', address: 'repair.example', port: 2222 } as const;
+        const apply = buildMachineRepairSetupApplyInputV1(homeId, machineId, repair);
+        const authorization = await f.mint(actionId, apply, true);
+        const reviewedChild = { actionId, role: 'setup-0', inputDigest: computeActionInputApprovalDigestV1(actionId, apply) };
+        const send = (body: unknown, child?: typeof reviewedChild) => f.app.inject({
+            method: 'POST', url: MACHINE_REPAIR_SETUP_PATH_V1, payload: JSON.stringify(body),
+            headers: { 'content-type': 'application/json',
+                [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+                [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(authorization.binding.target),
+                [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                    authorizationToken: authorization.token, installationId, requestId: authorization.binding.requestId,
+                    target: authorization.binding.target, effectActionId: actionId, method: 'POST', path: MACHINE_REPAIR_SETUP_PATH_V1,
+                    body, ...(child ? { reviewedChild: child } : {}), privateKey: f.keyPair.secretKey,
+                }),
+                ...(child ? { [EXTERNAL_ACTION_REVIEWED_CHILD_HEADER]: encodeReviewedActionChildHttpProofV1(child) } : {}),
+            },
+        });
+        const prepare = { phase: 'prepare', homeId, machineId, repair };
+        expect((await send(prepare)).statusCode).toBeGreaterThanOrEqual(400);
+        expect((await send({ ...prepare, repair: { ...repair, port: 2223 } }, reviewedChild)).statusCode).toBeGreaterThanOrEqual(400);
+        ssh.command.mockResolvedValue(successfulSsh);
+        const prepared = await send(prepare, reviewedChild);
+        expect(prepared.statusCode).toBe(200);
+        const result = MachineRepairPrepareResponseV1Schema.parse(prepared.json());
+        if (!result.ok) throw new Error(result.error);
+        const body = { ...result.setup, hostKey: result.setup.publicKey };
+        const proof = signMachineInstallationProof({ privateKey: f.keyPair.secretKey,
+            payload: { version: 1, installationId, machineId, accountId,
+                machineRepairSetup: { requestBodyDigest: computeMachineRepairSetupReceiptDigestV1(body) } } });
+        ssh.remote.mockResolvedValueOnce(successfulSsh);
+        const completed = await send({ ...prepare, phase: 'complete', receipt: { body, proof } }, reviewedChild);
+        expect(completed.statusCode).toBe(200);
+        expect(completed.json()).toMatchObject({ ok: true });
+        ssh.remote.mockClear();
+    } finally { await f.app.close(); }
+    ssh.remote.mockResolvedValue({ ...successfulSsh, stdout: bootReply });
+    await observe(startAt, 2);
+    expect(commands()).toEqual([]);
+    await observe(startAt + 60_000, 2);
+    expect(commands()).toEqual(['status', 'restart']);
+    expect(await readManagedRepairReturn(source)).toMatchObject({ repair: { kind: 'service' } });
+    await ready(source, initialBoot);
+    expect(await readManagedRepairReturn(source)).toBeNull();
+    await observe(startAt + 120_000);
+    expect(commands()).toEqual(['status', 'restart']);
+    expect(await db.artifact.count({ where: { accountId: source.accountId } })).toBe(0);
+});
+
+it.each([{ status: 40, after: ['status', 'restart', 'reboot'] }, { status: 255, after: ['status', 'restart'] }])(
+    'escalates only a definite service failure (SSH status $status) and settles a single durable missed return',
+    async ({ status, after }) => {
+        vi.useFakeTimers({ toFake: ['Date'], now: startAt });
+        const source = await installRepair(await newAccount());
+        ssh.remote.mockResolvedValueOnce({ status: 42, stdout: '', stderr: '' })
+            .mockResolvedValueOnce({ status, stdout: bootReply, stderr: '' }).mockResolvedValue(successfulSsh);
+        await observe(startAt);
+        await observe(startAt + 60_000);
+        expect(commands()).toEqual(after);
+        const pending = await readManagedRepairReturn(source);
+        if (!pending) throw new Error('Expected the Home to keep waiting for the authenticated daemon');
+        if (status === 40) {
+            await ready(source, initialBoot);
+            expect(await readManagedRepairReturn(source)).toMatchObject({ repair: { kind: 'reboot' } });
+        }
+        // No process-local timer survives the Home restart. Both replacements recover the same durable deadline.
+        await stopLocalMachinePresenceTimeout();
+        vi.setSystemTime(pending.dueAt);
+        const replacements = [createMachinePresenceDeadlineOwner(0), createMachinePresenceDeadlineOwner(0)];
+        try {
+            await Promise.all(replacements.map(owner => owner.resumeAutomatic()));
+            await vi.waitFor(async () => expect(await readManagedRepairReturn(source)).toBeNull());
+        } finally { await Promise.all(replacements.map(owner => owner.stop())); }
+        const notices = await db.artifact.findMany({ where: { accountId: source.accountId } });
+        const sources = notices.map(artifact => {
+            const header = openArtifactStoredContentBytes({ accountId: source.accountId, artifactId: artifact.id,
+                field: 'header', mode: 'plain', content: artifact.header, dataEncryptionKey: artifact.dataEncryptionKey })!;
+            return AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(header)).source;
+        });
+        expect(sources).toEqual([{ kind: 'host', topic: 'managed_computer', cause: 'missed_restart',
+            target: { kind: 'machine', id: source.machineId } }]);
+        const row = await db.machine.findUniqueOrThrow({ where: { id: source.machineId } });
+        expect(row.maintenancePolicyV1).toMatchObject({ grants: status === 40 ? { reboot: 'ask' } : { serviceRestart: 'ask' } });
+    },
+);
+
+it('defers an already-mature failure after Home startup for the ordinary presence window', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: startAt });
+    vi.stubEnv('HAPPIER_PRESENCE_MACHINE_TIMEOUT_MS', '120000');
+    const source = await installRepair(await newAccount());
+    ssh.remote.mockResolvedValue({ ...successfulSsh, stdout: bootReply });
+    await observe(startAt);
+    await stopObservationWorkers();
+
+    const restartedAt = startAt + 60_000;
+    const grace = resolvePresenceTimeoutConfig().machineTimeoutMs;
+    await observe(restartedAt);
+    await observe(restartedAt + grace / 2);
+    expect(commands()).toEqual([]);
+
+    // A daemon that is really down still gets repaired once the same worker's grace expires.
+    await observe(restartedAt + grace);
+    expect(commands()).toEqual(['status', 'restart']);
+    expect(await readManagedRepairReturn(source)).toMatchObject({ repair: { kind: 'service' } });
+});
+
+it.each([{ name: 'inactive', status: 43 }, { name: 'unknown', status: 1 }])(
+    'automatic status leaves $name service state alone without a reboot, missed return or policy change',
+    async ({ status }) => {
+        vi.useFakeTimers({ toFake: ['Date'], now: startAt });
+        const source = await installRepair(await newAccount());
+        ssh.remote.mockImplementation(async ({ remoteCommand }: { remoteCommand: string[] }) =>
+            remoteCommand[0] === 'status' ? { status, stdout: '', stderr: '' } : successfulSsh);
+        await observe(startAt);
+        await observe(startAt + 60_000);
+        expect(commands()).toEqual(['status']);
+        expect(await readManagedRepairReturn(source)).toBeNull();
+        await observe(startAt + 12 * 60_000);
+        expect(commands()).toEqual(['status', 'status']);
+        expect(await db.artifact.count({ where: { accountId: source.accountId } })).toBe(0);
+        await expect(db.machine.findUniqueOrThrow({ where: { id: source.machineId } })).resolves.toMatchObject({
+            maintenancePolicyV1: { grants: { serviceRestart: 'automatic', reboot: 'automatic' } },
+            repairServiceOccurrence: null, repairRebootOccurrence: null,
+        });
+
+        ssh.remote.mockResolvedValue({ ...successfulSsh, stdout: bootReply });
+        await observe(startAt + 13 * 60_000);
+        expect(commands()).toEqual(['status', 'status', 'status', 'restart']);
+        expect(await readManagedRepairReturn(source)).toMatchObject({ repair: { kind: 'service' } });
+    },
+);
+
+it('allows explicit repair outside the window with grants off and fences only a running SSH command', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: startAt });
+    const source = await installRepair(await newAccount(), 'off');
+    const machine = await db.machine.findUniqueOrThrow({ where: { id: source.machineId }, select: { maintenancePolicyV1: true } });
+    const policy = parseStoredMaintenancePolicy(machine.maintenancePolicyV1);
+    await db.machine.update({ where: { id: source.machineId }, data: {
+        maintenancePolicyV1: { ...policy, grants: { ...policy.grants, reboot: 'off' } },
+    } });
+    vi.setSystemTime(startAt + 12 * 3_600_000);
+    const request = { actorAccountId: source.accountId, machineId: source.machineId, signal: new AbortController().signal };
+    const ids = MACHINE_REPAIR_ACTION_IDS_V1;
+    const entered = Promise.withResolvers<true>();
+    const release = Promise.withResolvers<void>();
+    ssh.remote.mockImplementationOnce(async () => {
+        entered.resolve(true);
+        await release.promise;
+        return { ...successfulSsh, stdout: bootReply };
+    }).mockResolvedValue({ ...successfulSsh, stdout: bootReply });
+
+    // Reboot before any service failure, then repeat after the first command finishes.
+    const first = executeManagedRepairAction(ids.reboot, request);
+    try {
+        expect(await Promise.race([entered.promise, first])).toBe(true);
+        await expect(executeManagedRepairAction(ids.restart, request)).resolves.toEqual({ ok: false, error: 'repair_in_progress' });
+        await expect(executeManagedRepairAction(ids.reboot, request)).resolves.toEqual({ ok: false, error: 'repair_in_progress' });
+    } finally { release.resolve(); }
+    await expect(first).resolves.toMatchObject({ ok: true, value: { outcome: 'dispatched' } });
+    await expect(executeManagedRepairAction(ids.reboot, request)).resolves.toMatchObject({ ok: true, value: { outcome: 'dispatched' } });
+    expect(await readManagedRepairReturn(source)).toMatchObject({ repair: { kind: 'reboot' }, bootedAt: initialBoot });
+    await ready(source, initialBoot);
+    expect(await readManagedRepairReturn(source)).not.toBeNull();
+    await ready(source, Date.now());
+    expect(await readManagedRepairReturn(source)).toBeNull();
+
+    await expect(executeManagedRepairAction(ids.restart, request)).resolves.toMatchObject({ ok: true, value: { outcome: 'service_active' } });
+    await expect(executeManagedRepairAction(ids.restart, request)).resolves.toMatchObject({ ok: true, value: { outcome: 'service_active' } });
+    expect(commands()).toEqual(['reboot', 'reboot', 'restart', 'restart']);
+    await expect(db.machine.findUniqueOrThrow({ where: { id: source.machineId } })).resolves.toMatchObject({
+        repairServiceOccurrence: null, repairRebootOccurrence: null,
+    });
+
+    await db.machine.update({ where: { id: source.machineId }, data: { active: true, lastActiveAt: new Date() } });
+    await expect(executeManagedRepairAction(ids.restart, request)).resolves.toMatchObject({ ok: true, value: { outcome: 'service_active' } });
+    await expect(executeManagedRepairAction(ids.reboot, request)).resolves.toMatchObject({ ok: true, value: { outcome: 'dispatched' } });
+    expect(commands()).toEqual(['reboot', 'reboot', 'restart', 'restart', 'restart', 'reboot']);
+});
+
+it.each(['restart', 'reboot'] as const)('keeps an explicit %s in flight when authenticated readiness arrives before SSH settles', async kind => {
+    vi.useFakeTimers({ toFake: ['Date'], now: startAt });
+    const source = await installRepair(await newAccount(), 'off');
+    await db.machine.update({ where: { id: source.machineId }, data: { active: true, lastActiveAt: new Date() } });
+    const request = { actorAccountId: source.accountId, machineId: source.machineId, signal: new AbortController().signal };
+    const ids = MACHINE_REPAIR_ACTION_IDS_V1;
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    ssh.remote.mockImplementationOnce(async () => {
+        entered.resolve();
+        await release.promise;
+        return { ...successfulSsh, stdout: bootReply };
+    }).mockResolvedValue({ ...successfulSsh, stdout: bootReply });
+
+    const first = executeManagedRepairAction(ids[kind], request);
+    try {
+        expect(await Promise.race([entered.promise.then(() => 'running'), first])).toBe('running');
+        vi.setSystemTime(startAt + 3_000);
+        await ready(source, kind === 'restart' ? initialBoot : Date.now());
+        await expect(executeManagedRepairAction(ids.restart, request)).resolves.toEqual({ ok: false, error: 'repair_in_progress' });
+        await expect(executeManagedRepairAction(ids.reboot, request)).resolves.toEqual({ ok: false, error: 'repair_in_progress' });
+    } finally {
+        release.resolve();
+        await first;
+    }
+    await expect(first).resolves.toMatchObject({ ok: true });
+    expect(commands()).toEqual([kind]);
+    expect(await readManagedRepairReturn(source)).toBeNull();
+    await expect(executeManagedRepairAction(ids[kind], request)).resolves.toMatchObject({ ok: true });
+    expect(commands()).toEqual([kind, kind]);
+});
+
+it('runs the private repair worker without spending the hosted monitor probe allowance', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: startAt });
+    const accountId = await newAccount();
+    const source = await installRepair(accountId, 'automatic', true, '9.9.9.9');
+    const plan = 'repair-monitor-budget';
+    await db.account.update({ where: { id: accountId }, data: { plan } });
+    vi.stubEnv('HAPPIER_PLANS__CONFIG', JSON.stringify({ v: 1, graceDays: 0, supporter: null, teams: null,
+        plans: [{ id: plan, name: 'Repair plan', prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }],
+            limits: { sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null, pinnedSessions: null,
+                artifactStorageBytes: null, includedServerMonitors: 1, serverMonitorProbesPerMonth: 1 } }],
+    }));
+    ssh.remote.mockResolvedValue({ ...successfulSsh, stdout: bootReply });
+    await observe(startAt);
+    await observe(startAt + 60_000);
+
+    await expect(db.hostedUsageBucket.count({ where: {
+        ownerKind: 'account', ownerId: accountId, metric: 'server_monitor_probes',
+    } })).resolves.toBe(0);
+    expect(commands()).toEqual(['status', 'restart']);
+    expect(await readManagedRepairReturn(source)).toMatchObject({ repair: { kind: 'service' } });
+});
+
+it('uses the same missed-return Inbox notice for explicit repair and preserves automatic policy', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: startAt });
+    const source = await installRepair(await newAccount());
+    ssh.remote.mockResolvedValue({ ...successfulSsh, stdout: bootReply });
+    const request = { actorAccountId: source.accountId, machineId: source.machineId, signal: new AbortController().signal };
+    await expect(executeManagedRepairAction(MACHINE_REPAIR_ACTION_IDS_V1.reboot, request))
+        .resolves.toMatchObject({ ok: true, value: { outcome: 'dispatched' } });
+    const receipt = await readManagedRepairReturn(source);
+    if (!receipt) throw new Error('Expected the Home to wait for the authenticated daemon');
+    await stopLocalMachinePresenceTimeout();
+    vi.setSystemTime(receipt.dueAt);
+    await expireAutomaticMachineRestart(receipt, () => false);
+    await expect(db.artifact.count({ where: { accountId: source.accountId } })).resolves.toBe(1);
+    expect(await readManagedRepairReturn(source)).toBeNull();
+    await expect(db.machine.findUniqueOrThrow({ where: { id: source.machineId } })).resolves.toMatchObject({
+        maintenancePolicyV1: { grants: { reboot: 'automatic' } },
+    });
+});
+
+it.each([2, 20])('batches due presence across %i computers and skips custody reads when policy requires approval or is off', async count => {
+    vi.useFakeTimers({ toFake: ['Date'], now: startAt });
+    vi.stubEnv('HAPPIER_HOME_MONITOR_CONCURRENCY', '24');
+    const accountId = await newAccount();
+    for (let index = 0; index < count; ++index) await installRepair(accountId, index % 2 === 0 ? 'ask' : 'off', false);
+    await observe(startAt);
+    let presenceReads = 0;
+    let custodyReads = 0;
+    const restore = observePrismaRequests(db, { before: query => {
+        if (query.model === 'Machine' && query.action === 'findMany') presenceReads++;
+        if (query.model === 'MachineRepairCredential') custodyReads++;
+    } });
+    try { await observe(startAt + 60_000); }
+    finally { restore(); }
+    expect({ presenceReads, custodyReads, commands: commands() }).toEqual({ presenceReads: 1, custodyReads: 0, commands: [] });
+});
+
+it('cancels the running SSH effect when managed enrollment is withdrawn', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: startAt });
+    const source = await installRepair(await newAccount());
+    await observe(startAt);
+    const entered = Promise.withResolvers<AbortSignal>();
+    ssh.remote.mockResolvedValueOnce(successfulSsh);
+    ssh.remote.mockImplementationOnce(async ({ signal }: { signal: AbortSignal }) => {
+        entered.resolve(signal);
+        if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+        return { status: 40, stdout: bootReply, stderr: '' };
+    });
+    vi.setSystemTime(startAt + 60_000);
+    const [worker] = observationWorkers;
+    publishHomeMonitorWake();
+    try {
+        const signal = await entered.promise;
+        await inTx(tx => setManagedServerEnrollmentInTx(tx, source.accountId, { machineIds: [source.machineId], enabled: false }));
+        expect(signal.aborted).toBe(true);
+        await worker.settled();
+        expect(commands()).toEqual(['status', 'restart']);
+        expect(await readManagedRepairReturn(source)).toBeNull();
+    } finally { await worker.stop(); }
+});
+
+it.each(['key rotation', 'machine revocation'])('retires the enrolled check and pending return after %s', async withdrawal => {
+    vi.useFakeTimers({ toFake: ['Date'], now: startAt });
+    const source = await installRepair(await newAccount());
+    ssh.remote.mockResolvedValue({ ...successfulSsh, stdout: bootReply });
+    await observe(startAt);
+    await observe(startAt + 60_000);
+    expect(await readManagedRepairReturn(source)).toMatchObject({ repair: { kind: 'service' } });
+    const monitor = { subjectKind: managedRepairMonitorSubject, subjectKey: source.machineId, automation: { accountId: source.accountId } };
+    await expect(db.automationTrigger.count({ where: { ...monitor, enabled: true } })).resolves.toBe(1);
+
+    if (withdrawal === 'key rotation') {
+        const machine = await db.machine.findUniqueOrThrow({ where: { id: source.machineId } });
+        const replacement = deriveEd25519KeyPair(randomBytes(32));
+        await inTx(tx => updateMachineInstallationIdentityInTx(tx, machine, {
+            installationPublicKey: Uint8Array.from(replacement.publicKey),
+        }));
+    } else {
+        await expect(inTx(tx => revokeMachineInTx(tx, source))).resolves.toMatchObject({ ok: true });
+    }
+
+    await expect(db.machineRepairCredential.count({ where: { machineId: source.machineId } })).resolves.toBe(0);
+    await expect(db.automationTrigger.count({ where: { ...monitor, enabled: true } })).resolves.toBe(0);
+    expect(await readManagedRepairReturn(source)).toBeNull();
+});

@@ -1,3 +1,5 @@
+import { MACHINE_REPAIR_SETUP_PATH_V1, MachineRepairSetupRequestV1Schema } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
+import { buildMachineRepairSetupApplyInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { isSessionShellTargetV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
 import { readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { isWorkflowMachineVitalsReadActionIdV1 } from '@happier-dev/protocol/actions/specs/machineVitalsActionIdsV1';
@@ -3571,6 +3573,19 @@ function readReviewedMachineSetupHttpPurpose(verified: Pick<VerifiedExternalActi
         return machineId ? { machineId } : null;
     }
     if (proof.method.toUpperCase() !== 'POST') return null;
+    if (proof.path === MACHINE_REPAIR_SETUP_PATH_V1) {
+        const input = MachineRepairSetupRequestV1Schema.safeParse(proof.body);
+        const child = verified.reviewedChildAdmission;
+        if (!input.success || input.data.repair.kind !== 'install'
+            || verified.effectActionId !== MACHINE_SETUP_APPLY_ACTION_ID_V1
+            || verified.binding.managedContinuation || verified.binding.admittedMachineRole !== 'manage'
+            || input.data.homeId !== verified.binding.serverIdentityId
+            || !readReviewedSetupMachineIds(verified.binding).includes(input.data.machineId)
+            || child?.actionId !== MACHINE_SETUP_APPLY_ACTION_ID_V1) return null;
+        const { homeId, machineId, repair } = input.data;
+        return child.inputDigest === computeActionInputApprovalDigestV1(MACHINE_SETUP_APPLY_ACTION_ID_V1,
+            buildMachineRepairSetupApplyInputV1(homeId, machineId, repair)) ? {} : null;
+    }
     const input = proof.path === '/v1/machines/setup/resolve' ? MachineSetupResolveInputV1Schema.safeParse(proof.body)
         : verified.effectActionId === MACHINE_SETUP_APPLY_ACTION_ID_V1
             && proof.path === '/v1/machines/setup/report' ? MachineSetupReportInputV1Schema.safeParse(proof.body) : null;

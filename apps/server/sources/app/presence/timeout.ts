@@ -75,6 +75,13 @@ export function isMachinePresenceFresh(
     return machine.active && machine.lastActiveAt.getTime() + timeoutMs > nowMs;
 }
 
+export function machinePresenceStartupGraceEndsAt(
+    startedAt: number,
+    timeoutMs = resolvePresenceTimeoutConfig().machineTimeoutMs,
+): number {
+    return startedAt + timeoutMs;
+}
+
 type TimedOutPresenceCandidate = {
     id: string;
     accountId: string;
@@ -172,6 +179,20 @@ export function createMachinePresenceDeadlineOwner(timeoutMs = resolvePresenceTi
         timer.unref?.();
         automatic.set(receipt.machineId, { receipt, timer });
     };
+    const cancelAutomatic = (machineId: string, operationId: string): void => {
+        const entry = automatic.get(machineId);
+        if (entry?.receipt.operationId !== operationId) return;
+        clearTimeout(entry.timer);
+        automatic.delete(machineId);
+    };
+    async function resumeAutomatic() {
+        const reconnectBy = machinePresenceStartupGraceEndsAt(Date.now(), timeoutMs);
+        for await (const receipt of listAutomaticMachineRestartDeadlines(MACHINE_PRESENCE_BOOTSTRAP_PAGE_SIZE)) {
+            if (stopped) return;
+            // Give Machines the ordinary presence window to reconnect to this Home.
+            scheduleAutomatic(receipt, Math.max(receipt.dueAt, reconnectBy));
+        }
+    }
     const schedule = (observation: MachinePresenceObservation, retryAtMs?: number, committed = false): void => {
         if (stopped) return;
         const timestamp = observation.lastActiveAt.getTime();
@@ -227,12 +248,10 @@ export function createMachinePresenceDeadlineOwner(timeoutMs = resolvePresenceTi
         schedule(observation: MachinePresenceObservation): void { schedule(observation); },
         renew(observation: MachinePresenceObservation): void { schedule(observation, undefined, true); },
         scheduleAutomatic,
+        cancelAutomatic,
+        resumeAutomatic,
         async start(): Promise<void> {
-            for await (const receipt of listAutomaticMachineRestartDeadlines(MACHINE_PRESENCE_BOOTSTRAP_PAGE_SIZE)) {
-                if (stopped) return;
-                // Give Machines the ordinary presence window to reconnect to this Home.
-                scheduleAutomatic(receipt, Math.max(receipt.dueAt, Date.now() + timeoutMs));
-            }
+            await resumeAutomatic();
             let afterId: string | undefined;
             while (!stopped) {
                 const machines = await db.machine.findMany({
@@ -268,6 +287,16 @@ export function scheduleLocalMachinePresenceDeadline(observation: MachinePresenc
     localMachineDeadlineOwner ??= createMachinePresenceDeadlineOwner();
     localMachineDeadlineOwner.schedule(observation);
 }
+export function cancelLocalAutomaticRestartDeadline(machineId: string, operationId: string): void {
+    localMachineDeadlineOwner?.cancelAutomatic(machineId, operationId);
+}
+
+/** A split-role Monitor worker also owns the return deadlines it dispatches. */
+export function resumeLocalAutomaticRestartDeadlines(): Promise<void> {
+    localMachineDeadlineOwner ??= createMachinePresenceDeadlineOwner();
+    return localMachineDeadlineOwner.resumeAutomatic();
+}
+
 export function scheduleLocalAutomaticRestartDeadline(receipt: AutomaticRestartReceipt): void {
     if (shutdownSignal.aborted) return;
     localMachineDeadlineOwner ??= createMachinePresenceDeadlineOwner();

@@ -179,6 +179,10 @@ function readBaseLimits(env: NodeJS.ProcessEnv, hasPaidPlans: boolean, cloudCata
     };
 }
 
+export function isSelfHostedLimitTable(table: Extract<LimitTable, { ok: true }>): boolean {
+    return table.plans.size === 0;
+}
+
 export function resolveLimitTable(env: NodeJS.ProcessEnv, now?: Date): LimitTable {
     const configRead = readPlansConfig(env, now);
     if (!configRead.ok) return { ok: false, error: configRead.error };

@@ -1,3 +1,4 @@
+import type { MachineRepairNativeResultV1 } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
 import { readMachineSetupInitialPresenceV1 } from './initialPresence.js';
 export { readMachineSetupInitialPresenceV1 } from './initialPresence.js';
 import { MachineSetupEffectError } from './effectError.js';
@@ -143,6 +144,7 @@ export type MachineSetupApplyResultV1 = Readonly<{
     comparison?: MachineSetupPlanComparisonV1;
     /** Public-only evidence from the same effective native receiver check. */
     sshHostKeys?: readonly MachineSetupNativeSshHostKeyV1[];
+    repairAccess?: MachineRepairNativeResultV1;
 }>;
 
 /** CHECK and its isolation preview expose the same native prerequisite and repair. */

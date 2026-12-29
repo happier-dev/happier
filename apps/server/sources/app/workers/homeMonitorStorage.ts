@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { storageSql } from '@/storage/storageSql';
 import { z } from 'zod/mini';
 import { HomeMonitorStoredAutomationDefinitionV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
@@ -10,6 +11,13 @@ const storedMonitorSchema = z.object({
     openNoticeId: z.optional(z.uuid()),
 });
 export type StoredHomeMonitor = z.infer<typeof storedMonitorSchema>;
+
+export const managedRepairMonitorSubject = 'managedRepair';
+
+/** The enrollment owns this scheduler backing row, outside Account Automation content. */
+export const outsideManagedRepairHomeMonitorWhere = {
+    NOT: { triggers: { some: { subjectKind: managedRepairMonitorSubject } } },
+} as const satisfies Prisma.AutomationWhereInput;
 
 export const configuredHomeMonitorWhere = {
     kind: 'pluginEvent', enabled: true, deletedAt: null,

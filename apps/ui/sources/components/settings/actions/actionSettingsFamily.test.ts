@@ -1,4 +1,5 @@
 import { ACTION_ID_FAMILIES_V1, type ActionId, type ActionIdFamilyV1 } from '@happier-dev/protocol/actions/actionIds';
+import { MACHINE_REPAIR_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/repairActionIdsV1';
 import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { describe, expect, it } from 'vitest';
 
@@ -105,6 +106,12 @@ describe('resolveActionSettingsPlacement', () => {
             ids.flatMap(id => categoryOf(id) === category ? [] : [{ id, category, actual: categoryOf(id) }]),
         );
         expect(mismatches).toEqual([]);
+    });
+
+    it('places SSH repair beside the Machine maintenance policy', () => {
+        for (const actionId of Object.values(MACHINE_REPAIR_ACTION_IDS_V1)) {
+            expect(resolveActionSettingsPlacement(actionId)).toMatchObject({ category: 'machines', subgroup: 'manage' });
+        }
     });
 
     it('places mixed-domain Actions in the categories people use to grant them', () => {

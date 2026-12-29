@@ -1,3 +1,4 @@
+import type { MachineRepairNativeInputV1, MachineRepairNativeResultV1 } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
 import { createInterface } from 'node:readline';
 import { spawn } from 'node:child_process';
 import { accessSync, constants } from 'node:fs';
@@ -131,6 +132,7 @@ export type RunElevatedAdminAccessTransitionInput = Readonly<{
 
 type ElevatedRequest =
     | Readonly<{ kind: 'checkSecurity' }>
+    | Readonly<{ kind: 'repairAccess'; input: MachineRepairNativeInputV1; receive(result: MachineRepairNativeResultV1): void }>
     | Readonly<{ kind: 'apply'; effect: MachineElevatedEffectV1; firewall?: MachineFirewallStageCallbacks }>
     | Readonly<{ kind: 'nativeApply'; basis: Extract<MachineSetupEffectPlanV1['basis'], { kind: 'adminAccess' | 'reboot' }>; steps: MachineRecipeStepV1[] }>
     | Readonly<{ kind: 'check'; basis: MachineSetupEffectPlanV1['basis']; steps: MachineRecipeStepV1[]; checks?: MachineRecipeCheckV1[] }>
@@ -208,6 +210,18 @@ export async function runElevatedMachineReboot(input: Pick<RunElevatedEffectInpu
         steps: [{ id: 'reboot', kind: 'reboot' }] });
     return result.outcome === 'applied' ? { outcome: 'dispatched' }
         : result.outcome === 'checked' ? { outcome: 'outcome_unknown' } : result;
+}
+
+export async function runElevatedMachineRepairAccess(
+    input: Pick<RunElevatedEffectInput, 'machineId' | 'operationId' | 'signal'> & { repair: MachineRepairNativeInputV1 },
+    dependencies: MachineElevationDependencies,
+) {
+    let repairAccess: MachineRepairNativeResultV1 | undefined;
+    const result = await runElevatedProcess(input, dependencies, {
+        kind: 'repairAccess', input: input.repair, receive: value => { repairAccess = value; },
+    });
+    if (repairAccess) return { outcome: 'repair_access' as const, repairAccess };
+    return result;
 }
 
 /** Protected review uses the same elevation policy and password prompt as APPLY, without mutation. */
@@ -389,6 +403,9 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
     const observation = transitionObservation ?? await dependencies.observe();
     const readiness = classifyMachineElevation(policy, observation);
     if (readiness.kind === 'platform_unsupported') return refused(readiness.kind);
+    if (request.kind === 'repairAccess' && readiness.kind === 'ask' && observation.passwordlessSudoToRoot === 'unavailable') {
+        return { outcome: 'not_applied', reasonCode: 'not_preauthorized', preauthorizationIssue: { cause: 'sudo_unavailable' } };
+    }
     if (readiness.kind === 'not_preauthorized') return { outcome: 'not_applied', reasonCode: readiness.kind,
         preauthorizationIssue: readiness.preauthorizationIssue };
     const elevation = readiness.kind === 'authorized' ? readiness.elevation : null;
@@ -544,6 +561,9 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
                             ...(daemonExecutionContext ? { daemonExecutionContext } : {}),
                             ...(connectorSession ? { connectorSecretGrant: true as const } : {}),
                             plans: request.effect.plans } satisfies MachineEffectInternalRequest
+                        : request.kind === 'repairAccess' ? { v: 1, mode: 'apply', machineId: input.machineId,
+                            installationId: dependencies.installationId, operationId: input.operationId,
+                            repairAccess: request.input } satisfies MachineEffectInternalRequest
                         : request.kind === 'nativeApply' ? { v: 1, mode: 'apply', machineId: input.machineId,
                             installationId: dependencies.installationId, operationId: input.operationId, daemonUsername: observation.daemonUsername,
                             ...(daemonExecutionContext ? { daemonExecutionContext } : {}), intent: { basis: request.basis, steps: request.steps } } satisfies MachineEffectInternalRequest
@@ -565,7 +585,7 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
                         const finalRefusal = await currentRefusal(true);
                         if (finalRefusal) { await stop(finalRefusal); continue; }
                     }
-                    const dispatchesPlan = request.kind === 'apply' && !request.firewall || request.kind === 'nativeApply';
+                    const dispatchesPlan = request.kind === 'apply' && !request.firewall || request.kind === 'nativeApply' || request.kind === 'repairAccess';
                     if (dispatchesPlan && input.onTailnetMembershipDispatch) {
                         await input.onTailnetMembershipDispatch();
                         if (input.signal?.aborted) { await stop('cancelled'); continue; }
@@ -708,7 +728,11 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
                             ...(record.planIndex !== undefined ? { planIndex: record.planIndex } : {}),
                             ...(record.reason ? { reason: record.reason } : {}) } });
                 }
-                else { terminal = record; if (connectorSession || firewall) child.stdin.end(); dependencies.emit?.({ type: 'machine.setup.result', data: record.result }); }
+                else {
+                    terminal = record;
+                    if (connectorSession || firewall) child.stdin.end();
+                    if (request.kind !== 'repairAccess') dependencies.emit?.({ type: 'machine.setup.result', data: record.result });
+                }
             }
         })();
         const settled = await child.settled;
@@ -743,6 +767,11 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
                 : nativeRefused(stopReason ?? 'native_protocol_invalid');
         }
         const result = terminal.result;
+        if (request.kind === 'repairAccess' && result.status !== 'checked' && result.repairAccess && !stopReason
+            && settled.signal === null && settled.code === (result.repairAccess.status === 'refused' ? 1 : 0)) {
+            request.receive(result.repairAccess);
+            return result.repairAccess.status === 'refused' ? nativeRefused('denied') : { outcome: 'applied', observation };
+        }
         if (reboot && result.status === 'unsupported' && result.reason === 'platform_unsupported') return refused('platform_unsupported');
         if (result.status === 'checked') {
             if (request.kind === 'checkSecurity' && exitedCleanly && 'security' in result) return { outcome: 'checked', security: result.security };

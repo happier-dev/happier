@@ -210,13 +210,8 @@ async function resolveOutboundTargetAddresses(input: Readonly<{
 export async function probeOutboundTcp(input: Readonly<{
     host: string; port: number; signal: AbortSignal;
 }>): Promise<void> {
-    const hostname = normalizeOutboundHostname(input.host);
     const endpoint = "<tcp probe>";
-    if (!hostname) throw new OutboundIdentityEndpointError("outbound_host_forbidden", endpoint);
-    const [address] = await resolveOutboundTargetAddresses({
-        hostname, endpoint, signal: input.signal, requiresLoopbackAddresses: false,
-        policy: publicMonitorNetworkPolicy,
-    });
+    const address = await resolvePublicMonitorAddress(input.host, input.signal);
     input.signal.throwIfAborted();
     await new Promise<void>((resolve, reject) => {
         const socket = createConnection({ host: address, port: input.port, signal: input.signal });
@@ -273,11 +268,22 @@ export function assertPublicMonitorAddresses(addresses: readonly string[], endpo
     if (!decision.allowed) throw new OutboundIdentityEndpointError(decision.code, endpoint, decision.reason);
 }
 
+/** Resolve under the public monitor policy and return the literal address to dial. */
+export async function resolvePublicMonitorAddress(host: string, signal: AbortSignal): Promise<string> {
+    const hostname = normalizeOutboundHostname(host);
+    const endpoint = "<monitor host>";
+    if (!hostname) throw new OutboundIdentityEndpointError("outbound_host_forbidden", endpoint);
+    const [address] = await resolveOutboundTargetAddresses({
+        hostname, endpoint, signal, requiresLoopbackAddresses: false, policy: publicMonitorNetworkPolicy,
+    });
+    if (!address) throw new OutboundIdentityEndpointError("outbound_dns_unresolved", endpoint);
+    return address;
+}
+
 /** Whether the monitor policy refuses where a host points. A name without an answer is not refused: that is a failing check. */
 export async function isMonitorHostRefused(host: string, signal: AbortSignal): Promise<boolean> {
     try {
-        await resolveOutboundTargetAddresses({ policy: publicMonitorNetworkPolicy, hostname: normalizeOutboundHostname(host),
-            endpoint: "<monitor host>", signal, requiresLoopbackAddresses: false });
+        await resolvePublicMonitorAddress(host, signal);
         return false;
     } catch (error) {
         return error instanceof OutboundIdentityEndpointError && error.code === "outbound_address_forbidden";

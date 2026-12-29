@@ -1147,6 +1147,16 @@ describe("plugin Account data erasure", () => {
             launch: { provider, schemaVersion: 1, name: 'Purchasing', choices: {} },
             allocation: 'may-exist', recovery, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
         } });
+        const { managedServerEnrollmentKey } = await import('@/app/plans/accountPlanEntitlement');
+        const machineId = 'late-native-erasure-machine';
+        const installationId = 'late-native-erasure-installation';
+        await db.machine.create({ data: { id: machineId, accountId, metadata: '{}', installationId } });
+        await db.machineRepairCredential.create({ data: {
+            machineId, installationId, homeId: 'late-native-home', setupId: 'fixture-setup',
+            address: 'repair.example', port: 22, repairPublicKey: 'fixture-public', sealedKey: 'fixture-sealed',
+        } });
+        const enrollmentKey = managedServerEnrollmentKey(accountId, machineId);
+        await db.simpleCache.create({ data: { key: enrollmentKey, value: 'alwaysOn' } });
         await db.uploadedFile.create({ data: { accountId, path: 'isolated-late-native-blob' } });
         const resource = { contributionRef: provider, schemaVersion: 1, value: { id: 'paid-after-review' } };
         // The blob store is a genuine outside-Tx boundary. No file or user storage is erased.
@@ -1162,6 +1172,9 @@ describe("plugin Account data erasure", () => {
         expect(result).toEqual({ status: 'disabled_pending_completion' });
         expect(await db.account.findUniqueOrThrow({ where: { id: accountId } })).toMatchObject({ status: 'disabled' });
         expect(await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } })).toMatchObject({ allocation: 'bound', resource });
+
+        expect(await db.machineRepairCredential.findUnique({ where: { machineId } })).toBeNull();
+        expect(await db.simpleCache.findUnique({ where: { key: enrollmentKey } })).toBeNull();
 
         // The self credential is intentionally retired. Existing independent Home
         // administration owns retry; no erasure token or revived self grant exists.

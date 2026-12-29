@@ -196,6 +196,12 @@ function runProgram(): void {
           return;
         }
       }
+      if (args[0] === 'machine' && args[1] === 'repair-access') {
+        // The local administrator can remove repair access after Home enrollment ends.
+        const { runMachineRepairAccessCommand } = await import('./cli/commands/machine/repairAccess');
+        process.exitCode = await runMachineRepairAccessCommand(args.slice(2));
+        return;
+      }
       if (isFamilyHelpRequest(args)) {
         const { tryPrintFamilyHelp } = await import('./cli/familyHelp');
         if (await tryPrintFamilyHelp(args)) return;

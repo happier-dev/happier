@@ -75,7 +75,7 @@ describe('opted-in Machine offline presence alerts (real SQLite)', () => {
                 HAPPIER_SQL_TELEMETRY: '1', HAPPIER_SQL_TELEMETRY_FINGERPRINTS: '1' } });
     }, 600_000);
     afterAll(async () => { await harness?.close(); vi.unstubAllEnvs(); });
-    afterEach(async () => { await stopLocalMachinePresenceTimeout(); send.mockClear(); });
+    afterEach(async () => { vi.useRealTimers(); await stopLocalMachinePresenceTimeout(); send.mockClear(); });
     const account = () => db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     async function enroll(accountId: string, machineIds: string[]) {
         const row = await db.account.update({ where: { id: accountId }, data: { settingsVersion: { increment: 1 } } });
@@ -93,8 +93,43 @@ describe('opted-in Machine offline presence alerts (real SQLite)', () => {
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
             installationId: 'offline-installation', active: true, lastActiveAt: new Date(Date.now() - 700_000) } });
     }
-    const restartPolicy = { v: 1, window: null, grants: { reboot: 'automatic', osUpdates: 'ask', happierUpdates: 'ask' } };
+    it('admits a live daemon reboot only within its window and once in that occurrence', async () => {
+        vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-12-20T21:59:00Z') });
+        try {
+            const owner = await account();
+            const row = await machine(owner.id);
+            await db.machine.update({ where: { id: row.id }, data: { maintenancePolicyV1: {
+                v: 1, window: { v: 1, schedule: { kind: 'daily', timeZone: 'UTC', startTime: '22:00', endTime: '02:00' } },
+                grants: { reboot: 'automatic', osUpdates: 'ask', happierUpdates: 'ask' },
+            } } });
+            const socket = Object.assign(createFakeSocket({ data: { clientType: 'machine-scoped', machineId: row.id,
+                [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: row.installationId } }), { disconnect: vi.fn() });
+            machineUpdateHandler(owner.id, socket as unknown as Socket, { operationSocketBatchLimits: {
+                ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 } } });
+            const report = getSocketHandler(socket, 'machine-automatic-restart');
+            const ack = vi.fn();
+            const first = randomUUID();
+            const bootedAt = Date.now() - 3_600_000;
+            await report({ phase: 'dispatch', operationId: first, bootedAt }, ack);
+            expect(ack).toHaveBeenLastCalledWith({ ok: false });
+            vi.setSystemTime(new Date('2026-12-20T22:00:00Z'));
+            await report({ phase: 'dispatch', operationId: first, bootedAt }, ack);
+            expect(ack).toHaveBeenLastCalledWith({ ok: true });
+            await report({ phase: 'cancel', operationId: first }, ack);
+            vi.setSystemTime(new Date('2026-12-21T01:00:00Z'));
+            await report({ phase: 'dispatch', operationId: randomUUID(), bootedAt }, ack);
+            expect(ack).toHaveBeenLastCalledWith({ ok: false });
+        } finally { vi.useRealTimers(); }
+    });
+
+    function automaticPolicyAt(atMs: number) {
+        const clock = (at: number) => new Date(at).toISOString().slice(11, 16);
+        return { v: 1, window: { v: 1, schedule: { kind: 'daily', timeZone: 'UTC',
+            startTime: clock(atMs - 5 * 60_000), endTime: clock(atMs + 60 * 60_000) } },
+        grants: { reboot: 'automatic', osUpdates: 'ask', happierUpdates: 'ask' } };
+    }
     async function prepareAutomaticRestart() {
+        const restartPolicy = automaticPolicyAt(Date.now());
         const owner = await account();
         const row = await machine(owner.id);
         await db.machine.update({ where: { id: row.id }, data: { maintenancePolicyV1: restartPolicy, active: false } });
@@ -110,14 +145,14 @@ describe('opted-in Machine offline presence alerts (real SQLite)', () => {
         expect(ack).toHaveBeenLastCalledWith({ ok: true });
         const receipt = { key: `machine-automatic-restart:${encodeURIComponent(owner.id)}:${row.id}` };
         const { dueAt } = JSON.parse((await db.simpleCache.findUniqueOrThrow({ where: receipt })).value);
-        return { owner, row, restart, ack, dispatchedAt, bootedAt, receipt, dueAt,
+        return { owner, row, restart, ack, dispatchedAt, bootedAt, receipt, dueAt, restartPolicy,
             alive: () => getSocketHandler(socket, 'machine-alive')({ time: Date.now() }) };
     }
 
     it('keeps Automatic after same-boot reconnect with fresh presence at the restart deadline', async () => {
         vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
         try {
-            const { owner, row, restart, ack, bootedAt, receipt, dueAt, alive } = await prepareAutomaticRestart();
+            const { owner, row, restart, ack, bootedAt, receipt, dueAt, alive, restartPolicy } = await prepareAutomaticRestart();
             await vi.advanceTimersByTimeAsync(dueAt - Date.now() - 1);
             await alive();
             await restart({ phase: 'ready', bootedAt }, ack);
@@ -137,7 +172,7 @@ describe('opted-in Machine offline presence alerts (real SQLite)', () => {
     it('accepts a timely boot reported 15 minutes after dispatch when the Home was away', async () => {
         vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
         try {
-            const { owner, row, restart, ack, dispatchedAt, receipt, alive } = await prepareAutomaticRestart();
+            const { owner, row, restart, ack, dispatchedAt, receipt, alive, restartPolicy } = await prepareAutomaticRestart();
             await stopLocalMachinePresenceTimeout();
             vi.setSystemTime(dispatchedAt + 15 * 60_000);
             const deadlines = createMachinePresenceDeadlineOwner(config.machineTimeoutMs);
@@ -162,7 +197,7 @@ describe('opted-in Machine offline presence alerts (real SQLite)', () => {
         } });
         const outsider = await account();
         const row = await machine(owner.id);
-        const policy = { v: 1, window: null, grants: { reboot: 'automatic', osUpdates: 'ask', happierUpdates: 'ask' } };
+        const policy = automaticPolicyAt(Date.now());
         await db.machine.update({ where: { id: row.id }, data: { maintenancePolicyV1: policy, active: false } });
         const socket = Object.assign(createFakeSocket({ data: { clientType: 'machine-scoped', machineId: row.id,
             [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: row.installationId } }), { disconnect: vi.fn() });
@@ -268,7 +303,7 @@ describe('opted-in Machine offline presence alerts (real SQLite)', () => {
                 await expireMachines();
                 expect(messages()).toHaveLength(1);
             } else if (outage === 'missed-restart') {
-                const policy = { v: 1, window: null, grants: { reboot: 'automatic', osUpdates: 'ask', happierUpdates: 'ask' } };
+                const policy = automaticPolicyAt(Date.now());
                 await db.machine.update({ where: { id: row.id }, data: { maintenancePolicyV1: policy, active: false } });
                 await report({ phase: 'dispatch', operationId: randomUUID(), bootedAt }, ack);
                 await stopLocalMachinePresenceTimeout();

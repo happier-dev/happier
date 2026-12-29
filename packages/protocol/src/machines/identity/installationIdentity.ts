@@ -58,6 +58,7 @@ export interface MachineInstallationProofPayloadV1 {
     installationXWingPublicKey?: string;
     accountId?: string;
     liveStreamSourceAdmission?: MachineLiveStreamSourceAdmissionBindingV1;
+    machineRepairSetup?: { requestBodyDigest: string };
     nativeCredentialBindingRead?: { requestBodyDigest: string };
     deploymentSecretLaunch?: { requestBodyDigest: string };
     /** Session grant read or refresh write-back by the exact admitted installation. */
@@ -111,6 +112,9 @@ export const MachineInstallationProofPayloadV1Schema: z.ZodMiniType<MachineInsta
     installationXWingPublicKey: z.optional(MachineInstallationXWingPublicKeySchema),
     accountId: z.optional(z.string().check(z.trim(), z.minLength(1))),
     liveStreamSourceAdmission: z.optional(MachineLiveStreamSourceAdmissionBindingV1Schema),
+    machineRepairSetup: z.optional(z.strictObject({
+        requestBodyDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
+    })),
     nativeCredentialBindingRead: z.optional(z.strictObject({
         requestBodyDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
     })),
@@ -234,6 +238,13 @@ export const MachineInstallationProofPayloadV1Schema: z.ZodMiniType<MachineInsta
     })),
     managedPolicyCensus: z.optional(z.strictObject({ homeId: z.string().check(z.minLength(1)) })),
 }).check(z.superRefine((value, ctx) => {
+    if (value.machineRepairSetup) {
+        const repairFields = new Set(['version', 'installationId', 'machineId', 'accountId', 'machineRepairSetup']);
+        if (!value.accountId || Object.entries(value).some(([field, entry]) => entry !== undefined && !repairFields.has(field))) {
+            ctx.addIssue({ code: 'custom', message: 'Repair setup proof binds only its exact installed Account and setup body' });
+        }
+        return;
+    }
     if (value.liveStreamSourceAdmission && (!value.accountId || value.nativeCredentialBindingRead || value.deploymentSecretLaunch
         || value.deploymentTransition || value.deploymentDomainTransition || value.sessionCreation || value.externalActionOrigin
         || value.rpcAdmission || value.managedPolicy || value.managedPolicyCensus || value.replacesMachineId
@@ -307,6 +318,9 @@ export function buildMachineInstallationProofPayloadBytes(
         ...(normalized.accountId ? { accountId: normalized.accountId } : null),
         ...(normalized.rePairSignInId ? { rePairSignInId: normalized.rePairSignInId } : {}),
         ...(normalized.liveStreamSourceAdmission ? { liveStreamSourceAdmission: normalized.liveStreamSourceAdmission } : {}),
+        ...(normalized.machineRepairSetup ? { machineRepairSetup: {
+            requestBodyDigest: normalized.machineRepairSetup.requestBodyDigest,
+        } } : null),
         ...(normalized.nativeCredentialBindingRead ? { nativeCredentialBindingRead: {
             requestBodyDigest: normalized.nativeCredentialBindingRead.requestBodyDigest,
         } } : {}),

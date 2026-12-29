@@ -2,7 +2,10 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierValidationMessage } from '@happier-dev/plugin-ui/presentation';
+import { MACHINE_REPAIR_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/repairActionIdsV1';
+import { MachineRepairStateV1Schema } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
 import {
+  DEFAULT_MACHINE_MAINTENANCE_MODE_V1,
   MACHINE_MAINTENANCE_GET_ACTION_ID_V1,
   MACHINE_MAINTENANCE_SET_ACTION_ID_V1,
   MachineMaintenanceGetResultV1Schema,
@@ -36,7 +39,7 @@ import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveAc
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
-import { t } from '@/text';
+import { t, type TranslationKey } from '@/text';
 import { formatCalendarDate, readCachedDeviceTimeZone } from '@/utils/datetime/cachedIntlFormatters';
 
 type WindowKindChoice = 'off' | MaintenanceWindowV1['schedule']['kind'];
@@ -44,6 +47,7 @@ type WindowKindChoice = 'off' | MaintenanceWindowV1['schedule']['kind'];
 type MaintenanceState = Readonly<{
   targetKey: string | null;
   policy: MachineMaintenancePolicyV1 | null;
+  repair: ReturnType<typeof MachineRepairStateV1Schema.parse> | null;
   loading: boolean;
   saving: boolean;
   loadFailed: boolean;
@@ -53,6 +57,7 @@ type MaintenanceState = Readonly<{
 const INITIAL_STATE: MaintenanceState = Object.freeze({
   targetKey: null,
   policy: null,
+  repair: null,
   loading: true,
   saving: false,
   loadFailed: false,
@@ -225,17 +230,14 @@ function MaintenanceWindowEditor(props: Readonly<{
   );
 }
 
-const GRANT_KINDS: readonly MachineMaintenanceJobKindV1[] = Object.freeze([
-  'osUpdates',
-  'happierUpdates',
-  'reboot',
-]);
-
-const GRANT_LABEL_KEY: Readonly<Record<MachineMaintenanceJobKindV1, 'machineMaintenance.grantOsUpdates' | 'machineMaintenance.grantHappierUpdates' | 'machineMaintenance.grantReboot'>> = Object.freeze({
+const GRANT_LABEL_KEY = {
   osUpdates: 'machineMaintenance.grantOsUpdates',
   happierUpdates: 'machineMaintenance.grantHappierUpdates',
+  serviceRestart: 'machineMaintenance.grantServiceRestart',
   reboot: 'machineMaintenance.grantReboot',
-});
+} as const satisfies Record<MachineMaintenanceJobKindV1, Extract<TranslationKey, `machineMaintenance.grant${string}`>>;
+
+const GRANT_KINDS = Object.keys(GRANT_LABEL_KEY) as MachineMaintenanceJobKindV1[];
 
 /**
  * Machine → Security → Maintenance window: reads and updates the Machine's persisted
@@ -274,6 +276,7 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
   const weekdays = useWeekdayLabels();
   const [reloadToken, bumpReload] = React.useReducer((value: number) => value + 1, 0);
   const effectiveState = state.targetKey === targetKey ? state : INITIAL_STATE;
+  const repairReady = effectiveState.repair?.state === 'ready';
   const latestPolicy = React.useRef<MachineMaintenancePolicyV1 | null>(null);
   latestPolicy.current = effectiveState.policy;
   const lastTargetKeyRef = React.useRef<string | null>(targetKey);
@@ -316,14 +319,18 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
 
     void (async () => {
       try {
+        const context = { surface: 'ui', authority: 'present_user', signal: controller.signal } as const;
+        const repairResult = await execute(MACHINE_REPAIR_ACTION_IDS_V1.get, { machineId: props.machineId }, context)
+          .catch(() => null);
+        if (controller.signal.aborted || !activeBinding.isCurrent()) return;
+        const parsedRepair = repairResult?.ok ? MachineRepairStateV1Schema.safeParse(repairResult.result) : null;
+        const repair = parsedRepair?.success ? parsedRepair.data : null;
+
+        // Older Homes reject the opt-in field. Only a Home reporting ready needs to return the new grant.
         const result = await execute(
           MACHINE_MAINTENANCE_GET_ACTION_ID_V1,
-          { machineId: props.machineId },
-          {
-            surface: 'ui',
-            authority: 'present_user',
-            signal: controller.signal,
-          },
+          { machineId: props.machineId, ...(repair?.state === 'ready' ? { includeServiceRestart: true } : {}) },
+          context,
         );
         if (controller.signal.aborted || !activeBinding.isCurrent()) return;
         const parsed = result.ok
@@ -334,6 +341,7 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
             previous.targetKey === targetKey
               ? {
                   ...previous,
+                  repair,
                   loading: false,
                   loadFailed: true,
                 }
@@ -342,7 +350,7 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
           return;
         }
         setState((previous) => previous.targetKey === targetKey
-          ? { ...previous, policy: parsed.data.policy, loading: false, loadFailed: false }
+          ? { ...previous, policy: parsed.data.policy, repair, loading: false, loadFailed: false }
           : previous);
       } catch {
         if (controller.signal.aborted || !activeBinding.isCurrent()) return;
@@ -350,6 +358,7 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
           previous.targetKey === targetKey
             ? {
                 ...previous,
+                repair: null,
                 loading: false,
                 loadFailed: true,
               }
@@ -410,6 +419,7 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
             MACHINE_MAINTENANCE_SET_ACTION_ID_V1,
             {
               machineId: props.machineId,
+              ...(repairReady ? { includeServiceRestart: true } : {}),
               ...edit,
             },
             {
@@ -440,14 +450,9 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
             );
             return false;
           }
-          setState({
-            targetKey,
-            policy: parsed.data.policy,
-            loading: false,
-            saving: false,
-            loadFailed: false,
-            saveError: null,
-          });
+          setState((previous) => previous.targetKey === targetKey
+            ? { ...previous, policy: parsed.data.policy, loading: false, saving: false, loadFailed: false, saveError: null }
+            : previous);
           return true;
         } catch {
           if (controller.signal.aborted || !binding.isCurrent()) return false;
@@ -473,7 +478,7 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
         }
       })();
     },
-    [binding, props.canManage, props.machineId, targetKey],
+    [binding, props.canManage, props.machineId, repairReady, targetKey],
   );
 
   const closeEditor = React.useCallback(() => {
@@ -501,7 +506,7 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
   const handleGrant = React.useCallback(
     (kind: MachineMaintenanceJobKindV1, mode: MachineMaintenancePolicyModeV1) => {
       const current = latestPolicy.current;
-      if (!current || current.grants[kind] === mode) return;
+      if (!current || (current.grants[kind] ?? DEFAULT_MACHINE_MAINTENANCE_MODE_V1) === mode) return;
       void persist({ grants: { [kind]: mode } });
     },
     [persist],
@@ -594,18 +599,26 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
           />
         </ExpandableItem>
       ) : null}
-      {GRANT_KINDS.map((kind) => (
+      {GRANT_KINDS.filter((kind) => kind !== 'serviceRestart' || repairReady).map((kind) => (
         <SegmentedChoiceItem
           key={kind}
           testID={`${testID}:grant-${kind}`}
           testIDPrefix={`${testID}:grant-${kind}-choice`}
           title={t(GRANT_LABEL_KEY[kind])}
           options={grantOptions}
-          value={effectiveState.policy!.grants[kind]}
+          value={effectiveState.policy!.grants[kind] ?? DEFAULT_MACHINE_MAINTENANCE_MODE_V1}
           disabled={disabled}
           onChange={(mode) => handleGrant(kind, mode)}
         />
       ))}
+      {effectiveState.repair?.state === 'authentication_failed' ? (
+        <SurfaceStateCard
+          testID={`${testID}:repair-authentication-failed`}
+          kind="error"
+          size="line"
+          title={t('machineMaintenance.repairAuthenticationFailed')}
+        />
+      ) : null}
       {effectiveState.saveError ? (
         <SurfaceStateCard
           testID={`${testID}:save-error`}

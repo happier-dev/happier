@@ -4,6 +4,9 @@ import { describe, expect, it } from 'vitest';
 import { ACTION_INVOKE_ACTION_ID_V1, isApprovalRequestObservationActionIdV1 } from '../actions/actionIds.js';
 import { getActionSpec, listActionSpecs, projectSessionSpawnNewApiRequest, resolveActionExecutionPlacementForInput } from '../actions/actionSpecs.js';
 import { DECISION_ACTION_IDS } from '../actions/actionIds.js';
+import { MACHINE_SERVICE_CONTROL_ACTION_ID } from '../local/services/actionIdsV1.js';
+import { MACHINE_REPAIR_ACTION_IDS_V1 } from '../machines/managed/repairActionIdsV1.js';
+import { MACHINE_REBOOT_ACTION_IDS } from '../machines/rebootActionIdsV1.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../bots/templates/botTemplateActionIdsV1.js';
 import { projectSessionSpawnNewActionInputV2, SessionSpawnNewInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import {
@@ -487,6 +490,16 @@ describe('API token grant admission', () => {
     expect(within('session.delivery.mute.list', { receiver: { kind: 'account' } })).toBe(false);
   });
 
+  it('limits SSH repair to the selected Machine like reboot and service control', () => {
+    const elsewhere = { kind: 'machine', machineId: 'm2' } as const;
+    for (const actionId of [...MACHINE_REBOOT_ACTION_IDS, MACHINE_SERVICE_CONTROL_ACTION_ID, ...Object.values(MACHINE_REPAIR_ACTION_IDS_V1)]) {
+      const limited = grant({ actions: { families: [], ids: [actionId] }, targets: { sessions: [], machines: ['m1'] } });
+      expect(evaluate({ grant: limited, actionId, target: machine }), actionId).toEqual({ ok: true });
+      expect(evaluate({ grant: limited, actionId, target: elsewhere }), actionId).toEqual({ ok: false, reason: 'target_not_granted' });
+      expect(evaluate({ grant: limited, actionId }), actionId).toEqual({ ok: false, reason: 'target_required' });
+    }
+  });
+
   it('lets a limited token change only what names a Session or Machine, and a full one everything its person picked', () => {
     const limited = grant({ targets: { sessions: ['s1'], machines: ['m1'] } });
     const changes = listActionSpecs().filter(spec => spec.executionPlacement === 'account' && (spec.serverTransport || spec.sideEffectClass === 'danger' || spec.sideEffectClass === 'external')
@@ -495,6 +508,7 @@ describe('API token grant admission', () => {
       'deployments.environments.create', 'deployments.environments.update', 'deployments.teardown', 'follow.remove',
       'follow.set', 'machines.access.grant.remove', 'machines.access.grant.set', 'machines.access.leave',
       'machines.alwaysOn.enrollment.set', 'machines.driveReach.set', 'machines.maintenance.set', 'machines.remove',
+      MACHINE_REPAIR_ACTION_IDS_V1.disable, MACHINE_REPAIR_ACTION_IDS_V1.reboot, MACHINE_REPAIR_ACTION_IDS_V1.restart,
       'machines.replacement.clear', 'machines.replacement.set', 'session.access.context.set',
       'session.access.grant.remove', 'session.access.grant.set', 'session.attention.set', 'session.coordinator.enable',
       'session.delete', 'session.delivery.mute.remove', 'session.delivery.mute.set', 'session.exchange.control',
@@ -520,7 +534,7 @@ describe('API token grant admission', () => {
     for (const actionId of ['account.profile.get', 'secrets.shared.list', 'session.tags.list', 'teams.list', 'machines.managed.list']) {
       expect(evaluate({ grant: limited, actionId, target: machine }), actionId).toEqual({ ok: false, reason: 'target_not_granted' });
     }
-    for (const actionId of ['teams.get', 'session.access.grants.list', 'machines.maintenance.get', 'media.unsplash.search']) {
+    for (const actionId of ['teams.get', 'session.access.grants.list', 'machines.maintenance.get', MACHINE_REPAIR_ACTION_IDS_V1.get, 'media.unsplash.search']) {
       expect(evaluate({ grant: limited, actionId, target: machine }), actionId).toEqual({ ok: true });
     }
     // Environments keep their own admission.

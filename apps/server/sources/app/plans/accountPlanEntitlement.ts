@@ -18,6 +18,7 @@ import { isSandboxPlanSource, markAccountChangedForPlanInTx, markAccountsChanged
 import {
     resolveAccountAllowances,
     resolveAccountPlan,
+    isSelfHostedLimitTable,
     resolveLimitTable,
     resolveTeamPlanLimits,
     withTeamAnalyticsPoolLimit,
@@ -306,6 +307,7 @@ export function managedServerEnrollmentKey(accountId: string, machineId: string)
 }
 
 export async function clearManagedServerEnrollmentsInTx(tx: Tx, accountId: string): Promise<void> {
+    await tx.machineRepairCredential.deleteMany({ where: { machine: { accountId } } });
     await tx.simpleCache.deleteMany({ where: { key: { startsWith: managedServerEnrollmentPrefix(accountId) } } });
 }
 
@@ -471,7 +473,7 @@ export async function countAccountsServerMonitorsInTx(tx: Tx, accountIds: readon
 }
 
 export function resolveAlwaysOnPlan(table: ResolvedLimitTable, plan: PlanDefinitionV1 | null, graceEndsAt: Date | null = null) {
-    const selfHosted = table.plans.size === 0;
+    const selfHosted = isSelfHostedLimitTable(table);
     const monthlyOffer = readAlwaysOnMonthlyOffer(table.config);
     const active = monthlyOffer !== null && plan?.id === monthlyOffer.plan.id && graceEndsAt === null;
     return { selfHosted, monthlyOffer, status: selfHosted ? 'included' as const : active ? 'active' as const : 'available' as const };
@@ -597,6 +599,13 @@ export async function setManagedServerEnrollmentInTx(
             const result = await tx.simpleCache.deleteMany({ where: { key: { in: [...chunk] } } });
             removed += result.count;
         }
+        for (const chunk of portableQueryChunks({ values: machineIds, bindingsPerValue: 1 })) {
+            await tx.machineRepairCredential.deleteMany({ where: { machineId: { in: [...chunk] } } });
+        }
+        const { retireManagedRepairHomeMonitorsInTx } = await import('@/app/workers/homeMonitorPlacement');
+        const { eraseManagedRepairReturnsInTx } = await import('@/app/machines/machineAutomaticRestart');
+        await retireManagedRepairHomeMonitorsInTx(tx, accountId, machineIds);
+        await eraseManagedRepairReturnsInTx(tx, accountId, machineIds);
         if (removed > 0) await markAccountChangedForPlanInTx(tx, accountId);
         return null;
     }

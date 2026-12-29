@@ -1,3 +1,5 @@
+import { MACHINE_REPAIR_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/repairActionIdsV1';
+import { registerManagedRepairActions } from '../machines/registerManagedRepairActions';
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
 import Fastify from "fastify";
 import { Server } from "socket.io";
@@ -1365,6 +1367,43 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                 expect([direct.statusCode, direct.json()], actionId).toEqual([403, { error: person }]);
             }
             expect(await readState()).toEqual(before);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("preserves the private Broker's SSH repair refusal for a scoped API token and MCP", async () => {
+        vi.stubEnv("HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN", "https://private-broker.invalid");
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const other = await db.account.create({ data: { encryptionMode: "plain" } });
+        const machineId = crypto.randomUUID();
+        await db.machine.create({ data: {
+            id: machineId, accountId: account.id, metadata: "{}", kind: "persistent", installationId: crypto.randomUUID(),
+        } });
+        const actionId = MACHINE_REPAIR_ACTION_IDS_V1.get;
+        const issue = async (accountId: string) => auth.createApiToken({
+            accountId, tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(accountId, "Read SSH repair"),
+            grant: ApiTokenGrantV1Schema.parse({
+                ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [actionId] },
+                targets: { sessions: [], machines: [machineId] },
+            }),
+        });
+        const app = createComposedParityApp();
+        registerManagedRepairActions(app);
+        try {
+            const { token } = await issue(account.id);
+            expect(await callMcpAction(app, token, actionId, { machineId })).toMatchObject({
+                failed: true, body: { errorCode: "broker_unavailable" },
+            });
+            const call = (token: string) => app.inject({
+                method: "POST", url: `/v1/actions/${actionId}`, headers: { authorization: `Bearer ${token}` },
+                payload: { v: 1, requestId: crypto.randomUUID(), input: { machineId } },
+            });
+            expect((await call(token)).json()).toMatchObject({ execution: { ok: false, errorCode: "broker_unavailable" } });
+            expect((await call((await issue(other.id)).token)).json()).toMatchObject({
+                execution: { ok: false, errorCode: "machine_access_denied" },
+            });
         } finally {
             await app.close();
         }

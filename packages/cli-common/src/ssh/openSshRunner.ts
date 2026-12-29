@@ -260,6 +260,7 @@ export async function runOpenSshRemoteCommand(params: Readonly<{
   serverAliveIntervalSec?: number;
   serverAliveCountMax?: number;
   signal?: AbortSignal;
+  env?: NodeJS.ProcessEnv;
   /** `null` leaves command completion to SSH, with cancellation through the supplied signal. */
   timeoutMs?: number | null;
   maxStdoutBytes?: number;
@@ -295,7 +296,7 @@ export async function runOpenSshRemoteCommand(params: Readonly<{
   return await runOpenSshCommand({
     command: invocation.command,
     args: invocation.args,
-    ...(invocation.env ? { env: invocation.env } : {}),
+    ...(params.env ? { env: { ...params.env, ...invocation.env } } : invocation.env ? { env: invocation.env } : {}),
     signal: params.signal,
     timeoutMs: params.timeoutMs,
     maxStdoutBytes: params.maxStdoutBytes,

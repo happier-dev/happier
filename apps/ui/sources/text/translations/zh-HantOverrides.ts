@@ -2032,6 +2032,10 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
   panes: { mainColumn: paneMainColumnTranslations['zh-Hant'], emptyEditor: paneEmptyEditorTranslations['zh-Hant'], shortcutsSheet: paneShortcutsSheetTranslations['zh-Hant'] },
   capabilities: capabilityKitTranslations.zhHant,
     resourceProposal: resourceProposalTranslations.zhHant,
+    machineMaintenance: {
+        grantServiceRestart: "重新啟動 Happier 服務",
+        repairAuthenticationFailed: "這個 Home 的金鑰已無法在伺服器上使用。請重新設定修復功能。",
+    },
     actionPresentation: { ...actionPresentationTranslations.zhHant, fieldLabels: actionFieldLabelsZhHant, titles: actionTitlesZhHant, descriptions: actionDescriptionsZhHant, approvalSummaries: zhHantApprovalSummaries },
     conversationSearch: {
         noneFound: ({ machine, query }: { machine: string; query: string }) => `${machine} 上沒有對話提到「${query}」。`,

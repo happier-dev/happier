@@ -37,7 +37,7 @@ function subscribeToChannel(connection: ReturnType<typeof getRedisClient>, chann
     });
 }
 
-const keyedTopics = new Set<Topic>(['growth', 'deployment']);
+const keyedTopics = new Set<Topic>(['growth', 'deployment', 'monitor']);
 
 /** Local and cluster-wide hints for worker state committed to the Home database. */
 export function publishHomeWorkerWake(topic: Topic, runId?: string): void {

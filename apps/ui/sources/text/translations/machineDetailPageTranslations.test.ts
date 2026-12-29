@@ -64,4 +64,12 @@ describe('machineDetailPage translations', () => {
     );
     expect(unresolved).toEqual([]);
   });
+
+  it('resolves the maintenance service restart grant label in every locale', () => {
+    const unresolved = Object.entries(LOCALES).flatMap(([code, root]) => {
+      const value = resolve(root, 'machineMaintenance.grantServiceRestart');
+      return typeof value === 'string' && value.trim() ? [] : [code];
+    });
+    expect(unresolved).toEqual([]);
+  });
 });

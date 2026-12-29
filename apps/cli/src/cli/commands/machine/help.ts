@@ -6,6 +6,7 @@ export function showMachineHelp(): void {
     subtitle: 'Set up remote machines (SSH)',
     usage: [
       { label: 'happier machine list [--json]', description: 'List Account machines using the 0.2.28 command spelling' },
+      { label: 'happier machine repair-access remove', description: 'Remove SSH repair access on this computer as root' },
       { label: 'happier machine enroll --ssh <user@host> --role server|deployTarget --admin-access ask|preauthorized|none [--administrator <non-root-user>]', description: 'Enroll a dedicated Linux server with reviewed administrator access' },
       { label: 'happier machine enroll --ssh <user@host> [--ssh-port <number>] [--ssh-auth=agent|keyfile|password] [--identity-file <path>] [--ssh-config-file <path>] [--known-hosts-path <path>] [--trusted-host-key <line>]', description: 'Connect a remote machine to the selected Home' },
       { label: 'happier machine enroll --ssh-user <user> --ssh-host <host> [--ssh-port <number>] [--ssh-auth=agent|keyfile|password] [--identity-file <path>] [--ssh-config-file <path>] [--known-hosts-path <path>] [--trusted-host-key <line>]', description: 'Bootstrap a remote machine with split SSH fields' },

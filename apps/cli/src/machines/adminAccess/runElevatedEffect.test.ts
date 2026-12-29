@@ -13,7 +13,7 @@ import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requ
 import { createSystemTasksRunner } from '@happier-dev/cli-common/systemTasks/interactiveTaskKinds';
 import { machineSetup } from '@happier-dev/cli-common';
 import type { MachineAdminAccessObservationV1, MachineRecipeStepV1 } from '@happier-dev/protocol';
-import { checkElevatedMachineSetupPlanResult, checkElevatedMachineSetupPlan, runElevatedAdminAccessTransition, runElevatedEffect, runElevatedMachineReboot, runElevatedMachineSetupIntent, prepareMachinePoweroff, type MachineElevationSpawn, type MachineElevationDependencies } from './runElevatedEffect';
+import { checkElevatedMachineSetupPlanResult, checkElevatedMachineSetupPlan, runElevatedAdminAccessTransition, runElevatedEffect, runElevatedMachineReboot, runElevatedMachineRepairAccess, runElevatedMachineSetupIntent, prepareMachinePoweroff, type MachineElevationSpawn, type MachineElevationDependencies } from './runElevatedEffect';
 import { buildManagedSudoersSteps } from './managedSudoers';
 import { MachineEffectInternalRequestSchema } from '../setup/effectInternalProtocol';
 import { inspectMachineReachabilityNativeFirewall } from '../reachability/inspectMachineReachabilityNativeFirewall';
@@ -278,6 +278,16 @@ describe('one operation-scoped sudo stdin hand-off', () => {
             failure: { requiredFact: 'administratorSudoFromDaemon', remedy: expect.any(String) },
         } });
         expect((await runner.poll({ taskId, cursor: 0 })).events.some(event => event.type === 'prompt')).toBe(false);
+    });
+
+    it('reports unavailable sudo before requesting attendance for repair access', async () => {
+        const f = nativeFixture();
+        const result = await runElevatedMachineRepairAccess({ machineId: 'machine-a', operationId: 'remove-repair',
+            repair: { kind: 'remove' } }, { ...f.dependencies,
+            observe: async () => ({ ...observation, passwordlessSudoToRoot: 'unavailable' }),
+        });
+        expect(result).toMatchObject({ outcome: 'not_applied', preauthorizationIssue: { cause: 'sudo_unavailable' } });
+        expect(f.launches).toEqual([]);
     });
 
     it('authenticates both sudo hops with the one attended answer before sending the interpreter frame', async () => {

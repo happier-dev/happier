@@ -1,3 +1,4 @@
+import { MACHINE_REPAIR_ACTION_IDS_V1 } from '../machines/managed/repairActionIdsV1.js';
 import { SCM_WORKTREE_CREATE_ACTION_ID_V1, SCM_WORKTREE_REMOVE_ACTION_ID_V1 } from './scmActionIdsV1.js';
 import { PLUGIN_COLLECTION_SHARING_ACTION_IDS_V1 } from '../plugins/data/collectionSharingActionIdsV1.js';
 import { PROJECT_STARTER_ACTION_IDS_V1 } from './specs/projectStartersActionIdsV1.js';
@@ -859,6 +860,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1,
     ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1,
     MACHINE_MAINTENANCE_GET_ACTION_ID_V1,
+    ...Object.values(MACHINE_REPAIR_ACTION_IDS_V1),
     MACHINE_MAINTENANCE_SET_ACTION_ID_V1,
     MACHINE_DRIVE_REACH_GET_ACTION_ID_V1,
     MACHINE_DRIVE_REACH_SET_ACTION_ID_V1,
