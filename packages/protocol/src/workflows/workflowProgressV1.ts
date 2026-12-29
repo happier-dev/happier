@@ -1422,6 +1422,8 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   workflow_not_set_up: { key: 'workflows.problem.testNotSetUp', text: 'The test setup failed.' },
   workflow_tests_failed: { key: 'workflows.problem.testsFailed', text: 'One or more tests failed.' },
   browser_check_not_met: { key: 'workflows.problem.browserCheckNotMet', text: 'The page did not match the browser check.' },
+  browser_request_rules_unsupported: { key: 'workflows.problem.testNotSetUp', text: 'The test setup failed.' },
+  browser_request_unanswered: { key: 'workflows.problem.testNotSetUp', text: 'The test setup failed.' },
 } as const satisfies Record<WorkflowOperationErrorCodeV1, { key: string; text: string }>;
 
 const workflowSelectionProblemCopy = {

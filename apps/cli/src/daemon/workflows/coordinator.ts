@@ -1323,6 +1323,15 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
       const observedTurns = () => turnObservation.fromStart && turnObservation.unresolvedLeaves === 0
         ? { observedAgentTurns: turnObservation.ids.size } : {};
       let settlePurposeFailure: ((code: string) => Promise<string | undefined>) | undefined;
+      const browserRequestRulesFinishes: ExecutionContext['browserRequestRulesFinishes'] = new Set();
+      const settlePreparedBrowsers = async () => {
+        const finishes = [...browserRequestRulesFinishes];
+        browserRequestRulesFinishes.clear();
+        return await Promise.all(finishes.map(async finish => {
+          try { return await finish(); }
+          catch { logger.warn('[workflows] Prepared Browser cleanup failed.'); }
+        }));
+      };
       try {
         const seed = executionSeed ? await prepareWorkflowExecutionSeed({ executionSeed, runId, definition: authoredDefinition,
           frozenChildren, inputs, triggerEventValues, store: trackedStore, invocationKey: workflowInvocationKey }) : undefined;
@@ -1377,7 +1386,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
               holds.track(() => deps.onInvocationSettled!(input)) } : {}),
             ...(deps.onReviewEntered ? { onReviewEntered: (input: Parameters<NonNullable<typeof deps.onReviewEntered>>[0]) => holds.track(() => deps.onReviewEntered!(input)) } : {}),
             allocateInvocationRecordId: deps.allocateInvocationRecordId ?? randomUUID },
-          settlesCaughtFailures: false, admissionGate: new KeyedAdmissionGate(), signal, holds, turnObservation,
+          settlesCaughtFailures: false, admissionGate: new KeyedAdmissionGate(), signal, holds, turnObservation, browserRequestRulesFinishes,
         } satisfies ExecutionContext, holds.controller.signal);
         // Failed/stopped containers may never revisit their children. Recover
         // those committed leaf publications before traversing the frontier.
@@ -1470,6 +1479,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         // even when that input was the last leaf in the definition.
         assertWorkflowAbortSignal(runContext);
         if (seed && !await seed.readSelected()) throw new WorkflowExecutionSeedError('workflow_seed_cut_invalid');
+        if ((await settlePreparedBrowsers()).some(Boolean)) return { state: 'failed', reason: 'browser_request_unanswered' };
         if (definition.purpose) {
           const failure = await readWorkflowPurposeFailure(context, root);
           if (failure) return { state: 'failed', reason: failure };
@@ -1498,6 +1508,10 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           ...(resolvedObservationFingerprint !== undefined ? { observationFingerprint: resolvedObservationFingerprint } : {}),
         };
       } catch (error) {
+        if (!signal?.aborted && (error instanceof WorkflowLeafFailure || error instanceof WorkflowFinishNoWorkTermination)
+          && (await settlePreparedBrowsers()).some(Boolean)) {
+          return { state: 'failed', reason: 'browser_request_unanswered' };
+        }
         if (error instanceof WorkflowFinishNoWorkTermination) {
           return {
             state: 'skipped',
@@ -1535,6 +1549,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         }
         throw error;
       } finally {
+        await settlePreparedBrowsers();
         holds.close();
         if (activeHolds === holds) activeHolds = undefined;
       }
@@ -1569,6 +1584,7 @@ type ExecutionContext = Readonly<{
   signal?: AbortSignal;
   inCancelCleanup?: boolean;
   settlesCaughtFailures: boolean;
+  browserRequestRulesFinishes: Set<Parameters<NonNullable<ActionExecutorContext['browserRequestRulesRun']>['retain']>[0]>;
   admissionGate: KeyedAdmissionGate;
   reviewEngineAdmissionReads?: () => NonNullable<ActionExecutorContext['reviewEngineAdmissionReads']>;
   holds: WorkflowReviewHolds;
@@ -3932,6 +3948,7 @@ async function executeActionBlock(
       ...(selected.role ? { role: selected.role } : {}),
       ...(selected.inputRoles ? { inputRoles: selected.inputRoles } : {}),
       ...(effectSignal ? { signal: effectSignal } : {}) })), actionRequestId,
+      browserRequestRulesRun: { workspace: actionWorkspace, retain: finish => { context.browserRequestRulesFinishes.add(finish); } },
       ...(context.deps.settleActionObservation && actionId === REPORTS_BOARD_DIGEST_ACTION_ID_V1
         ? { retainBoardDigestSourceUsage: (usage: Promise<WorkflowPaidWorkSourceV1 | undefined>) => { boardSourceReceipts.push(usage); } } : {}),
       ...(reviewVerification ? { reviewVerification } : {}),

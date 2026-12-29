@@ -1,7 +1,9 @@
 import { phrase } from './approvalPhrase.js';
 import type { ApprovalPresentationContext } from '../actionSpecs.js';
 import { BROWSER_RECORDING_ACTION_IDS_V1 } from '../recordingActionIds.js';
-import { BROWSER_BRIDGE_ACTION_IDS } from '../actionIdsBrowser.js';
+import { BROWSER_BRIDGE_ACTION_IDS, BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '../actionIdsBrowser.js';
+import { BrowserRequestRulesReadInputV1Schema, BrowserRequestRulesReadOutputV1Schema,
+  BrowserRequestRulesSetInputV1Schema, BrowserRequestRulesSetOutputV1Schema } from '../../browser/requestRules/v1.js';
 import { createRecordingActionSpecFamily } from './recording.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { BROWSER_EXTENSION_ACTION_INPUT_SCHEMAS, BROWSER_EXTENSION_ACTION_OUTPUT_SCHEMAS } from '../browserExtensionActions.js';
@@ -282,6 +284,8 @@ export const BROWSER_RUNTIME_ACTION_TITLES: Readonly<Partial<Record<RuntimeActio
   'browser.control.takeControl': 'Yield browser control to the human',
   'browser.control.handBack': 'Return browser control to the Session',
   'browser.workspace.open': 'Open a page in the Browser',
+  [BROWSER_REQUEST_RULES_ACTION_IDS_V1.set]: 'Prepare Browser request answers',
+  [BROWSER_REQUEST_RULES_ACTION_IDS_V1.read]: 'Read Browser request rule results',
   'browser.view.open': 'Open a page in the Browser',
   'browser.view.list': 'List browser views',
   'browser.view.openExternal': 'Open browser page in the system browser',
@@ -383,6 +387,8 @@ export const BROWSER_RUNTIME_ACTION_DESCRIPTIONS: Readonly<Partial<Record<Runtim
   'browser.control.takeControl': 'Interrupt browser automation and yield control to the human through the existing controller owner.',
   'browser.control.handBack': 'Return browser control to the Session after accepted input settles. The agent must observe again before its next mutation.',
   'browser.workspace.open': 'Open a page in the Browser. While your Session is open in the App, use your own Session ID as scopeId. For a localhost page, use an externalUrl target with the complete address in target.url.',
+  [BROWSER_REQUEST_RULES_ACTION_IDS_V1.set]: 'Set or clear request rules before opening this managed Browser.',
+  [BROWSER_REQUEST_RULES_ACTION_IDS_V1.read]: 'Read service counts and unanswered addresses for this Browser.',
   'browser.view.open': 'Open a browser view inside an existing browser session.',
   'browser.view.list': 'List the live browser views in the selected browser session, including page-created tabs.',
   'browser.view.openExternal': 'Open the exact mounted page in the answering client\'s system browser without replacing its view.',
@@ -481,6 +487,8 @@ export const BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS = Object.freeze({
     target: BrowserViewTargetV1Schema,
     engineOverride: BrowserOpenViewCommandV1Schema.shape.engineOverride,
   })),
+  [BROWSER_REQUEST_RULES_ACTION_IDS_V1.set]: BrowserRequestRulesSetInputV1Schema,
+  [BROWSER_REQUEST_RULES_ACTION_IDS_V1.read]: BrowserRequestRulesReadInputV1Schema,
   'browser.view.open': BrowserOpenViewCommandV1Schema,
   'browser.view.list': DaemonBrowserViewListRequestV1Schema,
   'browser.view.openExternal': RuntimeBrowserViewEffectInputSchema,
@@ -566,6 +574,8 @@ const browserRuntimeOutputGeneralSchemas: Readonly<typeof BROWSER_EXTENSION_ACTI
   'browser.control.handBack': z.ZodMiniUnion<readonly [typeof BrowserCommandDispatchResultV1Schema, typeof BrowserAutomationInterruptedResultV1Schema]>;
   'browser.workspace.open': typeof BrowserWorkspaceOpenResultV1Schema;
   'browser.view.open': z.ZodMiniUnion<readonly [typeof BrowserCommandDispatchResultV1Schema, typeof BrowserOpenViewInProgressV1Schema]>;
+  [BROWSER_REQUEST_RULES_ACTION_IDS_V1.set]: typeof BrowserRequestRulesSetOutputV1Schema;
+  [BROWSER_REQUEST_RULES_ACTION_IDS_V1.read]: typeof BrowserRequestRulesReadOutputV1Schema;
   'browser.view.list': typeof DaemonBrowserViewListResponseV1Schema;
   'browser.view.openExternal': typeof BrowserCommandDispatchResultV1Schema;
   'browser.view.openDevtools': typeof BrowserCommandDispatchResultV1Schema;
@@ -615,6 +625,8 @@ const browserRuntimeOutputGeneralSchemas: Readonly<typeof BROWSER_EXTENSION_ACTI
   'browser.control.handBack': z.union([BrowserCommandDispatchResultV1Schema, BrowserAutomationInterruptedResultV1Schema]),
   'browser.workspace.open': BrowserWorkspaceOpenResultV1Schema,
   'browser.view.open': z.union([BrowserCommandDispatchResultV1Schema, BrowserOpenViewInProgressV1Schema]),
+  [BROWSER_REQUEST_RULES_ACTION_IDS_V1.set]: BrowserRequestRulesSetOutputV1Schema,
+  [BROWSER_REQUEST_RULES_ACTION_IDS_V1.read]: BrowserRequestRulesReadOutputV1Schema,
   'browser.view.list': DaemonBrowserViewListResponseV1Schema,
   'browser.view.openExternal': BrowserCommandDispatchResultV1Schema,
   'browser.view.openDevtools': BrowserCommandDispatchResultV1Schema,

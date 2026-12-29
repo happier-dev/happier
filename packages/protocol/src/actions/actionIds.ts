@@ -457,6 +457,7 @@ export const PROMPT_DOC_CREATE_ACTION_ID_V1 = 'prompt_doc.create';
 export const PERSON_PROMPT_ANSWER_ACTION_IDS = [SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, 'action.operations.task.respond',
   'machines.add.ssh.respond', 'machines.managed.bootstrap.respond'] as const;
 import {
+  BROWSER_REQUEST_RULES_ACTION_IDS_V1,
   BROWSER_BRIDGE_ACTION_IDS,
   BROWSER_BRIDGE_CONTEXT_ACTION_IDS,
   BROWSER_BRIDGE_CONTROL_ACTION_IDS,
@@ -467,7 +468,7 @@ import {
   BROWSER_NAVIGATION_ACTION_IDS,
 } from './actionIdsBrowser.js';
 export {
-  BROWSER_BRIDGE_ACTION_IDS, BROWSER_BRIDGE_CONTROL_ACTION_IDS, BROWSER_BRIDGE_CONTEXT_ACTION_IDS,
+  BROWSER_REQUEST_RULES_ACTION_IDS_V1, BROWSER_BRIDGE_ACTION_IDS, BROWSER_BRIDGE_CONTROL_ACTION_IDS, BROWSER_BRIDGE_CONTEXT_ACTION_IDS,
   isBrowserBridgeActionIdV1, type BrowserBridgeActionIdV1,
   BROWSER_EXTENSION_ACTION_IDS, BROWSER_EXTENSION_MUTATION_ACTION_IDS,
   isBrowserExtensionActionIdV1, isBrowserExtensionMutationActionIdV1, type BrowserExtensionActionIdV1,
@@ -1335,6 +1336,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'bugreport.uploadArtifact',
   ],
   browser_control: [
+    ...Object.values(BROWSER_REQUEST_RULES_ACTION_IDS_V1),
     ...BROWSER_PROFILE_ACTION_IDS,
     ...BROWSER_EXTENSION_ACTION_IDS,
     ...BROWSER_BRIDGE_CONTROL_ACTION_IDS,

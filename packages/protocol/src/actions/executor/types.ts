@@ -711,6 +711,15 @@ export type AdmittedClientActionContext = ActionExecutorContext & Readonly<{
 }>;
 
 export type ActionExecutorContext = Readonly<{
+  /** Host-local prepared Browser ownership ends at the existing Workflow Run settlement boundary. */
+  browserRequestRulesRun?: Readonly<{
+    workspace: Readonly<{ directory: string; machineId: string }>;
+    retain: (finish: () => Promise<import('../../browser/requestRules/v1.js').BrowserUnansweredRequestV1 | undefined>) => void;
+  }>;
+  /** Reads the admitted Session's workspace identity on this computer. */
+  resolveBrowserRequestRulesWorkspace?: () => Promise<Readonly<{
+    sessionId: string; machineId: string; directory: string; runId?: string; requiresManagedTarget?: boolean;
+  }> | null>;
   /** The existing Run receipt for a person's exact Review start, available to its native reviewer leaves. */
   reviewStartCostDecision?: Readonly<{
     parent: WorkflowApprovedOperationV1['parent'];

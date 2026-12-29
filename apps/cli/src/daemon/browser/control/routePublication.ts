@@ -815,6 +815,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
               });
             }
             browserControlRoutes = createBrowserDaemonControlRoutes({
+              requestRules: browserSidecarControlAdapterResult.requestRules,
               har: browserSidecarControlAdapterResult.har,
               saveReviewedHar: (review, context) =>
                 params.getApiMachineForSessions()?.saveReviewedBrowserHar(review, context)

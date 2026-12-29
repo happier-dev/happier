@@ -306,7 +306,9 @@ export function createCliActionExecutorHarness(
   const relayedRunStream = baseDepsForRuntime.executionRunStreamStart;
   if (installedRunStream && relayedRunStream) rawDeps.executionRunStreamStart = (sessionId, request, options) =>
     (continuesHere(sessionId, options) ? installedRunStream : relayedRunStream)(sessionId, request, options);
-  const installedRuntime = overrides?.runtimeActionExecute;
+  const installedRuntime = overrides?.runtimeActionExecute
+    ? baseDeps.bindBrowserRequestRulesWorkspace(overrides.runtimeActionExecute) : undefined;
+  if (installedRuntime) rawDeps.runtimeActionExecute = installedRuntime;
   const localMachineId = params.runtimeActionMachineId ?? params.machineActionDirectTargetTransport?.machineId;
   const installedWorker = overrides?.projectWorkerAction;
   if (installedWorker && baseDepsForRuntime.projectWorkerAction) {

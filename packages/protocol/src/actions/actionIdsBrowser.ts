@@ -1,6 +1,11 @@
 import type { BrowserAutomationActionKindV1 } from '../browser/automation/kinds.js';
 import type { RuntimeActionIdV1 } from './actionIds.js';
 
+export const BROWSER_REQUEST_RULES_ACTION_IDS_V1 = {
+  set: 'browser.requestRules.set',
+  read: 'browser.requestRules.read',
+} as const;
+
 export const BROWSER_NAVIGATION_ACTION_IDS = [
   'browser.navigate', 'browser.reload', 'browser.goBack', 'browser.goForward', 'browser.stop',
 ] as const;
@@ -127,7 +132,7 @@ export function readBrowserVoiceActionBindingV1(actionId: string):
 const BROWSER_STEP_ACTION_IDS: ReadonlySet<string> = new Set([
   ...BROWSER_HAR_ACTION_IDS,
   'browser.workspace.open', 'browser.view.open', 'browser.view.close', 'browser.view.focus', 'browser.view.setViewport',
-  'browser.target.set', ...BROWSER_NAVIGATION_ACTION_IDS,
+  'browser.target.set', ...BROWSER_NAVIGATION_ACTION_IDS, ...Object.values(BROWSER_REQUEST_RULES_ACTION_IDS_V1),
   'browser.context.capturePage', 'browser.context.captureScreenshot', 'browser.context.captureSelectedElement',
   'browser.context.captureNetworkSummary', 'browser.context.captureConsoleSummary',
   'browser.automation.snapshot', BROWSER_SEMANTIC_SNAPSHOT_ACTION_ID_V1, 'browser.automation.queryElements',

@@ -11,7 +11,8 @@ export const WORKFLOW_TESTS_FAILED = 'workflow_tests_failed';
 export const WORKFLOW_BROWSER_CHECK_NOT_MET = 'browser_check_not_met';
 
 export function isWorkflowNotSetUpCodeV1(code: string | null | undefined): boolean {
-  return code === WORKFLOW_NOT_SET_UP;
+  return code === WORKFLOW_NOT_SET_UP
+    || code === 'browser_request_unanswered' || code === 'browser_request_rules_unsupported';
 }
 export const WORKFLOW_PR_HEAD_UNAVAILABLE_V1 = 'pull_request_head_unavailable';
 export const PROJECT_FILES_CLONE_SOURCE_UNAVAILABLE = 'project_files_clone_source_unavailable';
@@ -21,6 +22,7 @@ export const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
   AUTOMATION_EVENT_WATCHER_NOT_OWNED,
   WORKFLOW_STEP_PREPARATION_FAILED,
   WORKFLOW_NOT_SET_UP,
+  'browser_request_unanswered', 'browser_request_rules_unsupported',
   WORKFLOW_TESTS_FAILED,
   WORKFLOW_BROWSER_CHECK_NOT_MET,
   WORKFLOW_PR_HEAD_UNAVAILABLE_V1,

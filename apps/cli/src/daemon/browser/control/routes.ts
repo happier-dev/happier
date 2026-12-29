@@ -33,6 +33,7 @@ export type BrowserDaemonControlRoutes = Readonly<{
   extensions?: BrowserExtensionService;
   profiles?: BrowserProfileStore;
   bridge?: BrowserBridgeActionHandler;
+  requestRules?: import('../sidecar/requestRulesOwner').BrowserRequestRulesOwner;
   har?: BrowserSidecarHarSurface;
   saveReviewedHar?: SaveReviewedHar;
 }>;
@@ -57,10 +58,16 @@ export function createBrowserDaemonControlRoutes(input: Readonly<{
   extensions?: BrowserExtensionService;
   profiles?: BrowserProfileStore;
   bridge?: BrowserBridgeActionHandler;
+  requestRules?: import('../sidecar/requestRulesOwner').BrowserRequestRulesOwner;
   har?: BrowserSidecarHarSurface;
   saveReviewedHar?: SaveReviewedHar;
 }>): BrowserDaemonControlRoutes {
   async function dispatchToBroker(command: BrowserCommandV1, context?: Parameters<BrowserDaemonControlRoutes['dispatchCommand']>[1]): Promise<BrowserCommandDispatchResultV1> {
+    if ((command.kind === 'openView' || command.kind === 'setTarget') && command.engineOverride === 'userBrowser'
+      && input.requestRules?.sealed(command.browserSessionId)) {
+      return browserCommandDispatchFailure({ commandId: command.commandId, code: 'browser_request_rules_unsupported',
+        message: 'Prepared request rules require a managed Session Browser.', completion: 'known' });
+    }
     return input.broker.dispatchCommand(command, browserCommandScope(context));
   }
 
@@ -81,6 +88,7 @@ export function createBrowserDaemonControlRoutes(input: Readonly<{
     ...(input.extensions ? { extensions: input.extensions } : {}),
     ...(input.profiles ? { profiles: input.profiles } : {}),
     ...(input.bridge ? { bridge: input.bridge } : {}),
+    requestRules: input.requestRules,
     har: input.har,
     saveReviewedHar: input.saveReviewedHar,
     listViews(browserSessionId, context) {

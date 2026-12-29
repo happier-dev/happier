@@ -34,6 +34,7 @@ export type BrowserSidecarCdpCommandScope = BrowserCommandScope;
 export type BrowserCdpInputPoint = Readonly<{ x: number; y: number }>;
 
 export type BrowserSidecarCdpControlTransport = Readonly<{
+    attachPage?(targetId: string, scope?: BrowserSidecarCdpCommandScope): Promise<BrowserSidecarCdpPageHandle>;
     openPage(input: BrowserSidecarCdpCommandScope & Readonly<{ url: string; focus: boolean }>): Promise<BrowserSidecarCdpPageHandle>;
     dispatchPageCommand(input: BrowserSidecarCdpCommandScope & BrowserSidecarCdpPageHandle & Readonly<{
         method: string;
@@ -65,6 +66,7 @@ export type BrowserSidecarCdpEventSubscriber = (notification: BrowserSidecarCdpE
  * no live diagnostics source (fail-closed); the control transport itself stays request/response.
  */
 export type BrowserSidecarCdpEventCapableTransport = BrowserSidecarCdpControlTransport & Readonly<{
+    installPreparedRequests?(policy: import('./preparedRequests').PreparedBrowserRequests, scope: BrowserSidecarCdpCommandScope): Promise<void>;
     closed?: Promise<BrowserSidecarCdpTransportError>;
     subscribeCdpEvents?(listener: BrowserSidecarCdpEventSubscriber): () => void;
 }>;
@@ -135,6 +137,7 @@ export type BrowserSidecarControlAdapterFactoryResult =
         adapter: BrowserDaemonControlAdapter;
         extensions?: BrowserSidecarExtensionSurface;
         localWindow?: LocalBrowserWindowSurface;
+        requestRules?: import('./requestRulesOwner').BrowserRequestRulesOwner;
         /** Session end retires its engine, retaining persistent profile storage. */
         stopSession?: (browserSessionId: string) => Promise<void>;
         dispose?: () => void | Promise<void>;
@@ -460,7 +463,9 @@ export function createBrowserSidecarCdpControlAdapter(
         let sessionId: string | undefined;
         let view: BoundView | undefined;
         try {
-            const attached = recordValue(await input.transport.dispatchBrowserCommand({ method: 'Target.attachToTarget', params: { targetId, flatten: true } }));
+            const attached = input.transport.attachPage
+                ? await input.transport.attachPage(targetId)
+                : recordValue(await input.transport.dispatchBrowserCommand({ method: 'Target.attachToTarget', params: { targetId, flatten: true } }));
             if (typeof attached?.sessionId !== 'string' || !attached.sessionId) throw new Error('Missing CDP page session');
             sessionId = attached.sessionId;
             if (disposed || boundViews.get(browserViewKey(opener)) !== opener || !attachingTargets.has(targetId)) return;

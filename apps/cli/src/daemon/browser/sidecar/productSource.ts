@@ -1,3 +1,4 @@
+import { createBrowserRequestRulesOwner } from './requestRulesOwner';
 import { randomUUID } from 'node:crypto';
 import { readBrowserSurfaceSessionAccountIdV1 } from '@happier-dev/protocol/browser/session/surfaceId';
 import { BrowserHttpUrlV1Schema } from '@happier-dev/protocol/browser/url';
@@ -95,6 +96,13 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             terminalViews: readonly BrowserDaemonViewV1[]; retainedPage?: OpenViewCommand;
             profileId: string; extensionDirectories: readonly string[]; presentation: 'headless' | 'window' };
         const sessions = new Map<string, SessionLaunch>();
+        const requestRules = createBrowserRequestRulesOwner({
+            isOpen: browserSessionId => Boolean(sessions.get(browserSessionId)?.promise),
+            stop: async browserSessionId => {
+                try { await sessions.get(browserSessionId)?.stop(); }
+                catch { logger.warn('[browser] Prepared Browser cleanup failed after Run execution.'); }
+            },
+        });
         const retainedPages = await profileStore.readRetainedSessionPages();
         const profileIds = [...new Set(retainedPages.flatMap(command => command.profileId ? [command.profileId] : []))];
         const loadedProfiles = await Promise.allSettled(profileIds.map(profileId => profileStore.loadPersistentProfile(profileId)));
@@ -279,6 +287,10 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             }
             const occupied = profileAdmitted ? undefined : occupiedProfileFailure(sessionId, requestedProfileId);
             if (occupied) return occupied;
+            const preparedRequests = requestRules.sealed(sessionId);
+            if (preparedRequests && requestedProfileId) {
+                return unavailable('browser_request_rules_unsupported', 'Prepared request rules require a managed Session Browser.');
+            }
             const profileId = requestedProfileId ?? deriveSessionBrowserProfileId(sessionId);
             const previousProfile = profileStore.getProfile(profileId);
             if (!requestedProfileId && previousProfile && previousProfile.lifecycleState !== 'active') {
@@ -365,6 +377,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                 const result = await createLaunchOwner({
                     browserSessionId: sessionId,
                     sidecarId: profileId,
+                    preparedRequests,
                     profile,
                     profileDirectory: profileStore.resolveProfileDirectory(profileId),
                     extensionDirectories: session.extensionDirectories,
@@ -419,7 +432,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             sessions.set(sessionId, session);
             return promise;
         }
-        function failed(command: Readonly<{ commandId: string }>, message: string, code: 'adapter_unavailable' | 'sandbox_unavailable' | 'profile_policy_denied' = 'adapter_unavailable') {
+        function failed(command: Readonly<{ commandId: string }>, message: string, code: 'adapter_unavailable' | 'sandbox_unavailable' | 'profile_policy_denied' | 'browser_request_rules_unsupported' = 'adapter_unavailable') {
             return browserCommandDispatchFailure({ commandId: command.commandId, adapterKind: 'chromiumSidecar', code, message });
         }
         const readResourceTargets = () => [...sessions.entries()].flatMap(([sessionId, session]) => {
@@ -531,7 +544,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
                 if (!result?.ok) {
                     if (result && !session?.promise) await commandSession?.stop();
                     return failed(command, result?.disabledReason ?? 'Browser session is unavailable.',
-                        result?.errorCode === 'sandbox_unavailable' || result?.errorCode === 'profile_policy_denied'
+                        result?.errorCode === 'sandbox_unavailable' || result?.errorCode === 'profile_policy_denied' || result?.errorCode === 'browser_request_rules_unsupported'
                             ? result.errorCode : 'adapter_unavailable');
                 }
                 if (sessions.get(command.browserSessionId)?.closing || disposal) return failed(command, 'Browser session is closing.');
@@ -558,6 +571,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
         return {
             ok: true,
             renderFiniteBatch,
+            requestRules,
             har: {
                 async start(browserSessionId, origins, owner) {
                     const session = sessions.get(browserSessionId);
@@ -598,6 +612,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             stopSession: async browserSessionId => {
                 await sessions.get(browserSessionId)?.stop();
                 sessions.delete(browserSessionId);
+                requestRules.remove(browserSessionId);
                 await profileStore.forgetSessionPage(browserSessionId);
             },
             readResourceTargets,

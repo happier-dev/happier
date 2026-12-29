@@ -1,3 +1,4 @@
+import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { readRequesterReviewKey } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
@@ -327,6 +328,9 @@ function readConfigOptionsRecord(value: unknown): Record<string, SpawnConfigOpti
 
 export type CliActionDeps = ActionExecutorDeps & Required<Pick<ActionExecutorDeps, 'sessionSpawnNew' | 'sessionSendMessage' | 'sessionList' | 'daemonMemorySearch' | 'daemonMemoryEnsureUpToDate' | 'executionRunStart' | 'agentsModelsList' | 'sessionActivityGet' | 'executionRunList' | 'detachedExecutionRunSend' | 'executionRunWait' | 'executionRunGet' | 'sessionFork' | 'daemonMemoryGetWindow' | 'sessionOpen' | 'sessionRollback'>> & Readonly<{
   prepareNativeGoalOwner: (signal?: AbortSignal) => Promise<void>;
+  bindBrowserRequestRulesWorkspace: (
+    execute: NonNullable<ActionExecutorDeps['runtimeActionExecute']>,
+  ) => NonNullable<ActionExecutorDeps['runtimeActionExecute']>;
   prepareSessionInitialAutomations: CliWorkflowFamily['prepareSessionInitialAutomations'];
 }>;
 
@@ -1555,6 +1559,10 @@ export function createCliActionDeps(params: CliActionDepsParams,
       effectiveAccessClass } };
   };
   const actionDeps: CliActionDeps = {
+    bindBrowserRequestRulesWorkspace: execute => args => execute(
+      args.actionId === BROWSER_REQUEST_RULES_ACTION_IDS_V1.set
+        ? { ...args, context: { ...args.context, resolveBrowserRequestRulesWorkspace: () => resolveWorkspacePublishCaller(args.context) } }
+        : args),
     actionAutomations: homeCredentials && workflowFamily.actionAutomationChecks
       ? createCliActionAutomationPortV1({ token: homeCredentials.token,
         serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),

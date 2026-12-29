@@ -1,3 +1,6 @@
+import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { BrowserRequestRulesReadInputV1Schema, BrowserRequestRulesSetInputV1Schema } from '@happier-dev/protocol';
+import { readArtifactWorkspaceFile } from '@/session/actions/publishArtifactFromWorkspaceFile';
 import { ACTION_ID_FAMILIES_V1, isBrowserBridgeActionIdV1, isBrowserExtensionActionIdV1, isBrowserProfileActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import type { PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
 import { requiredMachineRoleForBrowserAction } from '@happier-dev/protocol/actions/browserMachineRole';
@@ -202,6 +205,31 @@ async function executeBrowserControlAction(
   args: RuntimeActionExecuteArgs,
   input: CreateBrowserDaemonRuntimeActionExecutorInput,
 ): Promise<unknown> {
+  if (args.actionId === BROWSER_REQUEST_RULES_ACTION_IDS_V1.set || args.actionId === BROWSER_REQUEST_RULES_ACTION_IDS_V1.read) {
+    const control = input.control ?? input.resolveControl?.();
+    const owner = control?.requestRules;
+    const unsupported = { ok: false, errorCode: 'browser_request_rules_unsupported', error: 'browser_request_rules_unsupported' };
+    if (!owner) return unsupported;
+    const browserSessionId = BrowserRequestRulesReadInputV1Schema.shape.browserSessionId.parse(
+      (args.input as { browserSessionId: unknown }).browserSessionId);
+    const denied = control.getCommandAccessFailure?.({ commandId: args.actionId, browserSessionId }, args.context);
+    if (denied) return { ok: false, errorCode: denied.error.code, error: denied.error.message };
+    if (args.actionId === BROWSER_REQUEST_RULES_ACTION_IDS_V1.read) return owner.read(browserSessionId);
+    const request = args.input as ReturnType<typeof BrowserRequestRulesSetInputV1Schema.parse>;
+    const run = args.context.browserRequestRulesRun;
+    if (args.context.actionCaller?.kind === 'workflowRun' && !run) return unsupported;
+    return await owner.set(browserSessionId, request.rules, {
+      signal: args.context.signal,
+      retainForRun: run?.retain,
+      readRecording: async path => {
+        const caller = run
+          ? { rootPath: run.workspace.directory, directory: run.workspace.directory, machineId: run.workspace.machineId }
+          : await args.context.resolveBrowserRequestRulesWorkspace?.();
+        if (!caller) throw new Error('Workspace unavailable');
+        return (await readArtifactWorkspaceFile({ caller, path, signal: args.context.signal })).bytes;
+      },
+    });
+  }
   if (isBrowserProfileActionIdV1(args.actionId)) {
     const control = input.control ?? input.resolveControl?.();
     if (!control?.profiles) return { status: 'unavailable', code: 'managed_browser_required' };

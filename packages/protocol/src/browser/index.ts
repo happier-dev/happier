@@ -10,6 +10,7 @@ export * from './permissions/index.js';
 export * from './policy/index.js';
 export * from './profile/index.js';
 export * from './recording/index.js';
+export * from './requestRules/v1.js';
 export * from './session/index.js';
 export * from './sidecar/index.js';
 export * from './storage/index.js';

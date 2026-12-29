@@ -1,3 +1,5 @@
+import { listenForPreparedBrowserRequests } from './preparedRequestsProxy';
+import type { PreparedBrowserRequests } from './preparedRequests';
 import { spawn } from 'node:child_process';
 import { observeProcessLaunch } from '@/processes/launchNotification';
 import { randomUUID } from 'node:crypto';
@@ -36,6 +38,7 @@ import {
 
 export type BrowserSidecarLaunchOwnerControlAdapterFactoryInput = Readonly<{
     browserSessionId: string;
+    preparedRequests?: PreparedBrowserRequests;
     sidecarId: string;
     profile: BrowserProfileV1;
     profileDirectory: string;
@@ -140,11 +143,25 @@ export function createBrowserSidecarLaunchOwnerControlAdapterFactory(
             await cleanupPrivateProfile(input, privateLaunch);
             return unavailable('launch_failed', 'Browser sidecar launch was cancelled.');
         }
-        const processLaunch = processController.launch(privateLaunch);
+        let proxy: Awaited<ReturnType<typeof listenForPreparedBrowserRequests>> | undefined;
+        if (input.preparedRequests) {
+            try {
+                proxy = await listenForPreparedBrowserRequests(input.preparedRequests);
+            } catch {
+                await cleanupPrivateProfile(input, privateLaunch);
+                return unavailable('browser_request_rules_unsupported', 'Browser request rules could not seal the network.');
+            }
+        }
+        const processLaunch = processController.launch(proxy
+            ? { ...privateLaunch, args: [...privateLaunch.args, ...proxy.args, '--disable-extensions', '--disable-background-networking'] }
+            : privateLaunch);
         if (!processLaunch.ok) {
+            proxy?.close();
             await cleanupPrivateProfile(input, privateLaunch);
             return unavailable('launch_failed', 'Browser sidecar process could not be launched.');
         }
+
+        if (proxy) void processController.waitForExit().then(proxy.close);
 
         const connection = processController.getCdpPipe({ sidecarId: privateLaunch.sidecarId });
         if (!connection.ok) {
@@ -157,6 +174,7 @@ export function createBrowserSidecarLaunchOwnerControlAdapterFactory(
             browserSessionId: input.browserSessionId,
             sidecarId: privateLaunch.sidecarId,
             pipe: connection.pipe,
+            preparedRequests: input.preparedRequests,
             signal: input.signal,
             deadlineMs: input.deadlineMs,
             ...(input.connectTransport ? { connectTransport: input.connectTransport } : {}),
