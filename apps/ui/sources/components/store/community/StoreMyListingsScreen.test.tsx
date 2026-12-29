@@ -267,12 +267,22 @@ describe('Store → My listings', () => {
       await import('@/dev/testkit/harness/artifactStoreBoundary');
     const boundary = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' });
     const kind = listingKind === 'designTemplate' ? DESIGN_WORK_ARTIFACT_KIND_V1 : DESIGN_SYSTEM_ARTIFACT_KIND_V1;
-    const publishedListing = listing({ kind: listingKind });
+    let publishedListing = listing({ kind: listingKind });
     const { screen, writes } = await open('warm-paper', false, undefined, [publishedListing], async request => {
       if (request.path.endsWith('/mine')) return Response.json({ listings: [publishedListing] });
       if (request.path.endsWith('/publisher-preview') && request.url.searchParams.get('slug') === 'warm-paper') {
         const { title, summary, license, publisherByline, status } = publishedListing;
         return Response.json({ listing: { title, summary, license, publisherByline, status, expectedWorkflowVersion: '6' } });
+      }
+      if (request.path === '/v1/community-index/listings/warm-paper' && request.method === 'PATCH') {
+        publishedListing = { ...publishedListing, ...(request.body as object) };
+        return Response.json({ slug: publishedListing.slug });
+      }
+      if (request.path === '/v1/community-index/listings/warm-paper/versions' && request.method === 'POST') {
+        publishedListing = { ...publishedListing, versions: [...publishedListing.versions, {
+          version: '7', createdAt: 1_720_000_000_000, changelog: null,
+        }] };
+        return Response.json({ slug: publishedListing.slug, version: '7', status: 'live' }, { status: 201 });
       }
       return Response.json({}, { status: 404 });
     }, async (path, init) => path === '/v1/account/plugin-storage/happier.design'
@@ -317,6 +327,19 @@ describe('Store → My listings', () => {
         expect(screen.findByTestId('store.mine.detail.header'), 'listing detail').not.toBeNull();
         expect(screen.findByTestId('store.mine.publishVersion'), 'published source in the Account').not.toBeNull();
       }, { timeout: 5000 });
+      if (listingKind === 'designSystem') {
+        const secondTab = await renderScreen(<StoreMyListingsScreen slug="warm-paper" />);
+        try {
+          await vi.waitFor(() => expect(secondTab.findByTestId('store.mine.details.edit.title')).not.toBeNull());
+          await secondTab.pressByTestIdAsync('store.mine.details.edit.title');
+          await act(async () => secondTab.changeTextByTestId('store.mine.details.title', 'Warm Paper from tab B'));
+          await secondTab.pressByTestIdAsync('store.mine.details.save');
+          await vi.waitFor(() => expect(secondTab.findByTestId('store.mine.details.saved')).not.toBeNull());
+          expect(publishedListing.title).toBe('Warm Paper from tab B');
+        } finally {
+          await secondTab.unmount();
+        }
+      }
       const alert = vi.mocked(Modal.alert);
       alert.mockClear();
       await screen.pressByTestIdAsync('store.mine.publishVersion');
@@ -324,7 +347,27 @@ describe('Store → My listings', () => {
       expect(alert.mock.lastCall?.[1]).toBeUndefined();
       await vi.waitFor(() => expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false), { timeout: 5000 });
       expect(screen.getTextContent()).toContain('Warm Paper');
-      expect(writes).toEqual([]);
+      if (listingKind === 'designTemplate') {
+        expect(writes).toEqual([]);
+      } else {
+        await screen.pressByTestIdAsync('store.publish.primary');
+        await vi.waitFor(() => expect(screen.findByTestId('store.mine.version.7.current')).not.toBeNull());
+        await act(async () => Modal.hideAll());
+        await screen.pressByTestIdAsync('store.mine.details.edit.summary');
+        await act(async () => screen.changeTextByTestId('store.mine.details.summary', 'Summary from tab A'));
+        await screen.pressByTestIdAsync('store.mine.details.save');
+        await vi.waitFor(() => expect(screen.findByTestId('store.mine.details.saved')).not.toBeNull());
+
+        const reopened = await renderScreen(<StoreMyListingsScreen slug="warm-paper" />);
+        try {
+          await vi.waitFor(() => expect(reopened.findByTestId('store.mine.version.7.current')).not.toBeNull());
+          expect.soft(reopened.getTextContent()).toContain('Warm Paper from tab B');
+          expect.soft(reopened.getTextContent()).toContain('Summary from tab A');
+          expect(writes.at(-1)?.body).toEqual({ summary: 'Summary from tab A' });
+        } finally {
+          await reopened.unmount();
+        }
+      }
     } finally {
       await screen.unmount();
       await disposeDesign?.();

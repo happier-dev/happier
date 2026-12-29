@@ -660,7 +660,8 @@ function ListingDetail(
   const { destination, listing, onChange } = props;
   const { theme } = useUnistyles();
   const baseline = React.useMemo(() => draftOf(listing), [listing]);
-  const [draft, setDraft] = React.useState(baseline);
+  const [edits, setEdits] = React.useState<Partial<DetailsDraft>>({});
+  const draft = { ...baseline, ...edits };
   const [save, setSave] = React.useState<SavePhase>({ kind: 'idle' });
   const [edit, setEdit] = React.useState<ListingDetailEdit | null>(null);
   const toggleEdit = (field: ListingDetailEdit) => setEdit(current => current === field ? null : field);
@@ -668,19 +669,23 @@ function ListingDetail(
     React.useState<CommunityIndexPublisherFailure | null>(null);
   const update = React.useCallback(
     <K extends keyof DetailsDraft>(key: K, value: DetailsDraft[K]) => {
-      setDraft((current) =>
-        current[key] === value ? current : { ...current, [key]: value },
-      );
+      setEdits((current) => {
+        if (value !== baseline[key]) return { ...current, [key]: value };
+        if (!(key in current)) return current;
+        const next = { ...current };
+        delete next[key];
+        return next;
+      });
       setSave((current) =>
         current.kind === 'saving' ? current : { kind: 'idle' },
       );
     },
-    [],
+    [baseline],
   );
   const updateGallery = React.useCallback((change: (gallery: StoreListingGallery) => StoreListingGallery) => {
-    setDraft(current => ({ ...current, gallery: change(current.gallery ?? EMPTY_STORE_LISTING_GALLERY) }));
+    setEdits(current => ({ ...current, gallery: change(current.gallery ?? baseline.gallery ?? EMPTY_STORE_LISTING_GALLERY) }));
     setSave(current => current.kind === 'saving' ? current : { kind: 'idle' });
-  }, []);
+  }, [baseline.gallery]);
   const editable = (listing.status === 'live' || listing.status === 'restricted') && save.kind !== 'saving';
   const draftTags = draft.tags === baseline.tags ? listing.tags : readStoreListingTags(draft.tags);
   const patch = patchOf(listing, baseline, draft, draftTags);
@@ -759,10 +764,7 @@ function ListingDetail(
         ? {}
         : { publisherByline: patch.publisherByline }),
     }));
-    if (patch.galleryMedia) setDraft(current => ({
-      ...current,
-      gallery: { cover: patch.cover ?? null, items: (patch.galleryKeys ?? listing.galleryKeys).map(key => ({ key })) },
-    }));
+    setEdits({});
     setEdit(null);
     setSave({ kind: 'saved' });
   };
