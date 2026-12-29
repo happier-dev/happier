@@ -8,7 +8,7 @@ import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollecti
 import { TriageListEntriesResultV1Schema } from '../actions/listEntriesProtocol.js';
 import { executeInternalTaskAction, executeInternalTaskReorder, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { applyTodoSessionLinkV1, TodoSessionLinkInputV1Schema, resolveTodoSessionLinkInputV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
-import { InternalTaskListInputSchema, InternalTaskListOutputSchema, InternalTaskReadInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { InternalTaskListInputSchema, InternalTaskListOutputSchema, InternalTaskReadInputSchema, InternalTaskReadOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { INTERNAL_TASK_DESCRIPTOR_V1 } from './contribution.js';
 import { readInternalTaskDetailDataV1 } from './detailData.js';
 import { qualifySourceObservation } from '../corpus/fold/qualify.js';
@@ -85,6 +85,17 @@ describe('registered internal Happier task source', () => {
         code: error.code, data: { details: { requestId: 'task-read-17' } },
       });
     }, undefined, () => { throw error; });
+  });
+  it.each([
+    ['internal/tasks/get-v1', 'unresolved'],
+    ['internal/tasks/read-session-links-v1', 'failed'],
+  ] as const)('forwards the Task read failure through %s', async (action, kind) => {
+    await withSource(async kit => {
+      await expect(kit.invokeAction(action, { v: 1, instance, localRef })).resolves.toMatchObject({
+        kind,
+        failure: { class: 'transient', code: 'task_storage_unavailable' },
+      });
+    }, undefined, () => InternalTaskReadOutputSchema.parse({ status: 'failed', reason: 'task_storage_unavailable' }));
   });
   it('reports authoritative missing Task access as absent, preserving other refusals', async () => {
     for (const reason of ['task_not_found', 'task_access_denied', 'task_storage_unavailable']) {
