@@ -867,7 +867,10 @@ only when an amount is set and the page doesn't already show exactly those days.
 
 The Home's hourly maintenance also adds up the Team's and the members' amounts, once for each
 finished UTC day (`usageBudgetNotices.ts`), with the page's own functions
-(`teamSharedUsageCostV1.ts` in the protocol package). When one is passed, it writes an Account
+(`teamSharedUsageCostV1.ts` in the protocol package). It uses the totals already counted when
+the check runs. Usage counted afterward can trigger a notice at the next daily check. A threshold
+crossing counted after the last check for its month can miss that month's notice. When a budget
+is passed, the Home writes an Account
 notice with the topic `team_usage_budget`: to effective owners and admins, and for a member's
 amount also to that member. A marker for each month, subject and amount records successful
 deliveries so the next daily check retries only people still waiting for that month. Once the
