@@ -358,13 +358,18 @@ describe('Claude Unified TUI runtime control integration (updateSessionRuntimeCo
     }
   });
 
-  it('refuses the pending prompt if the mode stays unverified after the terminal draft clears', async () => {
+  it('keeps the pending prompt queued until the terminal shows its mode after the draft clears', async () => {
     const markerlessComposer = ['╭─────╮', '│ >   │', '╰─────╯'].join('\n');
+    const planComposer = `${markerlessComposer}\n  ⏸ plan mode on (shift+tab to cycle)`;
     const { envelope, runtime, fakePort, terminalHost } = buildRuntime({
-      configDir: await makeConfigDir(), featureEnabled: true,
-      controlPortCaptures: [USER_DRAFT, markerlessComposer],
+      configDir: await makeConfigDir(), featureEnabled: true, controlPortCaptures: [],
     });
+    if (!fakePort) throw new Error('Expected the terminal control port');
     let screen = USER_DRAFT;
+    const captureScreen = vi.spyOn(fakePort, 'captureScreen').mockImplementation(async () => ({
+      status: 'captured',
+      capture: { text: screen, capturedAtMs: Date.now(), hostKind: fakePort.hostKind },
+    }));
     vi.mocked(terminalHost.service.captureInputState).mockImplementation(async () => ({
       stable: true,
       currentInput: screen,
@@ -381,15 +386,22 @@ describe('Claude Unified TUI runtime control integration (updateSessionRuntimeCo
         .resolves.toMatchObject({ status: 'applied', timing: 'queued_until_safe_window' });
       await runtime.sendTurnPrompt('prompt requiring Plan', { localId: 'plan-prompt', localIds: ['plan-prompt'] });
       expect(rejected).not.toHaveBeenCalled();
-      expect(fakePort?.sentKeys).toEqual([]);
+      expect(fakePort.sentKeys).toEqual([]);
 
       screen = markerlessComposer;
-      await vi.waitFor(() => expect(rejected).toHaveBeenCalledWith(expect.objectContaining({
-        localIds: ['plan-prompt'],
-        deliveryBlockedReason: 'runtime_config_blocked',
-      })), { timeout: 3_000 });
-      expect(fakePort?.sentKeys).toEqual([]);
+      captureScreen.mockClear();
+      // Two later looks at the terminal prove that the first one neither sent nor refused the prompt.
+      await vi.waitFor(() => expect(captureScreen.mock.calls.length).toBeGreaterThanOrEqual(2), { timeout: 5_000 });
+      expect(rejected).not.toHaveBeenCalled();
+      expect(fakePort.sentKeys).toEqual([]);
       expect(terminalHost.service.injectUserPrompt).not.toHaveBeenCalled();
+
+      screen = planComposer;
+      await vi.waitFor(() => expect(terminalHost.service.injectUserPrompt).toHaveBeenCalledExactlyOnceWith(
+        expect.anything(), expect.objectContaining({ text: 'prompt requiring Plan' }),
+      ), { timeout: 5_000 });
+      expect(rejected).not.toHaveBeenCalled();
+      expect(fakePort.sentKeys).toEqual([]);
     } finally {
       await runtime.resetOrDisposeRuntime();
     }
