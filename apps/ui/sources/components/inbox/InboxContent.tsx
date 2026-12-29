@@ -4,6 +4,8 @@ import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { usePrimaryFocusReturn } from '@/keyboard/focusReturn';
 import { useInboxEmptyFocusRequest } from '@/activity/source/pendingNavigationRuntime';
+import { startOfNextLocalDayMs } from '@/utils/time/localDay';
+import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { MachineVitalsNotificationV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { happierPageTextMetrics, joinHappierFacts, type HappierSceneId } from '@happier-dev/plugin-ui/presentation';
@@ -450,16 +452,18 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
         .map((entry) => ({ ...entry, items: viewItems.filter((item) => inboxNeedsYouGroupOf(item) === entry.type) }))
         .filter((entry) => entry.items.length > 0), [viewItems]);
     // Updates and Mentions read newest first under the day they arrived (lab P4 "Today").
+    const presented = useLayoutPresentationActive();
+    const dayNowMs = useSessionListRuntimeDeadlineNowMs(startOfNextLocalDayMs, presented && view !== 'needs_you' && viewItems.length > 0);
     const daySections = React.useMemo(() => {
         if (view === 'needs_you') return [];
-        const startOfToday = new Date().setHours(0, 0, 0, 0);
+        const startOfToday = new Date(dayNowMs).setHours(0, 0, 0, 0);
         const today = viewItems.filter((item) => item.createdAt >= startOfToday);
         const earlier = viewItems.filter((item) => item.createdAt < startOfToday);
         return [
             { key: 'today', title: t('inbox.work.days.today'), items: today },
             { key: 'earlier', title: t('inbox.work.days.earlier'), items: earlier },
         ].filter((entry) => entry.items.length > 0);
-    }, [view, viewItems]);
+    }, [dayNowMs, view, viewItems]);
 
     // What this view itself shows. A partial or failed source is told against this, never against another
     // view's rows: an empty Mentions tab beside a full Needs you is still a tab with nothing retained.

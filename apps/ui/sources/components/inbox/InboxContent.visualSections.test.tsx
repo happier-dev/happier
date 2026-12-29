@@ -1094,6 +1094,26 @@ describe('InboxContent renders the canonical item model in three views (C1 L10, 
         expect(screen.findByTestId('inbox.selected')?.props.children).toBe(JSON.stringify(expected[1]!.focus));
     });
 
+    it.each(['updates', 'mentions'] as const)('moves mounted %s to Earlier at local midnight', async view => {
+        const { InboxContent } = await import('./InboxContent');
+        const beforeMidnight = new Date(2039, 0, 15, 23, 59, 59, 900);
+        vi.useRealTimers();
+        vi.useFakeTimers({ now: beforeMidnight, toFake: ['Date', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
+        try {
+            const item: InboxItem = { ...mentionItem('midnight'), view, type: view === 'updates' ? 'update' : 'mention',
+                createdAt: beforeMidnight.getTime() };
+            const model = { ...createModel({ needsYou: false }), items: [item] };
+            const screen = await renderScreen(<InboxContent model={model} view={view} />, { wrapper: PagePresentation });
+            expect(screen.findByTestId('inbox.day.today')).not.toBeNull();
+            await act(async () => { vi.advanceTimersByTime(100); });
+            expect(screen.findByTestId('inbox.day.today')).toBeNull();
+            expect(screen.findByTestId('inbox.day.earlier')).not.toBeNull();
+            await screen.unmount();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it.each(['updates', 'mentions'] as const)('walks the mounted %s in descending arrival time', async view => {
         const { InboxContent } = await import('./InboxContent');
         vi.stubGlobal('window', new EventTarget());
