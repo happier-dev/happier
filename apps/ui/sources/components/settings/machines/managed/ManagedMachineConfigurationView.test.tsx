@@ -4277,6 +4277,77 @@ describe('mounted managed configurator', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('requires cleared preset choices and reopens with the corrected launch and cleared optional choice', async () => {
+    const homeId = 'srv_required_preset_choices';
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://required-preset-choices.example.test',
+      serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
+    const descriptor = { ...provisioner.descriptor, launchSchema: defineProtocolObject({
+      timeoutMs: defineProtocolNumber({ integer: true, minimum: 1 }),
+      image: defineProtocolString(),
+      label: defineProtocolString({ minLength: 1 }).optional(),
+    }, { policy: 'closed' }).jsonSchema };
+    await publishPresetEditorDeclaration(serverId, createMachineProvisionerEditorManifestFixture({
+      pluginId: provisioner.contribution.pluginId, descriptor, optionsInputHints: { fields: [
+        { path: 'timeoutMs', title: 'Run timeout', widget: 'integer', unit: 'milliseconds' },
+        { path: 'image', title: 'Image', widget: 'text' },
+        { path: 'label', title: 'Label', widget: 'text' },
+      ] },
+    }));
+    let stored = createPlainManagedMachinePresetFixture({ id: 'required-choices', homeId, revision: 1,
+      name: 'Research bot', owner: { kind: 'account', accountId: 'owner' }, controller: defaultController,
+      launch: { provider: provisioner.contribution, schemaVersion: 1, name: 'Research bot',
+        choices: { timeoutMs: 3_600_000, image: 'node24', label: 'custom' } } });
+    const updateRoute = '/v1/machines/presets/update';
+    const { ManagedMachinePresetUpdateInputV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
+    harness.answer(serverId, '/v1/machines/presets/get', { select: () => ({ body: { kind: 'found', preset: stored } }) });
+    harness.answer(serverId, updateRoute, { select: value => {
+      stored = applyManagedMachinePresetUpdateFixture(stored, ManagedMachinePresetUpdateInputV1Schema.parse(value));
+      return { body: { kind: 'saved', preset: stored } };
+    } });
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const { t } = await import('@/text');
+    const mount = () => renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+      provisioner={buildQualifiedPluginContributionKey(provisioner.contribution)} presetId={stored.id} presetOnly
+      initialController={defaultController} />);
+    const timeoutField = 'managed-config.field:timeoutMs';
+    const imageField = 'managed-config.field:image';
+    const labelField = 'managed-config.field:label';
+    const save = 'managed-config.create';
+    const screen = await mount();
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId(timeoutField)?.props.value).toBe('1'));
+      await act(async () => screen.changeTextByTestId(timeoutField, '0.5'));
+      expect(screen.findByTestId(timeoutField)?.props.value).toBe('0.5');
+      expect(screen.findByTestId(save)?.props.disabled).toBe(false);
+
+      await act(async () => screen.changeTextByTestId(timeoutField, ''));
+      expect.soft(screen.findByTestId(save)?.props.disabled).toBe(true);
+      expect.soft(screen.getTextContent()).toContain(t('session.actionsDraft.validation.requiredField', { field: 'Run timeout' }));
+      expect(harness.requestsFor(updateRoute)).toEqual([]);
+
+      await act(async () => screen.changeTextByTestId(timeoutField, '2'));
+      await act(async () => screen.changeTextByTestId(imageField, ''));
+      expect.soft(screen.findByTestId(save)?.props.disabled).toBe(true);
+      expect.soft(screen.getTextContent()).toContain(t('session.actionsDraft.validation.requiredField', { field: 'Image' }));
+      expect(harness.requestsFor(updateRoute)).toEqual([]);
+
+      await act(async () => screen.changeTextByTestId(imageField, 'node24'));
+      await act(async () => screen.changeTextByTestId(labelField, ''));
+      expect(screen.findByTestId(save)?.props.disabled).toBe(false);
+      await act(async () => screen.pressByTestId(save));
+      await waitForHomeGovernance(() => expect(stored.revision).toBe(2));
+      expect(stored.content.t).toBe('plain');
+      if (stored.content.t !== 'plain') throw new Error('Expected plain preset content');
+      expect(ManagedMachinePresetContentV1Schema.parse(stored.content.v).launch?.choices).toEqual({ timeoutMs: 7_200_000, image: 'node24' });
+    } finally { await screen.unmount(); }
+
+    const reopened = await mount();
+    try {
+      await waitForHomeGovernance(() => expect(reopened.findByTestId(timeoutField)?.props.value).toBe('2'));
+      expect(reopened.findByTestId(labelField)?.props.value).toBe('');
+    } finally { await reopened.unmount(); }
+  });
+
   it('persists an explicit preparation opt-out only for a provider that declares preparation', async () => {
     const serverId = await addPresetHome({ name: 'Prepared compute', serverUrl: 'https://prepared-preset.example.test',
       serverIdentityId: 'srv_prepared_preset', accountId: 'owner', currentAccount: true });

@@ -577,9 +577,15 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     // see `placementDimensions`.
     const placementAnswer = React.useRef<Readonly<{ key: string; dimensions: NonNullable<ManagedConfiguratorDraft['options']>['dimensions'] }> | null>(null);
     const [advancedOpen, setAdvancedOpen] = React.useState(false);
-    const fields = React.useMemo(() => props.presetOnly || optionsInput.kind === 'ready'
-        ? resolveEffectiveActionInputFields({ inputHints: optionHints }, fieldInput) : [],
-        [props.presetOnly, optionsInput, optionHints, fieldInput]);
+    const requiredLaunchPaths = React.useMemo(() => new Set(deriveActionInputHints(provisioner?.descriptor.launchSchema, undefined)?.fields
+        ?.filter(field => field.required).map(field => field.path)), [provisioner?.descriptor.launchSchema]);
+    const fields = React.useMemo(() => {
+        if (!props.presetOnly && optionsInput.kind !== 'ready') return [];
+        const effective = resolveEffectiveActionInputFields({ inputHints: optionHints }, fieldInput);
+        // Option presentation supplies labels and units. The saved launch also requires its schema's own choices.
+        return props.presetOnly ? effective.map(field => !field.required && requiredLaunchPaths.has(field.path)
+            ? { ...field, required: true } : field) : effective;
+    }, [props.presetOnly, optionsInput.kind, optionHints, fieldInput, requiredLaunchPaths]);
     const fieldRequests = React.useMemo(() => optionsInput.kind === 'ready' ? fields.map(field => ({ field,
         actionId: buildQualifiedPluginContributionKey({ pluginId: optionsInput.action.pluginId, localId: optionsInput.action.id }), draftInput: fieldInput })) : [],
         [fields, fieldInput, optionsInput]);
@@ -858,8 +864,10 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 ? managedConfiguratorOneOffSelection(facts, catalog.homeId) : null;
         return selection && readManagedAcquireAccountSignInReviewV1(selection) === 'requester_confirms' ? signInConsequence : null;
     })();
-    const presetLaunch = React.useMemo(() => props.presetOnly && presetQuery.sameScope && draft
-        ? managedConfiguratorPresetLaunch(draft, fieldInput) : null, [props.presetOnly, presetQuery.sameScope, draft, fieldInput]);
+    const presetAuthoring = React.useMemo(() => props.presetOnly && presetQuery.sameScope && draft
+        ? managedConfiguratorPresetLaunch(draft, fieldInput, fields, requiredLaunchPaths) : null,
+        [props.presetOnly, presetQuery.sameScope, draft, fieldInput, fields, requiredLaunchPaths]);
+    const presetLaunch = presetAuthoring?.launch ?? null;
     const launchRefusal = effectiveDraft?.optionStatus === 'current' ? projection?.unavailableReason : undefined;
     React.useEffect(() => { if (facts) reviewed.current = facts; }, [facts]);
     // A settings refresh may withdraw mutation authority, not what the person already reviewed.
@@ -990,13 +998,11 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const editSetupInputs = () => {
         if (draft?.preset) router.push(`/settings/machines/presets/${encodeURIComponent(draft.preset.id)}?serverId=${encodeURIComponent(props.serverId)}&edit=true` as never);
     };
-    // The options query accepts partial hardware; the launch declaration names what Create still needs.
-    const requiredLaunchPaths = new Set(deriveActionInputHints(provisioner?.descriptor.launchSchema, undefined)?.fields
-        ?.filter(field => field.required).map(field => field.path));
-    // A field the form leaves to the provider (such as Vercel's run timeout) can come from the selected launch.
-    const missingLaunchField = launchFields.find(field => isBlankInput(readInputPath(fieldInput, field.path))
-        && (field.required || (requiredLaunchPaths.has(field.path) && draft?.optionStatus !== 'loading'
-            && isBlankInput(readInputPath(draft?.selected?.launch, field.path)))));
+    // For a one-off, the selected launch can supply a value the options query leaves to the provider.
+    const missingLaunchField = props.presetOnly ? presetAuthoring?.missingField
+        : launchFields.find(field => isBlankInput(readInputPath(fieldInput, field.path))
+            && (field.required || (requiredLaunchPaths.has(field.path) && draft?.optionStatus !== 'loading'
+                && isBlankInput(readInputPath(draft?.selected?.launch, field.path)))));
     const missingDimension = draft ? managedConfiguratorMissingDimension(draft, projection) : undefined;
     const requiredChoice = (dimension: ManagedConfiguratorDimension) => t('session.actionsDraft.validation.requiredField', {
         field: dimension === 'duration' ? t('managedRetention.ends') : t(`managedMachines.config.${dimension}`) });
@@ -1053,7 +1059,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         : { kind: 'enabled' } as const;
     const mayCreate = creationReadiness.kind === 'enabled';
     const creationUnavailableReason = mayCreate ? null : creationReadiness.message;
-    // A retained launch can still be saved, but explicit field edits must satisfy the declared input schema.
+    // Save consumes the validated recipe from the preset form or the reviewed launch of a one-off.
     const saveLaunch = props.presetOnly ? presetLaunch : facts?.launch;
     const saveTargetAvailable = pooledDraft ? !!draft?.controllerPoolId
         : !(teamId || preset?.owner.kind === 'team') || !!draft?.controller;
@@ -1828,6 +1834,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         <SectionContentRow>
             <ActionInputFields fields={fields} input={fieldInput} editable={launchEditable}
                 busy={busy} resolveFieldOptions={fieldOptions.resolveOptions} resolveFieldTestID={field => `managed-config.field:${field.path}`}
+                resolveFieldIssue={field => props.presetOnly && field.path === missingLaunchField?.path
+                    ? missingLaunchFieldReason ?? undefined : undefined}
                 onPatch={patch => editDraft(current => current ? authorLaunch(current, { ...fieldInput, ...patch }) : current)} />
         </SectionContentRow>
         {invalidNotice && (props.presetOnly ? presetLaunch === null : selectors === null) && !awaitsRequiredInput ? <SurfaceStateCard kind="warning" size="line" title={t('managedMachines.options.unavailable')} diagnosticCode="invalid_parameters" /> : null}

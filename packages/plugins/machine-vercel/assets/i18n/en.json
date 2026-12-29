@@ -7,7 +7,7 @@
   "machineVercel.vcpus": "CPU (vCPUs)",
   "machineVercel.timeout": "Run timeout",
   "machineVercel.snapshotExpiration": "Snapshot retention",
-  "machineVercel.timeoutDescription": "Leave empty to use your plan maximum: 45 minutes on Hobby; 24 hours on Pro and Enterprise. Enter a shorter duration if needed. Happier does not extend runs automatically.",
+  "machineVercel.timeoutDescription": "At most 45 minutes on Hobby, 24 hours on Pro and Enterprise. Happier does not extend runs automatically.",
   "machineVercel.retentionDescription": "Use 0 for no expiry, or at least 24 hours. Retained snapshots are billed after the sandbox stops.",
   "machineVercel.token": "Access token",
   "machineVercel.teamId": "Team ID",
