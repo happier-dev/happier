@@ -19,6 +19,7 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { useSkillsLibrary, type SkillsLibrary } from '@/sync/domains/skills/useSkillsLibrary';
@@ -164,7 +165,15 @@ export const SkillsUpdatesPage = React.memo(function SkillsUpdatesPage(
           />
         </ItemGroup>
       ) : null}
-      {library.status === 'unavailable' && library.items.length === 0 ? (
+      {library.status === 'unavailable' && !noReview ? (
+        <SurfaceFreshnessLine
+          testID="skills.updates.loadFailed"
+          tone="warning"
+          reason={t('capabilities.skills.loadFailed')}
+          action={{ label: t('common.retry'), onPress: library.retry }}
+        />
+      ) : null}
+      {library.status === 'unavailable' && noReview ? (
         <SurfaceStateCard
           testID="skills.updates.loadFailed"
           size="page"

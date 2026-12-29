@@ -64,6 +64,33 @@ afterEach(async () => {
 const SKILL_MD =
   '---\nname: release-notes\ndescription: Draft release notes from merged pull requests.\n---\n\n# Release notes\n';
 
+it('offers Retry instead of reporting an empty update queue after the saved Skill source refuses a refresh', async () => {
+  const { invalidatePromptLibraryCatalogProjection } = await import('@/sync/engine/settings/promptLibraryCatalogEngine');
+  const route = '/v1/account/entity-rows/prompt-library';
+  let unavailable = false;
+  const home = await createSeededSkillsHome('https://skills-updates-unavailable.test', {
+    skills: [{ id: 'release-notes', text: SKILL_MD }],
+    handleRequest: async path => path === route && unavailable
+      ? Response.json({ error: 'unavailable' }, { status: 503 })
+      : null,
+  });
+  try {
+    const screen = await renderScreen(<SkillsUpdatesScreen />);
+    await vi.waitFor(() => expect(screen.findByTestId('skills.updates.upToDate')).not.toBeNull());
+    unavailable = true;
+    await act(async () => invalidatePromptLibraryCatalogProjection(home.storage.getState().settingsScope!));
+
+    expect(screen.findByTestId('skills.updates.loadFailed-action')).not.toBeNull();
+    expect(screen.findByTestId('skills.updates.upToDate')).toBeNull();
+    unavailable = false;
+    await screen.pressByTestIdAsync('skills.updates.loadFailed-action');
+    await vi.waitFor(() => expect(screen.findByTestId('skills.updates.upToDate')).not.toBeNull());
+  } finally {
+    await standardCleanup();
+    await home.dispose();
+  }
+});
+
 it('keeps a partial native inventory distinct from an empty Updates inventory and carries its reason', async () => {
   const home = await createSeededSkillsAccountHome(account, {
     machines: [inventoryMachine()],
