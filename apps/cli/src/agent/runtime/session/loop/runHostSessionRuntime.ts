@@ -2000,6 +2000,7 @@ async function runHostedSessionRuntime(
     return publisherAuthority;
   };
 
+  let initialMachinePolicy: Awaited<ReturnType<typeof readMachineResourcesPolicySnapshot>> | undefined;
   const prepareClaimedSession = async (
     claimedSession: ApiSessionClient,
     publishDeferredMetadata?: () => Promise<void>,
@@ -2007,8 +2008,18 @@ async function runHostedSessionRuntime(
     claimedSessionForAuthorityPreparation = claimedSession;
     const preparation = establishClaimedSessionCustody(claimedSession, publishDeferredMetadata);
     claimedSessionAuthorityPreparation = preparation;
+    // Daemon launches already captured the policy. Start the Account read once the attached
+    // Session supplies its Home, alongside the independent publisher preparation.
+    const machinePolicy = runtimeOpts.startedBy !== 'daemon' && runtimeAuthority.scope === 'account'
+      ? readMachineResourcesPolicySnapshot({
+        machineId,
+        readMachine: () => runWithServerHttpBaseUrl(claimedSession.getServerBinding().serverUrl,
+          async () => (await ApiClient.create(runtimeAuthority.accountCredentials)).getMachine(machineId, { signal: startupStop.signal })),
+        isCurrent: () => claimedSessionForAuthorityPreparation === claimedSession && !startupStop.signal.aborted,
+      })
+      : undefined;
     try {
-      await preparation;
+      [, initialMachinePolicy] = await Promise.all([preparation, machinePolicy]);
     } catch (error) {
       if (!startupStop.signal.aborted || error !== startupStop.signal.reason) throw error;
       // Keep the real client for semantic End and drop deferred work before it can drain.
@@ -2187,23 +2198,14 @@ async function runHostedSessionRuntime(
   const sessionPluginRuntimeRegistryLease = config.pluginRuntimeRegistryLease && sessionAccountRuntime
     ? { ...config.pluginRuntimeRegistryLease, accountRuntime: sessionAccountRuntime }
     : config.pluginRuntimeRegistryLease;
-  // Daemon launches already captured this policy in their admitted environment.
-  // Manual/deferred launches read it only after the real Session supplies its Home.
-  if (runtimeOpts.startedBy !== 'daemon' && runtimeAuthority.scope === 'account') {
-    const initialPolicySession = session;
-    const policy = await readMachineResourcesPolicySnapshot({
-      machineId,
-      readMachine: async () => runWithServerHttpBaseUrl(sessionOpenContext.home.serverUrl,
-        async () => (await ApiClient.create(runtimeAuthority.accountCredentials)).getMachine(machineId)),
-      isCurrent: () => session === initialPolicySession,
-    });
+  if (initialMachinePolicy) {
     Object.assign(sessionEnvironment, buildToolIdleTimeoutEnvironmentOverlay({
       environment: buildScopedProcessEnv({
         baseEnv: sessionEnvironment,
         explicitEnv: runtimeOpts.environmentVariables,
         unsetEnvKeys: runtimeOpts.unsetEnvironmentVariables,
       }),
-      policy,
+      policy: initialMachinePolicy,
       unsetEnvKeys: runtimeOpts.unsetEnvironmentVariables,
     }));
   }

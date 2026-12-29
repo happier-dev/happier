@@ -3414,6 +3414,13 @@ describe('runHostSessionRuntime', () => {
     const scope = createEnvKeyScope(['AGENT_BROWSER_IDLE_TIMEOUT_MS', 'HAPPIER_PROCESS_OWNER']);
     scope.patch({ AGENT_BROWSER_IDLE_TIMEOUT_MS: undefined });
     const requests: string[] = [];
+    const publisherEntered = createDeferred<void>();
+    const releasePublisher = createDeferred<void>();
+    harness.session.claimCurrentSessionPublisherAuthorityForStartup.mockImplementation(async () => {
+      publisherEntered.resolve();
+      await releasePublisher.promise;
+      return { status: 'claimed' as const };
+    });
     const policy = MachineResourcesPolicyV1Schema.parse({ v: 1, processes: { toolIdleCloseMs: 1250 } });
     const codec = createMachineContentCodec({ encryptionMode: 'plain' });
     const server = createServer((request, response) => {
@@ -3444,8 +3451,19 @@ describe('runHostSessionRuntime', () => {
         ...harness.config.lifecycleHooks,
         onSessionInitialized: stopAtStartupContribution,
       };
-      await expect(runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, () =>
+      const run = expect(runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, () =>
         runHostSessionRuntime(harness.opts, harness.config, harness.deps))).rejects.toBe(startupHookFailure);
+      try {
+        await publisherEntered.promise;
+        // Hold the publisher response until the independent authenticated Machine read arrives.
+        if (startup !== 'session-scoped') {
+          await vi.waitFor(() => expect(requests).toEqual(['/v1/account/encryption', '/v1/machines/machine-1']));
+        }
+        expect(inheritedTimeout).toBeUndefined();
+      } finally {
+        releasePublisher.resolve();
+        await run;
+      }
       expect(inheritedTimeout).toBe(startup === 'session-scoped' ? undefined : '1250');
       expect(requests).toEqual(startup === 'session-scoped' ? [] : ['/v1/account/encryption', '/v1/machines/machine-1']);
     } finally {
