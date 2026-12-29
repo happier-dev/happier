@@ -37,15 +37,16 @@ async function createPagesProject(io: DeploymentContext, accountId: string, name
   } catch (error) {
     if (!isPluginError(error)) throw error;
     const cause = error.data.failureCause;
+    // Cloudflare Pages reports a missing or stale Git installation as 8000011, including on HTTP 401.
+    // https://developers.cloudflare.com/pages/configuration/git-integration/troubleshooting/
+    if (source && cause && 'nativeErrorCode' in cause && cause.nativeErrorCode === '8000011') {
+      // The refused prerequisite leaves no project, so the existing Link re-entry can submit it after access is granted.
+      throw new PluginError({ code: 'needsGitAccess', retryable: false, effectAttempted: false,
+        details: { phase: 'link', grantUrl: cloudflareGitGrantUrl('pages', accountId) }, failureCause: cause });
+    }
     if (error.code === 'credential_unavailable' && cause?.phase === 'connected_account.http.execute') {
       throw new PluginError({ ...error.data, code: error.code,
         details: { ...(isObject(error.data.details) ? error.data.details : {}), phase: 'link', requiredPermission: pagesWritePermission } });
-    }
-    // Cloudflare Pages reports a missing or rejected GitHub installation as 8000011.
-    // https://developers.cloudflare.com/pages/configuration/git-integration/troubleshooting/
-    if (source && cause && 'nativeErrorCode' in cause && cause.nativeErrorCode === '8000011') {
-      throw new PluginError({ code: 'needsGitAccess', retryable: false, effectAttempted: true,
-        details: { phase: 'link', grantUrl: cloudflareGitGrantUrl('pages', accountId) }, failureCause: cause });
     }
     throw error;
   }
