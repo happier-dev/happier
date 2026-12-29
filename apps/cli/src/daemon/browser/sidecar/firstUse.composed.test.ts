@@ -551,7 +551,7 @@ describe('managed Browser provisioning through the approved first open', () => {
             expect(fixture.opened).toHaveLength(2);
             if (terminal.kind === 'found' && accountId !== 'alice') {
                 const published: unknown[] = [];
-                await createActionOperationSnapshotPublisher({ resolveAccountId: async () => 'alice', serverBaseUrl: 'https://browser-first-use.test',
+                await createActionOperationSnapshotPublisher({ readAccountId: () => 'alice', serverBaseUrl: 'https://browser-first-use.test',
                     readCredentials: async () => fixture.credentials, publishContent: content => published.push(content) })(terminal.operation);
                 expect(published).toEqual([]);
             }

@@ -62,7 +62,7 @@ describe('Action operation snapshot producer compatibility', () => {
     }));
     const publishContentAcknowledged = vi.fn(async (_content: Parameters<typeof emitActionOperationSnapshotV1>[0]['content']) => true);
     const publisher = createActionOperationSnapshotPublisher({
-      resolveAccountId: async () => accountId, serverBaseUrl: 'https://rotated-snapshot-home.example',
+      readAccountId: () => accountId, serverBaseUrl: 'https://rotated-snapshot-home.example',
       readCredentials: async () => ({ token, encryption: { type: 'rotatedContent', contentRoot, recoveryLocator: new Uint8Array(32).fill(28) } }),
       publishContent: vi.fn(), publishContentAcknowledged,
     });
@@ -84,7 +84,7 @@ describe('Action operation snapshot producer compatibility', () => {
     const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
     vi.spyOn(axios, 'get').mockImplementation(async url => snapshotHomeResponse(url, mode, material.secret));
     const contents: Parameters<typeof emitActionOperationSnapshotV1>[0]['content'][] = [];
-    const publisher = createActionOperationSnapshotPublisher({ resolveAccountId: async () => accountId,
+    const publisher = createActionOperationSnapshotPublisher({ readAccountId: () => accountId,
       serverBaseUrl: 'https://target-link-home.example',
       readCredentials: async () => ({ token, encryption: mode === 'plain' ? null : material }),
       publishContent: content => { contents.push(content); } });
@@ -106,7 +106,7 @@ describe('Action operation snapshot producer compatibility', () => {
     const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
     vi.spyOn(axios, 'get').mockImplementation(async url => snapshotHomeResponse(url, mode, material.secret));
     const contents: Parameters<typeof emitActionOperationSnapshotV1>[0]['content'][] = [];
-    const publisher = createActionOperationSnapshotPublisher({ resolveAccountId: async () => accountId,
+    const publisher = createActionOperationSnapshotPublisher({ readAccountId: () => accountId,
       serverBaseUrl: 'https://setup-terminal-home.example',
       readCredentials: async () => ({ token, encryption: mode === 'plain' ? null : material }),
       publishContent: content => { contents.push(content); },
@@ -147,7 +147,7 @@ describe('Action operation snapshot producer compatibility', () => {
     // This transport fixture implements only the snapshot event of Socket.IO's generic API.
     const boundary = { emit, emitWithAck, connected: true } as unknown as
       NonNullable<Parameters<typeof emitActionOperationSnapshotV1>[0]['socket']>;
-    const dependencies = { resolveAccountId: async () => accountId, serverBaseUrl: 'https://setup-home.example',
+    const dependencies = { readAccountId: () => accountId, serverBaseUrl: 'https://setup-home.example',
       readCredentials: async () => ({ token, encryption: mode === 'plain' ? null : material }),
       publishContent: (content: Parameters<typeof emitActionOperationSnapshotV1>[0]['content']) => {
         emitActionOperationSnapshotV1({ socket: boundary, machineId: 'machine', content });
@@ -179,7 +179,7 @@ describe('Action operation snapshot producer compatibility', () => {
     const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) };
     vi.spyOn(axios, 'get').mockImplementation(async url => snapshotHomeResponse(url, mode, material.secret));
     const contents: Parameters<typeof emitActionOperationSnapshotV1>[0]['content'][] = [];
-    const publisher = createActionOperationSnapshotPublisher({ resolveAccountId: async () => accountId,
+    const publisher = createActionOperationSnapshotPublisher({ readAccountId: () => accountId,
       serverBaseUrl: 'https://original-home.example', readCredentials: async () => ({ token, encryption: mode === 'plain' ? null : material }),
       publishContent: content => { contents.push(content); } });
     const snapshot: ActionOperationSnapshotV1 = { version: 1, operationId: 'reboot-operation', revision: 3,
@@ -203,7 +203,7 @@ describe('Action operation snapshot producer compatibility', () => {
     vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
     const warn = vi.spyOn(logger, 'warn');
     const contents: Parameters<typeof emitActionOperationSnapshotV1>[0]['content'][] = [];
-    const publisher = createActionOperationSnapshotPublisher({ resolveAccountId: async () => 'bea',
+    const publisher = createActionOperationSnapshotPublisher({ readAccountId: () => 'bea',
       serverBaseUrl: 'https://shared-machine.example', readCredentials: async () => ({ token, encryption: null }),
       publishContent: content => { contents.push(content); } });
     const operation = (operationId: string, accountId: string): ActionOperationSnapshotV1 => ({ version: 1, operationId, revision: 1,
@@ -216,12 +216,13 @@ describe('Action operation snapshot producer compatibility', () => {
     expect(withheld).toHaveLength(1);
     expect(withheld[0]![1]).toEqual({ operationIds: ['requested-by-ann'] });
   });
-  it("tells a guest that his operation waits for him and that it no longer does, without any of its content", async () => {
+  it.each([true, false])("tells a guest that his operation waits for him and that it no longer does, without any of its content (owner signed in: %s)", async (ownerSignedIn) => {
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'bea' })).toString('base64url')}.signature`;
+    const readCredentials = vi.fn(async () => ownerSignedIn ? { token, encryption: null } : null);
     const mode = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
     const contents: Parameters<typeof emitActionOperationSnapshotV1>[0]['content'][] = [];
-    const publisher = createActionOperationSnapshotPublisher({ resolveAccountId: async () => 'bea',
-      serverBaseUrl: 'https://shared-machine.example', readCredentials: async () => ({ token, encryption: null }),
+    const publisher = createActionOperationSnapshotPublisher({ readAccountId: () => 'bea',
+      serverBaseUrl: 'https://shared-machine.example', readCredentials,
       publishContent: content => { contents.push(content); } });
     const working = (operationId: string, revision: number, extra: Partial<ActionOperationSnapshotV1> = {}): ActionOperationSnapshotV1 => ({
       version: 1, operationId, revision, actionId: 'session.spawn_new', state: 'running',
@@ -246,6 +247,7 @@ describe('Action operation snapshot producer compatibility', () => {
     await publisher(working('reboot', 2, { actionId: 'machines.reboot', ...question, state: 'cancelled', settledAt: 3 }));
     expect(contents).toEqual([wake('reboot'), wake('reboot')]);
     expect(mode).not.toHaveBeenCalled();
+    expect(readCredentials).not.toHaveBeenCalled();
   });
   it('withholds deployment-child content from the ordinary Account publisher while preserving ordinary publication and internal activity', async () => {
     const h = await createDeploymentChildRequesterHarness({ encryptionMode: 'plain' });
@@ -253,7 +255,7 @@ describe('Action operation snapshot producer compatibility', () => {
     vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
     const contents: Parameters<typeof emitActionOperationSnapshotV1>[0]['content'][] = [];
     const publications: Promise<void>[] = [];
-    const publisher = createActionOperationSnapshotPublisher({ resolveAccountId: async () => 'ann',
+    const publisher = createActionOperationSnapshotPublisher({ readAccountId: () => 'ann',
       serverBaseUrl: h.serverHttpBaseUrl, readCredentials: async () => ({ token, encryption: null }),
       publishContent: content => { contents.push(content); } });
     let sequence = 0;
@@ -293,7 +295,7 @@ describe('Action operation snapshot producer compatibility', () => {
       throw new Error(`Unexpected Home endpoint: ${url}`);
     });
     const contents: Parameters<typeof emitActionOperationSnapshotV1>[0]['content'][] = [];
-    const publisher = createActionOperationSnapshotPublisher({ resolveAccountId: async () => accountId,
+    const publisher = createActionOperationSnapshotPublisher({ readAccountId: () => accountId,
       serverBaseUrl: 'https://older-home.example', readCredentials: async () => ({ token, encryption: material }),
       publishContent: content => { contents.push(content); } });
     const snapshot: ActionOperationSnapshotV1 = { version: 1, operationId: 'older-operation', revision: 1,
@@ -320,7 +322,7 @@ describe('Action operation snapshot producer compatibility', () => {
     });
     const emit = vi.fn();
     const publisher = createActionOperationSnapshotPublisher({
-      resolveAccountId: async () => accountId,
+      readAccountId: () => accountId,
       serverBaseUrl: 'https://original-home.example',
       readCredentials: async () => credentials,
       publishContent: content => emitActionOperationSnapshotV1({ socket: { emit }, machineId: 'machine', content }),
@@ -371,7 +373,7 @@ describe('Action operation snapshot producer compatibility', () => {
     }).mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
     const publishContent = vi.fn();
     const readCredentials = vi.fn(async () => ({ token, encryption: null }));
-    const publisher = createActionOperationSnapshotPublisher({ resolveAccountId: async () => accountId,
+    const publisher = createActionOperationSnapshotPublisher({ readAccountId: () => accountId,
       serverBaseUrl: 'https://home.example', readCredentials, publishContent });
     const accepted: ActionOperationSnapshotV1 = { version: 1, operationId: 'power', revision: 1,
       actionId: 'machines.managed.power.set', state: 'accepted', scope: { accountId, machineId: 'controller' },
@@ -405,7 +407,7 @@ describe('Action operation snapshot producer compatibility', () => {
     // Credential storage and socket transport are the substituted boundaries;
     // actual runtime, runner, store, Account cipher and predecessor parser run.
     const publisher = createActionOperationSnapshotPublisher({
-      resolveAccountId: async () => accountId,
+      readAccountId: () => accountId,
       serverBaseUrl: 'https://encrypted-home.example',
       readCredentials: async () => ({ token, encryption: material }),
       publishContent: content => {
@@ -478,7 +480,7 @@ describe('Action operation snapshot producer compatibility', () => {
     let subject = 'account-a';
     let refresh = 'first';
     const publisher = createActionOperationSnapshotPublisher({
-      resolveAccountId: async () => 'account-a',
+      readAccountId: () => 'account-a',
       serverBaseUrl: 'https://encrypted-home.example',
       readCredentials: async () => ({ token: token(subject, refresh), encryption: { type: 'legacy', secret: new Uint8Array(32) } }),
       publishContent,
@@ -515,7 +517,7 @@ it('shares the Machine connection observation across snapshot batches and Automa
     await observation.read();
     const contents: Parameters<typeof emitActionOperationSnapshotV1>[0]['content'][] = [];
     const credentials = { token, encryption: null };
-    const publisher = createActionOperationSnapshotPublisher({ resolveAccountId: async () => accountId,
+    const publisher = createActionOperationSnapshotPublisher({ readAccountId: () => accountId,
       serverBaseUrl, readCredentials: async () => credentials, publishContent: content => { contents.push(content); } });
     const snapshot: ActionOperationSnapshotV1 = { version: 1, operationId: 'connected-operation', revision: 1,
       actionId: 'session.title.set', state: 'running', scope: { accountId, machineId: 'machine' }, title: 'Title',

@@ -40,7 +40,8 @@ export function emitActionOperationSnapshotV1(params: Readonly<{
 
 /** Serialize the consumed machine activity stream through one Account encryption boundary. */
 export function createActionOperationSnapshotPublisher(input: Readonly<{
-    resolveAccountId(): Promise<string | null>;
+    /** The Account this computer is connected as, known without asking the Home. */
+    readAccountId(): string | null;
     serverBaseUrl: string;
     readCredentials: typeof readStoredCredentials;
     publishContent(content: import('@happier-dev/protocol/actions/operations/v1').ActionOperationRevisionEphemeralV1['content']): void;
@@ -53,14 +54,8 @@ export function createActionOperationSnapshotPublisher(input: Readonly<{
     let draining: Promise<void> | null = null;
     const publishBatch = async (snapshots: readonly Snapshot[], acknowledge = false): Promise<boolean> => {
         if (acknowledge && !input.publishContentAcknowledged) return false;
-        const credentials = await input.readCredentials().catch(() => null);
-        if (!credentials) return false;
-        const accountId = await input.resolveAccountId();
-        if (!accountId || readAccountIdFromToken(credentials.token) !== accountId) {
-            logger.warn('Withheld Action operation snapshot because the credential Account differs from the machine connection Account',
-                { operationIds: snapshots.map(snapshot => snapshot.operationId) });
-            return false;
-        }
+        const accountId = input.readAccountId();
+        if (!accountId) return false;
         const admitted = snapshots.filter(snapshot => snapshot.scope.accountId === accountId);
         if (admitted.length !== snapshots.length) {
             // Another Account's request on this shared Machine: its requester reads it; name it for attribution.
@@ -76,6 +71,13 @@ export function createActionOperationSnapshotPublisher(input: Readonly<{
             input.publishContent({ t: 'waiting_changed', accountId: scope.accountId, operationId });
         }
         if (admitted.length === 0) return false;
+        const credentials = await input.readCredentials().catch(() => null);
+        if (!credentials) return false;
+        if (readAccountIdFromToken(credentials.token) !== accountId) {
+            logger.warn('Withheld Action operation snapshot because the credential Account differs from the machine connection Account',
+                { operationIds: admitted.map(snapshot => snapshot.operationId) });
+            return false;
+        }
         const accountMode = await readAccountEncryptionModeOnce({ credentials, usage: 'identity', scope: { token: credentials.token, serverBaseUrl: input.serverBaseUrl }, request: () => axios.get(
             `${input.serverBaseUrl.replace(/\/+$/, '')}/v1/account/encryption`, {
                 headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${credentials.token}` },

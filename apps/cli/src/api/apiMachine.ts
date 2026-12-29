@@ -2383,7 +2383,8 @@ export class ApiMachineClient {
         });
         const operationInstallation = readInstallationIdentityIfExistsSync();
         const actionOperationPublisher = createActionOperationSnapshotPublisher({
-            resolveAccountId: async () => await this.getAccountId(),
+            readAccountId: () => readRestrictedMachineCredentialScope(this.token) !== undefined
+                ? null : readAccountIdFromToken(this.token),
             get serverBaseUrl() { return readMachineRuntimeServerHttpBaseUrl(); },
             readCredentials: async () => this.projectionSchedulingClosed || configuration.activeServerId !== machineRuntimeServerId
                 ? null : await readStoredCredentialsForServerId(machineRuntimeServerId),

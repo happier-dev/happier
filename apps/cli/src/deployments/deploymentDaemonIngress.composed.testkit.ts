@@ -161,7 +161,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
     const daemonLifetime = new AbortController();
     const managedProviderOperationAuthority = createEnrollmentJourneyProviderAuthority(home.baseDir);
     const actionOperationPublisher = input.observeOperationPublication ? createActionOperationSnapshotPublisher({
-        resolveAccountId: async () => home.accountId, serverBaseUrl: home.baseUrl,
+        readAccountId: () => home.accountId, serverBaseUrl: home.baseUrl,
         readCredentials: async () => credentials,
         publishContent: content => {
             input.observeOperationPublication?.(content);
