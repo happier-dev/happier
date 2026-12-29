@@ -3,6 +3,16 @@ import { describe, expect, it } from 'vitest';
 import { createMachinePageScrollMemory, machinePageScrollKey } from './machinePageScroll';
 
 describe('machine page scroll on push', () => {
+    it('returns to the distinct positions of two plugin tabs', () => {
+        const memory = createMachinePageScrollMemory();
+        const first = { id: 'plugin', pluginId: 'one', localId: 'home' } as const;
+        const second = { ...first, pluginId: 'two' };
+        memory.record(machinePageScrollKey(first), 120);
+        memory.record(machinePageScrollKey(second), 480);
+        expect(memory.arrive(first)).toBe(120);
+        expect(memory.arrive(second)).toBe(480);
+    });
+
     it('opens a pushed page (Activity) at its top, and returns to where the tab was left', () => {
         const memory = createMachinePageScrollMemory();
         const guard = { id: 'guard' } as const;
