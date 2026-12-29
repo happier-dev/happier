@@ -3,6 +3,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { getStorage } from '@/sync/domains/state/storageStore';
 
 installApprovalCommonModuleMocks({ text: async () => vi.importActual<typeof import('@/text')>('@/text') });
 const homes = createHomeGovernanceHarness();
@@ -32,6 +35,28 @@ it('names each step of adding another machine in words, and offers the code to s
         expect(screen.findAllByTestId('computer-copy-link').length).toBeGreaterThan(0);
         expect(screen.findAllByTestId('computer-qr').length + screen.findAllByTestId('computer-qr-placeholder').length).toBe(1);
         expect(screen.findAllByTestId('computer-scan').length).toBeGreaterThan(0);
+    } finally {
+        await screen.unmount();
+    }
+});
+
+it('draws Machines from the saved pairing Home while another Home remains focused', async () => {
+    const focused = await homes.addHome({ serverUrl: 'https://focused-pairing.test', name: 'Focused Home', serverIdentityId: 'srv_pairing_focused' });
+    const target = await homes.addHome({ serverUrl: 'https://target-pairing.test', name: 'Target Home', serverIdentityId: 'srv_pairing_target', active: false });
+    const { applyMachines } = getStorage().getState();
+    applyMachines([createMachineFixture({ id: 'focused-machine',
+        metadata: createMachineMetadataFixture({ displayName: 'Focused Computer' }) })], true, { sourceServerId: focused });
+    applyMachines([createMachineFixture({ id: 'target-machine',
+        metadata: createMachineMetadataFixture({ displayName: 'Target Computer' }) })], true, { sourceServerId: target });
+    const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+        <PluginSurfaceFocusEligibilityProvider active={false}>
+            <HomePairingPanel purpose="computer" layout="section" targetProfileId={target} testIDPrefix="computer" />
+        </PluginSurfaceFocusEligibilityProvider>
+    </InjectedAuthProvider>);
+    try {
+        const code = screen.findByTestId('computer-qr');
+        expect(code?.findAll((node) => node.props.scene?.kind === 'making' && Array.isArray(node.props.machines))[0]?.props.machines)
+            .toEqual(['Target Computer']);
     } finally {
         await screen.unmount();
     }
