@@ -391,8 +391,15 @@ test('a run that names more than three test files goes to a worker, and stays he
   // On a busy host even one named test file goes to a worker.
   execFileSync('git', ['config', 'happier.directTestMaxLoad', '999999'], { cwd: repo });
   assert.equal(where('--', 'echo', files[0]), 'here');
+  // --worker names no computer, so the same rule holds for it.
+  assert.equal(where('--worker', '--', 'echo', files[0]), 'here');
+  assert.equal(where('--target=w', '--', 'echo', files[0]), 'worker');
+  assert.equal(where('--worker', '--', 'echo', ...files), 'worker');
+  assert.equal(where('--worker', '--', 'echo', 'no-test-file'), 'worker');
+  assert.equal(where('--worker', '--', 'echo', 'a.browser.test.ts'), 'worker');
   execFileSync('git', ['config', 'happier.directTestMaxLoad', '0'], { cwd: repo });
   assert.equal(where('--', 'echo', files[0]), 'worker');
+  assert.equal(where('--worker', '--', 'echo', files[0]), 'worker');
   assert.equal(where('--', 'echo', 'no-test-file'), 'here');
   assert.equal(where('--local', '--', 'echo', files[0]), 'here');
 });

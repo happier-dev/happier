@@ -2,7 +2,8 @@
 # Runs a command in this checkout, or on another machine.
 #
 #   hstack-exec [--cwd=DIR] [--env=K=V] -- COMMAND [ARG...]                     here
-#   hstack-exec --worker -- COMMAND [ARG...]                                    on the freest worker
+#   hstack-exec --worker -- COMMAND [ARG...]                                    on the freest worker; one to three named test
+#                                                                               files run here while this computer has room
 #   hstack-exec --target=NAME -- COMMAND [ARG...]                               on that worker
 #   hstack-exec --base=COMMIT --patch=FILE -- COMMAND [ARG...]                  a commit with patches, on a worker
 #   hstack-exec --script=NAME [ARG...]                                          `pnpm run NAME` in this package
@@ -91,16 +92,21 @@ parse() {
   if [ -z "${target-}${CI-}${HSTACK_RUNNING-}${HAPPIER_DEV_TARGET_EXECUTION-}" ] && whole_app_types "$@"; then
     say 'the types of apps/cli, apps/ui and apps/server are checked after each landing (.project/tmp/P03-ASSESS-1223/ONE-LOOP.md point 4); read LANDED-types.txt there instead of running them whole'; exit 64
   fi
-  if [ "$where$direct$local" = heretrue ] && [ ! -f "$root/yarn.lock" ]; then
+  # --worker names no computer, so it leaves the choice to the rule for named tests, except for tests that take a browser or services.
+  asks=$where
+  case "$where${target-}$base$large$docker$arch$last $*" in *.e2e.*|*.browser.*|*integration*) ;; 'worker '*) asks=here ;; esac
+  if [ "$asks$direct$local" = heretrue ] && [ ! -f "$root/yarn.lock" ]; then
     named=0; for one; do case "$one" in *.test.[cmjt]*|*.spec.[cmjt]*) named=$((named + 1)) ;; esac; done
-    if [ "$named" -gt 3 ]; then say "$named test files run on a worker; up to three run here, more with --local"; where=worker target=''; fi
+    if [ "$named" -gt 3 ] && [ "$where" = here ]; then say "$named test files run on a worker; up to three run here, more with --local"; where=worker target=''; fi
     # happier.directTestMaxLoad: at or above this one-minute load, or with less than an eighth of the memory free, named tests go to a worker too.
     busy=$(git -C "$root" config --int happier.directTestMaxLoad 2>/dev/null) || busy=''
     load=$(cut -d. -f1 /proc/loadavg 2>/dev/null) || load=''
-    if [ "$where" = here ] && [ "$named" -gt 0 ] && [ -n "$busy" ] && [ -n "$load" ]; then
+    if [ "$named" -gt 0 ] && [ "$named" -le 3 ] && [ -n "$busy" ] && [ -n "$load" ]; then
       free=$(memory_gb MemAvailable)
       if [ "$load" -ge "$busy" ] || [ $((free * 8)) -lt "$(memory_gb MemTotal)" ]; then
         say "load $load, $free GB of memory free: the named tests run on a worker, here with --local"; where=worker target=''
+      elif [ "$where" = worker ]; then
+        say "load $load, $free GB of memory free: the named tests run here, on a worker with --target=NAME"; where=here
       fi
     fi
   fi
