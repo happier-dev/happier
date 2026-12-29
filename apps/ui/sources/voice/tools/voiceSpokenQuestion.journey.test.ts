@@ -31,7 +31,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createGitSessionRpcHarness, git, initBareRemote, initRepo } from '@/sync/ops/__tests__/gitRepoHarness';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
-import type { VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { beginLocalVoiceSpokenDecisionLedger, type VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { readVoiceHostText } from '@/voice/session/types';
 
 const speech = vi.hoisted(() => ({
@@ -61,6 +61,9 @@ const { createRealtimeToolBarrierForVoiceHandlers } = await import('./defaultRea
 const { beginVoiceSessionRuntimePreparation, resetVoiceSessionStoreForTests, setVoiceSessionSnapshot } = await import('../session/voiceSessionStore');
 const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('../session/voiceAdapterRegistry');
 const { attachVoiceAgentActionEffectId } = await import('../agent/types');
+const { createVoiceRunActionReverseHandler } = await import('../agent/voiceRunActionReverseHandler');
+const { DaemonVoiceAgentClient } = await import('../agent/daemonVoiceAgentClient');
+const { voiceSessionBindingStore } = await import('../binding/voiceConversationBindingStore');
 const { sendVoiceTextTurn } = await import('../local/sendVoiceTextTurn');
 const { createVoicePlaybackController } = await import('../runtime/playback/VoicePlaybackController');
 const { VOICE_AGENT_GLOBAL_SESSION_ID } = await import('../agent/voiceAgentGlobalSessionId');
@@ -120,10 +123,12 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
         approvalDisplay: { machineDisplayName: 'Desk', requiresTargetSelection: false } };
     const computerInput = vi.fn<(input: unknown) => unknown>(() => ({ ...SCREEN, status: 'dispatched' }));
     let beforeDecisionRead: (() => Promise<void>) | undefined;
+    let beforeSend: (() => Promise<void>) | undefined;
     let decisionSignal: AbortSignal | null | undefined;
     const sentMessages: Array<{ sessionId: string; message: string; reply?: string; returnToSessionId?: string }> = [];
     const daemon = createActionExecutor(createActionExecutorBoundaryFixture({
         sessionSendMessage: async ({ sessionId, message, reply, returnToSessionId, localId }) => {
+            await beforeSend?.();
             sentMessages.push({ sessionId, message, reply, returnToSessionId });
             return { status: 'accepted', localId };
         },
@@ -220,10 +225,12 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
     let answer: (results: readonly VoiceRealtimeToolResultV1[]) => void = () => {};
     let continued = () => {};
     let ledger: VoiceSpokenDecisionLedger;
+    const protocol = createOpenAiRealtimeProtocolAdapter({ prepare: async () => ({ kind: 'declined', code: 'unused' }) });
     const controller: ReturnType<typeof createVoiceConversationController> = createVoiceConversationController({
-        adapter: { ...createOpenAiRealtimeProtocolAdapter({ prepare: async () => ({ kind: 'declined', code: 'unused' }) }), id: 'asks',
+        adapter: { ...protocol, id: 'asks',
             turnControls: { cancelResponse: 'unsupported', truncatePlayback: 'unsupported', clearInput: false, stopSession: true, resumption: 'none', exactMessage: false },
-            decodeControl: event => [event as VoiceRealtimeCanonicalEvent],
+            decodeControl: event => readRecord(event).type === 'conversation.item.input_audio_transcription.completed'
+                ? protocol.decodeControl(event) : [event as VoiceRealtimeCanonicalEvent],
             prepare: async () => ({ kind: 'prepared', session: { config: {}, safeMetadata: null } }) },
         machine: { connecting() {}, connected() {}, ending() {}, disconnected() {}, failed() {} },
         createConnection: async () => createSdkHandleConnection({ driver: {
@@ -233,6 +240,7 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
             if (event.role === 'assistant' && event.type === 'voice.transcript.final') modelSpeech.push(event.text);
         },
         createToolBarrier: ({ decisionLedger }) => (ledger = decisionLedger, createRealtimeToolBarrierForVoiceHandlers({
+            decisionLedger,
             handlers: createVoiceToolHandlers({ playHostText: async request => speaksExactWords ? await exactWords.play(request)
                 : { status: 'unavailable', code: 'host_text_playback_unavailable' },
                 ...(openSessionOnScreen ? { currentUiContext: {
@@ -251,6 +259,7 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
     });
     expect(await controller.start({ controlSessionId: 'asks' })).toEqual({ status: 'connected' });
     let reply = 0;
+    let spoken = 0;
     const artifacts = home.artifacts(serverId);
     const requests = () => artifacts.list().map(({ id }) => ({ id, ...ApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(id)!)) }));
     return {
@@ -291,6 +300,33 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
         /** The person starts to talk while the exact words are heard. */
         talkOver: () => { exactWords.observe({ type: 'input_audio_buffer.speech_started' }); },
         personSpeaks: () => { deliver({ type: 'input_transcript_finished' }); },
+        speaksAnswer(text: string) {
+            const itemId = `answer-${++spoken}`;
+            deliver({ type: 'input_audio_committed', itemId });
+            deliver({ type: 'conversation.item.input_audio_transcription.completed', item_id: itemId,
+                event_id: `transcription-${spoken}`, transcript: text });
+        },
+        pauseSend: (until: () => Promise<void>) => { beforeSend = until; },
+        sendFromInstalledAgent(message: string, personTurnSeq: number, signal: AbortSignal) {
+            const conversationSessionId = 'installed-agent-conversation';
+            storage.getState().applySessions([createSessionFixture({ id: conversationSessionId, serverId: scope.serverId })]);
+            const bindings = voiceSessionBindingStore.getState();
+            bindings.bind({ adapterId: snapshot.adapterId, controlSessionId: snapshot.sessionId, conversationSessionId,
+                conversationSessionAddress: { serverId: scope.serverId, sessionId: conversationSessionId },
+                transcriptMode: 'native_session', targetSessionAddress: { serverId: scope.serverId, sessionId: SESSION }, updatedAt: 1 });
+            const handle = {
+                accountLifetime: account.accountLifetime,
+                actionInvocation: { caller: { kind: 'host' }, surface: 'voice', authority: 'present_user' },
+                backend: 'daemon', agentBackendId: null, client: new DaemonVoiceAgentClient(scope),
+                metadataSessionId: null, rpcSessionId: 'native-session', transcriptEpoch: 0, voiceAgentId: 'native-voice-run',
+                toolTurnContext: { current: { turnOrigin: 'person', personTurnSeq } },
+            } as const;
+            return createVoiceRunActionReverseHandler(handle, VOICE_AGENT_GLOBAL_SESSION_ID)({
+                v: 1, actionId: 'session.message.send', input: { sessionTitle: null, message, reply: 'none' },
+                voiceRun: { runId: handle.voiceAgentId, sessionId: handle.rpcSessionId,
+                    occurrenceId: message, actionRequestId: message, turnId: 'person-turn' },
+            }, { signal }).finally(() => { bindings.unbind(conversationSessionId); });
+        },
         /** The reply in which the model calls this tool, after a first word if it says one. The next reply says what came back. */
         async calls(toolName: string, args: Record<string, unknown>, { word = false } = {}): Promise<Record<string, any>> { // Untyped tool-result JSON.
             const responseId = `reply-${++reply}`;
@@ -474,6 +510,113 @@ describe('What Voice asks aloud before it does something', () => {
         expect(call.requests().find(item => item.id === unseen)?.status).toBe('executed');
         expect(call.saved()).toBe(2);
     });
+
+    it.each(['unread', 'the only one heard', 'both', 'unread replacement', 'replacement', 'same model answer'] as const)(
+        'Hosted routes the actual spoken answer using the presented question (%s)', async mode => {
+            await begin();
+            const first = await asksForSetting(1100);
+            let second: Awaited<ReturnType<typeof asksForSetting>> | undefined;
+            if (mode === 'the only one heard') await call.createSettingsRequest(1200);
+            if (mode === 'both') second = await asksForSetting(1200);
+            if (mode !== 'unread') await call.reads({ text: second ? `${first.summary} ${second.summary}` : first.summary });
+            if (mode === 'replacement' || mode === 'unread replacement') {
+                call.personSpeaks();
+                second = await asksForSetting(1200);
+                if (mode === 'replacement') await call.reads({ text: second.summary });
+            }
+
+            call.speaksAnswer('Yes.');
+            if (mode === 'same model answer') await says(first.output.result.artifactId);
+            const expected = mode === 'unread' || mode === 'both' || mode === 'unread replacement' ? undefined
+                : (mode === 'replacement' ? second : first)?.output.result.artifactId;
+            if (expected) await vi.waitFor(() => expect(call.requests().find(item => item.id === expected)?.status).toBe('executed'));
+            await call.reads({ text: 'Ready.' });
+            expect(call.requests().filter(item => item.status !== 'open').map(item => item.id)).toEqual(expected ? [expected] : []);
+            expect(call.saved()).toBe(expected ? 1 : 0);
+        });
+
+    it('Local uses the words heard on the microphone to answer an ordinary Ask without a model decision', async () => {
+        call = await startCall({}, null, { asksFirst: 'settings.set' });
+        const local = beginLocalVoiceSpokenDecisionLedger();
+        const heard: string[] = [];
+        speech.speak.mockImplementation((text, options) => {
+            heard.push(text);
+            options.onStart?.();
+            options.onDone?.();
+        });
+        try {
+            const playbackController = createVoicePlaybackController();
+            const sendTurn = vi.fn<Parameters<typeof sendVoiceTextTurn>[0]['voiceAgentSessions']['sendTurn']>()
+                .mockResolvedValueOnce({ assistantText: '', actions: [attachVoiceAgentActionEffectId({
+                    t: 'action_execute', args: { actionId: 'settings.set', input: { anchor: SETTING, value: 1100 } },
+                }, 'local-setting-question')] })
+                .mockResolvedValue({ assistantText: 'Ready.', actions: [] });
+            const settings = { voice: { providerId: 'local_conversation', providers: {
+                local_conversation: { schemaVersion: 1, config: {
+                    conversationMode: 'agent', tts: { autoSpeakReplies: true, provider: 'device' },
+                } },
+            } } };
+            const speak = (userText: string, localId: string) => sendVoiceTextTurn({
+                sessionId: SESSION, userText, settings, playbackController, voiceAgentSessions: { sendTurn },
+                speechTurnSeq: local.ledger.beginPersonTurn(),
+                durableDispatch: { localId, deliveryCommand: 'interrupt_and_send' },
+            });
+            await speak('Change the speech threshold to 1.1 seconds.', 'local-setting-ask');
+            expect(heard.at(-1)).toContain('1.1 s');
+            expect(call.requests()).toMatchObject([{ status: 'open' }]);
+
+            await speak('Yes.', 'local-setting-yes');
+            expect(call.requests()).toMatchObject([{ status: 'executed' }]);
+            expect(call.saved()).toBe(1);
+            expect(sendTurn.mock.calls.map(([, text]) => text)).not.toContain('Yes.');
+        } finally {
+            speech.speak.mockReset();
+            local.dispose();
+        }
+    });
+
+    it.each(['unanswered', 'already approved'] as const)(
+        'Local installed Agent makes a send visible to Voice and End handles it as %s', async decision => {
+            call = await startCall({ shareSessionSummary: true }, SESSION, { asksFirst: 'session.message.send' });
+            const ordinary = await call.createSettingsRequest(1200);
+            const local = beginLocalVoiceSpokenDecisionLedger();
+            const controller = new AbortController();
+            const enteredSend = createDeferred<void>();
+            const releaseSend = createDeferred<void>();
+            call.pauseSend(async () => { enteredSend.resolve(); await releaseSend.promise; });
+            const pending = call.sendFromInstalledAgent('Please check the notes.', local.ledger.beginPersonTurn(), controller.signal);
+            let approval: Promise<unknown> | undefined;
+            try {
+                const sendRequest = { actionId: 'session.message.send', status: 'open' };
+                await vi.waitFor(() => expect(call.requests()).toContainEqual(expect.objectContaining(sendRequest)));
+                const artifactId = call.requests().find(({ actionId }) => actionId === sendRequest.actionId)!.id;
+                await vi.waitFor(() => expect(call.waiting()).toMatchObject([{ artifactId, actionId: 'session.message.send' }]));
+                expect(await pending).toMatchObject({ execution: { ok: true, result: {
+                    artifactId, voiceApprovalGuidance: 'spoken_decision',
+                    voiceApprovalQuestion: expect.stringContaining('Please check the notes.'),
+                } } });
+                expect(call.sentMessages).toEqual([]);
+
+                if (decision === 'already approved') {
+                    approval = call.tap(artifactId);
+                    await enteredSend.promise;
+                }
+                call.hangUp();
+                releaseSend.resolve();
+                await approval;
+                await vi.waitFor(() => expect(call.requests()).toEqual(expect.arrayContaining([
+                    expect.objectContaining({ id: artifactId, status: decision === 'already approved' ? 'executed' : 'canceled' }),
+                    expect.objectContaining({ id: ordinary, status: 'open' }),
+                ])));
+                expect(call.sentMessages.map(item => item.message)).toEqual(decision === 'already approved' ? ['Please check the notes.'] : []);
+            } finally {
+                controller.abort();
+                releaseSend.resolve();
+                await pending;
+                await approval;
+                local.dispose();
+            }
+        });
 
     it('Local keeps the question the person heard after refusing a decision on an unseen request', async () => {
         call = await startCall({}, null, { asksFirst: 'settings.set' });

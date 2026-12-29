@@ -26,6 +26,7 @@ import { readActionReadoutDisposition, resolveSpokenActionOutcome } from '@/voic
 import { isCurrentUiContextActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { VoiceHostTextPlayback } from '@happier-dev/plugin-sdk/voice/client';
 import type { VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { resolveSpokenApprovalAnswer } from './executeSpokenAction';
 import type { VoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
 import {
   createRealtimeToolBarrier,
@@ -39,6 +40,7 @@ type VoiceToolHandlers = Readonly<Record<string, VoiceToolHandler>>;
 
 type VoiceHandlerBarrierDeps = Readonly<{
   handlers: VoiceToolHandlers;
+  decisionLedger?: VoiceSpokenDecisionLedger;
   exposure?: 'voice_assistant' | 'current_ui_only';
   readRedactionPrefs: () => VoiceToolResultRedactionPrefs;
   queueSessionReply?: QueueSessionReply;
@@ -86,7 +88,7 @@ function parseHandlerResult(serialized: string): unknown {
 }
 
 export function createRealtimeToolBarrierForVoiceHandlers(deps: VoiceHandlerBarrierDeps) {
-  return createRealtimeToolBarrier({
+  const barrier = createRealtimeToolBarrier({
     readRedactionContext: deps.readRedactionPrefs,
     queueSessionReply: deps.queueSessionReply,
     beginSessionReply: deps.beginSessionReply,
@@ -144,6 +146,15 @@ export function createRealtimeToolBarrierForVoiceHandlers(deps: VoiceHandlerBarr
     submitResults: deps.submitResults,
     continueResponse: deps.continueResponse,
   });
+  const ledger = deps.decisionLedger;
+  const execute = deps.handlers[VOICE_ACTION_EXECUTE_TOOL_NAME];
+  if (!ledger || !execute || deps.exposure === 'current_ui_only') return barrier;
+  return { ...barrier, async answerSpokenApproval(text: string, personTurnSeq: number, signal: AbortSignal) {
+    const answer = await resolveSpokenApprovalAnswer(text, ledger, personTurnSeq);
+    if (!answer || signal.aborted) return;
+    await execute(answer, { signal, turnOrigin: 'person', personTurnSeq,
+      effectId: `spoken-approval:${answer.input.artifactId}:${personTurnSeq}`, reportApprovalSettlement: true });
+  } };
 }
 
 export function createDefaultRealtimeToolBarrier(deps: DefaultRealtimeToolBarrierDeps) {
@@ -162,6 +173,7 @@ export function createDefaultRealtimeToolBarrier(deps: DefaultRealtimeToolBarrie
       ...(deps.currentUiContext ? { currentUiContext: deps.currentUiContext } : {}),
     }),
     exposure: deps.exposure,
+    decisionLedger: deps.decisionLedger,
     queueSessionReply: deps.queueSessionReply,
     beginSessionReply: deps.beginSessionReply,
     canSubmitImage: deps.canSubmitImage,

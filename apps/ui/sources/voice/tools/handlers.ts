@@ -114,6 +114,8 @@ export type VoiceToolInvocationContext = Readonly<{
   personTurnSeq?: number;
   /** This result can be delivered, but the prepared answer cannot start further effects. */
   stopFurtherEffects?: () => void;
+  /** No model tool result carries this decision, so the waiting request reports its settlement. */
+  reportApprovalSettlement?: true;
   endInReply?: boolean;
   onSessionReplyAwaited?: (target: SessionAddress) => void;
   attachImage?: AttachImage;
@@ -913,7 +915,7 @@ export function createVoiceToolHandlers(
           if (decidedOn) title = await readShortApprovalQuestion(String(input.artifactId), decidedOn, readVoicePrivacySettings(storage.getState().settings));
         }
         const answer = invoke();
-        waitingRequests.decided(input?.artifactId, answer);
+        if (!ctx?.reportApprovalSettlement) waitingRequests.decided(input?.artifactId, answer);
         res = await answer;
         if (isShareUse && res.ok && !isVoiceActionApprovalPending(res.result)) ctx?.stopFurtherEffects?.();
         if (title && res.ok) res = { ...res, result: { ...asPlainObject(res.result), title } };

@@ -18,6 +18,7 @@ import {
   type VoiceApprovalGuidance,
   type VoiceSpokenDecisionLedger,
 } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { resolveSpokenPermissionDecision } from '@/sync/domains/permissions/resolveSpokenPermissionDecision';
 import { t } from '@/text';
 import { isVoiceBrowserReviewId, type VoiceBrowserActionResult } from '@/voice/visual/voiceBrowserWork';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
@@ -119,6 +120,20 @@ export async function includeBrowserReview(actionId: ActionId, input: unknown, r
   if (!result.ok || !Array.isArray(listed.items) || (asked.status ?? 'open') !== 'open' || (asked.actionId ?? open.actionId) !== open.actionId
     || asked.workflowRunId !== undefined || asked.cursor !== undefined) return result;
   return { ...result, result: { ...listed, items: [request, ...listed.items] }, voiceApprovalGuidance };
+}
+
+/** Binds a bare answer to the question just heard. The Action still consumes the answer. */
+export async function resolveSpokenApprovalAnswer(text: string, ledger: VoiceSpokenDecisionLedger, personTurnSeq: number) {
+  const answer = resolveSpokenPermissionDecision(text, { yes: t('common.yes'), no: t('common.no') });
+  if (answer !== 'approved' && answer !== 'denied') return null;
+  const waiting = (await getRegisteredVoiceVisualFeature())?.waitingRequests;
+  const request = waiting?.read().find(({ artifactId, guidance, sending }) => {
+    if (guidance !== 'spoken_decision' || sending) return false;
+    const key = resolveVoiceSpokenDecisionRequestKey(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId });
+    return key !== null && ledger.canAnswerOnlyQuestionJustHeard(key, personTurnSeq);
+  });
+  return request ? { actionId: APPROVAL_REQUEST_DECIDE_ACTION_ID_V1,
+    input: { artifactId: request.artifactId, decision: answer === 'approved' ? 'approve' : 'reject' } } as const : null;
 }
 
 /** A request that needs the person's own tap takes no spoken yes. A spoken no takes it back. */

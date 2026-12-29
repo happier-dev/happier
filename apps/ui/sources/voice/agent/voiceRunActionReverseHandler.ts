@@ -1,6 +1,7 @@
 import { VoiceRunActionDispatchRequestV1Schema, UiActionDispatchResultV1Schema,
   voiceRunActionClientRpcMethod } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -71,7 +72,8 @@ export function createVoiceRunActionReverseHandler(handle: VoiceAgentHandle, con
     try {
       return await withActionAccountRequestSignal(handle, cancellation.signal, async signal => {
         const execution: unknown = JSON.parse(await tools.action_execute!({ actionId: request.actionId, input: request.input }, {
-          signal, serverId, turnOrigin, personTurnSeq: turn?.personTurnSeq, effectId: request.voiceRun.actionRequestId, approvalStaysWithCaller: true,
+          signal, serverId, turnOrigin, personTurnSeq: turn?.personTurnSeq, effectId: request.voiceRun.actionRequestId,
+          ...(request.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 ? {} : { approvalStaysWithCaller: true }),
         }));
         const { ask, body: canonicalExecution } = splitVoiceApprovalAsk(readRecord(projectVoiceActionExecutionResult(request.actionId, execution)));
         const result = UiActionDispatchResultV1Schema.safeParse({ v: 1, execution: canonicalExecution });

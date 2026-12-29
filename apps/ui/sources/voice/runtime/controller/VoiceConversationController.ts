@@ -67,6 +67,7 @@ export type VoiceConversationToolBarrier = Readonly<{
     /** Aborts when the person stops this reply. */
     stopSignal?: AbortSignal;
   }>): Promise<Readonly<{ status: 'submitted' | 'cancelled' | 'failed' }>>;
+  answerSpokenApproval?(text: string, personTurnSeq: number, signal: AbortSignal): Promise<void>;
   /** Terminal response/attempt cancellation. */
   cancel(responseId: string): void;
   dispose(): void;
@@ -888,6 +889,7 @@ export function createVoiceConversationController(
           return;
         }
         const events = deps.adapter.decodeControl(control);
+        let transcribedSpeech: ResponseInput | undefined;
         for (const event of events) {
           if (!owns(attempt) || attempt.connection !== connection) return;
           if (!deps.isSelectionCurrent()) {
@@ -963,8 +965,8 @@ export function createVoiceConversationController(
               const personTurnSeq = speech?.personTurnSeq ?? attempt.decisionLedger.beginPersonTurn();
               speech = undefined;
               deps.onPersonTurnAdmitted?.(attempt.decisionLedger, personTurnSeq);
-              const input: ResponseInput = { origin: 'person', personTurnSeq };
-              recordResponseInput(attempt, input, true);
+              transcribedSpeech = { origin: 'person', personTurnSeq };
+              recordResponseInput(attempt, transcribedSpeech, true);
             } else {
               // Transcription can finish after response.created. Mutate only
               // the input descriptor bound to that exact committed audio item.
@@ -986,6 +988,7 @@ export function createVoiceConversationController(
                   input.personTurnSeq = input.speechTurnSeq ?? attempt.decisionLedger.beginPersonTurn();
                   deps.onPersonTurnAdmitted?.(attempt.decisionLedger, input.personTurnSeq);
                 }
+                transcribedSpeech = input;
               }
             }
             continue;
@@ -1089,6 +1092,13 @@ export function createVoiceConversationController(
             // Speech without words may get no reply at all, and no sign of that either.
             if (userTranscript?.type === 'voice.transcript.final' && !userTranscript.text.trim()
               && userTranscript.itemId === attempt.currentTurnInput?.audioItemId) attempt.replyAwaited = false;
+            if (userTranscript?.type === 'voice.transcript.final' && transcribedSpeech?.personTurnSeq !== undefined
+              && !transcribedSpeech.stopped && (transcribedSpeech.audioItemId === undefined || transcribedSpeech.audioItemId === userTranscript.itemId)) {
+              const answered = attempt.toolBarrier?.answerSpokenApproval?.(
+                userTranscript.text, transcribedSpeech.personTurnSeq, attempt.abortController.signal);
+              if (answered) fireAndForget(answered, { tag: 'VoiceConversation.spokenApproval' });
+              transcribedSpeech = undefined;
+            }
             if (deps.projectTranscript) {
               deps.projectTranscript({
                 controlSessionId: attempt.controlSessionId,
