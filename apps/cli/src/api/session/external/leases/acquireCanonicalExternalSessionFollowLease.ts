@@ -18,6 +18,7 @@ import {
 } from '@/api/session/external/takeover/loadLinkedExternalSession';
 import type { ExternalSessionFollowSource } from '@/session/external/admitProviderSessionFollowSource';
 import type { StoredCredentials } from '@/persistence';
+import { logExternalSessionsInternalError } from '@/session/actions/externalSessions/responseErrors';
 import {
     ExternalSessionFollowFailureError,
 } from '@/session/external/externalSessionFollowFailure';
@@ -235,9 +236,8 @@ export async function acquireCanonicalExternalSessionFollowLease(params: Readonl
             'External Session link changed before follow acquisition',
         );
     }
-    let admitted: Readonly<{ state: string }>;
     try {
-        admitted = await params.observationProjection.reconcileTranscriptDemand({
+        const admitted = await params.observationProjection.reconcileTranscriptDemand({
             resolved: params.observation,
             demanded: true,
         });
@@ -248,21 +248,7 @@ export async function acquireCanonicalExternalSessionFollowLease(params: Readonl
                 'follow_observer_not_observing',
             );
         }
-    } catch (error) {
-        await release();
-        throw error;
-    }
-    if (admissionSignal.aborted) {
-        await release();
-        throw new ExternalSessionFollowFailureError(
-            'source_changed',
-            isGenerationRetired()
-                ? 'External Session follow generation retired during acquisition'
-                : 'External Session link changed during follow acquisition',
-        );
-    }
-    if (!cursor) {
-        try {
+        if (!admissionSignal.aborted && !cursor) {
             const baseline = await params.providerOps.pageTranscript({
                 source: admittedLink.source,
                 remoteSessionId: admittedLink.remoteSessionId,
@@ -275,12 +261,8 @@ export async function acquireCanonicalExternalSessionFollowLease(params: Readonl
                 signal: admissionSignal,
             });
             cursor = baseline.tailCursor;
-        } catch (error) {
-            await release();
-            throw error;
         }
         if (admissionSignal.aborted) {
-            await release();
             throw new ExternalSessionFollowFailureError(
                 'source_changed',
                 isGenerationRetired()
@@ -288,6 +270,11 @@ export async function acquireCanonicalExternalSessionFollowLease(params: Readonl
                     : 'External Session link changed during follow acquisition',
             );
         }
+    } catch (error) {
+        await release().catch((cleanupError) => {
+            logExternalSessionsInternalError('external_session.follow_acquisition_cleanup', cleanupError);
+        });
+        throw error;
     }
 
     const commitProgress = async (
