@@ -46,7 +46,7 @@ import { DeploymentDeployerFields } from './DeploymentDeployerFields';
 import { ENVIRONMENT_APPROVAL_AUDIENCE, environmentApprovalScopes } from './environmentAgentApproval';
 import { DeploymentPlatformAccess } from './DeploymentPlatformAccess';
 import { useDeploymentPlatformTargetTitles } from './DeploymentPlatformTargetSheet';
-import { useDeploymentAccountSetting } from './useDeploymentAccountDefaults';
+import { useScopedAccountSettingObservation } from '@/sync/ops/account/useScopedAccountSettingObservation';
 import { useDeploymentTargetLinkChoices } from './useDeploymentTargetLinkChoices';
 import { useDeploymentChangePress } from './deploymentActionOutcome';
 import { DeployOutcomeBanner } from './DeploymentEnvironmentDetail';
@@ -237,7 +237,7 @@ function EnvironmentApprovals(props: Readonly<{
   // A Home this device has not opened yet holds no settings here: its Account's own reader answers, and until it does
   // no row claims a choice.
   const { settings: accountSettings } = useScopedAccountSettingsValues(props.accountScope, ['actionsSettingsV1'], { requireAccepted: true });
-  const read = useDeploymentAccountSetting(accountSettings === null ? props.accountLifetime ?? null : null, 'actionsSettingsV1');
+  const read = useScopedAccountSettingObservation(accountSettings === null ? props.accountLifetime ?? null : null, 'actionsSettingsV1');
   const rawSettings = accountSettings?.actionsSettingsV1 ?? read.value;
   const settings = React.useMemo(() => normalizeActionsSettings(rawSettings), [rawSettings]);
   const known = rawSettings !== null;

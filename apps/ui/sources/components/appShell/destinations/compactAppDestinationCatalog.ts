@@ -1,6 +1,7 @@
 import { useShallow } from 'zustand/react/shallow';
 import * as React from 'react';
 import { BULK_SESSION_COMPOSE_PATHNAME } from '@/components/sessions/bulkCompose/bulkSessionComposeRoute';
+import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { reconcilePluginUiProjectionValue } from '@/sync/domains/plugins/ui/projection';
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { readWorkflowRunTarget } from '@/sync/domains/workflows/workflowRunRoute';
@@ -261,7 +262,19 @@ export type CompactAppPluginDestination = CompactAppDestinationCommon & Readonly
     ownColumn?: true;
     availability: 'available' | 'unavailable';
     unavailableReason?: string;
+    unavailableCopy?: Readonly<{ message: string; declared: boolean }>;
 }>;
+
+function pluginDestinationUnavailable(reason: string, reasonCode = reason) {
+    const declared = reason !== reasonCode;
+    return {
+        unavailableReason: reasonCode,
+        unavailableCopy: {
+            message: declared ? reason : resolveReasonCopy({ reasonCode, kind: 'pluginRuntime' }).message,
+            declared,
+        },
+    };
+}
 
 export type CompactAppDestination = CompactAppBuiltinDestination | CompactAppPluginDestination;
 
@@ -587,7 +600,7 @@ export function resolveCompactAppDestinations(input: Readonly<{
             ...(page.columnPlacement && unavailableReason === null ? { ownColumn: true as const } : {}),
             routePath: page.routePath,
             availability: unavailableReason === null ? 'available' : 'unavailable',
-            ...(unavailableReason === null ? {} : { unavailableReason }),
+            ...(unavailableReason === null ? {} : pluginDestinationUnavailable(unavailableReason, page.disabledReasonCode)),
         }));
     }
 
@@ -621,7 +634,7 @@ export function resolveCompactAppDestinations(input: Readonly<{
             ...(tab.rankHint === undefined ? {} : { rankHint: tab.rankHint }),
             routePath: buildPluginPanelsRoute(destination),
             availability: unavailableReason === undefined ? 'available' : 'unavailable',
-            ...(unavailableReason === undefined ? {} : { unavailableReason }),
+            ...(unavailableReason === undefined ? {} : pluginDestinationUnavailable(unavailableReason, tab.disabledReasonCode)),
         }));
     }
 

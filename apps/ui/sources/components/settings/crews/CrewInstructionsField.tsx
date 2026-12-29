@@ -17,12 +17,14 @@ const NAME_PLACE = '\u0000';
 
 /** What a row's Role is already told: the sentence that names the Role, which opens it, and its first lines. */
 export function CrewRoleInstructions({ testID, roleName, instructions, onOpenRole }: Readonly<{
-    testID: string; roleName: string; instructions: string; onOpenRole: () => void;
+    testID: string; roleName: string; instructions: string; onOpenRole?: () => void;
 }>) {
     const [open, setOpen] = React.useState(false);
     const [before, after] = t('crews.instructionsFrom', { name: NAME_PLACE }).split(NAME_PLACE);
     return <View style={styles.role}>
-        <Text variant="label">{before}<TextLinkButton testID={`${testID}.role`} presentation="inline" label={roleName} onPress={onOpenRole} />{after}</Text>
+        <Text variant="label">{before}{onOpenRole
+            ? <TextLinkButton testID={`${testID}.role`} presentation="inline" label={roleName} onPress={onOpenRole} />
+            : roleName}{after}</Text>
         <View style={styles.quote}>
             <Text variant="reading" style={styles.source} numberOfLines={open ? undefined : 4}>{instructions}</Text>
             {open ? null : <TextLinkButton label={t('crews.showAll')} onPress={() => setOpen(true)} />}

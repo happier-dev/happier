@@ -106,7 +106,7 @@ export function CrewRosterRow(props: Readonly<{
     treeHasChildren: boolean;
     hasChildren: boolean;
     onOpen: () => void;
-    onOpenRole: (id: string) => void;
+    onOpenRole?: () => void;
     onAddUnder: (as: 'session' | 'subagent') => void;
     onDelete: () => void;
     dragContext: CrewRowDragContext;
@@ -287,7 +287,7 @@ export function CrewRosterRow(props: Readonly<{
             <CrewEditField testID={`${id}.job`} label={row.as === 'subagent' ? t('crews.useFor') : t('crews.job')}
                 value={row.job} editable={editable} autoFocus={props.focusJob} placeholder={t('crews.jobPlaceholder')} onCommit={(value, startedFrom) => change('job', value, startedFrom)} />
             {role ? <CrewRoleInstructions testID={`${id}.roleInstructions`} roleName={roleDisplayName(role.role)}
-                instructions={readRoleInlineInstructionsV1(role.role.instructions)} onOpenRole={() => props.onOpenRole(role.roleId)} /> : null}
+                instructions={readRoleInlineInstructionsV1(role.role.instructions)} onOpenRole={props.onOpenRole} /> : null}
             <CrewInstructionsField testID={`${id}.instructions`}
                 label={role ? `${t(props.defaultSubagents ? 'crews.alsoForSubagent' : 'crews.alsoForCrew')} · ${t('crews.optional')}` : t('roles.settings.instructionsTitle')} value={row.instructions ?? ''}
                 adds={role !== undefined} editable={editable} onCommit={(value, startedFrom) => change('instructions', value || undefined, startedFrom)} />

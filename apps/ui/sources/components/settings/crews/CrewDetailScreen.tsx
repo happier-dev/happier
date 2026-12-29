@@ -17,7 +17,8 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
-import { useSetting } from '@/sync/domains/state/storage';
+import { useScopedAccountSettingsValues } from '@/sync/store/settingsReadHooks';
+import { useScopedAccountSettingObservation } from '@/sync/ops/account/useScopedAccountSettingObservation';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { useLockedReference } from '@/hooks/projects/useProjectCrewReferences';
 import { buildRoleCatalog } from '@/sync/domains/roles/roleCatalog';
@@ -62,7 +63,9 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, c
 }>) {
     const router = useRouter();
     const roles = useRoleCatalog(serverId, binding ?? undefined, !serverId || binding !== null);
-    const depthLimit = useSetting('workDepthLimit');
+    const { usesFocusedSettings, settings } = useScopedAccountSettingsValues(scope, ['workDepthLimit'], { requireAccepted: true });
+    const depthRead = useScopedAccountSettingObservation(!usesFocusedSettings && settings === null ? binding : null, 'workDepthLimit');
+    const depthLimit = settings === null ? depthRead.value : settings.workDepthLimit;
     const { result: opened, retry } = useCrewDetail(api, crewId, ready);
     useCrewChanges({ binding, ready: ready && crewId !== null }, retry, crewId);
     const locked = useLockedReference(scope, opened?.ok === false ? crewId : null);
@@ -114,7 +117,8 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, c
         }) : undefined} onShare={scope ? (artifactId, crew) => showDocumentShareSheet({
             scope, artifactId, kind: 'crew.v1', kindLabel: t('crews.crew'),
             name: crew.name, description: crew.description, linkPath: crewRoute(artifactId),
-        }) : undefined} onOpenRole={roleId => router.push(roleRoute(roleId) as never)}
+        }) : undefined} resolveOpenRole={roleId => roles.entries.some(entry => entry.roleId === roleId)
+            ? () => router.push(roleRoute(roleId) as never) : undefined}
         onOpenListing={source => router.push(buildStoreListingRoute({ type: 'registryItem', kind: 'crew', ...source }) as never)}
         storeUpdate={storeUpdate}
         fromSession={fromSession ?? undefined}

@@ -131,7 +131,7 @@ function DefaultSubagentsEditor({ initial, scope, api, onCreated }: Readonly<{
             title={t('subAgentGuidance.settings.defaults.empty')} /> : null}
         <CrewEditor mode="default-subagents" initial={initial} scope={scope} api={api} depthLimit={depthLimit}
             roleEntries={roles.entries} rolesStatus={roles.status} {...engines} SetupControl={CrewRowSetupField} onCreated={onCreated} onClose={closeEmbeddedEditor}
-            onOpenRole={roleId => router.push(roleRoute(roleId) as never)} />
+            resolveOpenRole={roleId => () => router.push(roleRoute(roleId) as never)} />
     </>;
 }
 

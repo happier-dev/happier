@@ -85,7 +85,7 @@ function buildPhoneWorkspaceTabs(
         const unavailable = route.href === null || (destination?.kind === 'plugin' && destination.availability === 'unavailable');
         const position = tab.panes.findIndex((item) => item.id === pane.id) + 1;
         const context = unavailable
-            ? (destination?.kind === 'plugin' ? destination.unavailableReason : undefined) ?? t('phoneNav.rail.notAvailableTitle')
+            ? (destination?.kind === 'plugin' ? destination.unavailableCopy?.message : undefined) ?? t('phoneNav.rail.notAvailableTitle')
             : tab.panes.length > 1
                 ? t('phoneNav.rail.paneOf', { position, total: tab.panes.length })
                 : destination && destination.title !== title ? destination.title : null;

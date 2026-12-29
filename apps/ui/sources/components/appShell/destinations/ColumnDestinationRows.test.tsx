@@ -315,6 +315,22 @@ describe('ColumnDestinationRows', () => {
         expect(row?.props.subtitle).not.toBe('feature_disabled');
     });
 
+    it('presents the declared disabled reason in the column row and its accessible name', async () => {
+        const notes = page('notes', { requestedPlacement: { kind: 'column', column: 'sessions' } });
+        const reason = 'Connect this project.';
+        setCatalog({ pages: [{ ...notes, availability: { ...notes.availability,
+            disabledWhen: { fact: 'project.exists', operator: 'equals', value: true },
+            disabledReason: { key: 'notes.setup', fallback: reason },
+        } }] });
+        const { ColumnDestinationRows } = await import('./ColumnDestinationRows');
+        const screen = await render(<ColumnDestinationRows column="sessions" />);
+        const id = 'compact-app-destination:plugin:acme.notes:notes';
+        expect(rowFor(screen, id)?.props.disabled).toBe(true);
+        expect(screen.getTextContent()).toContain(reason);
+        expect(screen.findAll(node => typeof node.type === 'string' && node.props.testID === id &&
+            typeof node.props.accessibilityLabel === 'string' && node.props.accessibilityLabel.includes(reason)).length).toBeGreaterThan(0);
+    });
+
     it('keeps a page in its column when its rail icon is hidden', async () => {
         setCatalog({
             pages: [page('notes', { requestedPlacement: { kind: 'column', column: 'sessions' } })],

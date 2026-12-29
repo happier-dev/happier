@@ -445,6 +445,11 @@ it('opens a starter as an unsaved crew of your own, and writes its Roles and the
     expect(rows.map(row => row.props.role?.role.name)).toEqual(['Orchestrator', 'Builder', 'Reviewer']);
     expect(rows.map(row => row.props.roleProblem)).toEqual([null, null, null]);
     await vi.waitFor(() => expect(draft.findAllByType(CrewRosterRow)[0]!.props.rolesStatus).toBe('ready'));
+    const leadRow = 'crew.row.' + rows[0]!.props.row.rowId;
+    const roleLink = leadRow + '.roleInstructions.role';
+    await draft.pressByTestIdAsync(leadRow);
+    expect(draft.findByTestId(leadRow + '.roleInstructions')).not.toBeNull();
+    expect(draft.findByTestId(roleLink)).toBeNull();
     holdLists();
     act(() => { void draft.findByTestId('crew.create')!.props.onPress(); });
     // Three Roles and the crew itself, all the person's own.
@@ -456,11 +461,15 @@ it('opens a starter as an unsaved crew of your own, and writes its Roles and the
         expect(id).toBeTruthy();
         return decodeURIComponent(id!);
     });
-    expect(JSON.parse(store.readPlainBody(crewId)!)).toMatchObject({ name: 'Dev crew', members: [{ as: 'session' }, { as: 'session' }] });
+    const saved = CrewArtifactV1Schema.parse(JSON.parse(store.readPlainBody(crewId)!));
+    expect(saved).toMatchObject({ name: 'Dev crew', members: [{ as: 'session' }, { as: 'session' }] });
     // The saved crew's page knows the Roles that were created with it, before the next Role list has answered.
     await draft.unmount();
     const page = await renderScreen(<CrewDetailScreen serverId={serverId} crewId={crewId} />);
     await vi.waitFor(() => expect(page.findAllByType(CrewRosterRow)).toHaveLength(3));
     expect(page.findAllByType(CrewRosterRow).map(row => row.props.roleProblem)).toEqual([null, null, null]);
     expect(page.findAllByType(CrewRosterRow).map(row => row.props.role?.role.name)).toEqual(['Orchestrator', 'Builder', 'Reviewer']);
+    await page.pressByTestIdAsync(leadRow);
+    await page.pressByTestIdAsync(roleLink);
+    expect(navigation.push).toHaveBeenLastCalledWith('/settings/roles/' + saved.lead!.roleId);
 });

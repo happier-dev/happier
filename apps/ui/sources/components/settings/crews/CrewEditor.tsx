@@ -87,7 +87,7 @@ type CrewEditorProps = Readonly<{
     initialOwner?: ArtifactTeamOwner;
     readSavedDestination?: PreparedPortableCrewDraft['readSavedDestination'];
     prepareCreate?: Parameters<typeof useCrewEditor>[4];
-    onOpenRole?: (roleId: string) => void;
+    resolveOpenRole?: (roleId: string) => (() => void) | undefined;
     /** Opens the Store listing a copied crew came from. */
     onOpenListing?: (source: CrewStoreCopyV1['lineage']['source']) => void;
     /** A later version of that listing. This Crew keeps its own until the person makes the new one theirs. */
@@ -231,7 +231,7 @@ export function CrewEditor(props: CrewEditorProps) {
                     else next.add(row.rowId);
                     return next;
                 })}
-                onOpenRole={roleId => props.onOpenRole?.(roleId)}
+                onOpenRole={expanded.has(row.rowId) && role ? props.resolveOpenRole?.(role.roleId) : undefined}
                 onAddUnder={as => {
                     if (props.depthLimit !== null && depth >= props.depthLimit) { setMoveError(t('crews.depthExceeded')); return; }
                     setExpanded(previous => new Set([...previous, row.rowId]));

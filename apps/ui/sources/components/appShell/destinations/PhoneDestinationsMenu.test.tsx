@@ -406,6 +406,26 @@ describe('PhoneDestinationsMenu', () => {
         expect(later?.subtitle).toBeUndefined();
     });
 
+    it('presents the declared disabled reason in More and on the pinned tab', async () => {
+        surfaceState.platformOS = 'web';
+        const pinned = page('pinned', RAIL);
+        const reason = 'Connect this project.';
+        setCatalog({
+            pages: [{ ...pinned, availability: { ...pinned.availability,
+                disabledWhen: { fact: 'project.exists', operator: 'equals', value: true },
+                disabledReason: { key: 'pinned.setup', fallback: reason },
+            } }],
+            navigationPlacements: { phoneLauncher: { orderedIds: [], placements: { 'plugin:acme.pinned:pinned': 'pinned' } } },
+        });
+        const menu = await renderMenu();
+        const tab = menu.findHostByTestId('tabbar-tab-plugin:acme.pinned:pinned');
+        expect(tab?.props.disabled).toBe(true);
+        expect(tab?.props.accessibilityHint).toBe(reason);
+        const row = itemFor(menu, 'compact-app-destination:plugin:acme.pinned:pinned');
+        expect(row?.subtitle).toBe(reason);
+        expect(row?.accessibilityLabel).toContain(reason);
+    });
+
     it('opens Search over the page in the active Account, and navigates every other shortcut through the one activation', async () => {
         const menu = await renderMenu();
         await select(menu, 'sessions-search-all-button');

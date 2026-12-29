@@ -1020,6 +1020,7 @@ describe('buildCommandPaletteCommands', () => {
         routePath: '/plugins/beta.notes/notes',
         availability: 'unavailable',
         unavailableReason: 'plugin_disabled',
+        unavailableCopy: { message: 'Plugin is disabled', declared: false },
       },
     ] as const;
     const input = {

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { shallow } from 'zustand/shallow';
 import { CrewActionInputSchemasV1, readCrewRowChangesV1, type CrewArtifactV1, type CrewRowV1, type CrewUpdateChangeV1 } from '@happier-dev/protocol/sessions';
 
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
@@ -31,7 +32,7 @@ export function CrewApprovalFields(props: Readonly<{
     const write = React.useMemo(() => {
         const update = actionId === 'crews.update' ? CrewActionInputSchemasV1['crews.update'].safeParse(actionArgs).data : undefined;
         const crew = update?.crew ?? CrewActionInputSchemasV1['crews.create'].safeParse(actionArgs).data?.crew;
-        return crew ? { crew, crewId: update?.crewId ?? null } : null;
+        return crew ? { crew, crewId: update?.crewId ?? null, expectedRevision: update?.expectedRevision ?? null } : null;
     }, [actionArgs, actionId]);
     // Once decided, the saved Crew already holds the change: the request then reads as the members it wrote.
     const compares = write?.crewId != null && (status === undefined || status === 'open');
@@ -40,9 +41,10 @@ export function CrewApprovalFields(props: Readonly<{
     const catalog = useRoleCatalog(props.serverId ?? undefined);
     const presentEngine = useRoleEnginePresentation(props.serverId ?? undefined);
     const saved = result?.ok ? result.value.crew : null;
+    const changedBasis = compares && result?.ok && !shallow(result.value.revision, write.expectedRevision);
     const loading = compares && result === null;
     const presentation = React.useMemo((): ApprovalFieldsPresentation => {
-        if (!write) return props.presentation;
+        if (!write || changedBasis) return props.presentation;
         const { crew } = write;
         const titleOf = (row: CrewRowV1) => crewRowTitle(row, catalog.entries.find(entry => entry.roleId === row.roleId), catalog.status);
         const changes = readCrewRowChangesV1(saved ? rowsOf(saved) : NO_ROWS, rowsOf(crew));
@@ -55,7 +57,7 @@ export function CrewApprovalFields(props: Readonly<{
         if (rows.length === 0) return props.presentation;
         return { ...props.presentation, rows: [...props.presentation.rows.map(row => row.kind === 'value'
             && ['crew', 'expectedRevision', 'editedRowIds'].includes(row.path) ? { ...row, technical: true as const } : row), ...rows] };
-    }, [catalog.entries, catalog.status, loading, presentEngine, props.presentation, saved, write]);
+    }, [catalog.entries, catalog.status, changedBasis, loading, presentEngine, props.presentation, saved, write]);
     return props.children(presentation);
 }
 

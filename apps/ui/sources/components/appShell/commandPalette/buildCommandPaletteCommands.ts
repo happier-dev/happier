@@ -42,7 +42,6 @@ import { t } from '@/text';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { isUserFacingSession } from '@/sync/domains/session/listing/isUserFacingSession';
-import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { openPluginContributedAction } from '@/components/plugins/actions/openPluginContributedAction';
 import {
   resolvePluginContributedActionIconName,
@@ -223,12 +222,7 @@ function resolveCompactAppDestinationCommandSubtitle(
   }
   const parts = [
     destination.badge?.label,
-    destination.availability === 'unavailable'
-      ? resolveReasonCopy({
-        reasonCode: destination.unavailableReason,
-        kind: 'pluginRuntime',
-      }).message
-      : undefined,
+    destination.unavailableCopy?.message,
   ].filter((part): part is string => part !== undefined);
   return parts.length === 0 ? undefined : parts.join(' · ');
 }

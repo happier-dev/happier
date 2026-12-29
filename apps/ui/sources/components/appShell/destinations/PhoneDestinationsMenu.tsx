@@ -22,7 +22,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { sfSymbolForCockpitTabIcon } from '@/components/navigation/mobile/chrome/bars/cockpitTabSymbols';
 import { useSetting } from '@/sync/domains/state/storage';
 import { isPhoneBotPlacementId, phoneBotPlacementId, resolveNavigationPlacements, resolveNavigationVisitor, type NavigationPlacement } from '@/sync/domains/settings/navigationPlacement';
-import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
+import { buildActionRowAccessibilityLabel } from '@/components/ui/lists/actionRowAccessibility';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -89,8 +89,7 @@ function phoneBarTab(entry: LauncherEntry, botsNeedsYou: number): CockpitTabBarT
             ? botsNeedsYou > 0 ? { kind: 'attention' } : undefined
             : destination.kind === 'plugin' && destination.badge ? { kind: 'text', value: destination.badge.label } : undefined,
         disabled: destination.availability !== 'available',
-        unavailableReason: destination.kind === 'plugin' && destination.availability === 'unavailable'
-            ? resolveReasonCopy({ reasonCode: destination.unavailableReason, kind: 'pluginRuntime' }).message : undefined,
+        unavailableReason: destination.kind === 'plugin' ? destination.unavailableCopy?.message : undefined,
     };
 }
 
@@ -175,8 +174,9 @@ export function usePhoneDestinationsMore(input: Readonly<{ native: boolean; main
     const categoryTitles = React.useMemo(() => ({ onBar: pinnedTitle }), [pinnedTitle]);
 
     const items = React.useMemo((): readonly DropdownMenuItem[] => {
-        // More dims unavailable shortcuts; the bar keeps the reason for an explicitly pinned one.
         const item = (destination: CompactAppDestination, pinned: boolean): DropdownMenuItem => {
+            const declaredReason = destination.kind === 'plugin' && destination.unavailableCopy?.declared
+                ? destination.unavailableCopy.message : undefined;
             const fact = destination.kind === 'plugin' && destination.badge
                 ? <CompactAppDestinationBadge destination={destination} />
                 // The phone's one Bots entry carries the faces and what needs you (lab b-rail Ap).
@@ -186,6 +186,8 @@ export function usePhoneDestinationsMore(input: Readonly<{ native: boolean; main
                 id: destination.id,
                 testID: destinationRowTestId(destination),
                 title: destination.title,
+                ...(declaredReason ? { subtitle: declaredReason,
+                    accessibilityLabel: buildActionRowAccessibilityLabel([destination.title, declaredReason]) } : {}),
                 category: pinned ? 'onBar' : 'more',
                 icon: <Icon name={destination.icon} />,
                 // Pins mount only while More is open: a closed More holds no per-row settings writers.

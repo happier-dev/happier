@@ -33,6 +33,7 @@ export type RightSidebarTabBase = Readonly<{
     scopes: readonly RightSidebarScope[];
     mobileSurfaces?: Partial<Record<RightSidebarScope, RightSidebarMobileSurface>>;
     disabledReason?: string;
+    disabledReasonCode?: string;
     /** Presentation only: selected companions remain available while their full page is active. */
     hiddenInLauncher?: boolean;
     defaultPlacement?: NavigationDefaultPlacement;

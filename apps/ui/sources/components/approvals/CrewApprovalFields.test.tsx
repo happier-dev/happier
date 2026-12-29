@@ -32,13 +32,14 @@ const asked: CrewArtifactV1 = { name: 'Release crew', lead, members: [
     { rowId: 'tests', as: 'session', label: 'Tester', job: 'Run the tests', setup: custom('yolo') },
 ] };
 
-async function openRequest(status: 'open' | 'executed') {
+async function openRequest(status: 'open' | 'executed', advance = false) {
     onTestFinished(await installRealActionExecutorModuleLoader());
     const store = createArtifactStoreBoundary({ ownerAccountId: () => 'account', encryptionMode: 'plain' });
     const crewId = '6f1c1b1e-3f0b-4a52-9d2c-2f5b6f8f1a10';
-    store.replaceStoredRow({ id: crewId, ownerAccountId: 'account', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
-        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, header: encodePlainArtifactStoredContent(buildCrewArtifactHeaderV1(saved)),
-        body: encodePlainArtifactStoredContent({ body: JSON.stringify(saved) }), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+    const putCrew = (crew: CrewArtifactV1, revision: number) => store.replaceStoredRow({ id: crewId, ownerAccountId: 'account', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
+        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, header: encodePlainArtifactStoredContent(buildCrewArtifactHeaderV1(crew)),
+        body: encodePlainArtifactStoredContent({ body: JSON.stringify(crew) }), headerVersion: revision, bodyVersion: revision, seq: revision, createdAt: 1, updatedAt: revision });
+    putCrew(saved, 1);
     const served = await serveActionHomes({
         homes: [{ key: 'home', serverUrl: 'https://crew-approval.test', accountId: 'account', currentAccount: true }],
         route: request => createEmptyActionAutomationIndexHttpResponse(request.path) ?? store.handle(request.path + request.url.search, {
@@ -48,6 +49,9 @@ async function openRequest(status: 'open' | 'executed') {
     onTestFinished(served.dispose);
     const request = { actionId: 'crews.update', status, preview: undefined,
         actionArgs: { crewId, expectedRevision: { headerVersion: 1, bodyVersion: 1 }, crew: asked } } as const;
+    if (advance) putCrew({ ...saved, members: [...saved.members,
+        { rowId: 'later-review', as: 'session', label: 'Later reviewer', job: 'Review the next release' },
+    ] }, 2);
     return renderScreen(<ActionApprovalFieldsCard presentation={describeApprovalActionFields(request)} request={request}
         serverId={served.homes.home!.id} testID="crew-approval" />);
 }
@@ -66,6 +70,13 @@ it('says which members a Crew change adds, changes and removes instead of the sa
     expect(text).not.toContain('Release lead');
     expect(text).not.toContain('Row id');
     expect(text).toMatch(/yolo/i);
+});
+
+it('keeps the proposed Crew fields when the saved Crew has since gained a member', async () => {
+    const screen = await openRequest('open', true);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Tester'), { timeout: 10_000 });
+    expect(screen.getTextContent()).not.toContain('Later reviewer');
+    expect(screen.getTextContent()).not.toContain(t('crews.changeRemoved'));
 });
 
 it('reads a decided Crew change as the members it wrote', async () => {

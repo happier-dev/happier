@@ -39,7 +39,7 @@ async function openWriter(access: 'owner' | 'view' = 'owner') {
     const api = { create: vi.fn(), remove: vi.fn(), get: vi.fn(), update };
     const onOpenRole = vi.fn();
     const page = (crew: CrewArtifactV1, version: number) => <CrewEditor api={api} roleEntries={ROLES} rolesStatus="ready" depthLimit={4} onCreated={() => {}}
-        onClose={() => {}} onOpenRole={onOpenRole}
+        onClose={() => {}} resolveOpenRole={roleId => () => onOpenRole(roleId)}
         initial={{ crew, saved: { crewId: 'release', revision: { headerVersion: 1, bodyVersion: version }, access } }} />;
     const view = await renderScreen(page(withInstructions('Keep it short.'), 1));
     await view.pressByTestIdAsync('crew.row.writer');

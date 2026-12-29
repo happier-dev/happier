@@ -281,3 +281,56 @@ it('says why an Account with Home-managed storage cannot open a Team Crew, and o
     await vi.waitFor(() => expect(screen.findByTestId('crew.name')?.props.value).toBe('Delivery'));
     expect(screen.getTextContent()).not.toContain(t('artifacts.browser.locked.plainTitle'));
 });
+
+it('allows edits through the addressed Home’s work-depth limit and blocks deeper edits', async () => {
+    onTestFinished(await installRealActionExecutorModuleLoader());
+    const accountId = 'addressed-account';
+    const crewId = 'delivery';
+    const crew = { name: 'Delivery', members: [
+        { rowId: 'builder', as: 'session' as const, label: 'Builder', job: '' },
+        { rowId: 'check', as: 'subagent' as const, label: 'Check', job: '' },
+        { rowId: 'review', as: 'session' as const, label: 'Review', job: '' },
+    ] };
+    const boundary = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' });
+    boundary.replaceStoredRow({
+        id: crewId, ownerAccountId: accountId, access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
+        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, header: encodePlainArtifactStoredContent(buildCrewArtifactHeaderV1(crew)),
+        body: encodePlainArtifactStoredContent({ body: JSON.stringify(crew) }),
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    });
+    const served = await serveActionHomes({
+        homes: [
+            { key: 'addressed', serverUrl: 'https://crew-depth-addressed.test', accountId, currentAccount: true, settings: { workDepthLimit: 2 } },
+            { key: 'focused', serverUrl: 'https://crew-depth-focused.test', accountId: 'focused-account', currentAccount: true, settings: { workDepthLimit: 4 } },
+        ],
+        route: request => request.home === 'addressed' ? boundary.handle(request.path, {
+            method: request.method, ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}),
+        }) ?? undefined : undefined,
+    });
+    onTestFinished(served.dispose);
+    const screen = await renderScreen(<CrewDetailScreen serverId={served.homes.addressed!.id} crewId={crewId} />);
+    await vi.waitFor(() => expect(screen.findByTestId('crew.name')?.props.value).toBe('Delivery'));
+
+    async function key(rowId: string, value: string) {
+        await act(async () => {
+            const grip = screen.findAll(node => node.props.testID === `crew.row.${rowId}.grip` && typeof node.props.onKeyDown === 'function')[0];
+            if (!grip) throw new Error(`Missing keyboard grip for ${rowId}`);
+            grip.props.onKeyDown({ key: value, preventDefault() {}, stopPropagation() {} });
+        });
+    }
+    const writes = () => served.httpRequests.filter(request => request.method === 'POST' && request.path === `/v1/artifacts/${crewId}`);
+    await key('check', ' ');
+    await key('check', 'ArrowRight');
+    await key('check', ' ');
+    await vi.waitFor(() => expect(JSON.parse(boundary.readPlainBody(crewId)!)).toMatchObject({
+        members: [crew.members[0], { ...crew.members[1], parentRowId: 'builder' }, crew.members[2]],
+    }));
+    expect(writes().map(request => request.home)).toEqual(['addressed']);
+
+    await key('builder', ' ');
+    await key('builder', 'ArrowDown');
+    await key('builder', 'ArrowRight');
+    await key('builder', ' ');
+    expect(screen.getTextContent()).toContain(t('crews.depthExceeded'));
+    expect(writes().map(request => request.home)).toEqual(['addressed']);
+});

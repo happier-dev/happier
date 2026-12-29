@@ -396,14 +396,30 @@ it('moves a row to whom it reports to: one line per other member that can have o
     const api = { create: vi.fn(), update: vi.fn(), remove: vi.fn(), get: vi.fn() };
     const view = await renderScreen(<CrewEditor api={api} scope={{ serverId: 'home', accountId: 'me' }} roleEntries={[]} rolesStatus="ready" depthLimit={4}
         onCreated={() => {}} onClose={() => {}}
-        initial={{ crew: { ...valid, members: [...valid.members, { rowId: 'check', as: 'subagent', parentRowId: 'writer', label: 'Check', job: '' }] },
+        initial={{ crew: { ...valid, members: [...valid.members, { rowId: 'check', as: 'session', parentRowId: 'writer', label: 'Check', job: '' }] },
             saved: { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 1 }, access: 'owner' } }} />);
     const { getCurrent } = await renderHook(() => useEntityDragDropRuntime());
     const { editorId } = view.findAllByType(CrewRosterRow)[0]!.props.dragContext;
     const destinations = (rowId: string) => getCurrent().getDestinations(JSON.stringify(['crew-row', editorId, rowId]))
         .map(({ label, group }) => [group, label]);
     const reportTo = (...names: string[]) => names.map(name => [t('crews.reportTo'), name]);
-    // Not itself, not what hangs from it, not a Subagent, and not where it already is.
+    // The writer cannot report to itself, its child Session, or its current parent.
     expect(destinations('writer')).toEqual(reportTo('Planner', 'Builder'));
     expect(destinations('check')).toEqual(reportTo('Orchestrator', 'Planner', 'Builder'));
+});
+
+it('offers the first Session of a leadless Crew as a parent without offering the branch itself', async () => {
+    const api = { create: vi.fn(), update: vi.fn(), remove: vi.fn(), get: vi.fn() };
+    const view = await renderScreen(<CrewEditor api={api} scope={{ serverId: 'home', accountId: 'me' }} roleEntries={[]} rolesStatus="ready"
+        depthLimit={4} onCreated={() => {}} onClose={() => {}}
+        initial={{ crew: { name: 'Release', members: [
+            { rowId: 'first', as: 'session', label: 'First', job: '' },
+            { rowId: 'branch', as: 'session', label: 'Branch', job: '' },
+            { rowId: 'child', as: 'session', label: 'Child', job: '', parentRowId: 'branch' },
+        ] }, saved: { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 1 }, access: 'owner' } }} />);
+    const { getCurrent } = await renderHook(() => useEntityDragDropRuntime());
+    const { editorId } = view.findAllByType(CrewRosterRow)[0]!.props.dragContext;
+    const labels = getCurrent().getDestinations(JSON.stringify(['crew-row', editorId, 'branch'])).map(({ label }) => label);
+    expect(labels).toContain(t('crews.underRow', { name: 'First' }));
+    expect(labels.every(label => !label.includes('Branch') && !label.includes('Child'))).toBe(true);
 });
