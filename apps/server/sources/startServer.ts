@@ -616,9 +616,11 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             ] = await importApiModules();
             // Authenticated HTTP and socket handlers read these diagnostic flags in-process.
             await refreshAuthDiagnosticsLogsFlag();
-            // Best-effort: warm the read-only public-address inference so the first requests' overlay
-            // can publish an inferred address. Cached and single-flight; it never writes the env.
-            void resolveInferredPublicServerAccess(process.env).catch(() => null);
+            // Warm inference without blocking startup. If an address arrives afterward, publish it.
+            const publicAddressInference = resolveInferredPublicServerAccess(process.env).then(
+                ({ inferred }) => inferred !== null,
+                () => false,
+            );
             const composeHomeIroh = prepareHomeIrohStartup(await readHomeConfigEnv());
             const homeConnectionDescriptorContinuityStore =
                 createHomeConnectionDescriptorContinuityStoreForServer(process.env);
@@ -633,6 +635,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
                 ingressPort: api.getDecorator<number | null>('homeIrohIngressPort'),
                 continuityStore: homeConnectionDescriptorContinuityStore,
                 resolveCurrentEnv: () => readHomeConfigEnv(),
+                publicAddressInference,
             });
         }
 

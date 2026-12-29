@@ -10,8 +10,10 @@ import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { createHomeConnectionDescriptorContinuityStoreForServer } from '@/app/features/homeConnectionDescriptorContinuity';
 import { resetHomeConnectionDescriptorRevisionOwnerForTests } from '@/app/features/homeConnectionDescriptorPublication';
+import { readHomeConfigEnv } from '@/app/home/settings/homeSettings';
 import { resolveBoundServerListener } from '@/app/runtime/startupReceipt';
 import { initializeServerIdentityCache } from '@/app/serverIdentity/serverIdentity';
+import { createInferredTailscaleAddress } from '@/testkit/inferredTailscaleAddress';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } from '../../../../cli/src/features/serverFeaturesClient';
 import { resolveReversePairingHome } from '../../../../ui/sources/auth/pairing/resolveReversePairingHome';
@@ -53,6 +55,60 @@ describe('Home discovery after optional Iroh startup fails', () => {
         harness.resetEnv();
     });
     afterAll(async () => { if (harness) await harness.close(); });
+
+    it('publishes the late inferred HTTPS ingress for the first anonymous lookup when Iroh cannot start', async () => {
+        process.env.HAPPIER_SERVER_LIGHT_DATA_DIR = join(harness.baseDir, 'fresh-inferred');
+        const continuityStore = createHomeConnectionDescriptorContinuityStoreForServer(process.env);
+        if (!continuityStore) throw new Error('Expected file-backed continuity');
+
+        const address = await createInferredTailscaleAddress();
+        const app = Fastify({ logger: false });
+        try {
+            enableSchemaValidation(app);
+            installHomeIrohIngress(app);
+            enableAuthentication(app as AppFastify);
+            featuresRoutes(app as AppFastify, { homeConnectionDescriptorContinuityStore: continuityStore });
+            const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+            const listener = resolveBoundServerListener(app);
+            if (!listener) throw new Error('Expected bound API listener');
+
+            Object.assign(process.env, address.env, {
+                HAPPIER_CANONICAL_SERVER_URL: origin,
+                HAPPIER_RELAY_ACCESS_INFER_PUBLIC_URL: '0',
+            });
+            delete process.env.HAPPIER_PUBLIC_SERVER_URL;
+            await address.infer(null);
+            const startupEnv = await readHomeConfigEnv();
+            expect(startupEnv.HAPPIER_PUBLIC_SERVER_URL).toBeUndefined();
+
+            const inferredUrl = 'https://late.home.example.test';
+            const inference = address.infer(inferredUrl);
+            await prepareHomeIrohStartup(startupEnv)({
+                listener,
+                ingressPort: null,
+                continuityStore,
+                resolveCurrentEnv: readHomeConfigEnv,
+                publicAddressInference: inference.then(() => true),
+            });
+            await inference;
+            expect(readHomeIrohEndpointLifecycleState().failureReason).toBe('api_listen_port_unavailable');
+
+            await vi.waitFor(async () => {
+                await expect(continuityStore.read()).resolves.toMatchObject({ revision: 1 });
+            });
+            const lookup = await fetchServerFeaturesSnapshot({ serverUrl: origin });
+            expect(lookup.status).toBe('ready');
+            if (lookup.status !== 'ready') throw new Error('Expected public Home features');
+            expect(lookup.features.homeConnectionDescriptor).toMatchObject({
+                canonicalServerUrl: origin,
+                revision: 1,
+                endpoints: [{ kind: 'https', url: inferredUrl }],
+            });
+        } finally {
+            await app.close();
+            await address.close();
+        }
+    });
 
     describe.each(['fresh', 'retained'] as const)('with %s continuity', (continuity) => {
         it.each([
