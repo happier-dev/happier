@@ -685,6 +685,25 @@ describe('pluginDetailsDestination', () => {
         });
     });
 
+    it('shows an unavailable restored plugin beside a missing file', async () => {
+        const { DetailsSurfaceFallback } = await import('./DetailsSurfaceFallback');
+        const { t } = await import('@/text');
+        const renderer = createPluginDetailsDestinationSurfaceRenderer({
+            targetKind: 'session',
+            projection: EMPTY_PLUGIN_UI_PROJECTION,
+            mount: { sessionId: 'session-1', machineId: 'machine-1', serverId: runtime.serverId,
+                platform: 'web', projectionPhase: 'current', projectionInteractionEnabled: true },
+        });
+        const screen = await renderScreen(React.createElement(PluginDetailsDestinationLaunchScope, null,
+            renderer.render(createDetailsRenderInput()),
+            React.createElement(DetailsSurfaceFallback, { status: 'missing' })));
+        try {
+            const copy = screen.getTextContent();
+            expect(copy).toContain(t('common.unavailable'));
+            expect(copy.split(t('errors.fileNotFound'))).toHaveLength(2);
+        } finally { await screen.unmount(); }
+    });
+
     it('offers the current details owner a typed fallback without selecting a different plugin', async () => {
         const module = await import('./pluginDetailsDestination');
         const createRenderer = Reflect.get(module, 'createPluginDetailsDestinationSurfaceRenderer');

@@ -1505,7 +1505,7 @@ export function createPluginDetailsDestinationSurfaceRenderer(input: Readonly<{
         if (input.renderFallback) return input.renderFallback(fallback);
         return (
             <DetailsSurfaceFallback
-                status={fallback.kind === 'unresolved' ? 'pending' : 'missing'}
+                status={fallback.kind === 'unresolved' ? 'pending' : fallback.kind}
                 reason={fallback.reason}
             />
         );
