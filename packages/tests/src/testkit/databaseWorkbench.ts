@@ -74,7 +74,8 @@ async function installDatabaseFixturePlugin(params: FixturePluginInstallation, p
   ]);
   await ensureFixturePluginWorkspaceDependenciesBuilt(sourceRoot, params.testDir, packageName);
   if (packageName === 'database-workbench' && params.moduleImportJournal) {
-    const activationEntry = join(pluginRoot, 'src', 'activate.ts');
+    // The development index re-exports the Workbench runtime from this entry.
+    const activationEntry = join(pluginRoot, 'src', 'daemon.ts');
     const source = await readFile(activationEntry, 'utf8');
     const journal = JSON.stringify(params.moduleImportJournal);
     await writeFile(activationEntry, `import { appendFileSync } from 'node:fs';

@@ -775,10 +775,11 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                             deploymentId: input.copySource.receipt.deployment.id,
                             actionOperationId: input.copySource.receipt.deployment.actionOperationId });
                     }
+                    const { grants, requiredGrantAnchor } = copySecrets ?? recovery.runtime.secrets;
                     const credentials = createDeploymentBackupEnvironmentForHost({ ...opened, ...capture.repository,
                         backupVaultCredentials: opened.backupVaultCredentials,
                         signal: context.operation.signal!, isCurrent: () => currentActivation.isCurrent(), preparation: {
-                            ...recovery.runtime.secrets, ...(copySecrets ? { grants: copySecrets.grants } : {}),
+                            ...recovery.runtime.secrets, grants, requiredGrantAnchor,
                             environmentId: credentialEnvironment.environment.id,
                             machineId: host.machineId, installationId: input.installationId,
                             bindings: credentialEnvironment.content.bindings,

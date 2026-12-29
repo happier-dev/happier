@@ -93,11 +93,13 @@ async function createFixture(owner: ArtifactOwnerV1, homes: Readonly<Record<stri
                 subject: { v: 1, kind: 'secret', environmentId: environment.id, resourceId: 'resource', resourceRevision: 1, machineId: 'machine', installationId: 'installation' },
                 installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, content: { kind: 'secret', value: 'saved' } });
         },
-        async deploySavedSecret(authority: 'account_automation' | 'present_user') {
+        async deploySavedSecret(authority: 'account_automation' | 'present_user',
+            materialization: { kind: 'deployment'; deploymentId: string } | { kind: 'copySourceRead'; deploymentId: string; actionOperationId: string }
+                = { kind: 'deployment', deploymentId: 'deployment' }) {
             const content = await openContent();
             const admission = await readEnvironmentSecretLaunchAdmissionForHost({ credentials: person.credentials, serverId: homeId, serverHttpBaseUrl,
                 machineId: 'machine', installationId: 'installation', environmentId: environment.id, targetLinkId: 'link', environment: { content },
-                materialization: { kind: 'deployment', deploymentId: 'deployment' }, signal: new AbortController().signal,
+                materialization, signal: new AbortController().signal,
                 context: { authority, operationAcceptance: { operationId: 'operation', accept() {} } } });
             try {
                 const materialized = await prepareEnvironmentSecretBindingsForLaunch({ ...admission, environmentId: environment.id,
@@ -186,6 +188,23 @@ it.each([true, false])('requires a grant saved for the sealed Environment on Dep
     await f.sealSecret(secretAnchor!.value, secretAnchor);
     await expect(f.deploySavedSecret('present_user')).resolves.toBe('saved');
     await expect(f.deploySavedSecret('account_automation')).resolves.toBe('saved');
+});
+
+it('opens a backup of another Environment only with grants saved for that Environment', async () => {
+    const reader = await createEnrolledArtifactReader(homeId, 'owner', new Uint8Array(32).fill(61));
+    const f = await createFixture({ kind: 'account', accountId: 'owner' }, { owner: createKeepingArtifactHome('owner', {}) });
+    f.as({ credentials: reader.credentials, currentness: await createAccountSealCurrentnessFixture(reader.credentials, homeId) });
+    await f.start();
+    const copySourceRead = { kind: 'copySourceRead', deploymentId: 'deployment', actionOperationId: 'operation' } as const;
+    const { secretAnchor } = await f.save('BEFORE');
+    await f.sealSecret(secretAnchor!.value);
+    const refusal = { errorCode: 'client_required', details: { requiredFact: 'environmentVariablesSavedForContent' } };
+    await expect(f.deploySavedSecret('present_user', copySourceRead)).rejects.toMatchObject(refusal);
+    // The Environment the copy goes to proves nothing about its source.
+    await f.sealSecret(secretAnchor!.value, { ...secretAnchor!, value: 'D'.repeat(43) });
+    await expect(f.deploySavedSecret('present_user', copySourceRead)).rejects.toMatchObject(refusal);
+    await f.sealSecret(secretAnchor!.value, secretAnchor);
+    await expect(f.deploySavedSecret('present_user', copySourceRead)).resolves.toBe('saved');
 });
 
 it('keeps saved secrets and earlier deployments usable after the recovery key is replaced', async () => {

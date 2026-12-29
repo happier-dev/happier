@@ -648,6 +648,10 @@ describe('own-server target at the Action host boundary', () => {
         const installationSeed = new Uint8Array(32).fill(7);
         const installationPublicKey = ed25519.getPublicKey(installationSeed);
         const installationXWingPublicKey = (await machineSecretGrantTestKeys(installationSeed)).xWingPublicKey;
+        const destinationGrantAnchor = scenario === 'public_copy'
+            ? { value: 'A'.repeat(43), runningDeployment: runningDeploymentDigestForEnvironment(serving.content) }
+            : undefined;
+        const copySourceGrantAnchor = destinationGrantAnchor && { ...destinationGrantAnchor, value: 'B'.repeat(43) };
         const secretBinding = createDeploymentSecretVariableBindingV1({ name: 'DEPLOY_PASSWORD', phase: 'runtime',
             resourceId: 'review-secret', resourceRevision: 1 });
         environment.content.bindings = [secretBinding];
@@ -668,7 +672,8 @@ describe('own-server target at the Action host boundary', () => {
         }
         const secretGrant = await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret', machineId: 'machine-a',
             installationId: 'installation-a', environmentId: environment.environment.id, resourceId: 'review-secret', resourceRevision: 1 },
-            installationXWingPublicKey, content: { kind: 'secret', value: 'review-secret-value-sentinel' } });
+            installationXWingPublicKey, environmentAnchor: destinationGrantAnchor,
+            content: { kind: 'secret', value: 'review-secret-value-sentinel' } });
         let runtimeGrants = [secretGrant];
         const saveAppSecretChange = async (change: 'replace' | 'switch' | 'remove') => {
             runtimeGrants = runtimeGrants.filter(grant => grant.kind !== 'secret' || grant.resourceId !== 'review-secret');
@@ -1285,7 +1290,7 @@ describe('own-server target at the Action host boundary', () => {
                             materialization: { kind: 'copySourceRead', deploymentId: recoveryCapture!.deployment.id,
                                 actionOperationId: recoveryCapture!.deployment.actionOperationId } });
                         copySourceAdmissions++;
-                        return { grants: copySourceGrants, async assertCurrent() {} };
+                        return { grants: copySourceGrants, requiredGrantAnchor: copySourceGrantAnchor, async assertCurrent() {} };
                     }
                     if ((scenario === 'public_restore' || scenario.startsWith('standalone_public_restore'))
                         && input.materialization.kind === 'deployment') {
@@ -1294,8 +1299,10 @@ describe('own-server target at the Action host boundary', () => {
                         expect(input.actionOperationId ?? input.context.operationAcceptance?.operationId)
                             .toBe(materialized?.deployment.actionOperationId);
                     }
-                    return { grants: publicCopy && input.environmentId === promotionSource.environment.id
-                        ? copySourceGrants : runtimeGrants, async assertCurrent() {} };
+                    const sourceEnvironment = publicCopy && input.environmentId === promotionSource.environment.id;
+                    return { grants: sourceEnvironment ? copySourceGrants : runtimeGrants,
+                        requiredGrantAnchor: !sourceEnvironment && input.materialization.kind === 'deployment'
+                            ? destinationGrantAnchor : undefined, async assertCurrent() {} };
                 } }),
         };
         let nativeInventoryReads = 0;
@@ -2669,7 +2676,7 @@ describe('own-server target at the Action host boundary', () => {
                         source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(role), resourceRevision: 1 } });
                     (publicCopy ? copySourceGrants : runtimeGrants).push(await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret', machineId: 'machine-a',
                         installationId: 'installation-a', environmentId: captureEnvironment.environment.id, resourceId: role, resourceRevision: 1 },
-                        installationXWingPublicKey, content: { kind: 'secret', value: `private-${role}` } }));
+                        installationXWingPublicKey, environmentAnchor: copySourceGrantAnchor, content: { kind: 'secret', value: `private-${role}` } }));
                 }
                 if (publicCopy) {
                     if (scenario === 'public_restore_drill') {
@@ -2686,7 +2693,8 @@ describe('own-server target at the Action host boundary', () => {
                             source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision: 1 } });
                         runtimeGrants.push(await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'secret', machineId: 'machine-a',
                             installationId: 'installation-a', environmentId: environment.environment.id, resourceId, resourceRevision: 1 },
-                            installationXWingPublicKey, content: { kind: 'secret', value: `private-destination-${role}` } }));
+                            installationXWingPublicKey, environmentAnchor: destinationGrantAnchor,
+                            content: { kind: 'secret', value: `private-destination-${role}` } }));
                     }
                     if (previewCopy) {
                         const sourceValues = previewCompanion ? [{ name: 'DB_USER', value: 'source-database-user' },
@@ -2725,6 +2733,7 @@ describe('own-server target at the Action host boundary', () => {
                     runtimeGrants.push(await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1, kind: 'environmentValues', machineId: 'machine-a',
                         installationId: 'installation-a', environmentId: environment.environment.id,
                         binding: { purpose: 'variable', phase: 'runtime', grantRef: databaseBinding.grantRef } }, installationXWingPublicKey,
+                        environmentAnchor: destinationGrantAnchor,
                         content: { kind: 'environmentValues', definition: databaseBinding.source,
                             binding: { purpose: 'variable', phase: 'runtime', name: databaseBinding.name, grantRef: databaseBinding.grantRef } } }));
                 }
@@ -4243,7 +4252,7 @@ describe('own-server target at the Action host boundary', () => {
                             readBackupOperations: (target, context) => operations.readDeploymentBackupOperations({ target, context }) });
                         const drillExecutor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...machine,
                             resolveEnvironmentApprovalScope: storage.resolveEnvironmentApprovalScope,
-                            deploymentRestore, deploymentBackupAction: backup,
+                            deploymentRestore: createDeploymentRestoreActionForHost(restoreHost), deploymentBackupAction: backup,
                             deploymentAction: async () => { throw new Error('Drill must not create or deploy an Environment'); },
                             runActionOperation: operations.runActionOperation });
                         const scheduledRestoreSettings = setScopedActionApprovalPreference({ settings: actionContext.actionsSettings,

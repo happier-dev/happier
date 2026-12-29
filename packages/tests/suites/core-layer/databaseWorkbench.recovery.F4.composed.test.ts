@@ -404,10 +404,23 @@ it('R6 preserves native backup verification and isolated restore-drill outcomes 
             const waited = await account.execute('workflow.run.wait', { runId: run.id, conditions: expectedState === 'failed' ? ['terminal'] : ['terminal', 'attention'] });
             if (!waited.ok) throw new Error(`R6 Workflow wait refused (${waited.errorCode})`);
             const settled = WorkflowRunWaitResultV1Schema.parse(waited.result);
-            expect(settled).toMatchObject({ observation: 'terminal', run: { state: expectedState } });
             const listed = await account.execute('workflow.run.invocations.list', { runId: run.id, includeContent: true });
-            if (!listed.ok) throw new Error(`R6 Workflow evidence unavailable (${listed.errorCode})`);
+            if (!listed.ok) throw new Error(`R6 Workflow ${run.id} ${settled.observation}/${settled.run.state} evidence unavailable (${listed.errorCode})`);
             const history = WorkflowInvocationListResultV1Schema.parse(listed.result);
+            if (settled.observation !== 'terminal' || settled.run.state !== expectedState) {
+                const invocations = history.invocationDetails?.map(({ index, progress }) => ({
+                    blockId: progress.invocationPath.blockId,
+                    lifecycle: index.lifecycle,
+                    actionId: progress.execution?.kind === 'action' ? progress.execution.actionId : undefined,
+                    reason: progress.reason?.code,
+                    causePhase: progress.reason?.failureCause?.phase,
+                    causeCode: progress.reason?.failureCause?.errorCode,
+                }));
+                throw new Error(`R6 Workflow ${run.id} expected terminal/${expectedState}: ${JSON.stringify({
+                    observation: settled.observation, state: settled.run.state, error: settled.run.errorCode,
+                    invocations, moreInvocations: history.nextCursor !== undefined,
+                })}`);
+            }
             expect(history.nextCursor, 'R6 recovery invocation evidence must be complete').toBeUndefined();
             if (!history.invocationDetails) throw new Error('R6 Workflow omitted invocation content');
             return { settled, details: history.invocationDetails };
@@ -595,4 +608,4 @@ it('R6 preserves native backup verification and isolated restore-drill outcomes 
             results: [{ rows: [{ cells: [{ type: 'text', value: marker }, { type: 'null' },
                 { type: 'text', value: '' }, { type: 'integer', value: '9007199254740993' }] }] }] });
     });
-});
+}, 90 * 60_000); // Cold worker setup and the first drill alone took about 45 minutes.
