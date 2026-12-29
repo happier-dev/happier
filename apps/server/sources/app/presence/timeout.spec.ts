@@ -13,6 +13,7 @@ const { emitEphemeral, emitUpdate, expireSessionPublisherCandidates, emitPending
 const dbMocks = createDbMocks({
     session: ["findMany", "findUnique", "updateMany", "updateManyAndReturn"],
     machine: ["findMany", "updateMany", "updateManyAndReturn"],
+    simpleCache: ["findMany"],
 } as const);
 
 const HOSTED_RECIPIENT_PROJECTION = {
@@ -61,6 +62,7 @@ beforeEach(() => {
     dbMocks.db.session.findMany.mockResolvedValue([]);
     dbMocks.db.session.findUnique.mockResolvedValue(HOSTED_RECIPIENT_PROJECTION);
     dbMocks.db.machine.findMany.mockResolvedValue([]);
+    dbMocks.db.simpleCache.findMany.mockResolvedValue([]);
     dbMocks.db.session.updateMany.mockResolvedValue({ count: 0 });
     dbMocks.db.machine.updateMany.mockResolvedValue({ count: 0 });
     dbMocks.db.session.updateManyAndReturn.mockResolvedValue([]);
