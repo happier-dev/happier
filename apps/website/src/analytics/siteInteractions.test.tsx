@@ -222,14 +222,14 @@ describe('site analytics interactions', () => {
         }
     });
 
-    it('counts each native French FAQ toggle and ignores unrelated disclosures and opt-out', async () => {
-        history.replaceState(null, '', '/fr');
+    it.each(['/', '/fr'])('counts each native FAQ toggle on %s and ignores unrelated disclosures and opt-out', async (path) => {
+        history.replaceState(null, '', path);
         const { render } = await import('../entry-server');
-        const unmount = await mountEffects(render('/fr'));
-        const faq = document.querySelector<HTMLDetailsElement>('[data-section="faq"] details')!;
+        const unmount = await mountEffects(render(path));
+        const faq = document.querySelector<HTMLDetailsElement>('#faq details')!;
         const unrelated = document.body.appendChild(document.createElement('details'));
         unrelated.innerHTML = '<summary>Unrelated</summary>';
-        const question = faq.querySelector('summary h3')!.textContent;
+        const question = faq.querySelector(':scope > summary')!.textContent?.trim();
         const toggles = () => capture.mock.calls.filter(([name]) => name === 'faq_opened');
         function toggle(details: HTMLDetailsElement, open: boolean) {
             return new Promise<void>(resolve => {

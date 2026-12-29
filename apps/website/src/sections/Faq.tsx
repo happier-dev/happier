@@ -53,6 +53,7 @@ export function Faq() {
                         <details
                             key={item.id}
                             className="faq__item"
+                            data-faq-question=""
                         >
                             <summary className="faq__q" style={{ color: 'var(--fg)' }}>
                                 {/* The question is a heading, not a styled span.

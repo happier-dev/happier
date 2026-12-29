@@ -12,7 +12,7 @@ export function useSiteAnalytics(): void {
     useEffect(() => {
         function onFaqToggle(event: Event) {
             const disclosure = event.target;
-            if (!(disclosure instanceof HTMLDetailsElement) || !disclosure.matches('[data-section="faq"] details.faq__item')) return;
+            if (!(disclosure instanceof HTMLDetailsElement) || !disclosure.hasAttribute('data-faq-question')) return;
             const question = disclosure.querySelector(':scope > summary')?.textContent?.trim();
             if (question) trackFaqOpened({ question, open: disclosure.open });
         }

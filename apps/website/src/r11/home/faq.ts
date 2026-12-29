@@ -114,7 +114,7 @@ export const HOME_FAQ: ReadonlyArray<{ id: string; q: string; a: ReadonlyArray<s
 ];
 
 const SHOWN = 8;
-const questionHTML = ({ id, q, a }: (typeof HOME_FAQ)[number]) => `<details class="qa" id="faq-${id}"><summary>${q}</summary><div>${a.map((p) => `<p>${p}</p>`).join('')}</div></details>`;
+const questionHTML = ({ id, q, a }: (typeof HOME_FAQ)[number]) => `<details class="qa" data-faq-question id="faq-${id}"><summary>${q}</summary><div>${a.map((p) => `<p>${p}</p>`).join('')}</div></details>`;
 
 /** The first eight are in view and the rest one press away. Plain <details>, so it needs no JavaScript and find-in-page opens it. */
 export const faqHTML = () => `<section class="sc sc--faq" id="faq" aria-labelledby="faq-h"><h2 id="faq-h">The questions you were going to ask.</h2>
