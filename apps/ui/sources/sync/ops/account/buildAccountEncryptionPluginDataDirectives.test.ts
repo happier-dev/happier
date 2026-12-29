@@ -1,4 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { x25519 } from '@noble/curves/ed25519';
+import { CHANNEL_DELIVERIES_COLLECTION_ID, CONVERSATION_CORE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/channelManagementActionIdsV1';
+import { sealEncryptedDataKeyEnvelopeV1, openEncryptedDataKeyEnvelopeV1, sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 
 import {
     admitAccountWritePolicy,
@@ -9,6 +13,7 @@ import { openPluginAccountStoragePrivatePayloadV1 } from '@happier-dev/protocol/
 import { createPluginCollectionPrivatePayloadReaderV1, openPluginCollectionPrivatePayloadV1, sealPluginCollectionPrivatePayloadV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { PLUGIN_ACCOUNT_SETTINGS_ACCOUNT_SCOPED_BLOB_KIND_V1 } from '@happier-dev/protocol/plugins/settings/accountSettingsV1';
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import type { AccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 
 import { buildAccountEncryptionPluginDataDirectives } from './buildAccountEncryptionPluginDataDirectives';
@@ -25,6 +30,11 @@ const encrypted = {
 
 const identity = { pluginId: 'example.unknown-plugin', collectionId: 'notes', schemaVersion: 1, contractDigest: 'A'.repeat(43) };
 const source = { ...identity, revision: 3 };
+function sealOwnCollectionKey(dataKey: Uint8Array) {
+    return encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
+        purpose: 'collection', contentRoot: material.contentRoot, dataKey, randomBytes: getRandomBytes,
+    }), 'base64');
+}
 function tag(storage: typeof plain | typeof encrypted, field: string, value: string) {
     return derivePluginCollectionIdentityTagV1({ ...identity, field, components: [value],
         accountEncryptionMode: storage.mode, material: storage.material });
@@ -167,11 +177,43 @@ describe('Account encryption plugin records', () => {
         })).rejects.toThrow('does not match the Account encryption mode');
     });
 
+    it('turns encryption off with both an ordinary own row and a hosted delivery', async () => {
+        const rows = [
+            { ...source, rowId: 'private-note', note: 'Owner-authored note', hosted: false },
+            { ...source, pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, collectionId: CHANNEL_DELIVERIES_COLLECTION_ID,
+                rowId: 'hosted-delivery', note: 'Hosted digest', hosted: true },
+        ].map(row => {
+            const resourceDataKey = getRandomBytes(32);
+            const wrapped = row.hosted ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                suite: 'legacy', purpose: 'collection', dataKey: resourceDataKey, randomBytes: getRandomBytes,
+                recipientPublicKey: x25519.getPublicKey(material.machineKey),
+            }), 'base64') : sealOwnCollectionKey(resourceDataKey);
+            const c = sealPluginCollectionPrivatePayloadV1({
+                payload: { note: row.note }, resourceDataKey, randomBytes: getRandomBytes,
+                sealedFor: { pluginId: row.pluginId, collectionId: row.collectionId, rowId: row.rowId, ownerAccountId: 'account' },
+            });
+            return { ...row, projection: {}, sourceEnvelope: { t: 'encrypted' as const, k: 'collection' as const, c },
+                resource: { ownerAccountId: 'account', access: 'owner' as const, encryptionMode: 'e2ee' as const,
+                    dataEncryptionKey: wrapped, callerDataEncryptionKey: wrapped, recipients: [] } };
+        });
+        const { collections } = await buildAccountEncryptionPluginDataDirectives({
+            source: encrypted, target: plain, pluginRecords: { settings: [], storage: [] },
+            collections: rows, accountId: 'account', assertCurrent: () => {}, randomBytes: getRandomBytes,
+            openResourceKeys: async envelopes => envelopes.map(envelope => openEncryptedDataKeyEnvelopeV1({
+                envelope: decodeBase64(envelope, 'base64'), purpose: 'collection', contentRoot: material.contentRoot,
+                recipientSecretKeyOrSeed: material.machineKey,
+            })),
+        });
+        expect(collections).toMatchObject(rows.map(({ rowId, note }) => ({
+            rowId, targetEnvelope: { t: 'plain', v: { note } }, recipientKeyEnvelopes: [],
+        })));
+    });
+
     it('explicitly clears the shared row’s key envelopes when making its content plain', async () => {
         const rowId = 'c11a3ffb-fe65-48a5-aa4e-0ac8d054134f';
         const payload = { note: 'shared content' };
         const resourceDataKey = new Uint8Array(32).fill(0xc4);
-        const wrappedOwnerKey = 'owner-resource-key';
+        const wrappedOwnerKey = sealOwnCollectionKey(resourceDataKey);
         const ciphertext = sealPluginCollectionPrivatePayloadV1({
             payload, resourceDataKey, randomBytes: getRandomBytes,
             sealedFor: { ownerAccountId: 'account', pluginId: identity.pluginId, collectionId: identity.collectionId, rowId },
@@ -185,5 +227,17 @@ describe('Account encryption plugin records', () => {
             openResourceKeys: async envelopes => envelopes.map(envelope => envelope === wrappedOwnerKey ? resourceDataKey.slice() : null),
         });
         expect(collections).toMatchObject([{ rowId, targetEnvelope: { t: 'plain', v: payload }, recipientKeyEnvelopes: [] }]);
+        const targetRecipient = { recipientAccountId: 'account', bindingFingerprint: 'owner-binding', publicKey: new Uint8Array() };
+        const restored = await buildAccountEncryptionPluginDataDirectives({
+            source: plain, target: encrypted, pluginRecords: { settings: [], storage: [] },
+            collections: [{ ...source, rowId, projection: {}, sourceEnvelope: { t: 'plain', v: payload },
+                resource: { ownerAccountId: 'account', encryptionMode: 'plain', access: 'owner',
+                    dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] } }],
+            accountId: 'account', assertCurrent: () => {}, randomBytes: getRandomBytes, targetAccountRecipient: targetRecipient,
+        });
+        expect(restored.collections[0]).toMatchObject({ targetEnvelope: { t: 'encrypted', k: 'collection' },
+            recipientKeyEnvelopes: [{ recipientAccountId: 'account', recipientContentPublicKeyFingerprint: 'owner-binding' }] });
+        expect(readEncryptedDataKeyEnvelopeV1Base64Tag(restored.collections[0]!.recipientKeyEnvelopes![0]!.encryptedDataKey))
+            .toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
     });
 });

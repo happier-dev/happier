@@ -91,7 +91,8 @@ export async function captureCollectionRecipientCensusesInTx(
         captured.set(rowDbId, { access, ownerEnvelope, envelopes,
             accounts: [...new Set(accountIds)].sort().flatMap(id => accountsById.get(id) ?? []),
             callerDataEncryptionKey: caller && callerEnvelope
-                ? projectResourceRecipientEnvelope(caller.account, callerEnvelope, caller.readiness, caller.currentRecipient)
+                ? projectResourceRecipientEnvelope(caller.account, callerEnvelope, caller.readiness, caller.currentRecipient,
+                    actorAccountId === access.ownerAccountId ? 'owner' : undefined)
                 : null });
     }
     return captured;

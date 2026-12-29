@@ -30,7 +30,7 @@ import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actio
 import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { assertPluginCollectionContentEnvelopeForModeV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
-import { createPluginCollectionSharingClientV1 } from '@happier-dev/protocol/plugins/data/collectionSharingClientV1';
+import { admitsPluginCollectionRowResourceKeyV1, createPluginCollectionSharingClientV1 } from '@happier-dev/protocol/plugins/data/collectionSharingClientV1';
 import { PluginCollectionSharingErrorV1Schema } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import { PluginAccountCollectionContributionV1Schema, resolvePluginCollectionMigrationChainV1 } from '@happier-dev/protocol/plugins/data/collectionContributionV1';
 import { PluginCollectionRowIdV1Schema } from '@happier-dev/protocol/plugins/data/collectionUiQueryWireV1';
@@ -82,7 +82,7 @@ import { readAccountEncryptionCurrentnessForRead, waitForObservation } from '@/a
 import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
-import { openResourceDataKey, readOwnAccountXWingPublicKey, ResourceDataKeyUnavailableError, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
+import { openResourceDataKey, readOwnAccountXWingPublicKey, ResourceDataKeyUnavailableError, sealOwnResourceDataKey, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { openItemShareRecordForPress } from '@/api/client/readShareRecord';
 import {
@@ -210,6 +210,7 @@ type AdmittedCollection = {
         material: AccountScopedContentCryptoMaterial | null;
         rows: Map<string, Readonly<{
             row: PluginCollectionRow<PluginAccountCollectionValue<PluginAccountCollectionDefinition>>;
+            encryptedDataKey?: string | null;
         }>>;
     }>;
 };
@@ -809,13 +810,15 @@ function parseStoredCollectionValue<TValue extends PluginAccountCollectionValue<
 }
 
 async function openCollectionResourceDataKeyForWrite(
+    collection: BoundCollection,
     envelope: string | null,
     credentials: StoredCredentials,
     refreshOwnCopy: () => Promise<Uint8Array | null>,
 ): Promise<Uint8Array> {
     try {
         const opened = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: envelope, purpose: 'collection' });
-        if (opened.mode === 'e2ee') return opened.dataKey;
+        if (opened.mode === 'e2ee' && admitsPluginCollectionRowResourceKeyV1(collection.contract, true, opened.authoredBy)) return opened.dataKey;
+        opened.dataKey?.fill(0);
         throw collectionDecodeFailureError('content-mode-mismatch');
     } catch (error) {
         if (!(error instanceof ResourceDataKeyUnavailableError)) throw error;
@@ -1659,6 +1662,10 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     readPredecessorHistory: readStoredCollectionHistory(encryption, credentials, operationSignal),
                     readWritePolicy: async () => encryption.writePolicy,
                     randomBytes,
+                    sealOwnDataKey: key => {
+                        if (!credentials.encryption) throw dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'Account content encryption is unavailable');
+                        return sealOwnResourceDataKey(credentials.encryption, 'collection', key);
+                    },
                     readOwnXWingPublicKey: () => readOwnAccountXWingPublicKey(credentials),
                     openKey: async (encryptedDataKey, history) => {
                         const opened = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: encryptedDataKey,
@@ -2256,7 +2263,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         for (const sourceRow of sourceRows) {
                             await assertBoundCurrent(lifecycle);
                             const resourceDataKey = sourceRow.content.t === 'encrypted' && sourceRow.content.k === 'collection'
-                                ? await openCollectionResourceDataKeyForWrite(sourceRow.encryptedDataKey ?? null, credentials,
+                                ? await openCollectionResourceDataKeyForWrite(source, sourceRow.encryptedDataKey ?? null, credentials,
                                     async () => (await requestContext.createSharingClient(source)).openOwnKeyForWrite(sourceRow.rowId))
                                 : undefined;
                             const logical = await mergeLogicalRow<PluginAccountCollectionValue<PluginAccountCollectionDefinition>>({
@@ -3015,7 +3022,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                             : row?.content.t === 'encrypted' && row.content.k === 'collection'
                                 ? row.encryptedDataKey ?? null : undefined;
                         if (resourceEnvelope !== undefined) {
-                            resourceDataKeys.set(rowId, await openCollectionResourceDataKeyForWrite(resourceEnvelope, credentials,
+                            resourceDataKeys.set(rowId, await openCollectionResourceDataKeyForWrite(collection, resourceEnvelope, credentials,
                                 async () => (await sharingClient(operationSignal, 'key-preparation')).openOwnKeyForWrite(rowId)));
                         }
                         // Only a live exact revision can be reused. The server
@@ -3195,7 +3202,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         try { assertPluginCollectionContentEnvelopeForModeV1(row.content, mode); }
                         catch { throw collectionDecodeFailureError('content-mode-mismatch'); }
                     }
-                    if (retained?.row.revision === row.revision) {
+                    if (retained?.row.revision === row.revision && retained.encryptedDataKey === row.encryptedDataKey) {
                         return Object.freeze({ ...retained.row, value: structuredClone(retained.row.value) }) as PluginCollectionRow<PluginAccountCollectionValue<TDefinition>>;
                     }
                     const opened = row.content.t === 'encrypted' && row.content.k === 'collection'
@@ -3203,6 +3210,10 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                             purpose: 'collection', history }) : null;
                     let decoded: PluginCollectionRow<PluginAccountCollectionValue<TDefinition>>;
                     try {
+                        if (opened?.mode === 'e2ee' && !admitsPluginCollectionRowResourceKeyV1(collection.contract, true, opened.authoredBy)) {
+                            opened.dataKey.fill(0);
+                            throw collectionDecodeFailureError('content-mode-mismatch');
+                        }
                         decoded = await mergeLogicalRow<PluginAccountCollectionValue<TDefinition>>({ collection, row, encryptionMode: mode, material, reader,
                             ...collectionRowKey(opened?.dataKey, credentials) });
                     } catch (error) {
@@ -3214,6 +3225,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     // The server-issued revision identifies the retained logical row.
                     // Clone values on store and return to isolate callers from retention.
                     rows?.set(row.rowId, {
+                        encryptedDataKey: row.encryptedDataKey,
                         row: { ...decoded, value: structuredClone(decoded.value) },
                     });
                     return decoded;

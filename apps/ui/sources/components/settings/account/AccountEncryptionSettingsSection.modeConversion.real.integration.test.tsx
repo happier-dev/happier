@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto';
 import { AccountEncryptionMigrateBlockersResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
+import { CHANNEL_DELIVERIES_COLLECTION_ID, CONVERSATION_CORE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/channelManagementActionIdsV1';
 import { readAccountEncryptionOffAtMsV1 } from '@happier-dev/protocol/account/encryptionOffStatementV1';
 import React from 'react';
 import { act } from 'react-test-renderer';
@@ -90,6 +91,7 @@ import { portableQueryChunks } from '../../../../../server/sources/storage/porta
 import { captureSqlTelemetry } from '../../../../../server/sources/utils/sqlTelemetry';
 import { mutatePluginAccountStorage } from '../../../../../server/sources/app/kv/pluginAccountStorage';
 import { admitAutomationRunTx } from '../../../../../server/sources/app/automations/automationRunAdmissionService';
+import { createHostedChannelsDeliveryCollection } from '../../../../../server/sources/app/automations/hostedChannelsDeliveryStorage';
 import { createAutomationWorkflowRecipeFixture } from '../../../../../server/sources/testkit/automationWorkflowRecipe';
 import { materializeWorkflowAcceptedSnapshotFixture } from '../../../../../server/sources/testkit/workflowAcceptedSnapshot';
 import { encodeAutomationRunCause } from '../../../../../server/sources/app/automations/automationRunCauseCodec';
@@ -290,7 +292,7 @@ async function withCurrentAccount(run: (fixture: Readonly<{
     credentials: AuthCredentials;
     request: ReturnType<typeof createServerFetchAtEndpoint>;
 }>, recoveryBackup?: string) => Promise<void>,
-    signIn: 'recovery' | 'unenrolled-recovery' | 'rotated' | 'rotated-linked-device' | 'data-key' | 'linked-device' | 'plain-created' = 'recovery',
+    signIn: 'recovery' | 'reopened-recovery' | 'unenrolled-recovery' | 'rotated' | 'rotated-linked-device' | 'data-key' | 'linked-device' | 'plain-created' = 'recovery',
     beforeRotation?: (fixture: CurrentAccount) => Promise<void | { email: string; password: string }>,
     secret = nacl.randomBytes(32)) {
     browser.activate();
@@ -325,6 +327,11 @@ async function withCurrentAccount(run: (fixture: Readonly<{
         if (signIn !== 'plain-created' && signIn !== 'unenrolled-recovery') {
             expect(await enrollCreatedAccountPq({ endpointUrl: homeUrl, canonicalServerUrl: homeUrl,
                 serverId: account.serverId, serverIdentityId: homeId }, token)).toBe(true);
+        }
+        if (signIn === 'reopened-recovery') {
+            // This fixture suppresses socket updates. Restore to read the completed enrollment.
+            await account.dispose();
+            account = await restore(credentials);
         }
         if (signIn === 'data-key' || signIn === 'linked-device') {
             const scope = { serverId: account.serverId, accountId };
@@ -3057,6 +3064,66 @@ it.each(['rotated', 'rotated-linked-device'] as const)(
         } finally { prompt.mockRestore(); }
     },
 );
+
+it.each(['rotated', 'reopened-recovery'] as const)('reads a hosted delivery alongside an ordinary row when Settings turns encryption off and on (%s)', async signIn => {
+    await withCurrentAccount(async (fixture, backup) => {
+        const recovery = backup ? parseRecoveryKey(backup) : undefined;
+        if (signIn === 'rotated' && (!recovery || !recovery.ok || !recovery.locator)) throw new Error('Expected the rotated Recovery Key');
+        const enterRecovery = recovery?.ok ? { enterRecovery: recovery.bytes, recoveryLocator: recovery.locator } : undefined;
+        const { preparePluginCollectionWritableContractsTx } = await import('../../../../../server/sources/app/plugins/data/collections/contracts');
+        const pluginId = CONVERSATION_CORE_PLUGIN_ID_V1;
+        const contribution = {
+            id: CHANNEL_DELIVERIES_COLLECTION_ID, schemaVersion: 1, rowIdField: 'id', identityFields: [],
+            schema: {
+                type: 'object', properties: { id: { type: 'string' }, note: { type: 'string' } },
+                required: ['id', 'note'], additionalProperties: false,
+            },
+            serverReadable: ['id'], indexes: [{ id: 'by-id', fields: [{ field: 'id', direction: 'asc' }] }],
+            uiQueries: [], relations: [], migrations: [],
+        } satisfies PluginAccountCollectionContributionV1;
+        const { accountId } = fixture.scope;
+        await inTx(async tx => {
+            const refs = await materializePluginCollectionContractsFromManifestTx({ tx, manifest: {
+                schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Hosted deliveries fixture',
+                engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 }, contributes: { accountCollections: [contribution] },
+            } });
+            const { contracts } = await preparePluginCollectionWritableContractsTx({ tx, accountId, pluginId, contracts: refs });
+            await tx.accountPluginIntent.create({ data: {
+                accountId, pluginId, desiredVersion: null, enabled: true,
+                offlineUiHosting: 'disabled', writableCollections: contracts.map(ref => ({ ...ref })),
+            } });
+        });
+        const contract = normalizePluginAccountCollectionContractV1({ pluginId, contribution });
+        const collection = createActivePluginCollectionClient({ contract });
+        const hosted = { id: 'hosted', note: 'Rendered by the Home' };
+        const ordinary = { id: 'ordinary', note: 'Written by the App' };
+        const delivery = createHostedChannelsDeliveryCollection({ accountId, collectionId: contract.collectionId,
+            useCurrentScope: operation => inTx(tx => operation(tx, {
+                connectionId: 'hosted-connection', connectionRevision: 1, rowId: hosted.id, resourceDataKey: nacl.randomBytes(32),
+            })),
+        });
+        // The Home adapter validates against the reduced fixture contract installed above.
+        await delivery.put(hosted as Parameters<typeof delivery.put>[0], { expectedRevision: 'absent' });
+        await expect(collection.mutate([{ kind: 'put', expectedRevision: 'absent', value: ordinary }])).resolves.toMatchObject({ status: 'updated' });
+        const expectBothRows = async () => {
+            const page = await collection.query({ indexId: 'by-id', order: 'asc' });
+            expect(page, JSON.stringify({ page, routes: homeRequests.slice(-8) })).toMatchObject({
+                status: 'ready', rows: [{ value: hosted }, { value: ordinary }],
+            });
+        };
+        try {
+            await expectBothRows();
+            await withEncryptionSettings(fixture, async (toggle, alert) => {
+                await toggle(false, enterRecovery);
+                expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200]);
+                await expectBothRows();
+                await toggle(true, enterRecovery);
+                expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200, 200]);
+                await expectBothRows();
+            });
+        } finally { enterRecovery?.enterRecovery.fill(0); }
+    }, signIn);
+});
 
 it('leaves encryption off when the prepared recovery binding cannot be verified', async () => {
     await withCurrentAccount(async fixture => {

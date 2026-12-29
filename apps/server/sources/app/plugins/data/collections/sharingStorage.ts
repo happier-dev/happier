@@ -392,7 +392,8 @@ export async function readCollectionRecipientKeysInTx(tx: Tx, input: Readonly<{
     const currentRecipient = envelopes.some(envelope => envelope.encryptedDataKey[0] === ENCRYPTED_DATA_KEY_OTHER_TAG)
         ? (await readCurrentAccountResourceRecipientsInTx(tx, [input.actorAccountId])).get(input.actorAccountId) : undefined;
     return new Map(envelopes.flatMap(envelope => {
-        const key = projectResourceRecipientEnvelope(account, envelope, readiness, currentRecipient);
+        const key = projectResourceRecipientEnvelope(account, envelope, readiness, currentRecipient,
+            input.actorAccountId === input.ownerAccountId ? 'owner' : undefined);
         return key ? [[envelope.row.rowId, privacyKit.encodeBase64(key)] as const] : [];
     }));
 }

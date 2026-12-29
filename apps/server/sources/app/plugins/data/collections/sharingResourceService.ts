@@ -87,7 +87,8 @@ export async function readSharedCollectionResourceInTx(tx: Tx, input: Collection
             }) : caller?.account;
             const currentRecipient = caller === undefined && envelope?.encryptedDataKey[0] === ENCRYPTED_DATA_KEY_OTHER_TAG
                 ? (await readCurrentAccountResourceRecipientsInTx(tx, [input.actorAccountId])).get(input.actorAccountId) : caller?.currentRecipient;
-            const key = account && envelope && projectResourceRecipientEnvelope(account, envelope, undefined, currentRecipient);
+            const key = account && envelope && projectResourceRecipientEnvelope(account, envelope, undefined, currentRecipient,
+                access.level === 'owner' ? 'owner' : undefined);
             if (!key) throw new CollectionSharingError('collection_content_unavailable');
             encryptedDataKey = privacyKit.encodeBase64(key);
         }

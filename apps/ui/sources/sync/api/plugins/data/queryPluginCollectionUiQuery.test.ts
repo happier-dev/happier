@@ -1,4 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { x25519 } from '@noble/curves/ed25519';
+import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { encodeBase64 } from '@/encryption/base64';
+import { getRandomBytes } from '@/platform/cryptoRandom';
 import type {
     NormalizedPluginCollectionUiQueryDescriptorV1,
     PluginCollectionUiQueryRequestV1,
@@ -8,8 +13,15 @@ import {
     ACCOUNT_STORED_CONTENT_PLUGIN_DATA_PROTOCOL_VERSION} from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import {
     normalizePluginAccountCollectionContractV1,
+    sealPluginCollectionPrivatePayloadV1,
 } from '@happier-dev/protocol/plugins/data/collectionsV1';
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit';
+import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit';
+
+const secret = new Uint8Array(32).fill(7);
+const encryptedAccount = {
+    credentials: { token: 'account-token', secret: Buffer.from(secret).toString('base64url') },
+    currentness: createLegacyAccountEncryptionCurrentnessFixture({ secret }),
+};
 
 const privateProjectionContract = normalizePluginAccountCollectionContractV1({
     pluginId: 'example.tasks',
@@ -101,6 +113,7 @@ async function loadClient(params?: Readonly<{
     retireOnRequest?: boolean;
     serverProtocolVersion?: number | null;
     addressed?: boolean;
+    encryptedAccount?: typeof encryptedAccount;
 }>) {
     vi.resetModules();
     let current = true;
@@ -109,7 +122,7 @@ async function loadClient(params?: Readonly<{
     const transport = vi.fn<(path: string, init: RequestInit) => Promise<Response>>(async (path) => {
         if (params?.retireOnRequest) current = false;
         if (path === '/v1/account/encryption/currentness') {
-            return new Response(JSON.stringify(createPlainAccountEncryptionCurrentnessFixture({
+            return new Response(JSON.stringify(params?.encryptedAccount?.currentness ?? createPlainAccountEncryptionCurrentnessFixture({
                 version: 7,
                 updatedAt: 11,
             })), {
@@ -154,7 +167,8 @@ async function loadClient(params?: Readonly<{
     vi.doMock('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope', () => ({
         captureServerRequestAuthorityForServerAccountScope: async ({ scope }: { scope: typeof focusedScope }) => ({
             scope,
-            context: { token: 'account-token', targetServerUrl: scope.serverId === 'server-b' ? 'https://addressed.example' : 'https://server.example' },
+            context: { token: 'account-token', targetServerUrl: scope.serverId === 'server-b' ? 'https://addressed.example' : 'https://server.example',
+                credentials: params?.encryptedAccount?.credentials },
             request: transport,
             release: releaseAuthority,
         }),
@@ -293,6 +307,32 @@ describe('queryActivePluginCollectionUiQuery', () => {
             '/v1/account/encryption/currentness',
             '/v1/plugins/data/ui-query',
         ]);
+    });
+
+    it('refuses a private UI query row whose key lacks Account authorship', async () => {
+        const client = await loadClient({ encryptedAccount });
+        const { pluginId, collectionId, schemaVersion, contractDigest } = privateProjectionContract;
+        const rowId = 'task-1';
+        const resourceDataKey = getRandomBytes(32);
+        const encryptedDataKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+            suite: 'legacy', purpose: 'collection', dataKey: resourceDataKey, randomBytes: getRandomBytes,
+            recipientPublicKey: x25519.getPublicKey(resolveAccountContentSecretKey({ type: 'legacy', secret })),
+        }), 'base64');
+        const c = sealPluginCollectionPrivatePayloadV1({
+            payload: { title: 'Private title' }, resourceDataKey, randomBytes: getRandomBytes,
+            sealedFor: { pluginId, collectionId, rowId, ownerAccountId: 'account-a' },
+        });
+        client.transport.mockImplementationOnce(async () => Response.json(encryptedAccount.currentness))
+            .mockImplementationOnce(async () => Response.json({
+                rows: [{ context: response.rows[0]!.context, fields: { status: 'open' },
+                    logicalRow: { content: { t: 'encrypted', k: 'collection', c }, projection: { status: 'open' }, encryptedDataKey } }],
+                changeCursor: 42,
+            }));
+        await expect(client.queryActivePluginCollectionUiQuery({
+            descriptor: privateProjectionContract.uiQueries[0]!,
+            contract: privateProjectionContract,
+            request: { ...request, readerContext: { pluginId, collectionId, schemaVersion, contractDigest } },
+        })).resolves.toEqual({ status: 'unavailable', reason: 'account-content-mismatch' });
     });
 
     it('returns the canonical invalid-query outcome from a 400 response', async () => {

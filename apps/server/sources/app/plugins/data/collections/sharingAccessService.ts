@@ -128,8 +128,8 @@ async function writeGrant(tx: Tx, input: PluginCollectionSharingSetGrantRequestV
     else await tx.pluginCollectionGrant.upsert({ where: { rowDbId_teamGroupId: { rowDbId, teamGroupId: principal.groupId } },
         create: { rowDbId, principalKind: 'group', teamGroupId: principal.groupId, ...data }, update: data });
 }
-function validEnvelopes(envelopes: readonly ResourceRecipientKeyEnvelopeInputV1[]) {
-    if (!validateResourceRecipientKeyEnvelopes(envelopes)) throw new CollectionSharingError('collection_invalid_recipient_envelope');
+function validEnvelopes(envelopes: readonly ResourceRecipientKeyEnvelopeInputV1[], ownerAccountId?: string) {
+    if (!validateResourceRecipientKeyEnvelopes(envelopes, ownerAccountId)) throw new CollectionSharingError('collection_invalid_recipient_envelope');
 }
 
 /** First E2EE share commits canonical body CAS, owner/recipient wraps and grant together. */
@@ -148,17 +148,20 @@ export function setCollectionGrant(actorAccountId: string, input: PluginCollecti
         const resource = context.content.t === 'encrypted' && context.content.k === 'collection';
         if (access.encryptionMode === 'plain' && (promotion || input.recipientKeyEnvelopes?.length)) throw new CollectionSharingError('collection_content_mode_mismatch');
         if (access.encryptionMode === 'e2ee' && !resource && !promotion) throw new CollectionSharingError('collection_promotion_required');
+        const wraps = promotion?.recipientKeyEnvelopes ?? input.recipientKeyEnvelopes ?? [];
+        const ownerSelfRefreshAccountId = !promotion && access.level === 'owner' ? input.ownerAccountId : undefined;
+        validEnvelopes(wraps, ownerSelfRefreshAccountId);
         const previousAudience = await resolveCollectionAudienceInTx(tx, row.id);
         if (promotion) {
             if (resource || promotion.content.t !== 'encrypted' || promotion.content.k !== 'collection'
                 || promotion.ownerKeyEnvelope.recipientAccountId !== input.ownerAccountId) throw new CollectionSharingError('collection_invalid_recipient_envelope');
             if (promotion.expectedRevision !== input.expectedRevision) throw new CollectionSharingError('collection_revision_conflict');
-            validEnvelopes([promotion.ownerKeyEnvelope, ...promotion.recipientKeyEnvelopes]);
+            validEnvelopes([promotion.ownerKeyEnvelope], input.ownerAccountId);
             const owner = await tx.account.findUnique({ where: { id: input.ownerAccountId }, select: RECIPIENT_READINESS_SELECT });
             const currentRecipient = (await readCurrentAccountResourceRecipientsInTx(tx, [input.ownerAccountId])).get(input.ownerAccountId);
             if (!owner || !currentRecipient
                 || !projectCurrentResourceRecipientEnvelope(owner, { ...promotion.ownerKeyEnvelope,
-                    encryptedDataKey: privacyKit.decodeBase64(promotion.ownerKeyEnvelope.encryptedDataKey) }, undefined, currentRecipient)) {
+                    encryptedDataKey: privacyKit.decodeBase64(promotion.ownerKeyEnvelope.encryptedDataKey) }, undefined, currentRecipient, false, true)) {
                 throw new CollectionSharingError('collection_invalid_recipient_envelope');
             }
             const projection = Object.fromEntries(row.projections.map(field => [field.fieldId, JSON.parse(field.typedEncodedValue) as unknown]));
@@ -171,12 +174,10 @@ export function setCollectionGrant(actorAccountId: string, input: PluginCollecti
             if (result.status !== 'updated') throw new CollectionSharingError('collection_revision_conflict');
             await collectionRecipientEnvelopeStorageAdapter.writeRecipientEnvelopeInTx(tx, row.id, promotion.ownerKeyEnvelope);
         }
-        const wraps = promotion?.recipientKeyEnvelopes ?? input.recipientKeyEnvelopes ?? [];
-        validEnvelopes(wraps);
         const changed = previous?.accessLevel !== input.accessLevel;
         if (changed) await writeGrant(tx, input, row.id, actorAccountId);
         if (wraps.length) await applyResourceRecipientKeyEnvelopesInTx(tx, { ...collectionRecipientEnvelopeStorageAdapter,
-            publishRecipientsChangedInTx: async () => {} }, { resourceId: row.id, recipientKeyEnvelopes: wraps });
+            publishRecipientsChangedInTx: async () => {} }, { resourceId: row.id, recipientKeyEnvelopes: wraps, actorAccountId: ownerSelfRefreshAccountId, ownerSelfRefreshAccountId });
         if (changed || promotion || wraps.length) await publishCollectionSharingChangedInTx(tx, row.id, previousAudience);
         return { changed: changed || Boolean(promotion) || wraps.length > 0 };
     });
@@ -207,11 +208,12 @@ export function commitCollectionRecipientKeys(actorAccountId: string, input: Plu
         const ownerEnvelope = await tx.pluginCollectionKeyEnvelope.findUnique({ where: { rowDbId_recipientAccountId: {
             rowDbId: context.row.id, recipientAccountId: input.ownerAccountId } } });
         if (!ownerEnvelope) throw new CollectionSharingError('collection_content_unavailable');
-        const error = validateResourceRecipientEnvelopeCommit({ ownerDataEncryptionKey: ownerEnvelope.encryptedDataKey,
+        const ownerSelfRefreshAccountId = context.access.level === 'owner' ? input.ownerAccountId : undefined;
+        const error = validateResourceRecipientEnvelopeCommit({ ownerDataEncryptionKey: ownerEnvelope.encryptedDataKey, ownerSelfRefreshAccountId,
             expectedDataEncryptionKey: input.expectedDataEncryptionKey, recipientKeyEnvelopes: input.recipientKeyEnvelopes });
         if (error) throw new CollectionSharingError(error === 'data_key_changed' ? 'collection_revision_conflict' : 'collection_invalid_recipient_envelope');
         return applyResourceRecipientKeyEnvelopesInTx(tx, collectionRecipientEnvelopeStorageAdapter,
-            { resourceId: context.row.id, recipientKeyEnvelopes: input.recipientKeyEnvelopes, actorAccountId,
+            { resourceId: context.row.id, recipientKeyEnvelopes: input.recipientKeyEnvelopes, actorAccountId, ownerSelfRefreshAccountId,
                 async readRecipientCensusInTx(accountIds) {
                     const captured = await captureCollectionRecipientCensusesInTx(tx, actorAccountId,
                         new Map([[context.row.id, { access: context.access, accountIds: [actorAccountId, ...accountIds] }]]));

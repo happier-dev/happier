@@ -343,6 +343,7 @@ export function createActivePluginCollectionCandidatePreparation(input: Readonly
                 const resourceKeys = await openCollectionResourceKeys(
                     sourceRows.map(row => row.encryptedDataKey),
                     operation,
+                    { collection: input.candidate.sourceContract, owned: true },
                     { currentDataKeyOnly: true },
                 );
                 const afterPageKeys = currentness(operation);

@@ -597,8 +597,12 @@ function admittedOtherRecipient(account: ResourceRecipientReadAccount, current: 
 export function projectResourceRecipientEnvelope(account: ResourceRecipientReadAccount, envelope: ResourceStoredRecipientEnvelope,
     readiness?: AccountRecipientEnvelopeReadiness,
     currentRecipient?: CurrentAccountResourceRecipient,
-    suite?: 'other'): Uint8Array<ArrayBuffer> | null {
+    suite?: 'other' | 'owner'): Uint8Array<ArrayBuffer> | null {
     const tag = readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey);
+    if (suite === 'owner' && account.encryptionMode === 'e2ee' && tag === ENCRYPTED_DATA_KEY_SELF_TAG) {
+        // Only the owner can open this copy. They may still need a predecessor root.
+        return new Uint8Array(envelope.encryptedDataKey);
+    }
     if (tag === ENCRYPTED_DATA_KEY_OTHER_TAG && currentRecipient?.signedXWingRecipient.binding.v === 2
         && admittedOtherRecipient(account, currentRecipient)) {
         // The adapter selected the admitted Account's copy. Authenticated recovery history
@@ -612,9 +616,11 @@ export function projectResourceRecipientEnvelope(account: ResourceRecipientReadA
 export function projectCurrentResourceRecipientEnvelope(account: ResourceRecipientReadAccount, envelope: ResourceStoredRecipientEnvelope,
     readiness?: AccountRecipientEnvelopeReadiness,
     currentRecipient?: CurrentAccountResourceRecipient,
-    allowLegacy = false): Uint8Array<ArrayBuffer> | null {
+    allowLegacy = false,
+    allowOwnerSelf = false): Uint8Array<ArrayBuffer> | null {
     const tag = readEncryptedDataKeyEnvelopeV1Tag(envelope.encryptedDataKey);
-    const recipient = tag === ENCRYPTED_DATA_KEY_OTHER_TAG ? admittedOtherRecipient(account, currentRecipient) : undefined;
+    const recipient = tag === ENCRYPTED_DATA_KEY_OTHER_TAG || (allowOwnerSelf && tag === ENCRYPTED_DATA_KEY_SELF_TAG)
+        ? admittedOtherRecipient(account, currentRecipient) : undefined;
     const classical = allowLegacy && tag === ENCRYPTED_DATA_KEY_LEGACY_TAG
         ? readiness ?? deriveAccountRecipientEnvelopeReadinessFromRow(account) : undefined;
     const fingerprint = recipient?.bindingFingerprint

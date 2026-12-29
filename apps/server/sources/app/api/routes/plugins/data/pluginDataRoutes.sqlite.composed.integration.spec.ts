@@ -15,9 +15,10 @@ import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1, PluginCollectionSharingListRes
 import { PluginCollectionMutationResultV1Schema, PluginCollectionRowV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { PluginCollectionPresenceResultV1Schema } from '@happier-dev/protocol/plugins/data/collectionPresenceV1';
 import tweetnacl from "tweetnacl";
-import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { openEncryptedDataKeyEnvelopeV1, sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, deriveDataKeySelfWrappingKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 
@@ -592,10 +593,17 @@ async function enrollCollectionAccount(accountId: string) {
     await db.account.update({ where: { id: accountId },
         data: createSignedAccountContentBinding(undefined, tweetnacl.sign.keyPair.fromSeed(recoverySecret)) });
     await enrollE2eeFixtureAccount(accountId, recoverySecret);
-    const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(recoverySecret)));
+    const contentRoot = deriveAccountContentRootV2(recoverySecret);
+    const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
     const kem = await loadXWingDraft11();
-    return { publicKey: recipient.publicKey,
-        open: (envelope: Uint8Array) => openEncryptedDataKeyEnvelopeV1({ envelope, purpose: "collection", recipient, kem }) };
+    const selfWrappingKey = deriveDataKeySelfWrappingKeyV1(contentRoot, 'collection');
+    return { publicKey: recipient.publicKey, contentRoot,
+        open: async (encoded: string) => {
+            const envelope = decodeBase64(encoded);
+            const self = envelope[0] === ENCRYPTED_DATA_KEY_SELF_TAG;
+            const dataKey = await openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'collection', recipient, kem, selfWrappingKey });
+            return dataKey ? { dataKey, ...(self ? { authoredBy: 'account' as const } : {}) } : null;
+        } };
 }
 
 async function createAccount(params: Readonly<{
@@ -1893,12 +1901,12 @@ describe("plugin collection UI query route", () => {
                 openShareRecord: async () => shareRecords.get(accountId)!,
                 parseStoredLogicalValue: (value: unknown) => valid(value) ? value : null, requireCurrent: () => {},
                 readHomeId: async () => await getOrCreateServerIdentityId(),
-                crypto: { accountMaterial: accountId === owner ? material : null,
+                crypto: { accountMaterial: accountId === owner ? { ...material, contentRoot: keysByAccount.get(owner)!.contentRoot } : null,
                     readWritePolicy: async () => writePolicy, randomBytes,
-                    openKey: async (envelope: string) => {
-                        const dataKey = keysByAccount.get(accountId)!.open(decodeBase64(envelope));
-                        return dataKey ? { dataKey } : null;
-                    },
+                    sealOwnDataKey: (dataKey: Uint8Array) => encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
+                        purpose: 'collection', dataKey, contentRoot: keysByAccount.get(accountId)!.contentRoot, randomBytes,
+                    })),
+                    openKey: (envelope: string) => keysByAccount.get(accountId)!.open(envelope),
                     readOwnXWingPublicKey: async () => keysByAccount.get(accountId)!.publicKey },
                 request: async (path: string, body: unknown) => {
                     const response = await app.inject({ method: "POST", url: path,
@@ -1988,12 +1996,12 @@ describe("plugin collection UI query route", () => {
                 openShareRecord: async () => shareRecords.get(accountId)!,
                 parseStoredLogicalValue: (value: unknown) => valid(value) ? value : null, requireCurrent: () => {},
                 readHomeId: async () => await getOrCreateServerIdentityId(),
-                crypto: { accountMaterial: accountId === owner ? material : null,
+                crypto: { accountMaterial: accountId === owner ? { ...material, contentRoot: keysByAccount.get(owner)!.contentRoot } : null,
                     readWritePolicy: async () => admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }), randomBytes,
-                    openKey: async (envelope: string) => {
-                        const dataKey = keysByAccount.get(accountId)!.open(decodeBase64(envelope));
-                        return dataKey ? { dataKey } : null;
-                    },
+                    sealOwnDataKey: dataKey => encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
+                        purpose: 'collection', dataKey, contentRoot: keysByAccount.get(accountId)!.contentRoot, randomBytes,
+                    })),
+                    openKey: envelope => keysByAccount.get(accountId)!.open(envelope),
                     readOwnXWingPublicKey: async () => keysByAccount.get(accountId)!.publicKey },
                 request: async (path: string, body: unknown) => {
                     const response = await app.inject({ method: "POST", url: path,

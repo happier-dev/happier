@@ -3,7 +3,7 @@ import tweetnacl from 'tweetnacl';
 import { createAccountScopedCryptoMaterialSnapshotV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
     normalizePluginAccountCollectionContractV1, type PluginCollectionRowV1 } from '@happier-dev/protocol';
 import { encodePluginCollectionLogicalValueV1, decodePluginCollectionLogicalRowV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { sealEncryptedDataKeyEnvelopeV1, sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability/actions';
 import type { PluginAccountCollectionDefinition } from '@happier-dev/plugin-sdk/collections';
@@ -18,6 +18,7 @@ const definition = { id: 'records', schemaVersion: 1, rowIdField: 'id', schema: 
 } satisfies PluginAccountCollectionDefinition;
 const contract = normalizePluginAccountCollectionContractV1({ pluginId: 'example.sharing', contribution: { ...definition, migrations: [] } });
 const machineKey = new Uint8Array(32).fill(7);
+const contentRoot = new Uint8Array(32).fill(13);
 const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
 const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`,
     encryption: { type: 'dataKey', machineKey, publicKey } } satisfies StoredCredentials;
@@ -27,15 +28,14 @@ const randomBytes = (length: number) => new Uint8Array(length).fill(3);
 const rowKey = new Uint8Array(32).fill(19);
 const initialValue = { id: 'record-1', status: 'open', note: 'shared private note' };
 
-function createPromotedBoundary(activeContract = contract, retireDuringKeyOpen = false, additionalRowIds: readonly string[] = []) {
+function createPromotedBoundary(activeContract = contract, retireDuringKeyOpen = false, additionalRowIds: readonly string[] = [], usePredecessorEnvelope = false) {
     const encoded = encodePluginCollectionLogicalValueV1({ writePolicy: null, contract, isValidLogicalValue: () => true,
         value: initialValue, encryptionMode: 'e2ee', material, resourceDataKey: rowKey, ownerAccountId: 'owner', randomBytes });
     if (encoded.status !== 'encoded') throw new Error('Invalid fixture');
     let row: PluginCollectionRowV1 = { rowId: encoded.rowId, revision: 1, content: encoded.content,
-        projection: encoded.projection, encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({
-            purpose: 'collection',
-            suite: 'legacy',
-            dataKey: rowKey, recipientPublicKey: publicKey, randomBytes })).toString('base64') };
+        projection: encoded.projection, encryptedDataKey: Buffer.from(usePredecessorEnvelope
+            ? sealEncryptedDataKeyEnvelopeV1({ purpose: 'collection', suite: 'legacy', dataKey: rowKey, recipientPublicKey: publicKey, randomBytes })
+            : sealOwnResourceDataKeyEnvelopeV1({ purpose: 'collection', dataKey: rowKey, contentRoot, randomBytes })).toString('base64') };
     const paths: string[] = [];
     const writes: Array<Readonly<{ expectedRevision: number | 'absent'; content: PluginCollectionRowV1['content'] }>> = [];
     const stages: Array<Readonly<{ content: PluginCollectionRowV1['content']; projection: PluginCollectionRowV1['projection'] }>> = [];
@@ -44,7 +44,8 @@ function createPromotedBoundary(activeContract = contract, retireDuringKeyOpen =
     // Credential custody is a system boundary: switch Accounts while the
     // resource opener acquires its recipient secret, after HTTP admission.
     const hostCredentials = { ...credentials, encryption: { type: 'dataKey', publicKey,
-        get machineKey() { if (retireDuringKeyOpen && rowResponseReturned) current = false; return machineKey; },
+        machineKey,
+        get contentRoot() { if (retireDuringKeyOpen && rowResponseReturned) current = false; return contentRoot; },
     } } satisfies StoredCredentials;
     const host = createAccountPluginDataStorageHost({ contracts: [activeContract], readCredentials: async () => hostCredentials,
         isCurrentAccount: () => current, resolveAccountScopeKey: () => 'sharing-owner', resolveBaseUrl: () => 'https://sharing.test', randomBytes,
@@ -158,6 +159,11 @@ describe('Collection resource keys through the CLI Account Data host', () => {
         await collection.sharing.revokeGrant(row.rowId, { principal });
         await expect(collection.sharing.get({ ownerAccountId: 'owner', rowId: row.rowId })).rejects.toMatchObject({ code: 'collection_access_forbidden' });
         expect(claims).toBe(1);
+    });
+
+    it('treats an owned promoted row with a predecessor public-recipient key copy as damaged', async () => {
+        const { collection } = createPromotedBoundary(contract, false, [], true);
+        await expect(collection.get(initialValue.id)).rejects.toMatchObject({ code: 'plugin_collection_protocol_invalid' });
     });
 
     it('reads promoted rows through ordinary get/query', async () => {

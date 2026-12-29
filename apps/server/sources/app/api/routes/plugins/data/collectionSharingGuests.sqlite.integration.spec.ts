@@ -10,14 +10,15 @@ import {
 } from '@happier-dev/protocol';
 import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/plugins/data/collectionQueryWireV1';
 import { prepareVerifiedOtherResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { openEncryptedDataKeyEnvelopeV1, sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 as paths, PluginCollectionSharingListResponseV1Schema } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import { createAccountKvCipher, openAccountKvJsonRow } from '@happier-dev/protocol/crypto/accountKvCipher';
 import { buildItemSharesKvKeyV1, createItemShareStoreV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import * as accountMlDsa65 from '@happier-dev/protocol/crypto/accountMlDsa65';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createPluginCollectionSharingClientV1, repairOwedPluginCollectionRecipientsV1 } from '@happier-dev/protocol/plugins/data/collectionSharingClientV1';
 import { PluginAccountCollectionContributionV1Schema, normalizePluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
@@ -233,11 +234,17 @@ describe('Collection sharing Team guests through authenticated routes', () => {
                     },
                     crypto: { accountMaterial: { type: 'contentRoot', contentRoot: account.rotatedRoot },
                         readWritePolicy: async () => policy, randomBytes,
+                        sealOwnDataKey: dataKey => encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
+                            purpose: 'collection', dataKey, contentRoot: account.rotatedRoot, randomBytes,
+                        })),
                         readOwnXWingPublicKey: async () => account.currentRecipient.publicKey, openKey: async encryptedDataKey => {
                             const envelope = decodeBase64(encryptedDataKey);
                             expect(openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: account.retiredContent.secretKey })).toBeNull();
-                            const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'collection', recipient: account.currentRecipient, kem });
-                            return dataKey ? { dataKey } : null;
+                            const self = envelope[0] === ENCRYPTED_DATA_KEY_SELF_TAG;
+                            const dataKey = self
+                                ? openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'collection', contentRoot: account.rotatedRoot })
+                                : openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'collection', recipient: account.currentRecipient, kem });
+                            return dataKey ? { dataKey, ...(self ? { authoredBy: 'account' as const } : {}) } : null;
                         } },
                 });
             };
@@ -387,12 +394,17 @@ describe('Collection sharing Team guests through authenticated routes', () => {
                     crypto: {
                         accountMaterial: { type: 'contentRoot', contentRoot: rotatedRoot },
                         readWritePolicy: async () => policy, randomBytes,
+                        sealOwnDataKey: dataKey => encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
+                            purpose: 'collection', dataKey, contentRoot: rotatedRoot, randomBytes,
+                        })),
                         readOwnXWingPublicKey: async () => currentRecipient.publicKey,
                         openKey: async encryptedDataKey => {
-                            const dataKey = openEncryptedDataKeyEnvelopeV1({
-                                envelope: decodeBase64(encryptedDataKey), purpose: 'collection', recipient: currentRecipient, kem,
-                            });
-                            return dataKey ? { dataKey } : null;
+                            const envelope = decodeBase64(encryptedDataKey);
+                            const self = envelope[0] === ENCRYPTED_DATA_KEY_SELF_TAG;
+                            const dataKey = self
+                                ? openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'collection', contentRoot: rotatedRoot })
+                                : openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'collection', recipient: currentRecipient, kem });
+                            return dataKey ? { dataKey, ...(self ? { authoredBy: 'account' as const } : {}) } : null;
                         },
                     },
                 });
@@ -569,11 +581,12 @@ describe('Collection sharing Team guests through authenticated routes', () => {
             expect(outside.statusCode).toBe(404);
             expect(outside.json()).toEqual({ error: 'collection_unavailable' });
             const edit = await post(headers, paths.put, { ...target, writerContext: ref, projection, content, expectedRevision: 2 });
-            expect(edit.json()).toEqual({ error: 'collection_content_unavailable' });
+            expect(edit.statusCode).toBe(200);
+            expect(edit.json()).toMatchObject({ access: 'edit', row: { revision: 3, projection } });
             const opened = await post(headers, paths.get, get);
             expect.soft(opened.statusCode).toBe(200);
             if (opened.statusCode === 200) {
-                expect(opened.json()).toMatchObject({ access: 'edit', row: { revision: 2, projection } });
+                expect(opened.json()).toMatchObject({ access: 'edit', row: { revision: 3, projection } });
                 expect(opened.json().encryptedDataKey === outgoingEnvelope).toBe(true);
             }
             const listed = await post(headers, paths.sharedWithMe, {

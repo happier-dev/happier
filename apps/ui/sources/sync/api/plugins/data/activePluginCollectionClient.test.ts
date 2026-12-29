@@ -17,7 +17,7 @@ import { admitAccountWritePolicy,
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
@@ -1147,18 +1147,15 @@ describe('active Account Collection direct client', () => {
             const retained = row('original', deriveAccountContentRootV2(originalSecret));
             const rows = [current, row('intermediate', intermediateRoot), retained];
             const shared = result === 'sharing-resource' ? await (async () => {
-                const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(intermediateRoot));
-                recipient.secretKey.fill(0);
                 const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
                 const dataKey = randomBytes(32);
                 const row = encodePluginCollectionLogicalValueV1({ contract, isValidLogicalValue: (value): value is typeof value => true,
                     value: { id: retained.rowId, ...retained.projection, privateNote: retained.rowId }, encryptionMode: 'e2ee',
                     material: null, writePolicy: null, resourceDataKey: dataKey, ownerAccountId: accountId, randomBytes });
                 if (row.status !== 'encoded') throw new Error('Expected the sharing row writer to encode the fixture');
-                const { encryptedDataKey } = await sealAccountRecipientDataKey({ purpose: 'collection', dataKey, randomBytes,
-                    recipient: { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1({
-                        ...rotated.historyResponse.binding, xWingDraft11Pk: encodeBase64(recipient.publicKey, 'base64url'),
-                    }) } });
+                const encryptedDataKey = encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
+                    purpose: 'collection', dataKey, contentRoot: intermediateRoot, randomBytes,
+                }));
                 dataKey.fill(0);
                 return { ownerAccountId: accountId, pluginId: contract.pluginId, collectionId: contract.collectionId,
                     rowId: row.rowId, access: 'owner', encryptionMode: 'e2ee', encryptedDataKey,

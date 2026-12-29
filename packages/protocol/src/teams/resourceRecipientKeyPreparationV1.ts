@@ -146,6 +146,17 @@ export function prepareVerifiedOtherResourceRecipientEnvelopeV1(params: Readonly
   };
 }
 
+/** The owner copy uses local custody and the same public binding fingerprint as the recipient census. */
+export async function prepareOwnResourceRecipientEnvelopeV1(
+  recipient: VerifiedOtherResourceRecipientV1,
+  dataKey: Uint8Array,
+  sealOwnDataKey: (dataKey: Uint8Array) => string | Promise<string>,
+): Promise<ResourceRecipientKeyEnvelopeInputV1> {
+  return { recipientAccountId: recipient.recipientAccountId,
+    recipientContentPublicKeyFingerprint: recipient.bindingFingerprint,
+    encryptedDataKey: await sealOwnDataKey(dataKey) };
+}
+
 export type AdmittedAccountSealRecipient =
   | Readonly<{ kind: 'other'; recipient: VerifiedOtherResourceRecipientV1 }>
   | Readonly<{ kind: 'legacy'; recipientAccountId: string; contentPublicKey: Uint8Array; contentPublicKeyFingerprint: string }>
@@ -274,6 +285,7 @@ export async function sealResourceRecipientKeyEnvelopesV1(params: Readonly<{
   randomBytes: (length: number) => Uint8Array;
   replaceExisting?: boolean;
   homeId?: string;
+  sealOwnDataKey?: (dataKey: Uint8Array) => string | Promise<string>;
 }>): Promise<ResourceRecipientKeyEnvelopeInputV1[]> {
   const prepared: ResourceRecipientKeyEnvelopeInputV1[] = [];
   for (const row of params.recipients) {
@@ -288,9 +300,11 @@ export async function sealResourceRecipientKeyEnvelopesV1(params: Readonly<{
     if (!recipient || recipient.bindingFingerprint !== row.contentPublicKeyFingerprint) {
       throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
     }
-    prepared.push(await sealAccountRecipientDataKey({
-      dataKey: params.dataKey, purpose: params.purpose, randomBytes: params.randomBytes, recipient: { kind: 'other', recipient },
-    }));
+    prepared.push(params.sealOwnDataKey && row.recipientAccountId === params.actor.accountId
+      ? await prepareOwnResourceRecipientEnvelopeV1(recipient, params.dataKey, params.sealOwnDataKey)
+      : await sealAccountRecipientDataKey({
+        dataKey: params.dataKey, purpose: params.purpose, randomBytes: params.randomBytes, recipient: { kind: 'other', recipient },
+      }));
   }
   return prepared;
 }
@@ -319,12 +333,10 @@ export async function refreshOwnResourceKeyCopyV1(params: Readonly<{
   params.signal?.throwIfAborted();
   if (!await params.opensContent(params.dataKey)) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
   const recipient = params.ownRecipient.recipient;
-  const own = params.authoredBy === 'account' ? {
-    recipientAccountId: recipient.recipientAccountId,
-    recipientContentPublicKeyFingerprint: recipient.bindingFingerprint,
-    encryptedDataKey: await params.sealOwnDataKey(params.dataKey),
-  } : await sealAccountRecipientDataKey({ recipient: params.ownRecipient, purpose: params.purpose,
-    dataKey: params.dataKey, randomBytes: params.randomBytes });
+  const own = params.authoredBy === 'account'
+    ? await prepareOwnResourceRecipientEnvelopeV1(recipient, params.dataKey, params.sealOwnDataKey)
+    : await sealAccountRecipientDataKey({ recipient: params.ownRecipient, purpose: params.purpose,
+      dataKey: params.dataKey, randomBytes: params.randomBytes });
   params.signal?.throwIfAborted();
   const result = await params.commit({ expectedDataEncryptionKey: params.openedDataEncryptionKey, recipientKeyEnvelopes: [own] });
   // The Home leaves a copy out when the Account's key moved on after it was read.

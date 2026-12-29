@@ -246,6 +246,7 @@ async function executePrivatePluginCollectionUiQuery(
         const resourceKeys = await openCollectionResourceKeys(
             transport.rows.map(row => row.logicalRow?.encryptedDataKey),
             prepared.operation,
+            { collection: contract, owned: true },
         );
         const currentnessAfterKeys = getPreparedCollectionOperationCurrentness(prepared.operation);
         if (currentnessAfterKeys) return { status: 'unavailable', reason: currentnessAfterKeys };
