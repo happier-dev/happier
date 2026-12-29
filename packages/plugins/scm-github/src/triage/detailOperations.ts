@@ -603,6 +603,11 @@ export async function listGithubChangedFiles(
       : null,
   ]);
   if (captured !== null && !captured.ok) return unavailable(toTriageFailure(captured.failure));
+  // The reader's repository ID is an internal identity witness. Only comparison evidence crosses the Action boundary.
+  const capturedEvidence = captured?.ok ? {
+    baseOid: captured.value.baseOid, headOid: captured.value.headOid, totalFileCount: captured.value.totalFileCount,
+    title: captured.value.title, ...(captured.value.url === undefined ? {} : { url: captured.value.url }),
+  } : null;
   const locator = Object.freeze({ providerId: 'github' as const, repository: repository ?? '', number });
   if (captured?.ok && pinnedComparison !== null) {
     const pinned = pinnedComparison;
@@ -636,9 +641,9 @@ export async function listGithubChangedFiles(
   if (captured?.ok && request.comparison === 'head') {
     return Object.freeze({ kind: 'pullRequestHead', locator, headOid: captured.value.headOid });
   }
-  if (captured?.ok && previous !== undefined && (previous.baseOid !== captured.value.baseOid || previous.headOid !== captured.value.headOid || previous.totalFileCount !== captured.value.totalFileCount)) {
+  if (capturedEvidence && previous !== undefined && (previous.baseOid !== capturedEvidence.baseOid || previous.headOid !== capturedEvidence.headOid || previous.totalFileCount !== capturedEvidence.totalFileCount)) {
     return Object.freeze({ kind: 'changedFiles', rows: Object.freeze([]), omittedRowCount: 0, projectionTruncated: false,
-      comparison: Object.freeze({ ...captured.value, locator, beforeOid: previous.beforeOid, baseOid: previous.baseOid, headOid: previous.headOid, totalFileCount: previous.totalFileCount,
+      comparison: Object.freeze({ ...capturedEvidence, locator, beforeOid: previous.beforeOid, baseOid: previous.baseOid, headOid: previous.headOid, totalFileCount: previous.totalFileCount,
         enumeratedFileCount: previous.enumeratedFileCount, freshness: 'stale', inventory: 'incomplete', content: previous.contentIncomplete ? 'incomplete' : 'complete', reasons: Object.freeze(['source_changed']) }),
     });
   }
@@ -671,7 +676,7 @@ export async function listGithubChangedFiles(
     }
   }
   if (before !== null && !before.ok) return unavailable(toTriageFailure(before.failure));
-  const endpoints = captured?.ok && before?.ok ? { ...captured.value, beforeOid: before.value } : null;
+  const endpoints = capturedEvidence && before?.ok ? { ...capturedEvidence, beforeOid: before.value } : null;
 
   if (!page.ok) {
     if (endpoints) return Object.freeze({ kind: 'changedFiles', rows: Object.freeze([]), omittedRowCount: 0, projectionTruncated: false,
