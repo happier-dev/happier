@@ -5,7 +5,7 @@ describe('workspace Markdown references', () => {
     const context = { workspacePath: '/work/repo', sourceFilePath: 'docs/guide.md' };
     it.each([
         ['./screen.png', 'docs/screen.png'], ['../screen.png', 'screen.png'], ['/images/a.png', 'images/a.png'],
-        ['/work/repo/images/a.png', 'images/a.png'], ['a%20b.png?raw=1#preview', 'docs/a b.png'],
+        ['a%23b.png?raw=1#preview', 'docs/a#b.png'], ['/work/repo/images/a.png', 'images/a.png'], ['a%20b.png?raw=1#preview', 'docs/a b.png'],
     ])('resolves %s using the document and workspace roots', (destination, path) => {
         expect(resolveWorkspaceMarkdownImage({ ...context, destination })).toEqual({ kind: 'workspace', path });
     });

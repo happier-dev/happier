@@ -68,6 +68,18 @@ describe('transcript workspace file references', () => {
         });
     });
 
+    it.each(['src/spec%23L4.md#L7-L9', 'file:///work/repo/src/spec%23L4.md#L7-L9'])(
+        'keeps the encoded hash in %s separate from its line range',
+        (url) => {
+            expect(resolveWorkspaceFileReference({ url, workspacePath: '/work/repo' })).toEqual({
+                filePath: 'src/spec#L4.md',
+                line: 7,
+                endLine: 9,
+                anchor: { kind: 'range', filePath: 'src/spec#L4.md', startLine: 7, endLine: 9 },
+            });
+        },
+    );
+
     it('maps Windows drive links to workspace-relative paths', () => {
         expect(resolveWorkspaceFileReference({
             url: 'C:\\Users\\Alice\\project\\src\\index.ts',
