@@ -524,7 +524,7 @@ describe('ProjectDetailScreen active worktree selection', () => {
         const pathname = '/projects/wr_1/overview';
         const destination = (worktreeId?: string) => <runtime.Wrapper>
             <DestinationInstanceHost tabId="project" ref={{ kind: 'project', params: {
-                workspaceRefId: workspaceRef.id, serverId: runtime.serverId, worktreeId,
+                workspaceRefId: workspaceRef.id, serverId: runtime.serverId, ...(worktreeId ? { worktreeId } : {}),
             } }} pathname={pathname} visible focused stackOwned navigation={nativeRouter}>
                 <ProjectDestinationBody />
             </DestinationInstanceHost>
