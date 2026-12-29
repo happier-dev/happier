@@ -1057,10 +1057,11 @@ describe("Team seats and checkout (database integration)", () => {
             providerAvailable = false;
             const mixedDuringOutage = await seats();
             expect(mixedDuringOutage.statusCode).toBe(200);
-            // Only the Team plan's own state is stored; the odd second subscription is unknown until Polar answers.
+            // Only the Team plan's own ending is stored. Whether another subscription renews is unknown until Polar
+            // answers, so Seats keeps the way to cancel instead of telling the Team that nothing renews.
             expect(mixedDuringOutage.json()).toMatchObject({
                 paidSeats: 1, checkoutAvailable: false,
-                billingActions: { portalAvailable: true, cancellationAvailable: false, cancellationScheduled: true },
+                billingActions: { portalAvailable: true, cancellationAvailable: true, cancellationPending: false, cancellationScheduled: true },
             });
             expect((await post("/v1/teams/billing/cancel", { v: 1, teamId: team.id })).json()).toEqual({ status: "pending" });
             await expect(db.teamBillingCancellation.count({ where: { teamId: team.id, completedAt: null } })).resolves.toBe(1);

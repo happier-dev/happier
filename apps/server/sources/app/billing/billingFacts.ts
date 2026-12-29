@@ -201,9 +201,8 @@ export function deriveRevenueCatFacts(
         const supporterRefunds = kind === "supporter" ? refunds.filter(refund => refund.productId === entitlement.product_identifier) : [];
         const listedPurchases = kind === "supporter" ? subscriber?.non_subscriptions[entitlement.product_identifier] ?? [] : [];
         const refundedIndexes = new Set(supporterRefunds.map(refund => findRevenueCatSupporterRefundPurchase(listedPurchases, refund)));
-        for (const index of refundedIndexes) {
-            const purchase = listedPurchases[index];
-            if (!purchase || purchase.is_sandbox) continue;
+        for (const [index, purchase] of listedPurchases.entries()) {
+            if (purchase.is_sandbox || !(purchase.refunded_at || refundedIndexes.has(index))) continue;
             const purchasedAt = Date.parse(purchase.purchase_date);
             if (Number.isFinite(purchasedAt)) refundedStandaloneSupporterPurchaseDates.push(purchasedAt);
         }

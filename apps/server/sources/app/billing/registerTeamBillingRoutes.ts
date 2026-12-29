@@ -314,7 +314,8 @@ export function registerTeamBillingRoutes(
             ...(eligibleForCheckout && result.intakeFull ? { full: true as const } : {}),
             billingActions: {
                 portalAvailable: result.hadPaidSeats || hasObligation,
-                cancellationAvailable: result.cancellationPending || (hasObligation && !scheduled),
+                // The stored ending belongs to the paying subscription alone. While Polar can't be read, another one may still renew.
+                cancellationAvailable: result.cancellationPending || (hasObligation && (subscriptions === null || !scheduled)),
                 cancellationPending: result.cancellationPending,
                 cancellationScheduled: subscription ? subscription.cancel_at_period_end === true : scheduled,
                 ...(Number.isNaN(periodEndsAt) ? {} : { periodEndsAt: new Date(periodEndsAt).toISOString() }),

@@ -2885,11 +2885,13 @@ describe("RevenueCat billing on SQLite", () => {
         { destination: "Account", scenario: "preserves the former number when another purchase remains", sourceRetains: true },
         { destination: "Account", scenario: "preserves a different purchase at the destination", independentTarget: true },
         { destination: "Account", scenario: "revokes both grants when the refund precedes transfer", refundedBeforeTransfer: true },
+        { destination: "Account", scenario: "revokes both grants when only the Store's purchase list shows the refund",
+            refundedBeforeTransfer: true, listedRefund: true },
         { destination: "Account", scenario: "preserves the former Supporter's independent purchase after a transferred refund",
             refundedBeforeTransfer: true, sourceRetains: true },
         { destination: "Account", scenario: "preserves the new Supporter's independent purchase after a transferred refund",
             refundedBeforeTransfer: true, independentTarget: true },
-    ])("$scenario", async ({ destination, sourceRetains, independentTarget, refundedBeforeTransfer }) => {
+    ])("$scenario", async ({ destination, sourceRetains, independentTarget, refundedBeforeTransfer, listedRefund }) => {
         const from = destination === "code"
             ? randomUUID().replaceAll("-", "")
             : (await db.account.create({ data: { publicKey: randomUUID() } })).id;
@@ -2911,7 +2913,10 @@ describe("RevenueCat billing on SQLite", () => {
             ...subscriber,
             non_subscriptions: { [product]: [{ id: "another-purchase", purchase_date: otherPurchaseDate, store: "play_store", is_sandbox: false }] },
         };
+        const refundedSubscriber = { ...subscriber, non_subscriptions: { [product]: subscriber.non_subscriptions[product]!
+            .map(purchase => ({ ...purchase, refunded_at: new Date().toISOString() })) } };
         let currentStoreIdentity = from;
+        let storeListsRefund = false;
         let independentIdentity = independentTarget ? to : "";
         const polar = createFakePolar();
         const env = { ...CLOUD_ENV, REVENUECAT_SECRET_KEY: "rc-test-secret", REVENUECAT_WEBHOOK_AUTH: "Bearer webhook-test" };
@@ -2926,7 +2931,7 @@ describe("RevenueCat billing on SQLite", () => {
                     ? { ...subscriber, non_subscriptions: { [product]: [
                         ...subscriber.non_subscriptions[product]!, ...independent.non_subscriptions[product]!,
                     ] } }
-                    : subscriber,
+                    : storeListsRefund ? refundedSubscriber : subscriber,
             });
             return new Response(null, { status: 404 });
         } });
@@ -2963,7 +2968,8 @@ describe("RevenueCat billing on SQLite", () => {
             const refund = { type: "CANCELLATION", cancel_reason: "CUSTOMER_SUPPORT", entitlement_ids: ["supporter"],
                 expiration_at_ms: null, environment: "PRODUCTION", store: "PLAY_STORE", product_id: product,
                 transaction_id: randomUUID(), purchased_at_ms: Date.parse(purchaseDate) };
-            if (refundedBeforeTransfer) {
+            storeListsRefund = listedRefund === true;
+            if (refundedBeforeTransfer && !listedRefund) {
                 expect((await webhook({ ...refund, app_user_id: to })).statusCode).toBe(200);
                 expect(await record(currentRef)).toEqual(independentTarget
                     ? { number: independentNumber, revokedAt: null }
