@@ -43,8 +43,9 @@ export function useManagedComputerNoticeNames(notices: readonly AccountNoticeArt
             ? [subscribeAdmittedManagedEnrollmentName(request, listener)] : []);
         return () => { for (const release of releases) release(); };
     }, [requests]);
-    const snapshot = useShallow(() => requests.map(request => request && typeof request !== 'string'
+    const readNames = useShallow(() => requests.map(request => request && typeof request !== 'string'
         ? readAdmittedManagedEnrollmentName(request) : request));
+    const snapshot = () => readNames(undefined);
     const names = React.useSyncExternalStore(subscribe, snapshot, snapshot);
     return React.useMemo(() => new Map(targets.flatMap(({ notice }, index) => {
         const name = names[index];

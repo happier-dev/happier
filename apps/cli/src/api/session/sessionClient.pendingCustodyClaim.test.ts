@@ -366,7 +366,7 @@ describe('ApiSessionClient kept answers to an Agent request', () => {
         (client as any).sessionSyncPendingInputServerContractResult = { pendingInputProtocolVersion: 6 };
         if (!contentReady) client.rpcHandlerManager.retireEncryptionContext();
         const applied: unknown[] = [];
-        const applyAnswer: Parameters<typeof client.bindPendingNativeAnswerHandler>[0] = async (_answer, params) => {
+        const applyAnswer = async (_answer: PendingNativeAnswerV1, params: unknown): Promise<PendingNativeAnswerOutcomeV1> => {
             applied.push(params);
             if (failFirst && applied.length === 1) throw new Error('failed after the effect');
             if (refused && applied.length === 1) return refused.outcome;

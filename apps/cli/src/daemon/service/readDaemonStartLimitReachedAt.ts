@@ -56,4 +56,5 @@ export async function readDaemonStartLimitReachedAt(native: Readonly<{
     } catch {
         // Systems can deny journal access or retain no record. The daemon still connects.
     }
+    return undefined;
 }

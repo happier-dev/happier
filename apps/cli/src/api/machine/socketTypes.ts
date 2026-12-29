@@ -4,6 +4,7 @@ import type { z } from 'zod/mini';
 import { SOCKET_RPC_EVENTS, type SocketRpcCancellationPayload } from '@happier-dev/protocol/rpc/socketTransport';
 import type { SocketRpcContinuationDeliveryV1Schema, SocketRpcContinuationFrameV1Schema } from '@happier-dev/protocol/socketRpc';
 import type { ExecutionRunMachineActivityV1 } from '@happier-dev/protocol/execution/runs/activityV1';
+import { MACHINE_AUTOMATIC_RESTART_EVENT_V1, type MachineAutomaticRestartReportV1 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
 import type { ManagedActivityPresenceV1 } from '@happier-dev/protocol/machines/managed/activityDecisionV1';
 import { TEAM_CREDENTIAL_EXTERNAL_PROVIDER_OPERATION_RETIRE_EVENT_V1 } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
 import type { TeamCredentialExternalProviderOperationRetireV1, TeamCredentialExternalProviderOperationRetireResponseV1 } from '@happier-dev/protocol/teams';
@@ -84,6 +85,7 @@ export interface DaemonToServerEvents {
     data: MachineRuntimeFactsPublicationRequestV1,
     cb: (answer: MachineUpdateOperationProtocolCapabilitiesResponseV1) => void,
   ) => void;
+  [MACHINE_AUTOMATIC_RESTART_EVENT_V1]: (data: MachineAutomaticRestartReportV1, cb: (answer: { ok: boolean }) => void) => void;
   [SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1]: (
     data: SessionPendingEnqueueByMachineRequestV1,
     cb: (answer: SessionPendingEnqueueByMachineResponseV1) => void,
