@@ -20,7 +20,7 @@ import { isRecord, PluginError } from '@happier-dev/plugin-sdk';
 import { readStreamSegmentMetaV1 } from '@happier-dev/session-core/reducer';
 
 import { createHomeSessionPublicationAudience } from '@/app/api/socket/sessionConsumption';
-import type { EphemeralPayload } from '@/app/events/eventPayloadTypes';
+import type { EphemeralEvent } from '@/app/events/eventPayloadTypes';
 import { eventRouter } from '@/app/events/eventRouter';
 import { readCurrentSessionPublicationAudienceInTx } from '@/app/session/access/sessionRecipients';
 import { projectSessionTranscriptPublicationUnanchoredProjection } from '@/app/session/sessionTranscriptPublicationPolicy';
@@ -78,7 +78,7 @@ export function createHomeCloudTranscriptPort(params: Readonly<{
         const state = readStreamSegmentMetaV1(meta)?.segmentState;
         return plain(record, state === 'streaming' || state === 'interrupted');
     };
-    const publishLive = async (payload: Extract<EphemeralPayload, { type: 'transcript-stream-segment' }>) => {
+    const publishLive = async (payload: Extract<EphemeralEvent, { type: 'transcript-stream-segment' }>) => {
         const stopped = { accepted: false, epoch: 0, reason: 'transport_unavailable' } as const;
         if (signal.aborted) return stopped;
         const { publication, recipientAccountIds } = await audience.read(
@@ -112,7 +112,7 @@ export function createHomeCloudTranscriptPort(params: Readonly<{
             signal.removeEventListener('abort', audience.retire);
             audience.retire();
         },
-        sendAgentMessageEphemeral(provider, body, { localId, meta, tick, createdAt, updatedAt }) {
+        sendAgentMessageEphemeral(provider, body, { localId, meta = {}, tick, createdAt, updatedAt }: Parameters<NonNullable<TranscriptSessionPort['sendAgentMessageEphemeral']>>[2]) {
             const content = protectAcp(buildAcpTranscriptAgentEnvelope({ provider, body, meta }), meta);
             return publishLive({ type: 'transcript-stream-segment', sessionId, message: {
                 localId, content, sidechainId: body.sidechainId, tick, createdAt, updatedAt: updatedAt ?? createdAt,
