@@ -2392,7 +2392,7 @@ describe('editor workflow composer', () => {
         await waitForHomeGovernance(() => expect(startRequests()).toHaveLength(1));
         const source = startRequests()[0]?.source;
         expect(source).toMatchObject({ kind: 'inline', testStep: { fromOccurrencePath, mockOutputs: lastResults } });
-        expect(source?.kind === 'inline' && source.definition.blocks.map(block => block.id)).toEqual(['check', 'notify']);
+        expect(source).toMatchObject({ definition: { blocks: [{ id: 'check' }, { id: 'notify' }] } });
         await vi.waitFor(() => expect(body.props.testStepSource).toMatchObject({ fromOccurrencePath, lastResults }));
         // The unfinished step still belongs to the workflow being edited.
         expect(body.props.draftStore.get().blocks).toHaveLength(3);

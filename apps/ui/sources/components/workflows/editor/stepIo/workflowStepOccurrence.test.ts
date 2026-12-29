@@ -252,7 +252,7 @@ describe('what a Test step starts from', () => {
     const current = (blockId: string) => ({ blockId, scope: { kind: 'current' as const } });
     const { draft } = makeDraft([step('files'), step('gate'), step('note'), step('check'), {
       kind: 'loop', id: 'each', repetition: { kind: 'items', items: { kind: 'result', producer: current('files'), path: [] },
-        execution: 'sequential', failurePolicy: 'fail_fast' },
+        execution: 'sequential', failurePolicy: 'fail_stop' },
       body: [step('inner'), { ...reads('work', 'check') as Extract<WorkflowBlock, { kind: 'step' }>,
         input: [...(reads('work', 'check') as Extract<WorkflowBlock, { kind: 'step' }>).input,
           ...(reads('work', 'note', true) as Extract<WorkflowBlock, { kind: 'step' }>).input,
