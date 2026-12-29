@@ -6,6 +6,8 @@ import isolationPreviews from '../../../../../../packages/tests/fixtures/machine
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+import { storage } from '@/sync/domains/state/storage';
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 
 import { presentExecutionRunFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
@@ -517,6 +519,33 @@ describe('action operation detail presentation', () => {
             expect(failure?.technicalLines).toContainEqual(expect.objectContaining({ value: 'SEO can only crawl public site addresses (10.0.0.4).' }));
         } finally {
             setPreferredLanguageFromSettings(previous);
+        }
+    });
+
+    it('locates the saved database after reloading a refused Session Action', async () => {
+        await preloadTranslations('fr');
+        const language = getPreferredLanguage();
+        const machineDisplayById = storage.getState().machineDisplayById;
+        const code = 'database_target_unavailable';
+        const message = 'This database is saved on another computer. The Session must run there.';
+        const persisted = JSON.stringify(operation({
+            actionId: DATABASE_STATEMENT_RUN_ACTION_ID_V1, state: 'failed', settledAt: 2_000,
+            error: { errorCode: code, error: message },
+            result: { ok: false, code, message, details: { machineId: 'database-computer' } },
+        }));
+        const afterReload = () => presentFailure(ActionOperationSnapshotV1Schema.parse(JSON.parse(persisted)))?.reason;
+        try {
+            setPreferredLanguageFromSettings('fr');
+            storage.setState({ machineDisplayById: {} });
+            expect.soft(afterReload()).toBe('Cette base de données est enregistrée sur un autre ordinateur. La session doit s’y exécuter.');
+            storage.setState({ machineDisplayById: { 'database-computer': {
+                id: 'database-computer', updatedAt: 1, active: false, activeAt: 1, metadataVersion: 1,
+                metadata: { displayName: 'Studio Laptop', host: 'database.local' },
+            } } });
+            expect(afterReload()).toBe('Cette base de données est enregistrée sur Studio Laptop. La session doit s’y exécuter.');
+        } finally {
+            storage.setState({ machineDisplayById });
+            setPreferredLanguageFromSettings(language);
         }
     });
 

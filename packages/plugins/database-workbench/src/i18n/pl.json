@@ -815,6 +815,8 @@
   "plugins.database.failure.database_shared_computer_refused": "Na współdzielonym komputerze nie można otworzyć tej bazy danych w ten sposób. Użyj adresu sieciowego z własną nazwą użytkownika i hasłem.",
   "plugins.database.failure.database_shared_login_password_missing": "To udostępnione połączenie nie ma hasła. Poproś właściciela o udostępnienie konta z hasłem.",
   "plugins.database.failure.database_target_unavailable": "Ta baza danych jest niedostępna. Sprawdź jej połączenie i maszynę, a potem spróbuj ponownie.",
+  "plugins.database.failure.database_target_unavailable.wrongMachine": "Ta baza danych jest zapisana na innym komputerze. Sesja musi działać na tym komputerze.",
+  "plugins.database.failure.database_target_unavailable.wrongMachineNamed": "Ta baza danych jest zapisana na komputerze {machine}. Sesja musi działać na tym komputerze.",
   "plugins.database.failure.deployment_target_role_unavailable": "Baza danych tego wdrożenia jest niedostępna.",
   "plugins.database.failure.database_read_access_setup_unavailable": "Dla tej bazy danych nie można skonfigurować dostępu tylko do odczytu.",
   "plugins.database.failure.analytics_view_invalid": "Tego widoku nie można zapisać w tej postaci. Sprawdź jego ustawienia.",

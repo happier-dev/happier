@@ -815,6 +815,8 @@
   "plugins.database.failure.database_shared_computer_refused": "在共享计算机上无法以这种方式打开此数据库。请使用带有独立用户名和密码的网络地址。",
   "plugins.database.failure.database_shared_login_password_missing": "此共享连接没有密码。请让其所有者共享一个带密码的登录。",
   "plugins.database.failure.database_target_unavailable": "此数据库不可用。请检查其连接和所在机器，然后重试。",
+  "plugins.database.failure.database_target_unavailable.wrongMachine": "此数据库保存在另一台计算机上。会话必须在那台计算机上运行。",
+  "plugins.database.failure.database_target_unavailable.wrongMachineNamed": "此数据库保存在 {machine} 上。会话必须在那台计算机上运行。",
   "plugins.database.failure.deployment_target_role_unavailable": "此部署的数据库不可用。",
   "plugins.database.failure.database_read_access_setup_unavailable": "无法为此数据库设置只读访问权限。",
   "plugins.database.failure.analytics_view_invalid": "此视图无法按当前设置保存。请检查其设置。",

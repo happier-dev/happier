@@ -815,6 +815,8 @@
   "plugins.database.failure.database_shared_computer_refused": "This database can’t be opened this way on a shared computer. Use a network address with its own user name and password.",
   "plugins.database.failure.database_shared_login_password_missing": "This shared connection has no password. Ask its owner to share a login that has one.",
   "plugins.database.failure.database_target_unavailable": "This database isn’t available. Check its connection and its Machine, then try again.",
+  "plugins.database.failure.database_target_unavailable.wrongMachine": "This database is saved on another computer. The Session must run there.",
+  "plugins.database.failure.database_target_unavailable.wrongMachineNamed": "This database is saved on {machine}. The Session must run there.",
   "plugins.database.failure.deployment_target_role_unavailable": "The database of this deployment isn’t available.",
   "plugins.database.failure.database_read_access_setup_unavailable": "Read-only access can’t be set up for this database.",
   "plugins.database.failure.analytics_view_invalid": "This view can’t be saved like this. Check its settings.",

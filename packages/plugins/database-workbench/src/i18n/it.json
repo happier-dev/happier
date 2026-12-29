@@ -815,6 +815,8 @@
   "plugins.database.failure.database_shared_computer_refused": "Su un computer condiviso questo database non può essere aperto così. Usa un indirizzo di rete con un proprio nome utente e una propria password.",
   "plugins.database.failure.database_shared_login_password_missing": "Questa connessione condivisa non ha una password. Chiedi al proprietario di condividere un accesso che ne abbia una.",
   "plugins.database.failure.database_target_unavailable": "Questo database non è disponibile. Controlla la connessione e la macchina, poi riprova.",
+  "plugins.database.failure.database_target_unavailable.wrongMachine": "Questo database è salvato su un altro computer. La sessione deve essere eseguita lì.",
+  "plugins.database.failure.database_target_unavailable.wrongMachineNamed": "Questo database è salvato su {machine}. La sessione deve essere eseguita lì.",
   "plugins.database.failure.deployment_target_role_unavailable": "Il database di questa distribuzione non è disponibile.",
   "plugins.database.failure.database_read_access_setup_unavailable": "Non è possibile configurare l’accesso di sola lettura per questo database.",
   "plugins.database.failure.analytics_view_invalid": "Questa vista non può essere salvata così. Controllane le impostazioni.",

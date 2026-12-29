@@ -346,9 +346,16 @@ export async function resolveConnection(target: DatabaseTargetV1, access: Databa
     if (!admitted.value) return openOneTimeConnection(target as Extract<DatabaseTargetV1, { kind: 'connection' }>, access, oneTime, context, verify);
     const { value, facts, savedSecretRef } = admitted;
     const descriptor = projectConnectionDescriptor(value, context, facts.person.mayWrite);
-    if (context.chosenMachine?.machineId !== descriptor.placement.machineId
-        || context.chosenMachine.installationId !== descriptor.placement.installationId) {
-        throw new PluginError({ code: 'database_target_unavailable' });
+    const { chosenMachine } = context;
+    const { machineId, installationId } = descriptor.placement;
+    if (!chosenMachine || chosenMachine.machineId !== machineId || chosenMachine.installationId !== installationId) {
+        throw new PluginError({
+            code: 'database_target_unavailable',
+            ...(context.agentCaller && chosenMachine && chosenMachine.machineId !== machineId ? {
+                message: 'This database is saved on another computer. The Session must run there.',
+                details: { machineId },
+            } : {}),
+        });
     }
     const connectionString = await context.secrets.readSavedSecret(savedSecretRef, { signal: context.signal });
     // Without one, the PostgreSQL driver sends the password this Machine keeps for itself to the owner's server.

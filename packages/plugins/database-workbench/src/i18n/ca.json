@@ -815,6 +815,8 @@
   "plugins.database.failure.database_shared_computer_refused": "En un ordinador compartit no es pot obrir aquesta base de dades així. Fes servir una adreça de xarxa amb el seu propi usuari i contrasenya.",
   "plugins.database.failure.database_shared_login_password_missing": "Aquesta connexió compartida no té contrasenya. Demana al propietari que comparteixi un accés que en tingui.",
   "plugins.database.failure.database_target_unavailable": "Aquesta base de dades no està disponible. Comprova’n la connexió i la màquina i torna-ho a provar.",
+  "plugins.database.failure.database_target_unavailable.wrongMachine": "Aquesta base de dades està desada en un altre ordinador. La sessió s’ha d’executar allà.",
+  "plugins.database.failure.database_target_unavailable.wrongMachineNamed": "Aquesta base de dades està desada a {machine}. La sessió s’ha d’executar allà.",
   "plugins.database.failure.deployment_target_role_unavailable": "La base de dades d’aquest desplegament no està disponible.",
   "plugins.database.failure.database_read_access_setup_unavailable": "No es pot configurar l’accés de només lectura per a aquesta base de dades.",
   "plugins.database.failure.analytics_view_invalid": "Aquesta vista no es pot desar així. Revisa’n la configuració.",

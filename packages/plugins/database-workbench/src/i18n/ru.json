@@ -815,6 +815,8 @@
   "plugins.database.failure.database_shared_computer_refused": "На общем компьютере эту базу данных нельзя открыть таким способом. Используйте сетевой адрес с отдельным именем пользователя и паролем.",
   "plugins.database.failure.database_shared_login_password_missing": "У этого общего подключения нет пароля. Попросите владельца поделиться учётной записью с паролем.",
   "plugins.database.failure.database_target_unavailable": "Эта база данных недоступна. Проверьте её подключение и машину, затем повторите попытку.",
+  "plugins.database.failure.database_target_unavailable.wrongMachine": "Эта база данных сохранена на другом компьютере. Сеанс должен выполняться на этом компьютере.",
+  "plugins.database.failure.database_target_unavailable.wrongMachineNamed": "Эта база данных сохранена на компьютере {machine}. Сеанс должен выполняться на этом компьютере.",
   "plugins.database.failure.deployment_target_role_unavailable": "База данных этого развёртывания недоступна.",
   "plugins.database.failure.database_read_access_setup_unavailable": "Для этой базы данных нельзя настроить доступ только для чтения.",
   "plugins.database.failure.analytics_view_invalid": "Это представление нельзя сохранить в таком виде. Проверьте его настройки.",

@@ -815,6 +815,8 @@
   "plugins.database.failure.database_shared_computer_refused": "En un ordenador compartido no se puede abrir así esta base de datos. Usa una dirección de red con su propio usuario y contraseña.",
   "plugins.database.failure.database_shared_login_password_missing": "Esta conexión compartida no tiene contraseña. Pide a su propietario que comparta un acceso que la tenga.",
   "plugins.database.failure.database_target_unavailable": "Esta base de datos no está disponible. Comprueba su conexión y su máquina y vuelve a intentarlo.",
+  "plugins.database.failure.database_target_unavailable.wrongMachine": "Esta base de datos está guardada en otro ordenador. La sesión debe ejecutarse allí.",
+  "plugins.database.failure.database_target_unavailable.wrongMachineNamed": "Esta base de datos está guardada en {machine}. La sesión debe ejecutarse allí.",
   "plugins.database.failure.deployment_target_role_unavailable": "La base de datos de este despliegue no está disponible.",
   "plugins.database.failure.database_read_access_setup_unavailable": "No se puede configurar el acceso de solo lectura para esta base de datos.",
   "plugins.database.failure.analytics_view_invalid": "Esta vista no se puede guardar así. Revisa su configuración.",

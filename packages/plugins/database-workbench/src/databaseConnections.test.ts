@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { TLSSocket } from 'node:tls';
 import { promisify } from 'node:util';
-import { DATABASE_TARGETS_CONNECT_ACTION_ID_V1, DATABASE_TARGETS_FORGET_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_CONNECT_ACTION_ID_V1, DATABASE_TARGETS_FORGET_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { DatabaseDescriptorV1Schema } from '@happier-dev/plugin-sdk/database';
 import type { DatabaseEnginesServiceV1 } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -214,7 +214,8 @@ it('connects a database on the chosen Machine without a checkout, named after it
     const directory = await mkdtemp(join(tmpdir(), 'dbw-machine-connect-'));
     const file = join(directory, 'shop.db');
     const unexpected = async (): Promise<never> => { throw new Error('Connecting only reads the Saved Secret'); };
-    const secrets = { readSavedSecret: async () => `sqlite:${file}`, saveShared: unexpected, status: unexpected,
+    const readSavedSecret = vi.fn(async () => `sqlite:${file}`);
+    const secrets = { readSavedSecret, saveShared: unexpected, status: unexpected,
         get: unexpected, set: unexpected, delete: unexpected };
     const accountStorage = {
         get kv(): never { throw new Error('Connections are stored in their Collection'); },
@@ -241,7 +242,18 @@ it('connects a database on the chosen Machine without a checkout, named after it
         expect(reopened.descriptor.placement.machineId).toBe('laptop');
         await expect(reopen('laptop', { ...computerOwnerEngines, mayUseComputerFiles: async () => false }))
             .rejects.toMatchObject({ code: 'database_shared_computer_refused' });
-        await expect(reopen('desktop')).rejects.toMatchObject({ code: 'database_target_unavailable' });
+        const agent = { ...invocation, agentCaller: true, sessionId: 'database-session' };
+        const run = (machineId: string, installationId: string) => kit.invokeAction(databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1), {
+            operation: 'statement.run', target: connected.target, mode: 'read', statement: { sql: 'SELECT 1', parameters: [] },
+        }, { ...agent, chosenMachine: { machineId, installationId } });
+        await expect(run('laptop', 'installation')).resolves.toMatchObject({ ok: true });
+        readSavedSecret.mockClear();
+        await expect(run('desktop', 'desktop-installation')).rejects.toMatchObject({
+            code: 'database_target_unavailable',
+            message: 'This database is saved on another computer. The Session must run there.',
+            details: { machineId: 'laptop' },
+        });
+        expect(readSavedSecret).not.toHaveBeenCalled();
         await expect(connect('bob')).rejects.toMatchObject({ code: 'database_target_unavailable' });
     } finally {
         await kit.dispose();

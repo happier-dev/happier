@@ -7,6 +7,8 @@ import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } f
 import { describeAccountRoleSettingsStartRefusalV1, REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { REASONING_EFFORT_NOT_ALLOWED } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { isMachineDaemonRpcUnsupportedError, KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDaemonRpcErrors';
+import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
+import { readMachineName } from '@/utils/sessions/machineDisplayNames';
 import { describeMachineRestartBlockedFailure } from '@/sync/domains/machines/restartBlockedCopy';
 import { resolveSshSignInFailureCopy } from '@/sync/domains/machines/sshSignInFailureCopy';
 import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
@@ -303,6 +305,18 @@ function readFailureMessage(value: unknown, options?: FailurePresentationOptions
     if (archiveShareFailure) return archiveShareFailure;
     const databaseRefusal = DatabaseAccessRefusalV1Schema.safeParse(code);
     if (databaseRefusal.success) return t(databaseAccessRefusalKeys[databaseRefusal.data]);
+    if (code === 'database_target_unavailable' && !options?.closedCodesOnly && options?.detailsAudience !== 'recipient') {
+        const machineId = asRecord(record.details)?.machineId;
+        if (typeof machineId === 'string') {
+            const displays = readRegisteredStorageState()?.machineDisplayById;
+            const machine = displays && Object.hasOwn(displays, machineId) ? displays[machineId] : undefined;
+            const name = machine?.revokedAt ? null : readMachineName(machine);
+            const key = name ? 'plugins.database.failure.database_target_unavailable.wrongMachineNamed'
+                : 'plugins.database.failure.database_target_unavailable.wrongMachine';
+            const sentence = getTranslationValue(key);
+            if (typeof sentence === 'string') return name ? sentence.replace('{machine}', () => name) : sentence;
+        }
+    }
     const authorship = describeSavedContentAuthorshipRefusal(code, record.details ?? record);
     if (authorship) return authorship;
     if (code === 'invalid_skill_name' && options?.detailsAudience !== 'recipient') {

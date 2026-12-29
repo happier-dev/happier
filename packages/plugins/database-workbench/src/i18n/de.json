@@ -815,6 +815,8 @@
   "plugins.database.failure.database_shared_computer_refused": "Auf einem gemeinsam genutzten Rechner kann diese Datenbank so nicht geöffnet werden. Verwende eine Netzwerkadresse mit eigenem Benutzernamen und Passwort.",
   "plugins.database.failure.database_shared_login_password_missing": "Diese geteilte Verbindung hat kein Passwort. Bitte den Eigentümer, eine Anmeldung mit Passwort zu teilen.",
   "plugins.database.failure.database_target_unavailable": "Diese Datenbank ist nicht verfügbar. Prüfe ihre Verbindung und ihren Rechner und versuche es erneut.",
+  "plugins.database.failure.database_target_unavailable.wrongMachine": "Diese Datenbank ist auf einem anderen Computer gespeichert. Die Sitzung muss dort laufen.",
+  "plugins.database.failure.database_target_unavailable.wrongMachineNamed": "Diese Datenbank ist auf {machine} gespeichert. Die Sitzung muss dort laufen.",
   "plugins.database.failure.deployment_target_role_unavailable": "Die Datenbank dieses Deployments ist nicht verfügbar.",
   "plugins.database.failure.database_read_access_setup_unavailable": "Für diese Datenbank kann kein Lesezugriff eingerichtet werden.",
   "plugins.database.failure.analytics_view_invalid": "Diese Ansicht kann so nicht gespeichert werden. Prüfe ihre Einstellungen.",

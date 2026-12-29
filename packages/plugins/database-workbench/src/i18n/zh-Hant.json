@@ -815,6 +815,8 @@
   "plugins.database.failure.database_shared_computer_refused": "在共用電腦上無法以這種方式開啟此資料庫。請使用具有專屬使用者名稱和密碼的網路位址。",
   "plugins.database.failure.database_shared_login_password_missing": "此共用連線沒有密碼。請其擁有者共用一個有密碼的登入。",
   "plugins.database.failure.database_target_unavailable": "此資料庫無法使用。請檢查其連線和所在機器，然後重試。",
+  "plugins.database.failure.database_target_unavailable.wrongMachine": "此資料庫儲存在另一台電腦上。工作階段必須在那台電腦上執行。",
+  "plugins.database.failure.database_target_unavailable.wrongMachineNamed": "此資料庫儲存在 {machine} 上。工作階段必須在那台電腦上執行。",
   "plugins.database.failure.deployment_target_role_unavailable": "此部署的資料庫無法使用。",
   "plugins.database.failure.database_read_access_setup_unavailable": "無法為此資料庫設定唯讀存取權。",
   "plugins.database.failure.analytics_view_invalid": "此檢視無法依目前設定儲存。請檢查其設定。",
