@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { HomePictureUploadIdsV1Schema } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
 import { SESSION_MEDIA_IMAGE_MIME_TYPES_V1 } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 
 import { SessionMediaInlineImages, type SessionMediaInlinePicturePreview, type SessionMediaInlinePreviewSource } from '@/components/sessions/media/SessionMediaInlineImages';
@@ -10,6 +11,12 @@ import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runti
 import { t } from '@/text';
 
 const NO_OPEN_PATH = () => {};
+
+export function readHomeSessionPictureUploadIds(refs: unknown): readonly string[] | null {
+    if (refs == null) return null;
+    const parsed = HomePictureUploadIdsV1Schema.safeParse(refs);
+    return parsed.success ? parsed.data : null;
+}
 
 async function readPicture(response: Response) {
     const contentType = response.headers.get('content-type');
@@ -23,8 +30,9 @@ export const HomeSessionMessagePictures = React.memo(function HomeSessionMessage
     sessionId: string;
     messageId: string;
     uploadIds: readonly string[];
+    pending?: true;
 }>) {
-    const { serverId, sessionId, messageId, uploadIds } = props;
+    const { serverId, sessionId, messageId, uploadIds, pending } = props;
     const { binding } = useServerCredentialAccountScopeBinding(serverId);
     const media = React.useMemo((): readonly SessionMediaInlinePicturePreview[] => uploadIds.map(id => ({
         id,
@@ -42,12 +50,14 @@ export const HomeSessionMessagePictures = React.memo(function HomeSessionMessage
             mimeType: item.mimeType,
             source: {
                 kind: 'resource',
-                id: serverAccountScopedResourceKey(binding.scope, 'home-session-picture', sessionId, messageId, item.id),
+                id: serverAccountScopedResourceKey(binding.scope, pending ? 'home-session-pending-picture' : 'home-session-picture', sessionId, messageId, item.id),
                 name: item.name,
                 lifetime: binding,
                 readBytes: async signal => {
                     const [session, message, picture] = [sessionId, messageId, item.id].map(encodeURIComponent);
-                    const path = `/v1/sessions/${session}/messages/${message}/pictures/${picture}`;
+                    const path = pending
+                        ? `/v2/sessions/${session}/pending/${message}/pictures/${picture}`
+                        : `/v1/sessions/${session}/messages/${message}/pictures/${picture}`;
                     if (isEmbedWindowContext()) {
                         const transcript = getSyncSingleton().getEmbedSessionRequestContext();
                         if (!transcript || transcript.serverId !== binding.scope.serverId
@@ -64,7 +74,7 @@ export const HomeSessionMessagePictures = React.memo(function HomeSessionMessage
                 },
             },
         });
-    }, [binding, sessionId, messageId]);
+    }, [binding, sessionId, messageId, pending]);
     return previewSource ? (
         <SessionMediaInlineImages
             media={media}

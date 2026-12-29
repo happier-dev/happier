@@ -7,7 +7,10 @@ import { withAuthenticatedTestApp, type createAuthenticatedTestApp } from '@/app
 import { auth } from '@/app/auth/auth';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { HOME_PICTURE_UPLOAD_IDS_META_KEY } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
 import { createHomeCloudSessionBirth } from '@/app/session/cloud/createHomeCloudSessionBirth';
+import { enqueueAdmittedHomeCloudInput } from '@/app/session/cloud/enqueueAdmittedHomeCloudInput';
+import { blockPendingDelivery } from '@/app/session/pending/pendingMessageService';
 import { readPrivateFile } from '@/storage/blob/files';
 import { db } from '@/storage/db';
 import { writeAccountPrivateFileCandidate } from '@/storage/privateFiles/accountPrivateFileCustody';
@@ -16,6 +19,7 @@ import { createAccountTokenForTests } from '@/testkit/lightSqliteHarness';
 import { preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 
+import { sessionPendingRoutes } from './pendingRoutes';
 import { registerHomeSessionInputPictureRoutes } from './registerHomeSessionInputPictureRoutes';
 import { registerSessionDeleteRoute } from './registerSessionDeleteRoute';
 
@@ -60,6 +64,7 @@ describe('Home Session picture upload admission and custody', () => {
         withAuthenticatedTestApp(app => {
             registerHomeSessionInputPictureRoutes(app);
             registerSessionDeleteRoute(app);
+            sessionPendingRoutes(app);
         }, run, { authentication: 'real' });
 
     beforeAll(async () => {
@@ -72,6 +77,54 @@ describe('Home Session picture upload admission and custody', () => {
         });
     });
     afterAll(async () => harness?.close());
+
+    it('reads the admitted picture on a blocked Home message through Pending', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const sessionId = await createHomeSession(owner.id);
+        const ownerToken = await personToken(owner.id);
+        const outsiderToken = await personToken(outsider.id);
+        const authentication = createPresentUserSessionAccessAuthentication();
+        await withApp(async app => {
+            async function stage() {
+                const response = await postPicture(app, ownerToken, { sessionId });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json<{ uploadId: string }>().uploadId;
+            }
+            const uploadId = await stage();
+            const unrelatedId = await stage();
+            const localId = 'blocked-picture';
+            expect(await enqueueAdmittedHomeCloudInput({
+                placement: { kind: 'home', accountId: owner.id, homeId: await getOrCreateServerIdentityId(), sessionId },
+                requester: { accountId: owner.id, authentication, requestId: randomUUID() },
+                localId,
+                text: '',
+                pictures: { scope: { kind: 'session', sessionId }, uploadIds: [uploadId], maxFileBytes: png.length },
+                reportPublicationFailure: error => { throw error; },
+            })).toMatchObject({ ok: true, didWrite: true });
+            expect(await blockPendingDelivery({
+                actorUserId: owner.id, sessionId, authentication, localId, reason: 'session_input_target_unavailable',
+            })).toMatchObject({ ok: true, didUpdate: true });
+            const queue = await app.inject({
+                method: 'GET', url: `/v2/sessions/${sessionId}/pending`,
+                headers: { authorization: `Bearer ${ownerToken}` },
+            });
+            expect(queue.statusCode, queue.body).toBe(200);
+            expect(queue.json()).toMatchObject({ pending: [{ localId, deliveryStatus: { status: 'blocked' },
+                content: { t: 'plain', v: { content: { text: '' }, meta: { [HOME_PICTURE_UPLOAD_IDS_META_KEY]: [uploadId] } } },
+            }] });
+            const read = (id: string, token: string) => app.inject({
+                method: 'GET', url: `/v2/sessions/${sessionId}/pending/${localId}/pictures/${id}`,
+                headers: { authorization: `Bearer ${token}` },
+            });
+            const preview = await read(uploadId, ownerToken);
+            expect(preview.statusCode, preview.body).toBe(200);
+            expect(preview.headers['content-type']).toBe('image/png');
+            expect(preview.rawPayload).toEqual(png);
+            expect((await read(unrelatedId, ownerToken)).statusCode).toBe(404);
+            expect((await read(uploadId, outsiderToken)).statusCode).toBe(404);
+        });
+    });
 
     it('refuses an encrypted uploader Account or an encrypted target Session before capturing any bytes', async () => {
         const plain = await db.account.create({ data: { encryptionMode: 'plain' } });

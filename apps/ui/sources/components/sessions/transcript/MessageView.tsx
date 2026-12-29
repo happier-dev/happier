@@ -103,7 +103,8 @@ import { SessionMediaInlineImages } from '@/components/sessions/media/SessionMed
 import { SessionMessageMedia, SessionMessagePicturesRow } from '@/components/sessions/media/SessionMessageMedia';
 import { resolveMessageMediaComposition } from '@/components/sessions/media/messageMediaComposition';
 import { readSessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
-import { HOME_PICTURE_UPLOAD_IDS_META_KEY, HomePictureUploadIdsV1Schema } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
+import { HOME_PICTURE_UPLOAD_IDS_META_KEY } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
+import { readHomeSessionPictureUploadIds } from '@/components/sessions/media/HomeSessionMessagePictures';
 import type { TranscriptRollbackAction } from '@/sync/domains/sessionRollback/rollbackUiSupport';
 import { CommittedMessageActions } from '@/components/sessions/transcript/messageActions/CommittedMessageActions';
 import { useOpenDiscussionSecondOpinion } from '@/components/discussions/useOpenDiscussionSecondOpinion';
@@ -1179,9 +1180,9 @@ function UserTextBlock(props: {
   const homePictureServerId = transcriptSource.sessionId === props.sessionId ? transcriptSource.serverId ?? props.serverId : null;
   const homePictureMessageId = props.message.realID;
   const committedHomePictures = React.useMemo(() => {
-    if (transcriptSource.kind !== 'app' || !homePictureServerId || !homePictureMessageId || homePictureRefs == null) return null;
-    const uploadIds = HomePictureUploadIdsV1Schema.safeParse(homePictureRefs);
-    return uploadIds.success ? { serverId: homePictureServerId, messageId: homePictureMessageId, uploadIds: uploadIds.data } : null;
+    if (transcriptSource.kind !== 'app' || !homePictureServerId || !homePictureMessageId) return null;
+    const uploadIds = readHomeSessionPictureUploadIds(homePictureRefs);
+    return uploadIds ? { serverId: homePictureServerId, messageId: homePictureMessageId, uploadIds } : null;
   }, [transcriptSource.kind, homePictureServerId, homePictureMessageId, homePictureRefs]);
   const isStructuredOnly = structuredNode != null;
 

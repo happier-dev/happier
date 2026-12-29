@@ -17,6 +17,7 @@ import {
     enqueuePendingMessage,
     enqueuePendingTemplateOnboarding,
     listPendingMessages,
+    readPendingHomeSessionInputPicture,
     needsPendingSessionHydration,
     listOwnedPendingResetStartReceivers,
     listPendingResetStarts,
@@ -536,6 +537,28 @@ export function sessionPendingRoutes(app: Fastify) {
             rateLimit: resolveApiHotEndpointRateLimit(process.env, 'session.pending') },
     }, async request => listPendingResetStarts({ actorUserId: request.userId,
         authentication: readSessionAccessAuthenticationFromRequest(request), sources: request.body.sources }));
+    app.get('/v2/sessions/:sessionId/pending/:localId/pictures/:uploadId', {
+        preHandler: app.authenticate,
+        config: {
+            restrictedCredentialBinding: { scope: 'session', session: 'params.sessionId' },
+            apiTokenSessionAction: 'session.transcript.get',
+            rateLimit: resolveApiHotEndpointRateLimit(process.env, 'session.pending'),
+        },
+        schema: { params: z.object({ sessionId: z.string(), localId: PendingLocalIdSchema, uploadId: z.string() }) },
+    }, async (request, reply) => {
+        const result = await readPendingHomeSessionInputPicture({
+            ...request.params,
+            accountId: request.userId,
+            authentication: readSessionAccessAuthenticationFromRequest(request),
+        });
+        if (!result.ok) {
+            const status = pendingAuthenticationStatus(result.error);
+            if (status !== null) return reply.code(status).send({ error: result.error });
+        }
+        if (!result.ok || !result.picture) return reply.code(404).send({ error: 'picture_not_found' });
+        return reply.header('Cache-Control', 'no-store').header('X-Content-Type-Options', 'nosniff')
+            .type(result.picture.mimeType).send(result.picture.bytes);
+    });
     registerSessionPendingResource(app, false);
     registerSessionPendingResource(app, true);
 }

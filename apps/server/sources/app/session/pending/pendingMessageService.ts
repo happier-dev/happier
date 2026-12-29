@@ -33,7 +33,8 @@ import { derivePendingSendAsNewLocalId, isRefusedPendingInput, isUnavailablePend
 import { resolveSessionAccountChangePublications, type SessionAccountChangePublication } from "@/app/session/changeTracking/markAccountChangesForSessionAccounts";
 import { reconcileSessionPendingQueueStateInTx } from "@/app/session/pending/reconcileSessionPendingQueueState";
 import { applyPendingSessionStateChange } from "@/app/session/pending/applyPendingSessionStateChange";
-import { buildVisiblePendingDiscardedWhere, ordinaryPendingMessageWhere, pendingQueueCountChange, readPendingQueueCountsInTx } from './pendingQueueVisibility';
+import { buildVisiblePendingDiscardedWhere, ordinaryPendingMessageWhere, pendingQueueCountChange, readPendingQueueCountsInTx, visibleMainPendingMessageWhere } from './pendingQueueVisibility';
+import { readAdmittedHomeSessionMessagePicture } from '@/app/session/inputPictures/readCommittedHomeSessionInputPicture';
 import { mapPendingMessageRow, projectPendingDeliveryRecovery, readEndedPersonalWait } from "@/app/session/pending/mapPendingMessageRow";
 import type { MachineReachDenialDetailsV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { readEffectiveMachineDriveReachInTx, readMachineDriveRefusalInTx, type MachineDriveCaller, type VerifiedMachineDriveReach } from '@/app/machines/machineDriveReach';
@@ -715,6 +716,27 @@ const PENDING_DISCARDED_ORDER_BY = [
 
 const PENDING_MESSAGE_LOCAL_ID_SELECT = { localId: true } as const;
 const PENDING_MESSAGE_EXECUTION_RUN_LOCAL_ID_SELECT = { localId: true, deliveryState: true, deliveryBlockedReason: true } as const;
+
+export async function readPendingHomeSessionInputPicture(params: Readonly<{
+    accountId: string;
+    sessionId: string;
+    localId: string;
+    uploadId: string;
+    authentication: SessionAccessAuthentication;
+}>) {
+    const { accountId, sessionId, localId, uploadId, authentication } = params;
+    const selection = await inReadSnapshot(async tx => {
+        const decision = await resolveSessionAccessForOperation(tx, { accountId, sessionId, authentication, capability: 'readTranscript' });
+        if (decision.status !== 'allowed') return { ok: false, error: projectPendingSessionAccessError(decision.status) } as const;
+        const row = await tx.sessionPendingMessage.findUnique({
+            where: { ...visibleMainPendingMessageWhere(sessionId), sessionId_localId: { sessionId, localId } },
+            select: { localId: true, authorAccountId: true, inputAdmissionReceipt: true, messageRole: true, content: true },
+        });
+        return { ok: true, row } as const;
+    });
+    if (!selection.ok) return selection;
+    return { ok: true, picture: await readAdmittedHomeSessionMessagePicture({ sessionId, uploadId, row: selection.row }) } as const;
+}
 
 export async function listPendingMessages(
     params: ListPendingMessagesParams & { projection: "localIds" },

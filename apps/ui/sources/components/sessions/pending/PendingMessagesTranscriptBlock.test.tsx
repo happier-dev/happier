@@ -28,6 +28,7 @@ import { writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sess
 import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { wrapWithSessionTranscriptSource } from '@/dev/testkit/sessionTranscriptSource';
 import { storage } from '@/sync/domains/state/storage';
+import { fetchAndApplyPendingMessagesV2 } from '@/sync/engine/pending/pendingQueueV2';
 import { buildLocalOutboundAccountActor } from '@/sync/domains/messages/outgoingUserMessage';
 import { loadPendingOutboxForSession, removePendingOutboxMessage } from '@/sync/domains/state/pendingOutboxPersistence';
 import { clearPersistenceStorage, getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
@@ -397,7 +398,7 @@ describe('PendingMessagesTranscriptBlock', () => {
                 }
                 if (request.method === 'GET' && request.path.includes('/messages/by-local-id/')) return storedMessageResponse?.();
                 if (request.path.includes('/pending')) {
-                    if (request.method === 'GET') return Response.json({ pending: [] });
+                    if (request.method === 'GET') return await pendingResponse?.(request) ?? Response.json({ pending: [] });
                     pendingWrites.push(request);
                     const response = await pendingResponse?.(request);
                     if (response) return response;
@@ -2171,6 +2172,39 @@ describe('PendingMessagesTranscriptBlock', () => {
             : t('session.pendingMessages.deliveryBlockedReasons.teamAccessRemoved'));
         expect(screen.findByTestId('pendingMessages.sendAsNew:withdrawn')).toBeTruthy();
         expect(screen.findByTestId('pendingMessages.retryDelivery:withdrawn')).toBeNull();
+    });
+
+    it.each(['Original request', ''])('shows a blocked Home picture after reopening its Pending row (%j)', async text => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        const uploadId = 'protected-picture-upload-id';
+        const path = `/v2/sessions/s1/pending/wire-local/pictures/${uploadId}`;
+        const requests: string[] = [];
+        pendingResponse = request => {
+            if (request.path !== path || request.accountId !== 'account-a') return undefined;
+            requests.push(request.path);
+            const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL5sAAAAASUVORK5CYII='), char => char.charCodeAt(0));
+            return new Response(bytes, { headers: { 'Content-Type': 'image/png' } });
+        };
+        storage.getState().applySessions([createSessionFixture({ id: 's1', serverId: homeA, encryptionMode: 'plain' })]);
+        const outboxScope = { serverId: homeA, accountId: 'account-a' };
+        const record = buildProtectedSessionInputTextRecordV1({
+            text,
+            admission: buildTrustedHostSessionInputAdmissionV1('ui'),
+            meta: { [HOME_PICTURE_UPLOAD_IDS_META_KEY]: [uploadId] },
+        });
+        await fetchAndApplyPendingMessagesV2({
+            sessionId: 's1', outboxScope, encryption: null,
+            request: async () => Response.json({
+                pending: [{ localId: 'wire-local', messageRole: 'user', content: { t: 'plain', v: record },
+                    status: 'queued', deliveryStatus: { status: 'blocked', reason: 'delivery_outcome_uncertain' },
+                    position: 0, createdAt: 1, updatedAt: 2 }],
+            }),
+        });
+        const pending = storage.getState().sessionPending.s1;
+        const screen = await renderFixtureScreen(<PendingMessagesTranscriptBlock sessionId="s1" serverId={homeA}
+            canPreviewMedia pendingMessages={pending?.messages ?? []} discardedMessages={[]} />);
+        await vi.waitFor(() => expect(screen.findByTestId(`message-attachments-inline-image-preview:${uploadId}`)).not.toBeNull());
+        expect(requests).toEqual([path]);
     });
 
     it.each([true, false])('uses projected Send as new eligibility on the uncertain picture row and its menu (%s)', async canSendAsNew => {

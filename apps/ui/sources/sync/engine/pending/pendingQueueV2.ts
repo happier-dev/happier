@@ -1,4 +1,5 @@
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { HOME_PICTURE_UPLOAD_IDS_META_KEY, HomePictureUploadIdsV1Schema } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
 import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { readSessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import type { SessionPendingWithdrawReasonV1 } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
@@ -1220,7 +1221,10 @@ function projectPendingNativeAnswer(row: PendingRow, scope: ServerAccountScope, 
     });
 }
 
-function coercePendingUserTextRecord(decrypted: unknown, storedSessionId?: string): { rawRecord: RawRecord; text: string; displayText?: string } | null {
+function coercePendingUserTextRecord(
+    decrypted: unknown,
+    stored?: Readonly<{ sessionId: string; envelope: SessionStoredMessageContent['t'] | undefined }>,
+): { rawRecord: RawRecord; text: string; displayText?: string } | null {
     // Admit the cached stored reader on demand: the outgoing writer imports
     // Storage, whose initialization can itself reach this Pending module.
     const parsed = createStoredReadSchema(OutgoingUserTextRecordSchema).safeParse(decrypted);
@@ -1234,9 +1238,12 @@ function coercePendingUserTextRecord(decrypted: unknown, storedSessionId?: strin
         const admittedInput = readAdmittedHappierStructuredInputV1FromMeta(record.meta);
         const hasComposerAttachments = admittedInput.status === 'admitted'
             && (admittedInput.structuredInput.composerAttachments?.length ?? 0) > 0;
-        // The prepared upload is recorded in presentation metadata on stored rows.
-        if (!hasComposerAttachments && !(storedSessionId !== undefined
-            && readSessionAttachmentDescriptorsV1(record.meta).some(({ attachmentHandle }) => attachmentHandle?.sessionId === storedSessionId))) {
+        // Stored rows also carry the prepared pictures and attachments from admission.
+        const hasHomePictures = stored?.envelope === 'plain'
+            && HomePictureUploadIdsV1Schema.safeParse(record.meta?.[HOME_PICTURE_UPLOAD_IDS_META_KEY]).success;
+        const hasStoredAttachments = stored !== undefined
+            && readSessionAttachmentDescriptorsV1(record.meta).some(({ attachmentHandle }) => attachmentHandle?.sessionId === stored.sessionId);
+        if (!hasComposerAttachments && !hasHomePictures && !hasStoredAttachments) {
             return null;
         }
     }
@@ -2463,7 +2470,7 @@ async function fetchAndApplyPendingMessagesV2Owned(
             }));
             continue;
         }
-        const coerced = coercePendingUserTextRecord(decrypted.value, sessionId);
+        const coerced = coercePendingUserTextRecord(decrypted.value, { sessionId, envelope: r.content?.t });
         if (!coerced) {
             pendingMessages.push(withPendingDeliveryState(r, {
                 ...buildPendingUndecryptedMessage({ row: r, kind: 'decrypt_failed' }),
@@ -2513,7 +2520,7 @@ async function fetchAndApplyPendingMessagesV2Owned(
         }
 
         if (isSessionOpenRequestV1(decrypted.value)) continue;
-        const coerced = coercePendingUserTextRecord(decrypted.value, sessionId);
+        const coerced = coercePendingUserTextRecord(decrypted.value, { sessionId, envelope: r.content?.t });
         if (!coerced) {
             discardedMessages.push({
                 ...buildPendingUndecryptedMessage({ row: r, kind: 'decrypt_failed' }),
