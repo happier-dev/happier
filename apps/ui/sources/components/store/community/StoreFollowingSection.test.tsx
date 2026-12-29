@@ -117,7 +117,7 @@ describe('Store → Following section (community.following.list)', () => {
   it('offers Retry when the Index does not answer', async () => {
     const { screen, reads } = await mountFollowing({ status: 503 });
     await vi.waitFor(() => expect(screen.findByTestId('store.following.error')).not.toBeNull());
-    await screen.pressByTestIdAsync('store.following.error-action');
+    await screen.pressByTestIdAsync('store.following.error.retry');
     await vi.waitFor(() => expect(reads()).toBe(2));
     expect(screen.findByTestId('store.following.row.nightly-triage')).toBeNull();
   });

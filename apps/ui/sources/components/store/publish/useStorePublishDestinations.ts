@@ -29,6 +29,7 @@ export function useStorePublishDestinations(scope: ServerAccountScope | null, en
   }) : [], [scope, enabled, homeCommunityIndexEnabled, cloudCommunityPublishEnabled, service, signIn.signedIn, community.open]);
   return {
     destinations,
+    refreshCommunity: community.refresh,
     loading: cloudCommunityPublishEnabled && !!service.serverIdentityId && signIn.credentialReadKind === null || community.reading,
     /** Why a person signed in to the community's server cannot publish there: it does not offer it (yet), or it gave no answer. */
     communityRefusal: !cloudCommunityPublishEnabled || signIn.signedIn !== true || community.reading || community.open ? null

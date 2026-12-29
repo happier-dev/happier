@@ -115,12 +115,13 @@ async function open(
   listings = LISTINGS,
   index?: (request: ServedHomeRequest) => Promise<Response>,
   accountCatalog?: (path: string, init?: RequestInit) => Promise<Response | null> | null,
-  community?: 'closed' | 'outage',
+  community?: 'closed' | 'outage' | (() => boolean),
+  homeAlsoOffersIndex = false,
 ) {
   const writes: ServedHomeRequest[] = [];
   let reads = 0;
   const features = createRootLayoutFeaturesResponse();
-  if (!tryWriteServerEnabledBitInPlace(features, 'communityIndex', !remote)
+  if (!tryWriteServerEnabledBitInPlace(features, 'communityIndex', !remote || homeAlsoOffersIndex)
     || !tryWriteServerEnabledBitInPlace(features, 'happierCloud.publishToCommunity', remote))
     throw new Error('Unable to enable the Community Index');
   // The Account Service lists community items; the Home without its own Index does not.
@@ -142,7 +143,9 @@ async function open(
         });
         if (response) return response;
       }
-      if (community === 'outage' && request.home === 'community') return Response.json({ error: 'unavailable' }, { status: 503 });
+      if (request.home === 'community' && (community === 'outage' || typeof community === 'function' && community())) {
+        return Response.json({ error: 'unavailable' }, { status: 503 });
+      }
       if (request.path === '/v1/features') return Response.json(request.home === 'community' ? communityFeatures : features);
       if (request.home === 'community' && request.path === '/v1/account-directory/community-index/publisher-credential') {
         return Response.json({ token: 'community-publisher-credential' });
@@ -152,7 +155,8 @@ async function open(
         return Response.json(AccountDirectoryLinkReadResponseV1Schema.parse({ v: 1, issuerSubjectId: 'publisher-at-service' }));
       }
       if (!request.path.startsWith('/v1/community-index/')) return undefined;
-      if (remote && (request.home !== 'community' || request.headers.get('authorization') !== 'Bearer community-publisher-credential')) {
+      if (remote && !(homeAlsoOffersIndex && request.home === 'home')
+        && (request.home !== 'community' || request.headers.get('authorization') !== 'Bearer community-publisher-credential')) {
         return Response.json({ error: 'not_found' }, { status: 404 });
       }
       if (index) {
@@ -198,6 +202,22 @@ async function open(
   return { screen, writes, reads: () => reads };
 }
 
+it('shows the Account Service outage in Following and recovers when the person retries', async () => {
+  const { StoreFollowingSection } = await import('./StoreFollowingSection');
+  let unavailable = true;
+  const { screen } = await open(null, true, () => <StoreFollowingSection />, LISTINGS, async request => {
+    expect(request.path).toBe('/v1/community-index/following');
+    return Response.json({ listings: [] });
+  }, undefined, () => unavailable);
+  await vi.waitFor(() => expect(screen.getTextContent()).toContain('Couldn’t reach Happier Community'), { timeout: 5000 });
+  expect(screen.findByTestId('store.following.empty')).toBeNull();
+
+  unavailable = false;
+  await screen.pressByTestIdAsync('store.following.error.retry');
+  await vi.waitFor(() => expect(screen.findByTestId('store.following.empty')).not.toBeNull(), { timeout: 5000 });
+  expect(screen.findByTestId('store.following.error')).toBeNull();
+});
+
 describe('Store → My listings', () => {
   it.each([
     ['closed', 'Publishing to Happier Community isn’t open yet.'],
@@ -206,6 +226,15 @@ describe('Store → My listings', () => {
     const { screen } = await open(null, true, undefined, LISTINGS, undefined, undefined, community);
     await vi.waitFor(() => expect(screen.findByTestId('store.mine.unavailable')).toBeTruthy(), { timeout: 5000 });
     expect(screen.getTextContent()).toContain(reason);
+  });
+
+  it('shows the website outage when the Home returns an empty My listings shelf', async () => {
+    const { screen, reads } = await open(null, true, undefined, [], undefined, undefined, 'outage', true);
+    await vi.waitFor(() => {
+      expect(reads()).toBeGreaterThan(0);
+      expect(screen.getTextContent()).toContain('Couldn’t reach Happier Community');
+    }, { timeout: 5000 });
+    expect(screen.findByTestId('store.mine.empty')).toBeNull();
   });
 
   it.each(['designTemplate', 'designSystem'] as const)('shows repository guidance only when a %s can come from a checkout', async kind => {

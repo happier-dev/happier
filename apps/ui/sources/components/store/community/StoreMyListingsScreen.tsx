@@ -19,7 +19,9 @@ import type {
   RegistryKindV1,
 } from '@happier-dev/protocol/registries';
 
+import { registrySourceFailureLine } from '@/registries/describeRegistrySourceStatus';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { RegistrySourcesUnavailable } from '@/components/capabilities/add/RegistrySourcesUnavailable';
 import { CapabilityRow } from '@/components/capabilities/row/CapabilityRow';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
@@ -214,7 +216,7 @@ export function StoreMyListingsScreen(
   props: Readonly<{ slug: string | null; destinationId?: string }>,
 ): React.ReactNode {
   const scope = useAccountSettingsScope();
-  const { destinations, loading, communityRefusal } = useStorePublishDestinations(scope);
+  const { destinations, loading, communityRefusal, refreshCommunity } = useStorePublishDestinations(scope);
   const requested = React.useMemo(() => {
     if (loading) return NO_DESTINATIONS;
     return props.destinationId === undefined
@@ -232,16 +234,17 @@ export function StoreMyListingsScreen(
   const matches = mine.listings?.filter(row => row.listing.slug === props.slug);
   const entry = matches?.length === 1 ? matches[0] : matches?.find(row => row.destination.kind === 'home');
 
+  const showCommunityOutage = communityRefusal === 'unreachable'
+    && (requested.length === 0 || (props.slug === null && props.destinationId === undefined));
+
   let body: React.ReactNode;
   if (requested.length === 0 && !loading)
-    body = (
+    body = showCommunityOutage ? null : (
       <SurfaceStateCard
         testID="store.mine.unavailable"
         size="page"
         kind="unavailable"
-        title={communityRefusal === 'unreachable'
-          ? t('promptLibrary.registriesStatus.unreachableSource', { source: t('capabilities.store.community.publish.destinationAccountService') })
-          : t(communityRefusal === 'notOpen' ? 'capabilities.store.startHere.publishNotOpen' : 'capabilities.store.community.publish.errors.not_found')}
+        title={t(communityRefusal === 'notOpen' ? 'capabilities.store.startHere.publishNotOpen' : 'capabilities.store.community.publish.errors.not_found')}
       />
     );
   else if (mine.listings === null && mine.failure)
@@ -284,7 +287,7 @@ export function StoreMyListingsScreen(
       </ItemList>
     );
   else if (mine.listings.length === 0)
-    body = (
+    body = showCommunityOutage ? null : (
       <SurfaceStateCard
         testID="store.mine.empty"
         size="page"
@@ -341,6 +344,20 @@ export function StoreMyListingsScreen(
             <ItemGroup surface="none" testID="store.mine.loading">
               <SkeletonRows rows={3} accessibilityLabel={t('common.loading')} />
             </ItemGroup>
+          ) : null}
+          {showCommunityOutage ? (
+            <View style={styles.inset}>
+              <RegistrySourcesUnavailable
+                testID="store.mine.unavailable"
+                size={requested.length === 0 ? 'page' : 'line'}
+                failures={[{
+                  key: 'account-service',
+                  ...registrySourceFailureLine({}, t('capabilities.store.community.publish.destinationAccountService')),
+                  allSources: requested.length === 0,
+                  onRetry: refreshCommunity,
+                }]}
+              />
+            </View>
           ) : null}
           {restricted ? (
             <View style={styles.inset}>

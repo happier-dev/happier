@@ -15,20 +15,34 @@ const READING: AccountServiceCommunity = { ...UNASKED, reading: true };
  * Publishing to the community exists once the server behind it says so in its own features answer. No answer is the
  * same as not open for offering it. The features client keeps that answer, so a sheet opened again does not ask again.
  */
-export function useAccountServiceCommunity(service: AccountServiceEndpointV1, enabled: boolean): AccountServiceCommunity {
+export function useAccountServiceCommunity(service: AccountServiceEndpointV1, enabled: boolean) {
   const { url, serverIdentityId } = service;
   const key = enabled && url ? `${url}|${serverIdentityId ?? ''}` : null;
-  const [answer, setAnswer] = React.useState<Readonly<{ key: string; community: AccountServiceCommunity }> | null>(null);
+  const [retry, setRetry] = React.useState<Readonly<{ key: string }> | null>(null);
+  const retryForEndpoint = retry?.key === key ? retry : null;
+  const refresh = React.useCallback(() => {
+    if (key !== null) setRetry({ key });
+  }, [key]);
+  const [answer, setAnswer] = React.useState<Readonly<{
+    key: string;
+    retry: typeof retryForEndpoint;
+    community: AccountServiceCommunity;
+  }> | null>(null);
   React.useEffect(() => {
     if (key === null) return;
     const request = new AbortController();
     void withAccountServiceContactTransport(url, { signal: request.signal }, transport => probeServerFeaturesAtUrl({
-      endpointUrl: url, ...(serverIdentityId ? { serverId: serverIdentityId } : {}), ...transport, signal: request.signal,
+      endpointUrl: url, ...(serverIdentityId ? { serverId: serverIdentityId } : {}), ...transport,
+      signal: request.signal, force: retryForEndpoint !== null,
     })).then(snapshot => snapshot.status === 'ready' && readServerEnabledBit(snapshot.features, 'communityIndex') === true
       ? { reading: false, answered: true, open: true,
         takesSignUps: (snapshot.features.capabilities.auth?.signup?.methods ?? []).some(method => method.enabled) }
-      : { ...UNASKED, answered: snapshot.status !== 'error' }, () => UNASKED).then(community => { if (!request.signal.aborted) setAnswer({ key, community }); });
+      : { ...UNASKED, answered: snapshot.status !== 'error' }, () => UNASKED).then(community => {
+      if (!request.signal.aborted) setAnswer({ key, retry: retryForEndpoint, community });
+    });
     return () => request.abort();
-  }, [key, url, serverIdentityId]);
-  return key === null ? UNASKED : answer?.key === key ? answer.community : READING;
+  }, [key, url, serverIdentityId, retryForEndpoint]);
+  const community = key === null ? UNASKED
+    : answer?.key === key && answer.retry === retryForEndpoint ? answer.community : READING;
+  return { ...community, refresh };
 }
