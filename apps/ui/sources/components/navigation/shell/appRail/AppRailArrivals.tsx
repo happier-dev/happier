@@ -2,7 +2,7 @@ import * as React from 'react';
 import { isHealthCheckEventSourceV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 
 import { useDeploymentDestinationSignal } from '@/components/appShell/destinations/useDeploymentDestinationSignal';
-import { useThisComputerMachineId } from '@/components/machines/add/useMachineAddPaths';
+import { useThisComputerMachineIdentity } from '@/components/machines/add/useMachineAddPaths';
 import {
   publishPresentationNotice,
   readPresentationNotices,
@@ -164,7 +164,7 @@ const MachinesArrivalFact = React.memo(function MachinesArrivalFact(
 ) {
   // Only a desktop app has a computer of its own; elsewhere every Machine is one besides it.
   const [desktop] = React.useState(() => desktopHostKind() !== null);
-  const thisMachineId = useThisComputerMachineId(undefined, desktop);
+  const thisMachineId = useThisComputerMachineIdentity(desktop);
   const { scope } = props;
   const machineListScope = React.useMemo(() => {
     const homeKeys = resolveSessionListHomeSubscriptionKeys(scope.serverId);
@@ -190,7 +190,7 @@ const MachinesArrivalFact = React.memo(function MachinesArrivalFact(
           if (machine.id !== thisMachineId) others += 1;
         // Before the desktop's own daemon names this computer, one Machine might be it.
         const mightBeThisComputer =
-          others === 1 && desktop && thisMachineId === null;
+          others === 1 && thisMachineId === undefined;
         if (others > 1 || (others === 1 && !mightBeThisComputer))
           return 'present';
         // "Absent" is only said by a completed Machine list: socket rows and warm hydration are not one.
@@ -199,7 +199,7 @@ const MachinesArrivalFact = React.memo(function MachinesArrivalFact(
           ? 'absent'
           : 'unsettled';
       },
-      [desktop, scope, thisMachineId],
+      [scope, thisMachineId],
     ),
     machineListScope,
   );

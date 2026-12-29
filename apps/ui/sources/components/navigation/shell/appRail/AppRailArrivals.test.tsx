@@ -9,6 +9,9 @@ import {
   renderScreen,
   standardCleanup,
 } from '@/dev/testkit';
+import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
+import { publishLocalDaemonStatus } from '@/components/settings/machines/localControl/localDaemonSharedState';
+import { getSystemTasksRunner } from '@/components/systemTasks/systemTasksRuntime';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
@@ -355,6 +358,32 @@ it('brings Machines onto the rail without a notice when the Account already had 
       ),
     ).toBe(false);
   });
+});
+
+it('quietly adds an existing remote Machine after this computer reports no registration', async () => {
+  vi.stubGlobal('isTauri', true);
+  vi.stubGlobal('__TAURI_INTERNALS__', createDesktopSecureStorageBoundary());
+  try {
+    await withAccount(async scope => {
+      const runner = getSystemTasksRunner();
+      try {
+        publishLocalDaemonStatus(runner, null);
+        const screen = await renderScreen(<Rail scope={scope} />);
+        await addMachine(scope, 'build-box');
+        await settleMachineList(scope);
+        expect(arrivedText(screen)).toBe('');
+        await act(async () => {
+          publishLocalDaemonStatus(runner, { serviceInstalled: false, daemonRunning: false, needsAuth: false, machineId: null });
+        });
+        expect(arrivedText(screen)).toBe('app-rail-machines');
+        expect(readPresentationNotices().some(notice => notice.key === MACHINES_NOTICE)).toBe(false);
+      } finally {
+        await act(async () => publishLocalDaemonStatus(runner, null));
+      }
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it('leaves a destination the person placed alone: no arrival, no notice', async () => {

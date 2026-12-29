@@ -30,9 +30,26 @@ export function readMachineAddDevice(): MachineAddDevice {
  * An idle consumer neither creates the default task runner nor observes its status.
  */
 export function useThisComputerMachineId(taskRunner?: SystemTaskRunner, enabled = true): string | null {
+    return useReportedThisComputerMachineId(taskRunner, enabled, null) ?? null;
+}
+
+/** An enabled observer can distinguish an unread daemon status from a completed read without a registration. */
+export function useThisComputerMachineIdentity(enabled: boolean): string | null | undefined {
+    return useReportedThisComputerMachineId(undefined, enabled, undefined);
+}
+
+function useReportedThisComputerMachineId(
+    taskRunner: SystemTaskRunner | undefined,
+    enabled: boolean,
+    unread: null | undefined,
+): string | null | undefined {
     const runner = enabled ? taskRunner ?? getSystemTasksRunner() : null;
     const subscribe = React.useCallback((listener: () => void) => runner ? subscribeLocalDaemonSharedState(runner, listener) : () => {}, [runner]);
-    const read = React.useCallback(() => runner ? readLocalDaemonSharedState<LocalDaemonStatusData>(runner).status?.machineId ?? null : null, [runner]);
+    const read = React.useCallback(() => {
+        if (!runner) return null;
+        const { status } = readLocalDaemonSharedState<LocalDaemonStatusData>(runner);
+        return status === null ? unread : status.machineId;
+    }, [runner, unread]);
     return React.useSyncExternalStore(subscribe, read, read);
 }
 
