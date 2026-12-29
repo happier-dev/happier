@@ -10,7 +10,7 @@ export async function writeOpenCodeResponsesBoundary(directory: string, options?
   nativeReply?: { modelId: string; text: string };
   rateLimitedModelId?: string;
   rateLimitedPrompt?: string;
-  accountLimit?: { exhaustedPrompt: string; message: string; retryAfterMs?: number };
+  accountLimit?: { exhaustedPrompts: readonly string[]; message: string; retryAfterMs?: number };
   /** Answers every message with its own words, streams them, and keeps the conversations in a file across restarts. */
   echo?: boolean;
   /** With `echo`: a message containing `words` is answered after `ms`. */
@@ -290,7 +290,7 @@ createServer(async (request, response) => {
       publish('message.updated', { info: opened.info });
     }
     const selectedModelId = prompt.model && prompt.model.providerID + '/' + prompt.model.modelID;
-    const exhausted = accountLimit !== null && text.trimEnd().endsWith(accountLimit.exhaustedPrompt);
+    const exhausted = accountLimit !== null && accountLimit.exhaustedPrompts.some(prompt => text.trimEnd().endsWith(prompt));
     const rateLimited = exhausted || (rateLimitedModelId !== null && selectedModelId === rateLimitedModelId
       && (rateLimitedPrompt === null || text.includes(rateLimitedPrompt)));
     // Permission and question occurrences have different V1 withdrawal events in OpenCode 1.19.6.

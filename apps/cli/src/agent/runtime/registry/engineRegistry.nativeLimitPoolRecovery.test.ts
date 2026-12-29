@@ -17,10 +17,12 @@ import { createDaemonControlApp } from '@/daemon/controlServer';
 import { createConnectedServiceContinuationMessageDispatcher } from '@/daemon/connectedServices/continuation/createConnectedServiceContinuationMessageDispatcher';
 import { resolveConnectedServiceContinuationOriginId } from '@/daemon/connectedServices/continuation/switchRecovery';
 import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '@/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
+import { buildConnectedServiceAuthGroupObservedFailureMemberState } from '@/daemon/connectedServices/accountGroups/runtimeState/buildConnectedServiceAuthGroupObservedFailureMemberState';
 import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry, type ConnectedServiceAuthGroupSwitchState } from '@/daemon/connectedServices/accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 import { classifyConnectedServiceRuntimeFailureForTarget } from '@/daemon/connectedServices/catalogHooks';
 import { readConnectedServiceRuntimeAuthFailureSourceBinding, recoverConnectedServiceRuntimeFailure } from '@/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailure';
-import { projectTemporaryThrottleRecoveryMetadata } from '@/daemon/connectedServices/runtimeAuth/projection/temporaryThrottleRecoveryMetadata';
+import { RuntimeAuthRecoveryScheduler } from '@/daemon/connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler';
+import { buildRuntimeAuthUsageLimitRecoveryProjection } from '@/daemon/connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryUsageLimitMetadata';
 import { ConnectedServiceTemporaryThrottleRetryScheduler } from '@/daemon/connectedServices/runtimeAuth/temporaryThrottleRetryScheduler';
 import { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runtimeRegistry/registry';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, serializeConnectedServiceChildSelectionValues } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
@@ -176,14 +178,17 @@ const cases = agents.flatMap(agent => [
 const runCases = [...cases, ...cases.filter(({ agent }) => agent.openAIKey)
   .map(testCase => ({ ...testCase, allKeysExhausted: true }))];
 const retryCases = cases.filter(({ agent }) => 'nativeServer' in agent).flatMap(testCase =>
-  (['profile', 'group'] as const).map(retrySelection => ({
-    ...testCase, name: 'the flattened 210-second OpenCode 429', retrySelection,
-  })));
+  [
+    { ...testCase, retrySelection: 'profile' },
+    { ...testCase, retrySelection: 'group' },
+    { ...testCase, scope: 'Run', retrySelection: 'group' },
+    { ...testCase, scope: 'Run', retrySelection: 'group', bothRefused: true },
+  ].map(row => ({ bothRefused: false, ...row, name: 'the flattened 210-second OpenCode 429' })));
 
 it.each([
-  ...runCases.map(testCase => ({ ...testCase, retrySelection: null })),
+  ...runCases.map(testCase => ({ ...testCase, retrySelection: null, bothRefused: false })),
   ...retryCases,
-])('recovers the $scope after $name (all exhausted: $allKeysExhausted, retry selection: $retrySelection)', async ({ scope, agent, allKeysExhausted, retrySelection }) => withTempDir('native-limit-pool-', async cwd => {
+])('recovers the $scope after $name (all exhausted: $allKeysExhausted, retry selection: $retrySelection, both refused: $bothRefused)', async ({ scope, agent, allKeysExhausted, retrySelection, bothRefused }) => withTempDir('native-limit-pool-', async cwd => {
   const { agentId, serviceId } = agent;
   const pluginId = `happier.agent.${agentId}`;
   const sessionId = 'pool-session';
@@ -212,8 +217,9 @@ it.each([
       keepConversations: true, nativeReply: { modelId: agent.model, text: 'Ready.' },
       rateLimitedModelId: agent.model, rateLimitedPrompt: 'Other',
       accountLimit: retrySelection
-        ? { exhaustedPrompt: 'Spend', message: 'Rate limit exceeded', retryAfterMs: 210_000 }
-        : { exhaustedPrompt: 'Spend', message: openAIQuotaMessage },
+        ? { exhaustedPrompts: bothRefused ? ['Spend', 'Continue where you left off'] : ['Spend'],
+          message: 'Rate limit exceeded', retryAfterMs: 210_000 }
+        : { exhaustedPrompts: ['Spend'], message: openAIQuotaMessage },
     });
   } else {
     await writeFile(script, vendorScript);
@@ -250,6 +256,15 @@ it.each([
   const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
     leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(), nowMs,
     loadState: async () => pool,
+    ...(bothRefused ? { recordObservedFailureState: async (failure) => {
+      const profileId = failure.observedProfileId;
+      if (!profileId) throw new Error('Expected the refused pool member');
+      pool = { ...pool, memberStatesByProfileId: new Map(pool.memberStatesByProfileId).set(profileId,
+        buildConnectedServiceAuthGroupObservedFailureMemberState({
+          ...failure, existing: pool.memberStatesByProfileId.get(profileId) ?? {},
+          cooldownMs: pool.policy.cooldownMs, planType: failure.planType, observedAtMs: nowMs(),
+        })) };
+    } } : {}),
     commitSwitch: async ({ toProfileId }) => (pool = { ...pool, activeProfileId: toProfileId, generation: pool.generation + 1 }),
     // A service without a usage reader has nothing to probe.
     probeQuotaSnapshotsForGroup: async ({ profileIds }) => {
@@ -275,12 +290,17 @@ it.each([
   };
   const reportResult = createDeferred<unknown>();
   const continuation = createDeferred<(text: string, localId: string) => Promise<void>>();
-  let recoveryMetadata: Record<string, unknown> = {};
+  const sessionRecovery = new RuntimeAuthRecoveryScheduler({
+    nowMs,
+    recover: async () => { throw new Error('Expected the single-account wait to continue at reset'); },
+    continueAfterUsageLimitReset: async intent => {
+      if (!intent.attemptId) throw new Error('Expected the recovery attempt identity');
+      await (await continuation.promise)('Continue where you left off', intent.attemptId);
+      return { status: 'continuation_enqueued' };
+    },
+  });
   const retryScheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({
     nowMs, store: { read: () => null, write() {} },
-    onStateChange: (_key, intent, previous) => {
-      recoveryMetadata = projectTemporaryThrottleRecoveryMetadata(recoveryMetadata, intent, previous);
-    },
     resume: async intent => {
       await (await continuation.promise)('Continue where you left off', intent.issueFingerprint);
       return { status: 'continued' };
@@ -291,6 +311,7 @@ it.each([
     stopSession: async () => ({ status: 'not_found' }),
     spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'unused' }),
     requestShutdown: () => {}, onHappySessionWebhook: () => {},
+    ...(retrySelection === 'profile' ? { runtimeAuthRecoveryScheduler: sessionRecovery } : {}),
     authorizeConnectedServiceRuntimeAuthFailure: input => authorizeConnectedServiceRuntimeAuthFailureSource({
       ...input, getChildren, resolveRegisteredRuntimeAuthFailureSource: resolveSource,
     }),
@@ -351,17 +372,22 @@ it.each([
     const modelSelection = agent.model
       ? { v: 1, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: null, modelId: agent.model } } as const
       : undefined;
+    const readWire = async () => (await readFile(join(cwd, nativeServer ? 'native-opencode-account-wire.log' : 'wire'), 'utf8'))
+      .trim().split('\n').map(line => JSON.parse(line) as { account: string; text: string; sessionId?: string });
     if (scope === 'Run') {
       const runId = 'pool-run';
-      const initialSelection = selection();
       const registry = new ConnectedServiceRuntimeRegistry();
-      const target = registry.registerRunTarget({
-        runKey: runId, pid: process.pid, agentId,
-        connectedServiceSelectionsEnvRaw: serializeConnectedServiceChildSelectionValues([initialSelection]),
-      });
+      const waiting = createDeferred<'wait_armed'>();
+      const waits: string[] = [];
       const scheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({
         nowMs, store: { read: () => null, write() {} },
-        resume: async () => { throw new Error('Confirmed usage exhaustion should rotate'); },
+        onStateChange: (_key, intent) => {
+          if (intent?.status === 'waiting') {
+            waits.push(intent.issueFingerprint);
+            waiting.resolve('wait_armed');
+          }
+        },
+        resume: async () => { throw new Error('A free pool member should continue immediately'); },
       });
       const run = engine.createExecutionRunBackend({
         cwd, runId, scope: 'detached', backendId: agentId, permissionMode: 'default',
@@ -369,10 +395,15 @@ it.each([
         isolation: { env: environment() }, modelId: agent.model,
         ...(agent.purpose ? { runnerConnectedAccountPurposes: [agent.purpose] } : {}),
         async prepareRuntimeFailureRecovery({ diagnostic, interruptedOriginId, signal }) {
+          const currentSelection = selection();
+          const target = registry.registerRunTarget({
+            runKey: runId, pid: process.pid, agentId,
+            connectedServiceSelectionsEnvRaw: serializeConnectedServiceChildSelectionValues([currentSelection]),
+          });
           const classification = await classifyConnectedServiceRuntimeFailureForTarget({ target, diagnostic });
           if (!classification) return { status: 'failed' };
           const recovery = await recoverConnectedServiceRuntimeFailure({
-            scope: { kind: 'run', runId }, selection: initialSelection, classification,
+            scope: { kind: 'run', runId }, selection: currentSelection, classification,
             switchCoordinator: coordinator, temporaryThrottleScheduler: scheduler,
             signal, nowMs, isCurrent: () => !signal.aborted,
             continuation: { interruptedOriginId, recoveryKind: classification.kind,
@@ -387,13 +418,29 @@ it.each([
       const unsubscribe = run.subscribeMessages(message => messages.push(message));
       close = async () => { unsubscribe(); scheduler.dispose(); await run.dispose(); };
       spent = true;
-      await expect(run.provisionRuntime({ initialPrompt: 'Spend' })).resolves.toEqual({ runtimeId: runId });
-      if (!run.waitForTurnCompletion) throw new Error('Missing Run completion');
-      await expect(run.waitForTurnCompletion()).resolves.toBeUndefined();
+      async function completeRun() {
+        await expect(run.provisionRuntime({ initialPrompt: 'Spend' })).resolves.toEqual({ runtimeId: runId });
+        if (!run.waitForTurnCompletion) throw new Error('Missing Run completion');
+        await run.waitForTurnCompletion();
+        return 'completed';
+      }
+      expect(await Promise.race([completeRun(), waiting.promise])).toBe(bothRefused ? 'wait_armed' : 'completed');
       expect(pool).toMatchObject({ activeProfileId: 'backup', generation: 2 });
-      expect(messages.flatMap(message => message.type === 'model-output' && message.textDelta ? [message.textDelta] : []).join(''))
-        .toMatch(/backup answered$/);
-      expect((await readFile(join(cwd, 'wire'), 'utf8')).trim().split('\n').map(line => JSON.parse(line))).toEqual([
+      if (bothRefused) {
+        expect(waits).toHaveLength(1);
+        expect(pool.memberStatesByProfileId.get('primary')?.quotaExhaustedUntilMs).toBeGreaterThan(nowMs());
+        expect(pool.memberStatesByProfileId.get('backup')?.quotaExhaustedUntilMs).toBeGreaterThan(nowMs());
+      } else {
+        expect(messages.flatMap(message => message.type === 'model-output'
+          ? [message.textDelta ?? message.fullText ?? ''] : []).join(''))
+          .toMatch(nativeServer ? /Ready[.]$/ : /backup answered$/);
+      }
+      const wire = await readWire();
+      if (nativeServer) {
+        expect(wire[0]?.sessionId).toBeTruthy();
+        expect(wire[1]?.sessionId).toBe(wire[0]?.sessionId);
+      }
+      expect(wire.map(({ account, text }) => ({ account, text: text.trim().split('\n').at(-1) }))).toEqual([
         { account: 'primary', text: 'Spend' }, { account: 'backup', text: 'Continue where you left off' },
       ]);
       return;
@@ -476,21 +523,17 @@ it.each([
     if (agent.openAIKey && !retrySelection) {
       expect(failure).toMatchObject({ issue: { failureCause: { providerErrorMessage: expect.stringContaining(openAIQuotaMessage) } } });
     }
-    const readWire = async () => (await readFile(join(cwd, nativeServer ? 'native-opencode-account-wire.log' : 'wire'), 'utf8'))
-      .trim().split('\n').map(line => JSON.parse(line) as { account: string; text: string; sessionId?: string });
-    if (retrySelection) {
-      expect(failure).toMatchObject({ issue: { usageLimit: {
-        quotaScope: 'unknown', resetAtMs: expect.any(Number), connectedService: { serviceId },
-      } } });
-      expect(await reportResult.promise).toMatchObject({ ok: true, result: { status: 'temporary_retry_armed',
-        profileId: 'primary', groupId: retrySelection === 'group' ? groupId : null } });
-      const wait = retryScheduler.read(sessionId);
-      if (!wait || !wait.resetAtMs || !wait.nextRetryAtMs) throw new Error('Expected the timed retry');
-      if (failure.action !== 'fail') throw new Error('Expected a refused turn');
-      expect(wait.resetAtMs).toBe(failure.issue.usageLimit?.resetAtMs);
-      expect(wait.nextRetryAtMs).toBeGreaterThanOrEqual(wait.resetAtMs);
-      expect(recoveryMetadata.sessionUsageLimitRecoveryV1).toMatchObject({
-        selectedAuth: { kind: retrySelection, serviceId, profileId: 'primary' },
+    if (retrySelection === 'profile') {
+      expect(await reportResult.promise).toMatchObject({ ok: true });
+      const wait = sessionRecovery.read(sessionId);
+      const resetAtMs = failure.action === 'fail' ? failure.issue.usageLimit?.resetAtMs : null;
+      expect(wait).toMatchObject({ status: 'waiting', classification: {
+        quotaScope: 'account', serviceId, profileId: 'primary', groupId: null, resetsAtMs: resetAtMs,
+      } });
+      if (!resetAtMs || !wait?.nextRetryAtMs) throw new Error('Expected the timed retry');
+      expect(wait.nextRetryAtMs).toBeGreaterThanOrEqual(resetAtMs);
+      expect(buildRuntimeAuthUsageLimitRecoveryProjection(wait)).toMatchObject({
+        selectedAuth: { kind: 'profile', serviceId, profileId: 'primary' },
         nextCheckAtMs: wait.nextRetryAtMs,
       });
       const before = await readWire();
@@ -499,11 +542,9 @@ it.each([
       continuation.resolve(async text => {
         expect(await primary.send(text)).toMatchObject({ action: 'complete' });
       });
-      await retryScheduler.wake({ sessionId, reason: 'timer' });
-      expect(await readWire()).toEqual(before);
       clockOffsetMs = wait.nextRetryAtMs - Date.now();
-      await expect(retryScheduler.wake({ sessionId, reason: 'timer' })).resolves.toMatchObject({ status: 'resumed' });
-      await retryScheduler.wake({ sessionId, reason: 'timer' });
+      await sessionRecovery.wake({ sessionId, reason: 'timer' });
+      await sessionRecovery.wake({ sessionId, reason: 'timer' });
       expect(await readWire()).toEqual([...before, { sessionId: resumeId, account: 'primary', text: 'Continue where you left off' }]);
       return;
     }
@@ -526,6 +567,7 @@ it.each([
     });
     expect(await reportResult.promise).toMatchObject({ ok: true, result: { status: 'switch_attempted', result: { status: 'switched' } } });
     expect(pool.activeProfileId).toBe('backup');
+    expect(retryScheduler.read(sessionId)).toBeNull();
     if (!agent.openAIKey) {
       await close?.();
       const backup = await open(resumeId);
@@ -538,6 +580,7 @@ it.each([
       { account: 'primary', text: 'Spend' }, { account: 'backup', text: agent.openAIKey ? 'Continue where you left off' : 'Next' },
     ]);
   } finally {
+    sessionRecovery.dispose();
     retryScheduler.dispose();
     await close?.();
     await app.close();

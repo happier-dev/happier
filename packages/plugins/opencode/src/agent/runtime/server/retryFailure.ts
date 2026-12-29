@@ -39,8 +39,10 @@ export async function maybeFailOnOpenCodeRetryStatus(params: Readonly<{
   // The terminal assistant identifies the Provider for permanent quota refusals
   // when OpenCode's retry status only carries the vendor's message.
   if (!retryError.providerId && usageLimit?.recoveryDecision === 'manual_intervention') return false;
-  const isUsageLimitRetry = usageLimit?.limitCategory === 'usage_limit'
-    || (actionlessLongRetry && usageLimit?.limitCategory === 'rate_limit');
+  const rateLimitWithStatedWait = actionlessLongRetry && usageLimit?.limitCategory === 'rate_limit';
+  const isUsageLimitRetry = usageLimit?.limitCategory === 'usage_limit' || rateLimitWithStatedWait;
+  // The native retry schedule, together with the refusal, scopes this wait to the dispatched credential.
+  const timedCredentialRefusal = rateLimitWithStatedWait && usageLimit.quotaScope === 'unknown';
   if (!endpointUnreachable && !isUsageLimitRetry && !isLongRetry) {
     return false;
   }
@@ -62,7 +64,14 @@ export async function maybeFailOnOpenCodeRetryStatus(params: Readonly<{
       phase: 'turn', failureReason: 'usage_limit',
       ...(retryError.allowanceCode ? { providerErrorCode: retryError.allowanceCode } : {}),
     } : { phase: 'turn', failureReason: 'unclassified_provider_error' }, retryError.message),
-    ...(isUsageLimitRetry && usageLimit ? { ...limit, usageLimit: { ...usageLimit, limitCategory: 'usage_limit' } } : {}),
+    ...(isUsageLimitRetry && usageLimit ? {
+      ...(timedCredentialRefusal ? {} : { usageLimitEvidence: limit.usageLimitEvidence }),
+      usageLimit: {
+        ...usageLimit,
+        limitCategory: 'usage_limit',
+        quotaScope: timedCredentialRefusal ? 'account' : usageLimit.quotaScope,
+      },
+    } : {}),
     ...(providerId ? { nativeProviderFailure: { providerId } } : {}),
   });
   params.state.currentTurnObservedMessageIds.clear();

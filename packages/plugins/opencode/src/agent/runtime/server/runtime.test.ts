@@ -8996,7 +8996,7 @@ describe('createOpenCodeServerRuntime', () => {
         expect(runtimeEvents.find(event => event.kind === 'turn-failed')).toMatchObject({
           turnId: 'retry-turn',
           issue: { nativeProviderFailure: { providerId: 'openai' }, usageLimit: {
-            limitCategory: 'usage_limit', resetAtMs, quotaScope: 'unknown',
+            limitCategory: 'usage_limit', resetAtMs, quotaScope: 'account',
           } },
         });
         expect(client.sessionAbort).toHaveBeenCalledOnce();
@@ -9007,9 +9007,10 @@ describe('createOpenCodeServerRuntime', () => {
 
     it.each([
       // OpenRouter standard 429 body: https://openrouter.ai/docs/api_reference/limits
-      { message: 'Rate limit exceeded', waitMs: 297_073, expected: 'usage_limit' },
+      { message: 'Rate limit exceeded', waitMs: 297_073, expected: 'usage_limit',
+        quotaScope: 'account', evidence: undefined },
       { message: 'HTTP 429: Rate limit exceeded', waitMs: 209_999, expected: 'usage_limit',
-        quotaScope: 'unknown', evidence: undefined },
+        quotaScope: 'account', evidence: undefined },
       // OpenRouter daily account cap captured in https://github.com/can1357/oh-my-pi/issues/4832
       { message: '429 Rate limit exceeded: free-models-per-day', waitMs: 209_999, expected: 'usage_limit',
         quotaScope: 'account', evidence: 'terminal_text' },
