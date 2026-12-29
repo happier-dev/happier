@@ -1021,6 +1021,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         agentName ? t('settingsAgents.detailPage.installTitle', { agent: agentName }) : null,
     ]) : null;
     const requiredMcpFailure = presentRequiredCodexMcpStartupFailure(issue?.failureCause);
+    const managedStartupExit = readManagedStartupExit(issue?.failureCause);
     const localized = requiredMcpFailure ?? keyRefusal?.message ?? missingTerminalAgent ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? spendLimitReason ?? turnModelUnavailable ?? (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? lostProviderConnection ?? freeModelsLimit ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
         : issue?.code === SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cloudDisconnected', {
             agent: issue.agentId ? resolveAgentCatalogTitle(issue.agentId) : undefined,
@@ -1056,7 +1057,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         ?? transitionTitle ?? localized ?? inputRefusal ?? (usageLimited ? t('session.usageLimitRecovery.banner.title') : null)
         ?? t('errors.agentStoppedWithError') : null;
     const rawText = context?.failureText
-        ?? (rejectedTurnModel || requiredMcpFailure || readManagedStartupExit(issue?.failureCause) ? issue?.failureCause?.providerErrorMessage : undefined)
+        ?? (rejectedTurnModel || requiredMcpFailure || managedStartupExit ? issue?.failureCause?.providerErrorMessage : undefined)
         ?? issue?.sanitizedPreview;
     const raw = rawText == null ? null : redactBugReportSensitiveText(rawText);
     const binding = context?.appliedProviderBinding;
@@ -1071,8 +1072,8 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         ...(providerFailure ? { providerFailure } : {}),
         ...(keyRefusal ? { providerKeyError: keyRefusal.error } : {}),
         summary,
-        ...(requiredMcpFailure ? { transcriptNativeReasonInDetails: true } : {}),
-        transcriptSummary: teamAccountNotRestored ? null : requiredMcpFailure ?? keyRefusal?.message ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? turnModelUnavailable ?? cursorBillingCause ?? lostProviderConnection ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal ?? presentProviderRefusal(issue)),
+        ...(requiredMcpFailure || managedStartupExit ? { transcriptNativeReasonInDetails: true } : {}),
+        transcriptSummary: teamAccountNotRestored ? null : requiredMcpFailure ?? (managedStartupExit ? localized : null) ?? keyRefusal?.message ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? turnModelUnavailable ?? cursorBillingCause ?? lostProviderConnection ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal ?? presentProviderRefusal(issue)),
         transcriptRecovery: context?.sessionRestart === 'unavailable' ? null : presentAttachmentRefusalRecovery(issue),
         transcriptModelDetail: !rejectedTurnModel && issue?.code === 'provider_model_not_found'
             ? issue.failureCause?.providerErrorMessage ?? null : null,

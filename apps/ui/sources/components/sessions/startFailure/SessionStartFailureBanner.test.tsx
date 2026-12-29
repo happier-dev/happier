@@ -23,6 +23,7 @@ import { resolveSessionStartFailureNotice } from './sessionStartFailureNotice';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { storage } from '@/sync/domains/state/storageStore';
+import { resolveTranscriptMessageDisplayText } from '@/components/sessions/transcript/messageDisplayText';
 
 const notice = {
     code: 'native_agent_privileged_effect_authority_unavailable',
@@ -120,6 +121,66 @@ describe('SessionStartFailureBanner', () => {
                     storage.setState({ sessions: { ...sessions, [sessionId]: { ...session, serverId: 'another-home' } } });
                 });
                 expect(screen.getTextContent()).not.toContain(output);
+            } finally { await screen.unmount(); }
+        } finally { storage.setState({ sessionMessages, sessions }); }
+    });
+
+    it('opens the managed Agent startup output only in Technical details', async () => {
+        const sessionId = 'managed-exit';
+        const serverId = 'banner-home';
+        const session = createSessionFixture({ id: sessionId, serverId });
+        const source = createTestSessionTranscriptSource({ sessionId, serverId });
+        const issue = SessionRuntimeIssueV1Schema.parse({
+            v: 1,
+            scope: 'primary_session',
+            status: 'failed',
+            code: 'agent_session_error',
+            source: 'agent_session_error',
+            occurredAt: 1798558675609,
+            agentId: 'opencode',
+            sanitizedPreview: 'Provider session failed',
+            failureCause: {
+                actionCause: {
+                    phase: 'managed_service.health',
+                    errorClass: 'Error',
+                    errorCode: 'plugin_managed_server_process_exited',
+                    httpStatus: null
+                },
+                code: 'agent_startup_transport_failed',
+                phase: 'client_start',
+                failureReason: 'unknown',
+                providerErrorCode: 1
+            }
+        });
+        const output = "OpenCode couldn't start: Error: Unexpected error";
+        const { sessionMessages, sessions } = storage.getState();
+        try {
+            storage.setState({ sessions: { ...sessions, [sessionId]: session } });
+            storage.getState().applyMessages(sessionId, [{
+                id: 'exit-output', localId: 'exit-output:runtime_issue', createdAt: issue.occurredAt + 1,
+                seq: 1, role: 'agent', isSidechain: false,
+                content: [{ type: 'text', text: output, uuid: 'exit-output', parentUUID: null }],
+                meta: { source: 'runtime', runtimeIssueHasNativeReason: true, runtimeIssueV1: issue },
+            }]);
+            const screen = await renderWithSessionTranscriptSource(<SessionStartFailureBanner
+                notice={resolveSessionStartFailureNotice({ issue, sessionActive: false })!} retry={null} />,
+                { ...source, kind: 'app' });
+            try {
+                const toggle = screen.findByTestId('transcript-event-runtime-issue-details-toggle');
+                const summary = t('localServices.actions.failure.namedStartFailed', { service: 'OpenCode', exitCode: 1 });
+                expect(screen.getTextContent()).toContain(summary);
+                expect(screen.getTextContent()).not.toContain(output);
+                await pressTestInstanceAsync(toggle);
+                expect(screen.getTextContent()).toContain(output);
+                await pressTestInstanceAsync(toggle);
+                expect(screen.getTextContent()).not.toContain(output);
+                const history = storage.getState().sessionMessages[sessionId];
+                const row = Object.values(history?.messagesById ?? {}).find(message =>
+                    message.kind === 'agent-text' && message.meta?.runtimeIssueHasNativeReason);
+                if (row?.kind !== 'agent-text') throw new Error('Expected the stored startup failure row');
+                const historyText = resolveTranscriptMessageDisplayText(row).text;
+                expect(historyText).toContain(summary);
+                expect(historyText).not.toContain(output);
             } finally { await screen.unmount(); }
         } finally { storage.setState({ sessionMessages, sessions }); }
     });
