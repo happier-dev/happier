@@ -12,12 +12,14 @@ import { projectConfirmedHomeActionRefusal } from '@happier-dev/protocol/actions
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ManagedControllerRequestFailureDetailsV1Schema } from '@happier-dev/protocol/actions/operations/v1';
-import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
+import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1, MACHINE_PRESET_CREATE_ACTION_ID_V1, MACHINE_PRESET_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { AccountSettingsSavedSecretReferenceSchema, type AccountSettingsSavedSecretReference } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SavedSecretVaultStoreContinuationV1Schema } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { SavedSecretResourceActionErrorV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { PluginSecretSourceFailureV1Schema } from '@happier-dev/protocol/plugins/contributions/public-types';
+import { readMachineProvisionerOptionsRefusalV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
 import {
     HomeGovernanceErrorCodeV1Schema,
     homeGovernanceErrorHttpStatusV1,
@@ -167,7 +169,11 @@ export function homeDomainFailureFromActionFailure(
         && typeof domainDetails === 'object' && domainDetails !== null && 'actionId' in domainDetails && domainDetails.actionId === actionId
         && 'resourceId' in domainDetails && typeof domainDetails.resourceId === 'string'
         ? { actionId, resourceId: domainDetails.resourceId } : undefined;
-    const details = presetArchiveShare ?? (storedVaultSource?.success ? storedVaultSource.data : parsedDetails?.code === code ? parsedDetails.details
+    const presetSaveRefusal = (actionId === MACHINE_PRESET_CREATE_ACTION_ID_V1 || actionId === MACHINE_PRESET_UPDATE_ACTION_ID_V1)
+        && isPluginErrorData(domainDetails) && domainDetails.code === code && 'details' in domainDetails
+        ? readMachineProvisionerOptionsRefusalV1(code, domainDetails.details) : undefined;
+    const details = presetSaveRefusal ? { name: 'PluginError', code, details: presetSaveRefusal }
+        : presetArchiveShare ?? (storedVaultSource?.success ? storedVaultSource.data : parsedDetails?.code === code ? parsedDetails.details
         : externalDetails.success && 'code' in externalDetails.data && externalDetails.data.code === code
             ? externalDetails.data : controllerDetails.success ? controllerDetails.data : availability?.success ? availability.data
                 : sourceFailure?.success ? { repair: sourceFailure.data.repair } : inUseReferences ? { references: inUseReferences } : undefined);

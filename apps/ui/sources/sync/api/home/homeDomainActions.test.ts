@@ -612,6 +612,17 @@ describe('createHomeDomainActionExecutorForScope', () => {
 });
 
 describe('Home domain contributed-family failure decoding', () => {
+    it('preserves the typed provider refusal for preset Save only', () => {
+        const code = 'provider_unavailable';
+        const reason = { available: false, code, status: 'Install Dev Containers CLI to use a devcontainer.json configuration.' };
+        const details = { name: 'PluginError', code, details: reason };
+        for (const actionId of ['machines.presets.create', 'machines.presets.update'] as const) {
+            expect(homeDomainFailureFromActionFailure({ errorCode: code, details }, actionId)).toMatchObject({ code, details });
+        }
+        expect(homeDomainFailureFromActionFailure({ errorCode: code, details }, 'machines.presets.archive')).not.toHaveProperty('details');
+        expect(homeDomainFailureFromActionFailure({ errorCode: code, details: { ...details, details: { ...reason, code: 'other' } } }, 'machines.presets.create')).not.toHaveProperty('details');
+    });
+
     it('carries the preset Archive share refusal to the scoped mutation surface', () => {
         const details = { actionId: 'machines.presets.archive', resourceId: 'preset' };
         expect(homeDomainFailureFromActionFailure({ errorCode: 'share_record_unavailable', details }, 'machines.presets.archive'))

@@ -1137,7 +1137,10 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         failure?: Pick<ManagedProvisionerFailure, 'remediation' | 'optionsRefusal'> & { details?: unknown },
         credentials?: readonly ManagedCredentialSelectionV1[], repairTarget?: ProvisionerRepairTarget) => { if (activeBinding?.isCurrent()) {
         if (props.presetId && isMachinePresetAccessLost(code)) presetQuery.withdraw(code);
-        else { setBusy(false); setError(code, during, during === 'save' ? describePresetSaveFailure(code, failure?.details) : failure
+        else { setBusy(false); const optionsStatus = failure?.optionsRefusal?.status;
+            setError(code, during, optionsStatus && catalogProvisioner
+                ? localized(catalogProvisioner.contribution.pluginId, optionsStatus)
+                : during === 'save' ? describePresetSaveFailure(code, failure?.details) : failure
             ? resolveActionExecutionFailureMessage({ ...failure, ok: false, errorCode: code }, '',
                 during === 'create' && (draft?.controller ?? creationPreset?.controller)
                     ? { targetUnavailableMessage: t('managedMachines.controller.requiredUnnamed') } : undefined) || undefined
@@ -1205,9 +1208,15 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             completedSave(value);
             if (value.kind === 'saved' && then && activeBinding.isCurrent()) then(value.preset);
         };
+        const saveFailed = (code: string, failure?: { details?: unknown }, diagnosticDetail?: string) => {
+            if (abort.signal.aborted) return;
+            const provisionerFailure = projectManagedProvisionerFailure(code, failure?.details);
+            failed(code, 'save', diagnosticDetail, { ...provisionerFailure, details: failure?.details },
+                saveDraft.creation?.launch.credentials, repairTarget);
+        };
         const callbacks: MachinePresetCollectionOptions<PresetMutationResultV1> = {
             signal: abort.signal, onApprovalPending, onApprovalSucceeded: completed,
-            onApprovalFailed: (code, failure) => failed(code, 'save', undefined, failure),
+            onApprovalFailed: saveFailed,
         };
         try {
         const base = props.presetOnly ? preset : null;
@@ -1225,7 +1234,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 : then && flowSavedPreset.current ? { preset: flowSavedPreset.current }
                     : { id: randomUUID(), owner: !workflowPreset && teamId ? { kind: 'team' as const, teamId }
                         : { kind: 'account' as const, accountId: activeBinding.accountId } }) }, callbacks);
-        if (!abort.signal.aborted) { if (result.kind === 'succeeded') completed(result.value); else if (result.kind === 'failed') failed(result.code, 'save', result.diagnosticDetail, result.failure); }
+        if (result.kind === 'succeeded') completed(result.value);
+        else if (result.kind === 'failed') saveFailed(result.code, result.failure, result.diagnosticDetail);
         } catch { if (!abort.signal.aborted) failed('unavailable', 'save'); }
     };
     const maySaveSetupOnly = !!setupOnlyDraft?.name.trim() && (createsSetupOnly || !!preset && preset.archivedAt === undefined) && !!presetClient
