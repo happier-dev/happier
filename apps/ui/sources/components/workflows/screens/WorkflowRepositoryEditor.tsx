@@ -12,6 +12,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { CodeEditor } from '@/components/ui/code/editor/CodeEditor';
 import type { CodeEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
+import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { SurfaceFreshnessLine, SurfaceFreshnessOnSheetProvider } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useWorkspaceFileOpener } from '@/components/workspaces/files/useWorkspaceFileOpener';
@@ -411,10 +412,11 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
         action={{ label: t('common.refresh'), onPress: () => { void reload(); } }} />
         : baseline?.consent !== undefined ? <SurfaceStateCard kind={baseline.consent === 'trusted' ? 'success' : 'warning'} size="line"
             title={saved && baseline.consent !== 'trusted' ? t('workflows.destination.repository.savedReview')
-                : t(`workflows.destination.repository.${baseline.consent}`)} accessibilitySemantics="status"
-            {...(baseline.consent === 'trusted' ? { action: { testID: 'workflow-repository-editor-withdraw-approval',
-                label: t('workflows.destination.repository.withdrawApproval'), disabled: disabled || reviewing,
-                onPress: () => { void withdrawApproval(); } } } : {})} /> : null;
+                : t(`workflows.destination.repository.${baseline.consent}`)} accessibilitySemantics="status" /> : null;
+    // A rare step back from what the line calls approved, so it stays out of the page and in its menu.
+    const withdrawActions: readonly PageHeaderMenuAction[] = authorized && !failure && baseline?.consent === 'trusted'
+        ? [{ id: 'withdraw-approval', testID: 'workflow-repository-editor-withdraw-approval',
+            title: t('workflows.destination.repository.withdrawApproval'), disabled: disabled || reviewing, onSelect: withdrawApproval }] : [];
     const canOpenFile = file.canOpen && Boolean(seed.project.workspaceRefId);
     if (baseline && visualDocument && mode === 'visual' && !run) return <RepositoryWorkflowVisualEditor key={visualAdoption}
         seed={seed} baseline={baseline} document={visualDocument} lifetime={lifetime} title={title} location={location} checkout={checkout}
@@ -436,6 +438,7 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
         menuActions={[
             ...(canOpenFile ? [{ id: 'diff', title: t('workflows.destination.repository.fileDiff'), disabled: !authorized, onSelect: () => openFile('changes') }] : []),
             { id: 'commit', title: t('workflows.destination.repository.commit'), disabled: !authorized, onSelect: openCommit },
+            ...withdrawActions,
         ]} />;
     return <View style={styles.page} testID="workflow-repository-editor">
         <PageHeader title={title} description={location} actions={<View style={styles.actions}>
@@ -458,7 +461,8 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
                         disabled={disabled || !dirty} loading={pending} onPress={() => { void save(); }} />
                 </> : null}
             </> : null}
-        </View>} />
+        </View>} menu={withdrawActions.length === 0 ? undefined
+            : <PageHeaderMenu testID="workflow-repository-editor-menu" actions={withdrawActions} />} />
         {notice}
         {baseline ? <View style={styles.body}>
             {run && yaml === baseline.yaml ? <WorkflowStartDetailsBody source={source} project={seed.project} accountLifetime={lifetime}

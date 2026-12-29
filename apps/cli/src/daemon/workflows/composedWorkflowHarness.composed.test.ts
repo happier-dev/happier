@@ -8811,7 +8811,7 @@ it('publishes the admitted requester’s QA suite through GitHub and edits its c
     materializations: kit.provider.stub.materializations })).toEqual(['status', 'status', 'create']);
   expect(kit.asks).toHaveLength(0);
   expect(kit.provider.statuses.get(firstHead)).toMatchObject({ state: 'failure', target_url: expect.stringContaining(first.runId) });
-  expect(kit.provider.comments.get('comment-1')).toMatch(/red.*failed[\s\S]*unready.*not set up[\s\S]*green.*passed/i);
+  expect(kit.provider.comments.get('comment-1')).toMatch(/1 of 3 failed[\s\S]*red.*failed[\s\S]*unready.*couldn’t be set up[\s\S]*1 passed/i);
   await first.replay();
   expect(kit.provider.writes).toHaveLength(3);
 

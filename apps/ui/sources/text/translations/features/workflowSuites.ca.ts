@@ -66,4 +66,16 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         onlyChanged: 'Només les dels fitxers modificats', changesUnknown: 'Totes, perquè no es coneixien tots els fitxers modificats',
         gone: ({ count }) => count === 1 ? '1 ja no és al conjunt' : `${count} ja no són al conjunt`,
     },
+    settings: {
+        pullRequest: 'A la pull request', pullRequestNote: 'Publica el resultat a la pull request que ha iniciat l’execució. Els noms de les proves hi queden visibles.',
+        repair: 'Cerca reparacions', repairNote: 'Quan una prova no troba un control de la pàgina, cerca el que l’ha substituït. Tu decideixes si es fa servir. Les execucions d’una pull request d’un fork o iniciades amb un token d’API no ho fan soles.',
+        result: 'Resultat', posted: 'Es publica a la pull request.', postedWithNames: 'Es publica a la pull request, amb els noms de les proves fallides.', change: 'Canvia',
+    },
+    publication: {
+        label: 'Resultat a GitHub', notPosted: 'No publicat', unclear: 'Sense confirmar',
+        notConnected: 'GitHub no està connectat per a aquest repositori.', newerCommit: 'La pull request té un commit més recent.',
+        closed: 'La pull request ja no està oberta.', otherComputer: 'L’ordinador és d’una altra persona i no pot publicar a GitHub per a aquesta execució.',
+        notReached: 'Happier no ha pogut obrir la pull request a GitHub.',
+        startUnconfirmed: 'GitHub no ha confirmat l’actualització de l’inici. La pull request mostra si ha arribat el resultat final.',
+    },
 });

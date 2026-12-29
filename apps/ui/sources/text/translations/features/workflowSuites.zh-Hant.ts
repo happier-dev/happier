@@ -66,4 +66,16 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         onlyChanged: '僅與變更檔案相關的', changesUnknown: '全部，因為無法完全確定變更的檔案',
         gone: ({ count }) => `${count} 個已不在測試組中`,
     },
+    settings: {
+        pullRequest: '拉取請求', pullRequestNote: '將結果發佈到啟動本次執行的拉取請求。測試名稱會在那裡可見。',
+        repair: '尋找修復', repairNote: '當測試在頁面上找不到某個控制項時，會尋找取代它的控制項。是否採用由你決定。來自分支複本的拉取請求或以 API 權杖啟動的執行不會自動這樣做。',
+        result: '結果', posted: '發佈到拉取請求。', postedWithNames: '發佈到拉取請求，並附上未通過測試的名稱。', change: '變更',
+    },
+    publication: {
+        label: 'GitHub 上的結果', notPosted: '未發佈', unclear: '無法確認',
+        notConnected: '此儲存庫尚未連接 GitHub。', newerCommit: '拉取請求有較新的提交。',
+        closed: '拉取請求已不再開啟。', otherComputer: '這台電腦屬於其他人，無法為本次執行在 GitHub 上發佈。',
+        notReached: 'Happier 無法開啟 GitHub 上的拉取請求。',
+        startUnconfirmed: 'GitHub 沒有確認開始時的更新。最終結果是否送達，可在拉取請求中查看。',
+    },
 });

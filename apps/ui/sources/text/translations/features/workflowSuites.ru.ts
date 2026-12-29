@@ -66,4 +66,16 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         onlyChanged: 'Только для изменённых файлов', changesUnknown: 'Все, потому что не все изменённые файлы были известны',
         gone: ({ count }) => `Больше нет в наборе: ${count}`,
     },
+    settings: {
+        pullRequest: 'Pull request', pullRequestNote: 'Публикует результат в pull request, который начал запуск. Там станут видны названия тестов.',
+        repair: 'Искать исправления', repairNote: 'Если тест не находит элемент на странице, ищет тот, что его заменил. Использовать ли его, решаете вы. Запуски для pull request из форка или начатые с токеном API не делают этого сами.',
+        result: 'Результат', posted: 'Публикуется в pull request.', postedWithNames: 'Публикуется в pull request, с названиями непройденных тестов.', change: 'Изменить',
+    },
+    publication: {
+        label: 'Результат на GitHub', notPosted: 'Не опубликован', unclear: 'Не подтверждён',
+        notConnected: 'GitHub не подключён для этого репозитория.', newerCommit: 'В pull request есть более новый коммит.',
+        closed: 'Pull request больше не открыт.', otherComputer: 'Компьютер принадлежит другому человеку и не может публиковать на GitHub для этого запуска.',
+        notReached: 'Happier не смог открыть pull request на GitHub.',
+        startUnconfirmed: 'GitHub не подтвердил обновление в начале. В pull request видно, дошёл ли итоговый результат.',
+    },
 });

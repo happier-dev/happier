@@ -66,4 +66,16 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         onlyChanged: '仅与更改文件相关的', changesUnknown: '全部，因为无法完全确定更改的文件',
         gone: ({ count }) => `${count} 个已不在测试集中`,
     },
+    settings: {
+        pullRequest: '拉取请求', pullRequestNote: '将结果发布到启动本次运行的拉取请求。测试名称会在那里可见。',
+        repair: '查找修复', repairNote: '当测试在页面上找不到某个控件时，会查找替代它的控件。是否采用由你决定。来自复刻的拉取请求或用 API 令牌启动的运行不会自动这样做。',
+        result: '结果', posted: '发布到拉取请求。', postedWithNames: '发布到拉取请求，并附上未通过测试的名称。', change: '更改',
+    },
+    publication: {
+        label: 'GitHub 上的结果', notPosted: '未发布', unclear: '无法确认',
+        notConnected: '此仓库尚未连接 GitHub。', newerCommit: '拉取请求有更新的提交。',
+        closed: '拉取请求已不再打开。', otherComputer: '这台电脑属于其他人，无法为本次运行在 GitHub 上发布。',
+        notReached: 'Happier 无法打开 GitHub 上的拉取请求。',
+        startUnconfirmed: 'GitHub 没有确认开始时的更新。最终结果是否送达，可在拉取请求中查看。',
+    },
 });

@@ -8,6 +8,7 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import type { WorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { WorkflowPullRequestPublicationDiagnosticV1Schema, type WorkflowPullRequestPublicationDiagnosticV1, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { readWorkflowPullRequestPolicyV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { createWorkflowRunRoute } from '@happier-dev/protocol/workflows/workflowRunRouteV1';
 import { TRIAGE_RESOLVE_RESOURCE_ACTION_REF_V1, TriageResolveResourceActionResultV1Schema } from '@happier-dev/triage-protocol/v1';
 
@@ -62,7 +63,7 @@ function suiteIdentity(accepted: WorkflowAcceptedSnapshotV1) {
 
 export function canPublishPendingWorkflowPullRequestStatus(accepted: WorkflowAcceptedSnapshotV1) {
   return accepted.definition.purpose !== undefined
-    && accepted.definition.pullRequests?.status !== false
+    && readWorkflowPullRequestPolicyV1(accepted.definition.pullRequests).status
     && accepted.testSelection?.tests.length !== 0;
 }
 
@@ -142,8 +143,9 @@ export function createWorkflowPullRequestPublisher(deps: Readonly<{
       if (!purpose) return;
       const policy = accepted.definition.pullRequests;
       const link = new URL(createWorkflowRunRoute(run.id, deps.serverId), deps.webappUrl).href;
+      const name = accepted.metadata?.title.trim() || (purpose === 'suite' ? 'Tests' : 'Test');
       const reportInput = finished ? {
-        ...finished.result, purpose, policy, link, changedFilesIncomplete: accepted.testSelection?.changedFilesIncomplete === true,
+        ...finished.result, name, purpose, policy, link, changedFilesIncomplete: accepted.testSelection?.changedFilesIncomplete === true,
       } : undefined;
       const report = reportInput ? projectWorkflowPullRequestReport({ ...reportInput, tests: [] }) : null;
       const status = finished ? report?.status : 'pending';
@@ -183,23 +185,20 @@ export function createWorkflowPullRequestPublisher(deps: Readonly<{
           note('pull_request_publication_unavailable');
         }
       };
-      let comment: { mark: string; body: string; mode?: 'update_only' } | undefined;
-      if (finished && reportInput && report?.comment) {
-        let commentReport = report;
-        if (finished.readInvocations) {
-          try {
-            const tests = collectWorkflowPullRequestTests(await finished.readInvocations());
-            commentReport = projectWorkflowPullRequestReport({ ...reportInput, tests }) ?? report;
-          } catch {
-            note('pull_request_results_unavailable');
-          }
+      let detailed = report;
+      if (finished?.readInvocations && reportInput) {
+        try {
+          const tests = collectWorkflowPullRequestTests(await finished.readInvocations(), accepted.definition);
+          detailed = projectWorkflowPullRequestReport({ ...reportInput, tests }) ?? report;
+        } catch {
+          note('pull_request_results_unavailable');
         }
-        comment = { mark, body: renderWorkflowPullRequestComment(commentReport),
-          ...(report.comment === 'update_only' ? { mode: report.comment } : {}) };
       }
+      const comment = detailed?.comment ? { mark, body: renderWorkflowPullRequestComment(detailed),
+        ...(detailed.comment === 'update_only' ? { mode: detailed.comment } : {}) } : undefined;
       if (status) {
         await call(actions.status, { ...body, state: status, context: `Happier checks / ${mark}`,
-          description: report?.description ?? 'Running', targetUrl: link,
+          description: detailed?.description ?? 'Running', targetUrl: link,
           ...(comment ? { comment } : {}),
         }, github.GithubCheckStatusResultV1Schema);
       } else if (comment) {

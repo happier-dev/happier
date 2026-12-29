@@ -94,7 +94,7 @@ import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams
 import { renderSessionRoleBlockV1 } from '@happier-dev/protocol/prompts/roles/renderSessionRoleBlockV1';
 import { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { WorkflowRunListResultV1Schema, WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import { workflowChildLists, workflowDefinitionInvocationBlocksV1, walkWorkflowBlocks, type WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
+import { readWorkflowPullRequestPolicyV1, workflowChildLists, workflowDefinitionInvocationBlocksV1, walkWorkflowBlocks, type WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 import { isWorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
@@ -3709,7 +3709,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     const automationOrigin = initial.run.origin.kind === 'automation' ? initial.run.origin : undefined;
     const pullRequestCause = automationOrigin?.cause;
     const publishPullRequest = automationOrigin && accepted.definition.purpose !== undefined
-      && (accepted.definition.pullRequests?.status !== false || accepted.definition.pullRequests?.comment !== 'off')
+      && readWorkflowPullRequestPolicyV1(accepted.definition.pullRequests).posts
       && pullRequestCause?.kind === 'trigger' && pullRequestCause.triggerKind === 'pluginEvent'
       && pullRequestCause.evidence.eventRef.pluginId === GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId;
     function readPullRequestAdmission(store: DurableWorkflowCoordinatorStore) {
@@ -3781,7 +3781,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         } } : {}),
         ...(publication ? { publishPullRequest: () => publication.publishFinished({
           result,
-          ...(accepted.definition.purpose === 'suite' && accepted.definition.pullRequests?.comment !== 'off'
+          ...(accepted.definition.purpose === 'suite' && readWorkflowPullRequestPolicyV1(accepted.definition.pullRequests).comment !== 'off'
             ? { readInvocations: () => store.listByLifecycle({ runId: run.id, lifecycles: WORKFLOW_INVOCATION_LIFECYCLES_V1 }) } : {}),
         }) } : {}),
         ...(publicationRecovery ? { publicationRecovery: true } : {}),

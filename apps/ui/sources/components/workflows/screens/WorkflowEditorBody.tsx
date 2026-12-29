@@ -146,7 +146,7 @@ import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import type { ZoomableViewportPlace } from '@/components/ui/media/zoom/useZoomableViewport';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import { formatWorkflowIssueText, isWorkflowDefaultAgentIssue } from '../editor/workflowIssueText';
-import type { WorkflowSettingsPart, WorkflowSettingsReveal } from '../editor/workflowSettingsReveal';
+import { WorkflowSettingsOpenerContext, type WorkflowSettingsPart, type WorkflowSettingsReveal } from '../editor/workflowSettingsReveal';
 import { PaneMainTopAnchor } from '@/components/ui/panels/paneMainComposerAnchor';
 import { WORKFLOW_STACKED_LABEL_TRACK, WorkflowKindCardLabelTrack } from '../editor/WorkflowStepDataEditor';
 import { WORKFLOW_DOCUMENT_INSET_PX, WORKFLOW_PAGE_TITLE_EDGE_PX, WorkflowDocumentGridContext } from '../editor/workflowEditorStyles';
@@ -2338,7 +2338,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 scopeId={WORKFLOW_EDITOR_PANE_SCOPE_ID}
                 onMainColumnControlsChange={navigation.onMainColumnControlsChange}
                 rightSidebarAdapter={{ available: true, render: () => null, renderActionRail: () => <WorkflowCompanionNavigation model={navigation.model} onSelect={id => selectWorkflowNavigationItem(executeNavigation, navigation.model, id, 'side')} /> }}
-                main={page}
+                main={<WorkflowSettingsOpenerContext.Provider value={openSettingsDrawer}>{page}</WorkflowSettingsOpenerContext.Provider>}
                 rightPaneBuiltinAdapter={flowAdapter}
                 destinationDetails={companionDetails}
                 // A companion beside the document, not the files drawer: the Run's narrower default.

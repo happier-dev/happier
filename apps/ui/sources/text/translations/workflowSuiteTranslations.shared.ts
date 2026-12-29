@@ -68,6 +68,19 @@ export type WorkflowSuiteCopy = Readonly<{
         onlyFailed: string; onlyChosen: string; onlyChanged: string; changesUnknown: string;
         gone: (params: Count) => string;
     }>;
+    /** What a suite does by itself after its tests ran; set in More settings and named beside a pull request trigger. */
+    settings: Readonly<{
+        pullRequest: string; pullRequestNote: string;
+        repair: string; repairNote: string;
+        /** The line beside the trigger. */
+        result: string; posted: string; postedWithNames: string; change: string;
+    }>;
+    /** The result of a Run didn't reach its pull request. It never changes the test result. */
+    publication: Readonly<{
+        label: string; notPosted: string; unclear: string;
+        /** Why, one sentence each. */
+        notConnected: string; newerCommit: string; closed: string; otherComputer: string; notReached: string; startUnconfirmed: string;
+    }>;
 }>;
 
 export function createWorkflowSuiteTranslations(copy: WorkflowSuiteCopy): Readonly<{ workflowSuites: WorkflowSuiteCopy }> {

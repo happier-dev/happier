@@ -4,16 +4,19 @@ import {
   WORKFLOW_TESTS_FAILED,
   type WorkflowTestOutcomeV1,
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { workflowBlockReferenceLabel } from '@happier-dev/protocol/workflows/workflowStepLabel';
+import { readWorkflowPullRequestPolicyV1, walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { workflowInvocationKey, type WorkflowCoordinatorInvocation, type WorkflowCoordinatorResult } from './coordinator';
 
 type TestAttempt = Parameters<typeof readWorkflowTestOutcomeV1>[0][number];
-type TestFact = Readonly<{ testId: string; outcome: WorkflowTestOutcomeV1; setupReason?: string }>;
+type TestFact = Readonly<{ testId: string; title?: string; row?: number; outcome: WorkflowTestOutcomeV1; setupReason?: string }>;
 type ReportOutcome = 'passed' | 'failed' | 'not_set_up' | 'no_matching_tests' | 'cancelled' | 'interrupted' | 'skipped';
-type ReportTests = readonly Readonly<{ testId: string; attempts: readonly TestAttempt[] }>[];
+type ReportTests = readonly (Pick<TestFact, 'testId' | 'title' | 'row'> & Readonly<{ attempts: readonly TestAttempt[] }>)[];
 
 type PullRequestReport = Readonly<{
+  /** The suite's or test's own name. */
+  name: string;
   purpose: NonNullable<WorkflowDefinitionV1['purpose']>;
   outcome: ReportOutcome;
   setupReason?: string;
@@ -25,33 +28,36 @@ type PullRequestReport = Readonly<{
   tests: readonly TestFact[];
 }>;
 
-const terminal = {
-  passed: { status: 'success', caption: 'Passed' },
-  failed: { status: 'failure', caption: 'Failed' },
-  not_set_up: { status: 'error', caption: 'Not set up' },
-  no_matching_tests: { status: 'success', caption: 'No matching tests' },
-  cancelled: { status: 'error', caption: 'Cancelled' },
-  interrupted: { status: 'error', caption: 'Interrupted' },
-  skipped: { status: 'error', caption: 'Skipped' },
-} as const;
+const terminalStatus = {
+  passed: 'success', failed: 'failure', not_set_up: 'error', no_matching_tests: 'success',
+  cancelled: 'error', interrupted: 'error', skipped: 'error',
+} as const satisfies Record<ReportOutcome, PullRequestReport['status']>;
 
-const testCaption = {
-  passed: terminal.passed.caption,
-  failed: terminal.failed.caption,
-  not_set_up: terminal.not_set_up.caption,
-  flaky: 'Flaky',
-  skipped: 'Skipped',
-  not_run: 'Not run',
-} satisfies Record<WorkflowTestOutcomeV1, string>;
+/** GitHub refuses a longer status description. */
+const STATUS_DESCRIPTION_MAX_LENGTH = 140;
 
-export function collectWorkflowPullRequestTests(records: readonly WorkflowCoordinatorInvocation[]): ReportTests {
-  const tests = new Map<string, { testId: string; attempts: TestAttempt[] }>();
+/** Only causes a colleague on the pull request can use; any other code leaves the state to speak for itself. */
+const setupCauses: Readonly<Record<string, string>> = {
+  browser_request_unanswered: 'The app asked for something that wasn’t prepared.',
+  browser_request_rules_unsupported: 'The prepared answers couldn’t be used.',
+  test_inbox_service_missing: 'No test mailbox is connected.',
+  test_inbox_service_unavailable: 'The test mailbox couldn’t be reached.',
+};
+
+export function collectWorkflowPullRequestTests(records: readonly WorkflowCoordinatorInvocation[],
+  definition: Parameters<typeof workflowDefinitionInvocationBlocksV1>[0]): ReportTests {
+  const titles = new Map(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))
+    .map(block => [block.id, workflowBlockReferenceLabel(block)]));
+  const tests = new Map<string, ReportTests[number] & { attempts: TestAttempt[] }>();
   for (const record of records) {
     if (record.blockKind !== 'workflow' || record.path.scope.some(marker => marker.kind === 'workflow')) continue;
     const key = record.logicalInvocationRecordId ?? workflowInvocationKey({
       runId: record.runId, blockId: record.blockId, scope: record.path.scope, attempt: 0,
     });
-    const test = tests.get(key) ?? { testId: record.blockId, attempts: [] };
+    const title = titles.get(record.blockId);
+    const row = record.path.scope.findLast(marker => marker.kind === 'iteration')?.index;
+    const test = tests.get(key) ?? { testId: record.blockId, ...(title === undefined ? {} : { title }),
+      ...(row === undefined ? {} : { row }), attempts: [] };
     tests.set(key, test);
     test.attempts.push({ index: { lifecycle: record.lifecycle },
       progress: { reason: record.reason ? { code: record.reason } : undefined } });
@@ -61,6 +67,7 @@ export function collectWorkflowPullRequestTests(records: readonly WorkflowCoordi
 
 export function projectWorkflowPullRequestReport(input: Readonly<
   Pick<WorkflowCoordinatorResult, 'state' | 'reason' | 'skippedReason'> & {
+    name: string;
     purpose: PullRequestReport['purpose'];
     policy?: WorkflowDefinitionV1['pullRequests'];
     changedFilesIncomplete: boolean;
@@ -68,7 +75,7 @@ export function projectWorkflowPullRequestReport(input: Readonly<
     tests: ReportTests;
   }
 >): PullRequestReport | null {
-  const { purpose, state, reason, skippedReason, policy, changedFilesIncomplete, link } = input;
+  const { name, purpose, state, reason, skippedReason, policy, changedFilesIncomplete, link } = input;
   const setupReason = state === 'cancelled' ? 'cancelled' : isWorkflowNotSetUpCodeV1(reason) ? reason : undefined;
   const outcome = state === 'succeeded' ? 'passed'
     : state === 'skipped' && skippedReason === 'no_matching_tests' ? 'no_matching_tests'
@@ -79,39 +86,96 @@ export function projectWorkflowPullRequestReport(input: Readonly<
               : state === 'failed' || state === 'outcome_uncertain' ? 'not_set_up' : null;
   if (!outcome) return null;
 
-  const commentPolicy = policy?.comment ?? 'on_failure';
+  const { status: postsStatus, comment: commentPolicy } = readWorkflowPullRequestPolicyV1(policy);
   const comment = commentPolicy === 'off' ? null
     : commentPolicy === 'always' || outcome === 'failed' || outcome === 'not_set_up' || outcome === 'cancelled' ? 'upsert'
       : outcome === 'passed' ? 'update_only' : null;
-  const tests = input.tests.flatMap(({ testId, attempts }): TestFact[] => {
+  const tests = input.tests.flatMap(({ attempts, ...test }): TestFact[] => {
     const outcome = readWorkflowTestOutcomeV1(attempts);
     if (!outcome) return [];
     const setupReason = outcome === 'not_set_up'
       ? attempts.filter(attempt => attempt.index.lifecycle !== 'superseded')
         .map(attempt => attempt.progress.reason?.code).find(isWorkflowNotSetUpCodeV1)
       : undefined;
-    return [{ testId, outcome, ...(setupReason ? { setupReason } : {}) }];
+    return [{ ...test, outcome, ...(setupReason ? { setupReason } : {}) }];
   });
   const safeReason = outcome === 'not_set_up' ? setupReason ?? (state === 'outcome_uncertain' ? 'outcome_uncertain' : 'run_failed')
     : outcome === 'cancelled' ? setupReason
       : outcome === 'skipped' ? skippedReason ?? 'skipped'
         : outcome === 'interrupted' ? 'run_interrupted' : undefined;
-  return { purpose, outcome, ...(safeReason ? { setupReason: safeReason } : {}),
-    description: safeReason ?? terminal[outcome].caption,
-    status: policy?.status === false ? null : terminal[outcome].status, comment, changedFilesIncomplete, link, tests };
+  const facts = { name, purpose, outcome, ...(safeReason ? { setupReason: safeReason } : {}), tests };
+  return { ...facts, description: describeForStatus(facts),
+    status: postsStatus ? terminalStatus[outcome] : null, comment, changedFilesIncomplete, link };
 }
 
+type ReportFacts = Pick<PullRequestReport, 'name' | 'purpose' | 'outcome' | 'setupReason' | 'tests'>;
+
+/** What happened, in the words of the Run page's headline; the name stands before it. */
+function describeResult({ purpose, outcome, setupReason, tests }: ReportFacts): string {
+  // A test left out of this Run is no part of "1 of 4".
+  const ran = tests.filter(test => test.outcome !== 'skipped');
+  const counted = (wanted: WorkflowTestOutcomeV1, verb: string) => {
+    const count = ran.filter(test => test.outcome === wanted).length;
+    return count === 0 || purpose === 'test' ? null : `${count} of ${ran.length} ${verb}`;
+  };
+  switch (outcome) {
+    case 'passed': {
+      const passed = ran.filter(test => test.outcome === 'passed' || test.outcome === 'flaky').length;
+      return passed === 0 || purpose === 'test' ? 'passed'
+        : passed < ran.length ? `${passed} of ${ran.length} passed` : passed === 1 ? '1 test passed' : `all ${passed} tests passed`;
+    }
+    case 'failed': return counted('failed', 'failed') ?? (purpose === 'suite' ? 'tests failed' : 'failed');
+    case 'not_set_up':
+      if (setupReason === 'run_failed' || setupReason === 'outcome_uncertain') return 'didn’t finish';
+      return counted('not_set_up', 'couldn’t be set up')
+        ?? (purpose === 'suite' ? 'couldn’t be set up, so no test ran' : 'couldn’t be set up');
+    case 'no_matching_tests': return 'no tests matched the changed files';
+    case 'cancelled': return 'stopped before it finished';
+    case 'interrupted': return 'didn’t finish';
+    case 'skipped': return setupReason === 'unchanged' ? 'not run, because nothing had changed' : 'not run';
+  }
+}
+
+const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
+
+function describeForStatus(facts: ReportFacts): string {
+  const result = `: ${describeResult(facts)}`;
+  const name = oneLine(facts.name);
+  const room = STATUS_DESCRIPTION_MAX_LENGTH - result.length;
+  return (name.length <= room ? name : `${name.slice(0, room - 1).trimEnd()}…`) + result;
+}
+
+/** A name as plain text: GitHub formats nothing in it, notifies nobody and links nothing. */
+function plainMarkdown(text: string): string {
+  return oneLine(text)
+    .replace(/[\\`*_{}[\]()<>#+\-.!|~&]/g, '\\$&')
+    // An invisible break after what starts a mention, a reference or an address.
+    .replace(/@|#|:(?=\/)|\bwww|\bgh(?=\\-\d)/gi, '$&&#8203;');
+}
+
+const attention = ['failed', 'not_set_up', 'not_run', 'flaky'] as const satisfies readonly WorkflowTestOutcomeV1[];
+const testWords = {
+  failed: 'failed', not_set_up: 'couldn’t be set up', not_run: 'not run', flaky: 'passed on a second try',
+} satisfies Record<(typeof attention)[number], string>;
+
 export function renderWorkflowPullRequestComment(report: PullRequestReport): string {
-  const subject = report.purpose === 'suite' ? 'Suite' : 'Test';
-  const setup = (reason?: string) => reason ? ` (${reason})` : '';
+  const cause = (reason?: string) => reason && Object.hasOwn(setupCauses, reason) ? setupCauses[reason] : undefined;
+  const count = (outcome: WorkflowTestOutcomeV1) => report.tests.filter(test => test.outcome === outcome).length;
+  const lines = attention.flatMap(outcome => report.tests.filter(test => test.outcome === outcome).map(test => {
+    const title = plainMarkdown(test.title ?? test.testId) + (test.row === undefined ? '' : `, row ${test.row + 1}`);
+    const why = cause(test.setupReason);
+    return `- ${title}: ${testWords[outcome]}${why ? `. ${why}` : ''}`;
+  }));
+  const quiet = [count('passed') > 0 ? `${count('passed')} passed` : null, count('skipped') > 0 ? `${count('skipped')} skipped` : null]
+    .filter(part => part !== null).join(', ');
+  const why = lines.length === 0 ? cause(report.setupReason) : undefined;
   return [
-    `**${subject}** · ${terminal[report.outcome].caption}${setup(report.setupReason)}`,
-    '',
-    ...report.tests.map(test => {
-      const id = test.testId.replace(/[^\w./ -]/g, '_');
-      return `- \`${id}\` · ${testCaption[test.outcome]}${setup(test.setupReason)}`;
-    }),
-    ...(report.changedFilesIncomplete ? ['', 'Change list incomplete.'] : []),
-    `[Open Run](<${report.link}>)`,
-  ].join('\n');
+    `**${plainMarkdown(report.name)}: ${describeResult(report)}**`,
+    ...(why ? [why] : []),
+    ...(lines.length > 0 ? [lines.join('\n')] : []),
+    // With nothing else to name, the first line has said how many passed.
+    ...(quiet && (lines.length > 0 || count('skipped') > 0) ? [quiet] : []),
+    ...(report.changedFilesIncomplete ? ['All tests ran, because the changed files weren’t fully known.'] : []),
+    `[Open in Happier](<${report.link}>)`,
+  ].join('\n\n');
 }

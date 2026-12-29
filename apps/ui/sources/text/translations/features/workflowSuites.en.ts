@@ -66,4 +66,16 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         onlyChanged: 'Only the ones for the changed files', changesUnknown: 'All of them, because the changed files weren’t fully known',
         gone: ({ count }) => count === 1 ? '1 is no longer in the suite' : `${count} are no longer in the suite`,
     },
+    settings: {
+        pullRequest: 'Pull requests', pullRequestNote: 'Posts the result on the pull request that started the run. Test names become visible on the pull request.',
+        repair: 'Look for repairs', repairNote: 'When a test can’t find a control on the page, looks for the one that replaced it. You decide whether to use it. Runs for a pull request from a fork or started with an API token don’t do this by themselves.',
+        result: 'Result', posted: 'Posted on the pull request.', postedWithNames: 'Posted on the pull request, with the names of failed tests.', change: 'Change',
+    },
+    publication: {
+        label: 'Result on GitHub', notPosted: 'Not posted', unclear: 'Couldn’t be confirmed',
+        notConnected: 'GitHub isn’t connected for this repository.', newerCommit: 'The pull request has a newer commit.',
+        closed: 'The pull request is no longer open.', otherComputer: 'The computer belongs to someone else, so it can’t post on GitHub for this run.',
+        notReached: 'Happier couldn’t open the pull request on GitHub.',
+        startUnconfirmed: 'GitHub didn’t confirm the update at the start. The pull request shows whether the final result arrived.',
+    },
 });

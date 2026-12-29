@@ -9,6 +9,7 @@ import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
 
+import { WorkflowSettingsOpenerContext } from '../editor/workflowSettingsReveal';
 import { WorkflowTriggerSection } from './WorkflowTriggerSection';
 import { EMPTY_WORKFLOW_TRIGGER_DRAFT, readWorkflowTriggerTestSelection, type WorkflowTriggerDraft } from './workflowTriggerDraft';
 
@@ -107,4 +108,32 @@ it('says that a chosen test is gone, and forgets it with the next choice', async
 
 it.each([['an ordinary Workflow', suite(undefined)], ['a single test', suite('suite', ['Checkout'])]] as const)('asks nothing for %s', async (_name, definition) => {
     expect((await open({ definition })).menu()).toBeUndefined();
+});
+
+const readText = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.findByTestId('p-trigger-result')?.props.children as string | undefined;
+async function openResult(params: Readonly<{ definition: WorkflowDefinitionV1; draft?: WorkflowTriggerDraft; presentation?: 'sentence'; openSettings?: (part: string) => void }>) {
+    const set = savedSet();
+    return renderScreen(<WorkflowSettingsOpenerContext.Provider value={params.openSettings ?? null}>
+        <WorkflowTriggerSection testIDPrefix="p" set={set} draft={params.draft ?? { ...EMPTY_WORKFLOW_TRIGGER_DRAFT, adds: [pullRequest] }} status="ready"
+            onRetry={() => {}} onChangeDraft={() => {}} whereSummary={null} whereTarget={set.project ?? null} inputs={[]} definition={params.definition}
+            {...(params.presentation ? { presentation: params.presentation } : {})} />
+    </WorkflowSettingsOpenerContext.Provider>);
+}
+
+it.each([undefined, 'sentence'] as const)('says beside a pull request trigger that the result appears there, and leads to the setting (%s)', async (presentation) => {
+    const openSettings = vi.fn();
+    const screen = await openResult({ definition: suite('suite'), presentation, openSettings });
+    expect(readText(screen)).toBe(t('workflowSuites.settings.postedWithNames'));
+    await screen.pressByTestIdAsync('p-trigger-result-change');
+    expect(openSettings).toHaveBeenCalledWith('suite');
+});
+
+it('says nothing about the result for a schedule, an ordinary Workflow or a suite that posts nothing', async () => {
+    const off = { ...suite('suite'), pullRequests: { status: false, comment: 'off' as const } };
+    expect(readText(await openResult({ definition: off }))).toBeUndefined();
+    expect(readText(await openResult({ definition: suite(undefined) }))).toBeUndefined();
+    expect(readText(await openResult({ definition: suite('suite'), draft: EMPTY_WORKFLOW_TRIGGER_DRAFT }))).toBeUndefined();
+    expect(readText(await openResult({ definition: suite('test') }))).toBe(t('workflowSuites.settings.postedWithNames'));
+    // Only the status: no names appear.
+    expect(readText(await openResult({ definition: { ...suite('suite'), pullRequests: { comment: 'off' } } }))).toBe(t('workflowSuites.settings.posted'));
 });

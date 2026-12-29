@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createWorkflowSuiteRunFixture } from '@/dev/testkit/fixtures/workflowSuiteRunFixtures';
 
 import { projectWorkflowInvocationStructure } from './workflowInvocationStructure';
-import { countWorkflowSuiteTests, describeWorkflowSuiteOutcome, describeWorkflowTestOutcome, projectWorkflowRecordedStatuses, projectWorkflowSuiteTests } from './workflowSuiteResult';
+import { countWorkflowSuiteTests, describeWorkflowSuiteBasis, describeWorkflowSuiteOutcome, describeWorkflowTestOutcome, projectWorkflowRecordedStatuses, projectWorkflowSuiteTests } from './workflowSuiteResult';
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -79,4 +79,20 @@ describe('the tests of a suite', () => {
         expect(statuses.get(notSetUp!)).toMatchObject({ label: 'workflowSuites.word.notSetUp', named: true });
         expect(statuses.has(failed!)).toBe(false);
     });
+});
+
+it.each([
+    ['source', 'sourceUnavailable', 'notPosted', 'notConnected'],
+    ['pending', 'head_advanced', 'notPosted', 'newerCommit'],
+    ['pending', 'state_changed', 'notPosted', 'closed'],
+    ['source', 'pull_request_approval_replay_unavailable', 'notPosted', 'otherComputer'],
+    ['source', 'something_new', 'notPosted', 'notReached'],
+    // Only the first update is known to have failed; the final one may have arrived.
+    ['pending', 'pull_request_publication_uncertain', 'unclear', 'startUnconfirmed'],
+] as const)('says beside the pull request why its result may be missing (%s, %s)', (phase, code, value, detail) => {
+    const pullRequest = { title: '#128 Faster checkout', repository: 'acme/shop' };
+    const facts = describeWorkflowSuiteBasis({ pullRequest, publication: { phase, code }, branch: null, commit: null, address: null }, []);
+    expect(facts.map(fact => fact.key)).toEqual(['pullRequest', 'publication']);
+    expect(facts[1]).toMatchObject({ value: `workflowSuites.publication.${value}`, detail: `workflowSuites.publication.${detail}` });
+    expect(JSON.stringify(facts)).not.toContain(code);
 });

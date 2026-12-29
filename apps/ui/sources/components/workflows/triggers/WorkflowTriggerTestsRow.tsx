@@ -1,11 +1,13 @@
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import type { WorkflowTriggerTestSelectionV1 } from '@happier-dev/protocol/workflows/workflowTestSelectionV1';
-import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { readWorkflowPullRequestPolicyV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { FIELD_BOX_METRICS } from '@/components/ui/forms/fieldBox';
 import { SEARCHABLE_CANDIDATE_THRESHOLD } from '@/components/ui/forms/dropdown/MultiSelectField';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
 import { Text } from '@/components/ui/text/Text';
@@ -13,6 +15,7 @@ import { Typography } from '@/constants/Typography';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
+import { WorkflowSettingsOpenerContext } from '../editor/workflowSettingsReveal';
 import { useCalledWorkflowNames } from '../presentation/useCalledWorkflowNames';
 import { nameWorkflowTests, toggleWorkflowTest } from '../run/workflowTestChoice';
 import type { TriggerWhenValue } from './sessionTriggerForm';
@@ -21,6 +24,7 @@ import { editWorkflowTriggerDraft, readWorkflowTriggerTestSelection, type Workfl
 
 const styles = StyleSheet.create((theme) => ({
     value: { gap: theme.space.s4, paddingBottom: theme.space.s8, alignItems: 'flex-start', flexShrink: 1, minWidth: 0 },
+    result: { minHeight: FIELD_BOX_METRICS.minHeightPx, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', alignContent: 'center', columnGap: theme.space.s8, rowGap: theme.space.s4, flexShrink: 1, minWidth: 0 },
     note: { ...Typography.variant('meta'), color: theme.colors.text.tertiary },
 }));
 
@@ -32,6 +36,29 @@ export function bringsPullRequestFiles(when: TriggerWhenValue | null): boolean {
     if (when?.kind !== 'pluginEvent') return false;
     const eventRef = when.value?.eventRef ?? when.eventRef;
     return eventRef?.pluginId === GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId && eventRef.localId.startsWith('automation/pull-request-');
+}
+
+/** Said where a pull request trigger is added or read: its result, with test names, appears on the pull request. */
+export function WorkflowTriggerResultRow(props: Readonly<{
+    testIDPrefix: string;
+    policy: WorkflowDefinitionV1['pullRequests'];
+}>): React.ReactElement | null {
+    const openSettings = React.useContext(WorkflowSettingsOpenerContext);
+    const { posts, comment } = readWorkflowPullRequestPolicyV1(props.policy);
+    if (!posts) return null;
+    const testID = `${props.testIDPrefix}-trigger-result`;
+    return (
+        <TrackRow label={t('workflowSuites.settings.result')} trackKey={testID}>
+            <View style={styles.result}>
+                <Text testID={testID} style={styles.note}>
+                    {comment === 'off' ? t('workflowSuites.settings.posted') : t('workflowSuites.settings.postedWithNames')}
+                </Text>
+                {openSettings === null ? null : <TextLinkButton testID={`${testID}-change`} size="meta" label={t('workflowSuites.settings.change')}
+                    accessibilityLabel={`${t('workflowSuites.settings.change')}: ${t('workflowSuites.settings.pullRequest')}`}
+                    onPress={() => openSettings('suite')} />}
+            </View>
+        </TrackRow>
+    );
 }
 
 /** Which tests of a suite its triggers run: all of them until the person asks for less, in the words a start by hand uses. */

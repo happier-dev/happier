@@ -66,4 +66,16 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         onlyChanged: 'Seulement ceux des fichiers modifiés', changesUnknown: 'Tous, car les fichiers modifiés n’étaient pas entièrement connus',
         gone: ({ count }) => count === 1 ? '1 ne fait plus partie de la suite' : `${count} ne font plus partie de la suite`,
     },
+    settings: {
+        pullRequest: 'Pull requests', pullRequestNote: 'Publie le résultat sur la pull request qui a lancé l’exécution. Les noms des tests y deviennent visibles.',
+        repair: 'Chercher une réparation', repairNote: 'Quand un test ne trouve plus un élément de la page, cherche celui qui l’a remplacé. Vous décidez de l’utiliser ou non. Les exécutions pour une pull request venant d’un fork ou lancées avec un jeton d’API ne le font pas d’elles-mêmes.',
+        result: 'Résultat', posted: 'Publié sur la pull request.', postedWithNames: 'Publié sur la pull request, avec les noms des tests échoués.', change: 'Modifier',
+    },
+    publication: {
+        label: 'Résultat sur GitHub', notPosted: 'Non publié', unclear: 'Non confirmé',
+        notConnected: 'GitHub n’est pas connecté pour ce dépôt.', newerCommit: 'La pull request a un commit plus récent.',
+        closed: 'La pull request n’est plus ouverte.', otherComputer: 'L’ordinateur appartient à quelqu’un d’autre et ne peut rien publier sur GitHub pour cette exécution.',
+        notReached: 'Happier n’a pas pu ouvrir la pull request sur GitHub.',
+        startUnconfirmed: 'GitHub n’a pas confirmé la mise à jour du début. La pull request montre si le résultat final est arrivé.',
+    },
 });

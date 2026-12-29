@@ -1010,6 +1010,12 @@ export const WorkflowPullRequestPolicyV1Schema = lazyZodSchema(() => z.strictObj
   status: z.optional(z.boolean()),
   comment: z.optional(z.enum(['always', 'on_failure', 'off'])),
 }));
+/** What a finished test or suite posts on the pull request that started its Run. It posts until its author switches that off. */
+export function readWorkflowPullRequestPolicyV1(policy: z.infer<typeof WorkflowPullRequestPolicyV1Schema> | undefined) {
+  const status = policy?.status !== false;
+  const comment = policy?.comment ?? 'on_failure';
+  return { status, comment, posts: status || comment !== 'off' } as const;
+}
 const WorkflowTestFieldsSchema = lazyZodSchema(() => z.object({
   pathPatterns: z.optional(WorkflowTestPathPatternsV1Schema),
   purpose: z.optional(WorkflowDefinitionPurposeV1Schema),

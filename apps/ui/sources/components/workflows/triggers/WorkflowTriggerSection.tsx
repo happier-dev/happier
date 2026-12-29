@@ -9,7 +9,7 @@ import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/trigg
 import { createWorkflowActionTriggerEventDeclarationV1, readWorkflowSessionAttentionEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { isFolderFileArrivedEventRefV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import type { WorkflowRunsOnTargetV1, WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
-import type { WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
+import { readWorkflowPullRequestPolicyV1, type WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { formatAutomationSourceRemoval, formatAutomationSourceStatusCode } from '@/components/automations/list/automationListFormatting';
 import { MCP_EVENT_SOURCE_UNAVAILABLE, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
@@ -66,7 +66,7 @@ import { TriggerSetOffCard } from './TriggerSetOffCard';
 import { TriggerTurnOffPendingCard } from './TriggerTurnOffPendingCard';
 import { TriggerCustodyAction, TriggerCustodyItem, TriggerSavedOlderLine, useTriggerPresetCustody, type TriggerCustody } from './TriggerArmCustodyRow';
 import { TriggerRow } from './TriggerRow';
-import { bringsPullRequestFiles, WorkflowTriggerTestsRow } from './WorkflowTriggerTestsRow';
+import { bringsPullRequestFiles, WorkflowTriggerResultRow, WorkflowTriggerTestsRow } from './WorkflowTriggerTestsRow';
 import { EnvironmentTriggerController, TriggerRunsOnRow } from './TriggerRunsOnRow';
 import { useWorkflowDefinitionLibrary } from '../library/workflowLibraryReads';
 import { describeWorkflowOperationProblem, formatWorkflowVisibilityTeamFailure } from '../presentation/workflowProblemPresentation';
@@ -1056,12 +1056,15 @@ function WorkflowTriggerAudienceRow(props: WorkflowTriggerSectionProps): React.R
     );
 }
 
-/** Which of a suite's tests these triggers run; any other Workflow has no such row. */
+/** Which of a suite's tests these triggers run, and that a pull request gets the result; an ordinary Workflow has neither row. */
 function WorkflowTriggerSetTests(props: WorkflowTriggerSectionProps & Pick<React.ComponentProps<typeof WorkflowTriggerTestsRow>, 'pullRequests' | 'otherStarts' | 'sharedByTriggers'>) {
     const definition = useTriggerSetDefinition(props);
-    return definition?.purpose === 'suite' ? <View style={props.sharedByTriggers ? [styles.rule, styles.runsOn] : undefined}>
-        <WorkflowTriggerTestsRow {...props} definition={definition} />
-    </View> : null;
+    const saysResult = props.pullRequests && definition?.purpose !== undefined && readWorkflowPullRequestPolicyV1(definition.pullRequests).posts;
+    if (!definition || (definition.purpose !== 'suite' && !saysResult)) return null;
+    return <View style={props.sharedByTriggers ? [styles.rule, styles.runsOn] : undefined}>
+        {definition.purpose === 'suite' ? <WorkflowTriggerTestsRow {...props} definition={definition} /> : null}
+        {saysResult ? <WorkflowTriggerResultRow testIDPrefix={props.testIDPrefix} policy={definition.pullRequests} /> : null}
+    </View>;
 }
 
 /** The Workflow as the editor holds it now. */

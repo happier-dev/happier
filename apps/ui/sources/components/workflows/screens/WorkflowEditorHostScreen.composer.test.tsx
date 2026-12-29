@@ -1272,7 +1272,9 @@ describe('editor workflow composer', () => {
             await waitForHomeGovernance(() => expect(screen.root.findByType(WorkflowEditorBody).props.saveStatus?.kind).toBe('saved'));
             expect(screen.findByTestId(`${prefix}-schedule-consent`)).toBeNull();
 
-            // The approval is taken back where the page says that the file is approved.
+            // The approval is taken back from the page's menu; the page itself only says that the file is approved.
+            const withdraw = () => screen.root.findAllByType(DropdownMenu).map(node => node.props)
+                .find(menu => menu.items.some((item: { id: string }) => item.id === 'withdraw-approval'));
             applyProjectAccountRowsFixture(getStorage(), { workspaceRefs: [{ id: project.workspaceRefId, projectKey: 'shop', serverId,
                 machineId: project.machineId, rootPath: project.directory, label: null, createdAtMs: 1, lastOpenedAtMs: null }] });
             const approved = { serverId, projectId: 'shop' };
@@ -1282,14 +1284,14 @@ describe('editor workflow composer', () => {
             home.answer(serverId, `${PROJECT_TRUST_ROUTE_V1}/mutate`, { body: { status: 'updated', revision: 3, cursor: 1 } });
             const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(false).mockResolvedValue(true);
             try {
-                await screen.pressByTestIdAsync(`${prefix}-withdraw-approval`);
+                await act(async () => withdraw()!.onSelect('withdraw-approval'));
                 expect(home.requestsFor(`${PROJECT_TRUST_ROUTE_V1}/mutate`)).toEqual([]);
-                await screen.pressByTestIdAsync(`${prefix}-withdraw-approval`);
+                await act(async () => withdraw()!.onSelect('withdraw-approval'));
                 await waitForHomeGovernance(() => expect(screen.findByTestId(`${prefix}-schedule-consent-review`)).not.toBeNull());
                 expect(home.requestsFor(`${PROJECT_TRUST_ROUTE_V1}/mutate`)).toHaveLength(1);
                 expect(confirm).toHaveBeenCalledTimes(2);
                 expect(confirm.mock.calls[1]?.[1]).toBe(t('workflows.destination.repository.withdrawApprovalMessage'));
-                expect(screen.findByTestId(`${prefix}-withdraw-approval`)).toBeNull();
+                expect(withdraw()).toBeUndefined();
             } finally { confirm.mockRestore(); }
         } finally {
             await screen.unmount();

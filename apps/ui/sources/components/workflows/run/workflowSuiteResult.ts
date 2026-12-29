@@ -1,6 +1,7 @@
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowRunAcceptedContextV1, WorkflowSuiteMemberResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { listWorkflowSuiteTestsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
+import type { WorkflowPullRequestPublicationDiagnosticV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowAcceptedTestSelectionV1 } from '@happier-dev/protocol/workflows/workflowTestSelectionV1';
 import {
     isWorkflowNotSetUpCodeV1,
@@ -13,7 +14,7 @@ import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workf
 
 import { isTerminalWorkflowInvocationLifecycle } from '@/components/work/status/resolveWorkStatusTone';
 import type { RecordFact } from '@/components/ui/lists/RecordFacts';
-import { t } from '@/text';
+import { t, type TranslationKeyNoParams } from '@/text';
 
 import {
     describeWorkflowInvocationLifecycle,
@@ -276,6 +277,8 @@ export type WorkflowSuiteBasis = Readonly<{
     selection?: WorkflowAcceptedTestSelectionV1;
     /** The pull request that started the Run. */
     pullRequest?: Readonly<{ title: string; repository: string | null }>;
+    /** Why the result may be missing on that pull request, as far as the Run knows. */
+    publication?: WorkflowPullRequestPublicationDiagnosticV1;
     /** The committed Workflow file the Run used, when it was read apart from the code (a pull request's base). */
     version?: Readonly<{ branch: string | null; commit: string }>;
     branch: string | null;
@@ -292,15 +295,23 @@ export function readWorkflowSuiteBasis(context: WorkflowRunAcceptedContextV1): W
         ...(source.kind === 'repo' && source.commit !== undefined
             ? { version: { branch: source.branch ?? null, commit: source.commit.slice(0, 7) } } : {}),
         ...('testSelection' in context && context.testSelection !== undefined ? { selection: context.testSelection } : {}),
+        ...('pullRequestPublication' in context && context.pullRequestPublication !== undefined ? { publication: context.pullRequestPublication } : {}),
         branch: target?.project.checkout?.branchName ?? null,
         commit: (target?.expectedHeadSha ?? target?.originalCommittedRevision ?? null)?.slice(0, 7) ?? null,
         address: addresses.length === 1 ? addresses[0]! : null,
     };
 }
 
+const PUBLICATION_REASONS: Readonly<Record<string, TranslationKeyNoParams>> = {
+    sourceUnavailable: 'workflowSuites.publication.notConnected',
+    head_advanced: 'workflowSuites.publication.newerCommit',
+    state_changed: 'workflowSuites.publication.closed',
+    pull_request_approval_replay_unavailable: 'workflowSuites.publication.otherComputer',
+};
+
 export function describeWorkflowSuiteBasis(basis: WorkflowSuiteBasis, tests: readonly WorkflowSuiteTest[]): readonly RecordFact[] {
     const facts: RecordFact[] = [];
-    const { selection, pullRequest, version } = basis;
+    const { selection, pullRequest, publication, version } = basis;
     const committed = (key: string, label: string, branch: string | null, commit: string | null) => {
         const sentence = commit === null ? null : t('workflowSuites.basis.commit', { commit });
         if (branch !== null) facts.push({ key, label, value: branch, ...(sentence ? { detail: sentence } : {}) });
@@ -308,6 +319,14 @@ export function describeWorkflowSuiteBasis(basis: WorkflowSuiteBasis, tests: rea
     };
     if (pullRequest !== undefined) facts.push({ key: 'pullRequest', label: t('workflowSuites.basis.pullRequest'), value: pullRequest.title,
         ...(pullRequest.repository === null ? {} : { detail: pullRequest.repository }) });
+    if (publication !== undefined) {
+        const why = Object.hasOwn(PUBLICATION_REASONS, publication.code) ? PUBLICATION_REASONS[publication.code] : undefined;
+        // Without the pull request nothing is posted. A failed first update says nothing about the final one.
+        const unclear = why === undefined && publication.phase === 'pending';
+        facts.push({ key: 'publication', label: t('workflowSuites.publication.label'),
+            value: unclear ? t('workflowSuites.publication.unclear') : t('workflowSuites.publication.notPosted'),
+            detail: unclear ? t('workflowSuites.publication.startUnconfirmed') : t(why ?? 'workflowSuites.publication.notReached') });
+    }
     if (selection !== undefined) {
         const why = selection.request.kind === 'failed_in_run' ? t('workflowSuites.basis.onlyFailed')
             : selection.request.kind === 'exact' ? t('workflowSuites.basis.onlyChosen')

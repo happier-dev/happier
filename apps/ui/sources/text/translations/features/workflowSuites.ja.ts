@@ -66,4 +66,16 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         onlyChanged: '変更されたファイルに関するものだけ', changesUnknown: '変更ファイルをすべて把握できなかったため、全件',
         gone: ({ count }) => `${count}件はもうスイートにありません`,
     },
+    settings: {
+        pullRequest: 'プルリクエスト', pullRequestNote: '実行を開始したプルリクエストに結果を投稿します。テスト名がそこに表示されます。',
+        repair: '修復を探す', repairNote: 'テストがページの操作部品を見つけられないとき、代わりのものを探します。使うかどうかはあなたが決めます。フォークからのプルリクエストやAPIトークンで開始した実行では、自動では行いません。',
+        result: '結果', posted: 'プルリクエストに投稿されます。', postedWithNames: '不合格のテスト名とともに、プルリクエストに投稿されます。', change: '変更',
+    },
+    publication: {
+        label: 'GitHubへの結果', notPosted: '未投稿', unclear: '確認できません',
+        notConnected: 'このリポジトリ用のGitHubが接続されていません。', newerCommit: 'プルリクエストに新しいコミットがあります。',
+        closed: 'プルリクエストはもう開いていません。', otherComputer: 'コンピューターが他の人のものなので、この実行の結果をGitHubに投稿できません。',
+        notReached: 'GitHubのプルリクエストを開けませんでした。',
+        startUnconfirmed: '開始時の更新をGitHubが確認しませんでした。最終結果が届いたかどうかはプルリクエストで確認できます。',
+    },
 });

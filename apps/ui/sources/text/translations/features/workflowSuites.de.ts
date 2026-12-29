@@ -66,4 +66,16 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         onlyChanged: 'Nur die zu den geänderten Dateien', changesUnknown: 'Alle, weil die geänderten Dateien nicht vollständig bekannt waren',
         gone: ({ count }) => count === 1 ? '1 gehört nicht mehr zur Suite' : `${count} gehören nicht mehr zur Suite`,
     },
+    settings: {
+        pullRequest: 'Pull Requests', pullRequestNote: 'Zeigt das Ergebnis am Pull Request, der den Lauf gestartet hat. Die Testnamen werden dort sichtbar.',
+        repair: 'Reparatur suchen', repairNote: 'Findet ein Test ein Bedienelement nicht mehr, wird das neue dafür gesucht. Ob es übernommen wird, entscheidest du. Bei Läufen für einen Pull Request aus einem Fork oder mit API-Token geschieht das nicht von selbst.',
+        result: 'Ergebnis', posted: 'Erscheint am Pull Request.', postedWithNames: 'Erscheint am Pull Request, mit den Namen fehlgeschlagener Tests.', change: 'Ändern',
+    },
+    publication: {
+        label: 'Ergebnis auf GitHub', notPosted: 'Nicht veröffentlicht', unclear: 'Nicht bestätigt',
+        notConnected: 'GitHub ist für dieses Repository nicht verbunden.', newerCommit: 'Der Pull Request hat einen neueren Commit.',
+        closed: 'Der Pull Request ist nicht mehr offen.', otherComputer: 'Der Computer gehört jemand anderem und kann für diesen Lauf nichts auf GitHub veröffentlichen.',
+        notReached: 'Happier konnte den Pull Request auf GitHub nicht öffnen.',
+        startUnconfirmed: 'GitHub hat die Meldung zu Beginn nicht bestätigt. Ob das Endergebnis ankam, siehst du am Pull Request.',
+    },
 });

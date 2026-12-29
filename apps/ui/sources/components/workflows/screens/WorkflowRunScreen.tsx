@@ -1543,7 +1543,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         structure: invocationStructure, accountLifetime, enabled: activelyViewed });
     // A pull request can run a file's committed version against other code, so such a Run says both, suite or not.
     const hasTestBasis = visibleAcceptedContext !== null
-        && (visibleDefinition?.purpose === 'suite' || acceptedSource?.kind === 'repo' && acceptedSource.commit !== undefined);
+        && (visibleDefinition?.purpose === 'suite' || 'pullRequestPublication' in visibleAcceptedContext || acceptedSource?.kind === 'repo' && acceptedSource.commit !== undefined);
     const pullRequestOccurrence = React.useMemo(() => hasTestBasis && summary !== null
         && isPullRequestStartedWorkflowRun(summary.origin)
         ? resolveWorkflowRunOccurrenceTarget(summary.id, summary, activeAccountScope?.accountId) : null,

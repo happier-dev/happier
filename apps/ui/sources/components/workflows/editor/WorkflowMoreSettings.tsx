@@ -41,6 +41,7 @@ import {
 import { WorkflowLastRun } from './WorkflowRecentRuns';
 import { WorkflowRolesEditor } from './WorkflowRolesEditor';
 import { WorkflowObservationFingerprintField } from './WorkflowObservationFingerprintField';
+import { WorkflowSuiteSettingsFields } from './WorkflowSuiteSettingsFields';
 import { WorkflowTestFilesField } from './WorkflowTestFilesField';
 import { useWorkflowSettingsReveal, type WorkflowSettingsReveal } from './workflowSettingsReveal';
 import { WORKFLOW_SESSION_FIELD_IDS_BESIDE_ENGINE } from './WorkflowStepInspector';
@@ -162,7 +163,7 @@ export function WorkflowMoreSettings(
   const [open, setOpen] = React.useState(false);
   const { reveal } = props;
   React.useEffect(() => {
-    if (reveal?.part === 'roles') setOpen(true);
+    if (reveal?.part === 'roles' || reveal?.part === 'suite') setOpen(true);
   }, [reveal]);
   const defaults = useWorkflowEditorSelector(props.draftStore, readDefaults);
   const roles = useWorkflowEditorSelector(props.draftStore, readRoles);
@@ -269,6 +270,8 @@ export function WorkflowMoreSettings(
             editable={!readOnly} testID={`${id}-observation`} />
           <WorkflowTestFilesField draftStore={props.draftStore} onChange={onChange}
             editable={!readOnly} testID={`${id}-test-files`} />
+          <WorkflowSuiteSettingsFields draftStore={props.draftStore} onChange={onChange}
+            editable={!readOnly} reveal={reveal} testIDPrefix={id} />
           {props.description === undefined && props.onChangeDescription === undefined ? null
             : renderWorkflowCardFieldRow('description', t('workflows.page.descriptionLabel'),
               <FieldTextInput
