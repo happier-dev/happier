@@ -480,7 +480,8 @@ type CliOAuthSignInResult = Readonly<{
   recoveryKey: Uint8Array | null;
   usedKeyedMode: boolean;
 }> | Readonly<{ kind: 'unanswered'; recoveryKey: Uint8Array; error: unknown }>
-  | Readonly<{ kind: 'identity_mismatch' | 'destination_mismatch' | 'account_service_unavailable' | 'key_required' | 'keyless-disabled' }>
+  | Readonly<{ kind: 'identity_mismatch' | 'destination_mismatch' | 'account_service_unavailable' | 'key_required' }>
+  | Readonly<{ kind: 'keyless-disabled' }>
   | Readonly<{ kind: 'signup-disabled'; reason?: 'username-required' }>
   | Readonly<{ kind: 'declined' }>;
 
