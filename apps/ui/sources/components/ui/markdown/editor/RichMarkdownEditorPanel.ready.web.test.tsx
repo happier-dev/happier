@@ -138,6 +138,43 @@ describe('rich markdown ready-panel boundary (web)', () => {
         }
     });
 
+    it('opens the Side Chat switcher from the rich body and keeps the editor redo chord', async () => {
+        engine.ready = true;
+        const container = document.body.appendChild(document.createElement('div'));
+        const root = createRoot(container);
+        const original = '# Before';
+        const updated = '# After';
+        const history = createEditorDocumentHistory();
+        history.record(original, updated);
+        const onChange = vi.fn();
+        const editorRef = { current: null as TextEditorHandle | null };
+        function Shell() {
+            const [open, setOpen] = React.useState(false);
+            return <KeyboardShortcutProvider handlers={{ 'sideChat.switcher.open': () => setOpen(true) }}>
+                <RichMarkdownEditorPanel editorRef={editorRef} resetKey="doc-switcher" value={updated} onChange={onChange}
+                    history={history} hideFooterToolbar />
+                {open && <div role="dialog">Side Chat</div>}
+            </KeyboardShortcutProvider>;
+        }
+        try {
+            await act(async () => root.render(<Shell />));
+            await act(async () => { await vi.dynamicImportSettled(); });
+            const editor = container.querySelector<HTMLElement>('.ProseMirror')!;
+            editor.focus();
+            const press = async (key: string, shiftKey = false) => act(async () => {
+                editor.dispatchEvent(new KeyboardEvent('keydown', { key, code: `Key${key.toUpperCase()}`,
+                    ctrlKey: true, shiftKey, bubbles: true, cancelable: true }));
+            });
+            await press('z');
+            expect(editorRef.current?.getValue()).toBe(original);
+            await press('Y', true);
+            expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+            expect(editorRef.current?.getValue()).toBe(original);
+            await press('y');
+            expect(editorRef.current?.getValue()).toBe(updated);
+        } finally { await act(async () => root.unmount()); container.remove(); }
+    });
+
     it('uses the full-document history for a raw frontmatter edit and subsequent rich body edits', async () => {
         engine.ready = true;
         const container = document.createElement('div');

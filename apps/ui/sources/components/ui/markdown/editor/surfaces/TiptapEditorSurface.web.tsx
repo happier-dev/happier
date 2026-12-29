@@ -393,7 +393,7 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
                     handleKeyDown: (_view, event) => {
                         if (!historyRef.current || event.isComposing || readOnlyRef.current || event.altKey || !(event.metaKey || event.ctrlKey)) return false;
                         const key = event.key.toLowerCase();
-                        if (key !== 'z' && key !== 'y') return false;
+                        if (key !== 'z' && (key !== 'y' || event.shiftKey)) return false;
                         event.preventDefault();
                         runTextCommand(key === 'y' || event.shiftKey ? 'redo' : 'undo');
                         return true;
