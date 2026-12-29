@@ -202,6 +202,16 @@ describe('Runner Agent protocol', () => {
     ).toBe(false);
   });
 
+  it.each([
+    { kind: 'create' as const },
+    { kind: 'resume' as const, providerSessionId: 'native-session' },
+  ])('attests the identity of a returning $kind with a saved model', kind => {
+    const identity = { ...kind, sessionId: 'returning-session', cwd: '/workspace' };
+    const request = { ...identity, restoreSavedModel: true as const };
+    expect(AgentRuntimeDaemonSessionOpenRequestV1Schema.parse(request)).toEqual(request);
+    expect(projectAgentRuntimeDaemonSessionOpenAttestationRequestV1(request)).toEqual(identity);
+  });
+
   it('carries strict native-return identity to the runner but not durable open attestation', () => {
     const request = {
       kind: 'resume' as const,
