@@ -5,7 +5,6 @@ import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { projectMachineAgentsDetectResponse } from '@happier-dev/protocol';
 import { resolveMachineAgentExecutionStateV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 
-import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { loadCurrentBundledPluginLocatorResult } from '@/plugins/projection/registry/builtIn/locators';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
@@ -20,13 +19,10 @@ import { CLAWPATCH_PLUGIN } from '../../../../../packages/plugins/review-slices/
 import { detectCliSnapshotOnDaemonPath } from './cliSnapshot';
 
 function reviewerContributions(pluginIds: readonly string[]) {
-  // Exercise the current source declaration with the normal bundled activation locator.
   const bundled = loadCurrentBundledPluginLocatorResult();
   return createResolvedContributionRegistry(projectLoadedPluginContributes({
     loadResult: {
-      loadedPlugins: bundled.loadedPlugins.filter(plugin => pluginIds.includes(plugin.pluginId))
-        .map(plugin => plugin.pluginId === CLAWPATCH_PLUGIN.manifest.id
-          ? { ...plugin, manifest: normalizePluginManifestV2(CLAWPATCH_PLUGIN.manifest) } : plugin),
+      loadedPlugins: bundled.loadedPlugins.filter(plugin => pluginIds.includes(plugin.pluginId)),
       diagnosticsByPluginId: {},
     },
     provenance: 'first_party',
