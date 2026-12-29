@@ -1352,6 +1352,32 @@ it.each(['repository', 'stored'] as const)('opens CI token setup only for a %s E
   } finally { await act(async () => { controller.retire(); }); addressed.dispose(); }
 });
 
+it('keeps Environment services listed when its offline Machine is no longer shared', async () => {
+  const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+  const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+  const { machinePageHref } = await import('@/components/machines/page/machinePageHref');
+  const detail = environmentDetailForHome();
+  const machineId = detail.environment.controllerMachineId;
+  const { controller } = controllerFor({ detail });
+  await publishMachineInventoryForTest(scope, [createMachineFixture({ id: machineId, active: false, activeAt: 1 })]);
+  const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+    demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone deploy={null}
+    review={noReview} onOpenReceipt={() => {}} />);
+  const action = 'project-deployments.environment.services.open';
+  try {
+    await waitForContent(screen, action);
+    routerMock.spies.push.mockClear();
+    await screen.pressByTestIdAsync(action);
+    expect(routerMock.spies.push).toHaveBeenCalledWith(machinePageHref({
+      door: 'rail', target: { machineId, serverId: scope.serverId }, tab: { id: 'services' },
+    }));
+
+    await act(async () => { await publishMachineInventoryForTest(scope, []); });
+    expect(screen.findByTestId('project-deployments.environment.services')).not.toBeNull();
+    expect(screen.findByTestId(action)).toBeNull();
+  } finally { await screen.unmount(); await act(async () => { controller.retire(); }); }
+});
+
 it('keeps a hyphenated Machine name whole inside the What runs sentence (QA-DEPLOY #37)', async () => {
   const { createMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit');
   const { keepNamesWhole } = await import('@/utils/text/keepNamesWhole');

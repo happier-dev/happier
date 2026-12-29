@@ -643,6 +643,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       machineIds.length === 1 ? machineIds[0] : null,
       readDeploymentMachineOnline,
     );
+    const canOpenMachineServices = machineOnline !== null;
 
     const activeValue = active.snapshot.value;
     const activeReceipt = activeValue?.content ? activeValue : null;
@@ -2037,7 +2038,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                     : t(railpack ? 'projects.deployments.overviewStatus.servicesRunRailpackAny'
                       : 'projects.deployments.overviewStatus.servicesRunAny')}
                   surface="none"
-                  action={mapOffered || machineIds.length === 1 ? <View style={styles.servicesActions}>
+                  action={mapOffered || canOpenMachineServices ? <View style={styles.servicesActions}>
                     {mapOffered ? <SegmentedTabBar
                       tabs={[{ id: 'map', label: t('projects.deployments.overviewStatus.mapView') },
                         { id: 'list', label: t('projects.deployments.overviewStatus.listView') }]}
@@ -2047,7 +2048,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                       testIDPrefix="project-deployments.environment.services.view"
                       accessibilityLabel={t('sessionsList.viewOptions')}
                     /> : null}
-                    {machineIds.length === 1 ? <SectionActionButton
+                    {canOpenMachineServices ? <SectionActionButton
                       testID="project-deployments.environment.services.open"
                       // The description already names the Machine; the action says where it goes.
                       title={t('projects.deployments.openMachineServices')}
