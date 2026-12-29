@@ -5,6 +5,7 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentModelConfig } from '@happier-dev/agents';
+import { isPidProvablyAbsent } from '@happier-dev/cli-common/process';
 import { readClaudeSettingSourcesV2 } from '@happier-dev/protocol/agents/claude/predecessor-message-meta';
 
 import { withAgentPreflightCatalog } from '@/capabilities/probes/withAgentPreflightCatalog';
@@ -232,7 +233,7 @@ describe('native catalog credentials', () => {
       controller.abort();
       await rejected;
       // The containing owner may release registry/artifact leases only after cleanup.
-      expect(() => process.kill(pid, 0)).toThrow();
+      expect(isPidProvablyAbsent(pid)).toBe(true);
     } finally {
       controller.abort();
       await helperSettlement?.catch(() => undefined);

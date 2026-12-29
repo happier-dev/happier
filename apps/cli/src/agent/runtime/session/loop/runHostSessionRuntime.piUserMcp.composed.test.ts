@@ -1053,13 +1053,14 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
     await expect(outcome).rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
     expect(request).toBeUndefined();
     expect(sessionMcpContextPath).toBeUndefined();
-    expect(machineReads).toBe((kind.endsWith('-capsule') ? 1 : 0) + (['member', 'retired-account', 'modern-missing-access', 'legacy-partial', 'legacy-unknown',
-      'shared-view-session', 'shared-edit-session', 'missing-session', 'member-logging-failure',
-      'historical-capsule', 'foreign-home-capsule', 'malformed-capsule',
-      'different-bearer-capsule', 'foreign-account-capsule'].includes(kind) ? 1 : 0));
+    expect(materialReads).toBe(0);
+    // Invalid local custody stops before the custody Machine read. Manual
+    // resumes still read the Machine resource policy during Session setup.
+    expect(machineReads).toBe(kind.endsWith('-capsule') || ['member', 'retired-account', 'modern-missing-access',
+      'legacy-partial', 'legacy-unknown', 'shared-view-session', 'shared-edit-session', 'missing-session',
+      'member-logging-failure'].includes(kind) ? 1 : 0);
     if (kind === 'member') {
       expect(mcpCatalogReads).toBe(0);
-      expect(materialReads).toBe(0);
       logger.flushSync();
       const log = readFileSync(logger.getLogPath(), 'utf8');
       expect(log.includes('mcp_execution_admission')).toBe(true);
