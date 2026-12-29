@@ -451,11 +451,13 @@ type DurableMutationSocketTransport = Readonly<{
 
 function adaptDurableMutationSocket(
     socket: Socket<ServerToClientEvents, ClientToServerEvents> | null | undefined,
+    onAppliedTerminalTurnMutation?: SessionClientDurableMutationSocket['onAppliedTerminalTurnMutation'],
 ): SessionClientDurableMutationSocket | null {
     if (!socket) return null;
     const durableSocket = socket as unknown as DurableMutationSocketTransport;
     return {
         get connected() { return durableSocket.connected; },
+        onAppliedTerminalTurnMutation,
         emit: (event, payload, callback) => {
             if (callback) {
                 durableSocket.emit(event, payload, callback);
@@ -1607,6 +1609,7 @@ export class ApiSessionClient extends EventEmitter {
             sessionId: this.sessionId,
             onArchivedAtFromServer: archivedAt => this.applyArchivedAtSnapshot(archivedAt),
             onProjectKeyFromServer: projectKey => { this.projectKey = projectKey; },
+            onTurnStatusFromServer: this.materializationRuntime.observeHomeTurnStatus,
             ...this.storedContentCrypto,
             getMetadataLayoutVersion: () => this.metadataLayoutVersion,
             getMetadata: () => this.metadata,
@@ -1715,7 +1718,21 @@ export class ApiSessionClient extends EventEmitter {
             initialRegisteredSessionStateFieldMutations: this.initialRegisteredSessionStateFieldMutations,
             flushOnReady: false,
             initiallyActive: options.durableMutationDeliveryInitiallyActive,
-            getSocket: () => adaptDurableMutationSocket(this.socket),
+            getSocket: () => {
+                const contract = this.sessionSyncPendingInputServerContractResult;
+                if (!contract || !supportsSessionPublisherAuthorityCheckV1(contract)) return adaptDurableMutationSocket(this.socket);
+                const publisher = this.admittedMetadataPublisher?.precondition;
+                const isCurrentReceipt = () => {
+                    const current = this.admittedMetadataPublisher?.precondition;
+                    return !this.closed && this.isCurrentPublisherClaimServerContract(contract)
+                        && current?.publisherGeneration === publisher?.publisherGeneration
+                        && current?.machineId === publisher?.machineId
+                        && current?.committedFenceMs === publisher?.committedFenceMs;
+                };
+                return adaptDurableMutationSocket(this.socket, mutation => {
+                    this.materializationRuntime.observeAppliedLocalTerminal(mutation.mutationId, isCurrentReceipt);
+                });
+            },
             onTranscriptMessageDeliveryAttempt: (mutation) => {
                 if (mutation.messageRole === 'user') {
                     this.markLocallyAuthoredTranscriptObservationUserLocalId(mutation.localId);
@@ -3597,7 +3614,10 @@ export class ApiSessionClient extends EventEmitter {
      * only after the matching turn mutation is durable.
      */
     private observeSessionTurnMutationForCachedTurnStatus(mutation: SessionTurnMutationV1): Readonly<{ isTerminal: boolean }> {
-        return this.materializationRuntime.observeSessionTurnMutationAction(mutation.action, mutation.observedAt);
+        return this.materializationRuntime.observeSessionTurnMutationAction(mutation.action, mutation.observedAt, {
+            mutationId: mutation.mutationId,
+            turnId: 'turnId' in mutation ? mutation.turnId : undefined,
+        });
     }
 
     /**
@@ -3608,8 +3628,6 @@ export class ApiSessionClient extends EventEmitter {
      */
     private observeDurableTerminalSessionTurnMutationForPendingDrain(mutation: SessionTurnMutationV1): void {
         if (this.closed) return;
-        const observed = this.materializationRuntime.observeSessionTurnMutationAction(mutation.action, mutation.observedAt);
-        if (!observed.isTerminal) return;
         const pendingQueueState = this.materializationRuntime.getPendingQueueState();
         logger.debug('[pendingQueue] turn-end drain trigger', {
             sessionId: this.sessionId,
@@ -3638,6 +3656,7 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     private async reconcileTurnStatusBeforePendingMaterializationIfNeeded(): Promise<boolean> {
+        if (this.materializationRuntime.hasCurrentAppliedLocalTerminal()) return true;
         if (this.materializationRuntime.shouldForceRefreshStaleBlockedTurnStatus()) {
             await this.syncSessionSnapshotFromServer({ reason: 'explicit-drain' });
         }
@@ -6090,6 +6109,7 @@ export class ApiSessionClient extends EventEmitter {
             && acknowledgement.data.sessionId === this.sessionId
                 ? acknowledgement.data.publisherPrecondition
                 : null;
+        if (!precondition) this.materializationRuntime.invalidateLocalTerminal();
         this.admittedMetadataPublisher = precondition ? { contract, precondition } : null;
         return precondition;
     }

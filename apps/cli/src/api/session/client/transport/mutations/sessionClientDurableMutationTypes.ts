@@ -59,6 +59,7 @@ export type SessionClientDurableMutationPause = Readonly<{
 
 export type SessionClientDurableMutationSocket = Readonly<{
     connected: boolean;
+    onAppliedTerminalTurnMutation?: (mutation: SessionTurnMutationV1) => void;
     emit(event: string, payload: unknown, callback?: (answer: unknown) => void): void;
     emitWithAck?(event: string, ...args: unknown[]): Promise<unknown>;
     timeout?(ms: number): SessionClientDurableMutationSocket;
