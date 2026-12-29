@@ -207,6 +207,62 @@ describe('mounted native and hosted host reads', () => {
         } finally { native.dispose(); }
     });
 
+    it('pushes the retained Review findings while the next page is still pending', async () => {
+        const reviewId = 'paged-findings';
+        const resource = { hostRead: 'reviews.comments.list', input: { reviewId } } satisfies PluginUiHostReadReferenceV1;
+        const finding = (id: string, fingerprint: string) => storePlainReviewCommentFixture(buildReviewCommentFixture({
+            id, reviewId, findingIdentity: fingerprint.repeat(64), reviewTriageStatus: 'accept',
+            finding: { id, title: id, severity: 'high', category: 'correctness', summary: 'A persisted finding.' },
+        }));
+        const artifact = createPlainArtifactHttpFixture({ id: reviewId, title: 'Review', isDecrypted: true,
+            rawHeader: { kind: 'review.v1', v: 1, reviewId, title: 'Review' },
+            body: JSON.stringify({ v: 1, rounds: [] }), headerVersion: 1, bodyVersion: 1, seq: 1,
+            createdAt: 1, updatedAt: 1 }, 'account-a');
+        const releasePage = createDeferred<void>();
+        const pageRequested = createDeferred<void>();
+        let commentReads = 0;
+        const { controller, native } = await mount(async request => {
+            if (request.url.pathname === '/v1/artifacts/read') return createArtifactReadBatchHttpResponse(request.body,
+                id => ({ ok: true, artifactId: id, artifact, recipientCensus: null }));
+            if (request.url.pathname !== '/v1/reviews/comments') return undefined;
+            commentReads += 1;
+            if (commentReads === 1) return Response.json({ items: [finding('first-finding', 'a')], cursor: 'next-page' });
+            pageRequested.resolve();
+            await releasePage.promise;
+            return Response.json({ items: [finding('second-finding', 'b')], cursor: null });
+        });
+        const entry = controller.resourceStore!.getEntry(resource);
+        const snapshot = () => {
+            const value = entry.getSnapshot().value;
+            return value === undefined ? undefined : JSON.parse(new TextDecoder().decode(value.bytes));
+        };
+        const release = entry.subscribe(() => {}, true);
+        let continuation: ReturnType<typeof entry.refresh> | undefined;
+        try {
+            await expect.poll(snapshot).toMatchObject({
+                loadingMore: false, rows: [{ rowId: 'first-finding' }],
+            });
+            continuation = entry.refresh({ continuation: true });
+            await pageRequested.promise;
+            await expect.poll(snapshot).toMatchObject({
+                loadingMore: true, rows: [{ rowId: 'first-finding' }],
+            });
+            expect(commentReads).toBe(2);
+
+            releasePage.resolve();
+            await continuation;
+            await expect.poll(snapshot).toMatchObject({
+                loadingMore: false, rows: [{ rowId: 'first-finding' }, { rowId: 'second-finding' }],
+            });
+            expect(commentReads).toBe(2);
+        } finally {
+            releasePage.resolve();
+            await continuation?.catch(() => {});
+            release();
+            native.dispose();
+        }
+    });
+
     it.each([
         { reason: 'transient Home failure', status: 503, errorCode: 'database_transaction_timeout', visible: true, withdrawnAtHeader: false },
         { reason: 'withdrawn comment visibility', status: 404, errorCode: 'review_comment_not_found', visible: false, withdrawnAtHeader: false },
