@@ -42,7 +42,9 @@ describe('Voice declarations through the default Settings Action and Account per
             encryptedValue: { _isSecretValue: true, value: 'synthetic-upgrade-value' }, createdAt: 1, updatedAt: 1 }] };
         const account = await createVoiceSettingsAccountTestHarness(settingsParse(rawSettings), { mode, rawSettings });
         onTestFinished(account.dispose);
-        expect(account.persistedRawSettings.secrets).toBeUndefined();
+        const persistedSettings = account.persistedRawSettings;
+        if (persistedSettings === null) throw new Error('Expected persisted Account settings after migration');
+        expect(persistedSettings.secrets).toBeUndefined();
         expect(account.resources).toMatchObject([{ entry: { name: 'Previous account key', materialStatus: 'ready' } }]);
     });
 
