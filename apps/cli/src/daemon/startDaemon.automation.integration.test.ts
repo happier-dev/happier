@@ -320,7 +320,9 @@ vi.mock('@/utils/spawnHappyCLI', () => ({
   buildHappyCliSubprocessInvocation: vi.fn(),
   buildHappyCliSubprocessLaunchSpec: vi.fn<BuildHappyCliSubprocessLaunchSpec>(),
   pruneHappyCliRunnerSnapshots: vi.fn(),
-  spawnHappyCLI: vi.fn(),
+  spawnHappyCLI: vi.fn(() => {
+    throw new Error('No subprocess is available in this startup fixture');
+  }),
 }));
 
 vi.mock('@/session/runtime/catalogHooks', () => ({
@@ -1182,6 +1184,7 @@ describe('startDaemon automation wiring (integration)', () => {
         daemonConnectivityCoordinator: null,
         machineConnectionStateCleanup: null,
         stopPeerMediationLoopbackServer: async () => {},
+        stopMachineIrohAcceptor: async () => {},
         resumeMachineConnectionPublications: async () => {},
         daemonSessionMutationCustody: {
           bindRecoveredJournals: async () => ({
@@ -1377,6 +1380,7 @@ describe('startDaemon automation wiring (integration)', () => {
         daemonConnectivityCoordinator: null,
         machineConnectionStateCleanup: null,
         stopPeerMediationLoopbackServer: async () => {},
+        stopMachineIrohAcceptor: async () => {},
         resumeMachineConnectionPublications: async () => {},
         daemonSessionMutationCustody: {
           bindRecoveredJournals: async () => ({
@@ -1442,6 +1446,7 @@ describe('startDaemon automation wiring (integration)', () => {
         daemonConnectivityCoordinator: null,
         machineConnectionStateCleanup: null,
         stopPeerMediationLoopbackServer: async () => {},
+        stopMachineIrohAcceptor: async () => {},
         resumeMachineConnectionPublications: async () => {},
         daemonSessionMutationCustody: {
           bindRecoveredJournals: async () => ({
@@ -1645,6 +1650,7 @@ describe('startDaemon automation wiring (integration)', () => {
         daemonConnectivityCoordinator: null,
         machineConnectionStateCleanup: null,
         stopPeerMediationLoopbackServer: async () => {},
+        stopMachineIrohAcceptor: async () => {},
         resumeMachineConnectionPublications: machineConnectionPublicationsResume,
         daemonSessionMutationCustody: {
           bindRecoveredJournals: async () => ({
