@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
+import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import {
     communityIndexCatalogUrlV1,
     communityStoreListingPageUrlV1,
@@ -16,7 +17,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { Modal } from '@/modal';
 import { readHomeCommunityIndexUrl, useHomeCommunitySource } from '@/registries/homeCommunitySource';
-import { APP_HAPPIER_COMMUNITY_SOURCE, listAppRegistrySources } from '@/registries/appRegistrySources';
+import { listAppRegistrySources } from '@/registries/appRegistrySources';
 import type { StorePublishDestination } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import type { PromptLibraryCatalogValueSnapshot } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
@@ -42,7 +43,7 @@ type Publication = Readonly<{
 export function usePublishedListingTarget(publication: Publication | null) {
     const { destination, listingKind, slug, version } = publication ?? {};
     const endpoint = destination && publicationIndexEndpoint(destination);
-    const website = endpoint !== undefined && communityIndexCatalogUrlV1(endpoint) === APP_HAPPIER_COMMUNITY_SOURCE.url;
+    const website = endpoint !== undefined && communityIndexCatalogUrlV1(endpoint) === communityIndexCatalogUrlV1(HAPPIER_CLOUD_ORIGIN);
     const homeCommunitySource = useHomeCommunitySource(destination?.scope ?? null, endpoint !== undefined && !website);
     const selectSource = React.useCallback((snapshot: PromptLibraryCatalogValueSnapshot<'registry-sources'>) => {
         if (!endpoint || !snapshot.value || !listingKind) return undefined;

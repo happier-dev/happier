@@ -6,6 +6,8 @@ import { CommunityIndexPublishInputV1Schema, freezeRegistryWorkflowV1, parseHapp
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
+import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import {
   serveActionHomes,
   type ServedHomeRequest,
@@ -32,6 +34,9 @@ vi.mock('@/sync/runtime/files/saveFileBytes', async importOriginal => ({ ...awai
 
 const { Modal, ModalProvider } = await import('@/modal');
 const { showStorePublishSheet } = await import('./showStorePublishSheet');
+
+// Exercise publication with the Alpha distribution's built-in catalog.
+vi.hoisted(() => vi.stubEnv('EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL', 'alpha'));
 
 const accountId = 'account-publisher';
 const pack: RegistryAssetPackPayloadV1 = {
@@ -61,12 +66,13 @@ async function open(answer: (request: ServedHomeRequest) => Response, onPublishe
   destinations?: readonly StorePublishDestination[], mine: readonly unknown[] | Promise<readonly unknown[]> = [],
   publishedAs?: { indexUrl: string; listingId: string }) {
   const posts: ServedHomeRequest[] = [];
+  const catalog = createPromptLibraryCatalogBoundary();
   served = await serveActionHomes({
     homes: [{ key: 'home', serverUrl: homeUrl, accountId, currentAccount: true, profile: { name: 'Private Home Name' } }],
     route: async (request) => {
       if (request.path === '/v1/community-index/publisher-preview') return Response.json({ publicByline });
       if (request.path === '/v1/community-index/mine') return Response.json({ listings: await mine });
-      if (request.path !== '/v1/community-index/listings') return undefined;
+      if (request.path !== '/v1/community-index/listings') return await catalog.handle(request.path, { method: request.method }) ?? undefined;
       posts.push(request);
       return answer(request);
     },
@@ -94,21 +100,47 @@ async function fillListing(
 }
 
 describe('Publish to Store', () => {
-  it('opens the returned official listing at the existing website address', async () => {
+  it.each([
+    { home: 'https://api.happier.dev', slug: 'line-icons', website: true },
+    { home: 'https://api-alpha.happier.dev', slug: 'fresh-alpha-icons', website: false },
+    { home: 'https://api-alpha.happier.dev', slug: 'line-icons', website: false },
+  ])('opens and copies the listing published to $home as $slug', async ({ home, slug, website }) => {
     const { APP_HAPPIER_COMMUNITY_SOURCE } = await import('@/registries/appRegistrySources');
-    const home = new URL(APP_HAPPIER_COMMUNITY_SOURCE.url).origin;
+    const { buildStoreListingRoute, storeListingRoutePath } = await import('@/components/settings/plugins/model/pluginsSurfaceRoutes');
+    const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+    expect(new URL(APP_HAPPIER_COMMUNITY_SOURCE.url).origin).toBe('https://api-alpha.happier.dev');
+    const expectedRoute = buildStoreListingRoute({
+      type: 'registryItem', kind: 'asset', sourceId: APP_HAPPIER_COMMUNITY_SOURCE.id, itemId: slug, version: '3',
+    });
+    const copied = vi.fn(async (_value: string) => {});
+    installBrowserClipboardBoundary(copied);
+    const push = vi.fn();
     const openWebsite = vi.fn();
     vi.stubGlobal('open', openWebsite);
     try {
-      const { screen } = await open(() => Response.json({ slug: 'line-icons', version: '3' }, { status: 201 }),
+      const { screen } = await open(() => Response.json({ slug, version: '3' }, { status: 201 }),
         undefined, null, undefined, home);
       try {
+        await screen.update(<DestinationInstanceHost tabId="publish" phone={false} ref={{ kind: 'store', params: {} }}
+          pathname="/plugins" focused visible navigation={{ push, replace: vi.fn(), back: vi.fn(), canGoBack: () => false }}>
+          <ModalProvider />
+        </DestinationInstanceHost>);
         await fillListing(screen);
         await screen.pressByTestIdAsync('store.publish.primary');
         await vi.waitFor(() => expect(screen.findByTestId('store.publish.result')).not.toBeNull());
-        expect(screen.findByTestId('store.publish.openListing')).not.toBeNull();
-        await screen.pressByTestIdAsync('store.publish.openListing');
-        expect(openWebsite).toHaveBeenCalledWith('https://happier.dev/store#page-community-line-icons', '_blank', 'noopener,noreferrer');
+        await vi.waitFor(() => expect(screen.findByTestId('store.publish.copyLink')).not.toBeNull());
+        await screen.pressByTestIdAsync('store.publish.copyLink');
+        if (website) {
+          const href = `https://happier.dev/store#page-community-${slug}`;
+          expect(copied).toHaveBeenCalledWith(href);
+          await screen.pressByTestIdAsync('store.publish.openListing');
+          expect(openWebsite).toHaveBeenCalledWith(href, '_blank', 'noopener,noreferrer');
+        } else {
+          await screen.pressByTestIdAsync('store.publish.openListing');
+          expect(openWebsite).not.toHaveBeenCalled();
+          expect(push).toHaveBeenCalledWith(expectedRoute);
+          expect(copied.mock.lastCall?.[0]).toContain(storeListingRoutePath(expectedRoute));
+        }
       } finally {
         await screen.unmount();
       }
