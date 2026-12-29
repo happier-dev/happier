@@ -138,7 +138,7 @@ export function createPersistentUiState<T>(
         try {
             const storage = getPersistenceStorage();
             if (storage.getString(prefix + key) !== serialized) storage.set(prefix + key, serialized);
-            else if (!loadedKeys.has(key) || previous === true) return true;
+            else if (!loadedKeys.has(key) || (previous === true && JSON.stringify(values.get(key)) === serialized)) return true;
         } catch (error) {
             handleWriteRefusal(error, strict);
             persisted = serialized;

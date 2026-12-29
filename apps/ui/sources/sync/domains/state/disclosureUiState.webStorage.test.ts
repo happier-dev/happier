@@ -6,7 +6,7 @@ import { buildSessionListCollapseContextKey, buildSessionListCollapseKey, readSe
 import { buildSessionListViewCredentialScopeKey } from '@/components/sessions/shell/search/useSessionListViewFilters';
 import { clearPersistenceStorage, getPersistenceStorage, getPersistenceStorageWebKey } from './persistenceStorage';
 import { createPersistentUiState } from './persistentUiState';
-import { collapsedGroupsState, sessionInfoDisclosuresState, useCollapsedGroupKeys } from './disclosureUiState';
+import { collapsedGroupsState, sessionInfoDisclosuresState, useCollapsedGroupKeys, useSessionInfoSectionExpanded } from './disclosureUiState';
 import { readLastNewSessionAgentPickerView, readOrdinaryNewSessionDraftId, rememberLastNewSessionAgentPickerView, rememberOrdinaryNewSessionDraftId } from './newSessionTargetUiState';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { loadLocalSettings } from './settingsPersistence';
@@ -81,6 +81,31 @@ describe('disclosure keys through the real MMKV web boundary', () => {
 
             await act(async () => { publishSiblingFold(false); });
             expect(hook.getCurrent()).toEqual({ pinned: false });
+        } finally {
+            await hook.unmount();
+        }
+    });
+
+    it('reconciles an identical Setup click before the sibling storage event arrives', async () => {
+        const storageKey = 'ui-state:session-info-disclosures-v1:memory';
+        sessionInfoDisclosuresState.set('memory', true);
+        const hook = await renderHook(() => useSessionInfoSectionExpanded('memory'));
+        try {
+            expect(hook.getCurrent()).toBe(true);
+            webStorage.set(storageKey, 'false');
+            const localWrite = vi.spyOn(getPersistenceStorage(), 'set').mockClear();
+            await act(async () => { sessionInfoDisclosuresState.set('memory', false); });
+            expect(hook.getCurrent()).toBe(false);
+            expect(localWrite).not.toHaveBeenCalled();
+
+            webStorage.set(storageKey, 'true');
+            await act(async () => {
+                browser.window.dispatchEvent(new browser.window.StorageEvent('storage', {
+                    key: getPersistenceStorageWebKey(storageKey), storageArea: browser.storage,
+                    oldValue: 'false', newValue: 'true',
+                }));
+            });
+            expect(hook.getCurrent()).toBe(true);
         } finally {
             await hook.unmount();
         }
