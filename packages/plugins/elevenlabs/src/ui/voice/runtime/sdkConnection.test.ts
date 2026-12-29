@@ -253,7 +253,7 @@ describe('createElevenLabsSdkConnection', () => {
       const first = liveKit.rooms[firstRoomIndex]!;
       first.emit(RoomEvent.DataReceived, new TextEncoder().encode(JSON.stringify({
         type: 'client_tool_call', client_tool_call: { tool_call_id: 'effect-once', tool_name: 'sendSessionMessage',
-          parameters: { message: 'do not replay this effect' } },
+          parameters: { message: 'do not replay this effect', sessionTitle: null } },
       })));
       await vi.waitFor(() => expect(first.rejectResult).toBeTypeOf('function'));
       // BaseConversation.handleClientToolCall awaits the real callback before
