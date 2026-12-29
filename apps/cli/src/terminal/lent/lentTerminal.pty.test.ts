@@ -134,6 +134,15 @@ describe.skipIf(process.platform === 'win32')('a typed command that runs in a wa
     expect(readyReports[0]).toContain('KEY x');
   });
 
+  it.each(['long', 'missing'])('runs in its own process when the temporary folder is %s', { timeout: 120_000 }, async kind => {
+    const folder = join(await realpath(await mkdtemp(join(tmpdir(), 'happier-lent-'))), 'long'.repeat(30));
+    cleanups.push(() => rm(join(folder, '..'), { recursive: true, force: true }));
+    if (kind === 'long') await mkdir(folder);
+    const { exit, screen } = await startTerminal({ TMPDIR: folder });
+    expect(await exit).toBe(0);
+    expect(screen()).toContain('OWN PROCESS');
+  });
+
   it('ends with the typed command, as a closed window ends it', { timeout: 120_000 }, async () => {
     const { typed, warm, shows } = await startTerminal();
     await shows('FOLDER? ');

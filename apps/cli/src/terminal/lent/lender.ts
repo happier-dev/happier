@@ -90,15 +90,18 @@ export async function runOnWarmProcess(args: readonly string[]): Promise<number 
   const service = readService();
   if (!service) return null;
   // mkdtemp creates the directory for this user only (0700); the socket and the exit code live in it.
-  const directory = mkdtempSync(join(tmpdir(), 'happier-t-'));
+  let directory: string;
+  try { directory = mkdtempSync(join(tmpdir(), 'happier-t-')); } catch { return null; }
   const exitCodeFile = join(directory, 'exit');
   const socketPath = join(directory, 's');
   const server = createServer();
   try {
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(socketPath, resolve);
+    // A temporary folder with a long name leaves no room for a socket in it.
+    const listening = await new Promise<boolean>(resolve => {
+      server.once('error', () => resolve(false));
+      server.listen(socketPath, () => resolve(true));
     });
+    if (!listening) return null;
     const connected = new Promise<Socket>(resolve => server.once('connection', resolve));
     const socket = await Promise.race([connected, postToService(service, LEND_TERMINAL_PATH, { socketPath }).then(accepted => accepted ? connected : null)]);
     if (!socket) return null;
