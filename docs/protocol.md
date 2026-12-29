@@ -958,7 +958,9 @@ Its optional audience identifies private or Team publication; its access project
 decides management, ordinary resolution and roster visibility. The Account remains
 the custodian. Active Team members receive the public summary with no member
 Machine identities and aggregate availability (unknown when presence cannot be
-observed), never a controller grant or direct Pool dispatch permission.
+observed). The Pool audience grants no Machine access. Resolve with
+`purpose: 'workflow'`, `'run'` or `'review'` uses the requester's existing
+Machine grant to choose an eligible Machine.
 The existing Team actor and resource audience owners decide membership and sharing.
 A custodian who leaves or loses active Team membership withdraws the Pool from
 other Team members' reads. New delegated preset acquisition, for either a Pool

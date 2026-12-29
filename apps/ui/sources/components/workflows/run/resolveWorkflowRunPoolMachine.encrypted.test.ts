@@ -60,9 +60,15 @@ it('requests a Home-funded computer from the encrypted Pool Preset without handi
 
     homes.answer(serverId, '/v1/machines/managed/actions/list', { body: { machines: [] } });
     await expect(press()).rejects.toMatchObject({ rawCode: 'preset_limit_reached' });
+    expect(homes.requestsFor('/v1/machines/pools/resolve')).toEqual([
+        expect.objectContaining({ input: expect.objectContaining({ purpose: 'workflow', poolId }) }),
+    ]);
     expect(acquire).toHaveBeenCalledTimes(1);
     expect(acquire.mock.calls[0]?.[0]).toMatchObject({
         input: { selection: { kind: 'preset', homeId, id: 'preset', revision: 1, poolId }, homeFunding: funding },
     });
     expect(acquire.mock.calls[0]?.[0]).not.toHaveProperty('input.agentStart');
+
+    homes.answer(serverId, 'POST /v1/machines/pools/resolve', { body: { kind: 'unavailable', poolId, reason: 'presence_unavailable' } });
+    await expect(press()).rejects.toMatchObject({ rawCode: 'target_unavailable', rawDetails: { reason: 'presence_unavailable' } });
 });

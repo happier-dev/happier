@@ -5,7 +5,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { readCurrentProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 
-import type { MachinePoolResolveInputV1, MachinePoolResolveResultV1 } from '@happier-dev/protocol/machines/pools/v1';
+import type { MachinePoolPressPurposeV1, MachinePoolResolveInputV1, MachinePoolResolveResultV1 } from '@happier-dev/protocol/machines/pools/v1';
 import type { ScmHostingRepositoryIdentityV1 } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 
 import type { ServerScopedMachinePoolSelection } from '@/components/sessions/new/components/machineSelection/useMachineSelectionListModel';
@@ -32,7 +32,7 @@ export type MachinePoolSelectionStatus =
 
 type WorkPoolResolveInput = Extract<MachinePoolResolveInputV1, { purpose: 'finite' | 'service-start' }>;
 
-type PoolSelectionPurpose = Readonly<{ purpose?: 'session'; repository?: ScmHostingRepositoryIdentityV1 | null }> | {
+type PoolSelectionPurpose = Readonly<{ purpose?: 'session' | MachinePoolPressPurposeV1; repository?: ScmHostingRepositoryIdentityV1 | null }> | {
     [TPurpose in WorkPoolResolveInput['purpose']]: Readonly<{ purpose: TPurpose } & Pick<WorkPoolResolveInput, 'workspace' | 'memoryDemand'>>;
 }[WorkPoolResolveInput['purpose']];
 
@@ -41,7 +41,7 @@ export function useMachinePoolSelection(params: Readonly<{
     /** The stable draft identity already produced a committed Pool choice before this mount. */
     requestKeyAlreadyConsumed?: boolean;
     scopeKey?: string;
-    onResolved: (target: ResolvedMachinePoolTarget) => void;
+    onResolved: (target: ResolvedMachinePoolTarget) => void | false | Promise<void | false>;
 }> & PoolSelectionPurpose) {
     const [status, setStatus] = React.useState<MachinePoolSelectionStatus>({ kind: 'idle' });
     const generationRef = React.useRef(0);
@@ -50,7 +50,7 @@ export function useMachinePoolSelection(params: Readonly<{
     const onResolvedRef = React.useRef(params.onResolved);
     onResolvedRef.current = params.onResolved;
     const placementKey = JSON.stringify(params.purpose === 'finite' || params.purpose === 'service-start'
-        ? [params.purpose, params.workspace, params.memoryDemand ?? null] : ['session', params.repository ?? null]);
+        ? [params.purpose, params.workspace, params.memoryDemand ?? null] : [params.purpose ?? 'session', params.repository ?? null]);
     const requestContextKey = `${params.requestKey}\u0000${params.scopeKey ?? ''}\u0000${placementKey}`;
     const latestRequestContextKeyRef = React.useRef(requestContextKey);
     latestRequestContextKeyRef.current = requestContextKey;
@@ -121,7 +121,17 @@ export function useMachinePoolSelection(params: Readonly<{
         const requestKey = activeAttempt.requestKey;
         setStatus({ kind: 'resolving', serverId, accountId, poolId });
 
-        let resolved = false;
+        const finishSelection = (selected: void | false): boolean => {
+            if (selected === false) {
+                setStatus({ kind: 'error', serverId, accountId, poolId });
+                return false;
+            }
+            setStatus({ kind: 'idle' });
+            activeAttemptRef.current = null;
+            return true;
+        };
+        const resolved: { pending?: Promise<void | false> } = {};
+        let committed = false;
         let settlementHandledInsideAccount = false;
         try {
             const repository = params.purpose === 'finite' || params.purpose === 'service-start' ? undefined : params.repository;
@@ -135,18 +145,19 @@ export function useMachinePoolSelection(params: Readonly<{
             } : {
                 poolId,
                 requestKey,
+                ...(params.purpose && params.purpose !== 'session' ? { purpose: params.purpose } : {}),
                 ...(repository ? { repository } : {}),
                 ...(localRepositoryMachineIds !== undefined ? { localRepositoryMachineIds } : {}),
             };
             await resolveMachinePool(serverId, input, {
                 expectedAccountId: accountId,
                 onSettled: (settlement) => {
-                    settlementHandledInsideAccount = true;
                     if (
                         generationRef.current !== generation
                         || latestRequestContextKeyRef.current !== capturedRequestContextKey
                     ) return;
                     if (settlement.kind === 'error') {
+                        settlementHandledInsideAccount = true;
                         setStatus({ kind: 'error', serverId, accountId, poolId });
                         return;
                     }
@@ -166,17 +177,21 @@ export function useMachinePoolSelection(params: Readonly<{
                         return;
                     }
 
-                    resolved = true;
-                    setStatus({ kind: 'idle' });
-                    activeAttemptRef.current = null;
-                    onResolvedRef.current({
+                    const selection = onResolvedRef.current({
                         serverId,
                         poolId: settlement.result.poolId,
                         machineId: settlement.result.machineId,
                         ...(settlement.result.overfull ? { overfull: settlement.result.overfull } : {}),
                     });
+                    if (selection instanceof Promise) resolved.pending = selection;
+                    // Committing a choice can synchronously change the picker's scope.
+                    else committed = finishSelection(selection);
                 },
             });
+            if (!resolved.pending) return committed;
+            const selected = await resolved.pending;
+            if (generationRef.current !== generation || latestRequestContextKeyRef.current !== capturedRequestContextKey) return false;
+            return finishSelection(selected);
         } catch (error) {
             if (
                 !settlementHandledInsideAccount
@@ -192,7 +207,6 @@ export function useMachinePoolSelection(params: Readonly<{
             }
             return false;
         }
-        return resolved;
     }, [params.requestKey, placementKey]);
 
     return {

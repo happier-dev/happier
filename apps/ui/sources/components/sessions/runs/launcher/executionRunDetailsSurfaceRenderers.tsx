@@ -106,7 +106,7 @@ export function createExecutionRunDetailsSurfaceRenderers(options: Readonly<{
                 onStartAccepted={() => (options.closeDetailsTab ?? input.callbacks.closeTab)?.(input.tab.key)}
                 onRunStarted={(runId, recovery, presentation) => {
                     const tab = createExecutionRunDetailsTab(runId, recovery, presentation?.title,
-                        scope.sessionId === null ? scope.workspace : undefined, presentation ? {
+                        scope.sessionId === null ? presentation?.detachedWorkspace ?? scope.workspace : undefined, presentation ? {
                             ...(presentation.reviewersNotStarted?.length ? { reviewersNotStarted: presentation.reviewersNotStarted } : {}),
                             ...(presentation.reviewRunIds?.length ? { reviewRunIds: presentation.reviewRunIds } : {}),
                             ...(presentation.comparisonId ? { comparisonId: presentation.comparisonId } : {}),

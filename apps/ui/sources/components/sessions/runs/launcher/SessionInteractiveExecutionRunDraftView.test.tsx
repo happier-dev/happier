@@ -2264,7 +2264,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(screen.findByTestId('run-start-machine-selector')).toBeNull();
         expect(screen.findAllByType(MachineSelector)).toHaveLength(0);
         if (detached) {
-            // A detached Run chooses its folder on New Session's chip; its Machine stays fixed (owner 2026-11-12).
+            // A detached Run shares New Session's Machine and folder controls.
             expect(screen.findByTestId('agent-input-machine-chip')).not.toBeNull();
             expect(screen.findByTestId('agent-input-path-chip')).not.toBeNull();
         } else expect(composer().sessionId).toBe('session_1');
@@ -2672,12 +2672,17 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await waitFor(() => expect(input().props.value, JSON.stringify({ initialText: composer().initialText,
             sessionId: composer().sessionId, launcherDraftKey: composer().launcherDraftKey,
             draft: getSessionDraftSnapshot({ serverId, accountId: 'account_1' }, { kind: 'session', sessionId: 'session_1' }) })).toContain('selected code'));
+        if (pane === 'project') {
+            await screen.pressByTestIdAsync('agent-input-path-chip');
+            await act(async () => screen.findByType(PathSelectionList).props.onCommit('/chosen-project-folder'));
+            await waitFor(() => expect(composer().workspace).toEqual({ machineId: 'machine_1', cwd: '/chosen-project-folder' }));
+        }
         const inputId = composer().initialLocalId;
         await act(async () => { await sendButton().props.onPress(); });
         await waitFor(() => expect(opened, JSON.stringify({ visible: screen.getTextContent(), emittedStarts })).toHaveBeenCalledWith(expect.objectContaining({ kind: 'executionRun', runId: 'run_1' })));
         if (pane === 'project') {
-            expect(opened.mock.calls[0]![0]).toMatchObject({ sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' } });
-            expect(emittedStarts).toEqual([expect.objectContaining({ sessionId: null, cwd: '/repo', intent: 'agent',
+            expect(opened.mock.calls[0]![0]).toMatchObject({ sessionId: null, workspace: { machineId: 'machine_1', cwd: '/chosen-project-folder' } });
+            expect(emittedStarts).toEqual([expect.objectContaining({ sessionId: null, cwd: '/chosen-project-folder', intent: 'agent',
                 runClass: 'long_lived', instructions: expect.stringContaining('selected code'), localInputId: inputId })]);
             expect(ExecutionRunStartRequestSchema.safeParse(emittedStarts[0]).success).toBe(true);
             expect(detachedInputs).toEqual([]);

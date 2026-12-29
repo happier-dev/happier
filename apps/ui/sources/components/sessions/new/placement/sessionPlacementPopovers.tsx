@@ -15,6 +15,7 @@ import {
 import type { ServerScopedMachineGroup } from '@/components/sessions/new/hooks/machines/useServerScopedMachineOptions';
 import type { ServerScopedMachinePoolGroup } from '@/components/sessions/new/components/machineSelection/useMachineSelectionListModel';
 import { useMachinePoolSelection, type ResolvedMachinePoolTarget } from '@/components/sessions/new/hooks/machines/useMachinePoolSelection';
+import type { MachinePoolPressPurposeV1 } from '@happier-dev/protocol/machines/pools/v1';
 import type { TemporaryComputerAvailability } from '@/components/sessions/new/hooks/useTemporaryComputerAvailability';
 import type { TemporaryComputerLaunchBlock } from '@/components/sessions/new/hooks/temporaryComputerLaunchReadiness';
 import {
@@ -158,7 +159,8 @@ export type SessionMachineChoiceParams = Readonly<{
   onRefreshMachines?: () => void;
   machinePoolGroups?: ReadonlyArray<ServerScopedMachinePoolGroup>;
   machinePoolRequestKey?: string;
-  selectMachinePoolTarget?: (target: ResolvedMachinePoolTarget) => void;
+  machinePoolPurpose?: MachinePoolPressPurposeV1;
+  selectMachinePoolTarget?: (target: ResolvedMachinePoolTarget) => void | false | Promise<void | false>;
   /** Instead of resolving the Pool to a Machine now, for a host that keeps the Pool itself. `selectedMachinePool` marks its row. */
   onChooseMachinePool?: (pool: Readonly<{ serverId: string; poolId: string }>) => void;
   selectedMachinePool?: Readonly<{ serverId: string; poolId: string }> | null;
@@ -492,6 +494,7 @@ export function useSessionMachineChoicePopover(
       executionTarget.selectionOrigin?.kind === 'machine_pool',
     scopeKey: `${params.targetServerId ?? ''}\u0000${executionTargetScopeKey}`,
     onResolved: params.selectMachinePoolTarget ?? IGNORE_POOL_TARGET,
+    purpose: params.machinePoolPurpose,
     repository: params.repository,
   });
   const selectedMachineTarget = executionTarget?.kind === 'machine' ? executionTarget : null;

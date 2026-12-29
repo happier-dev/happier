@@ -4,6 +4,8 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { AIBackendProfileSchema, SavedSecretSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { FeatureGatesSchema } from '@happier-dev/protocol/features/payload/featureGatesSchema';
 import { SessionCapabilitiesSchema } from '@happier-dev/protocol/features/payload/capabilities/sessionCapabilities';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
@@ -373,6 +375,44 @@ it('admits an exact detached workspace without resuming or acquiring a Session',
     await bindingHook.unmount();
 });
 
+it('probes the exact detached host only after its explicit Start wakes it', async () => {
+    const { input, bindingHook } = await launchFixture();
+    const wake = createDeferred<void>();
+    let awake = false;
+    let wakeRequested = false;
+    boundary.rpc.mockImplementation(async request => {
+        if (!awake || request.machineId !== input.machineId) throw new Error('probed before the exact Machine woke');
+        return supportedDescribeCapabilities;
+    });
+    try {
+        const admitted = admitExecutionRunLaunchTarget({ ...input, sessionId: null, session: null,
+            cwd: '/work/rejoined', defaultBackend: null, machineReachable: false,
+            wakeDetachedMachine: () => { wakeRequested = true; return wake.promise; } });
+        void admitted.catch(() => {});
+        expect(wakeRequested).toBe(true);
+        expect(boundary.rpc).not.toHaveBeenCalled();
+        awake = true;
+        wake.resolve();
+        await expect(admitted).resolves.toBeUndefined();
+        expect(boundary.rpc).toHaveBeenCalledWith(expect.objectContaining({
+            machineId: input.machineId, method: RPC_METHODS.CAPABILITIES_DESCRIBE,
+        }));
+        expect(boundary.sessionRpc).not.toHaveBeenCalled();
+    } finally { await bindingHook.unmount(); }
+});
+
+it('keeps the typed wake refusal without probing a sleeping detached host', async () => {
+    const { input, bindingHook } = await launchFixture();
+    const failure = { ok: false as const, error: 'managed_power_required', errorCode: 'managed_power_required' };
+    try {
+        const admitted = admitExecutionRunLaunchTarget({ ...input, sessionId: null, session: null,
+            cwd: '/work/rejoined', defaultBackend: null, machineReachable: false,
+            wakeDetachedMachine: async () => { throw createActionExecuteFailureError(failure); } });
+        await expect(admitted.catch(readActionFailureEnvelope)).resolves.toMatchObject(failure);
+        expect(boundary.rpc).not.toHaveBeenCalled();
+    } finally { await bindingHook.unmount(); }
+});
+
 it('reuses mounted detached protocol support without another Describe RPC', async () => {
     const { input, bindingHook } = await launchFixture();
     boundary.rpc.mockResolvedValue(supportedDescribeCapabilities);
@@ -658,10 +698,21 @@ describe('real execution Run launch admission', () => {
         const inventory = await listReviewEngines({ sessionId: null, machineId: machine.id, serverId: home.id });
         expect(inventory, JSON.stringify({ inventory, methods: boundary.rpc.mock.calls.map(([request]) => request.method) }))
             .toMatchObject({ ok: true, inventory: { items: expect.arrayContaining([expect.objectContaining({ engineId: 'claude', enabled: true })]) } });
+        const plan = resolveReviewWalkthroughPlan({ engines: inventory.ok ? projectReviewWalkthroughEngines(inventory.inventory) : [],
+            reviewers: reviewReviewersForEngineIdsV1(['claude']), walkthrough: false, narratorEngineId: null });
+        if (!renewWhilePending) {
+            // A retained comparison from somebody else's launcher Account must never capture from the signed-in one.
+            const startUnexpectedReview = vi.fn(async () => ({ ok: false as const, error: 'unexpected', errorCode: 'unexpected' }));
+            const refused = await startReviewOfComparison({ sessionId: null, machineId: machine.id, serverId: home.id,
+                cwd: '/work/rejoined', comparison: { kind: 'workingTree' }, instructions: 'Review.', plan, start: startUnexpectedReview,
+                authority: { scope: { ...input.accountLifetime.scope, accountId: 'retired-other-requester' }, signal: new AbortController().signal },
+            });
+            expect(refused.ok).toBe(false);
+            expect(boundary.rpc.mock.calls.some(([request]) => request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE)).toBe(false);
+            expect(startUnexpectedReview).not.toHaveBeenCalled();
+        }
         const start = startReviewOfComparison({ sessionId: null, machineId: machine.id, serverId: home.id,
-            cwd: '/work/rejoined', comparison: { kind: 'workingTree' }, comparisonId, instructions: 'Review.',
-            plan: resolveReviewWalkthroughPlan({ engines: inventory.ok ? projectReviewWalkthroughEngines(inventory.inventory) : [],
-                reviewers: reviewReviewersForEngineIdsV1(['claude']), walkthrough: false, narratorEngineId: null }),
+            cwd: '/work/rejoined', comparison: { kind: 'workingTree' }, comparisonId, instructions: 'Review.', plan,
             start: actionInput => hook.getCurrent().startAction('review.start', actionInput, 'detached-review'),
         });
         void start.catch(() => {});

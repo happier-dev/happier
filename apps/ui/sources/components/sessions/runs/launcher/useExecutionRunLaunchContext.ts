@@ -2,6 +2,8 @@ import * as React from 'react';
 import { sessionExecutionRunStart, type SharedSessionRunDraftStart } from '@/sync/ops/sessionExecutionRuns';
 import { readReviewLauncherReviewers, readReviewLauncherEngineIds } from './reviewLauncherSelection';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { wakeUiManagedMachineForRunLaunch } from '@/sync/ops/actions/managedMachineWakePreparation';
 import { parseActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildBackendTargetKeyV2, readBackendTargetRefV2, PersistedBackendTargetRefV2Schema, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ExecutionRunLaunchOrigin } from '@happier-dev/protocol/execution/runs/startRequest';
@@ -147,7 +149,9 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
     }, [session, inheritedRouteSelection, inheritedTeamCredentialModel, inheritedConnectedServicesSelection, inheritedSourceLabel, providerConnections]);
     const { target: sessionMachineTarget, startsAsleepMachine } = useSessionStartMachineTarget(machineSessionId, serverId);
     const workspaceMachine = useMachinePresenceSummary(serverId, sessionId ? null : workspace?.machineId);
-    const workspaceMachineKnown = workspaceMachine.reachability !== 'unknown';
+    const startsDetachedMachine = sessionId === null
+        && (workspaceMachine.nativeState === 'asleep' || workspaceMachine.nativeState === 'starting');
+    const workspaceMachineKnown = workspaceMachine.reachability !== 'unknown' || startsDetachedMachine;
     const machineTarget = React.useMemo(() => sessionId ? sessionMachineTarget
         : workspace && workspaceMachineKnown ? { machineId: workspace.machineId, basePath: workspace.cwd } : null,
         [sessionId, sessionMachineTarget, workspace?.machineId, workspace?.cwd, workspaceMachineKnown]);
@@ -163,22 +167,30 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
     const machineReachable = sessionId ? sessionReachability.machineReachable : workspaceMachine.reachability === 'reachable';
     /** The presence owner's answer. `unknown` is not yet observed, so callers never present it as offline. */
     const machineReachability = sessionId ? sessionReachability.machineReachability : workspaceMachine.reachability;
+    const detachedWakeMachineName = startsDetachedMachine
+        ? workspaceMachine.sentenceName ?? workspaceMachine.name ?? t('common.machine') : null;
     const executionRunsEnabled = useFeatureEnabled('execution.runs', { scopeKind: 'spawn', serverId });
     const detachedProtocol = useDetachedExecutionRunProtocolSupport(
-        detachedProtocolRequired && executionRunsEnabled === true && machineReachable ? machineId : null,
+        detachedProtocolRequired && executionRunsEnabled === true && machineReachable && !startsDetachedMachine ? machineId : null,
         accountBinding?.scope ?? null,
     );
     const accountLifetime = accountBinding;
     const admitExactTarget = React.useCallback(async (requires: Readonly<{
         secretReferenceOverlay: boolean; teamCredentialModel: boolean; roleBinding?: boolean;
-    }>, readinessOperationId: string, runBackendTargets?: readonly PersistedBackendTargetRefV2[], usesSessionSelection?: boolean) => {
+    }>, readinessOperationId: string, runBackendTargets?: readonly PersistedBackendTargetRefV2[], usesSessionSelection?: boolean,
+        explicitStart?: Readonly<{ actionId: ActionId; input: Record<string, unknown>; signal: AbortSignal }>) => {
         const currentSettings = readExactSettings();
+        const signal = explicitStart?.signal ?? executor.getSignal();
+        const wakeDetachedMachine = explicitStart && startsDetachedMachine && accountLifetime && machineId
+            ? () => wakeUiManagedMachineForRunLaunch({ scope: accountLifetime.scope, machineId, ...explicitStart,
+                power: powerInput => executor.execute(MANAGED_POWER_SET_ACTION_ID_V1, powerInput, { confirmed: true, signal }),
+            }) : undefined;
         await admitExecutionRunLaunchTarget({ sessionId, serverId, session, exactSettings: currentSettings, settings: currentSettings ?? settingsDefaults, accountLifetime,
-            signal: executor.getSignal(),
+            signal, wakeDetachedMachine,
             ...(workspace ? { cwd: workspace.cwd } : {}),
             machineId, ...(machineTarget ? { machineTarget } : {}), machineReachable, startsAsleepMachine, resumeCapabilityOptions,
             defaultBackend, runBackendTargets, requirements: requires, readinessOperationId, usesSessionSelection, detachedProtocolObservation: detachedProtocol });
-    }, [session, readExactSettings, accountLifetime, sessionId, serverId, machineId, machineTarget, machineReachable, startsAsleepMachine, resumeCapabilityOptions, defaultBackend, workspace?.cwd, executor.getSignal, detachedProtocol]);
+    }, [session, readExactSettings, accountLifetime, sessionId, serverId, machineId, machineTarget, machineReachable, startsAsleepMachine, resumeCapabilityOptions, defaultBackend, workspace?.cwd, executor.execute, executor.getSignal, detachedProtocol, startsDetachedMachine]);
     // The start and unsaved authoring copy share the exact selected placement.
     const prepareStartInput = React.useCallback((actionId: ActionId, input: Record<string, unknown>) => ({
         ...input,
@@ -186,8 +198,9 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
         ...(sessionId === null && actionId === 'review.start' ? { target: { kind: 'detached' } } : {}),
         ...(sessionId === null && workspace ? { cwd: workspace.cwd } : {}),
     }), [sessionId, workspace?.cwd]);
-    const startAction = React.useCallback(async (actionId: ActionId, input: Record<string, unknown>, readinessOperationId: string,
-        launchOrigin?: ExecutionRunLaunchOrigin) => {
+    const withAdmittedStart = React.useCallback(async <T>(actionId: ActionId, input: Record<string, unknown>, readinessOperationId: string,
+        prepare: (start: (input: Record<string, unknown>, launchOrigin?: ExecutionRunLaunchOrigin) => Promise<ActionExecuteResult>, signal: AbortSignal) => Promise<T>) => {
+        const signal = executor.getSignal();
         const rawTargets = actionId === 'execution.run.start' ? [input.backendTarget]
             : actionId === 'review.start' ? readReviewLauncherEngineIds(input) : input.backendTargetKeys;
         const runBackendTargets = Array.isArray(rawTargets) ? rawTargets.flatMap((value) => {
@@ -206,13 +219,17 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
         const reviewers = actionId === 'review.start' ? readReviewLauncherReviewers(input) : [];
         await admitExactTarget({ secretReferenceOverlay: input.secretReferenceOverlay !== undefined || reviewers.some(reviewer => reviewer.kind === 'engine' && reviewer.secretReferenceOverlay !== undefined),
             teamCredentialModel: input.teamCredentialModel !== undefined || reviewers.some(reviewer => reviewer.kind === 'engine' && reviewer.teamCredentialModel !== undefined),
-            roleBinding: input.roleId !== undefined || reviewers.some(reviewer => reviewer.kind === 'engine' && reviewer.roleId !== undefined) }, readinessOperationId, runBackendTargets, actionId === 'execution.run.start' && input.intent === 'delegate');
-        return executor.execute(actionId, prepareStartInput(actionId, input),
+            roleBinding: input.roleId !== undefined || reviewers.some(reviewer => reviewer.kind === 'engine' && reviewer.roleId !== undefined) }, readinessOperationId, runBackendTargets, actionId === 'execution.run.start' && input.intent === 'delegate', { actionId, input, signal });
+        signal.throwIfAborted();
+        return prepare((preparedInput, launchOrigin) => executor.execute(actionId, prepareStartInput(actionId, preparedInput),
             { ...(sessionId ? { defaultSessionId: sessionId } : {}),
                 ...(machineId ? { executionRunTargetMachineId: machineId } : {}),
                 ...(launchOrigin ? { executionRunLaunchOrigin: launchOrigin } : {}),
-                ...(!sessionId && workspace ? { externalActionTarget: { kind: 'machine' as const, machineId: workspace.machineId } } : {}) });
-    }, [admitExactTarget, executor.execute, machineId, prepareStartInput, sessionId, workspace?.machineId]);
+                ...(!sessionId && workspace ? { externalActionTarget: { kind: 'machine' as const, machineId: workspace.machineId } } : {}) }), signal);
+    }, [admitExactTarget, executor.execute, executor.getSignal, machineId, prepareStartInput, sessionId, workspace?.machineId]);
+    const startAction = React.useCallback((actionId: ActionId, input: Record<string, unknown>, readinessOperationId: string,
+        launchOrigin?: ExecutionRunLaunchOrigin) => withAdmittedStart(actionId, input, readinessOperationId,
+        start => start(input, launchOrigin)), [withAdmittedStart]);
     const startSharedSessionDraft = React.useCallback(async (input: SharedSessionRunDraftStart, readinessOperationId: string, onIssued: () => void): Promise<ActionExecuteResult> => {
         if (!sessionId) throw new Error(t('common.unavailable'));
         await admitExactTarget({ secretReferenceOverlay: false, teamCredentialModel: false }, readinessOperationId, undefined, true);
@@ -224,7 +241,7 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
             ?? { ok: true, result };
     }, [accountLifetime, admitExactTarget, executor.getSignal, serverId, sessionId]);
     return { session, accountBinding, accountLifetime, exactSettings, settings, profileCatalogReady, acpCatalogReady, acpCatalogSnapshot, enabledAgentIds, defaultBackend, detachedProtocol,
-        backendTarget, inheritedModelSelection, inheritedConnectedAccountModel, inheritedOptionValues, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedConnectedServicesSelection, inheritedRoutePresentation, machineTarget, machineId, machineReachable, machineReachability, bringsOwnAgents, admitExactTarget, prepareStartInput, startAction, startSharedSessionDraft,
+        backendTarget, inheritedModelSelection, inheritedConnectedAccountModel, inheritedOptionValues, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedConnectedServicesSelection, inheritedRoutePresentation, machineTarget, machineId, machineReachable, machineReachability, bringsOwnAgents, detachedWakeMachineName, admitExactTarget, prepareStartInput, startAction, withAdmittedStart, startSharedSessionDraft,
         executeAction: executor.execute,
         isStartCurrent: executor.isCurrent, cancelStart: executor.cancel };
 }

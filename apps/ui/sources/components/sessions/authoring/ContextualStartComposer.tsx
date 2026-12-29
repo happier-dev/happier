@@ -147,7 +147,7 @@ export type ContextualStartSource = Readonly<{
     participants?: Readonly<{ input: ContextualStartComposerInput; who: ReturnType<typeof useExecutableParticipantSections> }>;
     search?: Readonly<{ value: string; onChange: (value: string) => void }>;
     question?: Readonly<{ value: string; onChange: (value: string) => void }>;
-    where: (Pick<React.ComponentProps<typeof WorkflowProjectTargetControl>, 'accountLifetime' | 'target' | 'machineName' | 'machines' | 'machineHomeDir' | 'testIDPrefix'>
+    where: (Pick<React.ComponentProps<typeof WorkflowProjectTargetControl>, 'accountLifetime' | 'target' | 'machineName' | 'machines' | 'machineHomeDir' | 'machinePoolPurpose' | 'testIDPrefix'>
         & Readonly<{ choose?: React.ComponentProps<typeof WorkflowProjectTargetControl>['onChange'] }>) | null;
 }>;
 
@@ -203,9 +203,12 @@ export function ContextualStartWhere({ model, presentation = 'inline', part, hid
 }>) {
     const { source, where } = model;
     const busy = !source.enabled || source.busy === true;
+    const machineEditable = !busy && model.admissible.machine === 'select';
     return where ? <WorkflowProjectTargetControl presentation={presentation} part={part} hideOfflineOutcome={hideOfflineOutcome} accountLifetime={where.accountLifetime}
         target={where.target} machineName={where.machineName} machineHomeDir={where.machineHomeDir}
-        machines={busy || model.admissible.machine === 'fixed' ? undefined : where.machines}
+        machines={machineEditable ? where.machines : undefined}
+        machineEditable={machineEditable && where.machinePoolPurpose !== undefined}
+        machinePoolPurpose={machineEditable ? where.machinePoolPurpose : undefined}
         directoryEditable={!busy && model.admissible.folder === 'select'}
         onChange={busy || model.admissible.folder === 'fixed' ? undefined : where.choose} testIDPrefix={where.testIDPrefix} /> : null;
 }

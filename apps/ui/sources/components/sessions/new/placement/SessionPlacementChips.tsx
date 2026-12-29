@@ -15,8 +15,10 @@ import { useSessionAuthoringChipRenderContext } from '@/components/sessions/auth
 import { useNewSessionActiveServerSource } from '@/components/sessions/new/hooks/serverTarget/useNewSessionActiveServerSource';
 import type { NewSessionMachinePickerInventory } from '@/components/sessions/new/hooks/screenModel/useNewSessionMachinePickerInventory';
 import { buildServerScopedMachine } from '@/components/sessions/new/hooks/machines/useServerScopedMachineOptions';
+import type { ResolvedMachinePoolTarget } from '@/components/sessions/new/hooks/machines/useMachinePoolSelection';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
-import { useSettingMutable } from '@/sync/domains/state/storage';
+import { storage, useSettingMutable } from '@/sync/domains/state/storage';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { useMachineListForServerSelection, useServerScopedMachine } from '@/sync/store/hooks';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { useMachineManagedPresence } from '@/components/machines/useMachineManagedPresence';
@@ -37,6 +39,7 @@ import { SelectionListFilterChip } from '@/components/ui/selectionList';
 import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import type { MachineIsolationPolicyV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
+import type { MachinePoolPressPurposeV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { useMachineIsolationProposedOutcome } from '@/hooks/machine/useMachineIsolationPolicy';
 import { readPresentedMachineIsolationPolicy } from '@/sync/domains/machines/machineIsolationPolicy';
 import { SessionIsolationOutcomeLine } from './SessionIsolationOutcomeLine';
@@ -108,11 +111,12 @@ export type SessionPlacementChoiceProps = Readonly<{
      */
     managedPlacementPreset?: SessionMachineChoiceParams['managedPlacementPreset'];
     onSelectManagedPreset?: SessionMachineChoiceParams['onSelectManagedPreset'];
-    /** The host can keep a Machine Pool as its place: the Machine picker then lists `groups`. */
+    /** A host can keep the Pool itself or choose a computer from it for this action. */
     machinePoolChoice?: Readonly<{
       groups: NonNullable<SessionMachineChoiceParams['machinePoolGroups']>;
       selected: SessionMachineChoiceParams['selectedMachinePool'];
-      onChoose: NonNullable<SessionMachineChoiceParams['onChooseMachinePool']>;
+      onChoose?: SessionMachineChoiceParams['onChooseMachinePool'];
+      purpose?: MachinePoolPressPurposeV1;
     }>;
     /** The Project the work belongs to: its Team's cloud computer stands first. */
     project?: SessionMachineChoiceParams['project'];
@@ -149,6 +153,8 @@ export function useSessionPlacementPopovers(props: SessionPlacementChoiceProps):
   const favoriteDirectories = Array.isArray(favoriteDirectoriesSetting)
     ? favoriteDirectoriesSetting
     : NO_STRINGS;
+  const machinePoolChoice = props.machinePoolChoice;
+  const machinePoolPurpose = machinePoolChoice?.purpose;
   // The open picker resolves this Home's Machines itself, as New Session's simple composer does.
   const machineInventory = React.useMemo(
     () => ({
@@ -158,16 +164,25 @@ export function useSessionPlacementPopovers(props: SessionPlacementChoiceProps):
       targetServerId: props.serverId,
       recentMachinePaths: NO_MACHINE_PATHS,
       favoriteMachineIds: NO_STRINGS,
+      machinePoolPurpose,
     }),
     [
       activeServer.activeServerId,
       activeServer.serverProfilesSignature,
+      machinePoolPurpose,
       props.serverId,
     ],
   );
   const selectMachine = useEventCallback(
     (machine: Machine, serverId: string | null) =>
       props.onSelectMachine?.(machine, serverId),
+  );
+  const selectMachinePoolTarget = useEventCallback(
+    (target: ResolvedMachinePoolTarget) => {
+      const machine = resolveServerScopedMachine(storage.getState(), target.serverId, target.machineId);
+      if (!machine || !props.onSelectMachine) return false as const;
+      return props.onSelectMachine(machine, target.serverId);
+    },
   );
   const selectPath = useEventCallback((path: string) =>
     props.onSelectPath(path),
@@ -187,8 +202,9 @@ export function useSessionPlacementPopovers(props: SessionPlacementChoiceProps):
     useMachinePickerSearch: true,
     ...(props.onSelectManagedPreset ? { onSelectManagedPreset: props.onSelectManagedPreset,
       managedPlacementPreset: props.managedPlacementPreset ?? null, project: props.project } : {}),
-    ...(props.machinePoolChoice ? { machinePoolGroups: props.machinePoolChoice.groups, selectedMachinePool: props.machinePoolChoice.selected,
-      onChooseMachinePool: props.machinePoolChoice.onChoose } : {}),
+    ...(machinePoolChoice ? { machinePoolGroups: machinePoolChoice.groups, selectedMachinePool: machinePoolChoice.selected,
+      onChooseMachinePool: machinePoolChoice.onChoose, machinePoolPurpose,
+      selectMachinePoolTarget: machinePoolPurpose && !machinePoolChoice.onChoose && props.onSelectMachine ? selectMachinePoolTarget : undefined } : {}),
     configuredSandboxChoice: props.configuredSandboxChoice,
     resolveMachineAvailability: props.resolveMachineAvailability,
     ...(props.testIDPrefix === undefined ? {} : { testIdPrefix: `${props.testIDPrefix}-machine` }),

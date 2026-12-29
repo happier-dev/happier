@@ -3234,6 +3234,14 @@ a stopped one that can wake, then a new one. Among equals it prefers the reposit
 deterministic hash of `[requestKey, machineId]`. Own Machines have no Session limit.
 A Session that is placed but not active yet isn't counted.
 
+Use `purpose: 'workflow'`, `'run'` or `'review'` for a manual start. The
+same placement owner limits the existing candidates to Machines where the
+requester has Use or Manage and checks whether the requester can wake a sleeping
+candidate. Team Pool membership alone supplies no Machine grant. With no eligible
+candidate, the Pool returns `reason: 'no_available_machine'`. A custodian can still
+start a Workflow from their
+own Pool's eligible preset.
+
 When a new computer is needed the result is `{ kind: 'start_preset', preset:
 { homeId, id, revision } }`. Resolve starts nothing: the caller creates the Session
 with that preset and sets `poolId` in its placement or acquire selection. Managed

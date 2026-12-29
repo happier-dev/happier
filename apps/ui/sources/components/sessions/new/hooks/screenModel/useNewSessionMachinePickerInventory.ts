@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { MachinePoolPressPurposeV1 } from '@happier-dev/protocol/machines/pools/v1';
 
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useLaunchSelectionMachines } from '@/sync/store/hooks';
@@ -12,6 +13,7 @@ export type NewSessionMachinePickerInventory = Readonly<{
     activeServerId: string;
     refreshToken?: string | number;
     targetServerId: string | null;
+    machinePoolPurpose?: MachinePoolPressPurposeV1;
     /** Already scoped to the target Home by the authoring placement owner. */
     recentMachinePaths: ReadonlyArray<Readonly<{ machineId: string; path: string }>>;
     favoriteMachineIds: ReadonlyArray<string>;
@@ -29,7 +31,7 @@ export function useNewSessionMachinePickerInventory(inventory: NewSessionMachine
         refreshToken: inventory.refreshToken,
         inventoryPurpose: 'launch',
     });
-    const poolGroups = useMachinePoolGroups(groups);
+    const poolGroups = useMachinePoolGroups(groups, inventory.machinePoolPurpose);
     const machines = groups.find((group) => areServerProfileIdentifiersEquivalent(group.serverId, inventory.targetServerId))?.machines;
     // The rows below feed the picker's whole-list model: an equal answer keeps its identity.
     const history = React.useMemo(() => resolveNewSessionMachinePickerHistory({

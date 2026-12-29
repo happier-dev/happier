@@ -36,6 +36,7 @@ import { useServerScopedMachine } from '@/sync/store/hooks';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useMachinePoolGroups } from '@/components/sessions/new/hooks/machines/useMachinePoolGroups';
+import type { MachinePoolPressPurposeV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { useMachinePoolName } from '@/sync/engine/machines/useMachinePoolProjections';
 import { getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { buildMachineOwnershipGroups } from '@/sync/domains/machines/machineOwnershipGroups';
@@ -209,6 +210,7 @@ type WorkflowProjectTargetControlProps = Readonly<{
     /** With `onChangePool`: the host can start on a Machine Pool, so Pools are offered; `pool` is the one it holds instead of `target`. */
     pool?: WorkflowPoolProject | null;
     onChangePool?: (target: WorkflowPoolProject) => void;
+    machinePoolPurpose?: MachinePoolPressPurposeV1;
     /** The display name of the target Machine; `null` stays visibly unresolved. */
     machineName: string | null;
     /** Supplying `machines` or `machineEditable` makes the Machine editable; omitting both shows it read-only. */
@@ -285,6 +287,7 @@ export const WorkflowProjectTargetControl = React.forwardRef<
             target={target ?? null}
             pool={props.pool}
             onChangePool={props.onChangePool}
+            machinePoolPurpose={props.machinePoolPurpose}
             machines={props.machines}
             machineEditable={props.machineEditable}
             machineName={props.pool ? place.machineName : props.machineName}
@@ -475,6 +478,7 @@ type WorkflowWhereOrPoolInput = WorkflowWhereInput & Readonly<{
     /** Held instead of `target`, which stays the place to go back to. */
     pool?: WorkflowPoolProject | null;
     onChangePool?: (target: WorkflowPoolProject) => void;
+    machinePoolPurpose?: MachinePoolPressPurposeV1;
 }>;
 
 const WORKFLOW_ISOLATION_WORK_KIND = 'automationsWorkflows';
@@ -487,6 +491,7 @@ const WORKFLOW_ISOLATION_WORK_KIND = 'automationsWorkflows';
  */
 function useWorkflowWhereChoices(props: WorkflowWhereOrPoolInput) {
     const { machines, onChange, onChangePool, target } = props;
+    const detachedPress = props.machinePoolPurpose === 'run' || props.machinePoolPurpose === 'review';
     const pool = props.pool ?? null;
     const accountLifetime = useWorkflowAccountLifetime(props.accountLifetime);
     const activeScope = useActiveServerAccountScope();
@@ -605,10 +610,10 @@ function useWorkflowWhereChoices(props: WorkflowWhereOrPoolInput) {
         recentPaths: target?.machineId === undefined ? EMPTY_RECENT_PATHS : resolveRecentPathsForMachine(target.machineId),
         path: target !== null && isWorkflowProjectTarget(target) ? target.directory : '',
         ...(canChooseMachine ? { ...(machines ? { machines } : {}), onSelectMachine: selectMachine,
-            ...(props.purpose === 'workflow' ? {} : { resolveMachineAvailability: workflowMachineAvailability }),
+            ...(props.purpose === 'workflow' || detachedPress ? {} : { resolveMachineAvailability: workflowMachineAvailability }),
             // A saved preset is a placement a workflow can keep; a one-off machine belongs to one Session.
-            managedPlacementPreset: presetPlacement, onSelectManagedPreset: selectManagedPreset, project,
-            ...(serverId && target && isWorkflowProjectTarget(target) ? { configuredSandboxChoice: {
+            ...(!detachedPress ? { managedPlacementPreset: presetPlacement, onSelectManagedPreset: selectManagedPreset, project } : {}),
+            ...(!detachedPress && serverId && target && isWorkflowProjectTarget(target) ? { configuredSandboxChoice: {
                 workKind: WORKFLOW_ISOLATION_WORK_KIND, selected: sandboxPlacement?.configuredSandbox, onSelect: selectConfiguredSandbox,
             } } : {}) } : {}),
         onSelectPath: selectPath,
@@ -713,7 +718,10 @@ function WorkflowWhereChips(props: WorkflowWhereOrPoolInput & Readonly<{
         <SessionPlacementChips
             {...choice}
             // The open picker reads this Home's Pools itself, beside its Machines.
-            {...(props.onChangePool === undefined ? {} : { machinePoolChoice: { groups: NO_POOL_GROUPS, onChoose: choosePool,
+            {...(props.onChangePool === undefined && props.machinePoolPurpose === undefined ? {} : {
+                machinePoolChoice: { groups: NO_POOL_GROUPS,
+                    purpose: props.machinePoolPurpose ?? (props.purpose === 'trigger' ? undefined : 'workflow'),
+                    onChoose: props.onChangePool === undefined ? undefined : choosePool,
                 selected: pool && serverId ? { serverId, poolId: pool.sessionPlacement.poolId } : null } })}
             handleRef={props.handleRef}
             testIDPrefix={props.testIDPrefix}
@@ -762,14 +770,14 @@ export function WorkflowStartPlacementPicker(props: WorkflowWhereOrPoolInput & R
     const { choice, serverId, pool, choosePool } = useWorkflowWhereChoices({ ...props, purpose: props.purpose ?? 'workflow' });
     const offersPools = props.onChangePool !== undefined && !props.ownedMachinesOnly && props.picker === 'machine';
     const poolGroups = useMachinePoolGroups(React.useMemo(() => offersPools && serverId
-        ? [{ serverId, serverName: '', machines: choice.machines ?? [] }] : [], [choice.machines, offersPools, serverId]));
+        ? [{ serverId, serverName: '', machines: choice.machines ?? [] }] : [], [choice.machines, offersPools, serverId]), 'workflow');
     const ownedMachines = React.useMemo(() => props.ownedMachinesOnly
         ? buildMachineOwnershipGroups(choice.machines ?? []).find(group => group.key === 'owned')?.machines ?? []
         : undefined, [choice.machines, props.ownedMachinesOnly]);
     const { machinePopover, pathPopover } = useSessionPlacementPopovers({
         ...choice,
         testIDPrefix: props.testIDPrefix,
-        ...(offersPools ? { machinePoolChoice: { groups: poolGroups, onChoose: choosePool,
+        ...(offersPools ? { machinePoolChoice: { groups: poolGroups, purpose: 'workflow', onChoose: choosePool,
             selected: pool && serverId ? { serverId, poolId: pool.sessionPlacement.poolId } : null } } : {}),
         ...(ownedMachines === undefined ? {} : {
             machine: null,

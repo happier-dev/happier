@@ -10,6 +10,7 @@ import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExe
 import { readActionExecutionFailureRecord, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { captureScmComparisonForSession } from '@/sync/ops/scmDiffSummary/generate';
 import { scmComparisonSourceOf, scmReviewComparisonOfCaptured, type ScmReviewComparisonSelector } from '@/sync/domains/scm/diffSummary/selection';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     buildReviewStartWithWalkthroughInput,
     type ReviewWalkthroughEngine,
@@ -100,6 +101,7 @@ async function resolveComparisonId(params: Readonly<{
     cwd: string;
     comparison: ScmReviewComparisonSelector;
     comparisonId?: string | null;
+    authority?: ComparisonLaunchAuthority;
 }>): Promise<Readonly<{ ok: true; comparisonId: string }> | Failure> {
     const existing = params.comparisonId ?? params.comparison.comparisonId;
     if (existing) return { ok: true, comparisonId: existing };
@@ -109,6 +111,7 @@ async function resolveComparisonId(params: Readonly<{
     const captured = await captureScmComparisonForSession({
         ...(params.sessionId ? { sessionId: params.sessionId } : { machineId: params.machineId! }),
         serverId: params.serverId,
+        ...params.authority,
         input: { cwd: params.cwd, source: scmComparisonSourceOf(params.comparison, params.sessionId ?? '') },
     });
     if (!captured.success) {
@@ -128,6 +131,8 @@ export type ReviewOfComparisonStarted = Readonly<{
     narrationError: string | null;
 }>;
 
+type ComparisonLaunchAuthority = Readonly<{ scope: ServerAccountScope; signal: AbortSignal }>;
+
 /** One review of the exact comparison on screen; the comparison is captured first and named by its id. */
 export async function startReviewOfComparison(params: Readonly<{
     sessionId: string | null;
@@ -139,6 +144,7 @@ export async function startReviewOfComparison(params: Readonly<{
     plan: ReviewWalkthroughPlan;
     instructions: string;
     launchInput?: Record<string, unknown>;
+    authority?: ComparisonLaunchAuthority;
     /** The launcher owns exact-target admission, Session resume and Action dispatch. */
     start: (input: Record<string, unknown>) => Promise<ActionExecuteResult>;
 }>): Promise<ReviewOfComparisonStarted | Failure> {

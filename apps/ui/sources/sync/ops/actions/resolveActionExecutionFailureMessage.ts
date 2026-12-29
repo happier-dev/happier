@@ -543,7 +543,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         case 'controllerUnavailable':
             return t('managedMachines.controller.requiredUnnamed');
     }
-    if (isMachineStartRequiredFailureCause(cause)) return t('managedWake.startBeforeSend');
+    if (code === 'managed_power_required' || isMachineStartRequiredFailureCause(cause)) return t('managedWake.startBeforeSend');
     const openSurfaceReason = readPluginUiOpenSurfaceFailureReasonV1(cause ?? undefined);
     if (openSurfaceReason) return t(`pluginSurfaces.openRefusal.${openSurfaceReason}`);
     if (code === 'recipient_key_unavailable' && cause?.phase === 'approval.artifact_create'

@@ -58,6 +58,8 @@ export async function admitExecutionRunLaunchTarget(input: Readonly<{
     machineReachable: boolean;
     /** It sleeps and the resume wakes it. It answers nothing before that, so what it supports is asked afterwards. */
     startsAsleepMachine?: boolean;
+    /** Only an explicit detached Start can supply the Machine's wake. */
+    wakeDetachedMachine?: () => Promise<void>;
     resumeCapabilityOptions: ResumeContext['resumeCapabilityOptions'];
     defaultBackend: ResolvedSessionActionDefaultBackend | null;
     runBackendTargets?: readonly PersistedBackendTargetRefV2[];
@@ -69,8 +71,9 @@ export async function admitExecutionRunLaunchTarget(input: Readonly<{
     const { session, exactSettings, accountLifetime, machineId, serverId, sessionId, requirements } = input;
     input.signal?.throwIfAborted();
     const detached = sessionId === null;
+    const wakesFirst = detached ? input.wakeDetachedMachine !== undefined : input.startsAsleepMachine === true;
     if ((!detached && !session) || !accountLifetime?.isCurrent()
-        || (detached && (!machineId || !input.cwd || !input.machineReachable))) throw new Error(t('common.unavailable'));
+        || (detached && (!machineId || !input.cwd || !input.machineReachable && !wakesFirst))) throw new Error(t('common.unavailable'));
     // The running Session owns its applied Agent, sign-in and preset. Those
     // are not in the recipient's catalogs.
     if (input.usesSessionSelection && session && isSessionAccessRecipient(session.access, session.accessLevel)) {
@@ -92,7 +95,7 @@ export async function admitExecutionRunLaunchTarget(input: Readonly<{
             runScopedAgentBindings, secretReferenceOverlay: requirements.secretReferenceOverlay,
         };
         const observed = input.detachedProtocolObservation;
-        const capability = detached && observed?.machineId === machineId
+        const capability = detached && !wakesFirst && observed?.machineId === machineId
             && areServerAccountScopesEqual(observed.scope, accountLifetime.scope)
             ? { ...readExecutionRunProtocolV2Support(observed.capability, requirement, input.signal), exactMachineId: observed.machineId }
             : await createUiExecutionRunActionDeps(accountLifetime.scope).executionRunCheckProtocolV2?.(sessionId, requirement,
@@ -107,9 +110,14 @@ export async function admitExecutionRunLaunchTarget(input: Readonly<{
         }
         if (capability.exactMachineId !== machineId) throw createSessionInputFailureError('execution_run_target_changed');
     };
-    const wakesFirst = !detached && input.startsAsleepMachine === true;
     if (asksMachine && !wakesFirst) await checkMachineSupport();
     if (detached) {
+        if (input.wakeDetachedMachine) {
+            await input.wakeDetachedMachine();
+            input.signal?.throwIfAborted();
+            if (!accountLifetime.isCurrent()) throw new Error(t('common.unavailable'));
+            await checkMachineSupport();
+        }
         input.signal?.throwIfAborted();
         if (!accountLifetime.isCurrent()) throw new Error(t('common.unavailable'));
         assertConfiguredAcpTargetsCurrent(accountLifetime.scope, targets);

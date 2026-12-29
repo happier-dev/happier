@@ -1,6 +1,7 @@
-import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps, HostReviewedChildrenDomainPreparationV1 } from '@happier-dev/protocol/actions/executor/types';
-import { prepareManagedMachineWakeChildren, prepareManagedStartForMessage, type ManagedWakePreparationReads } from '@happier-dev/cli-common/machines/managed';
+import { prepareManagedMachineWakeChildren, prepareManagedStartForMessage, ManagedMachineControllerError, type ManagedWakePreparationReads } from '@happier-dev/cli-common/machines/managed';
 import { createManagedMachineActionClient, ManagedMachineActionError } from '@/sync/api/machines/managedMachineActions';
 import { SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
@@ -14,8 +15,9 @@ import { isMachineReachable } from '@/sync/domains/machines/reachability/machine
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { readActionMachineAtHome } from '@/sync/api/externalActionAccountTransport';
 import { readHomeTransportFailure } from '@/sync/http/client';
-import type { LazyActionAccountContext } from './actionAccountContext';
-import { executeUiManagedMachineRuntimeDemand } from './managedMachineWake';
+import { captureLazyActionAccountContext, type LazyActionAccountContext } from './actionAccountContext';
+import { executeUiManagedMachineRuntimeDemand, executeUiManagedMachineWakeThenRun, type UiManagedMachineWakeThenRun } from './managedMachineWake';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readUiManagedProvisioners } from './managedProvisionerAction';
 import { preparedSessionMessageTarget, projectSessionMessageTarget, type SessionMessageTargetContext } from './sessionMessageDelivery';
 import { openManagedMachineReadSnapshots } from '@/sync/ops/machines/machinePresetCollectionClient';
@@ -115,6 +117,37 @@ export async function prepareUiManagedMachineWake(
             return executeWake ? executeWake({ ...execution, execute }) : execute(execution.context);
         },
     };
+}
+
+/** Start the machine named by the explicit launcher press before probing what it can run. */
+export async function wakeUiManagedMachineForRunLaunch(params: Readonly<{
+    scope: ServerAccountScope;
+    machineId: string;
+    actionId: ActionId;
+    input: Record<string, unknown>;
+    signal: AbortSignal;
+    power: NonNullable<UiManagedMachineWakeThenRun<unknown>['power']>;
+}>): Promise<void> {
+    const { scope, machineId, actionId, input, signal, power } = params;
+    const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+    const context = { surface: 'ui' as const, authority: 'present_user' as const, signal };
+    try {
+        const plan = await prepareManagedMachineWakeChildren({ actionId, input, context,
+            machineRuntimeDemand: { target: { kind: 'machine', machineId }, serverId: account.serverId },
+        }, createUiManagedMachineWakeReads(account), async request => {
+            if ('native' in request.machineRuntime) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+            return executeUiManagedMachineWakeThenRun({ account, machineRuntime: request.machineRuntime,
+                context: request.context, power, run: () => request.execute(request.context) });
+        });
+        if (plan && 'ok' in plan) throw createActionExecuteFailureError(plan);
+        const result = await plan?.executeAdmittedAction?.({ actionId, input, context, execute: async () => ({ ok: true, result: null }) });
+        if (result?.ok === false) throw createActionExecuteFailureError(result);
+    } catch (error) {
+        if (error instanceof ManagedMachineControllerError) throw createActionExecuteFailureError(error.toActionFailure(actionId));
+        throw error;
+    } finally {
+        account.dispose();
+    }
 }
 
 type SessionTargetRead = Awaited<ReturnType<typeof readMachineControlTargetForSessionAuthority>>;

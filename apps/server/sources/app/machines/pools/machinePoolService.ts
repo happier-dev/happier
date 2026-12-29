@@ -10,6 +10,7 @@ import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { isServerFeatureEnabledForHome, readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import { loadHomeCompute } from '@/app/sandboxes/homeComputeProviders';
+import { readMachineIdsMadeForOneRunInTx, resolveEffectiveMachineAccessClassesInTx } from '@/app/machines/machineAccess';
 import { readActiveTeamMembershipsInTx } from '@/app/teams/actorContext';
 import {
     getMachineDaemonPresenceInventory,
@@ -766,37 +767,56 @@ export async function resolveMachinePool(params: Readonly<{
     if (params.input.purpose === 'service-start' || params.input.purpose === 'managed-preset') {
         return { ok: false, error: { code: "unsupported_action", message: "Worker placement requires the Action resolver." } };
     }
-    const stored = await readOwnedPool(db, params.accountId, params.input.poolId);
+    const purpose = params.input.purpose;
+    const pressPurpose = purpose === 'workflow' || purpose === 'run' || purpose === 'review' ? purpose : undefined;
+    const stored = pressPurpose === undefined ? await readOwnedPool(db, params.accountId, params.input.poolId)
+        : await inReadSnapshot(async tx => {
+            const pool = await tx.machinePool.findUnique({ where: { id: params.input.poolId }, ...poolAggregate });
+            if (!pool) return null;
+            const access = await resolveMachinePoolAccessInTx(tx, params, pool);
+            return access && 'error' in access ? access : access ? pool : null;
+        });
     if (!stored) return { ok: false, error: { code: "pool_not_found" } };
+    if ('error' in stored) return { ok: false, error: { code: stored.error } };
     const poolId = stored.id;
+    const existingOnly = params.existingOnly || (pressPurpose !== undefined
+        && (pressPurpose !== 'workflow' || stored.accountId !== params.accountId));
     const presets = stored.presetMembers.filter(member => member.enabled);
     const machines = stored.members.filter(member => member.enabled);
     if (machines.length === 0 && presets.length === 0) {
-        return { ok: true, value: { kind: "unavailable", poolId, reason: "empty" } };
+        return { ok: true, value: { kind: "unavailable", poolId,
+            reason: pressPurpose ? "no_available_machine" : "empty" } };
     }
     const computers = [
         ...machines.map(({ machineId, priorityTier, enabled, machine }) => ({ machineId, priorityTier, enabled, machine, deleting: false, presetId: undefined })),
         ...presets.flatMap(({ presetId, priorityTier, enabled }) => startedPoolMachines(stored, presetId)
             .map(started => ({ ...started, presetId, priorityTier, enabled }))),
         // One that serves only the Run it was made for takes no other work. Its place still counts toward the maximum.
-    ].filter(({ machine }) => takesMachinePoolWork(params.accountId, machine));
-    const inventory: MachineDaemonPresenceInventory = computers.length === 0 ? { state: 'known', machineIds: new Set() }
-        : await ('io' in params ? getMachineDaemonPresenceInventory({ accountId: params.accountId, io: params.io,
-            machineIds: computers.map(member => member.machineId) })
-            : params.readMachinePresence({ accountId: params.accountId, machineIds: computers.map(member => member.machineId) }));
-    const eligibleComputers = computers.filter(({ machine }) => !readPoolMemberIneligibility(machine));
+    ].filter(({ machine }) => pressPurpose ? machine.accountId === stored.accountId : takesMachinePoolWork(params.accountId, machine));
+    const pressAccess = pressPurpose === undefined ? undefined : await inReadSnapshot(async tx => {
+        const ids = computers.filter(({ machine, deleting }) => !deleting && !readPoolMemberIneligibility(machine)).map(member => member.machineId);
+        const access = await resolveEffectiveMachineAccessClassesInTx(tx, ids, params.accountId);
+        // The class projection already derives a current Use or Manage grant. A Run-only computer never takes another press.
+        for (const id of await readMachineIdsMadeForOneRunInTx(tx, [...access.keys()])) access.delete(id);
+        return access;
+    });
+    const presenceTarget = { accountId: stored.accountId, machineIds: pressAccess ? [...pressAccess.keys()] : computers.map(member => member.machineId) };
+    const inventory: MachineDaemonPresenceInventory = presenceTarget.machineIds.length === 0 ? { state: 'known', machineIds: new Set() }
+        : await ('io' in params ? getMachineDaemonPresenceInventory({ ...presenceTarget, io: params.io }) : params.readMachinePresence(presenceTarget));
+    const eligibleComputers = computers.filter(({ machineId, machine }) =>
+        pressAccess ? pressAccess.has(machineId) : !readPoolMemberIneligibility(machine));
     const availableMachineIds = new Set(eligibleComputers.flatMap(member =>
         !member.deleting && classifyMachineDaemonPresence(inventory, member.machineId) === 'connected' ? [member.machineId] : []));
     if (inventory.state !== 'known' && availableMachineIds.size === 0) {
         return { ok: true, value: { kind: "unavailable", poolId, reason: "presence_unavailable" } };
     }
-    if (availableMachineIds.size === 0 && presets.length === 0) {
+    if (availableMachineIds.size === 0 && presets.length === 0 && pressPurpose === undefined) {
         return { ok: true, value: { kind: "unavailable", poolId, reason: "no_available_machine" } };
     }
     const placement = {
         accountId: params.accountId, authentication: params.authentication,
         poolId, requestKey: params.input.requestKey, routing: MachinePoolRoutingV1Schema.parse(stored.routing),
-        computers: eligibleComputers, availableMachineIds, presets,
+        computers: eligibleComputers, availableMachineIds, presets, pressPurpose,
     };
     if ('workspace' in params.input) {
         // The finite caller already checked connected workers. If one reconnected, its
@@ -822,7 +842,7 @@ export async function resolveMachinePool(params: Readonly<{
     const localRepositoryMachineIds = locality === undefined ? undefined
         : new Set(locality);
     const busyMachineIds = params.input.busyMachineIds === undefined ? undefined : new Set(params.input.busyMachineIds);
-    const env = presets.length > 0 && !params.existingOnly ? await readHomeEffectiveEnv({ request: params.request }) : undefined;
+    const env = presets.length > 0 && !existingOnly ? await readHomeEffectiveEnv({ request: params.request }) : undefined;
     const home = env ? await loadHomeCompute(env, true).catch((error: unknown) => {
         // Invalid provider settings leave the funded start decision to admission. Own computers remain usable.
         if (error instanceof core.$ZodError) return undefined;
@@ -831,7 +851,7 @@ export async function resolveMachinePool(params: Readonly<{
     const homeCompute = home && env ? { env, home } : undefined;
     const selected = await inReadSnapshot(tx => selectMachinePoolSessionComputerInTx(tx, {
         ...placement, repositoryPresentMachineIds: localRepositoryMachineIds, busyMachineIds,
-        existingOnly: params.existingOnly, homeCompute,
+        existingOnly, homeCompute,
     }));
     if (selected.kind !== 'resolved') return { ok: true, value: selected };
     return { ok: true, value: { ...selected,
