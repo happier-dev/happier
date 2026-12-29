@@ -72,6 +72,8 @@ export type PrepareDataRoleBindingsForHost = (input: Readonly<{
     input: DeploymentBindingsSetInputV1;
     environment: Extract<DeploymentEnvironmentGetResultV1, { ok: true }>;
     content: DeploymentEnvironmentContentV1;
+    /** The content is stored unencrypted. */
+    plainContent?: true;
     previousContent: DeploymentEnvironmentContentV1;
     context: ActionExecutorContext;
     runtimeInstallations: readonly EnvironmentSecretInstallation[];
@@ -534,6 +536,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
             if (!request.environmentUpdate && [...preparedBindings, ...previousBindings].some(binding =>
                 binding.purpose === 'dataRole' && 'service' in binding) && host.prepareDataRoleBindings) {
                 dataRolePreparation = await host.prepareDataRoleBindings({ input, environment: loaded, content: candidate.content,
+                    ...(currentDocument?.encryptionMode === 'plain' ? { plainContent: true as const } : {}),
                     previousContent: current.content, context,
                     runtimeInstallations: retainedAdmission.bindingPreparation.runtimeInstallations.map(decodeInstallation),
                     existingGrants: retainedAdmission.grants });
