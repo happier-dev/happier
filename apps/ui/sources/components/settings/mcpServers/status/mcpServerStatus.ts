@@ -23,9 +23,20 @@ export type McpServerSignInFact =
     | null;
 
 /** One machine's latest Test answer, held for the app session (T7). */
-export type McpServerTestFact =
-    | Readonly<{ ok: true; toolCount: number; checkedAt: number }>
-    | Readonly<{ ok: false; errorCode: string; runtimeMissing?: string; remoteFailure?: McpRemoteTestFailure; checkedAt: number }>;
+export type McpServerTestFact = Readonly<{ checkedAt: number; signedInAtStart: boolean }> & (
+    | Readonly<{ ok: true; toolCount: number }>
+    | Readonly<{ ok: false; errorCode: string; runtimeMissing?: string; remoteFailure?: McpRemoteTestFailure }>
+);
+
+/** A connected grant supersedes a sign-in challenge from before sign-in. */
+export function mcpServerTestForCurrentSignIn<T extends McpServerTestFact>(
+    test: T | undefined,
+    signIn: McpServerSignInFact,
+): T | undefined {
+    if (signIn?.state === 'connected' && test?.ok === false &&
+        test.errorCode === 'mcp_sign_in_required' && !test.signedInAtStart) return undefined;
+    return test;
+}
 
 /** A machine where the server is on (P2 projection), with REACH's presence. */
 export type McpServerMachineFact = Readonly<{ machineId: string; name: string; online: boolean | null; lastSeen?: string }>;
@@ -160,11 +171,11 @@ export function mcpServerAttentionStatus(input: Pick<McpServerStatusInput, 'entr
 }
 
 /** Each machine's own status (offline, can't run, stopped), keyed by machine id; healthy machines are absent. */
-export function mcpServerMachineStatuses(input: Pick<McpServerStatusInput, 'tests' | 'machines' | 'fixes'>): ReadonlyMap<string, CapabilityStatus> {
+export function mcpServerMachineStatuses(input: Pick<McpServerStatusInput, 'signIn' | 'tests' | 'machines' | 'fixes'>): ReadonlyMap<string, CapabilityStatus> {
     const result = new Map<string, CapabilityStatus>();
     const { howToFix, tryAgain } = input.fixes;
     for (const machine of input.machines) {
-        const test = input.tests[machine.machineId];
+        const test = mcpServerTestForCurrentSignIn(input.tests[machine.machineId], input.signIn);
         if (machine.online === null) continue;
         if (machine.online === false) {
             result.set(machine.machineId, { kind: 'offline', machineName: machine.name, ...(machine.lastSeen ? { detail: machine.lastSeen } : {}) });

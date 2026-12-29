@@ -34,8 +34,8 @@ describe('MCP detail recovery destinations', () => {
   });
   it('pressing How to fix opens that machine runtime setup under the exact Home', () => {
     const state = setup();
-    const statuses = mcpServerMachineStatuses({ machines: [{ machineId: 'machine / two', name: 'MacBook', online: true }],
-      tests: { 'machine / two': { ok: false, runtimeMissing: 'uv', errorCode: 'spawn_failed', checkedAt: 1 } }, fixes: state.fixes });
+    const statuses = mcpServerMachineStatuses({ signIn: null, machines: [{ machineId: 'machine / two', name: 'MacBook', online: true }],
+      tests: { 'machine / two': { ok: false, runtimeMissing: 'uv', errorCode: 'spawn_failed', checkedAt: 1, signedInAtStart: false } }, fixes: state.fixes });
     statuses.get('machine / two')!.fix!.onPress();
     expect(state.route).toHaveBeenCalledWith('/machines/machine%20%2F%20two?serverId=home%20%2F%20one&tab=setup&page=tools');
   });

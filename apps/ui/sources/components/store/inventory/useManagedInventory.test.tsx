@@ -666,7 +666,7 @@ it('joins a native held Test failure to current Machine presence without startin
     expect(hook.getCurrent().inventory.attention).toEqual([]);
     // Only this explicit native Test intent may acquire a daemon result. The
     // synthetic Socket boundary refuses the test, which the real owner retains.
-    await act(async () => { hook.getCurrent().test.run([machine.id]); });
+    await act(async () => { hook.getCurrent().test.run([machine.id], false); });
     await vi.waitFor(() => expect(hook.getCurrent().test.results[machine.id]).toMatchObject({ ok: false }));
     await vi.waitFor(() => expect(hook.getCurrent().inventory.attention.some(entry => entry.kind === 'capability'
         && entry.native.kind === 'error')).toBe(true));

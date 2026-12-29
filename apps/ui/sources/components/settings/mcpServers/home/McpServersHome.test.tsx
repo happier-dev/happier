@@ -169,7 +169,7 @@ describe('MCP homepage legend (lab hm-A2)', () => {
       firstVisitDismissed: true,
       codeMode: true,
       machineFactsOf: () => ({ machines: [{ machineId: 'build', name: 'Builder', online: true }],
-        tests: kind === 'cantrun' || kind === 'error' ? { build: { ok: false, errorCode: 'spawn_failed', checkedAt: 1,
+        tests: kind === 'cantrun' || kind === 'error' ? { build: { ok: false, errorCode: 'spawn_failed', checkedAt: 1, signedInAtStart: false,
           ...(kind === 'cantrun' ? { runtimeMissing: 'npx' } : {}) } } : {} }),
     });
     const status = model.servers[0]!.status!;

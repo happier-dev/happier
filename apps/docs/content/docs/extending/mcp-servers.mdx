@@ -221,6 +221,8 @@ Saved Secret. Key warnings appear when a referenced secret was deleted or access
 was removed. On the affected server, **Add key** lets you replace a missing
 Saved Secret, including one used in an address template. A changed
 configuration needs a new Test rather than borrowing an earlier result.
+Signing in clears the sign-in warning from a Test started before sign-in. A Test
+started while signed in can still report a sign-in problem.
 
 If Test fails, check the executable and working directory for a local server, the URL and chosen transport for a remote server, its sign-in or Saved Secret bindings, and the target machine's environment. Testing from one machine does not establish readiness on another.
 
