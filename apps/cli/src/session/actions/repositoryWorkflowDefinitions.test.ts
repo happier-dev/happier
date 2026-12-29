@@ -135,7 +135,7 @@ describe('repository Workflow save', () => {
     const { action, rootPath } = await fixture();
     await rm(join(rootPath, path));
     await expect(action('author', person)({ actionId: 'workflow.definition.get', input: { workflow }, context: person }))
-      .resolves.toMatchObject({ ok: false, errorCode: 'source_unavailable' });
+      .resolves.toMatchObject({ ok: false, errorCode: 'source_unavailable', details: { workflow, path } });
   });
 
   it('creates a checkout Workflow without an Account copy, trusts the author and reopens the same definition', async () => {

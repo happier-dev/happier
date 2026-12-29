@@ -119,7 +119,7 @@ export function createRepositoryWorkflowDefinitions(params: Readonly<{
     const file = await read(workflow, commit).catch((error: unknown) => {
       const code = readActionErrorCodeV1(error);
       if (code && ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EISDIR', 'EIO', 'storage_unavailable'].includes(code)) {
-        return refuse('source_unavailable');
+        return refuse('source_unavailable', repositoryIdentity(workflow));
       }
       throw error;
     });
