@@ -32,8 +32,8 @@ import { withFiniteComposeFixture } from './serviceExec.testkit';
 import { authorizePluginExecLaunchForHost } from '@/plugins/runtime/invocation/services/exec';
 import { spawnAuthorizedHostExecLaunchForHost, type HostAuthorizedPluginExecLaunch } from '@/plugins/runtime/invocation/services/exec';
 import type { MachineNativeEffectOperation } from './machineNativeEffectAdmission';
-import { access, mkdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { RESTIC_RUNTIME_V1, RESTIC_VOLUME_SOURCE_PATH_V1, buildResticRequestV1, type ResticRequestV1 } from '@happier-dev/deployments';
 import type { EnvironmentSecretBindingV1, DeploymentImageV1 } from '@happier-dev/deployments/contracts/v1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -233,6 +233,13 @@ describe('admitted finite Compose command', () => {
             const restoreSpawn = () => { spawn.mockRestore(); syncBuiltinESMExports(); };
             onTestFinished(restoreSpawn);
             try {
+                // After "Start new first" the only running copy no longer has number 1.
+                const statePath = join(dirname(docker.executablePath), 'docker-state.json');
+                const state = JSON.parse(await readFile(statePath, 'utf8'));
+                for (const row of state.containers) {
+                    if (row.Config.Labels['com.docker.compose.container-number'] === '1') row.Config.Labels['com.docker.compose.container-number'] = '2';
+                }
+                await writeFile(statePath, JSON.stringify(state));
                 await docker.setCommandOutcome({ environmentKey: 'TOKEN', stderr: 'finite-native-secret-sentinel', exitCode: 0 });
                 await docker.holdCommandReplies(true);
                 pending = invoke('admitted-before-access-revocation');
@@ -268,7 +275,11 @@ describe('admitted finite Compose command', () => {
                 expect(executions).toHaveLength(1);
                 expect(executions[0].environmentKeys).toContain('UNREVIEWED');
                 expect(executions[0].dockerHostMatchesExpected).toBe(true);
-                expect(executions[0].args[executions[0].args.indexOf('--project-name') + 1]).toBe(rendered.projectName);
+                const [, option, marker, container, ...argv] = executions[0].args.slice(executions[0].args.indexOf('exec'));
+                expect(option).toBe('--env');
+                expect(marker).toBe('HAPPIER_COMMAND_ID=one-admission-operation-1');
+                expect(activated.nativeIdsForService(handle.composeService)).toContain(container);
+                expect(argv).toEqual(input.argv);
                 expect(await handle.inspectCurrentOccurrence()).toMatchObject({ nativePhase: 'running' });
                 phase = 'completed';
             } finally {

@@ -11,7 +11,7 @@ import {
 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { ACTION_OPERATION_RPC_METHODS_V2, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2, ActionOperationSnapshotV1Schema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 
 import type { LibsodiumKeyPair } from '@/encryption/libsodium.lib';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -326,6 +326,74 @@ it('shows the retained service command exit while the original reply is held', a
     expect(screen.findHostByTestId('service-command.unknown')).toBeNull();
     expect(received).toHaveLength(1);
   } finally {
+    releaseReply.resolve();
+    await screen.unmount();
+  }
+});
+
+it('uses the same primary action to stop the command and shows its retained output', async () => {
+  const { installOwnMachineApprovalReplayBoundary } = await import('@/dev/testkit/harness/approvalInbox');
+  await installOwnMachineApprovalReplayBoundary({ harness: homes, serverId, accountId: 'account', machineId: 'machine' });
+  const admitted = createDeferred<ActionOperationSnapshotV1>();
+  const settled = createDeferred<ActionOperationSnapshotV1>();
+  const releaseReply = createDeferred<void>();
+  const releaseStop = createDeferred<void>();
+  operationRpc.request.mockImplementation(async request => {
+    if (request.method === ACTION_OPERATION_RPC_METHODS_V1.cancel) {
+      expect(request.payload).toEqual({ operationId: 'running-service-command' });
+      await releaseStop.promise;
+      return { kind: 'requested' };
+    }
+    if (request.method === ACTION_OPERATION_RPC_METHODS_V2.list && request.payload && typeof request.payload === 'object'
+      && 'requestIdentity' in request.payload) {
+      return { items: [await admitted.promise], nextCursor: null };
+    }
+    if (request.method === ACTION_OPERATION_RPC_METHODS_V2.get) {
+      const waits = request.payload && typeof request.payload === 'object'
+        && 'waitForTerminal' in request.payload && request.payload.waitForTerminal === true;
+      return { kind: 'found', operation: await (waits ? settled.promise : admitted.promise) };
+    }
+    return { items: [], nextCursor: null };
+  });
+  const received = answerExec(async envelope => {
+    admitted.resolve({
+      version: 1, operationId: 'running-service-command', requestId: envelope.requestId,
+      revision: 1, actionId, state: 'running', cancellation: 'supported',
+      scope: { accountId: 'account', machineId: 'machine' }, title: 'Run a command', createdAt: 1, startedAt: 2,
+    });
+    await releaseReply.promise;
+    return { exitCode: 0, stdout: '', stderr: '' };
+  });
+  const screen = await render();
+  try {
+    screen.changeTextByTestId('service-command.input', 'sleep 60');
+    await vi.waitFor(() => expect(screen.findHostByTestId('service-command.run')?.props.accessibilityState?.disabled).toBe(false));
+    await screen.pressByTestIdAsync('service-command.run');
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    await vi.waitFor(() => {
+      expect(screen.getTextContent()).toContain(t('inbox.actionOperations.cancel.stop'));
+      expect(screen.findHostByTestId('service-command.run')?.props.accessibilityState?.disabled).toBe(false);
+    });
+    expect(screen.getTextContent()).toContain(t('machineServices.command.continuesInActivity'));
+    await screen.pressByTestIdAsync('service-command.run');
+    await vi.waitFor(() => {
+      expect(operationRpc.request.mock.calls.some(([request]) => request.method === ACTION_OPERATION_RPC_METHODS_V1.cancel)).toBe(true);
+      expect(screen.getTextContent()).toContain(t('machineServices.state.stopping'));
+      expect(screen.findHostByTestId('service-command.run')?.props.accessibilityState?.disabled).toBe(true);
+    });
+    const running = await admitted.promise;
+    await act(async () => {
+      releaseStop.resolve();
+      settled.resolve(ActionOperationSnapshotV1Schema.parse({ ...running, state: 'cancelled',
+        revision: 2, settledAt: 3, result: { exitCode: 143, stdout: 'partial command output', stderr: '' } }));
+    });
+    await vi.waitFor(() => {
+      expect(screen.getTextContent()).toContain('partial command output');
+      expect(screen.getTextContent()).toContain(t('machineServices.state.stopped'));
+    });
+    expect(received).toHaveLength(1);
+  } finally {
+    releaseStop.resolve();
     releaseReply.resolve();
     await screen.unmount();
   }

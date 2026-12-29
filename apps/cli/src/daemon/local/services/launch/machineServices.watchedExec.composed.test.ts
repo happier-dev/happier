@@ -9,6 +9,8 @@ import {
   type MachineMetadataFieldPortV1,
 } from '@happier-dev/protocol';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { MachineServiceExecInputV1Schema } from '@happier-dev/protocol/actions/specs/machine/services';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -25,6 +27,8 @@ describe('watched Compose project exec and shell', () => {
       const root = await mkdtemp(join(tmpdir(), 'happier-watched-exec-'));
       const callsPath = join(root, 'calls.jsonl');
       const executablePath = join(root, 'docker');
+      const startedPath = join(root, 'started');
+      const releasePath = join(root, 'release');
       const webId = 'a'.repeat(64);
       const workerId = 'b'.repeat(64);
       // Genuine OS/Docker boundary only. Plugin activation, the lifecycle
@@ -40,7 +44,19 @@ const ids=${JSON.stringify([webId, workerId])};
 if(args.includes('info')) process.stdout.write(JSON.stringify({ID:'engine-a',OSType:'linux',Architecture:'x86_64'}));
 else if(args[0]==='ps') process.stdout.write(ids.join('\\n')+'\\n');
 else if(args[0]==='inspect') process.stdout.write(JSON.stringify(ids.map((id,index)=>({Id:id,Config:{Labels:{'com.docker.compose.project':'watched','com.docker.compose.service':index?'worker':'web','com.docker.compose.oneoff':'False'}},State:{Status:'running'}}))));
-else if(args[0]==='exec') process.stdout.write('ran '+args.slice(1).join(' '));
+else if(args[0]==='exec' && args[1]==='--env' && args[4]==='hold-for-stop') {
+  fs.writeFileSync(${JSON.stringify(startedPath)}, '');
+  const check=setInterval(() => {
+    if (!fs.existsSync(${JSON.stringify(releasePath)})) return;
+    clearInterval(check);
+    process.stdout.write('command finished normally');
+  }, 20);
+}
+else if(args[0]==='exec' && args[2]==='/bin/sh') {
+  process.stderr.write('OCI runtime exec failed: exec: "/bin/sh": stat /bin/sh: no such file or directory');
+  process.exitCode=127;
+}
+else if(args[0]==='exec') process.stdout.write('ran '+args.slice(args[1]==='--env'?3:1).join(' '));
 else process.exitCode=19;
 `,
         { mode: 0o700 },
@@ -277,8 +293,34 @@ else process.exitCode=19;
           .split('\n')
           .map((line) => JSON.parse(line) as string[]);
         expect(calls.filter((args) => args[0] === 'exec')).toEqual([
-          ['exec', workerId, 'echo', 'hi'],
+          ['exec', '--env', 'HAPPIER_COMMAND_ID=exec-1', workerId, 'echo', 'hi'],
         ]);
+
+        const operations = createHostActionOperationRuntime({ ...target, resolveAccountId: async () => 'account' });
+        const heldCommand = { ...request('worker'), argv: ['hold-for-stop'] };
+        let operationId: string | undefined;
+        const pending = operations.observeExecution({
+          actionId: 'machines.services.exec', input: heldCommand, actionRequestId: 'shell-less-service', actionContext: context, response: 'terminal',
+          onOperation(operation) { operationId = operation.operationId; },
+          async execute({ signal, operationAcceptance, operationOwnerUpdate, operationCancellation }) {
+            const result = await exec({ input: heldCommand, signal, approvalScope: { kind: 'machine', machineId: target.machineId },
+              context: { ...context, operationAcceptance, operationOwnerUpdate, operationCancellation } });
+            const failure = ActionExecuteFailureSchema.safeParse(result);
+            return failure.success ? failure.data : { ok: true, result };
+          },
+        });
+        void pending.catch(() => undefined);
+        try {
+          await vi.waitFor(() => readFile(startedPath), { timeout: 15_000 });
+          if (!operationId) throw new Error('Expected the held command operation');
+          await expect(operations.handlers.cancel({ operationId })).rejects.toMatchObject({ rpcErrorCode: 'service_command_no_shell' });
+          expect(operations.store.get({ accountId: 'account', machineId: target.machineId }, operationId))
+            .toMatchObject({ state: 'running', cancellation: 'supported' });
+        } finally {
+          await writeFile(releasePath, '');
+          await pending.catch(() => undefined);
+        }
+        expect(await pending).toMatchObject({ ok: true, result: { stdout: 'command finished normally' } });
       } finally {
         await runtime.dispose();
         await fixture?.dispose();

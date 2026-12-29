@@ -81,6 +81,7 @@ while (rootOffset < nativeArgs.length) {
     break;
 }
 const args = nativeArgs.slice(rootOffset);
+const directServiceCommand = args[0] === 'exec' && args[1] === '--env' && args[2]?.startsWith('HAPPIER_COMMAND_ID=');
 function appendFixtureLog(name, entry) {
     // Observers can finish while the test removes the fixture. Never recreate
     // its logs after the owning temporary directory has started closing.
@@ -853,17 +854,19 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
         writeOperation(started.output);
     }
     process.exitCode = started.exitCode;
-} else if (args[0] === 'compose' && (args.includes('exec') || args.includes('run'))) {
+} else if (directServiceCommand || (args[0] === 'compose' && (args.includes('exec') || args.includes('run')))) {
     const mode = args.includes('exec') ? 'exec' : 'run';
     const offset = args.indexOf(mode);
     const shell = mode === 'exec' && args[offset + 1] === '-it' && args[offset + 3] === '/bin/sh'
         && args.length === offset + 4;
-    if (!shell && (!args.includes('-T') || args.includes('-it') || mode === 'run'
+    if (!directServiceCommand && !shell && (!args.includes('-T') || args.includes('-it') || mode === 'run'
         && (!args.includes('--rm') || !args.includes('--no-deps') || args.includes('--no-build')
             || args[args.indexOf('--pull') + 1] !== 'never'))) throw new Error('fixture_unsafe_finite_command');
     const outcome = state.commandOutcome || {};
     const runModel = mode === 'run' ? loadNativeModel(files[0]) : undefined;
-    let serviceIndex = mode === 'run' ? args.indexOf('--no-deps') + 1 : offset + 2;
+    let serviceIndex = directServiceCommand ? offset + 3 : mode === 'run' ? args.indexOf('--no-deps') + 1 : offset + 2;
+    const nativeContainer = directServiceCommand ? state.containers.find(row => row.Id === args[serviceIndex] && row.State.Status === 'running') : undefined;
+    if (directServiceCommand && !nativeContainer) throw new Error('fixture_missing_service_command_container');
     const environmentOverrides = new Map();
     while (args[serviceIndex] === '--env') {
         const name = args[serviceIndex + 1];
@@ -902,7 +905,7 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
     if (outcome.environmentKey) {
         const project = args[args.indexOf('--project-name') + 1];
         const service = args[serviceIndex];
-        const container = state.containers.find(row => row.Config.Labels['com.docker.compose.project'] === project
+        const container = nativeContainer ?? state.containers.find(row => row.Config.Labels['com.docker.compose.project'] === project
             && row.Config.Labels['com.docker.compose.service'] === service && row.State.Status === 'running');
         const value = environmentOverrides.has(outcome.environmentKey) ? environmentOverrides.get(outcome.environmentKey)
             : mode === 'exec' ? container?.Config.Env.find(entry => entry.startsWith(outcome.environmentKey + '='))

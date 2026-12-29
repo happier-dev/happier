@@ -15,12 +15,12 @@ import type { ManagedServiceProcessHandle, ManagedServiceProcessHealthSnapshot,
 import type { ManagedServiceSemanticEntry, ManagedServicesSemanticEntry, ManagedServiceHandleWrapper } from './managedServicesOwner';
 import type { ManagedServiceNativeLogReadOptionsForHost } from './managedServiceNativeLogs';
 import { admitNativeServiceCommandForHost, executeAdmittedServiceCommand, withAdmittedServiceShellForHost,
-    type ServiceCommandResultV1, type ServiceCommandV1, type ServiceShellObservation } from '@/daemon/local/services/launch/serviceCommand';
+    type ServiceCommandCancellation, type ServiceCommandResultV1, type ServiceCommandV1, type ServiceShellObservation } from '@/daemon/local/services/launch/serviceCommand';
 import type { HostAuthorizedPluginExecLaunch } from './exec';
 
 type MachineServiceEffectOptions = Readonly<{ operation: MachineNativeEffectOperation; signal?: AbortSignal;
     /** One Compose member of a project-level watch; the plugin validates it against the watched resource. */
-    service?: string }>;
+    service?: string; cancellation?: ServiceCommandCancellation }>;
 
 /** Several paths may let go of one observation: it closes once, and a close that failed can be tried again. */
 export function createObservationRelease(close: () => Promise<void> | void): () => Promise<void> {
@@ -76,7 +76,7 @@ export type MachineManagedServiceSupervisionInput = Readonly<{
     nativeEffects?: Readonly<{ keys: readonly MachineNativeEffectKey[]; settleNative?: () => Promise<void> }>;
     /** The captured plugin exec/shell launch role for this exact watch, when declared. */
     launchServiceExec?(request: Parameters<NonNullable<ManagedServiceNativeLifecycleV1['serviceExec']>>[1],
-        options?: Readonly<{ signal?: AbortSignal }>): Promise<HostAuthorizedPluginExecLaunch>;
+        options?: Readonly<{ signal?: AbortSignal; operationId?: string }>): Promise<HostAuthorizedPluginExecLaunch>;
 }>;
 
 export type ManagedNativeServiceReference = Readonly<{
@@ -296,7 +296,8 @@ export function createMachineManagedServices(input: Readonly<{
                         await assertEffectCurrent();
                         return runManagedServiceNativeControl(entry, admission, context => executeAdmittedServiceCommand(
                             admitNativeServiceCommandForHost({ context, signal, assertCurrent: assertEffectCurrent,
-                                launch: () => launchServiceExec({ kind: 'command', ...select(options), argv: command.argv }, { signal }) })),
+                                launch: () => launchServiceExec({ kind: 'command', ...select(options), argv: command.argv },
+                                    { signal, operationId: options.operation.operationId }) }), options.cancellation),
                         input.notifyActivity);
                     },
                 } : {};

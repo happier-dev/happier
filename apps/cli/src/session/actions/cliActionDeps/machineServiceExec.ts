@@ -71,15 +71,16 @@ export function createMachineServiceExecAction(input: Readonly<{
       const lifetime = AbortSignal.any([handle.retirementSignal, ...(signal ? [signal] : [])]);
       try {
         const options = { operation: { operationId: acceptance.operationId, kind: 'serviceCommand', signal: lifetime },
-          signal: lifetime };
+          signal: lifetime, cancellation: context.operationCancellation };
         const command = { mode: 'exec' as const, argv: request.argv };
         const result = handle.kind === 'adopted'
           ? await handle.executeServiceCommand!(command, { ...options, ...(target.service ? { service: target.service } : {}) })
           : await handle.executeServiceCommand!(command, options);
         if (result.kind === 'outcome_unknown') return uncertain();
         // The native owner alone applies finite output bounds and redaction.
-        return { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr,
+        const output = { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr,
           stdoutTruncated: result.stdoutTruncated, stderrTruncated: result.stderrTruncated };
+        return result.kind === 'stopped' ? { ok: false, errorCode: 'cancelled', error: 'cancelled', details: output } : output;
       } catch (error) {
         if (isProjectNativeProcessUncertain(error)) return uncertain();
         // The watched plugin refused the selection before any launch.

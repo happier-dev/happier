@@ -56,7 +56,7 @@ import { createNativeComposeImagePreparation, NativeComposeBakeFailure, type Nat
     type NativeComposeBuildSelection, type NativeComposePreparedImages } from './nativeComposeImagePreparation';
 import { createNativeRailpackComposeModel, type NativeRailpackOverrides } from './nativeComposeRailpack';
 import type { NativeComposeImageArchive } from './nativeComposeImageIdentity';
-import { admitNativeServiceCommandForHost, nativeServiceCommandArgs } from './serviceCommand';
+import { admitNativeServiceCommandForHost, bindDockerServiceCommandForHost, nativeServiceCommandArgs, type HostServiceCommandLaunch } from './serviceCommand';
 import { assertServiceOutputRedactionForHost } from './serviceOutputRedaction';
 import type { AdmittedServiceExecContextV1, ServiceCommandV1 } from './serviceCommand';
 import type { HostDeploymentRuntimeProjectionV1 } from '@/deployments/secrets/deploymentExecEnvPort';
@@ -694,7 +694,8 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
         }
     };
     const prepareServiceLaunch = async (args: readonly string[], signal?: AbortSignal,
-        environmentOverrides?: Readonly<Record<string, string>>, sensitiveValues: readonly string[] = []): Promise<HostAuthorizedPluginExecLaunch> => {
+        environmentOverrides?: Readonly<Record<string, string>>, sensitiveValues: readonly string[] = [],
+        action?: Readonly<{ operationId: string; argv: readonly string[] }>): Promise<HostServiceCommandLaunch> => {
             signal?.throwIfAborted();
             const rows = await read(signal);
             if (!input.environment || !rows?.length || rows.length !== ids?.length || !input.retainLaunch) {
@@ -717,10 +718,13 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
                     throw new PluginError({ code: 'service_not_running', message: 'The admitted service is not running' });
                 }
                 signal?.throwIfAborted();
-                return { ...retained, args,
+                const launch = { ...retained, args,
                     env: { ...env, ...environmentOverrides, COMPOSE_DISABLE_ENV_FILE: '1' }, async release() {
                         return released ??= Promise.resolve().then(() => retained.release());
                     } };
+                if (!action) return launch;
+                const container = rows.reduce((first, row) => (row.replica ?? Infinity) < (first.replica ?? Infinity) ? row : first);
+                return bindDockerServiceCommandForHost(launch, { ...action, prefix, container: container.id });
             } catch (error) { await retained.release(); throw error; }
     };
     const lifecycle: ProjectBuiltinNativeLifecycle = {
@@ -729,7 +733,9 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
             if (command.mode !== 'exec') throw new PluginError({ code: 'service_admission_unavailable', message: 'A fresh admitted runtime environment is required for a one-off service command' });
             const args = nativeServiceCommandArgs([...prefix, ...input.args], target, command, Object.keys(options.environmentOverrides ?? {}));
             return admitNativeServiceCommandForHost({ ...options,
-                launch: () => prepareServiceLaunch(args, options.signal, options.environmentOverrides, options.sensitiveValues) });
+                launch: () => prepareServiceLaunch(args, options.signal, options.environmentOverrides, options.sensitiveValues,
+                    options.context.operation.kind === 'serviceCommand'
+                        ? { operationId: options.context.operation.operationId, argv: command.argv } : undefined) });
         },
         async prepareStart(options) {
             if (input.environment) throw new PluginError({ code: 'deployment_generation_required', message: 'Environment services use their admitted deployment generation' });

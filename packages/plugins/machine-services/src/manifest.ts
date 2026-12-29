@@ -11,7 +11,8 @@ import { savedHealthRemovalActions } from './healthRemoval.js';
 import { environmentHealthActions, retainedHealthActions } from './healthResults.js';
 import { monitorActions } from './monitorWebhooks.js';
 import { monitorCapabilityContributions, monitorDefinitions, monitorKinds, monitorObserved } from './monitorDefinitions.js';
-import { composeRuntime } from './compose.js';
+import { composeAdapterLocalId, composeRuntime } from './compose.js';
+export { composeAdapterLocalId } from './compose.js';
 import { dockerRuntime } from './docker.js';
 import { listenerAdapter, listenerRuntime } from './listener.js';
 import { HealthCheckSourceConfigV1ProtocolSchema, HealthCheckSetupInputV1ProtocolSchema,
@@ -165,7 +166,7 @@ export const plugin = definePlugin({
         docker: { title: 'Docker', executableNames: ['docker'] } },
     projectNativeAdapters: {
         systemd: { declaration: { files: [], roles: ['nativeServiceLifecycle'] }, runtime: systemdRuntime },
-        compose: { declaration: { files: [], roles: ['nativeServiceLifecycle'] }, runtime: composeRuntime },
+        [composeAdapterLocalId]: { declaration: { files: [], roles: ['nativeServiceLifecycle'] }, runtime: composeRuntime },
         'docker-container': { declaration: { files: [], roles: ['nativeServiceLifecycle'] }, runtime: dockerRuntime },
         [listenerAdapter.localId]: { declaration: { files: [], roles: ['nativeServiceLifecycle'] }, runtime: listenerRuntime },
     },

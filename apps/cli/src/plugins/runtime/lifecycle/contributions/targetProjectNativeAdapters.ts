@@ -19,7 +19,8 @@ import { authorizePluginExecLaunchForHost, readPluginExecProcessCustodyForHost, 
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { isProjectNativeProcessUncertain } from '../../exec/errors';
 import { captureNativeComposeDefinition, type NativeComposeDefinitionCapture } from '@/daemon/local/services/launch/nativeComposeImport';
-import { isListenerAdapter, listenerAdapter, observeListener, type ListenerInventory } from '@happier-dev/plugins-machine-services/manifest';
+import { bindDockerServiceCommandForHost } from '@/daemon/local/services/launch/serviceCommand';
+import { composeAdapterLocalId, isListenerAdapter, listenerAdapter, observeListener, type ListenerInventory } from '@happier-dev/plugins-machine-services/manifest';
 
 export { isProjectNativeProcessUncertain };
 
@@ -81,7 +82,7 @@ export type ProjectNativeServiceLifecycleCaptureV1 = Readonly<{ kind: 'ready'; l
     captureComposeDefinition?(profiles: readonly string[], options?: PluginCancellationOptions): Promise<NativeComposeDefinitionCapture>;
     /** The plugin's exec/shell launch for this exact retained resource, authorized by its own invocation Exec. */
     launchServiceExec?(request: Parameters<NonNullable<ManagedServiceNativeLifecycleV1['serviceExec']>>[1],
-        options?: PluginCancellationOptions): Promise<HostAuthorizedPluginExecLaunch>;
+        options?: PluginCancellationOptions & Readonly<{ operationId?: string }>): Promise<HostAuthorizedPluginExecLaunch>;
     release(): Promise<void> }> | Readonly<{
     kind: 'refused';
     code: 'native_adapter_retired' | 'native_adapter_unsupported' | 'native_adapter_reference_mismatch';
@@ -374,7 +375,7 @@ export async function resolveProjectNativeAdapter(params: Readonly<{
                     return result;
                 } } : {}),
                 ...(lifecycle.serviceExec && retained ? { async launchServiceExec(request: Parameters<NonNullable<ManagedServiceNativeLifecycleV1['serviceExec']>>[1],
-                    options?: PluginCancellationOptions) {
+                    options?: PluginCancellationOptions & Readonly<{ operationId?: string }>) {
                     assertAvailable(options);
                     const invocation = context();
                     const result = await lifecycle.serviceExec!(retained, request, options, invocation);
@@ -387,13 +388,22 @@ export async function resolveProjectNativeAdapter(params: Readonly<{
                         ? { ...result.launch, cwd: process.cwd() } : result.launch;
                     const authorized = await authorizePluginExecLaunchForHost(invocation.services.exec, launch,
                         { agentIsolation: null, ...(options?.signal ? { signal: options.signal } : {}) });
-                    if (authorized.secretRedactionLease) return authorized;
                     // A watched resource Happier never deployed receives no service
                     // secrets; keep the ordinary output pipeline and lease lifetime.
-                    const redaction = createProviderRedactionLease({ values: [] });
-                    return { ...authorized, secretRedactionLease: redaction, async release() {
-                        try { await authorized.release(); } finally { redaction.close(); }
-                    } };
+                    const redaction = authorized.secretRedactionLease ?? createProviderRedactionLease({ values: [] });
+                    const retainedLaunch = authorized.secretRedactionLease ? authorized : {
+                        ...authorized, secretRedactionLease: redaction, async release() {
+                            try { await authorized.release(); } finally { redaction.close(); }
+                        },
+                    };
+                    if (bundledServices && reference.localId === composeAdapterLocalId && request.kind === 'command' && options?.operationId) {
+                        // Only the bundled Compose adapter lends this exact Docker exec member.
+                        const [verb, container] = result.launch.args;
+                        if (verb === 'exec' && container) return bindDockerServiceCommandForHost(retainedLaunch, {
+                            operationId: options.operationId, prefix: [], container, argv: request.argv,
+                        });
+                    }
+                    return retainedLaunch;
                 } } : {}), lifecycle: Object.freeze({
                 ...(lifecycle.discover ? { async discover(candidate: Readonly<{ serverId: string; machineId: string }>, options?: PluginCancellationOptions) {
                     assertAvailable(options);

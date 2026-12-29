@@ -35,6 +35,8 @@ import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/worksp
 import { normalizeWorkspaceRootPathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { ProjectServiceRelocateInputV1, ProjectServiceMoveStartClaimResultV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import { MachineServiceControlResultV1Schema } from '@happier-dev/protocol/actions/specs/machine/services';
+import { WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/commandOutputV1';
+import { MACHINE_SERVICE_EXEC_ACTION_ID } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { MachineServiceExecResultV1Schema } from '@happier-dev/protocol/local/services/serviceExecV1';
 import { MachineStorageDockerPruneResultV1Schema } from '@happier-dev/protocol/storage/storageV1';
 import { MachineAdminAccessMutationResultV1Schema } from '@happier-dev/protocol/machines/adminAccessV1';
@@ -627,7 +629,9 @@ export function createActionOperationRunner(deps: Readonly<{
           const adoptionProgress = action.actionId === MACHINE_SERVICE_ADOPT_ACTION_ID && nativeOutcome?.ok
             ? MachineServiceAdoptResultV1Schema.safeParse(nativeOutcome.result).data : undefined;
           const failureResult = !executionResult.ok
-            ? (executionResult.errorCode === 'cancelled' ? undefined : request.failureResult?.project(executionResult))
+            ? (executionResult.errorCode === 'cancelled'
+                ? action.actionId === MACHINE_SERVICE_EXEC_ACTION_ID ? WorkflowMachineCommandOutputV1Schema.safeParse(executionResult.details).data : undefined
+                : request.failureResult?.project(executionResult))
               ?? (adoptionProgress?.kind === 'partial' ? adoptionProgress : undefined)
               ?? projectDeploymentTargetLinkFailureV1(action.actionId, executionResult.details)?.details
               ?? projectDeploymentBackupFailureResultV1(action.actionId, executionResult.errorCode, executionResult.details)

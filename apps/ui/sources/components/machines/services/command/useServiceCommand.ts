@@ -4,7 +4,7 @@ import {
   type MachineServiceExecInputV1,
 } from '@happier-dev/protocol/actions/specs/machine/services';
 import { tokenizeShellWords } from '@happier-dev/protocol/tools/shellWords';
-import type { WorkflowMachineCommandOutputV1 } from '@happier-dev/protocol/workflows/commandOutputV1';
+import { WorkflowMachineCommandOutputV1Schema, type WorkflowMachineCommandOutputV1 } from '@happier-dev/protocol/workflows/commandOutputV1';
 
 import {
   isActionOutcomeUnknownErrorCodeV1,
@@ -12,6 +12,8 @@ import {
   type ActionExecuteResult,
 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
+import { useActionOperationStopControl } from '@/components/inbox/actionOperations/useActionOperationStopControl';
+import { requestActionOperationStop, type ActionOperationStopTarget, type ActionOperationStopContext } from '@/components/inbox/actionOperations/requestActionOperationStop';
 import { useScopedActionRun } from '@/components/machines/security/useScopedActionRun';
 import { randomUUID } from '@/platform/randomUUID';
 import { useIssuedMachineActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
@@ -31,6 +33,7 @@ export type ServiceCommandFinished = Readonly<{
   kind: 'finished';
   output: WorkflowMachineCommandOutputV1;
   durationMs: number;
+  stopped?: true;
 }>;
 
 type IssuedServiceCommand = Readonly<{
@@ -55,9 +58,15 @@ export type ServiceCommandState =
 
 const defaultExecute = createFrontDoorActionExecute();
 const serviceExecAction = 'machines.services.exec';
+const confirmStop = (operation: ActionOperationStopTarget, context: ActionOperationStopContext) =>
+  requestActionOperationStop(operation, { ...context, confirmed: true });
 
 function projectServiceCommandOutcome(result: ActionExecuteResult, startedAt: number): Extract<ServiceCommandState, { kind: 'finished' | 'unknown' | 'failed' }> {
   if (!result.ok) {
+    if (result.errorCode === 'cancelled') {
+      const output = WorkflowMachineCommandOutputV1Schema.safeParse(result.details);
+      if (output.success) return { kind: 'finished', stopped: true, output: output.data, durationMs: Date.now() - startedAt };
+    }
     return isActionOutcomeUnknownErrorCodeV1(result.errorCode)
       ? { kind: 'unknown' }
       : { kind: 'failed', code: result.errorCode, failure: result };
@@ -122,8 +131,12 @@ export function useServiceCommand(
     setState(current => (current.kind === 'running' || current.kind === 'unknown') && current.issued?.requestId === requestId
       ? outcome : current);
   }, [abort, issued, running]);
-  useIssuedMachineActionOperation({ requestId: issued?.requestId ?? null, machineId, actionId: serviceExecAction,
+  const operation = useIssuedMachineActionOperation({ requestId: issued?.requestId ?? null, machineId, actionId: serviceExecAction,
     lifetime, onSettled });
+  const stop = useActionOperationStopControl(running ? operation : null, confirmStop);
+  const canStop = running && (operation?.snapshot.state === 'running' || operation?.snapshot.state === 'accepted')
+    && operation.snapshot.cancellation === 'supported';
+  const stopping = stop.pending || stop.stopRequested;
 
   const run = React.useCallback(
     async (argv: readonly string[]) => {
@@ -167,7 +180,7 @@ export function useServiceCommand(
     [execute, inFlight, machineId, requestApproval, runScoped, serverId, targetKey],
   );
 
-  return { state, run, approvalPending, openApproval };
+  return { state, run, approvalPending, openApproval, stop, canStop, stopping };
 }
 
 /** The literal words the Action runs, or null when the text needs a shell (pipes, variables, wildcards). */

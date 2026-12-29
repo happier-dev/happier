@@ -563,6 +563,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'plugin_connected_account_binding_out_of_scope') {
         return t('connectedServices.errors.accountAccessUnavailable');
     }
+    if (code === 'service_command_no_shell') return t('machineServices.command.reason.stopNoShell');
+    if (code === 'service_command_stop_failed') return t('machineServices.command.reason.stopFailed');
     if (options?.serviceCommand) {
         const { service, machine } = options.serviceCommand;
         switch (code) {
