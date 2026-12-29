@@ -205,7 +205,7 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
     const abort = () => { void detach(uri, subscriber); };
     signal.addEventListener('abort', abort, { once: true });
     if (signal.aborted) abort();
-    try { await observation.baseline; }
+    try { await observation.baseline; return observation; }
     catch (error) { await detach(uri, subscriber); throw error; }
     finally { signal.removeEventListener('abort', abort); }
   };
@@ -226,7 +226,8 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
     const subscriber = Symbol('watch feed');
     const listChanged = (kind: McpWatchListChangedKind) => filter[`${kind}ListChanged`]
       ? notify({ method: `notifications/${kind}/list_changed` }) : Promise.resolve();
-    if (filter.toolsListChanged || filter.promptsListChanged || filter.resourcesListChanged) session.listChangedSubscribers.add(listChanged);
+    const watchesCatalog = filter.toolsListChanged || filter.promptsListChanged || filter.resourcesListChanged;
+    if (watchesCatalog) session.listChangedSubscribers.add(listChanged);
     const unsubscribeTools = filter.toolsListChanged ? options.subscribeToolsChanged?.(() => listChanged('tools')) : undefined;
     const uris = [...new Set(filter.resourceSubscriptions ?? [])];
     let resolveStopped!: () => void;
@@ -234,10 +235,12 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
     const abort = () => { resolveStopped(); for (const uri of uris) void detach(uri, subscriber); };
     signal.addEventListener('abort', abort, { once: true });
     try {
-      await Promise.all(uris.map(uri => subscribe(uri, subscriber,
+      const observations = await Promise.all(uris.map(uri => subscribe(uri, subscriber,
         () => notify({ method: 'notifications/resources/updated', params: { uri } }), signal)));
       if (signal.aborted) abort();
-      await Promise.race([stopped, ...uris.map(uri => subscriptions.get(uri)?.done.then(() => stopped) ?? stopped)]);
+      const completed = Promise.all(observations.map(observation => observation.done));
+      // A grouped HTTP filter can still have catalog notifications after its resource observations end.
+      await Promise.race([stopped, completed.then(() => watchesCatalog || observations.length === 0 ? stopped : undefined)]);
     } finally {
       signal.removeEventListener('abort', abort);
       session.listChangedSubscribers.delete(listChanged);

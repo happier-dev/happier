@@ -130,7 +130,8 @@ export function createMcpHttpHandler(factory: McpServerFactory, options: Pick<Cr
 /** The SDK owns era selection, filtering, acknowledgements and subscription identifiers. */
 export function serveMcpStdio(factory: McpServerFactory, options: ServeStdioOptions = {}): StdioServerHandle {
   const wire = options.transport ?? new StdioServerTransport();
-  const filters = new Map<string | number, SubscriptionFilter>();
+  const legacyCatalog = Symbol('legacy catalog');
+  const filters = new Map<string | number | typeof legacyCatalog, Map<string, SubscriptionFilter>>();
   const feeds = new Map<string, AbortController>();
   let product: McpServer | Server | undefined;
   let source: McpSubscriptionSource | undefined;
@@ -145,10 +146,7 @@ export function serveMcpStdio(factory: McpServerFactory, options: ServeStdioOpti
     // Restarting the union would replace surviving watches' baselines.
     const desired = new Map<string, SubscriptionFilter>();
     for (const subscribed of filters.values()) {
-      if (subscribed.toolsListChanged) desired.set('tools', { toolsListChanged: true });
-      if (subscribed.promptsListChanged) desired.set('prompts', { promptsListChanged: true });
-      if (subscribed.resourcesListChanged) desired.set('resources', { resourcesListChanged: true });
-      for (const uri of subscribed.resourceSubscriptions ?? []) desired.set(`uri:${uri}`, { resourceSubscriptions: [uri] });
+      for (const [key, filter] of subscribed) desired.set(key, filter);
     }
     for (const [key, controller] of feeds) {
       if (desired.has(key)) continue;
@@ -166,6 +164,20 @@ export function serveMcpStdio(factory: McpServerFactory, options: ServeStdioOpti
       void (async () => {
         try {
           await currentSource(filter, controller.signal, notification => target.notification(sourceNotification(notification)));
+          if (feeds.get(key) !== controller) return;
+          feeds.delete(key);
+          for (const [id, subscribed] of filters) {
+            if (!subscribed.has(key)) continue;
+            filters.delete(id);
+            if (id === legacyCatalog) continue;
+            // The SDK exposes per-listen teardown through its inbound cancellation path.
+            transport.onmessage?.({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id } });
+            void wire.send({ jsonrpc: '2.0', id, result: {
+              resultType: 'complete',
+              _meta: { [SUBSCRIPTION_ID_META_KEY]: id },
+            } }).catch(reportError);
+          }
+          refresh();
         } catch (error) {
           if (!controller.signal.aborted) {
             reportError(error);
@@ -196,7 +208,13 @@ export function serveMcpStdio(factory: McpServerFactory, options: ServeStdioOpti
         const id = message.params?._meta?.[SUBSCRIPTION_ID_META_KEY];
         const filter = message.params?.notifications;
         if ((typeof id === 'string' || typeof id === 'number') && filter && typeof filter === 'object' && Object.keys(filter).length > 0) {
-          filters.set(id, filter as SubscriptionFilter);
+          const honored = filter as SubscriptionFilter;
+          const subscribed = new Map<string, SubscriptionFilter>();
+          if (honored.toolsListChanged) subscribed.set('tools', { toolsListChanged: true });
+          if (honored.promptsListChanged) subscribed.set('prompts', { promptsListChanged: true });
+          if (honored.resourcesListChanged) subscribed.set('resources', { resourcesListChanged: true });
+          for (const uri of honored.resourceSubscriptions ?? []) subscribed.set(`uri:${uri}`, { resourceSubscriptions: [uri] });
+          filters.set(id, subscribed);
           refresh();
         }
       }
@@ -207,7 +225,7 @@ export function serveMcpStdio(factory: McpServerFactory, options: ServeStdioOpti
     product = await factory(context);
     source = subscriptionSources.get(product);
     if (context.era === 'legacy' && source) {
-      filters.set('legacy', { toolsListChanged: true });
+      filters.set(legacyCatalog, new Map([['tools', { toolsListChanged: true }]]));
       refresh();
     }
     return product;

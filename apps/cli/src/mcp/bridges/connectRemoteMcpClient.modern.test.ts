@@ -8,7 +8,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { Client, SdkErrorCode } from "@modelcontextprotocol/client";
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { MCP_EVENTS_EXTENSION_ID, McpSubscriptionAcknowledgedNotificationSchema, McpSubscriptionUpdatedNotificationSchema } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { MCP_EVENTS_EXTENSION_ID, MCP_SUBSCRIPTION_ID_META_KEY, McpSubscriptionAcknowledgedNotificationSchema, McpSubscriptionUpdatedNotificationSchema } from '@happier-dev/protocol/mcp/protocol2026V1';
 
 import { createMcpClientSep3415Transport, createSep3415EventObserverManager } from '@/mcp/events/sep3415EventObserver';
 import { resolveNodeBackedMcpServerCommand } from '@/mcp/runtime/resolveNodeBackedMcpServerCommand';
@@ -141,6 +141,14 @@ async function withMcpEndpoint(
           const update = () => send('notifications/resources/updated', { uri });
           events.on(`update:${uri}`, update);
           reply.once('close', () => events.off(`update:${uri}`, update));
+          events.emit('watch-opened', {
+            uri,
+            end(_terminal: 'success') {
+              reply.end(`data: ${JSON.stringify({
+                jsonrpc: '2.0', id: body.id, result: { resultType: 'complete' },
+              })}\n\n`);
+            },
+          });
         }
         if (body.params.notifications?.eventsListChanged === true) {
           const notifyCatalogChanged = () => send('notifications/events/list_changed');
@@ -247,6 +255,59 @@ it('forwards two modern HTTP resource updates exactly once to a 2025 stdio clien
       peer.emit(`update:${second}`);
       await expect.poll(() => updates).toEqual([first, second, second]);
     } finally {
+      await client.close();
+    }
+  });
+}, 30_000);
+
+it('reopens a completed provider watch on stdio while its unrelated neighbour stays live', async () => {
+  await withMcpEndpoint('modern', async (url, _wire, peer) => {
+    const client = new Client({ name: 'modern-watch-client', version: '1' }, { versionNegotiation: { mode: 'auto' } });
+    const bridge = publicStdioBridge(url);
+    const first = 'test://first';
+    const second = 'test://second';
+    const updates: Array<[string, unknown]> = [];
+    const acknowledged: unknown[] = [];
+    const controllers: AbortController[] = [];
+    client.setNotificationHandler('notifications/resources/updated', { params: McpSubscriptionUpdatedNotificationSchema.shape.params },
+      params => { updates.push([params.uri, params._meta?.[MCP_SUBSCRIPTION_ID_META_KEY]]); });
+    client.setNotificationHandler('notifications/subscriptions/acknowledged', { params: McpSubscriptionAcknowledgedNotificationSchema.shape.params },
+      params => { acknowledged.push(params._meta?.[MCP_SUBSCRIPTION_ID_META_KEY]); });
+    const listen = (uri: string) => {
+      const controller = new AbortController();
+      controllers.push(controller);
+      const done = client.request({ method: 'subscriptions/listen', params: { notifications: { resourceSubscriptions: [uri] } } },
+        z.looseObject({}), { signal: controller.signal });
+      void done.catch(() => undefined);
+      return { controller, done };
+    };
+    try {
+      await client.connect(bridge);
+      expect(client.getNegotiatedProtocolVersion()).toBe(version);
+      const opening = once(peer, 'watch-opened');
+      const old = listen(first);
+      const [oldWatch] = await opening;
+      listen(second);
+      await expect.poll(() => peer.listenerCount(`update:${second}`)).toBe(1);
+      peer.emit(`update:${first}`);
+      await expect.poll(() => updates).toEqual([[first, acknowledged[0]]]);
+
+      oldWatch.end('success');
+      let ended = false;
+      void old.done.then(() => { ended = true; }, () => undefined);
+      await expect.poll(() => ended).toBe(true);
+      const replacement = listen(first);
+      await expect.poll(() => peer.listenerCount(`update:${first}`)).toBe(1);
+      const oldId = acknowledged[0];
+      if (typeof oldId !== 'number' && typeof oldId !== 'string') throw new Error('Expected the old watch acknowledgement');
+      await bridge.send({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: oldId } });
+      peer.emit(`update:${first}`);
+      await expect.poll(() => updates).toEqual([[first, acknowledged[0]], [first, acknowledged[2]]]);
+      peer.emit(`update:${second}`);
+      await expect.poll(() => updates).toEqual([[first, acknowledged[0]], [first, acknowledged[2]], [second, acknowledged[1]]]);
+      replacement.controller.abort();
+    } finally {
+      for (const controller of controllers) controller.abort();
       await client.close();
     }
   });

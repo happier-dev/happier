@@ -304,6 +304,46 @@ describe('U1 Dual 2025-11-25 / 2026-07-28 MCP SDK boundary', () => {
       expect(sub2026Updates).toEqual([{ uri, subId: subscriptionId }]);
       await legacyClient.unsubscribeResource({ uri });
       await expect.poll(() => listeners.size).toBe(0);
+
+      const finite = await client.callTool({ name: 'watch', arguments: {
+        target: { kind: 'session', serverId: 'home', sessionId: 'session' },
+        condition: { kind: 'terminal' },
+        timeout: { durationMs: 1_000 },
+      } });
+      const finiteText = finite.content[0];
+      if (finiteText?.type !== 'text') throw new Error('Expected finite watch result');
+      const finiteUri: string = JSON.parse(finiteText.text).resourceUri;
+      const controllers = [new AbortController(), new AbortController(), new AbortController()];
+      const listen = (resource: string, index: number) => {
+        const pending = client.request({ method: 'subscriptions/listen', params: { notifications: { resourceSubscriptions: [resource] } } },
+          z.looseObject({}), { signal: controllers[index]!.signal });
+        void pending.catch(() => undefined);
+        return pending;
+      };
+      try {
+        listen(uri, 0);
+        const expired = listen(finiteUri, 1);
+        await expect.poll(() => listeners.size).toBe(2);
+        await expect.poll(() => listeners.size, { timeout: 2_000 }).toBe(1);
+        let ended = false;
+        void expired.then(() => { ended = true; }, () => undefined);
+        await expect.poll(() => ended).toBe(true);
+        listen(finiteUri, 2);
+        await expect.poll(() => listeners.size).toBe(2);
+        const oldId = acknowledged[2]?.subId;
+        if (typeof oldId !== 'number' && typeof oldId !== 'string') throw new Error('Expected the expired watch acknowledgement');
+        // Deliver a late cancellation on the wire, even though the client settled.
+        await b.send({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: oldId } });
+        const before = sub2026Updates.length;
+        active = false;
+        revision++;
+        for (const wake of [...listeners]) wake();
+        await expect.poll(() => sub2026Updates.slice(before).sort((a, b) => a.uri.localeCompare(b.uri))).toEqual([
+          { uri, subId: acknowledged[1]?.subId }, { uri: finiteUri, subId: acknowledged[3]?.subId },
+        ].sort((a, b) => a.uri.localeCompare(b.uri)));
+      } finally {
+        for (const controller of controllers) controller.abort();
+      }
     } finally {
       await legacyClient.close();
       await legacyServer.close();
