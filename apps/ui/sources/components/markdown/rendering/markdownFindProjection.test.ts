@@ -100,6 +100,21 @@ describe('projectMarkdownFindText', () => {
         expect(projectMarkdownFindText('> first\n> second').text).toBe('first\nsecond');
     });
 
+    it('finds workspace, App, and footnote references at their displayed positions', () => {
+        const source = 'Open [the guide][g] and [the session][s]. A claim[^1] after.\n\n'
+            + '[g]: docs/guide.md\n[s]: happier://session/1\n[^1]: https://example.test/note';
+        const spans = projectMarkdownFindSpans(source, { workspaceFileLinks: true });
+        expect(spans.map(span => span.text).join('')).toBe('Open the guide and the session. A claim^1 after.');
+        for (const [label, url] of [
+            ['the guide', 'docs/guide.md'], ['the session', 'happier://session/1'], ['^1', 'https://example.test/note'],
+        ]) {
+            const leaf = spans.find(span => span.text === label);
+            expect(leaf).toMatchObject({ url });
+            expect(source.slice(leaf?.sourceOffsets[0], leaf?.sourceEnds.at(-1))).toBe(label);
+        }
+        expect(spans.at(-1)?.sourceOffsets.at(-1)).toBe(source.indexOf('after.') + 'after'.length);
+    });
+
     it('preserves nested display styles and original offsets after the render owner indents loose list continuations', () => {
         const spans = projectMarkdownFindSpans('**bold *nested***');
         expect(spans.find((span) => span.text === 'nested')).toMatchObject({ styles: ['bold', 'italic'] });

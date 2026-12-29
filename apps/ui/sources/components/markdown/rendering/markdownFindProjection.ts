@@ -8,7 +8,7 @@ import { markdownUiLinkPolicy } from '../enriched/enrichedMarkdownLinkHandling';
 import { readInlineCodeMarkdownLink, type MarkdownLinkNormalizationOptions } from '../markdownLinkPolicyCore';
 import { parseMarkdownTableSources } from '@/components/markdown/parseMarkdownBlock';
 import { parseMarkdownSyntax } from '@/components/markdown/markdownSyntax';
-import { readMarkdownReferenceDestination, readMarkdownReferenceDestinations } from '@/components/markdown/streaming/splitMarkdownIntoBlockSources';
+import { createMarkdownReferenceSyntax, readMarkdownReferenceDestination, readMarkdownReferenceDestinations } from '../markdownReferenceSyntax';
 import { splitMarkdownRenderSegments } from '@/components/markdown/rendering/splitMarkdownRenderSegments';
 import { scanInlineReferenceTokensV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 
@@ -243,11 +243,14 @@ function projectMarkdownFindDisplay(markdown: string, options?: MarkdownLinkNorm
         if (segment.type === 'enriched-markdown') {
             const renderMarkdown = segment.renderMarkdown ?? segment.markdown;
             const definitionPrefixLength = renderMarkdown.length - segment.markdown.length;
-            const tree = parseMarkdownSyntax(renderMarkdown);
+            const originalTree = parseMarkdownSyntax(renderMarkdown);
+            referenceDestinations = readMarkdownReferenceDestinations(renderMarkdown, originalTree);
+            const tree = referenceDestinations.size > 0
+                ? parseMarkdownSyntax(renderMarkdown, createMarkdownReferenceSyntax(referenceDestinations))
+                : originalTree;
             entityEdits = hasMarkdownEntity(renderMarkdown) ? readMarkdownEntityEdits(renderMarkdown, tree)
                 .filter(edit => edit.text !== renderMarkdown.slice(edit.start, edit.end)) : [];
             nextEntity = 0;
-            referenceDestinations = readMarkdownReferenceDestinations(renderMarkdown, tree);
             visit(tree.topNode, renderMarkdown, segment.sourceStart - definitionPrefixLength);
             restoreSources();
             continue;

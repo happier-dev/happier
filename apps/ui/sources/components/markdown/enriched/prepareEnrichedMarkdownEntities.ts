@@ -1,7 +1,7 @@
 import type { MarkdownExtension } from '@lezer/markdown';
 import { applyMarkdownEntityEdits, readMarkdownEntityEdits } from '../markdownEntities';
 import { createMarkdownSyntax, parseMarkdownSyntax } from '../markdownSyntax';
-import { readMarkdownReferenceDestination, readMarkdownReferenceDestinations } from '../streaming/splitMarkdownIntoBlockSources';
+import { readMarkdownReferenceDestination, readMarkdownReferenceDestinations } from '../markdownReferenceSyntax';
 
 // In math spans md4c already treats the payload literally. Recognize those spans
 // before looking for text edits, including the opt-in backslash delimiters.

@@ -1,4 +1,4 @@
-import type { MarkdownBlock, MarkdownTableAlignment } from "./markdownTypes";
+import type { MarkdownBlock, MarkdownSpan, MarkdownTableAlignment } from "./markdownTypes";
 import { parseMarkdownSpans } from "./parseMarkdownSpansCore";
 import { continuesListItem } from './rendering/normalizeLooseListContinuations';
 import { portableMarkdownLinkPolicy, type MarkdownLinkPolicy } from './markdownLinkPolicyCore';
@@ -298,9 +298,11 @@ export function readMarkdownOption(line: string): string | null {
     return null;
 }
 
+type BlockSpanProjection = (text: string, header: boolean) => MarkdownSpan[];
+
 export function parseMarkdownBlock(
     markdown: string,
-    options: Readonly<{ imagesEnabled?: boolean; optionsEnabled?: boolean }> = {},
+    options: Readonly<{ imagesEnabled?: boolean; optionsEnabled?: boolean; projectSpans?: BlockSpanProjection }> = {},
     policy: MarkdownLinkPolicy = portableMarkdownLinkPolicy,
     imagePolicy?: MarkdownImagePolicy,
 ) {
@@ -313,7 +315,7 @@ export function parseMarkdownCodeSources(markdown: string, policy: MarkdownLinkP
 
 export function parseMarkdownBlockContent(
     markdown: string,
-    options: Readonly<{ includeCodeSources?: boolean; includeTableSources?: boolean; imagesEnabled?: boolean; optionsEnabled?: boolean }> = {},
+    options: Readonly<{ includeCodeSources?: boolean; includeTableSources?: boolean; imagesEnabled?: boolean; optionsEnabled?: boolean; projectSpans?: BlockSpanProjection }> = {},
     policy: MarkdownLinkPolicy = portableMarkdownLinkPolicy,
     imagePolicy?: MarkdownImagePolicy,
 ): Readonly<{
@@ -341,9 +343,9 @@ export function parseMarkdownBlockContent(
     }
     const imageSources = imagesEnabled ? new Map(imagePolicy!.split(markdown)
         .filter(source => source.imageBlock).map(source => [source.sourceStart, source])) : null;
-    const parseSpans = (text: string, header: boolean) => parseMarkdownSpans(
+    const parseSpans = options.projectSpans ?? ((text: string, header: boolean) => parseMarkdownSpans(
         imagesEnabled ? imagePolicy!.apply(text) : text, header, {}, undefined, policy,
-    );
+    ));
     let index = 0;
     outer: while (index < lines.length) {
         const line = readLine(index);

@@ -6,6 +6,10 @@ import { parseMarkdown } from 'react-native-enriched-markdown/src/web/parseMarkd
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { View } from 'react-native';
+import { createMarkdownReviewAnchorsV1 } from '../../../../server/sources/app/api/routes/share/markdownReviewAnchors';
+import { locatePublicReviewPinInMarkdown, mapMarkdownSourceToRenderedRange } from '../markdown/rendering/markdownSelectionSource';
+import { renderPublicTextHtml } from './publicTextHtml';
+import { MarkdownWorkspaceFileLinksContext } from '../markdown/rendering/MarkdownLinkPolicyContext';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 
 vi.mock('react-native', async () => {
@@ -385,5 +389,115 @@ describe('web painted suggestion', () => {
     // Narrow (no margin width measured): the thread opens.
     expect(onOpen).toHaveBeenCalledWith('sug');
     expect(onFocus).not.toHaveBeenCalled();
+  });
+});
+
+describe('reference-link passage comments', () => {
+  const doc = 'Before [a [b]][name] after [words][name].\n\n[name]: https://example.test/guide';
+
+  function select(node: Node, start: number, quote: string) {
+    const range = document.createRange();
+    range.setStart(node, start);
+    range.setEnd(node, start + quote.length);
+    document.getSelection()!.removeAllRanges();
+    document.getSelection()!.addRange(range);
+    document.dispatchEvent(new Event('selectionchange'));
+  }
+
+  it.each([
+    {
+      name: 'a nested reference', source: doc, displayed: 'Before a [b] after words.', quotes: ['Before', 'b', 'after'],
+    },
+    {
+      name: 'a reference after an unmatched bracket',
+      source: 'Range [0, 10) is in [the spec][n].\n\n[n]: https://example.test/spec',
+      displayed: 'Range [0, 10) is in the spec.',
+      quotes: ['[0, 10)', 'the spec'],
+    },
+    {
+      name: 'workspace, App and footnote references',
+      source: 'Before [the guide][g] and [the session][s]. A claim[^1] after.\n\n'
+        + '[g]: docs/guide.md\n[s]: happier://session/1\n[^1]: https://example.test/note',
+      displayed: 'Before the guide and the session. A claim^1 after.',
+      quotes: ['Before', 'the guide', 'the session', '^1', 'after'],
+    },
+  ])('comments around $name in the App and maps the saved ranges after reopening', async ({ source, displayed, quotes }) => {
+    const complete = vi.fn();
+    const renderBody = () => <MarkdownWorkspaceFileLinksContext.Provider value={true}>
+      <ArtifactPassageSelection artifactId="runbook" markdown={source}
+      revision={{ headerVersion: 1, bodyVersion: 1 }} margin={{
+        passages: [], focusedId: null, onFocus: vi.fn(), onOpen: vi.fn(), renderCard: () => null,
+        attach: { discussionId: 'discussion', complete },
+      }} />
+    </MarkdownWorkspaceFileLinksContext.Provider>;
+    const prose = document.createElement('div');
+    body.replaceChildren(prose);
+    vi.spyOn(prose, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 50, 600, 30));
+    const mount = () => renderScreen(renderBody(), { createNodeMock: element =>
+      element.props.testID === 'artifact:passage-body' ? body : prose });
+    const screen = await mount();
+    const readRenderedText = async (mounted: typeof screen) => {
+      const rendered = mounted.findAllByType('EnrichedMarkdownText')[0]!.props.markdown;
+      const parsed = await parseMarkdown(rendered);
+      const paragraph = parsed.children?.find(node => node.type === 'Paragraph');
+      return paragraph?.children?.map(function text(node): string {
+        return node.content ?? node.children?.map(text).join('') ?? '';
+      }).join('');
+    };
+    prose.textContent = await readRenderedText(screen) ?? '';
+    expect(prose.textContent).toBe(displayed);
+    for (const quote of quotes) {
+      const offset = prose.textContent.indexOf(quote);
+      await act(async () => select(prose.firstChild!, offset, quote));
+      await screen.pressByTestIdAsync('artifact:passage-comment');
+      expect(complete).toHaveBeenLastCalledWith(expect.objectContaining({
+        range: { start: source.indexOf(quote), end: source.indexOf(quote) + quote.length }, quote,
+      }));
+    }
+    await screen.unmount();
+    const reopened = await mount();
+    const display = await readRenderedText(reopened);
+    expect(display).toBe(prose.textContent);
+    for (const [{ range, quote }] of complete.mock.calls) {
+      expect(mapMarkdownSourceToRenderedRange({ markdown: source, rendered: display!, ...range })).toEqual({
+        start: display!.indexOf(quote), end: display!.indexOf(quote) + quote.length,
+      });
+    }
+  });
+
+  it('comments through the public viewer and reopens the same passages in the viewer and App', () => {
+    const html = renderPublicTextHtml(doc);
+    body.innerHTML = html;
+    const onPick = vi.fn();
+    const viewer = createMarkdownReviewAnchorsV1(body, { onPick });
+    try {
+      const links = [...body.querySelectorAll('a')];
+      expect(links.map(link => [link.textContent, link.getAttribute('href')])).toEqual([
+        ['a [b]', 'https://example.test/guide'], ['words', 'https://example.test/guide'],
+      ]);
+      const nested = links[0]!;
+      const pick = document.querySelector<HTMLButtonElement>('[data-markdown-review-pick]')!;
+      for (const [node, offset, quote] of [
+        [nested.previousSibling!, 0, 'Before'], [nested.firstChild!, 3, 'b'], [nested.nextSibling!, 1, 'after'],
+      ] as const) {
+        select(node, offset, quote);
+        expect(pick.hidden).toBe(false);
+        pick.click();
+        expect(onPick).toHaveBeenLastCalledWith(expect.anything(), expect.any(String), expect.objectContaining({ exact: quote }));
+      }
+    } finally {
+      viewer.dispose();
+    }
+    body.innerHTML = html;
+    const reopened = createMarkdownReviewAnchorsV1(body);
+    try {
+      for (const [anchor, , { exact }] of onPick.mock.calls) {
+        reopened.reveal(anchor);
+        expect(body.querySelector('[data-markdown-review-highlight]')?.textContent).toBe(exact);
+        expect(locatePublicReviewPinInMarkdown(doc, anchor)).toEqual({ start: doc.indexOf(exact), end: doc.indexOf(exact) + exact.length });
+      }
+    } finally {
+      reopened.dispose();
+    }
   });
 });

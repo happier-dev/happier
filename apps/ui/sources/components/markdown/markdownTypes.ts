@@ -53,4 +53,5 @@ export type MarkdownSpan = {
     styles: ('italic' | 'bold' | 'semibold' | 'code' | 'strikethrough')[],
     text: string,
     url: string | null
+    referenceKey?: string
 }
