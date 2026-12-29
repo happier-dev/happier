@@ -290,8 +290,8 @@ export async function applyMachineAccessImpactsWithPostStateInTx(
         if (installationId) await publishRequesterSignInRenewalInTx(tx, { machineId, accountIds, installationId });
     }
     await publishAutomationAssignmentResidencyChangesInTx(tx, residencyChanges);
+    await retireSessionProjectGrantsForLostMachineAccessInTx(tx, new Map(publications.map(({ machineId, revoked }) => [machineId, revoked])));
     for (const { machineId, revoked, narrowed } of publications) {
-        await retireSessionProjectGrantsForLostMachineAccessInTx(tx, machineId, [...revoked]);
         const machine = graph.get(machineId);
         if (!machine) continue;
         for (const accountId of new Set([...revoked, ...narrowed])) {

@@ -26,12 +26,30 @@ export async function retireSessionProjectGrantsForRemovedRowsInTx(tx: Tx, accou
     }
 }
 
-export async function retireSessionProjectGrantsForLostMachineAccessInTx(tx: Tx, machineId: string, accountIds: readonly string[]): Promise<void> {
-    for (const ids of portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 4 })) {
-        await tx.machineSecretGrant.updateMany({
-            where: { kind: 'session', machineId, session: { accountId: { in: [...ids] } }, name: { startsWith: sessionProjectGrantNamePrefix } },
-            data: retiredProjectContent,
-        });
+/** People who lost the same computers share one update. Its own conditions select the rows, so a grant saved at the same time is cleared too. */
+export async function retireSessionProjectGrantsForLostMachineAccessInTx(tx: Tx,
+    revokedAccountIdsByMachine: ReadonlyMap<string, ReadonlySet<string>>): Promise<void> {
+    const machineIdsByAccount = new Map<string, string[]>();
+    for (const [machineId, accountIds] of revokedAccountIdsByMachine) {
+        for (const accountId of accountIds) machineIdsByAccount.set(accountId, [...machineIdsByAccount.get(accountId) ?? [], machineId]);
+    }
+    const groups = new Map<string, { machineIds: readonly string[]; accountIds: string[] }>();
+    for (const [accountId, machineIds] of machineIdsByAccount) {
+        const key = JSON.stringify(machineIds);
+        const group = groups.get(key);
+        if (group) group.accountIds.push(accountId);
+        else groups.set(key, { machineIds, accountIds: [accountId] });
+    }
+    for (const { machineIds, accountIds } of groups.values()) {
+        for (const machines of portableQueryChunks({ values: machineIds, bindingsPerValue: 2, fixedBindings: 8 })) {
+            for (const accounts of portableQueryChunks({ values: accountIds, bindingsPerValue: 2, fixedBindings: 8 })) {
+                await tx.machineSecretGrant.updateMany({
+                    where: { kind: 'session', machineId: { in: [...machines] }, session: { accountId: { in: [...accounts] } },
+                        name: { startsWith: sessionProjectGrantNamePrefix } },
+                    data: retiredProjectContent,
+                });
+            }
+        }
     }
 }
 
