@@ -147,10 +147,10 @@ export async function uploadBytesViaLocalRpc(input: Readonly<{
       input.initRequest,
       input.signal ? { signal: input.signal } : undefined,
     );
-    if (input.signal?.aborted) return { success: false, code: 'aborted' };
     const initialized = readInitSuccess(init);
+    uploadId = initialized?.uploadId ?? null;
+    if (input.signal?.aborted) return { success: false, code: 'aborted' };
     if (!initialized) return carryActionFailureDiagnostic({ success: false as const, code: 'transfer_failed' as const }, init);
-    uploadId = initialized.uploadId;
 
     for (let index = 0, offset = 0; offset < input.bytes.byteLength; index += 1) {
       if (input.signal?.aborted) return { success: false, code: 'aborted' };
@@ -176,8 +176,11 @@ export async function uploadBytesViaLocalRpc(input: Readonly<{
       { uploadId },
       input.signal ? { signal: input.signal } : undefined,
     );
-    if (input.signal?.aborted) return { success: false, code: 'aborted' };
-    if (!isTransferSuccess(finalized)) return carryActionFailureDiagnostic({ success: false as const, code: 'transfer_failed' as const }, finalized);
+    if (!isTransferSuccess(finalized)) {
+      if (input.signal?.aborted) return { success: false, code: 'aborted' };
+      return carryActionFailureDiagnostic({ success: false as const, code: 'transfer_failed' as const }, finalized);
+    }
+    // The caller needs a completed transfer's result to release it on cancellation.
     uploadId = null;
     return { success: true, response: finalized };
   } catch {

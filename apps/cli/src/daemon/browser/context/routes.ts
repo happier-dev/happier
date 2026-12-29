@@ -42,7 +42,7 @@ export type BrowserContextAccessTarget = Readonly<{
 }>;
 
 export type BrowserContextRoutes = Readonly<{
-  dispatch(actionId: RuntimeActionIdV1, input: unknown): Promise<BrowserContextRouteResult>;
+  dispatch(actionId: RuntimeActionIdV1, input: unknown, scope?: BrowserContextCaptureScope): Promise<BrowserContextRouteResult>;
   /** Resolve the real saved item, including one a capture would replace. */
   resolveAccessTargets?(actionId: RuntimeActionIdV1, input: unknown): readonly BrowserContextAccessTarget[];
   /**
@@ -211,7 +211,7 @@ export function createBrowserContextRoutes(input: Readonly<{
         existingProfile: { adapterKind: item.sourceAdapterKind, ...(source.profileId ? { profileId: source.profileId } : {}) } });
       return targets;
     },
-    async dispatch(actionId, rawInput) {
+    async dispatch(actionId, rawInput, scope) {
       const parsed = parseContextInput(actionId, rawInput);
       if (!parsed) return invalidParameters;
       const previousItem = store.item(parsed.contextId);
@@ -273,6 +273,8 @@ export function createBrowserContextRoutes(input: Readonly<{
         case 'screenshot':
           return mapCaptureResult(await service.captureScreenshot({
             ...captureRequest,
+            ...(scope?.signal ? { signal: scope.signal } : {}),
+            ...(scope?.deadlineMs !== undefined ? { deadlineMs: scope.deadlineMs } : {}),
             ...(parsed.includeDesignStyles === undefined ? {} : { includeDesignStyles: parsed.includeDesignStyles }),
           }), { record, requireCapture: true });
         case 'selectedElement':

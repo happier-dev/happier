@@ -549,7 +549,7 @@ describe('daemon browser runtime action executor', () => {
       actionId: 'browser.context.capturePage',
       input,
     }))).resolves.toEqual({ v: 1, kind: 'browserPageReference', contextId: 'context_1' });
-    expect(dispatch).toHaveBeenCalledWith('browser.context.capturePage', input);
+    expect(dispatch).toHaveBeenCalledWith('browser.context.capturePage', input, { signal: undefined });
   });
 
   it('returns rich snapshot selectors through the real browser automation action path', async () => {

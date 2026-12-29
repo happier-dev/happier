@@ -353,7 +353,7 @@ describe('stable plugin Composer content owner', () => {
         ]);
     });
 
-    it('releases a completed stage and preserves the observed failure when target currentness retires late', async () => {
+    it.each(['target change', 'init cancellation', 'finalize cancellation'] as const)('releases upload state and preserves the failure after %s', async failure => {
         const workspace = await mkdtemp(join(tmpdir(), 'happier-plugin-composer-late-workspace-'));
         const stageRoot = await mkdtemp(join(tmpdir(), 'happier-plugin-composer-late-stage-'));
         await writeFile(join(workspace, 'photo.png'), PNG_BYTES);
@@ -370,13 +370,33 @@ describe('stable plugin Composer content owner', () => {
             },
         });
         registerComposerMediaStageLifecycleRpcHandlers(transfer.manager, { store: stageStore });
+        const cancellation = new AbortController();
+        let cancelledUploadId: string | undefined;
+        let finalizedBeforeCancellation = false;
+        const rpc: RpcHandlerInvoker = {
+            async invokeLocal(method, params, options) {
+                const result = await transfer.rpc.invokeLocal(method, params, options);
+                // Interrupt delivery after the real local handler has created its resource.
+                if (failure === 'init cancellation' && method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT
+                    && result && typeof result === 'object' && 'uploadId' in result && typeof result.uploadId === 'string') {
+                    cancelledUploadId = result.uploadId;
+                    cancellation.abort();
+                }
+                if (failure === 'finalize cancellation' && method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE
+                    && result && typeof result === 'object' && 'success' in result && result.success === true) {
+                    finalizedBeforeCancellation = true;
+                    cancellation.abort();
+                }
+                return result;
+            },
+        };
         const service = createStablePluginComposerContentOwner({
             executionTarget: TARGET,
             resolveCurrentExecutionTarget: () => {
                 currentnessReads += 1;
-                return currentnessReads === 4 ? null : TARGET;
+                return failure === 'target change' && currentnessReads === 4 ? null : TARGET;
             },
-            resolveTransferRpcHandler: () => transfer.rpc,
+            resolveTransferRpcHandler: () => rpc,
         }).bind({
             seed: invocationSeed(),
             fileSystem: createPluginFileSystemService({
@@ -389,8 +409,16 @@ describe('stable plugin Composer content owner', () => {
         try {
             await expect(service?.stageMedia({
                 source: { root: 'workspace', relativePath: 'photo.png' },
-            })).rejects.toMatchObject({ code: 'plugin_composer_content_target_unavailable' });
-            await expect(readdir(join(stageRoot, 'completed'))).resolves.toEqual([]);
+            }, { signal: cancellation.signal })).rejects.toMatchObject({
+                code: failure === 'target change' ? 'plugin_composer_content_target_unavailable' : 'plugin_composer_content_aborted',
+            });
+            if (failure === 'init cancellation') {
+                expect(cancelledUploadId).toBeDefined();
+                expect(transferSessionStore.getUploadSession(cancelledUploadId!)).toBeNull();
+            } else {
+                if (failure === 'finalize cancellation') expect(finalizedBeforeCancellation).toBe(true);
+                await expect(readdir(join(stageRoot, 'completed'))).resolves.toEqual([]);
+            }
         } finally {
             await transferSessionStore.dispose();
             await rm(workspace, { recursive: true, force: true });

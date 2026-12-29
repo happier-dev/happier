@@ -269,11 +269,12 @@ export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInpu
             let pngBase64: string | undefined;
             let viewport: Readonly<{ width: number; height: number }> | undefined;
             let designStyles: BrowserScreenshotDesignStylesV1 | undefined;
+            const { signal, deadlineMs } = view;
             try {
-                pngBase64 = await captureCdpViewportPng(input.transport, handle);
+                pngBase64 = await captureCdpViewportPng(input.transport, handle, { signal, deadlineMs });
                 // inner dimensions include scrollbars; CDP clientWidth/clientHeight exclude them.
                 const dimensions = record(evaluateValue(await evaluate(handle,
-                    '({ width: window.innerWidth, height: window.innerHeight })')));
+                    '({ width: window.innerWidth, height: window.innerHeight })', view)));
                 if (typeof dimensions?.width === 'number' && Number.isFinite(dimensions.width) && dimensions.width > 0
                     && typeof dimensions.height === 'number' && Number.isFinite(dimensions.height) && dimensions.height > 0) {
                     viewport = { width: dimensions.width, height: dimensions.height };
@@ -297,7 +298,7 @@ export function createCdpBrowserContextSource(input: CdpBrowserContextSourceInpu
             }
             if (!pngBase64) return CAPTURE_FAILED;
 
-            if (input.resolveInputControl?.(view)?.isObservationHeld()) return CAPTURE_FAILED;
+            if (signal?.aborted || input.resolveInputControl?.(view)?.isObservationHeld()) return CAPTURE_FAILED;
             const written = await input.screenshotMediaWriter.write({
                 browserSessionId: view.browserSessionId,
                 viewId: view.viewId,

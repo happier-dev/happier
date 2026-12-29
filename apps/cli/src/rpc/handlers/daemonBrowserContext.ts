@@ -32,7 +32,7 @@ export function registerDaemonBrowserContextHandler(
                 createBrowserRawRequestAdmission(options.resolveBrowserControl, context)
                     .requireContext(options.browserContext, request.actionId, normalized);
             }
-            const result = await options.browserContext.dispatch(request.actionId, normalized);
+            const result = await options.browserContext.dispatch(request.actionId, normalized, { signal: context?.signal });
             return DaemonBrowserContextDispatchResponseV1Schema.parse({
                 protocolVersion: 1,
                 result,

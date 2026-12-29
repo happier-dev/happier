@@ -275,7 +275,7 @@ async function executeBrowserContextAction(
   if (!context) {
     return browserRuntimeActionDisabledResult('browser_context_route_unavailable');
   }
-  return await context.dispatch(args.actionId, args.input);
+  return await context.dispatch(args.actionId, args.input, { signal: args.context.signal });
 }
 
 function provisioningFailure(): BrowserDaemonRuntimeActionFailure {
