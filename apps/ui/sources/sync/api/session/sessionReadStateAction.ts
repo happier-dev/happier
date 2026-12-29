@@ -124,11 +124,12 @@ export async function markSessionsReadOnHome(
     serverId: string,
     sessionIds: readonly string[],
     signal?: AbortSignal,
+    shownSessionSeqs?: Readonly<Record<string, number>>,
 ): Promise<SessionReadStateApiResult<SessionMarkReadBatchResponseV1>> {
     const response = await sendScopedReadStateRequest(() => ({
         path: SESSION_READ_STATE_HTTP_PATHS_V1.markReadBatch,
         method: SESSION_READ_STATE_HTTP_METHOD_V1,
-        body: { sessionIds },
+        body: { sessionIds, ...(shownSessionSeqs ? { shownSessionSeqs } : {}) },
     }), serverId, signal, admitInboxReadWrite);
     if (response.kind === 'failed') return response;
     const parsed = SessionMarkReadBatchResponseV1Schema.safeParse(response.value);

@@ -185,6 +185,32 @@ describe("private viewer read state (SQLite integration)", () => {
         })).toMatchObject({ lastViewedSessionSeq: 1 });
     });
 
+    it("marks the shown position while preserving newer unread activity and newer read positions", async () => {
+        const { owner, session } = await createSharedSession({ seq: 2 });
+        const unreadSince = new Date();
+        await db.session.update({ where: { id: session.id }, data: { seq: 9 } });
+        await db.accountSessionReadState.update({
+            where: { accountId_sessionId: { accountId: owner.id, sessionId: session.id } }, data: { unreadSince },
+        });
+        await withAuthenticatedTestApp(registerSessionReadStateRoutes, async app => {
+            const post = (shownSessionSeqs?: Record<string, number>) => app.inject({
+                method: "POST", url: "/v2/sessions/read-state", headers: { "x-test-user-id": owner.id },
+                payload: { sessionIds: [session.id], ...(shownSessionSeqs ? { shownSessionSeqs } : {}) },
+            });
+            const expectRead = async (positions: Record<string, number> | undefined, expected: object) => {
+                const response = await post(positions);
+                expect(response.statusCode).toBe(200);
+                expect(response.json()).toMatchObject({ results: [{ sessionId: session.id, success: true, ...expected }] });
+            };
+            await expectRead({ [session.id]: 5 }, { state: "unread", lastViewedSessionSeq: 5, didChange: true,
+                viewer: { readState: { state: "tracking", lastViewedSessionSeq: 5, unreadSince: unreadSince.getTime() } } });
+            await expectRead({ [session.id]: 3 }, { state: "unread", lastViewedSessionSeq: 5, didChange: false });
+            await expectRead({ [session.id]: 15 }, { state: "read", lastViewedSessionSeq: 9, didChange: true });
+            await db.session.update({ where: { id: session.id }, data: { seq: 11 } });
+            await expectRead(undefined, { state: "read", lastViewedSessionSeq: 11, didChange: true });
+        });
+    });
+
     it("returns the declared validation errors for malformed Session writes without saving them", async () => {
         const { owner, session } = await createSharedSession({ seq: 1 });
         const accountId = owner.id;

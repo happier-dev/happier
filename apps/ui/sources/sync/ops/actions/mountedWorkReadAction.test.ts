@@ -220,7 +220,7 @@ it('clears a manually unread Session on an unfocused Home from the mounted Inbox
             const batch = request.path === '/v2/sessions/read-state';
             if (request.method !== 'POST' || (!batch && request.path !== `${path}/read-state`)) return undefined;
             expect(request.accountId).toBe(`${request.home}-account`);
-            if (batch) expect(request.body).toEqual({ sessionIds: [session.id] });
+            if (batch) expect(request.body).toEqual({ sessionIds: [session.id], shownSessionSeqs: { [session.id]: session.seq } });
             const state = batch ? 'read' : SessionReadStateRouteRequestBodyV1Schema.parse(request.body).state;
             const lastViewedSessionSeq = state === 'read' ? session.seq : session.seq - 1;
             const didChange = session.lastViewedSessionSeq !== lastViewedSessionSeq;

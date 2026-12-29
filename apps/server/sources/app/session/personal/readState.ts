@@ -1034,6 +1034,7 @@ type MarkReadInput = Readonly<{
     accountId: string;
     sessionIds: readonly string[];
     authentication: SessionAccessAuthentication;
+    shownSessionSeqs?: ReadonlyMap<string, number>;
 }>;
 type MarkReadBatchResult = ViewerReadCursorOperationInTxResult & { viewer?: SessionViewerProjectionV1 };
 
@@ -1086,9 +1087,9 @@ async function applyMarkReadBatchInTx(
         row: SessionPersonalProjectionRow; access: EffectiveSessionAccess; current: ViewerReadStateRow;
         state: SessionReadCursorReadState; visibleSessionSeq: number;
     }>>();
-    const requests: { sessionId: string; notifyOnce: string }[] = [];
-    const toCreate: Array<{ accountId: string; sessionId: string; lastViewedSessionSeq: number; unreadSince: null }> = [];
-    const toAdvance: Array<{ sessionId: string; nextCursor: number }> = [];
+    const requests: { sessionId: string; notifyOnce: string; shownSessionSeq?: number }[] = [];
+    const toCreate: Array<ViewerReadStateRow & { accountId: string; sessionId: string }> = [];
+    const toAdvance: Array<{ sessionId: string; nextCursor: number; clearUnread: boolean }> = [];
     for (const sessionId of uniqueIds) {
         const row = rowById.get(sessionId);
         const decision = access.get(sessionId);
@@ -1106,17 +1107,27 @@ async function applyMarkReadBatchInTx(
             continue;
         }
         const visibleSessionSeq = resolveVisibleSessionSeq(row);
-        const current = existing ?? { lastViewedSessionSeq: visibleSessionSeq, unreadSince: null };
-        if (!existing) toCreate.push({ ...current, accountId, sessionId, unreadSince: null });
-        if (follow?.notifyOnce != null) requests.push({ sessionId, notifyOnce: follow.notifyOnce });
+        const shownSessionSeq = params.shownSessionSeqs?.get(sessionId);
         const resolved = resolveSessionReadCursorOperation({
             sessionSeq: visibleSessionSeq,
-            currentLastViewedSessionSeq: Math.min(current.lastViewedSessionSeq, visibleSessionSeq),
-            operation: { kind: "mark-read" },
+            currentLastViewedSessionSeq: existing ? Math.min(existing.lastViewedSessionSeq, visibleSessionSeq) : null,
+            operation: shownSessionSeq === undefined
+                ? { kind: "mark-read" }
+                : { kind: "advance", lastViewedSessionSeq: shownSessionSeq },
         });
-        if (resolved.didChange && resolved.nextLastViewedSessionSeq !== null) {
-            toAdvance.push({ sessionId, nextCursor: resolved.nextLastViewedSessionSeq });
+        const nextCursor = resolved.nextLastViewedSessionSeq;
+        const current = existing ?? {
+            lastViewedSessionSeq: nextCursor ?? 0,
+            unreadSince: resolved.readState === "unread" ? new Date() : null,
+        };
+        if (!existing) toCreate.push({ ...current, accountId, sessionId });
+        else if (resolved.didChange && nextCursor !== null) {
+            toAdvance.push({ sessionId, nextCursor, clearUnread: resolved.readState === "read" });
         }
+        if (follow?.notifyOnce != null) requests.push({
+            sessionId, notifyOnce: follow.notifyOnce,
+            ...(shownSessionSeq !== undefined && shownSessionSeq < visibleSessionSeq ? { shownSessionSeq } : {}),
+        });
         acknowledgments.set(sessionId, { row, access: decision.access, current, state: resolved.readState, visibleSessionSeq });
     }
 
@@ -1132,12 +1143,16 @@ async function applyMarkReadBatchInTx(
     const sessionIdCol = identifier("sessionId");
     const lastViewedCol = identifier("lastViewedSessionSeq");
     const unreadSinceCol = identifier("unreadSince");
-    for (const chunk of portableQueryChunks({ values: toAdvance, bindingsPerValue: 4, fixedBindings: 1 })) {
+    for (const chunk of portableQueryChunks({ values: toAdvance, bindingsPerValue: 5, fixedBindings: 1 })) {
         const cases = sql.join(chunk.map(item => sql.sql`WHEN ${item.sessionId} THEN ${item.nextCursor}`), " ");
+        const clearedIds = chunk.filter(item => item.clearUnread).map(item => item.sessionId);
+        const unreadSince = clearedIds.length > 0
+            ? sql.sql`CASE WHEN ${sessionIdCol} IN (${sql.join(clearedIds)}) THEN NULL ELSE ${unreadSinceCol} END`
+            : sql.sql`${unreadSinceCol}`;
         const predicates = sql.join(chunk.map(item => sql.sql`(${sessionIdCol} = ${item.sessionId} AND ${lastViewedCol} < ${item.nextCursor})`), " OR ");
         const count = Number(await tx.$executeRaw(sql.sql`
             UPDATE ${table}
-            SET ${lastViewedCol} = CASE ${sessionIdCol} ${cases} ELSE ${lastViewedCol} END, ${unreadSinceCol} = NULL
+            SET ${lastViewedCol} = CASE ${sessionIdCol} ${cases} ELSE ${lastViewedCol} END, ${unreadSinceCol} = ${unreadSince}
             WHERE ${accountIdCol} = ${accountId} AND (${predicates})
         `));
         if (count === chunk.length) {
@@ -1177,7 +1192,7 @@ async function applyMarkReadBatchInTx(
     for (const [sessionId, entry] of acknowledgments) {
         const next = advanced.get(sessionId);
         const cursor = next === undefined ? refreshed.get(sessionId) ?? entry.current
-            : { lastViewedSessionSeq: next, unreadSince: null };
+            : { lastViewedSessionSeq: next, unreadSince: entry.state === "unread" ? entry.current.unreadSince : null };
         const result = {
             ok: true as const,
             accountId,

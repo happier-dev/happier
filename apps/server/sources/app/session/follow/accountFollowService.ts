@@ -762,10 +762,16 @@ export async function acceptAccountSessionFollowOnceDeliveryInTx(tx: Tx, input: 
 /** Explicit mark-read clears only the fulfilled request it observed for each Session. */
 export async function clearFulfilledAccountSessionFollowOnceBatchInTx(tx: Tx, input: Readonly<{
     accountId: string;
-    requests: readonly Readonly<{ sessionId: string; notifyOnce: string }>[];
+    requests: readonly Readonly<{ sessionId: string; notifyOnce: string; shownSessionSeq?: number }>[];
 }>): Promise<ReadonlySet<string>> {
     const { accountId } = input;
-    const fulfilled = input.requests.filter(({ notifyOnce }) => parsePersistedPersonalFollowOnceV1(notifyOnce)?.state === 'fulfilled');
+    const fulfilled = input.requests.flatMap(({ sessionId, notifyOnce, shownSessionSeq }) => {
+        const stored = parsePersistedPersonalFollowOnceV1(notifyOnce);
+        if (stored?.state !== 'fulfilled') return [];
+        const { transcriptSeq } = stored.occurrence;
+        if (shownSessionSeq !== undefined && (transcriptSeq === undefined || transcriptSeq > shownSessionSeq)) return [];
+        return [{ sessionId, notifyOnce }];
+    });
     const cleared = new Set<string>();
     for (const chunk of portableQueryChunks({ values: fulfilled, bindingsPerValue: 2, fixedBindings: 1 })) {
         const { count } = await tx.accountSessionFollow.updateMany({

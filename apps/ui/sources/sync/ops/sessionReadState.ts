@@ -1,5 +1,7 @@
 import { markSessionsReadOnHome } from '@/sync/api/session/sessionReadStateAction';
-import type { SessionBulkGroupOutcome } from '@/components/sessions/actions/sessionBulkActionTypes';
+import type { SessionBulkActionTarget, SessionBulkGroupOutcome } from '@/components/sessions/actions/sessionBulkActionTypes';
+import type { InboxReadPositionV1 } from '@happier-dev/protocol/actions/appShellActionFamily';
+import { deriveExternalSessionAttentionHasUnread } from '@/sync/domains/session/external/readExternalSessionAttention';
 import { sync } from '@/sync/sync';
 import {
     updateMetadataWithUnreadExternalSessionProgress,
@@ -83,12 +85,13 @@ async function executeManualReadStateAction(params: Readonly<{
 function applyManualReadStateToMetadata(params: Readonly<{
     metadata: Metadata | null;
     readState: SessionManualReadState;
+    shownPosition?: InboxReadPositionV1;
 }>): Metadata | null {
     const metadata = params.metadata;
     if (!metadata) return metadata;
 
     return params.readState === 'read'
-        ? updateMetadataWithViewedExternalSessionProgress(metadata)
+        ? updateMetadataWithViewedExternalSessionProgress(metadata, params.shownPosition ? params.shownPosition.externalProgress ?? null : undefined)
         : updateMetadataWithUnreadExternalSessionProgress(metadata);
 }
 
@@ -118,6 +121,7 @@ function applyReadStateToLocalState(params: Readonly<{
     ownerServerId: string;
     startedOnActiveHome: boolean;
     viewer?: SessionViewerProjectionV1;
+    useCommittedMetadata?: boolean;
 }>): void {
     const state = storage.getState();
     const activeServerId = getActiveServerSnapshot().serverId;
@@ -129,7 +133,7 @@ function applyReadStateToLocalState(params: Readonly<{
     if (session) {
         const updatedAt = nowServerMs();
         const metadata = readSessionOwnerMetadataView(session);
-        const ownerMetadataView = params.readState
+        const ownerMetadataView = params.readState && !params.useCommittedMetadata
             ? applyManualReadStateToMetadata({ metadata, readState: params.readState })
             : metadata;
         const nextSession: Session = {
@@ -182,6 +186,7 @@ async function settleManualReadState(
     targetServerId: string,
     write: () => ReturnType<typeof executeManualReadStateAction>,
     retireSnapshot: () => void,
+    shownPosition?: InboxReadPositionV1,
 ): Promise<SessionSetManualReadStateResponse> {
     const activeServerId = getActiveServerSnapshot().serverId;
     const state = storage.getState();
@@ -234,10 +239,15 @@ async function settleManualReadState(
         const parsed = outcome.value;
         // A conversation the Agent keeps has no position on the Home. Its read mark is in the Session's own details.
         const keptOutside = cachedSession !== undefined && readExternalSessionLink(ownerMetadataForAttention(cachedSession)) !== null;
-        if (keptOutside) await sync.patchSessionMetadataWithRetry(sessionId, metadata =>
-            applyManualReadStateToMetadata({ metadata, readState }) ?? metadata, { serverId: targetServerId });
+        let externalReadState: SessionManualReadState = readState;
+        if (keptOutside) await sync.patchSessionMetadataWithRetry(sessionId, metadata => {
+            const next = applyManualReadStateToMetadata({ metadata, readState, shownPosition }) ?? metadata;
+            if (shownPosition && deriveExternalSessionAttentionHasUnread(next)) externalReadState = 'unread';
+            else externalReadState = readState;
+            return next;
+        }, { serverId: targetServerId });
         if (!isCurrentAccount()) return accountChanged;
-        const settledReadState = parsed.state === 'empty' ? (keptOutside ? readState : undefined) : parsed.state;
+        const settledReadState = parsed.state === 'empty' ? (keptOutside ? externalReadState : undefined) : parsed.state;
         retireSnapshot();
         applyReadStateToLocalState({
             sessionId,
@@ -246,11 +256,12 @@ async function settleManualReadState(
             ownerServerId: targetServerId,
             startedOnActiveHome,
             viewer: parsed.viewer,
+            useCommittedMetadata: shownPosition !== undefined,
         });
 
         const isOpen = getFocusedSessionId() === sessionId && areServerProfileIdentifiersEquivalent(
             targetServerId, getFocusedSessionAddress()?.serverId ?? getActiveServerSnapshot().serverId);
-        if (isOpen && settledReadState === 'unread') {
+        if (isOpen && readState === 'unread' && settledReadState === 'unread') {
             holdManualUnreadForActivation({
                 sessionId,
                 // The Home counts from the newest main message; a subagent's later one isn't what the person sees.
@@ -275,10 +286,12 @@ async function settleManualReadState(
 /** One cursor acknowledgment for the Home, followed by the shared per-Session settlement. */
 export async function sessionsMarkReadWithServerScope(
     serverId: string,
-    sessionIds: readonly string[],
+    targets: readonly SessionBulkActionTarget[],
     signal?: AbortSignal,
 ): Promise<readonly SessionBulkGroupOutcome[]> {
-    const batch = markSessionsReadOnHome(serverId, sessionIds, signal).then(result => result.kind === 'failed' ? result : {
+    const shown = targets.flatMap(({ sessionId, shownPosition }) => shownPosition ? [[sessionId, shownPosition.sessionSeq] as const] : []);
+    const batch = markSessionsReadOnHome(serverId, targets.map(target => target.sessionId), signal,
+        shown.length > 0 ? Object.fromEntries(shown) : undefined).then(result => result.kind === 'failed' ? result : {
         kind: 'ok' as const, byId: new Map(result.value.results.map(row => [row.sessionId, row])),
     });
     let retiredSnapshot = false;
@@ -287,7 +300,7 @@ export async function sessionsMarkReadWithServerScope(
         retiredSnapshot = true;
         sync.retireSessionListSnapshot(serverId);
     };
-    return Promise.all(sessionIds.map(async sessionId => {
+    return Promise.all(targets.map(async ({ sessionId, shownPosition }) => {
         const outcome = await settleManualReadState(sessionId, 'read', serverId, async () => {
             const response = await batch;
             if (response.kind === 'failed') return { ok: false, error: response.error };
@@ -298,7 +311,7 @@ export async function sessionsMarkReadWithServerScope(
                     : row.error === 'session_not_tracked' ? row.error : 'unavailable' };
             }
             return { ok: true, value: row };
-        }, retireSnapshot);
+        }, retireSnapshot, shownPosition);
         return outcome.success ? { sessionId, ok: true } : { sessionId, ok: false, code: outcome.errorCode };
     }));
 }

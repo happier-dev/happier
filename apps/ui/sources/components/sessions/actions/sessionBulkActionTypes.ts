@@ -1,4 +1,5 @@
 import type { FeatureDecision } from '@happier-dev/protocol/features/decision';
+import type { InboxReadPositionV1 } from '@happier-dev/protocol/actions/appShellActionFamily';
 import type { SessionStopRecovery } from '@/sync/ops/sessionStopContract';
 import type { SessionArchiveOperation } from '@/sync/domains/session/listing/sessionArchiveState';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -64,6 +65,7 @@ export type SessionBulkActionTarget = Readonly<{
     workspace?: SessionFolderWorkspaceRefV1 | null;
     tags?: readonly string[];
     readState?: SessionBulkReadState;
+    shownPosition?: InboxReadPositionV1;
     /**
      * The direction the per-session action would take this row, left undefined when standing is
      * unreachable for it (no attention band, archived, view-only). A mixed selection therefore

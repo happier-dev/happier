@@ -100,6 +100,7 @@ export function registerSessionReadStateRoutes(app: Fastify) {
         try {
             const outcomes = await applyViewerMarkReadBatch({
                 accountId: request.userId, sessionIds, authentication: readSessionAccessAuthenticationFromRequest(request),
+                shownSessionSeqs: request.body.shownSessionSeqs ? new Map(Object.entries(request.body.shownSessionSeqs)) : undefined,
             });
             return reply.send({ results: sessionIds.map(sessionId => {
                 const outcome = outcomes.get(sessionId)!;

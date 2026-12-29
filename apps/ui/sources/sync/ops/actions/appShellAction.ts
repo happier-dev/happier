@@ -207,7 +207,7 @@ export function createAppShellAction(accountContext?: LazyActionAccountContext):
                 })),
                 context: {
                     markSessionsRead: ({ serverId, targets: group }) =>
-                        sessionsMarkReadWithServerScope(serverId ?? '', group.map(target => target.sessionId), context.signal),
+                        sessionsMarkReadWithServerScope(serverId ?? '', group, context.signal),
                     ...(context.signal ? { cancelSignal: { isCancelled: () => context.signal?.aborted === true } } : {}),
                 },
             });

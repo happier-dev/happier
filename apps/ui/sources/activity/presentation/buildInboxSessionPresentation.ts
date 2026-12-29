@@ -16,6 +16,9 @@ import { isTranscriptPendingRequestAnswerable } from '@/utils/sessions/deriveTra
 import { listSessionListPresentationPermissionRequests, listSessionListPresentationUserActionRequests } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import type { PendingNavigationDetailsResult } from '@/sync/ops/sessionPendingNavigationDetails';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { readExternalSessionAttention } from '@/sync/domains/session/external/readExternalSessionAttention';
+import { ownerMetadataForAttention } from '@/sync/domains/session/readState/sessionViewerAttention';
+import { readSessionListPresentationOwnerMetadataField } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import {
     listPendingPermissionRequests,
     listPendingUserActionRequests,
@@ -165,7 +168,18 @@ export function buildInboxSessionPresentation(params: Readonly<{
 
         if (classification.section === 'ready') {
             readySessions.push(params.appearanceColorsBySessionKey ? { ...candidate, appearanceColor } : candidate);
+            const attention = candidate.presentationSource
+                ? readExternalSessionAttention({
+                    externalSessionAttentionV1: readSessionListPresentationOwnerMetadataField(candidate.presentationSource, 'externalSessionAttentionV1'),
+                })
+                : readExternalSessionAttention(ownerMetadataForAttention(candidate.session));
+            const token = attention?.observedProgressToken;
+            const atMs = attention?.observedAtMs;
             markAllReadTargets.push({
+                shownPosition: {
+                    sessionSeq: candidate.session.seq,
+                    ...(token !== undefined || atMs !== undefined ? { externalProgress: { token, atMs } } : {}),
+                },
                 key: buildServerScopedSessionKey(candidate.sessionId, serverId),
                 sessionId: candidate.sessionId,
                 serverId,

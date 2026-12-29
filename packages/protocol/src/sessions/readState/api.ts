@@ -68,6 +68,7 @@ export const SessionReadStateRouteFailureResponseV1Schema = lazyZodSchema(() => 
 
 export const SessionMarkReadBatchRequestV1Schema = lazyZodSchema(() => z.strictObject({
   sessionIds: z.array(z.string().check(z.minLength(1))),
+  shownSessionSeqs: z.optional(z.record(z.string().check(z.minLength(1)), z.int().check(z.nonnegative()))),
 }));
 
 export const SessionMarkReadBatchResponseV1Schema = lazyZodSchema(() => z.strictObject({

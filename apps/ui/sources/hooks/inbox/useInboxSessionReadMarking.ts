@@ -119,9 +119,10 @@ export function useInboxSessionReadMarking(
         const outcome = await executeReadAction(
           'inbox.mark_all_read',
           {
-            targets: pending.map(({ serverId, sessionId }) => ({
+            targets: pending.map(({ serverId, sessionId, shownPosition }) => ({
               serverId,
               sessionId,
+              ...(shownPosition ? { shownPosition } : {}),
             })),
           },
           {

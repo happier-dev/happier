@@ -352,6 +352,52 @@ describe('sessionSetManualReadStateWithServerScope (real Action and scoped trans
             .toEqual({ v: 1, observedProgressToken: '2:message', ...(state === 'read' ? { viewedProgressToken: '2:message' } : {}) });
     });
 
+    it('marks only the shown progress of an Agent-kept transcript after another reply arrives', async () => {
+        const metadata = { path: '', host: '', externalSessionV1: { v: 1, agentId: 'codex', machineId: 'machine-1',
+            remoteSessionId: 'remote-1', source: { kind: 'codexHome', home: 'user' } } } as const;
+        const seedProgress = (index: number) => seedSession({
+            seq: 0, lastViewedSessionSeq: 0, encryptionMode: 'plain', metadataVersion: index, updatedAt: index + 100,
+            metadata: { ...metadata, externalSessionAttentionV1: { v: 1, observedProgressToken: `${index}:message`, observedAtMs: index } },
+        });
+        let latest = seedProgress(2);
+        const writes: string[] = [];
+        boundary.setHttpResponder(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/account/encryption/currentness') return Response.json({ mode: 'plain', version: 0,
+                signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 });
+            if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+            if (path === '/v2/sessions/read-state') {
+                latest = seedProgress(3);
+                return Response.json({ results: [{ sessionId: 'sid-1', success: true, state: 'empty', lastViewedSessionSeq: 0, didChange: false }] });
+            }
+            if (init?.method === 'PATCH') {
+                writes.push(String(init.body));
+                return Response.json({ success: true, metadataLayoutVersion: 1,
+                    sharedMetadata: { version: latest.metadataVersion + 1 }, agentState: { version: latest.agentStateVersion + 1 } });
+            }
+            return path === '/v2/sessions/sid-1' ? Response.json(fixtures.createPlainSessionByIdResponseFixture(latest)) : null;
+        });
+        const { useInboxSessionReadMarking } = await import('@/hooks/inbox/useInboxSessionReadMarking');
+        const { renderHook, act } = await import('@/dev/testkit');
+        const { sessionAddressKey } = await import('@/sync/domains/session/sessionAddress');
+        const target = { key: sessionAddressKey({ serverId: home.id, sessionId: 'sid-1' }), sessionId: 'sid-1', serverId: home.id, readState: 'unread' as const,
+            shownPosition: { sessionSeq: 0, externalProgress: { token: '2:message', atMs: 2 } } };
+        const inbox = await renderHook(() => useInboxSessionReadMarking([target], {}));
+        try {
+            await act(async () => {
+                const result = await inbox.getCurrent().markRead([target]);
+                expect(result.get(target.key), boundary.httpRequests.map(({ method, url }) => `${method} ${new URL(url).pathname}`).join(', ')).toBe('succeeded');
+            });
+            expect(writes).toHaveLength(1);
+            expect(JSON.parse(writes[0]!).ownerMetadata.v.cursors.externalSessionAttentionV1).toMatchObject({
+                observedProgressToken: '3:message', viewedProgressToken: '2:message',
+            });
+            const { readSessionOwnerMetadataView } = await import('@/sync/domains/session/readSessionOwnerMetadataView');
+            expect(readSessionOwnerMetadataView(storage.getState().sessions['sid-1'])?.externalSessionAttentionV1)
+                .toMatchObject({ observedProgressToken: '3:message', viewedProgressToken: '2:message' });
+        } finally { await inbox.unmount(); }
+    });
+
     it.each([
         { state: 'unread' as const, oldCursor: 7, cursor: 6, unread: true },
         { state: 'read' as const, oldCursor: 6, cursor: 7, unread: false },

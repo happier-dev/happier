@@ -60,6 +60,14 @@ export function isAppShellActionId(value: string): value is AppShellActionId {
 }
 
 const InboxTargetSchema = lazyZodSchema(() => z.strictObject({ serverId: z.string().check(z.minLength(1)), sessionId: z.string().check(z.minLength(1)) }));
+const InboxReadPositionV1Schema = lazyZodSchema(() => z.strictObject({
+  sessionSeq: z.int().check(z.nonnegative()),
+  externalProgress: z.optional(z.strictObject({
+    token: z.optional(z.string().check(z.minLength(1))),
+    atMs: z.optional(z.int().check(z.nonnegative())),
+  })),
+}));
+export type InboxReadPositionV1 = z.infer<typeof InboxReadPositionV1Schema>;
 const WorkReadItemSchema = z.strictObject({
   key: z.string(), kind: z.enum(['session', 'workflow_run', 'background_run', 'agent', 'project_command']),
   title: z.string(), agentId: z.nullable(z.string()), facts: z.array(z.string()), parentKey: z.nullable(z.string()), level: z.number(),
@@ -243,7 +251,9 @@ export const AppShellActionInputSchemas = lazyActionSpecRecord(() => ({
   [SIDE_CHAT_ACTION_IDS.list]: SideChatListInputSchema,
   'session.work.get': z.strictObject({ sessionId: z.string().check(z.minLength(1)) }),
   'inbox.get': z.union([z.strictObject({}), InboxAutomationAttentionInputSchema]),
-  'inbox.mark_all_read': z.strictObject({ targets: z.array(InboxTargetSchema) }),
+  'inbox.mark_all_read': z.strictObject({ targets: z.array(lazyZodSchema(() => z.extend(InboxTargetSchema, {
+    shownPosition: z.optional(InboxReadPositionV1Schema),
+  }))) }),
   'inbox.notice.dismiss': AccountNoticeDismissInputV1Schema,
   [INBOX_NOTICE_REMINDER_SET_ACTION_ID_V1]: AccountNoticeReminderSetInputV1Schema,
   'session.draft.open': z.strictObject({ draftId: SessionDraftAddressV1Schema._zod.def.options[0].shape.draftId }),
