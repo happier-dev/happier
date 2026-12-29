@@ -526,10 +526,10 @@ describe('ApiTokenCreateModal', () => {
     it('shows an Automatic deployment token its Environment and choice, and keeps the choice when access widens', async () => {
         const { ApiTokenCreateModal } = await import('./ApiTokenCreateModal');
         const deployGrant: ApiTokenGrantV1 = {
+            deployApproval: 'automatic',
             ...API_TOKEN_FULL_GRANT_V1,
             actions: { families: [], ids: ['deployments.deploy', 'action.operations.get'] },
             targets: { sessions: [], machines: [], environments: ['env-production'] },
-            deployApproval: 'automatic',
         };
         const token = {
             tokenId: '11111111-1111-4111-8111-111111111111',
@@ -584,6 +584,7 @@ describe('ApiTokenCreateModal', () => {
         // Keep Automatic: back to the saved grant, nothing to save.
         await screen.pressByTestIdAsync('api-token-grant-deploy-approval:automatic');
         expect(state.accessEdit?.grant.deployApproval).toBe('automatic');
+        expect(await saveDisabled()).toBe(true);
 
         // More access keeps the visible choice, and Save stays possible.
         await act(async () => { screen.findByTestId('api-token-grant-approve-switch')?.props.onValueChange(true); });

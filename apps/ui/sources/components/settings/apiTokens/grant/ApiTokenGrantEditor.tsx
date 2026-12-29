@@ -879,15 +879,19 @@ const ApiTokenGrantSelectedTargets = React.memo(function ApiTokenGrantSelectedTa
     const machineNames = React.useMemo(() => resolveMachineDisplayNames(allMachines), [allMachines]);
     const sessionRows = React.useMemo(() => {
         const selected = new Set(targets.sessions);
-        return sessionFacts.flatMap(([id, name, machineId]) => {
+        const rows = sessionFacts.flatMap(([id, name, machineId]) => {
             const visible = isSessionVisible({ sessionId: id, serverId: scope?.serverId });
-            if (!visible && !selected.has(id)) return [];
+            const wasSelected = selected.delete(id);
+            if (!visible && !wasSelected) return [];
             return [{
                 id,
                 title: visible ? name : t('settings.session'),
                 machineName: visible && machineId ? machineNames.get(machineId) ?? null : null,
             }];
         });
+        // A saved target can outlive its loaded row. Keep it removable without disclosing any facts about it.
+        for (const id of selected) rows.push({ id, title: t('settings.session'), machineName: null });
+        return rows;
     }, [isSessionVisible, machineNames, scope?.serverId, sessionFacts, targets.sessions]);
     const visibleSessions = normalized.length === 0
         ? sessionRows

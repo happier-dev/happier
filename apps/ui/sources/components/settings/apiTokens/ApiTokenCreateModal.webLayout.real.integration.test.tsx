@@ -37,6 +37,49 @@ Object.defineProperty(HTMLElement.prototype, 'scrollBy', { configurable: true, v
 
 describe('API token modal browser layout', () => {
     afterEach(disposeApiTokenSettingsControllerHarnesses);
+    it('saves the remaining Session target after removing a missing one', async () => {
+        const grant = ApiTokenGrantV1Schema.parse({
+            ...API_TOKEN_FULL_GRANT_V1,
+            targets: { sessions: ['deleted-session', 'other-session'], machines: [] },
+        });
+        const token = AccountApiTokenSummaryV1Schema.parse(apiTokenReadWireFixture({
+            tokenId: '11111111-1111-4111-8111-111111111111',
+            label: 'Limited key', displayPrefix: 'hap_v1_11111111',
+            createdAt: '2026-08-20T12:00:00.000Z', lastUsedAt: null, expiresAt: null,
+            hasEncryptionAccess: false, hasUnattendedTeamAccess: false,
+            grant, parentTokenId: null, activeChildCount: 0, embedConfig: null,
+        }));
+        const { controller, readRow } = await createApiTokenSettingsControllerHarness({ mode: 'plain', rows: [token] });
+        await controller.refresh();
+        expect(controller.beginAccessEdit(token.tokenId)).toBe(true);
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const root = createRoot(host);
+        try {
+            await act(async () => root.render(<CustomModal
+                config={{ id: 'token-modal', type: 'custom', component: ApiTokenCreateModal, props: { controller, mode: 'editAccess' } }}
+                onClose={() => {}}
+                visible
+            />));
+            const press = async (testID: string) => {
+                const element = document.querySelector<HTMLElement>(`[data-testid="${testID}"]`);
+                expect(element, testID).not.toBeNull();
+                await act(async () => element!.click());
+            };
+            await press('api-token-grant-targets');
+            const missing = document.querySelector('[data-testid="api-token-grant-session:deleted-session"]');
+            expect(missing?.textContent).toContain(t('settings.session'));
+            await press('api-token-grant-session:deleted-session');
+            await press('api-token-grant-picker-done');
+            await press('settings-api-tokens-edit-save');
+            expect(readRow(token.tokenId)?.grant).toEqual({ ...grant, targets: { sessions: ['other-session'], machines: [] } });
+        } finally {
+            await act(async () => root.unmount());
+            host.remove();
+            controller.retire();
+        }
+    });
+
     it('saves the full grant after clearing and undoing stored Off and Ask first rules', async () => {
         const grant = ApiTokenGrantV1Schema.parse({
             ...API_TOKEN_FULL_GRANT_V1,
