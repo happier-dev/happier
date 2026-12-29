@@ -51,6 +51,7 @@ import { EXTERNAL_SESSIONS_INVOCATION_POLICY } from '@/session/external/agentExt
 import { mapPluginExternalTerminalSourceItem } from '@/session/external/pluginExternalSessionsAdapter';
 import type { ExternalSessionHostOperationPort } from '@/session/external/hostOperationOwner';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { computeSessionModePickerControl } from '../../../../ui/sources/sync/domains/sessionControl/sessionModeControl';
 import { getPendingMessageVisualState } from '../../../../ui/sources/components/sessions/pending/pendingMessageVisualState';
 import { presentSessionRuntimeIssue } from '../../../../ui/sources/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { isTerminalComposerDraftBlockedEvent } from '../../../../ui/sources/components/sessions/terminalComposer/terminalComposerDraftBlockedEvent';
@@ -131,6 +132,7 @@ const withTerminal = (
   recordedComposer = false,
   nativeDefaultMode = 'default',
   terminalModes = ['default', 'acceptEdits', 'plan', 'auto'],
+  statusRows: readonly string[] = ['  Opus 5.6'],
 ) => withClaudeEngine(async engine => {
   const terminal = createTerminalHostFixture();
   const transcript = createManualTranscriptFollowFixture();
@@ -219,11 +221,18 @@ const withTerminal = (
         ? '\u001b[39m❯ \u001b[38;5;153m/compact\u001b[39m \u001b[7m \u001b[0m\u001b[38;5;248m<optional custom summarization instructions>\u001b[39m'
         : `❯ ${draft}`,
       '────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────',
+      ...statusRows,
       renderedMode === 'default'
         ? draft ? '  ⏸ manual mode on' : '  ⏸ manual mode on · ? for shortcuts · ← for agents'
         : '  ' + modeMarkers[renderedMode],
     ].join('\n') :
-    ['╭───────────────────────────────────────────────╮', `│ > ${draft} │`, '╰───────────────────────────────────────────────╯', '  ' + modeMarkers[renderedMode]].join('\n');
+    [
+      '╭───────────────────────────────────────────────╮',
+      `│ > ${draft} │`,
+      '╰───────────────────────────────────────────────╯',
+      ...statusRows,
+      '  ' + modeMarkers[renderedMode],
+    ].join('\n');
   let permissionMode = 'default';
   let nextModePaint: 'late' | 'without-plan' | undefined;
   let staleModePaint: string | undefined;
@@ -277,7 +286,7 @@ const withTerminal = (
   });
   const modeMarkers: Record<string, string> = {
     bypassPermissions: '⏵⏵ bypass permissions on (shift+tab to cycle)',
-    default: '? for shortcuts',
+    default: '⏸ manual mode on · ? for shortcuts',
     acceptEdits: '⏵⏵ accept edits on (shift+tab to cycle)',
     plan: '⏸ plan mode on (shift+tab to cycle)',
     auto: '⏵⏵ auto mode on (shift+tab to cycle)',
@@ -1493,6 +1502,43 @@ it('keeps App Ask first through terminal mode changes and reopening when Yolo wa
       await session.outcome();
     } finally { await session.dispose(); }
   }, true, 'app_only', false, true));
+
+it.each([
+  { layout: 'one status row', statusRows: undefined },
+  { layout: 'two status rows', statusRows: ['  Opus 5.6', '  Context ░░░░░░ 0%'] },
+  { layout: 'no status rows', statusRows: [] },
+])('delivers the first App message and shows terminal modes with $layout', ({ statusRows }) =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const text = 'Inspect the workspace.';
+    const session = await openSession(engine, text);
+    const readAppMode = () => computeSessionModePickerControl({
+      agentId: 'claude',
+      metadata: session.readMetadata(),
+    });
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]).toMatchObject({
+        text: expect.stringContaining(text),
+        terminalMode: 'default',
+      }));
+      await vendor.finishTurn();
+      await session.outcome();
+
+      await vendor.pressShiftTab();
+      await vendor.repaintAfterCompaction();
+      await vi.waitFor(() => expect(readAppMode()).toMatchObject({
+        effectiveModeId: 'acceptEdits',
+        effectiveModeName: 'Accept edits',
+      }));
+
+      await vendor.pressShiftTab();
+      await vendor.repaintAfterCompaction();
+      await vi.waitFor(() => expect(readAppMode()).toMatchObject({
+        effectiveModeId: 'plan',
+        effectiveModeName: 'Plan',
+      }));
+    } finally { await session.dispose(); }
+  }, true, 'app_only', false, true, undefined, undefined, statusRows));
 
 it('applies a permission choice after the terminal leaves an observed Plan', () =>
   withTerminal(async engine => {
