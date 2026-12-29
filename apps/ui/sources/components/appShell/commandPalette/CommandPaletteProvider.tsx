@@ -666,6 +666,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
                 props: {
                     commands: actionCommandBuilder.current(invocationScope.sessionId, invocationScope, symbols),
                     openWorkspaceFile,
+                    navigateToSession,
                     ...(symbols ? { symbols } : {}),
                     ...(initialQuery ? { initialQuery } : {}),
                     ...(options?.source ? { initialSource: options.source } : {}),

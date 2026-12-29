@@ -294,6 +294,7 @@ export type UniversalSearchControllerProps = Readonly<{
     commands: readonly Command[];
     /** An imperative modal receives the opener captured by its retained Workspace owner. */
     openWorkspaceFile?: ReturnType<typeof useWorkspaceFileOpener>['open'];
+    navigateToSession?: ReturnType<typeof useNavigateToSession>;
     /** P7/PAGE supplies the existing active document holder; Search never loads a second document. */
     symbols?: WorkspaceSymbolSearchInput;
     initialQuery?: string;
@@ -407,7 +408,8 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         pluginAccount.lifetime,
         pluginAccount.revision,
     );
-    const navigateToSession = useNavigateToSession();
+    const inheritedNavigateToSession = useNavigateToSession();
+    const navigateToSession = props.navigateToSession ?? inheritedNavigateToSession;
     const paneContext = useOptionalAppPaneContext();
     const router = useRouter();
     const openProject = useOpenProject();
