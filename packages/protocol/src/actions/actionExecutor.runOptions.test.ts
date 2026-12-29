@@ -247,6 +247,28 @@ it.each(['ui', 'cli'] as const)('starts a Run with its Preset’s workspace limi
   expect(ExecutionRunStartRequestSchema.parse(requests[1]![1])).toMatchObject({ workspaceWrites: 'deny' });
 });
 
+it('explains why a Run cannot start when its Preset is no longer visible', async () => {
+  const deps = createDeps({ profileActionExecute: createProfileActionExecuteV1({
+    operations: createProfileOperations({
+      readCatalog: () => ({ status: 'ready', source: 'destination', authority: 'inactive', control: null,
+        controlRevision: 'absent', records: [], diagnostics: [], referenceGuardRevision: 1 }),
+      writeRecord: async () => { throw new Error('Run start must not write a Preset'); },
+      deleteRecord: async () => { throw new Error('Run start must not delete a Preset'); },
+    }),
+  }) });
+  const { backendTarget: _backendTarget, permissionMode: _permissionMode, ...base } = RUN_START_BASE;
+  const result = await createActionExecutor(deps).execute('execution.run.start', {
+    ...base, intent: 'agent', presetId: 'former-team-preset',
+  }, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } });
+
+  expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable',
+    error: expect.stringMatching(/Preset is no longer available.*Choose another Preset/),
+    details: { executionRunStart: { runCreation: 'noRunCreated' },
+      agentStartRefusal: { reason: 'profile_unavailable' } },
+  });
+  expect(deps.executionRunStart).not.toHaveBeenCalled();
+});
+
 it.each([
   { name: 'Preset only', target: true, permission: true, expected: 'read_only' },
   { name: 'a Preset without a model', target: true, permission: true, model: false, expected: 'read_only' },

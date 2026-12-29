@@ -35,7 +35,8 @@ export function actionStartTargetUnavailableV1(context: ActionExecutorContext | 
     failureCause?: ActionFailureCauseV1;
   }> {
   context?.recordActionStartDiagnostic?.({ phase, refusalReason: reason });
-  return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+  return { ok: false, errorCode: 'target_unavailable',
+    error: reason === 'profile_unavailable' ? 'This Preset is no longer available. Choose another Preset.' : 'target_unavailable',
     details: { code: 'target_unavailable', reason }, ...(failureCause ? { failureCause } : {}) };
 }
 
