@@ -1497,7 +1497,7 @@ async function renderRosterAcrossTwoHomes(conflict: boolean) {
         }
         const rows = conflict ? [] : fixtures[request.home === 'alpha' ? 'alpha' : 'beta'];
         const sessions = (request.path === '/v2/sessions/active' ? rows.filter(row => row.active) : rows)
-          .map(row => ({ ...createPlainSessionByIdResponseFixture(row).session, meaningfulActivityAt: row.meaningfulActivityAt,
+          .map(row => ({ ...createPlainSessionByIdResponseFixture(row).session, meaningfulActivityAt: row.meaningfulActivityAt ?? undefined,
             pendingBlockedCount: row.pendingBlockedCount, viewer: createSessionOwnerViewerFixture(row) }));
         return Response.json(createSessionListSourceFixture({ sessions, nextCursor: null, hasNext: false,
           attentionNextCursor: null, attentionHasNext: false }));
