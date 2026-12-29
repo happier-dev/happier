@@ -190,14 +190,14 @@ describe('ApiTokenCreateModal', () => {
         const draft = { label: 'Release deploy', expiryPreset: '1y' as const, encryptionAccess: true, access: 'limited' as const, grant };
         let state: ApiTokenSettingsState = { ...createState(null), createDraft: draft,
             createError: step === 'basics' ? 'api_token_encryption_not_ready' : null };
-        let notify: (() => void) | undefined;
+        const listeners = new Set<() => void>();
         const controller: ApiTokenSettingsController = {
             ...createController(state),
             getState: () => state,
-            subscribe: (listener) => { notify = listener; return () => { notify = undefined; }; },
+            subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
             createToken: async () => {
                 state = { ...state, createError: 'api_token_encryption_not_ready' };
-                notify?.();
+                for (const listener of listeners) listener();
             },
         };
         const onClose = vi.fn();
