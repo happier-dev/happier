@@ -15,7 +15,7 @@ import { SUPPORTED_LANGUAGE_CODES, preloadTranslations, setPreferredLanguageFrom
 
 import { describeSessionLastTurnFailure, isSessionNativeConversationUnreachable, presentExecutionRunFailure, presentExecutionRunFailureSummary, presentExecutionRunResultFailure, presentSessionActivationFailure, presentSessionRuntimeIssue, presentSessionStartupFailureCause } from './sessionRuntimeIssuePresentation';
 import { SESSION_MODEL_TRANSITION_FAILURE_STATUSES, formatSessionModelTransitionFailureCode } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
-import { getPendingMessageVisualState, pendingMessageStatesBlockedReason, resolveSessionDeliveryFailure } from '@/components/sessions/pending/pendingMessageVisualState';
+import { getPendingDeliveryBlockedReasonPresentation, getPendingMessageVisualState, pendingMessageStatesBlockedReason, resolveSessionDeliveryFailure } from '@/components/sessions/pending/pendingMessageVisualState';
 import { resolvePendingActivationBanner } from '@/components/sessions/pending/resolvePendingActivationBanner';
 import { shouldShowAbortButtonForSessionState } from '@/utils/sessions/sessionUtils';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
@@ -1159,6 +1159,13 @@ describe('a Session whose Agent account refused queued input: one message and on
         expect(presented.message).not.toBe(t('session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked'));
         const session = { activeAt: 100, active: false, pendingActivationAuthorization: failed,
             pendingActivationFailureDetails: { ...reconnect, runtimeReason } };
+        if (recovery === 'choose_model') {
+            // The waiting message itself says the cause and offers another model, so the composer adds nothing.
+            expect(getPendingDeliveryBlockedReasonPresentation(blockedFirstInput, false, session))
+                .toMatchObject({ message: presented.message, chooseModel: true });
+            expect(resolveSessionDeliveryFailure([blockedFirstInput], session, false)).toBeNull();
+            return;
+        }
         expect(resolveSessionDeliveryFailure([blockedFirstInput], session, false)).toEqual(presented);
     });
 
