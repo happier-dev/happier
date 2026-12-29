@@ -13,14 +13,21 @@ export type EnvironmentBindingApprovalChoiceInput = Readonly<{
     serverId?: string | null;
 }>;
 
-const noDecisionOptions: Readonly<{ narrowedInput?: unknown }> = Object.freeze({});
+type EnvironmentBindingApprovalChoice = Readonly<{
+    reviewRequest: ApprovalRequest | null;
+    decisionOptions: Readonly<{ narrowedInput?: unknown }>;
+    needsChoiceBeforeApprove: boolean;
+    choose(): Promise<void>;
+}>;
+
+const noDecisionOptions: EnvironmentBindingApprovalChoice['decisionOptions'] = Object.freeze({});
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 /** Local input only; the existing approval decision handler owns consent and replay. */
-export function useEnvironmentBindingApprovalChoice(input: EnvironmentBindingApprovalChoiceInput) {
+export function useEnvironmentBindingApprovalChoice(input: EnvironmentBindingApprovalChoiceInput): EnvironmentBindingApprovalChoice {
     const approval = input.approval;
     const original = approval?.actionArgs;
     const origin = approval?.v === 2 ? approval.executionOriginV1 : null;
