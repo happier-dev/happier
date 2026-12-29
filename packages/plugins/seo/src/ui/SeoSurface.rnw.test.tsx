@@ -3454,23 +3454,26 @@ describe('the Growth v2 tabs on the mounted site page', () => {
   });
 
   it.each([
-    { scenario: 'without a Site goal', goal: null, socialMissing: false },
-    { scenario: 'with a Site goal and Social', goal: 'subscription', socialMissing: false },
-    { scenario: 'with a Site goal and Social unavailable at navigation', goal: 'subscription', socialMissing: true },
-    { scenario: 'with a Site goal and Social unavailable in the catalogue', goal: 'subscription', socialMissing: true, discoveryRefusal: 'plugin_action_unavailable' },
-    { scenario: 'with a Site goal and a Social schema read that cannot complete', goal: 'subscription', socialMissing: false, discoveryRefusal: 'unavailable' },
-  ])('opens Analytics Referrals with one grouped request $scenario', async ({ goal, socialMissing, discoveryRefusal }) => {
+    { scenario: 'without a Site goal', goal: null },
+    { scenario: 'when the Social Action catalog returns unknown_action', goal: null,
+      discoveryRefusal: 'invalid_parameters' },
+    { scenario: 'with a Site goal and Social', goal: 'subscription' },
+    { scenario: 'with a Site goal and a temporary Social navigation failure', goal: 'subscription', outage: true },
+  ])('opens Analytics Referrals with one grouped request $scenario', async ({ goal, discoveryRefusal, outage }) => {
     const boundary = handlers(false, []);
+    let socialUnavailable = outage;
     const openSurface = vi.fn(async () => {
-      if (socialMissing) throw new PluginError({ code: 'unavailable' });
+      if (socialUnavailable) throw new PluginError({ code: 'unavailable', failureCause: {
+        phase: 'plugin.open_surface', errorClass: 'Error', errorCode: null, httpStatus: null,
+        nativeErrorReason: 'plugin_surface_open_origin_unavailable',
+      } });
     });
     const publicationKey = 'post.exact.from.preview';
-    let catalogueRefusal = discoveryRefusal;
     const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
       if (call.action === 'action.spec.get') {
         const { id } = call.input as { id: string };
-        if (catalogueRefusal && id === 'happier.social/actions/scheduled-list')
-          throw new PluginError({ code: catalogueRefusal });
+        if (discoveryRefusal && id === 'happier.social/actions/scheduled-list')
+          throw new PluginError({ code: discoveryRefusal, details: { issues: [{ code: 'unknown_action', path: ['id'] }] } });
         return json({ actionSpec: {} });
       }
       const { localId } = call.action as { localId?: string };
@@ -3513,47 +3516,27 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     expect(executeAction.mock.calls.filter(([{ action }]) => (action as { pluginId?: string })?.pluginId === 'happier.social'))
       .toHaveLength(0);
     expect(openSurface).not.toHaveBeenCalled();
-    if (!goal) {
-      expect(mounted.text()).toContain('Choose a goal');
-      const posts = mounted.byTestId('seo-referral-posts')?.textContent;
-      expect(posts).toContain('3 visits');
-      expect(posts).not.toContain('—');
-      await mounted.pressByName('Open post');
-      expect(openSurface).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ input: { publicationKey } }));
-    } else {
-      expect(mounted.byTestId('seo-referral-posts')?.textContent).toContain('3 visits · 0 conversions');
-      if (discoveryRefusal) {
-        expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({ action: 'action.spec.get',
-          input: { id: 'happier.social/actions/scheduled-list', includeOutputSchema: false } }));
-        expect(await mounted.queryByRole('button', { name: 'Open post' })).toBeUndefined();
-        expect(openSurface).not.toHaveBeenCalled();
-        const posts = mounted.byTestId('seo-referral-posts')?.textContent;
-        if (discoveryRefusal === 'unavailable') {
-          expect(posts).not.toContain('Social is not installed');
-          const retry = [...mounted.byTestId('seo-referral-posts')!.querySelectorAll<HTMLElement>('[role="button"], button')]
-            .find(button => button.textContent === 'Retry' || button.getAttribute('aria-label') === 'Retry');
-          expect(retry).toBeDefined();
-          catalogueRefusal = undefined;
-          await act(async () => retry!.click());
-          await mounted.pressByName('Open post');
-          expect(openSurface).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ input: { publicationKey } }));
-        } else expect(posts).toContain('Social is not installed');
-        return;
-      }
-      await mounted.pressByName('Open post');
-      expect(openSurface).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-        view: { pluginId: 'happier.social', localId: 'posts' }, input: { publicationKey },
-      }));
-      if (socialMissing) {
-        expect(await mounted.queryByRole('button', { name: 'Open post' })).toBeUndefined();
-        expect(mounted.byTestId('seo-referrals-ai')?.textContent).toContain('17');
-        expect(mounted.byTestId('seo-referrals-social')?.textContent).toContain('5');
-        expect(mounted.byTestId('seo-referral-posts')?.textContent).toContain('3 visits · 0 conversions');
-      }
-      expect(executeAction.mock.calls.filter(([call]) => isAnalyticsRead(call, 'referralChannels'))).toHaveLength(1);
-      expect(executeAction.mock.calls.filter(([{ action }]) => (action as { pluginId?: string })?.pluginId === 'happier.social'))
-        .toHaveLength(0);
+    if (!goal) expect(mounted.text()).toContain('Choose a goal');
+    const postLine = goal ? '3 visits · 0 conversions' : '3 visits';
+    const destination = expect.objectContaining({ view: { pluginId: 'happier.social', localId: 'posts' }, input: { publicationKey } });
+    expect(mounted.byTestId('seo-referral-posts')?.textContent).toContain(postLine);
+    await mounted.pressByName('Open post');
+    expect(openSurface).toHaveBeenCalledExactlyOnceWith(destination);
+    if (outage) {
+      expect(mounted.byTestId('seo-referrals-ai')?.textContent).toContain('17');
+      expect(mounted.byTestId('seo-referrals-social')?.textContent).toContain('5');
+      expect(mounted.byTestId('seo-referral-posts')?.textContent).toContain(postLine);
+      socialUnavailable = false;
+      const failure = mounted.byTestId('seo-referral-open-post-failure');
+      const retry = [...failure!.querySelectorAll<HTMLElement>('[role="button"], button')]
+        .find(button => button.textContent === 'Retry' || button.getAttribute('aria-label') === 'Retry');
+      expect(retry).toBeDefined();
+      await act(async () => retry!.click());
+      expect(openSurface).toHaveBeenCalledTimes(2);
+      expect(openSurface).toHaveBeenLastCalledWith(destination);
+      expect(mounted.byTestId('seo-referral-open-post-failure')).toBeNull();
     }
+    expect(executeAction.mock.calls.filter(([call]) => isAnalyticsRead(call, 'referralChannels'))).toHaveLength(1);
   });
 
   it('requires an explicit goal for the newly selected Analytics Environment', async () => {

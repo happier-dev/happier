@@ -50,16 +50,13 @@ export type SeoReferralsProps = Readonly<{
   /** Null until a grouped per-post attribution read is available for this site. */
   posts: readonly SeoReferralPost[] | null;
   hasMorePosts?: boolean;
-  /** False when Social is unavailable; null while its availability is unknown. */
-  socialAvailable: boolean | null;
-  socialFailure?: SeoFailure;
-  retrySocial?: () => void;
   analyticsMissing: boolean;
   analyticsFailure?: SeoFailure;
   retryAnalytics?: () => void;
   goalEvent?: string | null;
   onChooseGoal?: () => void;
   openPostError?: SeoFailure;
+  retryOpenPost?: () => void;
   onOpenPost: (targetKey: string) => void;
   onAddAnalytics: () => void;
   /** Bots that visited, once Analytics answers for this site. */
@@ -148,9 +145,7 @@ export function SeoReferrals(props: SeoReferralsProps) {
         description={
           props.analyticsMissing
             ? sourceSetup(text).analytics.line
-            : props.socialAvailable === false
-              ? sourceSetup(text).social.line
-              : text('plugins.seo.ui.visitsAndConversionsThatStarted', 'Visits and conversions that started from one of your posts.')
+            : text('plugins.seo.ui.visitsAndConversionsThatStarted', 'Visits and conversions that started from one of your posts.')
         }
         testID="seo-referral-posts"
       >
@@ -166,8 +161,7 @@ export function SeoReferrals(props: SeoReferralsProps) {
               onPress={props.onChooseGoal} />
           </Row>
         ) : null}
-        {props.socialFailure ? <Action.Failure execution={props.socialFailure} onRetry={props.retrySocial} /> : null}
-        {props.openPostError ? <Action.Failure execution={props.openPostError} /> : null}
+        {props.openPostError ? <Action.Failure testID="seo-referral-open-post-failure" execution={props.openPostError} onRetry={props.retryOpenPost} /> : null}
         {props.posts === null ? (
           <Stack style={SECTION_INSET}>
             <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.visitsByPostAppearOnce', 'Visits by post appear once Social shares its publication links with Analytics.')} />
@@ -196,7 +190,7 @@ export function SeoReferrals(props: SeoReferralsProps) {
                       .join(' · ')
                   : text('plugins.seo.ui.aNetworkSentThemBut', 'A network sent them, but no tagged link says which post')
               }
-              {...(post.targetKey && props.socialAvailable
+              {...(post.targetKey && !props.analyticsMissing
                 ? {
                     accessory: (
                       <Button

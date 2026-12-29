@@ -19,7 +19,6 @@ import {
   type SeoMeasure,
 } from './sources.js';
 import { errorCode, seoFailure, useSeoRead, type Read, type SeoFailure } from './useSeoRead.js';
-import { readSocialAvailability } from './socialAvailability.js';
 
 const DAY = 86_400_000;
 const WINDOW_DAYS = 28;
@@ -89,13 +88,13 @@ export function SeoSiteReferrals(
   const { since, until } = referralWindow(props.now);
   const environmentId = site.environmentId ?? null;
   const goalEvent = site.conversionGoalEvent ?? null;
-  const [socialNavigationUnavailable, setSocialNavigationUnavailable] = React.useState(false);
-  const [openPostError, setOpenPostError] = React.useState<SeoFailure>();
+  const [openPostFailure, setOpenPostFailure] = React.useState<Readonly<{
+    publicationKey: string; failure: SeoFailure;
+  }>>();
   const openPost = (publicationKey: string) => {
-    setOpenPostError(undefined);
+    setOpenPostFailure(undefined);
     void host.openSurface(socialPostsView, { publicationKey }).catch((error: unknown) => {
-      if (errorCode(error) === 'unavailable') setSocialNavigationUnavailable(true);
-      else setOpenPostError(seoFailure(error, text));
+      setOpenPostFailure({ publicationKey, failure: seoFailure(error, text) });
     });
   };
 
@@ -131,12 +130,6 @@ export function SeoSiteReferrals(
     (channelRead.kind === 'failed' && unavailableAnalytics.has(channelRead.code));
   // A Collector can keep request traces with product events turned off.
   const showBots = !analyticsMissing || (channelRead.kind === 'failed' && channelRead.code === 'events_disabled');
-  const hasTaggedPost = channelRead.kind === 'ready' && channelRead.value.posts?.some(post => post.targetKey !== null) === true;
-  const [socialRead, retrySocial] = useSeoRead(
-    hasTaggedPost ? signal => readSocialAvailability(host, signal) : null,
-    [host, hasTaggedPost],
-  );
-  const socialAvailable = socialNavigationUnavailable ? false : socialRead.kind === 'ready' ? socialRead.value : null;
 
   const channels = !environmentId
     ? { kind: 'unavailable' as const, reason: 'notConnected' as const }
@@ -211,10 +204,8 @@ export function SeoSiteReferrals(
       columns={analyticsMissing || channelRead.kind === 'loading' ? columns.slice(0, 1) : columns}
       posts={channels.kind === 'ready' ? channels.value.posts : null}
       hasMorePosts={channels.kind === 'ready' && channels.value.hasMorePosts}
-      socialAvailable={socialAvailable}
-      socialFailure={socialRead.kind === 'failed' ? socialRead.failure : undefined}
-      retrySocial={retrySocial}
-      openPostError={openPostError}
+      openPostError={openPostFailure?.failure}
+      retryOpenPost={openPostFailure ? () => openPost(openPostFailure.publicationKey) : undefined}
       analyticsMissing={analyticsMissing}
       analyticsFailure={channelRead.kind === 'failed' && !analyticsMissing ? channelRead.failure : undefined}
       retryAnalytics={retryChannels}
