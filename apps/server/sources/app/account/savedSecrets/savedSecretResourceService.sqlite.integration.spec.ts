@@ -204,9 +204,12 @@ describe("Saved Secret resource service (SQLite integration)", () => {
         }
         const entries = await inTx(tx => listSavedSecretResourcesForAccountInTx(tx, owner.id));
         const wire = SharedSavedSecretListOutputV1Schema.parse({ resources: entries });
-        for (const variant of variants) {
-            expect(wire.resources.find(entry => 'name' in entry && entry.name === variant.content.name))
-                .toMatchObject({ storage: variant.storage });
+        for (const [index, variant] of variants.entries()) {
+            const ref = formatSharedSavedSecretRefV1(`storage-${mode}-${index}`);
+            expect(wire.resources.find(entry => 'ref' in entry && entry.ref === ref)).toMatchObject({
+                name: mode === 'plain' ? variant.content.name : null,
+                storage: variant.storage,
+            });
         }
         const serialized = JSON.stringify(wire);
         for (const privateFact of ['private-value-sentinel', 'private-rp.example', 'cHJpdmF0ZS1rZXk=',
@@ -221,8 +224,9 @@ describe("Saved Secret resource service (SQLite integration)", () => {
                 resourceDataKey: SAVED_SECRET_FIXTURE_DATA_KEY, randomBytes: length => new Uint8Array(length).fill(9) }) })))
             .toMatchObject({ ok: true });
         const updated = await inTx(tx => listSavedSecretResourcesForAccountInTx(tx, owner.id));
-        expect(updated.find(entry => 'name' in entry && entry.name === replacement.name))
-            .toMatchObject({ storage: { kind: 'value' }, revision: 2 });
+        const ref = formatSharedSavedSecretRefV1(resourceId);
+        expect(updated.find(entry => 'ref' in entry && entry.ref === ref))
+            .toMatchObject({ name: mode === 'plain' ? replacement.name : null, storage: { kind: 'value' }, revision: 2 });
     });
 
     it('projects consent for the exact shared secret to its owner or qualified Team admin on demand', async () => {

@@ -1035,7 +1035,15 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             }))).resolves.toEqual({ ok: true });
             const readAcceptedBinding = () => inTx(tx => readAcceptedSessionTeamCredentialProviderModelBindingInTx(tx, session.id));
             const { providerModelSelection: _model, ...restatedBinding } = binding;
-            const acceptedBinding = { ...restatedBinding, providerModelSelection: { agentTargetKey: selection.agentTargetKey, modelId: allowed } };
+            const acceptedBinding = {
+                ...restatedBinding,
+                providerModelSelection: {
+                    agentTargetKey: selection.agentTargetKey,
+                    modelId: allowed,
+                    application: rows![0]!.application,
+                    executionMachineId: machine.id,
+                },
+            };
             await expect(readAcceptedBinding()).resolves.toEqual(acceptedBinding);
             await expect(inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, {
                 ...sessionScope, intents: [restatedBinding],

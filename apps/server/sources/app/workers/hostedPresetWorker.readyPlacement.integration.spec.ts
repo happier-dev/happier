@@ -501,7 +501,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             if (pausedTrigger?.kind !== 'schedule' || pausedTrigger.schedule.kind !== 'interval') {
                 throw new Error('Expected the retained interval schedule');
             }
-            const intervalStartsAt = Date.now() - 3_000;
+            const intervalStartsAt = Date.now() + pausedTrigger.schedule.everyMs;
             const resumed = await app.inject({ method: 'PUT', url: `/v3/automations/${automationId}`, headers, payload: {
                 expectedTemplateVersion: pausedDetail.templateVersion,
                 name: pausedDetail.name, description: pausedDetail.description, enabled: true,

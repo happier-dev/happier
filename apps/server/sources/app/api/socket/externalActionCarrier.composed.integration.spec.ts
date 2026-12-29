@@ -80,6 +80,7 @@ import { reconcileExternalActionTarget } from '../../../../../cli/src/daemon/ext
 import { createExternalActionDaemonDispatcher } from "./externalActionDispatcher";
 import { DEFAULT_SOCKET_MAX_HTTP_BUFFER_SIZE } from "../socket";
 import { registerSocketRpcHandlers } from "./rpc/registerSocketRpcHandlers";
+import { createMachineServiceWatchAccess } from "./machineServiceWatchAccess";
 import { buildRpcMethodRoom } from "./rpc/rpcMethodRoom";
 import { registerExternalActionRoutes } from "../routes/actions/registerExternalActionRoutes";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
@@ -258,13 +259,15 @@ describe("external Action server-to-daemon request carrier", () => {
             return { ok: true as const, result: createExternalActionDaemonDispatchResponseV1(prepared) };
         });
         const dispatch = createExternalActionDaemonDispatcher({ io, forwardRpc });
+        const machineServiceWatchAccess = createMachineServiceWatchAccess(io, false);
         registerExternalActionRoutes(app, { dispatch });
         io.use(async (socket, next) => {
             const credential = await auth.verifyToken(socket.handshake.auth.token);
             if (!credential) return next(new Error('No Account'));
             Object.assign(socket.data, { userId: credential.userId, clientType: 'user-scoped',
                 authTokenKind: credential.authTokenKind, authAuthority: credential.authority, tokenEpoch: credential.tokenEpoch });
-            registerSocketRpcHandlers({ userId: credential.userId, io, socket, forwardExternalActionToMachine: dispatch });
+            registerSocketRpcHandlers({ userId: credential.userId, io, socket, forwardExternalActionToMachine: dispatch,
+                sharedServiceWatchAccess: machineServiceWatchAccess.open });
             next();
         });
         const sockets: ReturnType<typeof ioClient>[] = [];

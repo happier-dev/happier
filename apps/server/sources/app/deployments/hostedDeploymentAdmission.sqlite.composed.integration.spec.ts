@@ -429,14 +429,16 @@ describe('hosted deployment admission', () => {
                 expect(saved.statusCode, saved.body).toBe(200);
                 const { resourceId, revision: resourceRevision } = saved.json<{ resourceId: string; revision: number }>();
                 const hostedCredential = { resourceId, resourceRevision };
+                let servingDeploymentId: string | undefined;
                 const provider = vi.fn<typeof fetch>(async (url, init) => {
-                    const { origin, pathname } = new URL(String(url));
+                    const { origin, pathname, searchParams } = new URL(String(url));
                     const body = init?.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : '';
                     expect(origin).toBe(target.origin);
                     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer provider-fixture-token');
                     if (target.kind === 'vercel' && pathname === '/v13/deployments') {
                         expect(JSON.parse(body)).toMatchObject({ project: 'prj_exact', gitSource: { ref: 'main' } });
-                        return Response.json({ id: 'provider-receipt', projectId: 'prj_exact', name: 'backend', target: 'production',
+                        servingDeploymentId = 'provider-receipt';
+                        return Response.json({ id: servingDeploymentId, projectId: 'prj_exact', name: 'backend', target: 'production',
                             readyState: 'READY', aliasAssigned: true, alias: ['backend.vercel.app'], url: 'backend.vercel.app' });
                     }
                     if (target.kind === 'railway' && body.includes('serviceInstanceDeployV2')) {
@@ -475,6 +477,9 @@ describe('hosted deployment admission', () => {
                         return Response.json({ success: true, result: pathname.includes('/scripts/') ? { enabled: false } : { subdomain: 'example' } });
                     }
                     expect(init?.method).toBe(target.method);
+                    if (target.kind === 'vercel' && pathname === '/v9/projects/prj_exact' && searchParams.get('rollbackInfo') === 'true') {
+                        return Response.json({ ...target.respond(pathname), ...vercelProjectServingTarget(servingDeploymentId) });
+                    }
                     return Response.json(target.respond(pathname));
                 });
                 vi.stubGlobal('fetch', provider);
@@ -526,7 +531,18 @@ describe('hosted deployment admission', () => {
                         await expect(db.deployment.findUniqueOrThrow({ where: { id: accepted.deploymentId } }))
                             .resolves.toMatchObject({ state: 'succeeded', requestedByAccountId: account.id, acceptedControllerMachineId: null,
                                 acceptedHostedOperation: { outcome: { result: { providerDeploymentId: 'provider-receipt' } } } });
-                        expect(provider).toHaveBeenCalledTimes(target.calls + 1);
+                        if (target.kind === 'vercel') {
+                            expect(provider.mock.calls.slice(target.calls).map(([url, init]) => {
+                                const path = new URL(String(url));
+                                return [init?.method, path.pathname, path.searchParams.get('teamId'), path.searchParams.get('rollbackInfo')];
+                            })).toEqual([
+                                ['GET', '/v9/projects/prj_exact', 'team_exact', 'true'],
+                                ['POST', '/v13/deployments', 'team_exact', null],
+                                ['GET', '/v9/projects/prj_exact', 'team_exact', 'true'],
+                            ]);
+                        } else {
+                            expect(provider).toHaveBeenCalledTimes(target.calls + 1);
+                        }
                     }
                     expect(await db.machine.count()).toBe(0);
                 } finally { await worker.stop(); }
@@ -1827,6 +1843,7 @@ describe('hosted deployment admission', () => {
                 if (target.pathname === '/v9/projects/prj_exact' && init?.method === 'GET') {
                     if (projectReadsDenied) return Response.json({ error: { code: 'forbidden' } }, { status: 403 });
                     return Response.json({ id: 'prj_exact', accountId: 'team_exact', name: 'backend',
+                        ...vercelProjectServingTarget(deploymentReady && providerDeploys > 0 && !preview ? 'dpl_grant' : undefined),
                         link: { type: 'github', org: 'example', repo: 'backend', repoId: 123, productionBranch: providerBranch } });
                 }
                 if (target.pathname === '/v7/deployments' && init?.method === 'GET') {
@@ -2259,6 +2276,7 @@ describe('hosted deployment admission', () => {
             let nativeDeploys = 0;
             let nativeRollbacks = 0;
             let rollbackSourceReady = false;
+            let servingDeploymentId: string | undefined;
             const statusReads: string[] = [];
             let rateLimitResetAtMs: number | undefined;
             let servedRateLimit = false;
@@ -2278,7 +2296,9 @@ describe('hosted deployment admission', () => {
                     });
                     if (mutationResponseLost) throw new TypeError('provider mutation response lost');
                     const ready = outcome !== 'Stop' && nativeDeploys === 1;
-                    return Response.json({ id: `dpl_exact_${nativeDeploys}`, projectId: 'prj_exact', name: 'backend',
+                    const deploymentId = `dpl_exact_${nativeDeploys}`;
+                    if (ready) servingDeploymentId = deploymentId;
+                    return Response.json({ id: deploymentId, projectId: 'prj_exact', name: 'backend',
                         target: 'production', readyState: ready ? 'READY' : 'QUEUED', aliasAssigned: ready,
                         alias: ['backend.vercel.app'] });
                 }
@@ -2293,7 +2313,9 @@ describe('hosted deployment admission', () => {
                 if (targetUrl.pathname === '/v1/projects/prj_exact/rollback/dpl_exact_2') {
                     nativeRollbacks += 1;
                     expect(init?.method).toBe('POST');
-                    return rollbackSourceReady ? new Response(null, { status: 201 }) : new Response(null, { status: 409 });
+                    if (!rollbackSourceReady) return new Response(null, { status: 409 });
+                    servingDeploymentId = 'dpl_exact_2';
+                    return new Response(null, { status: 201 });
                 }
                 expect(init?.method).toBe('GET');
                 if (targetUrl.pathname.startsWith('/v13/deployments/')) {
@@ -2313,11 +2335,13 @@ describe('hosted deployment admission', () => {
                         }));
                     }
                     const readyState = nativeStatus.get(id) ?? 'BUILDING';
+                    if (readyState === 'READY') servingDeploymentId = id;
                     return Response.json({ id, projectId: 'prj_exact', name: 'backend', target: 'production',
                         readyState, aliasAssigned: readyState === 'READY', alias: ['backend.vercel.app'] });
                 }
                 if (responseLost) throw new TypeError('provider response lost');
                 if (targetUrl.pathname === '/v9/projects/prj_exact') return Response.json({ id: 'prj_exact', accountId: 'team_exact', name: 'backend',
+                    ...vercelProjectServingTarget(servingDeploymentId),
                     ...(nativeRollbacks && rollbackSourceReady ? { lastAliasRequest: { type: 'rollback', toDeploymentId: 'dpl_exact_2', jobStatus: 'succeeded' } } : {}),
                     link: { type: 'github', org: 'example', repo: 'backend', repoId: 123, productionBranch: 'main' } });
                 expect(targetUrl.pathname).toBe('/v1/integrations/search-repo');
