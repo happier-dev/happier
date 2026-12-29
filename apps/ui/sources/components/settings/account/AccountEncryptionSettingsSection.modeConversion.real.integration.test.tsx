@@ -1795,7 +1795,7 @@ it.each(['Saved Secret', 'Connected Account'] as const)(
                         const { ref, revision } = await createPreRotationCredential(fixture);
                         remove = async () => {
                             const query = new URLSearchParams({ ref: encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountRefSchema, ref),
-                                expectedCredentialRevision: revision, cleanupGroupReferences: 'false' });
+                                expectedCredentialRevision: revision ?? '', cleanupGroupReferences: 'false' });
                             const response = await request(`/v4/connect/qualified/credential?${query}`, { method: 'DELETE' });
                             expect(response.status, await response.text()).toBe(200);
                             await fetchAndApplyProfile({ credentials, request, applyProfile: storage.getState().applyProfile });

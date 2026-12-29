@@ -972,7 +972,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             readEncryptedDataKeyEnvelopeV1Base64Tag(item.provenanceDataEncryptionKey ?? ''),
             readEncryptedDataKeyEnvelopeV1Base64Tag(item.recipientKeyEnvelopes?.[0]?.encryptedDataKey ?? ''),
         ]).toEqual([ENCRYPTED_DATA_KEY_SELF_TAG, tag, tag]);
-        const ownerKey = await targetEncryption.decryptEncryptionKey(item.dataEncryptionKey, { dataKeyPurpose: 'artifact' });
+        const ownerKey = await targetEncryption.decryptEncryptionKey(item.dataEncryptionKey, { dataKeyPurpose: 'library-item', artifactId });
         expect(ownerKey).not.toBeNull();
         const privateKey = await targetEncryption.decryptEncryptionKey(item.provenanceDataEncryptionKey!, { dataKeyPurpose: 'artifact-provenance' });
         expect(privateKey).not.toBeNull();
@@ -1265,7 +1265,8 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             });
             if (encrypted.artifacts.action !== 'migrate') throw new Error('Missing encrypted Artifact directive');
             const item = encrypted.artifacts.items[0]!;
-            const dataKey = await encryption.decryptEncryptionKey(item.dataEncryptionKey, { dataKeyPurpose: 'artifact' });
+            const dataKey = await encryption.decryptEncryptionKey(item.dataEncryptionKey, header.kind === 'workflow-definition.v1'
+                ? { dataKeyPurpose: 'library-item', artifactId } : { dataKeyPurpose: 'artifact' });
             if (!dataKey) throw new Error('Missing replacement key');
             const [sealedHeader] = await new AES256Encryption(dataKey).decrypt([new Uint8Array(Buffer.from(item.header, 'base64'))]);
             const { sealedFor, ...storedHeader } = sealedHeader as Record<string, unknown>;
@@ -1353,7 +1354,7 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         // Keep the platform ciphertext format but complete AES inside the same turn to exercise the batching pause.
         const encrypt = vi.spyOn(nativeEncryption, 'encryptAsyncAES').mockImplementation(async (value, key) => {
             const nonce = randomBytes(12);
-            const ciphertext = gcm(Buffer.from(key, 'base64'), nonce).encrypt(Buffer.from(value));
+            const ciphertext = gcm(Buffer.from(String(key), 'base64'), nonce).encrypt(Buffer.from(String(value)));
             return Buffer.concat([nonce, ciphertext]).toString('base64');
         });
         let responsive = false;
