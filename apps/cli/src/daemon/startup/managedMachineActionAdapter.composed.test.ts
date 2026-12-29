@@ -314,6 +314,87 @@ describe('daemon managed Machine Action factory', () => {
         }
     });
 
+    it.each([
+        { branch: 'refs/heads/project-branch', recipeFrom: 'Run' },
+        { branch: 'refs/heads/project-branch', recipeFrom: 'preset' },
+        { branch: null, recipeFrom: 'Run' },
+        { branch: null, recipeFrom: 'preset' },
+    ] as const)('prepares a named $recipeFrom clone with folder branch $branch before Run Sandbox admission', async ({ branch, recipeFrom }) => {
+        await storeHome('srv_home');
+        const provisioner = { pluginId: 'acme.compute', localId: 'vm' };
+        const selection = { kind: 'sandbox', configuredSandboxId: 'development', lifecycle: 'fresh',
+            presetId: 'run-preset', provisioner } as const;
+        const source = { provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub',
+            baseUrl: 'https://github.com' }, repository: { nameWithOwner: 'fixture/named-project' }, protocol: 'https' } as const;
+        const projectFiles = { kind: 'git_clone', source } as const;
+        const preset = ManagedMachinePresetV1Schema.parse({
+            id: selection.presetId, homeId: 'srv_home', owner: { kind: 'account', accountId: 'custodian' },
+            revision: 1, setupRevision: 1, recipients: [], contentEncryptionMode: 'plain',
+            content: { t: 'plain', v: { v: 1, name: 'Run preset',
+                launch: { provider: provisioner, schemaVersion: 1, name: 'Run preset', choices: {} },
+                projectFiles: recipeFrom === 'preset' ? projectFiles : { kind: 'none' } } },
+        });
+        const native = nativeFixture({ privateNative: true, credentialPurposes: [],
+            sessionPlacement: { kind: 'controller-local', supportsAgentNativeSandbox: true } });
+        const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`;
+        const custodianCredentials = { token, encryption: null };
+        const managed = adapter(true, undefined, undefined, nacl.sign.keyPair().secretKey, custodianCredentials,
+            undefined, undefined, undefined, native.runtimeRegistry);
+        const retainProjectFiles = vi.fn(async () => {});
+        const admit = vi.fn(() => {
+            expect(retainProjectFiles).toHaveBeenCalledExactlyOnceWith({ ...projectFiles, branch });
+            return { status: 403, data: { code: 'permission_denied' } };
+        });
+        const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+            expect(url).toBe(`${serverUrl}/v1/account/encryption/currentness`);
+            return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+        });
+        const post = vi.spyOn(axios, 'post').mockImplementation(async url => {
+            if (url.endsWith('/v1/machines/presets/get')) return { status: 200, data: { kind: 'found', preset } };
+            expect(new URL(String(url)).pathname).toBe('/v1/machines/managed/controller/admit');
+            return admit();
+        });
+        const directory = '/chosen/project';
+        const signal = new AbortController().signal;
+        const { openWorkflowRunSandbox } = await import('../workflows/openRunSandbox');
+        try {
+            const result = openWorkflowRunSandbox({
+                runId: 'run', requesterAccountId: 'requester', requesterCredentials: { token: 'requester-token', encryption: null },
+                selection, project: { machineId: 'project-machine', directory },
+                ...(recipeFrom === 'Run' ? { projectFiles } : {}),
+                invokeProjectFilesSource: async child => {
+                    expect(child.input).toMatchObject({ serverId: 'srv_home', machineId: 'project-machine',
+                        source: { kind: 'folder', path: directory }, cloneSource: true });
+                    return { ok: true, result: { kind: 'opened', directory, setup: 'notRequired',
+                        workspace: { workspaceId: 'project', serverId: 'srv_home', machineId: 'project-machine', rootPath: directory },
+                        cloneSource: { source: null, branch } } };
+                },
+                retainProjectFiles, signal,
+            }, {
+                serverId: 'srv_home', installationId: 'installation', machineId: 'controller', adapter: managed, signal,
+                activeServerDir: '/active-server',
+                holder: { version: 'test', resolveArtifacts: async () => { throw new Error('unexpected holder installation'); } },
+                readMachineMetadata: () => ({ isolationPolicyV1: {
+                    configuredSandboxes: { development: { provisioner, presetId: preset.id } },
+                    workKinds: { sessions: { kind: 'directly' }, botsChannels: { kind: 'directly' }, automationsWorkflows: { kind: 'directly' } },
+                } }),
+            });
+            if (branch) {
+                await expect(result).rejects.toMatchObject({ code: 'permission_denied' });
+                expect(admit).toHaveBeenCalledTimes(1);
+            } else {
+                const failure = await result.catch(error => error);
+                expect(admit).not.toHaveBeenCalled();
+                expect(failure).toMatchObject({ ok: false, errorCode: 'ref_unavailable' });
+                expect(retainProjectFiles).not.toHaveBeenCalled();
+            }
+            expect(native.effects()).toBe(0);
+        } finally {
+            post.mockRestore();
+            get.mockRestore();
+        }
+    });
+
     it.each(['ready', 'ready-cloud', 'inspected', 'cancelled', 'stop-during-preset-read', 'replaced', 'interrupted-adopt', 'interrupted-replace', 'interrupted-reconnected', 'trust-approved', 'trust-declined', 'native-failed', 'native-failed-code-only', 'ask-first', 'custody-granted', 'custody-denied'] as const)('prepares a private preset beneath its original public Action (%s)', async outcome => {
         const actionId = MACHINE_PRESET_PREPARE_ACTION_ID_V1;
         const cloud = outcome === 'ready-cloud';

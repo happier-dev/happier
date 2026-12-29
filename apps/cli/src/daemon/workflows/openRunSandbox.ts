@@ -1,4 +1,5 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { isResolvedSessionProjectFilesV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import type { GitHubAppCloneSelectionV1 } from '@happier-dev/protocol/identity/githubApps';
 import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
@@ -47,7 +48,7 @@ export async function openWorkflowRunSandbox(request: RunSandboxRequest, host: R
     selection: request.selection, signal: lifetime, readMachineMetadata: host.readMachineMetadata,
     ...(settled ? {} : { prepareProjectFiles: async presetFiles => {
       const projectFiles = request.projectFiles ?? presetFiles;
-      if (projectFiles?.kind !== 'git_clone' || projectFiles.source) return;
+      if (!projectFiles || isResolvedSessionProjectFilesV1(projectFiles)) return;
       const result = await resolveSessionProjectFiles({
         projectFiles, directory, sourceTarget: { serverId, machineId: request.project.machineId },
         invokeReviewedChild: request.invokeProjectFilesSource
