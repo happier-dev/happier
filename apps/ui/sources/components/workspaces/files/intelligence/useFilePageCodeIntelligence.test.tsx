@@ -76,6 +76,7 @@ vi.mock('@/sync/ops/machineLanguageIntelligence', () => ({
   machineLanguageIntelligenceApplyAction: machine.apply,
 }));
 
+const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
 const { AppPaneProvider } =
   await import('@/components/appShell/panes/AppPaneProvider');
 const { WorkspaceProvider } = await import('@/components/appShell/workspace/WorkspaceProvider');
@@ -2142,7 +2143,6 @@ describe('File-page intelligence composition', () => {
   );
 
   it('quotes current saved bytes after Format restores the version preceding an editor save', async () => {
-    await prepareSessionDraftPersistenceStorage();
     const formatted = '  const total: string = lineTotal(item);';
     const unformatted = '            const total:string=lineTotal(item);';
     const formattedHash = 'a'.repeat(64);
@@ -2196,16 +2196,6 @@ describe('File-page intelligence composition', () => {
           );
         }),
     );
-    const settingsScope = { serverId: scope.serverId, accountId: 'account-a' };
-    const previous = loadAccountSettings(settingsScope);
-    saveAccountSettings(
-      settingsScope,
-      {
-        ...settingsParse(previous.settings),
-        filesAskWithoutSessionTarget: 'session',
-      },
-      previous.version ?? 0,
-    );
     const hook = await renderHook(
       ({ text, hash }) => {
         const editor = useRetainedEditor('a', text, true, 'file', hash);
@@ -2220,6 +2210,7 @@ describe('File-page intelligence composition', () => {
         return {
           editor,
           page,
+          pane: useAppPaneScope('intelligence-page'),
           producer: useCodeIntelligencePaneProducer('intelligence-page'),
         };
       },
@@ -2289,24 +2280,22 @@ describe('File-page intelligence composition', () => {
       await act(async () => {
         expect(await hook.getCurrent().producer?.ask?.run()).toBe(true);
       });
-      const draftId = navigation.push.mock.calls[0]?.[0].params.draftId;
-      const draft = readNewSessionDraftFromRepository({
-        scope: settingsScope,
-        draftId,
+      const draft = hook.getCurrent().pane.scopeState?.details.tabs
+        .find((tab) => tab.kind === 'executionRunLauncher');
+      expect(draft?.resource).toMatchObject({
+        kind: 'executionRunLauncher',
+        mode: 'conversation',
+        initialInstructions: expect.stringContaining(formatted),
       });
-      expect(draft?.input).toContain(formatted);
-      expect(draft?.input).not.toContain(unformatted);
+      expect(draft?.resource).not.toMatchObject({
+        initialInstructions: expect.stringContaining(unformatted),
+      });
       expect(hook.getCurrent().editor.readSnapshot()).toMatchObject({
         savedText: formatted,
         dirty: false,
       });
     } finally {
       await hook.unmount();
-      saveAccountSettings(
-        settingsScope,
-        settingsParse(previous.settings),
-        previous.version ?? 0,
-      );
     }
   });
 
