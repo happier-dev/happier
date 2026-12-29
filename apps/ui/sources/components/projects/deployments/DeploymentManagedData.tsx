@@ -1,3 +1,4 @@
+import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import * as React from 'react';
 import { View } from 'react-native';
 import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
@@ -134,6 +135,7 @@ export function DeploymentManagedDataSheet(props: DeploymentManagedDataInput & C
     || getValueAtPath(seeded, field.path) === ''));
   const blockedCreate = uncertain && (operation?.role === 'projects.provision' || operation?.role === 'branches.create');
   const provider = result ? managedDataLinkContent(result.input.credentialPrincipal, value) : null;
+  const providerConsole = provider?.data?.providerConsole;
   const canLink = provider && (result?.role === 'projects.link' || result?.role === 'projects.provision' || result?.role === 'branches.create');
   const serviceName = result?.role === 'projects.link' && isRecord(value) && typeof value.serviceName === 'string' ? value.serviceName : undefined;
   const inspectedService = adoption && canLink ? provider.providerIdentity.providerResourceId : null;
@@ -315,6 +317,9 @@ export function DeploymentManagedDataSheet(props: DeploymentManagedDataInput & C
           disabled={busy} onPress={() => { void run([...cursors, nextCursor]); }} /> : null}
       </ItemGroup> : result?.role.endsWith('.list') ? <SurfaceStateCard testID="managed-data.none" size="line" kind="empty"
         title={t('commandMenu.empty')} /> : null}
+      {canLink && providerConsole ? <ItemGroup header="none">
+        <Item title={providerConsole.label} onPress={() => { void requestOpenExternalUrl(providerConsole.url); }} />
+      </ItemGroup> : null}
       {complete && !bound ? <DeploymentBindingReplacementChoices names={replaceKeys} selected={replace}
         testID="managed-data" disabled={busy} onChange={setReplace} /> : null}
       {connections.length ? <ItemGroup title={t('projects.deployments.managedData.connections')}>

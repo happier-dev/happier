@@ -16810,6 +16810,8 @@ settingsSession: {
               providerReference: ({ provider }: { provider: string }) => `${provider} 資料庫`,
               providerReferenceHint: ({ provider }: { provider: string }) => `使用此 ${provider} 環境中的資料庫`,
               providerReferenceChoose: "選取資料庫服務",
+              connectToCopy: "連接到副本",
+              copyDatabaseUnconnected: ({ name }: { name: string }) => `已建立 ${name}，尚未連接`,
               providerReferenceMismatch: ({ provider }: { provider: string }) => `請選取與應用程式位於相同 ${provider} 專案與環境的資料庫。`,
                 connectTitle: (p: { provider: string }) => `連接 ${p.provider} 以新增資料庫`,
                 connectBody: (p: { provider: string }) => `Happier 會用你的 ${p.provider} 帳戶建立或連結資料庫，並為此環境儲存其連線。`,

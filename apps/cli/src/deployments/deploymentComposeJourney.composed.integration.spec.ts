@@ -904,6 +904,7 @@ describe.skipIf(process.platform !== 'linux')('personal Compose deployment conti
     const homeEnv = createEnvKeyScope(['HAPPIER_SERVER_URL', 'HAPPIER_ACTIVE_SERVER_ID']);
     beforeAll(async () => {
         home = await createDeploymentSocketHome({ encryptionMode: 'e2ee', enrollPqAccount: true,
+            dbProvider: process.env.HAPPIER_DB_PROVIDER === 'postgres' ? 'postgres' : 'sqlite',
             prepareMachineContent: (encryptionKey, metadata) => createMachineContentCodec({ encryptionMode: 'e2ee',
                 encryptionKey, encryptionVariant: 'dataKey' }).encodeStored(metadata),
             configureApp: app => {
@@ -1643,7 +1644,7 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             finally { vi.restoreAllMocks(); vi.unstubAllEnvs(); }
         }
     }, 180_000);
-    it('replays a signed reviewed Duplicate and places its newly created managed database', async () => {
+    it.each([1, 2])('replays a signed reviewed Duplicate and places its newly created managed database (%i selected)', async (databaseCount) => {
         const credentials = readS0ControllerCredentials(home);
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const restoreInstallation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(
@@ -1662,6 +1663,7 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                 machineIdByAccountId: { ...registration.machineIdByAccountId, [home.accountId]: home.machineId },
             }));
             const { runtime: mounted, pluginId, account } = await installCopyDataProvider({
+                pluginId: `example.copy-data-${databaseCount}`,
                 credentials, serverId: home.serverId, serverHttpBaseUrl: home.baseUrl, machineId: home.machineId,
                 happyHomeDir: configuration.happyHomeDir, controller: pluginReloadController,
             });
@@ -1735,19 +1737,27 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             const credentialPrincipal = { kind: 'account' as const, accountId: home.accountId, purpose: { consumer: action, purpose: 'manage' },
                 target: { kind: 'account' as const, account } };
             const { DeploymentTargetLinkContentV1Schema } = await import('@happier-dev/protocol/deployments/deploymentTargetLinkContentV1');
-            const sourceData = await save(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DeploymentTargetLinkContentV1Schema.parse({
-                credentialPrincipal,
-                providerIdentity: { providerAccountId: 'fresh-provider', providerResourceId: 'source-database', providerEnvironment: 'main' },
-                providerEnvironment: { kind: 'native', selection: { branchId: 'main' } },
-            }));
-            const linked = DeploymentTargetLinkResultV1Schema.parse(await (await post(
-                `/v1/deployments/environments/${environment.environmentId}/targets`, {
-                    serverId: home.serverId, environmentId: environment.environmentId, expectedRevision: environment.revision,
-                    requestKey: randomUUID(), targetId: contribution.localId, role: 'data', machines: [],
-                    source: { kind: 'plugin', contribution }, targetKind: 'postgres',
-                    ...sourceData,
-                })).json());
-            if (!linked.ok) throw new Error(linked.error);
+            const sourceDataArtifactIds: string[] = [];
+            const sourceLinkIds: string[] = [];
+            let sourceRevision = environment.revision;
+            for (let index = 0; index < databaseCount; index++) {
+                const sourceData = await save(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DeploymentTargetLinkContentV1Schema.parse({
+                    credentialPrincipal,
+                    providerIdentity: { providerAccountId: 'fresh-provider', providerResourceId: `source-database-${index}`, providerEnvironment: 'main' },
+                    providerEnvironment: { kind: 'native', selection: { branchId: 'main' } },
+                }));
+                const linked = DeploymentTargetLinkResultV1Schema.parse(await (await post(
+                    `/v1/deployments/environments/${environment.environmentId}/targets`, {
+                        serverId: home.serverId, environmentId: environment.environmentId, expectedRevision: sourceRevision,
+                        requestKey: randomUUID(), targetId: contribution.localId, role: 'data', machines: [],
+                        source: { kind: 'plugin', contribution }, targetKind: 'postgres',
+                        ...sourceData,
+                    })).json());
+                if (!linked.ok) throw new Error(linked.error);
+                sourceDataArtifactIds.push(sourceData.contentArtifactId);
+                sourceLinkIds.push(linked.targetLinkId);
+                sourceRevision = linked.revision;
+            }
 
             const vendorCreates: string[] = [];
             const realFetch = globalThis.fetch;
@@ -1777,11 +1787,11 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             const intent = { serverId: home.serverId, projectSourceId: source.source.id, requestKey: randomUUID(),
                 name: 'Billing sandbox', protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
                 controllerMachineId: home.machineId, buildMachineId: home.machineId, firstTargetLink,
-                copyFrom: { environmentId: environment.environmentId, expectedRevision: linked.revision,
-                    choices: { secrets: [], values: [], data: [{ targetLinkId: linked.targetLinkId, kind: 'createEmpty',
+                copyFrom: { environmentId: environment.environmentId, expectedRevision: sourceRevision,
+                    choices: { secrets: [], values: [], data: sourceLinkIds.map(targetLinkId => ({ targetLinkId, kind: 'createEmpty',
                         provision: { action, input: { v: 1, serverId: home.serverId, credentialRef: account, credentialPrincipal,
                             providerAccountId: 'fresh-provider', providerEnvironment: { kind: 'native', selection: { branchId: 'main' } },
-                        } } }] },
+                        } } })) },
                 },
             };
             const create = 'deployments.environments.create';
@@ -1808,7 +1818,7 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                 previousObserve?.(observation);
                 if (!vendorCreates.length) return;
                 const label = observation.method === 'GET'
-                    ? (observation.path === `/v1/artifacts/${sourceData.contentArtifactId}` ? 'source_data_read' : undefined)
+                    ? (sourceDataArtifactIds.some(id => observation.path === `/v1/artifacts/${id}`) ? 'source_data_read' : undefined)
                     : observation.method === 'POST'
                         ? (observation.path === '/v1/deployments/targets/list' ? 'target_list'
                             : /^\/v1\/deployments\/environments\/[^/]+\/targets$/.test(observation.path) ? 'target_associate'
@@ -1828,14 +1838,21 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             if (!read.ok) throw new Error(read.errorCode);
             const detail = DeploymentEnvironmentGetResultV1Schema.parse(read.result);
             if (!detail.ok) throw new Error(detail.error);
-            const copiedData = detail.targetLinks.find(link => link.role === 'data');
-            expect(copiedData).toMatchObject({ source: { kind: 'plugin', contribution }, targetKind: 'postgres' });
-            expect(copiedData?.id).not.toBe(linked.targetLinkId);
-            const artifact = await artifacts.read(copiedData!.contentArtifactId);
-            expect(JSON.parse(String(artifact?.body))).toMatchObject({ providerResourceOrigin: 'created',
-                providerIdentity: { providerResourceId: vendorCreates[0] } });
+            const copiedData = detail.targetLinks.filter(link => link.role === 'data');
+            expect(copiedData).toHaveLength(databaseCount);
+            expect(new Set(copiedData.map(link => link.contentArtifactId)).size).toBe(databaseCount);
+            const resourceIds: string[] = [];
+            for (const link of copiedData) {
+                expect(link).toMatchObject({ source: { kind: 'plugin', contribution }, targetKind: 'postgres' });
+                expect(sourceLinkIds).not.toContain(link.id);
+                const artifact = await artifacts.read(link.contentArtifactId);
+                const content = JSON.parse(String(artifact?.body));
+                expect(content).toMatchObject({ providerResourceOrigin: 'created' });
+                resourceIds.push(content.providerIdentity.providerResourceId);
+            }
+            expect(resourceIds.sort()).toEqual([...vendorCreates].sort());
             await invoke('approval.request.decide', { artifactId: approval.artifactId, decision: 'approve' });
-            expect(vendorCreates).toHaveLength(1);
+            expect(vendorCreates).toHaveLength(databaseCount);
         } finally {
             lifetime.abort();
             try { for (const dispose of cleanups.reverse()) await dispose(); }

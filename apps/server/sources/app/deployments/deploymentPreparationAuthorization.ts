@@ -2094,6 +2094,25 @@ export async function readDeploymentCreateHttpPurposeInTx(tx: Tx, binding: Exter
             || proof.path === `/v1/projects/${encodeURIComponent(admission.source.id)}/deployment-defaults?serverId=${encodeURIComponent(binding.serverIdentityId)}`)
             && matches({ serverId: binding.serverIdentityId, id: admission.source.id })) return admit(true);
     }
+    if (copyDataLink && admission.copyFrom) {
+        const { environmentId: sourceEnvironmentId } = admission.copyFrom;
+        const id = createDeploymentPreparationContentArtifactIdV1(binding, { templateDataTargetLinkId: copyDataLink });
+        const candidatePath = `/v1/artifacts/${encodeURIComponent(id)}`;
+        const targetsPath = `/v1/deployments/environments/${encodeURIComponent(environmentId!)}/targets`;
+        let allowed: boolean;
+        if (proof.path === '/v1/artifacts' || proof.path === candidatePath || proof.path.startsWith(`${candidatePath}/access/`)) {
+            allowed = await readDeploymentPrivateCandidatePublicationHttpPurpose(tx, environmentId!, proof, id,
+                DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1) === true;
+        } else if (method === 'POST' && proof.path === targetsPath) {
+            const parsed = DeploymentTargetLinkInputV1Schema.safeParse(proof.body);
+            allowed = parsed.success && parsed.data.environmentId === environmentId
+                && parsed.data.serverId === binding.serverIdentityId && parsed.data.role === 'data'
+                && parsed.data.contentArtifactId === id && parsed.data.replacesLinkId === undefined && matches(parsed.data);
+        } else return null;
+        if (!allowed) return null;
+        return admit(await tx.deploymentTargetLink.findFirst({ where: { id: copyDataLink,
+            environmentId: sourceEnvironmentId, role: 'data', deletedAt: null }, select: { id: true } }) !== null);
+    }
     if (childEffect && method === 'POST') {
         const base = `/v1/deployments/environments/${encodeURIComponent(environmentId!)}`;
         if (domainEffect) {
@@ -2106,15 +2125,6 @@ export async function readDeploymentCreateHttpPurposeInTx(tx: Tx, binding: Exter
             const { actionOperationId: _operation, requestId: _request, placements: _placements, ...reviewedInput } = body;
             return admit(computeActionInputApprovalDigestV1(deploymentActionIds.DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, reviewedInput)
                 === proof.reviewedChild?.inputDigest);
-        }
-        if (copyDataLink && admission.copyFrom) {
-            const parsed = DeploymentTargetLinkInputV1Schema.safeParse(proof.body);
-            if (!parsed.success || proof.path !== `${base}/targets` || parsed.data.environmentId !== environmentId
-                || parsed.data.serverId !== binding.serverIdentityId || parsed.data.role !== 'data'
-                || parsed.data.replacesLinkId !== undefined || !matches(parsed.data)) return null;
-            const source = await tx.deploymentTargetLink.findFirst({ where: { id: copyDataLink,
-                environmentId: admission.copyFrom.environmentId, role: 'data', deletedAt: null }, select: { id: true } });
-            return admit(source !== null);
         }
         if (proof.path === `${base}/bindings`) {
             const body = readBodyRecord(proof.body);

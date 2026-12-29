@@ -15,12 +15,13 @@ export async function installCopyDataProvider(input: Readonly<{
     serverId: string;
     serverHttpBaseUrl: string;
     machineId: string;
+    pluginId?: string;
     adoptionResultSchema?: PluginJsonSchema;
     happyHomeDir?: string;
     controller?: Parameters<typeof createAuthoredAdmittedPluginRuntimeFixture>[0]['controller'];
 }>) {
     const { credentials, serverId, serverHttpBaseUrl, machineId, happyHomeDir, controller } = input;
-    const pluginId = 'example.copy-data';
+    const pluginId = input.pluginId ?? 'example.copy-data';
     const account = { service: { pluginId, localId: 'service' }, accountId: 'fresh-account' };
     let bindings: QualifiedConnectedAccountPurposeBindingsV1 = { v: 1, bindings: [] };
     const connectedAccounts = createConnectedAccountPurposeBindingOwner({

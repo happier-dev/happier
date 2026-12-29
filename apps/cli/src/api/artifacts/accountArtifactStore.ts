@@ -712,7 +712,8 @@ function raceRetainedNoticeWaiter<T>(promise: Promise<T>, signal?: AbortSignal):
 
 /** Home validates and authorizes these by stored kind, and an encrypted write without one clears it. */
 const homeReadKinds: ReadonlySet<unknown> = new Set([APPROVAL_PROFILE_ARTIFACT_KIND_V1, REVIEW_ARTIFACT_KIND_V1,
-  SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1, REPORT_SNAPSHOT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, LAUNCH_PROFILE_ARTIFACT_KIND_V1]);
+  SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1, REPORT_SNAPSHOT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
+  DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, LAUNCH_PROFILE_ARTIFACT_KIND_V1]);
 
 /** The computer's own Account keys, and the Environment whose deployment records they may keep for somebody else. */
 type DeploymentReceiptCustody = Readonly<{ accountId: string; encryption: NonNullable<StoredCredentials['encryption']>; environmentId: string }>;

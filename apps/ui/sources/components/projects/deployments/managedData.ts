@@ -1,13 +1,14 @@
 import { DeploymentManagedDataAdoptionReceiptV1Schema } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
 import { readDeploymentTargetActionRolesV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargets';
-import { DeploymentTargetPreparationBaseV1Schema, DeploymentTargetLinkProviderContentV1Schema,
+import { DeploymentTargetPreparationBaseV1Schema,
   DeploymentTargetRoleInputProtocolSchemasV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { normalizePluginActionInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
+import { normalizeDeploymentTargetLinkOriginV1 } from '@happier-dev/protocol/deployments/targetLinkInput';
 import { isRecord } from '@happier-dev/protocol/common/records';
-import { readDeploymentTargetDisplayNameV1, readPluginActionCredentialPurposeV1 } from '@happier-dev/deployments';
+import { readDeploymentTargetDisplayNameV1, readManagedDataLinkProviderContentV1, readPluginActionCredentialPurposeV1 } from '@happier-dev/deployments';
 import { resolveEffectiveActionInputFields } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { disclosePlatformFields, readTeardownConsequence, type DeploymentPlatformTarget } from './platformTargetLink';
 
@@ -81,18 +82,9 @@ export function readManagedDataAdoptionReceipt(value: unknown) {
     projectName: projectName ?? null, environmentName: environmentName ?? null };
 }
 
-/** Only actual provider identities can be linked; ambiguous provision results remain recovery. */
-export function managedDataLinkContent(credentialPrincipal: unknown, value: unknown) {
-  if (!isRecord(value) || value.status === 'outcome_unknown' || value.status === 'unavailable' || value.status === 'adoption_required') return null;
-  const parsed = DeploymentTargetLinkProviderContentV1Schema.safeParse({ credentialPrincipal,
-    providerIdentity: value.providerIdentity, providerEnvironment: value.providerEnvironment,
-    // The provider's own name for the resource (a Railway service), where its id is opaque; the resource-name reader prefers it.
-    ...(typeof value.serviceName === 'string' && value.serviceName ? { preparedNative: { projectName: value.serviceName } } : {}),
-    ...(typeof value.engine === 'string' ? { data: { engine: value.engine,
-      ...(typeof value.engineVersion === 'number' || typeof value.engineVersion === 'string' ? { version: String(value.engineVersion) }
-        : typeof value.version === 'string' ? { version: value.version } : {}),
-      ...(value.providerConsole === undefined ? {} : { providerConsole: value.providerConsole }) } } : {}) });
-  return parsed.success ? parsed.data : null;
+export function managedDataLinkContent(principal: unknown, value: unknown) {
+  const provider = readManagedDataLinkProviderContentV1(principal, value);
+  return provider ? normalizeDeploymentTargetLinkOriginV1(provider) : null;
 }
 
 /** Provider save results retain named opaque refs even after one save failed. */

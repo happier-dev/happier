@@ -22715,6 +22715,8 @@ settingsSession: {
         providerReference: ({ provider }: { provider: string }) => `База данных ${provider}`,
         providerReferenceHint: ({ provider }: { provider: string }) => `Использовать базу данных из этого окружения ${provider}`,
         providerReferenceChoose: "Выберите сервис базы данных",
+        connectToCopy: "Подключить к копии",
+        copyDatabaseUnconnected: ({ name }: { name: string }) => `База ${name} создана и ещё не подключена`,
         providerReferenceMismatch: ({ provider }: { provider: string }) => `Выберите базу данных из того же проекта и окружения ${provider}, что и приложение.`,
         title: "Добавить управляемую базу данных",
         empty: "Провайдер управляемых баз не установлен",

@@ -22396,6 +22396,8 @@ settingsSession: {
         providerReference: ({ provider }: { provider: string }) => `${provider} 数据库`,
         providerReferenceHint: ({ provider }: { provider: string }) => `使用此 ${provider} 环境中的数据库`,
         providerReferenceChoose: "选择数据库服务",
+        connectToCopy: "连接到副本",
+        copyDatabaseUnconnected: ({ name }: { name: string }) => `已创建 ${name}，尚未连接`,
         providerReferenceMismatch: ({ provider }: { provider: string }) => `请选择与应用处于同一 ${provider} 项目和环境中的数据库。`,
         title: "添加托管数据库",
         empty: "尚未安装托管数据库提供商",

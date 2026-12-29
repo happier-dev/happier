@@ -2,7 +2,10 @@ import axios from '@/api/client/credentialAxios';
 import { $ZodError } from 'zod/v4/core';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildDeploymentTargetLinkInputV1, normalizeDeploymentTargetLinkOriginV1, selectUnlinkedRuntimePredecessorV1 } from '@happier-dev/protocol/deployments/targetLinkInput';
-import { createDeploymentLinkContentArtifactIdV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
+import { readHostAdmittedReviewedChildHttpProofV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
+import { readDeploymentReviewedChildV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
+import { DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { createDeploymentLinkContentArtifactIdV1, createDeploymentPreparationContentArtifactIdV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { DeploymentTargetLinksListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentTargetLinkInputV1, DeploymentTargetLinkAlreadyLinkedResultV1, DeploymentTargetLinkIntentInputV1, DeploymentTargetLinkProviderIntentInputV1, DeploymentEnvironmentGetResultV1Schema, ActionExecutorContext } from '@happier-dev/protocol';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
@@ -102,7 +105,7 @@ export async function prepareTargetLinkForHost(request: Readonly<{ input: LinkIn
         readMetadata(request: Readonly<{ environmentId: string; context: ActionExecutorContext }>):
             Promise<Extract<ReturnType<typeof DeploymentEnvironmentGetResultV1Schema.parse>, { ok: true }>>;
         assertCurrent(context: ActionExecutorContext): Promise<void>;
-        artifactAuthorization(context: ActionExecutorContext): ArtifactRequestAuthorizationHeaders;
+        artifactAuthorization(context: ActionExecutorContext, effectActionId?: string): ArtifactRequestAuthorizationHeaders;
     }>,
 ): Promise<DeploymentTargetLinkInputV1 | DeploymentTargetLinkAlreadyLinkedResultV1> {
     const { context } = request;
@@ -176,16 +179,25 @@ export async function prepareTargetLinkForHost(request: Readonly<{ input: LinkIn
         step = 'content_publish';
         const binding = context.externalActionExecutionAuthorization?.binding;
         const admission = binding?.deploymentLinkAdmission;
-        if (binding?.actionId === 'deployments.targets.link' && !admission) {
+        if (binding?.actionId === DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 && !admission) {
             throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_content_unavailable', error: 'deployment_content_unavailable' });
         }
+        const copyAdmission = binding?.deploymentPreparationAdmission;
+        const sourceDataLinkId = binding && copyAdmission?.operation === 'create' && copyAdmission.copyFrom
+            ? readDeploymentReviewedChildV1(binding, readHostAdmittedReviewedChildHttpProofV1(context), DEPLOYMENT_TARGET_LINK_ACTION_ID_V1)?.roleOperand
+            : undefined;
+        const artifactId = binding && sourceDataLinkId
+            ? createDeploymentPreparationContentArtifactIdV1(binding, { templateDataTargetLinkId: sourceDataLinkId })
+            : binding?.actionId === DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 && admission
+                ? createDeploymentLinkContentArtifactIdV1({ ...binding, deploymentLinkAdmission: admission })
+                : undefined;
         const created = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => createDeploymentArtifactForHost({
             artifacts: host.artifacts, owner: current.environment.owner, projectSourceId: current.environment.projectSourceId, environmentId: input.environmentId, ...(secretMark ? { secretMark } : {}), assertCurrent: () => host.assertCurrent(context), publication: 'create',
-            content: { ...(binding?.actionId === 'deployments.targets.link' && admission
-                    ? { artifactId: createDeploymentLinkContentArtifactIdV1({ ...binding, deploymentLinkAdmission: admission }) } : {}),
-        header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title },
+            content: { ...(artifactId ? { artifactId } : {}),
+                header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title },
                 body: JSON.stringify(content), signal: context.signal,
-                beforeWrite: () => host.assertCurrent(context), authorizationHeaders: host.artifactAuthorization(context) },
+                beforeWrite: () => host.assertCurrent(context),
+                authorizationHeaders: host.artifactAuthorization(context, sourceDataLinkId ? DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 : undefined) },
         }));
         await carryShares(created.artifactId);
         step = 'prepared_input';

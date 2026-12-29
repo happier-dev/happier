@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1, DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { SESSION_ROLE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -23,6 +23,33 @@ it('carries the API token refusal from the Home to the terminal', () => {
     errorCode: 'present_user_required',
     errorMessage: refusal.error,
   });
+});
+
+it('renders a reviewed Duplicate’s exact database recovery and provider page', () => {
+  const contribution = { pluginId: 'example.copy-data', localId: 'postgres' };
+  const errorCode = 'action_forbidden';
+  const details = {
+    kind: 'partial', phase: 'target', errorCode, environmentId: 'copy', revision: 1, savedSecrets: [],
+    remedy: 'Billing sandbox was created and is not connected. Run the provided Link action to connect it to the copy.',
+    continuation: { actionId: DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, input: {
+      serverId: 'home', environmentId: 'copy', expectedRevision: 1, requestKey: 'link-billing', title: 'Billing sandbox',
+      targetId: 'postgres', targetKind: 'database', role: 'data', machines: [],
+      source: { kind: 'plugin', contribution },
+      provider: { credentialPrincipal: { kind: 'account', accountId: 'alice',
+        purpose: { consumer: contribution, purpose: 'manage' },
+        target: { kind: 'account', account: { service: { pluginId: 'example.copy-data', localId: 'account' }, accountId: 'personal' } } },
+        providerIdentity: { providerAccountId: 'account', providerResourceId: 'database-id', providerEnvironment: 'primary' },
+        providerEnvironment: { kind: 'native', selection: { branchId: 'primary' } },
+        data: { engine: 'postgres', providerConsole: { label: 'Open provider', url: 'https://provider.test/billing' } } },
+    } },
+  };
+  const failure = normalizeActionExecuteResult({ ok: false, errorCode, error: errorCode, details });
+  expect(failure).toMatchObject({ ok: false, details });
+  if (failure.ok) throw new Error('Expected partial failure');
+  const rendered = formatCliActionFailureText(undefined, failure);
+  expect(rendered).toContain('Billing sandbox was created and is not connected.');
+  expect(rendered).toContain(DEPLOYMENT_TARGET_LINK_ACTION_ID_V1);
+  expect(rendered).toContain('https://provider.test/billing');
 });
 
 it('says in words that the person turned an Action off', () => {

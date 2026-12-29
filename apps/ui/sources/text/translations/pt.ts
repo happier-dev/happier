@@ -22867,6 +22867,8 @@ settingsSession: {
         providerReference: ({ provider }: { provider: string }) => `Base de dados ${provider}`,
         providerReferenceHint: ({ provider }: { provider: string }) => `Usar uma base de dados deste ambiente ${provider}`,
         providerReferenceChoose: "Escolha um serviço de base de dados",
+        connectToCopy: "Ligar à cópia",
+        copyDatabaseUnconnected: ({ name }: { name: string }) => `${name} foi criada e ainda não está ligada`,
         providerReferenceMismatch: ({ provider }: { provider: string }) => `Escolha uma base de dados no mesmo projeto e ambiente ${provider} da aplicação.`,
         title: "Adicionar uma base de dados gerida",
         empty: "Nenhum provedor de banco gerenciado instalado",

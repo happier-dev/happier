@@ -1065,10 +1065,16 @@ The original database and its storage stay in place.
 
 In 0.3 development builds, if you choose to create an empty Railway database
 in a copy, Railway can accept creation before the service is available. Once the
-copy is saved, select **Choose a database service**. The picker shows the
+copy is saved, select **Connect it to the copy**. The picker shows the
 workflow ID and the Railway project and environment from the creation request.
 Select **Refresh services** if the database is still starting. Choose the
 service, then select **Link this database** to attach it to the copy.
+
+If a provider creates a database and the copy stops before connecting it,
+select **Connect it to the copy** to finish the connection. When the provider
+supplies a dashboard link, you can open it to inspect or remove the database.
+You can also find a database later under **Add a database** and **Link an
+existing one**, using the same provider account.
 
 ### Restore PostgreSQL when duplicating an Environment
 

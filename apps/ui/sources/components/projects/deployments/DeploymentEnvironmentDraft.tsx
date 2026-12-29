@@ -778,10 +778,14 @@ export const DeploymentEnvironmentDraft = React.memo(
     const refusedDomainKey = catalogTemplate?.variables.find(variable => variable.key === refusedVariableKey)?.valueFrom?.domainKey;
     const partial = refusal?.kind === 'refused' ? refusal.progress : undefined;
     const partialEnvironment = partial?.environmentId !== undefined;
+    const linkRecovery = partial?.continuation?.actionId === DEPLOYMENT_TARGET_LINK_ACTION_ID_V1
+      ? partial.continuation.input : undefined;
+    const dataLinkRecovery = linkRecovery?.role === 'data' ? linkRecovery : undefined;
+    const dataAdoption = partial?.dataAdoption;
     // A refused Discard is about an Environment that is known to exist, whatever its answer: never an unconfirmed Create.
     const refusedDiscard = refusal?.kind === 'refused' ? refusal.discard ?? null : null;
     const createOutcomeUnknown = refusal?.kind === 'refused' && !refusal.enrollment && refusedDiscard === null && partial?.phase !== 'repository'
-      && isActionOutcomeUnknownErrorCodeV1(refusal.code);
+      && !dataLinkRecovery && !dataAdoption && isActionOutcomeUnknownErrorCodeV1(refusal.code);
     // A retained dialog that steps aside for another destination comes back on Back or on its entry with the person's
     // writing (docs/app-shell-panes.md), never with an unconfirmed Create: that attempt and its spent invocation go,
     // so the next open reviews and creates again (PAGE-ACCEPT-176 R20-D8).
@@ -793,8 +797,6 @@ export const DeploymentEnvironmentDraft = React.memo(
     }, [presentationSuspended, createOutcomeUnknown]);
     const recoveryEnvironmentId = partial?.environmentId;
     const recoveryProjectSourceId = partial?.projectSourceId ?? sourceId;
-    const linkRecovery = partial?.continuation?.actionId === DEPLOYMENT_TARGET_LINK_ACTION_ID_V1
-      ? partial.continuation.input : undefined;
     const createdResourceName = readCreatedPlatformResourceName(linkRecovery?.provider);
     const recoveryReceipt = partial?.deployment;
     const recoveryDeploymentId = recoveryReceipt && 'deploymentId' in recoveryReceipt ? recoveryReceipt.deploymentId : undefined;
@@ -1049,7 +1051,6 @@ export const DeploymentEnvironmentDraft = React.memo(
     };
     const recoveryRevision = partial?.revision;
     const recoveryLifetime = props.lifetime;
-    const dataAdoption = partial?.dataAdoption;
     const openDataAdoption = dataAdoption && recoveryEnvironmentId && recoveryRevision !== undefined && recoveryLifetime && actions
       ? async () => {
         const { showManagedDataSheet } = await import('./DeploymentDatabasePage');
@@ -1059,7 +1060,7 @@ export const DeploymentEnvironmentDraft = React.memo(
           onLinked: () => openSavedEnvironment(recoveryEnvironmentId, recoveryProjectSourceId),
         });
       } : null;
-    const openPlatformRecovery = linkRecovery && recoveryEnvironmentId && recoveryProjectSourceId
+    const openPlatformRecovery = linkRecovery && !dataLinkRecovery && recoveryEnvironmentId && recoveryProjectSourceId
       && recoveryRevision !== undefined && recoveryLifetime && actions ? () => {
         showDeploymentPlatformTargetSheet({
           name: name.trim(), initialRecovery: linkRecovery,
@@ -1116,7 +1117,20 @@ export const DeploymentEnvironmentDraft = React.memo(
         return;
       }
       if (!retryLink && !registrySignIn && partialEnvironment && partial) {
-        if (openDataAdoption) await openDataAdoption();
+        if (dataLinkRecovery && actions && recoveryLifetime && recoveryEnvironmentId) {
+          if (saving) return;
+          setSaving(true);
+          try {
+            const outcome = await runDeploymentAction(() => actions.link(dataLinkRecovery, { confirmed: true }));
+            if (!recoveryLifetime.isCurrent()) return;
+            if (outcome.kind === 'started') openSavedEnvironment(recoveryEnvironmentId, recoveryProjectSourceId);
+            else if (outcome.kind === 'approval') onApprovalRequested(outcome.artifactId);
+            else if (outcome.kind === 'refused') setRefusal({ ...outcome, progress: partial,
+              failure: outcome.failure ?? { ok: false, errorCode: outcome.code, error: outcome.code } });
+          } finally {
+            if (recoveryLifetime.isCurrent()) setSaving(false);
+          }
+        } else if (openDataAdoption) await openDataAdoption();
         else if (openPlatformRecovery) openPlatformRecovery();
         else if (recoveryEnvironmentId) openSavedEnvironment(recoveryEnvironmentId, recoveryProjectSourceId, deploymentPartialRecoveryTab(partial));
         return;
@@ -1645,7 +1659,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       setTargetKey(next);
     };
 
-    const saveTitle = openDataAdoption ? t('projects.deployments.managedData.providerReferenceChoose')
+    const saveTitle = dataLinkRecovery || openDataAdoption ? t('projects.deployments.managedData.connectToCopy')
         : openPlatformRecovery ? t('projects.deployments.platformLink.finishLinking')
         : createOutcomeUnknown || recoveryEnvironmentId
         ? recoveryProjectSourceId && recoveryEnvironmentId ? t('projects.deployments.openEnvironment') : t('projects.deployments.createOutcomeCheck')

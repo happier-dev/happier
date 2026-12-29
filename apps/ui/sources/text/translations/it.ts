@@ -22772,6 +22772,8 @@ settingsSession: {
         providerReference: ({ provider }: { provider: string }) => `Database ${provider}`,
         providerReferenceHint: ({ provider }: { provider: string }) => `Usa un database in questo ambiente ${provider}`,
         providerReferenceChoose: "Scegli un servizio di database",
+        connectToCopy: "Collegala alla copia",
+        copyDatabaseUnconnected: ({ name }: { name: string }) => `${name} è stata creata e non è ancora collegata`,
         providerReferenceMismatch: ({ provider }: { provider: string }) => `Scegli un database nello stesso progetto e ambiente ${provider} dell’app.`,
         title: "Aggiungi un database gestito",
         empty: "Nessun provider di database gestiti installato",

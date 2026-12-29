@@ -6,6 +6,8 @@ import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/action
 import { projectSessionHandoffFailureDetails } from '@happier-dev/protocol/actions/specs/session/lifecycle';
 import { LocalServiceEstablishmentFailureV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { SessionGoalControlFailureV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+import { DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { readDeploymentTemplateInstantiationPartialV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { mapUnknownErrorToControlError } from '@/cli/control/controlErrorMapping';
 import { logger } from '@/ui/logger';
 
@@ -131,7 +133,20 @@ export function formatCliActionFailureText(
     projected.effectAttempted === false ? 'No effect attempted' : null,
     projected.effectAttempted === true ? 'Effect attempted' : null,
   ].filter(part => part !== null).join('; ');
-  return [summary, diagnostics, recovery].filter(Boolean).join('\n');
+  const deployment = readDeploymentTemplateInstantiationPartialV1({
+    ok: false, errorCode: projected.code, error: heading, details: projected.details,
+  });
+  const database = deployment?.continuation?.actionId === DEPLOYMENT_TARGET_LINK_ACTION_ID_V1
+    && deployment.continuation.input.role === 'data' ? deployment.continuation : undefined;
+  const providerPage = database?.input.provider.data?.providerConsole;
+  const databaseRecovery = database
+    ? [deployment?.remedy ? terminalField(deployment.remedy) : null,
+      `Run happier actions invoke ${database.actionId} with the continuation input from the JSON result.`,
+      providerPage ? terminalField(providerPage.url) : null]
+    : deployment?.dataAdoption
+      ? [`${terminalField(deployment.dataAdoption.receipt.projectName ?? 'The database project')} was created. Open the copy in the Happier app and choose the database to connect.`]
+      : [];
+  return [summary, diagnostics, recovery, ...databaseRecovery].filter(Boolean).join('\n');
 }
 
 /** Every thrown Action failure consumes the Protocol owner's typed carrier. */

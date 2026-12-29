@@ -22685,6 +22685,8 @@ settingsSession: {
         providerReference: ({ provider }: { provider: string }) => `${provider} データベース`,
         providerReferenceHint: ({ provider }: { provider: string }) => `この ${provider} 環境内のデータベースを使用`,
         providerReferenceChoose: "データベースサービスを選択",
+        connectToCopy: "コピーに接続する",
+        copyDatabaseUnconnected: ({ name }: { name: string }) => `${name} は作成されましたが、まだ接続されていません`,
         providerReferenceMismatch: ({ provider }: { provider: string }) => `アプリと同じ ${provider} プロジェクトと環境にあるデータベースを選択してください。`,
         title: "マネージドデータベースを追加",
         empty: "マネージドデータベースのプロバイダーがインストールされていません",

@@ -22649,6 +22649,8 @@ settingsSession: {
         providerReference: ({ provider }: { provider: string }) => `Base de données ${provider}`,
         providerReferenceHint: ({ provider }: { provider: string }) => `Utiliser une base de données de cet environnement ${provider}`,
         providerReferenceChoose: "Sélectionner un service de base de données",
+        connectToCopy: "Connecter à la copie",
+        copyDatabaseUnconnected: ({ name }: { name: string }) => `${name} a été créée et reste à connecter`,
         providerReferenceMismatch: ({ provider }: { provider: string }) => `Sélectionnez une base de données dans le même projet et le même environnement ${provider} que l’application.`,
         title: "Ajouter une base de données gérée",
         empty: "Aucun fournisseur de base gérée installé",

@@ -25199,6 +25199,8 @@ const enProjects = {
         providerReference: ({ provider }: { provider: string }) => `${provider} database`,
         providerReferenceHint: ({ provider }: { provider: string }) => `Use a database in this ${provider} environment`,
         providerReferenceChoose: "Choose a database service",
+        connectToCopy: "Connect it to the copy",
+        copyDatabaseUnconnected: ({ name }: { name: string }) => `${name} was created and is not connected`,
         providerReferenceMismatch: ({ provider }: { provider: string }) => `Choose a database in the same ${provider} project and environment as the app.`,
         title: "Add a managed database",
         empty: "No managed database provider is installed",

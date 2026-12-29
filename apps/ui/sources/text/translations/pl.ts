@@ -22585,6 +22585,8 @@ settingsSession: {
         providerReference: ({ provider }: { provider: string }) => `Baza danych ${provider}`,
         providerReferenceHint: ({ provider }: { provider: string }) => `Użyj bazy danych z tego środowiska ${provider}`,
         providerReferenceChoose: "Wybierz usługę bazy danych",
+        connectToCopy: "Połącz z kopią",
+        copyDatabaseUnconnected: ({ name }: { name: string }) => `Utworzono bazę ${name}. Nie jest jeszcze połączona`,
         providerReferenceMismatch: ({ provider }: { provider: string }) => `Wybierz bazę danych z tego samego projektu i środowiska ${provider} co aplikacja.`,
         title: "Dodaj zarządzaną bazę danych",
         empty: "Nie zainstalowano dostawcy zarządzanej bazy",

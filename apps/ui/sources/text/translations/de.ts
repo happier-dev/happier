@@ -22890,6 +22890,8 @@ settingsSession: {
         providerReference: ({ provider }: { provider: string }) => `${provider}-Datenbank`,
         providerReferenceHint: ({ provider }: { provider: string }) => `Eine Datenbank in dieser ${provider}-Umgebung verwenden`,
         providerReferenceChoose: "Datenbankdienst auswählen",
+        connectToCopy: "Mit der Kopie verbinden",
+        copyDatabaseUnconnected: ({ name }: { name: string }) => `${name} wurde erstellt und ist noch nicht verbunden`,
         providerReferenceMismatch: ({ provider }: { provider: string }) => `Wähle eine Datenbank im gleichen ${provider}-Projekt und in der gleichen Umgebung wie die App.`,
         title: "Verwaltete Datenbank hinzufügen",
         empty: "Kein Datenbankanbieter ist installiert",
