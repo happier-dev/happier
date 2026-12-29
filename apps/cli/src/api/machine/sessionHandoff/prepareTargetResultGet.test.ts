@@ -17,10 +17,15 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 
 describe('prepareTargetResultGet typed native-import failures', () => {
   it.each([
-    ['providerBundleTransferPublication', { ok: false, errorCode: 'handoff_transfer_started_before_update',
-      error: 'This transfer was started before the update. Start it again from the original Session.' }],
-    ['agentBundleTransferPublication', { status: { status: 'awaiting_user_resume' } }],
-  ] as const)('projects the post-restart outcome of a stored %s', async (publicationKey, expected) => {
+    { publicationKey: 'providerBundleTransferPublication', storedStatus: 'in_progress',
+      expected: { ok: false, errorCode: 'handoff_transfer_started_before_update' } },
+    { publicationKey: 'providerBundleTransferPublication', storedStatus: 'awaiting_recovery',
+      expected: { ok: false, errorCode: 'handoff_transfer_started_before_update' } },
+    { publicationKey: 'agentBundleTransferPublication', storedStatus: 'in_progress',
+      expected: { status: { status: 'awaiting_user_resume' } } },
+    { publicationKey: 'agentBundleTransferPublication', storedStatus: 'awaiting_recovery',
+      expected: { ok: false, errorCode: 'awaiting_recovery' } },
+  ] as const)('projects a stored $publicationKey ($storedStatus) after restart', async ({ publicationKey, storedStatus, expected }) => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'handoff-result-upgrade-'));
     const prepareJobStore = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
     try {
@@ -31,10 +36,19 @@ describe('prepareTargetResultGet typed native-import failures', () => {
       // Released cli-v0.2.28 V1 prepare journal, with the current publication key as the control.
       await writeFile(jobPath, JSON.stringify({
         schemaVersion: 1, handoffId, jobId, createdAtMs: 1, updatedAtMs: 1,
-        status: { handoffId, jobId, status: 'in_progress', phase: 'staging_target', recoveryActions: [] },
+        ...(storedStatus === 'awaiting_recovery' ? { failedAtMs: 1, lastErrorMessage: 'Transfer interrupted' } : {}),
+        status: {
+          handoffId, jobId, status: storedStatus, phase: 'staging_target', recoveryActions: [],
+          transportStrategy: 'server_routed_stream',
+          progress: {
+            updatedAtMs: 1, checkpoint: 'import_session',
+            planned: { totalBytes: 4 }, transferred: { bytes: 0 }, applied: {}, remaining: {},
+            current: { phaseDetail: 'transferring_session' }, resumable: false,
+          },
+        },
         prepareTargetRequest: {
           handoffId, sourceMachineId: 'source', targetMachineId: 'target',
-          negotiatedTransportStrategy: 'direct_peer', sourceSessionStorageMode: 'persisted',
+          negotiatedTransportStrategy: 'server_routed_stream', sourceSessionStorageMode: 'persisted',
           targetPath: '/target', endpointCandidates: [],
           handoffMetadataV2: { [publicationKey]: {
             transferId: `session-handoff:${handoffId}:provider-bundle-file`, sizeBytes: 4, manifestHash: `sha256:${'1'.repeat(64)}`,
@@ -46,6 +60,9 @@ describe('prepareTargetResultGet typed native-import failures', () => {
         isTerminalHandoffStatus, invalidRequest: () => ({ ok: false, errorCode: 'invalid_request' }) });
       const result = await handler({ handoffId, observe: {} }, { signal: new AbortController().signal });
       expect(result).toMatchObject(expected);
+      if (publicationKey === 'providerBundleTransferPublication') {
+        expect(result).toMatchObject({ error: expect.stringContaining('Start it again from the original Session') });
+      }
       expect(SessionHandoffPrepareTargetResultGetResponseSchema.safeParse(result).success).toBe(true);
     } finally { await rm(activeServerDir, { recursive: true, force: true }); }
   });

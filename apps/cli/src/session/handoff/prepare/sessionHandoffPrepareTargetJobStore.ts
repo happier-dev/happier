@@ -707,7 +707,8 @@ function parseStoredPrepareTargetJob(value: unknown): SessionHandoffPrepareTarge
   const job = parsed.data;
   if (job.schemaVersion !== SESSION_HANDOFF_PREPARE_TARGET_JOB_SCHEMA_VERSION_V1
     || !job.jobId.startsWith('prepare_') || job.prepareTargetResult || job.cancelRequestedAtMs !== undefined
-    || (job.status.status !== 'pending' && job.status.status !== 'in_progress' && job.status.status !== 'awaiting_user_resume')) {
+    || (job.status.status !== 'pending' && job.status.status !== 'in_progress'
+      && job.status.status !== 'awaiting_user_resume' && job.status.status !== 'awaiting_recovery')) {
     return job;
   }
 
