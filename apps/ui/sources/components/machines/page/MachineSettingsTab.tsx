@@ -80,7 +80,7 @@ function MachineThisMachineActions(props: Readonly<{ target: ReturnType<typeof u
   const removal = useMachineRemoval({ machine: props.machine, serverId: props.target.serverId });
   return (
     <ItemGroup title={t('machineDetailPage.thisMachineTitle')}>
-      {rename ? <Item testID="machine-settings-rename" title={rename.title} showChevron onPress={rename.onSelect} /> : null}
+      {rename ? <Item testID="machine-settings-rename" title={rename.title} showChevron onPress={() => { void rename.onSelect(); }} /> : null}
       {replacement.map((action) => (
         <Item key={action.id} testID={action.testID ?? `machine-settings-${action.id}`} title={action.title}
           {...(action.id === 'replace' ? { subtitle: t('machineDetailPage.settingsTab.replaceDescription') } : {})}

@@ -86,7 +86,8 @@ type DetailNavigationInput = Readonly<{
         activeIds?: readonly string[]; select: (id: string) => void; close: () => void }>;
     mainControls?: React.RefObject<PaneMainColumnState | null>;
     registerSide?: boolean;
-    columnState?: (column: 'main' | 'side') => Pick<ShellColumnActionOwner, 'visible' | 'activeTab' | 'setVisible'>;
+    /** Facts the page knows better than its catalog; what it leaves out keeps the catalog's answer. */
+    columnState?: (column: 'main' | 'side') => Partial<Pick<ShellColumnActionOwner, 'visible' | 'activeTab' | 'setVisible'>>;
     phoneChrome?: (execute: Execute) => DetailPhoneChrome | null;
     chromeRevision?: unknown;
     sessionId?: string;
