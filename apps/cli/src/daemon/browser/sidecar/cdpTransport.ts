@@ -7,6 +7,7 @@ import type {
     BrowserSidecarCdpCommandScope,
     BrowserSidecarCdpControlTransport,
     BrowserSidecarCdpEventSubscriber,
+    BrowserSidecarCdpOpenedPage,
     BrowserSidecarCdpPageHandle,
 } from './controlAdapter';
 /** Parent ends of Chromium's inherited descriptors: child reads fd 3 and writes fd 4. */
@@ -257,7 +258,7 @@ export function createBrowserSidecarCdpTransport(input: Readonly<{
         return { targetId, sessionId };
     }
 
-    async function openPage(pageInput: BrowserSidecarCdpCommandScope & Readonly<{ url: string; focus: boolean }>): Promise<BrowserSidecarCdpPageHandle> {
+    async function openPage(pageInput: BrowserSidecarCdpCommandScope & Readonly<{ url: string; focus: boolean }>): Promise<BrowserSidecarCdpOpenedPage> {
         const scope = { signal: pageInput.signal, deadlineMs: pageInput.deadlineMs };
         if (scope.signal?.aborted) throw new BrowserSidecarCdpRequestAbortedError('not_dispatched');
         // Drain an issued creation response on cancellation. Its target ID is needed to close the page.
@@ -273,9 +274,9 @@ export function createBrowserSidecarCdpTransport(input: Readonly<{
 
         try {
             const { sessionId } = await attachPage(targetId, scope);
-            if (prepared) {
-                await sendCommand({ ...scope, sessionId, method: 'Page.navigate', params: { url: pageInput.url } });
-            }
+            const navigation = prepared ? recordValue(await sendCommand({
+                ...scope, sessionId, method: 'Page.navigate', params: { url: pageInput.url },
+            })) : undefined;
 
             if (pageInput.focus) {
                 await sendCommand({
@@ -285,7 +286,9 @@ export function createBrowserSidecarCdpTransport(input: Readonly<{
                 });
             }
             if (scope.signal?.aborted) throw new BrowserSidecarCdpRequestAbortedError('unknown');
-            return { targetId, sessionId };
+            // With prepared requests, Page.navigate can finish before the view starts observing CDP events.
+            const initialNavigationAborted = navigation?.isDownload === true || navigation?.errorText === 'net::ERR_ABORTED';
+            return { targetId, sessionId, ...(initialNavigationAborted ? { initialNavigationAborted: true } : {}) };
         } catch (error) {
             try {
                 await sendCommand({ method: 'Target.closeTarget', params: { targetId } });

@@ -99,7 +99,7 @@ describe('browser sidecar product source owner', () => {
                         openPage: async () => ({ targetId: 'target', sessionId: 'cdp' }),
                         dispatchPageCommand: async command => {
                             if (command.method === 'Page.getFrameTree') {
-                                return { frameTree: { frame: { id: 'main', url: 'https://example.test' } } };
+                                return { frameTree: { frame: { id: 'main', loaderId: 'initial-document', url: 'https://example.test' } } };
                             }
                             if (command.method === 'Runtime.evaluate' && command.params?.expression === 'document.readyState') {
                                 return { result: { value: 'complete' } };

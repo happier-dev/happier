@@ -23,7 +23,7 @@ function harness(attach?: () => Promise<unknown>, controls?: Map<string, Surface
             return command.method === 'Target.closeTarget' ? { success: true } : {};
         }),
         dispatchPageCommand: vi.fn(async command => {
-            if (command.method === 'Page.getFrameTree') return { frameTree: { frame: { id: command.targetId, url: 'https://example.test/popup' } } };
+            if (command.method === 'Page.getFrameTree') return { frameTree: { frame: { id: command.targetId, loaderId: 'document-loader', url: 'https://example.test/popup' } } };
             if (command.method === 'Runtime.evaluate') return { result: { value: 'complete' } };
             if (command.method === 'Page.getNavigationHistory') return { currentIndex: 0, entries: [{ id: 1, title: 'Popup' }] };
             return {};
@@ -63,7 +63,7 @@ describe('browser sidecar popup adoption', () => {
         vi.mocked(h.transport.dispatchPageCommand).mockImplementation(async command => {
             methods.push(command.method);
             if (command.method === 'Page.getFrameTree') return { frameTree: { frame: {
-                id: 'popup-target', url: 'https://example.test/popup',
+                id: 'popup-target', loaderId: 'popup-loader', url: 'https://example.test/popup',
             } } };
             if (command.method === 'Runtime.evaluate') return readiness;
             if (command.method === 'Page.getNavigationHistory') return history;

@@ -30,12 +30,16 @@ export type BrowserSidecarCdpPageHandle = Readonly<{
     sessionId?: string;
 }>;
 
+export type BrowserSidecarCdpOpenedPage = BrowserSidecarCdpPageHandle & Readonly<{
+    initialNavigationAborted?: true;
+}>;
+
 export type BrowserSidecarCdpCommandScope = BrowserCommandScope;
 export type BrowserCdpInputPoint = Readonly<{ x: number; y: number }>;
 
 export type BrowserSidecarCdpControlTransport = Readonly<{
     attachPage?(targetId: string, scope?: BrowserSidecarCdpCommandScope): Promise<BrowserSidecarCdpPageHandle>;
-    openPage(input: BrowserSidecarCdpCommandScope & Readonly<{ url: string; focus: boolean }>): Promise<BrowserSidecarCdpPageHandle>;
+    openPage(input: BrowserSidecarCdpCommandScope & Readonly<{ url: string; focus: boolean }>): Promise<BrowserSidecarCdpOpenedPage>;
     dispatchPageCommand(input: BrowserSidecarCdpCommandScope & BrowserSidecarCdpPageHandle & Readonly<{
         method: string;
         params?: Record<string, unknown>;
@@ -408,15 +412,18 @@ export function createBrowserSidecarCdpControlAdapter(
         const bootstrap = navigationType === 'bootstrap';
         if (!observesPage(view) || frame.parentId) return;
         // A live main-frame commit outranks the earlier bootstrap query's eventual reply.
-        if (bootstrap && view.frameId !== undefined) return;
-        const url = BrowserHttpUrlV1Schema.safeParse(readSidecarFrameAddress(frame));
+        if (bootstrap && view.loaderId !== undefined) return;
+        const address = readSidecarFrameAddress(frame);
+        const url = BrowserHttpUrlV1Schema.safeParse(address);
         const failedNavigation = view.captureScoped && readSidecarFrameUnreachableUrl(frame) !== undefined;
-        // A newly created target may still be showing about:blank before the requested page commits.
         if (view.captureScoped && !url.success && !failedNavigation) return;
+        // Track the main frame for frameStoppedLoading even if the request never commits.
+        // The temporary blank loader cannot prove that the requested page is ready.
+        view.frameId = typeof frame.id === 'string' ? frame.id : view.frameId;
+        if ((address === '' || address === 'about:blank') && view.loaderId === undefined && !view.openerViewId && view.state.currentUrl) return;
         const loaderId = typeof frame.loaderId === 'string' ? frame.loaderId : undefined;
         const changedDocument = !bootstrap && loaderId !== undefined && loaderId !== view.loaderId;
         view.loaderId = loaderId ?? view.loaderId;
-        view.frameId = typeof frame.id === 'string' ? frame.id : view.frameId;
         view.state = { ...view.state, navigationGeneration: view.state.navigationGeneration + (changedDocument ? 1 : 0),
             ...(url.success ? { currentUrl: url.data } : {}),
             loadingState: failedNavigation ? 'failed'
@@ -426,7 +433,7 @@ export function createBrowserSidecarCdpControlAdapter(
         if (navigationType === 'BackForwardCacheRestore' && boundViews.get(browserViewKey(view)) === view) void refreshHistory(view);
     }
     async function refreshReadiness(view: BoundView, scope: BrowserSidecarCdpCommandScope = {}): Promise<void> {
-        if (!view.frameId || view.state.loadingState !== 'loading') return;
+        if (view.loaderId === undefined || view.state.loadingState !== 'loading') return;
         const generation = view.state.navigationGeneration;
         const readiness = recordValue(await input.transport.dispatchPageCommand({ ...scope, targetId: view.targetId,
             ...(view.sessionId ? { sessionId: view.sessionId } : {}), method: 'Runtime.evaluate',
@@ -548,9 +555,9 @@ export function createBrowserSidecarCdpControlAdapter(
                 // History API changes can occur before the document finishes loading.
                 void refreshReadiness(view).catch(() => { /* Keep the last engine state if CDP is unavailable. */ });
             }
-        } else if (notification.method === 'Page.loadEventFired'
+        } else if ((notification.method === 'Page.loadEventFired' && view.loaderId !== undefined)
             || ((notification.method === 'Page.frameStartedLoading' || notification.method === 'Page.frameStoppedLoading') && params.frameId === view.frameId)) {
-            if (view.captureScoped && (!view.frameId || view.state.loadingState === 'failed')) return;
+            if (!view.frameId || (view.captureScoped && view.state.loadingState === 'failed')) return;
             view.state = { ...view.state, loadingState: notification.method === 'Page.frameStartedLoading' ? 'loading' : 'ready' }; publishState(view);
             if (bound && notification.method !== 'Page.frameStartedLoading') void refreshHistory(view);
         } else if (notification.method === 'Target.targetInfoChanged') {
@@ -809,7 +816,8 @@ export function createBrowserSidecarCdpControlAdapter(
                 target: command.target,
                 platform: command.platform,
                 state: { navigationGeneration: 0, ...(currentUrl.success ? { currentUrl: currentUrl.data } : {}),
-                    loadingState: 'loading', canGoBack: false, canGoForward: false },
+                    loadingState: page.initialNavigationAborted && !lifetime ? 'ready' : 'loading',
+                    canGoBack: false, canGoForward: false },
                 targetId: page.targetId,
                 ...(page.sessionId ? { sessionId: page.sessionId } : {}),
                 ...(lifetime ? { captureScoped: true } : {}),

@@ -135,7 +135,7 @@ async function setup(pageOpenFailure?: Error, publishControlBeforeInstall = fals
                 },
                 dispatchPageCommand: async (request: { targetId: string; method: string; params?: Record<string, unknown> }) => {
                     if (request.method === 'Page.getFrameTree') {
-                        return { frameTree: { frame: { id: 'main', url: targets.get(request.targetId) } } };
+                        return { frameTree: { frame: { id: 'main', loaderId: `document-${request.targetId}`, url: targets.get(request.targetId) } } };
                     }
                     if (request.method === 'Runtime.evaluate' && request.params?.expression === 'document.readyState') {
                         return { result: { value: 'complete' } };

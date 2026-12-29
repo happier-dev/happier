@@ -130,7 +130,7 @@ function createWebsiteViewFixture(interrupt?: (method: string, pageNumber: numbe
                 return { success: nativePages.delete(targetId) };
             }
             case 'Page.getFrameTree':
-                return { frameTree: { frame: { id: 'main-frame', url: 'https://website.example.test/' } } };
+                return { frameTree: { frame: { id: 'main-frame', loaderId: 'website-loader', url: 'https://website.example.test/' } } };
             case 'Runtime.evaluate':
                 return { result: { value: 'complete' } };
             default:
@@ -355,7 +355,7 @@ describe('browser sidecar CDP JSON-RPC transport', () => {
         const fake = createFakeJsonClient(command => {
             if (command.method === 'Target.createTarget') return { targetId: 'target_1' };
             if (command.method === 'Target.attachToTarget') return { sessionId: 'session_1' };
-            if (command.method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame_1', url: 'https://example.test' } } };
+            if (command.method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame_1', loaderId: 'loader_1', url: 'https://example.test' } } };
             if (command.method === 'Page.getNavigationHistory') return { currentIndex: 0, entries: [{ id: 1, url: 'https://example.test', title: 'Fixture' }] };
             if (command.method === 'Page.navigate') return undefined;
             if (command.method === 'Browser.getVersion') return { product: 'healthy' };
