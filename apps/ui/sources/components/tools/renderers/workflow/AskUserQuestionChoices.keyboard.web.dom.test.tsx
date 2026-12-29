@@ -19,7 +19,7 @@ const { AskUserQuestionChoices } = await import('./AskUserQuestionChoices');
 const CHOICES = [
   { label: 'Internal track', description: 'Covers the real install path.' },
   { label: 'Closed beta track', description: 'What the testers get.' },
-  { label: 'Sideload the APK', description: 'Keeps the drafts.' },
+  { label: 'Sideload the APK', description: '' },
 ];
 
 let container: HTMLDivElement | null = null;
@@ -146,10 +146,15 @@ describe('AskUserQuestionChoices from the keyboard', () => {
     expect(sent).toEqual([]);
   });
 
-  it('marks the recommended choice in its accessible name', async () => {
-    await renderQuestion();
+  it.each([false, true])('includes explanations in the focused choice names (multiSelect=%s)', async (multiSelect) => {
+    await renderQuestion({ multiSelect });
+    choice(1).focus();
+    expect(document.activeElement).toBe(choice(1));
+    expect(choice(1).getAttribute('role')).toBe(multiSelect ? 'checkbox' : 'radio');
     expect(choice(1).getAttribute('aria-label')).toMatch(/^Closed beta track, \S/);
-    expect(choice(0).getAttribute('aria-label')).toBe('Internal track');
+    expect(choice(1).getAttribute('aria-label')).toContain('What the testers get.');
+    expect(choice(0).getAttribute('aria-label')).toBe('Internal track, Covers the real install path.');
+    expect(choice(2).getAttribute('aria-label')).toBe('Sideload the APK');
   });
 
   it('lets each checkbox be toggled with Space and sends with Enter on a chosen one', async () => {

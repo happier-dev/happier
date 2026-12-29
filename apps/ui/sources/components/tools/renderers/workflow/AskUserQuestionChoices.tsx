@@ -129,11 +129,11 @@ function AskUserQuestionChoiceRow(props: ChoiceProps) {
       testID={`ask-user-question.option:${props.questionIndex}:${props.choiceIndex}`}
       controlRef={controlRef}
       accessibilityRole={props.multiSelect ? 'checkbox' : 'radio'}
-      accessibilityLabel={
-        props.recommended
-          ? `${props.choice.label}, ${t('tools.askUserQuestion.suggested')}`
-          : props.choice.label
-      }
+      accessibilityLabel={[
+        props.choice.label,
+        props.recommended ? t('tools.askUserQuestion.suggested') : '',
+        props.choice.description.trim(),
+      ].filter(Boolean).join(', ')}
       checked={selected}
       disabled={props.disabled}
       tabIndex={
