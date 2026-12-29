@@ -508,6 +508,44 @@ describe('Connect a machine, as a flow sheet', () => {
     await screen.unmount();
   });
 
+  it.each(['production', 'specimen'] as const)('handles Add another with an existing enrollment draft in %s', async surface => {
+    const { readMachineAddFlowDraft, updateMachineAddFlowDraft } = await import('./machineAddFlowStore');
+    const { Modal } = await import('@/modal');
+    const serverId = await harness.addHome({
+      name: 'Draft Home', serverUrl: 'https://draft.example', serverIdentityId: 'srv_draft', accountId: 'owner',
+    });
+    await act(async () => updateMachineAddFlowDraft(draft => ({
+      ...draft, serverId, path: 'anotherComputer', sshDraft: { ...draft.sshDraft, host: 'draft-box' },
+    })));
+    const existing = readMachineAddFlowDraft();
+    let screen: Awaited<ReturnType<typeof renderScreen>>;
+    if (surface === 'specimen') {
+      const { default: MachineAddSheetSpecimen } = await import('@/components/dev/machineAddSheet/MachineAddSheetSpecimen');
+      const show = vi.spyOn(Modal, 'show').mockReturnValue('machine-add-specimen');
+      const launcher = await renderScreen(<MachineAddSheetSpecimen />);
+      const { component: Content, props } = show.mock.calls[0]![0];
+      screen = await renderScreen(
+        <ModalChromeHost>
+          {setChrome => <Content {...props} setChrome={setChrome} onClose={vi.fn()} />}
+        </ModalChromeHost>,
+      );
+      await launcher.unmount();
+    } else {
+      ({ screen } = await renderSheet({ existingServerId: serverId, arrived: {
+        machineId: 'new-machine', name: 'new-machine', facts: 'Linux', next: 'picker',
+      } }));
+    }
+    await waitForHomeGovernance(() => expect(screen.findByTestId('machine-add-sheet.addAnother')).toBeTruthy());
+    expect(readMachineAddFlowDraft().sshDraft.host).toBe('draft-box');
+    await screen.pressByTestIdAsync('machine-add-sheet.addAnother');
+    if (surface === 'specimen') {
+      expect(readMachineAddFlowDraft()).toEqual(existing);
+    } else {
+      expect(readMachineAddFlowDraft().sshDraft.host).toBe('');
+    }
+    await screen.unmount();
+  });
+
   it('shows the machine that joined in the sheet, and Use hands it back to the picker', async () => {
     const onUseMachine = vi.fn();
     const { screen } = await renderSheet({
