@@ -17192,6 +17192,8 @@ const scmComparisonTranslations = { it: {
                 explainOnly: 'Solo spiegazione',
                 unavailable: 'Non disponibile per questa sessione',
                 pendingDescription: 'Senza commit · può proporre commit',
+                savedPending: 'Modifiche in sospeso salvate',
+                savedPendingDescription: 'Com’erano al momento della cattura',
                 sessionDescription: 'Tutto ciò che è cambiato, inizio → ora',
                 turnDescription: 'In ordine, come ha fatto l’agente',
                 branchDescription: 'Modifiche dalla base comune',

@@ -17184,6 +17184,8 @@ const scmComparisonTranslations = { ca: {
                 explainOnly: 'Només explicar',
                 unavailable: 'No disponible per a aquesta sessió',
                 pendingDescription: 'Sense commit · pot proposar commits',
+                savedPending: 'Canvis pendents desats',
+                savedPendingDescription: 'Tal com eren quan es van capturar',
                 sessionDescription: 'Tot el que ha canviat, inici → ara',
                 turnDescription: 'En ordre, tal com ho ha fet l’agent',
                 branchDescription: 'Canvis des de la base compartida',

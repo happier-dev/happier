@@ -17225,6 +17225,8 @@ const scmComparisonTranslations = { ru: {
                 explainOnly: 'Только объяснить',
                 unavailable: 'Недоступно для этой сессии',
                 pendingDescription: 'Без коммита · можно предложить коммиты',
+                savedPending: 'Сохранённые незафиксированные изменения',
+                savedPendingDescription: 'Такими, какими они были при сохранении',
                 sessionDescription: 'Все изменения, начало → сейчас',
                 turnDescription: 'В порядке изменений агента',
                 branchDescription: 'Изменения от общей базы',

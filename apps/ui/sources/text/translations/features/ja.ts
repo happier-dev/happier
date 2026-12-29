@@ -17133,6 +17133,8 @@ const scmComparisonTranslations = { ja: {
                 explainOnly: '説明のみ',
                 unavailable: 'このセッションでは利用できません',
                 pendingDescription: '未コミット · コミットを提案できます',
+                savedPending: '保存された保留中の変更',
+                savedPendingDescription: '取得した時点の内容',
                 sessionDescription: '変更したすべて、開始 → 現在',
                 turnDescription: 'エージェントが変更した順序',
                 branchDescription: '共通のベースからの変更',

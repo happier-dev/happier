@@ -17094,6 +17094,8 @@ const scmComparisonTranslations = { 'zh-Hant': {
                 explainOnly: '僅說明',
                 unavailable: '此工作階段無法使用',
                 pendingDescription: '尚未提交 · 可以建議提交',
+                savedPending: '已儲存的待處理變更',
+                savedPendingDescription: '擷取時的內容',
                 sessionDescription: '所有變更，開始 → 現在',
                 turnDescription: '按代理修改的順序',
                 branchDescription: '從共同基準開始的變更',

@@ -17073,6 +17073,8 @@ const scmComparisonTranslations = { 'zh-Hans': {
                 explainOnly: '仅说明',
                 unavailable: '此会话不可用',
                 pendingDescription: '尚未提交 · 可以建议提交',
+                savedPending: '已保存的待处理更改',
+                savedPendingDescription: '捕获时的内容',
                 sessionDescription: '所有更改，开始 → 现在',
                 turnDescription: '按代理修改的顺序',
                 branchDescription: '从共同基准开始的更改',

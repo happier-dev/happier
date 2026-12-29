@@ -125,21 +125,25 @@ export function listFilesComparisonScopeOptions(
         if (offer('turn_agent_reported')) comparisons.push({ kind: 'turnCheckpoint', turnId: latestTurnId, evidence: 'agent_reported' });
         if (offer('turn_checkpoint')) comparisons.push({ kind: 'turnCheckpoint', turnId: latestTurnId, evidence: 'checkpoint' });
     }
+    const savedPending = current?.kind === 'workingTree' && Boolean(current.comparisonId);
     if (current) {
         // The picker has one slot per turn/evidence kind; retain that slot's exact saved receipt.
         const currentIndex = comparisons.findIndex(candidate => candidate.kind === 'turnCheckpoint' && current.kind === 'turnCheckpoint'
             ? candidate.turnId === current.turnId && candidate.evidence === current.evidence
             : sourceKey(candidate) === sourceKey(current));
-        if (currentIndex >= 0) comparisons[currentIndex] = current;
+        // Saved pending changes stand beside the live ones, which keep changing.
+        if (savedPending) comparisons.splice(1, 0, current);
+        else if (currentIndex >= 0) comparisons[currentIndex] = current;
         else comparisons.push(current);
     }
     const options: FilesComparisonScopeOption[] = comparisons.map((comparison) => {
+        const saved = savedPending && comparison === current;
         const fileCount = current && scmComparisonKey(comparison) === scmComparisonKey(current) && counts.currentFileCount !== undefined
             ? counts.currentFileCount
-            : comparison.kind === 'workingTree' ? counts.pendingFileCount ?? null
+            : saved ? null : comparison.kind === 'workingTree' ? counts.pendingFileCount ?? null
                 : comparison.kind === 'session' ? counts.sessionFileCount ?? null
                     : comparison.kind === 'turnCheckpoint' && comparison.turnId === latestTurnId && !comparison.evidence ? counts.latestTurnFileCount ?? null : null;
-        const description = comparison.kind === 'workingTree' ? t('scmComparison.scopePicker.pendingDescription')
+        const description = saved ? t('scmComparison.scopePicker.savedPendingDescription') : comparison.kind === 'workingTree' ? t('scmComparison.scopePicker.pendingDescription')
             : comparison.kind === 'session' ? t('scmComparison.scopePicker.sessionDescription')
                 : comparison.kind === 'turnCheckpoint' ? t('scmComparison.scopePicker.turnDescription')
                     : comparison.kind === 'branch' || comparison.kind === 'revisionRange' ? t('scmComparison.scopePicker.branchDescription')
@@ -149,7 +153,7 @@ export function listFilesComparisonScopeOptions(
             comparison,
             sourceKind: comparison.kind,
             group: comparison.kind === 'workingTree' ? 'explainAndCommit' as const : 'explainOnly' as const,
-            label: resolveFilesComparisonLabel(comparison, latestTurnId),
+            label: saved ? t('scmComparison.scopePicker.savedPending') : resolveFilesComparisonLabel(comparison, latestTurnId),
             subtitle: fileCount === null ? description : `${description} · ${t('scmComparison.fileCount', { count: fileCount })}`,
             fileCount,
         };

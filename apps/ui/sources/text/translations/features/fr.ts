@@ -17220,6 +17220,8 @@ const scmComparisonTranslations = { fr: {
                 explainOnly: 'Expliquer seulement',
                 unavailable: 'Indisponible pour cette session',
                 pendingDescription: 'Sans commit · peut proposer des commits',
+                savedPending: 'Modifications en attente enregistrées',
+                savedPendingDescription: 'Telles qu’elles étaient lors de la capture',
                 sessionDescription: 'Tout ce qui a changé, début → maintenant',
                 turnDescription: 'Dans l’ordre des modifications de l’agent',
                 branchDescription: 'Modifications depuis la base commune',

@@ -17215,6 +17215,8 @@ const scmComparisonTranslations = { pl: {
                 explainOnly: 'Tylko wyjaśnij',
                 unavailable: 'Niedostępne w tej sesji',
                 pendingDescription: 'Bez commita · można proponować commity',
+                savedPending: 'Zapisane oczekujące zmiany',
+                savedPendingDescription: 'Takie, jakie były w chwili zapisania',
                 sessionDescription: 'Wszystkie zmiany, początek → teraz',
                 turnDescription: 'W kolejności zmian agenta',
                 branchDescription: 'Zmiany od wspólnej bazy',
