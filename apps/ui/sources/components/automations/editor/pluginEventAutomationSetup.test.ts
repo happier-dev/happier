@@ -672,7 +672,11 @@ describe('Plugin Event Automation setup orchestration', () => {
         expect(assigneeField).toMatchObject({ required: true, visible: true });
     });
 
-    it.each(['/srv/inbox', null])('chooses a watched folder in the Machine\'s own folder browser (%s)', async (chosen) => {
+    it.each([
+        { chosen: '/srv/inbox', republished: false },
+        { chosen: null, republished: false },
+        { chosen: '/srv/inbox', republished: true },
+    ])('chooses a watched folder in the Machine browser ($chosen, republished: $republished)', async ({ chosen, republished }) => {
         const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/machine-services/src/manifest');
         const { FOLDER_FILE_ARRIVED_EVENT_REF_V1: eventRef } = await import('@happier-dev/protocol/plugins/events/machineServiceObservationV1');
         const { Modal } = await import('@/modal');
@@ -703,7 +707,13 @@ describe('Plugin Event Automation setup orchestration', () => {
             v: 1, sourceInstanceId: 'folder:inbox', sourceContractVersion: 1,
             sourceConfig: { v: 1, machineId: MACHINE_ID, directoryPath: chosen }, displayLabel: '/srv/inbox' } }));
         const params = durablePushSetupParams(event);
+        const current = republished ? {
+            ...event,
+            event: { ...event.event, occurrenceId: 'republished' },
+            setupAction: { ...event.setupAction, occurrenceId: 'republished' },
+        } : event;
         const result = await configurePluginEventAutomationSetup({ ...params, present: undefined, dispatch, observationTransport: 'checkpointedPull',
+            loadCurrentProjection: async () => projectionInputs(current),
             resolveExecutionOrigin: () => executionOrigin(MATERIALIZATION_ID, eventRef.pluginId) });
         expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({
             machineId: MACHINE_ID, selectionMode: 'directory', initialPath: '/home/me' }) }));

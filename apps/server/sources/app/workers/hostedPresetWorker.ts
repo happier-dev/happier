@@ -182,6 +182,7 @@ async function readHostedLifecyclePage(homeId: string, after?: string, machineId
                 creationState: 'active', archivedAt: null, allocation: 'bound',
                 OR: [
                     { desired: 'start' },
+                    { desired: 'resume', observation: jsonPathEquals(['power'], 'running') },
                     { desired: 'stop', retention: jsonPathEquals(['effect'], 'delete') },
                     { desired: 'stop', launch: jsonPathEquals(['content', 'v', 'funding', 'kind'], 'home') },
                     { desired: 'stop', admittedInput: jsonPathEquals(['homeFunding', 'kind'], 'home') },

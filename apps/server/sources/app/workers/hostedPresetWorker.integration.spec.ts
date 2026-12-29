@@ -1157,6 +1157,8 @@ it.each(['consented', 'quiet-stop', 'deadline-stop', 'manual-pause-before-deadli
                 if (scenario === 'deadline-stop') {
                     const ordinary = { kind: 'unused', afterMs: 30 * 60_000, effect: 'stop' };
                     expect(projectManagedMachine(await readMachine()).retention).toEqual(ordinary);
+                    // This is the retained intent of the running computer in the live failure.
+                    await db.managedMachine.update({ where: { id: row.id }, data: { desired: 'resume' } });
                     let arrivingRunId: string | undefined;
                     let pauses = 0;
                     duringPause = async () => {

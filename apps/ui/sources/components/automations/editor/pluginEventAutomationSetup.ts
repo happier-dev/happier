@@ -193,6 +193,7 @@ type CurrentSetupSnapshot = Readonly<{
 
 function resolveCurrentSetupSnapshot(params: Readonly<{
     desiredEvent: DaemonContributionRegistryProjectionAutomationEligibleEventV1;
+    opening: boolean;
     inputs: DaemonMergedProjectionInputs | null;
     origin: FreshPluginMachineExecutionOriginV1 | null;
     accountLifetime: ActiveServerAccountScopeLifetime;
@@ -206,7 +207,10 @@ function resolveCurrentSetupSnapshot(params: Readonly<{
         return { kind: 'unavailable' };
     }
     const event = resolveUniquePluginEventAutomationEligibleEvent(inputs.automationEligibleEvents, params.desiredEvent.event.identity);
-    if (!event || !arePluginEventAutomationEligibleSetupPresentationsEqual(event, params.desiredEvent)) {
+    const matchesSelection = params.opening
+        ? arePluginEventAutomationSelectionsCompatible
+        : arePluginEventAutomationEligibleSetupPresentationsEqual;
+    if (!event || !matchesSelection(event, params.desiredEvent)) {
         return { kind: 'stale', reason: 'event_retired' };
     }
     if (!hasExactCurrentSetupPresentation(event, origin)) {
@@ -304,6 +308,7 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
     resolveConnectedAccountOptions?: PluginContributedActionConnectedAccountOptionsTransport;
     present?: typeof presentActionInputForm;
     presentSetupSurface?: typeof presentPluginEventAutomationSetupSurface;
+    onAdmitted?: (event: CurrentSetupSnapshot['event'], retire: () => void) => void;
     onApplying?: () => void;
     /** The setup sheet is about to stand over the page: it says its own state from here on. */
     onPresenting?: () => void;
@@ -336,7 +341,7 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
         retirement.dispose();
         return { kind: 'unavailable', ...EVENT_OBSERVER_BINDING_UNAVAILABLE };
     }
-    const load = async (origin: FreshPluginMachineExecutionOriginV1) => {
+    const load = async (origin: FreshPluginMachineExecutionOriginV1, presentedEvent?: CurrentSetupSnapshot['event']) => {
         const inputs = await params.loadCurrentProjection({
             machineId: origin.machineTarget.target.machineId,
             serverId: origin.machineTarget.serverId,
@@ -347,7 +352,8 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
             return { kind: 'stale', reason: 'event_retired' } as const;
         }
         return resolveCurrentSetupSnapshot({
-            desiredEvent: params.eligibleEvent,
+            desiredEvent: presentedEvent ?? params.eligibleEvent,
+            opening: presentedEvent === undefined,
             inputs,
             origin: currentOrigin,
             accountLifetime: params.accountLifetime,
@@ -360,6 +366,8 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
     try {
         const initial = await load(currentOrigin);
         if ('kind' in initial) return initial;
+        params.onAdmitted?.(initial.event, onExternalAbort);
+        if (operationScope.signal.aborted) return { kind: 'stale', reason: 'event_retired' };
         const explicitSeed = params.initialSetupSeed;
         const surfaceHeading = params.surfaceHeading ?? explicitSeed?.heading;
         const serverId = initial.origin.machineTarget.serverId;
@@ -572,15 +580,9 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
         }
         if (operationScope.signal.aborted) return { kind: 'unavailable' };
 
-        const current = await load(initial.origin);
+        const current = await load(initial.origin, initial.event);
         if ('kind' in current) return current;
         actionSnapshotRef.current = current.actionSnapshot;
-        if (
-            !arePluginEventAutomationEligibleSetupPresentationsEqual(current.event, initial.event)
-            || !areFreshPluginMachineExecutionOriginsCurrent(current.origin, initial.origin)
-        ) {
-            return { kind: 'stale', reason: 'event_retired' };
-        }
         const submittedInput = reconstructPluginUiSelectedActionInput(settled);
         if (!submittedInput || operationScope.signal.aborted) return { kind: 'unavailable' };
         // This app may know the Home by a local address; the watching computer compares its shared identity.

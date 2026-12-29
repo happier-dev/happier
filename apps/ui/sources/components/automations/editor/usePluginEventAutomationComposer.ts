@@ -425,6 +425,10 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     const [sourceStatus, setSourceStatus] = React.useState<PluginEventAutomationComposerSourceStatus>('idle');
     // Whether the setup sheet stands over the host: while it does, it says its own state and the host says nothing.
     const [setupSheetOpen, setSetupSheetOpen] = React.useState(false);
+    const admittedSetupRef = React.useRef<Readonly<{
+        event: DaemonContributionRegistryProjectionAutomationEligibleEventV1;
+        retire: () => void;
+    }> | null>(null);
     const [sourceFailure, setSourceFailure] = React.useState<PluginEventAutomationSetupFailure | null>(null);
     const [observationTransport, setObservationTransportState] = React.useState<
         PluginEventAutomationObservationDraft['kind'] | null
@@ -492,7 +496,6 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     const currentSetupEvent = React.useMemo(() => selectedEvent
         ? resolveExactSetupEvent(eligibleEvents, selectedEvent) : null,
     [eligibleEvents, selectedEvent]);
-    const setupInProgress = sourceStatus === 'settingUp' || sourceStatus === 'applying';
     const newSourceSetup = params.newSourceSetup !== undefined;
     React.useEffect(() => {
         // A pending catalog cannot withdraw the retained Event or its configured source.
@@ -526,7 +529,6 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         }
 
         if (sameEligibleEvent(compatible, selected)) return;
-        // Switching the occurrence retires any exact setup presentation in flight.
         setSelectedEvent(compatible);
         if (configuredSetup) {
             const previous = configuredSetup.draft;
@@ -547,13 +549,16 @@ export function usePluginEventAutomationComposer(params: Readonly<{
                 return advanceRevision();
             }
         }
-        if (setupInProgress) {
+        const admitted = admittedSetupRef.current;
+        if (admitted && !sameEligibleEvent(compatible, admitted.event)) {
+            admittedSetupRef.current = null;
+            admitted.retire();
             setSourceStatus('unavailable');
             setSourceFailure(RETIRED_SETUP_FAILURE);
         }
         advanceRevision();
     }, [configuredSetup, eligibleEvents, initialEditSeed, nativeSetupResume, newSourceSetup, params.machineId, params.projectionInputs,
-        params.projectionPhase, selectedWatcherOrigin, setupInProgress]);
+        params.projectionPhase, selectedWatcherOrigin]);
     const eventCatalogStatus = params.projectionPhase === 'ready'
         && params.projectionInputs?.automationEligibleEvents !== undefined
         ? 'ready' as const
@@ -1179,16 +1184,14 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         seededWebhookBinding,
         watcherCandidates,
     ]);
-    const selectedEventPresentationKey = selectedEvent
-        ? eventPresentationKey(selectedEvent)
-        : null;
+    const selectedEventId = selectedEvent?.event.id ?? null;
     const setupScope = React.useMemo(
         () => new AbortController(),
         [
             accountLifetime,
             params.machineId,
             params.serverId,
-            selectedEventPresentationKey,
+            selectedEventId,
             selectedWatcherOrigin,
             // A setup can wait for an approval in GitHub; choosing another delivery ends that wait.
             homeAppChosen,
@@ -1214,6 +1217,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
             // Every pass ends with the sheet closed unless its draft took a refusal back.
             let sheet = openSheet;
             let keepSheet = false;
+            let admitted: typeof admittedSetupRef.current = null;
             const resumeRefusedDraft = (refusal: PluginEventAutomationSetupSurfaceRefusal): boolean => {
                 if (!sheet || setupScope.signal.aborted || !sheet.refuse(refusal)) return false;
                 keepSheet = true;
@@ -1259,6 +1263,15 @@ export function usePluginEventAutomationComposer(params: Readonly<{
                     requireNativeRenderer: params.newSourceSetup !== undefined,
                     ...(setupHeading ? { surfaceHeading: setupHeading } : {}),
                     savedSourceRendererInput: params.savedSourceSetup?.input,
+                    onAdmitted: (event, retire) => {
+                        const selected = selectedEventRef.current;
+                        if (!selected || (!sameEligibleEvent(selected, currentEvent) && !sameEligibleEvent(selected, event))) {
+                            retire();
+                            return;
+                        }
+                        admitted = { event, retire };
+                        admittedSetupRef.current = admitted;
+                    },
                     ...(params.savedSourceSetup || params.newSourceSetup ? {
                         onApplying: () => { if (!setupScope.signal.aborted) setSourceStatus('applying'); },
                     } : {}),
@@ -1302,8 +1315,9 @@ export function usePluginEventAutomationComposer(params: Readonly<{
                 if ('surfaceHold' in configured) sheet = configured.surfaceHold ?? sheet;
                 if (
                     setupScope.signal.aborted
+                    || (admitted !== null && admittedSetupRef.current !== admitted)
                     || selectedEventRef.current === null
-                    || !sameEligibleEvent(selectedEventRef.current, currentEvent)
+                    || !arePluginEventAutomationSelectionsCompatible(selectedEventRef.current, currentEvent)
                 ) {
                     return;
                 }
@@ -1361,6 +1375,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
                     } else setSourceStatus('unavailable');
                 }
             } finally {
+                if (admittedSetupRef.current === admitted) admittedSetupRef.current = null;
                 if (!keepSheet) {
                     sheet?.close();
                     setSetupSheetOpen(false);

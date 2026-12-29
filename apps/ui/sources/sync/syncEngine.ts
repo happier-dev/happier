@@ -4956,6 +4956,13 @@ class Sync {
                     ? session
                     : null;
             };
+            const finishMessageHydration = async (result: EnsureSessionVisibleForRouteResult) => {
+                if (result.kind === 'available' && !options?.authority && options?.hydrateMessages !== false) {
+                    const messages = this.ensureInitialSessionMessages(normalized);
+                    if (options?.awaitMessageHydration === true) await messages.awaitQueue();
+                }
+                return result;
+            };
 
             // Fast-path when we already know the session exists on this server and the stored record is
             // already authoritatively hydrated (deep links can occur before the sessions snapshot bootstraps).
@@ -4999,10 +5006,10 @@ class Sync {
                         log.log(`[sessionHydrate] fast-path hit ${normalized}`);
                     }
                     options?.onHydratedSessionReader?.(readSessionEncryption);
-                    return createAvailableSessionRouteResult(
+                    return finishMessageHydration(createAvailableSessionRouteResult(
                         normalized,
                         String(existingSession.serverId ?? preferredServerId ?? '').trim() || undefined,
-                    );
+                    ));
                 }
             }
 
@@ -5025,13 +5032,6 @@ class Sync {
                 && storage.getState().sessionMessages[normalized]?.isLoaded !== true ? 'main' : undefined;
             // A lean background read cannot satisfy an opened transcript's turn demand.
             const inFlightKey = `${buildSessionByIdHydrationInFlightKey(normalized, preferredServerId)}:${authorityScopeKey}:${includeTurnsProjection}`;
-            const finishMessageHydration = async (result: EnsureSessionVisibleForRouteResult) => {
-                if (result.kind === 'available' && !options?.authority && options?.hydrateMessages !== false) {
-                    const messages = this.ensureInitialSessionMessages(normalized);
-                    if (options?.awaitMessageHydration === true) await messages.awaitQueue();
-                }
-                return result;
-            };
             // An opened transcript's read carries every fact a lean read asks for:
             // a lean demand for the same Session joins it instead of reading again.
             const existingRead = this.sessionByIdHydrationInFlight.get(inFlightKey)
@@ -5051,7 +5051,7 @@ class Sync {
                 if (result.kind === 'available' && options?.scopeCurrentness?.() !== false) {
                     options?.onHydratedSessionReader?.(existing.readSessionEncryption);
                 }
-                return options?.awaitMessageHydration === true ? finishMessageHydration(result) : result;
+                return finishMessageHydration(result);
             }
 
             let hydrationCurrent = true;

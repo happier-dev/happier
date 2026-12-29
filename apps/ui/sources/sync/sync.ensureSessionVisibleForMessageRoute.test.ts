@@ -494,6 +494,62 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         expect(transport.read()).toEqual({});
     });
 
+    it.each(['pending', 'retained'] as const)('opens an encrypted scheduled reply after a %s details-only read', async (detailsState) => {
+        const sessionId = `scheduled-reply-${detailsState}`;
+        const fixture = await createEncryptedSessionFixture(sessionId);
+        await applyEncryptedHomeForSessionListTest(fixture.credentials);
+        const { sync } = await import('./sync');
+        const { buildSessionTurnsProjectionV1 } = await import('@happier-dev/protocol/sessions/turns/sessionTurnV1');
+        const writer = fixture.encryption;
+        await writer.initializeSessions(new Map([[sessionId, fixture.dataKey]]));
+        const answer = 'Scheduled work is complete';
+        const encrypted = await writer.getSessionEncryption(sessionId)!.encryptRaw({
+            role: 'agent', content: { type: 'output', data: {
+                type: 'assistant', uuid: 'scheduled-answer',
+                message: { role: 'assistant', content: [{ type: 'text', text: answer }] },
+            } },
+        });
+        const row = { ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, seq: 3 }), ...fixture.row };
+        const detailsRequested = createDeferred<void>();
+        const releaseDetails = createDeferred<void>();
+        requestMock.mockImplementation(async (path: string) => {
+            if (path.split('?')[0] === `/v2/sessions/${sessionId}`) {
+                detailsRequested.resolve();
+                await releaseDetails.promise;
+                return Response.json({ session: row });
+            }
+            if (path === `/v1/sessions/${sessionId}/turns`) {
+                return Response.json(buildSessionTurnsProjectionV1({ sessionId, updatedAt: row.updatedAt, turns: [] }));
+            }
+            if (path.startsWith(`/v1/sessions/${sessionId}/messages`)) {
+                return Response.json({ messages: [{
+                    id: 'scheduled-answer', localId: null, sidechainId: null, seq: 3,
+                    content: { t: 'encrypted', c: encrypted }, createdAt: 2, updatedAt: 2,
+                }], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null });
+            }
+            return undefined;
+        });
+        const serverId = getActiveServerSnapshot().serverId;
+        const details = sync.ensureSessionVisibleForMessageRoute(sessionId, {
+            serverId, includeTurnsProjection: true, hydrateMessages: false,
+        });
+        onTestFinished(() => { releaseDetails.resolve(); });
+        await detailsRequested.promise;
+        if (detailsState === 'retained') {
+            releaseDetails.resolve();
+            await expect(details).resolves.toMatchObject({ kind: 'available' });
+        }
+        const open = sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, includeTurnsProjection: true });
+        releaseDetails.resolve();
+        await expect(details).resolves.toMatchObject({ kind: 'available' });
+        await expect(open).resolves.toMatchObject({ kind: 'available' });
+        const queues = Reflect.get(sync, 'messagesSync') as ReadonlyMap<string, { awaitQueue(): Promise<void> }>;
+        await queues.get(sessionId)?.awaitQueue();
+        expect(readStoredSessionMessages(storage.getState(), sessionId)).toEqual([
+            expect.objectContaining({ kind: 'agent-text', text: answer }),
+        ]);
+    });
+
     it.each(['title-first', 'title-settles-after-route'] as const)('reveals a deep-linked Session without re-reading it after its title read and route read (%s)', async (order) => {
         const sessionId = `deeplink-reveal-${order}`;
         const titleResponse = createDeferred<void>();

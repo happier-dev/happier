@@ -78,6 +78,7 @@ let restoreActionLoader: (() => void) | null = null;
 const editorProjectionReads: string[] = [];
 const offlineEditorWatchers = new Set<string>();
 let setupEvent: DaemonContributionRegistryProjectionAutomationEligibleEventV1 | null = null;
+let beforeEditorProjectionReply: (() => Promise<void>) | null = null;
 
 // The machine RPC transport is a process boundary; catalog/cache/hook/editor logic stays real.
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
@@ -90,6 +91,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
             return { ok: false, code: 'method_not_found' };
         }
         editorProjectionReads.push(request.machineId);
+        if (beforeEditorProjectionReply) await beforeEditorProjectionReply();
         if (offlineEditorWatchers.has(request.machineId)) return { ok: false, code: 'machine_offline' };
         const watcherEvent = watcherEvents.get(request.machineId);
         if (watcherEvent) return { protocolVersion: 1, projection: setupProjection(watcherEvent), automationEligibleEvents: [watcherEvent] };
@@ -980,6 +982,7 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         watcherEvents.clear();
         offlineEditorWatchers.clear();
         setupEvent = null;
+        beforeEditorProjectionReply = null;
         await harness.reset();
         await loadSyncSingletonForTests();
         restoreActionLoader = await installRealActionExecutorModuleLoader();
@@ -1549,7 +1552,7 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
             expect(screen.findByTestId(filterInput)?.props.value).toBe('kept');
             expect(model().filterValid).toBe(true);
             if (contract === 'required reordered' || contract === 'enum reordered') return;
-            const openSetup = async () => {
+            const openSetup = async (afterPress?: () => Promise<void>) => {
                 const priorShows = vi.mocked(Modal.show).mock.calls.length;
                 const shown = createDeferred<ActionInputFormModalProps['form']>();
                 vi.mocked(Modal.show).mockImplementationOnce(config => {
@@ -1557,6 +1560,7 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
                     return 'republished-event-setup';
                 });
                 await screen.pressByTestIdAsync('automation-event-configure-source');
+                await afterPress?.();
                 await waitForHomeGovernance(() => expect(Modal.show).toHaveBeenCalledTimes(priorShows + 1));
                 return shown.promise;
             };
@@ -1571,16 +1575,36 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
             await act(async () => { await retiredForm.submit(); });
             expect(invocations).toHaveLength(0);
 
-            const form = await openSetup();
+            let atOpen = latest;
+            let afterPress: (() => Promise<void>) | undefined;
+            if (contract === 'unchanged') {
+                atOpen = publication('github-generation-d', 3);
+                const releaseProjection = createDeferred<void>();
+                let projectionRequested = false;
+                beforeEditorProjectionReply = async () => {
+                    beforeEditorProjectionReply = null;
+                    projectionRequested = true;
+                    await releaseProjection.promise;
+                };
+                afterPress = async () => {
+                    try {
+                        await waitForHomeGovernance(() => expect(projectionRequested).toBe(true));
+                        await announce(atOpen);
+                    } finally {
+                        releaseProjection.resolve();
+                    }
+                };
+            }
+            const form = await openSetup(afterPress);
             await act(async () => expect(await form.submit()).toMatchObject({ kind: 'settled', outcome: { ok: true } }));
             await waitForHomeGovernance(() => expect(model().sourceStatus).toBe('configured'));
-            expect(invocations).toMatchObject([{ action: latest.setupAction.identity, expectedContributorOccurrenceId: latest.setupAction.occurrenceId }]);
+            expect(invocations).toMatchObject([{ action: atOpen.setupAction.identity, expectedContributorOccurrenceId: atOpen.setupAction.occurrenceId }]);
             expect(model().createDraft?.draft).toMatchObject({
-                expectedEventOccurrenceId: latest.event.occurrenceId,
-                expectedSetupActionOccurrenceId: latest.setupAction.occurrenceId,
+                expectedEventOccurrenceId: atOpen.event.occurrenceId,
+                expectedSetupActionOccurrenceId: atOpen.setupAction.occurrenceId,
             });
 
-            const configured = publication('github-generation-d', 3);
+            const configured = publication('github-generation-e', 3);
             await announce(configured);
             expect(model().sourceStatus).toBe('configured');
             expect(model().createDraft?.draft).toMatchObject({
