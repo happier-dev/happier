@@ -256,6 +256,18 @@ describe('workflow editor declared bindings', () => {
         await chooseDropdownMenuItem(screen, `${row}-input-0-actions`, 'remove');
         expect(changed.mock.lastCall?.[0].input).toEqual(run);
     });
+    it('sets an ordinary switch to off, the value it shows', async () => {
+        const block: WorkflowActionLeafV1 = { kind: 'action', id: 'connect', actionId: 'providers.connections.create_contribution', input: {} };
+        const changed = vi.fn<(block: WorkflowActionLeafV1) => void>();
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'connect', name: 'Connect',
+            definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
+        const screen = await renderScreen(<harness.WorkflowActionBlockEditor block={block} draft={draft} selected ordinal={1} total={1}
+            actions={[]} onSelect={() => {}} onChangeBlock={changed} testIDPrefix="editor" />);
+        await screen.pressByTestIdAsync('editor-action-connect-more-settings');
+        await screen.pressByTestIdAsync('editor-action-connect-field-enable-set');
+        expect(changed.mock.lastCall?.[0].input.enable).toEqual({ kind: 'literal', value: false });
+    });
+
     it('offers a switch that can only be on, and leaves it out again when it is switched off', async () => {
         const { HappierToggle } = await import('@happier-dev/plugin-ui/presentation');
         const initial: WorkflowActionLeafV1 = { kind: 'action', id: 'teardown', actionId: 'deployments.teardown',

@@ -61,9 +61,9 @@ function textCapable(hint: EffectiveActionInputField | null, literalOnly: boolea
     return !literalOnly && hint !== null && (hint.widget === 'text' || hint.widget === 'url' || hint.widget === 'textarea');
 }
 
-/** The literal a newly set field starts from: a switch's only value, an empty selection for a multi-select, empty text otherwise. */
+/** The literal a newly set field starts from: a switch's only value or off, an empty selection for a multi-select, empty text otherwise. */
 function initialActionFieldLiteral(hint: EffectiveActionInputField | null): WorkflowActionFieldBindingV1 {
-    if (hint?.widget === 'boolean' && hint.options?.[0]) return { kind: 'literal', value: hint.options[0].value };
+    if (hint?.widget === 'boolean') return { kind: 'literal', value: hint.options?.[0]?.value ?? false };
     return { kind: 'literal', value: hint?.widget === 'multiselect' ? [] : '' };
 }
 
