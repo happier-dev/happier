@@ -16,11 +16,12 @@ export const SESSION_INFO_RESOURCE_RUNTIME: PluginDynamicResourceRuntime = {
       version: 1,
       // Like the Composer's chips: nothing to say, nothing shown.
       root: conversationCount === 0 && attentionCount === 0 ? { kind: 'stack', children: [] } : {
-        kind: 'metadata',
-        entries: [
-          { label: { key: 'plugins.channels.session.title', fallback: 'External conversations' }, value: String(conversationCount) },
+        // One plain row per fact, its count at the end like the rows of the sections around it.
+        kind: 'list',
+        children: [
+          { kind: 'item', title: { key: 'plugins.channels.session.title', fallback: 'External conversations' }, detail: String(conversationCount) },
           ...(attentionCount === 0 ? [] : [
-            { label: { key: 'plugins.channels.session.composerChipAttention', fallback: 'External delivery needs attention' }, value: String(attentionCount) },
+            { kind: 'item', title: { key: 'plugins.channels.session.composerChipAttention', fallback: 'External delivery needs attention' }, detail: String(attentionCount) },
           ]),
         ],
       },

@@ -482,9 +482,9 @@ describe('Channels Session conversations Resource', () => {
     expect(JSON.parse(resourceText(serialized))).toEqual({
       version: 1,
       root: {
-        kind: 'metadata',
-        entries: [
-          { label: { key: 'plugins.channels.session.title', fallback: 'External conversations' }, value: '1' },
+        kind: 'list',
+        children: [
+          { kind: 'item', title: { key: 'plugins.channels.session.title', fallback: 'External conversations' }, detail: '1' },
         ],
       },
     });
@@ -580,7 +580,7 @@ describe('Channels Session conversations Resource', () => {
       context: { kind: 'session', sessionId: 'session-a' },
       accountStorage: accountStorageFor(state, deliveries),
     }));
-    expect(JSON.parse(resourceText(info)).root.entries[1]).toMatchObject({ value: String(states.attention.count) });
+    expect(JSON.parse(resourceText(info)).root.children[1]).toMatchObject({ detail: String(states.attention.count) });
   });
 
   it('keeps a deliberately paused binding out of Session Info and Composer attention', async () => {
@@ -611,7 +611,7 @@ describe('Channels Session conversations Resource', () => {
       context: { kind: 'session', sessionId: 'session-a' },
       accountStorage: accountStorageFor(state, deliveries),
     }));
-    expect(JSON.parse(resourceText(info)).root.entries).toHaveLength(1);
+    expect(JSON.parse(resourceText(info)).root.children).toHaveLength(1);
   });
 
   it('projects one paused transcript frontier with the exact recovery revisions', async () => {
