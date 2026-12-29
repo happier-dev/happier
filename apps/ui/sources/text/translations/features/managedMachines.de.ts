@@ -715,6 +715,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         purposeTeam: ({ what, team }: { what: string; team: string }) => `Alle in ${team} können dies (${what}) über die Rechnerauswahl erstellen.`,
         purposeTeamOff: ({ team }: { team: string }) => `Mit ${team} geteilt. Mitglieder können noch nichts daraus erstellen.`,
         purposePersonal: ({ what }: { what: string }) => `Du kannst dies (${what}) über die Rechnerauswahl erstellen.`,
+        setUpMachines: "Rechner einrichten",
         setupOnlyPurpose: "Richtet jeden Rechner ein, auf den du es anwendest. Es erstellt keine Rechner.",
         editSetup: "Einrichtung bearbeiten",
         setupOnlyEditNote: "Änderungen gelten, wenn du das nächste Mal einen Rechner damit einrichtest. Bereits eingerichtete Rechner behalten ihren Stand.",

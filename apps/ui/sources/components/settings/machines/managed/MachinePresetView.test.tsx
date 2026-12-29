@@ -61,6 +61,16 @@ import { PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE } from '@/dev/testkit/fixture
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import { ManagedMachinePresetCreateInputV1Schema, ManagedMachinePresetUpdateInputV1Schema, ManagedMachinePresetV1Schema, type ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import {
+  MachineSetupApplyInputV1Schema,
+  MachineSetupCombinedPlanInputV1Schema,
+  MachineSetupCombinedPlanResultV1Schema,
+  MachineSetupPlanInputV1Schema,
+  MachineSetupPlanResultV1Schema,
+  type MachineSetupApplyInputV1,
+  type MachineSetupPlanInputV1,
+} from '@happier-dev/protocol/machines/managed/actionsV1';
 import { openManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { publishMachineActivityForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -1335,6 +1345,157 @@ describe('reachable preset detail', () => {
       expect(stored).toMatchObject(policy);
       expect(JSON.stringify(update)).not.toContain(body);
       expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toEqual([]);
+    } finally { await screen.unmount(); }
+  });
+
+  it.each(['encrypted personal', 'Team Use'] as const)('sets up selected Machines from a saved %s preset', async (kind) => {
+    const { bindHomeDomainActionHttpRequestV1 } = await import('@happier-dev/protocol/actions/homeDomainActionFamily');
+    const { projectManagedMachinePresetForRecipientV1 } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
+    const homeId = 'srv_saved_setup';
+    const home = { name: 'Saved setup Home', serverUrl: 'https://saved-setup.example.test',
+      serverIdentityId: homeId, accountId: 'owner', currentAccount: true };
+    const id = 'saved-build-setup';
+    const revision = 7;
+    const script = 'echo saved build setup';
+    const content = { v: 1 as const, name: 'Build tools', setup: { scripts: [{ body: script, affects: 'none' as const }] } };
+    let serverId: string;
+    let stored: ManagedMachinePresetV1;
+    if (kind === 'encrypted personal') {
+      const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
+      const { addSealingAccountHomeForTests } = await import('@/dev/testkit/harness/accountResourceRecipient');
+      const credentials = { token: createAccountTokenForTests('owner', { currentAccount: true }),
+        secret: encodeBase64(new Uint8Array(32).fill(44), 'base64url') };
+      const encryption = await createEncryptionFromAuthCredentials(credentials);
+      const account = await addSealingAccountHomeForTests(harness, { ...home, credentials });
+      serverId = account.serverId;
+      const recipient = createManagedPresetRecipientCensusFixture({
+        accountId: 'owner', currentness: account.currentness, contentPublicKey: encryption.contentDataKey,
+      });
+      const sealed = await sealManagedPresetForFixtureAccount({ homeId, accountId: 'owner', encryption,
+        preset: { presetId: id, content, recipientCensus: [recipient], randomBytes: length => new Uint8Array(length).fill(45) } });
+      stored = ManagedMachinePresetV1Schema.parse({ id, homeId, revision, owner: { kind: 'account', accountId: 'owner' },
+        contentEncryptionMode: 'e2ee', ...sealed });
+    } else {
+      serverId = await harness.addHome({ ...home, accountEncryptionMode: 'plain', teamsEnabled: true });
+      stored = createPlainManagedMachinePresetFixture({ id, homeId, revision, name: content.name,
+        owner: { kind: 'team', teamId: 'team-1' }, setup: content.setup });
+      harness.answer(serverId, bindHomeDomainActionHttpRequestV1('teams.get', { v: 1, teamId: 'team-1' }).path, {
+        body: teamSummaryFixture({ name: 'Platform', viewerRole: 'member', capabilities: teamCapabilitiesFixture({ manageSettings: false }) }),
+      });
+    }
+    harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: stored } });
+    harness.answer(serverId, '/v1/machines/managed/actions/list', { body: { machines: [] } });
+    harness.answer(serverId, '/v1/kv/bulk', { body: { values: [] } });
+
+    const online = ['setup-first', 'setup-second'];
+    const fallback = 'setup-third';
+    const selected = kind === 'Team Use' ? [...online, fallback] : online;
+    const relay = { machineId: online[0]!, additionalMachines: selected.slice(1).map(machineId => ({ machineId })),
+      tokenEpoch: 0, requesterInvocation: 'optional' as const };
+    const effects: MachineSetupPlanInputV1[] = [];
+    const applies: MachineSetupApplyInputV1[] = [];
+    let offline: string | null = null;
+    const plan = (input: MachineSetupPlanInputV1) => {
+      const sources = input.sources ?? [{ kind: 'direct' as const, setup: {} }];
+      const sourceIndex = sources.findIndex(source => source.kind === 'accountPresetOpaque');
+      if (input.mode === 'effects') effects.push(input);
+      return MachineSetupPlanResultV1Schema.parse({
+        desiredRevision: 3, sources, exclusions: [], support: [], recipePlans: [],
+        ...(sourceIndex < 0 ? {} : {
+          resolvedSources: sources.map(source => source.kind === 'accountPresetOpaque'
+            ? { ...source, presetContent: projectManagedMachinePresetForRecipientV1({ ...stored, recipientAccountId: 'owner' }) }
+            : source),
+          review: { target: { homeId, machineId: input.machineId }, administratorRequired: false, downtime: 'none',
+            steps: [{ planIndex: 0, stepId: 'setup-script', label: 'Saved build script' }],
+            presetUpdateEffects: { toolchain: false, scripts: [{ sourceIndex, scriptIndex: 0 }] } },
+        }),
+      });
+    };
+    await answerExternalActionAccountForHome(harness, serverId, {
+      ...relay, actionId: MACHINE_SETUP_PLAN_ACTION_ID_V1,
+      execute(input) {
+        const combined = MachineSetupCombinedPlanInputV1Schema.safeParse(input);
+        if (!combined.success) return plan(MachineSetupPlanInputV1Schema.parse(input));
+        return MachineSetupCombinedPlanResultV1Schema.parse({
+          targets: combined.data.targets.map(target => target.machineId === offline
+            ? { homeId, machineId: target.machineId, status: 'unavailable', reason: 'offline', errorCode: 'machine_offline' }
+            : { homeId, machineId: target.machineId, plan: plan(target) }),
+          review: { machineId: combined.data.machineId, machines: combined.data.targets.map(target =>
+            ({ machineId: target.machineId, online: target.machineId !== offline })) },
+        });
+      },
+    });
+    await answerExternalActionAccountForHome(harness, serverId, {
+      ...relay, actionId: MACHINE_SETUP_APPLY_ACTION_ID_V1,
+      execute(input) {
+        applies.push(MachineSetupApplyInputV1Schema.parse(input));
+        return { operationId: `setup-op-${applies.length}` };
+      },
+    });
+    const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'owner' };
+    const { storage } = await import('@/sync/domains/state/storage');
+    await storage.getState().activateSettingsScope(scope);
+    await publishMachineInventoryForTest(scope, selected.map(machineId => createMachineFixture({ id: machineId, activeAt: Date.now() })));
+    if (kind === 'Team Use') {
+      const currentHome = await harness.addHome({ name: 'Current Home', serverUrl: 'https://current-setup.example.test',
+        serverIdentityId: 'srv_current_setup', accountId: 'viewer', currentAccount: true, accountEncryptionMode: 'plain' });
+      const currentScope = { serverId: resolveServerProfileScopeIdForIdentifier(currentHome), accountId: 'viewer' };
+      await storage.getState().activateSettingsScope(currentScope);
+      await publishMachineInventoryForTest(currentScope, [createMachineFixture({ id: 'other-home-machine', activeAt: Date.now() })]);
+    }
+
+    const screen = await renderSettingsView(<ModalProvider><MachinePresetView serverId={serverId} presetId={id} /></ModalProvider>);
+    const primary = 'machine-preset.detail.receipt:primary';
+    const picker = () => screen.root.findAll(node => node.props.filter?.testID === 'store.software.review.machine')[0]?.props.filter;
+    const openAndSelect = async (ids: readonly string[]) => {
+      await screen.pressByTestIdAsync(primary);
+      // The test renderer has no popover anchor. Select each real picker option through its selection event.
+      await waitForHomeGovernance(() => expect(picker()?.options).toEqual(expect.arrayContaining(
+        ids.map(machineId => expect.objectContaining({ id: machineId })))));
+      expect(picker().options).not.toContainEqual(expect.objectContaining({ id: 'other-home-machine' }));
+      for (const machineId of ids) await act(async () => picker().onChange(machineId));
+    };
+    const expectSavedTargets = (targets: readonly (MachineSetupPlanInputV1 | MachineSetupApplyInputV1['targets'][number])[],
+      ids: readonly string[]) => {
+      const savedSource = { kind: 'accountPresetOpaque', presetId: id, presetRevision: revision,
+        contentEncryptionMode: stored.contentEncryptionMode };
+      expect(targets.map(({ machineId }) => machineId)).toEqual(ids);
+      for (const { sources } of targets) {
+        expect(sources?.find(source => source.kind === 'accountPresetOpaque')).toEqual(savedSource);
+        expect(JSON.stringify(sources)).not.toContain(script);
+      }
+    };
+    try {
+      await waitForHomeGovernance(() => expect(screen.tree.findByType(MachinePresetDetail).props.model.name).toBe(content.name));
+      if (kind === 'Team Use') expect(screen.findByTestId('machine-preset.edit')).toBeNull();
+      else expect(screen.findByTestId('machine-preset.edit')).not.toBeNull();
+      await openAndSelect(selected);
+      if (kind === 'Team Use') offline = fallback;
+      await screen.pressByTestIdAsync('store.software.review.prepare');
+      await waitForHomeGovernance(() => {
+        for (const machineId of online) expect(screen.findByTestId(`store.software.review.target.${machineId}`)).not.toBeNull();
+      });
+      expectSavedTargets(effects, online);
+      if (kind === 'Team Use') {
+        expect(screen.findByTestId(`store.software.review.unavailable.${homeId}.${fallback}`)).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('machinePresets.setup.review.leftOutOffline', { home: home.name }));
+      }
+      await screen.pressByTestIdAsync('store.software.review.install');
+      await waitForHomeGovernance(() => expect(applies).toHaveLength(1));
+      expectSavedTargets(applies[0]!.targets, online);
+      expect(applies[0]!.targets.map(target => target.preset)).toMatchObject(online.map(() => ({ id, revision })));
+
+      if (kind === 'Team Use') {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('store.software.review.install')).toBeNull());
+        offline = null;
+        await openAndSelect([fallback]);
+        await screen.pressByTestIdAsync('store.software.review.prepare');
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`store.software.review.target.${fallback}`)).not.toBeNull());
+        expectSavedTargets(effects.slice(online.length), [fallback]);
+        await screen.pressByTestIdAsync('store.software.review.install');
+        await waitForHomeGovernance(() => expect(applies).toHaveLength(2));
+        expectSavedTargets(applies[1]!.targets, [fallback]);
+      }
     } finally { await screen.unmount(); }
   });
 

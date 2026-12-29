@@ -733,6 +733,7 @@ export const managedMachinesEn = {
         purposeTeam: ({ what, team }: { what: string; team: string }) => `Anyone in ${team} can create this ${what} from the machine picker.`,
         purposeTeamOff: ({ team }: { team: string }) => `Shared with ${team}. Members can’t create from it yet.`,
         purposePersonal: ({ what }: { what: string }) => `You can create this ${what} from the machine picker.`,
+        setUpMachines: "Set up Machines",
         setupOnlyPurpose: "Sets up any Machine you apply it to. It doesn’t create Machines.",
         editSetup: "Edit setup",
         setupOnlyEditNote: "Edits apply the next time you set a Machine up from it. Machines already set up keep what they have.",

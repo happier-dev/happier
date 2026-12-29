@@ -9,7 +9,7 @@ import {
   type ReachMachine,
 } from '@/sync/domains/capabilities/reach/useReachProjection';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
-import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
+import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
 
@@ -88,8 +88,8 @@ export function foldOfflineSoftwareTargets(
 }
 
 /** The Account's Machines as exact Software targets, from the one reach owner (no daemon reads). */
-export function useSoftwareMachines(): SoftwareMachines {
-  const reach = useReachMachines();
+export function useSoftwareMachines(scope?: ServerAccountScope): SoftwareMachines {
+  const reach = useReachMachines(scope ? { scope } : undefined);
   return React.useMemo(() => {
     const scope = reach.scope;
     const serverIdentityId = scope

@@ -715,6 +715,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         purposeTeam: ({ what, team }: { what: string; team: string }) => `Qualsevol persona de ${team} pot crear aquest recurs (${what}) des del selector de màquines.`,
         purposeTeamOff: ({ team }: { team: string }) => `Compartida amb ${team}. Els membres encara no hi poden crear.`,
         purposePersonal: ({ what }: { what: string }) => `Pots crear aquest recurs (${what}) des del selector de màquines.`,
+        setUpMachines: "Configura màquines",
         setupOnlyPurpose: "Configura qualsevol màquina on l’apliquis. No crea màquines.",
         editSetup: "Edita la configuració",
         setupOnlyEditNote: "Els canvis s’apliquen la propera vegada que configuris una màquina amb això. Les màquines ja configurades conserven el que tenen.",

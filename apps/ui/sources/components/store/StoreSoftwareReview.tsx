@@ -100,7 +100,7 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
   const prepareOn = 'prepareOn' in props ? props.prepareOn : undefined;
   const [prepared, setPrepared] = React.useState<Prepared | null>('prepared' in props ? props.prepared : null);
   const retargetOnHostChange = 'retargetOnHostChange' in props && props.retargetOnHostChange;
-  const allMachines = useSoftwareMachines();
+  const allMachines = useSoftwareMachines(props.scope);
   const machines = 'machines' in props ? props.machines : allMachines;
   const row = props.intent === 'remove' ? props.row : null;
   const preset = props.intent === 'preset' ? props.preset : null;

@@ -715,6 +715,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         purposeTeam: ({ what, team }: { what: string; team: string }) => `${team} の誰でも、マシンの選択からこの ${what} を作成できます。`,
         purposeTeamOff: ({ team }: { team: string }) => `${team} と共有されています。メンバーはまだ作成できません。`,
         purposePersonal: ({ what }: { what: string }) => `マシンの選択からこの ${what} を作成できます。`,
+        setUpMachines: "マシンをセットアップ",
         setupOnlyPurpose: "適用したマシンをセットアップします。マシンは作成しません。",
         editSetup: "セットアップを編集",
         setupOnlyEditNote: "変更は、次にこれでマシンをセットアップするときに適用されます。セットアップ済みのマシンはそのままです。",

@@ -715,6 +715,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         purposeTeam: ({ what, team }: { what: string; team: string }) => `Chiunque in ${team} può creare questa risorsa (${what}) dal selettore delle macchine.`,
         purposeTeamOff: ({ team }: { team: string }) => `Condiviso con ${team}. I membri non possono ancora crearne.`,
         purposePersonal: ({ what }: { what: string }) => `Puoi creare questa risorsa (${what}) dal selettore delle macchine.`,
+        setUpMachines: "Configura macchine",
         setupOnlyPurpose: "Configura ogni macchina a cui lo applichi. Non crea macchine.",
         editSetup: "Modifica configurazione",
         setupOnlyEditNote: "Le modifiche valgono la prossima volta che configuri una macchina con questo. Le macchine già configurate mantengono ciò che hanno.",

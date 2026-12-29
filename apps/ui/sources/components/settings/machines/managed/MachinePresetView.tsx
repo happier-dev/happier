@@ -4,6 +4,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { useHappierCollectionLayout } from '@happier-dev/plugin-ui/presentation';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { showStoreSoftwarePresetReview } from '@/components/store/StoreSoftwareReview';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -470,6 +471,7 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
             row.presetRevision !== visiblePreset.revision ? t('machinePresets.historyRevision', { revision: row.presetRevision }) : null,
             row.subtitle ?? joinedPresence(row)].filter(Boolean).join(' · '),
         mark, onPress: () => navigate(row.href) }));
+    const setupScope = detail.scope;
     // Setup-only and Home-funded presets share the editor for presets without a provider launch.
     if (!visibleCreation) return <MachinePresetDetail compact={layout?.mode !== 'split'} testID="machine-preset.detail" model={{
         name: visiblePreset.name, setup,
@@ -484,6 +486,10 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
             mark: <ManagedPresetMark serverId={props.serverId} preset={visiblePreset} size={MANAGED_PROVISIONER_MARK_SIZE.receipt} />,
             spec: cloudFunding ? cloudComputerSizeText(cloudFunding.size) : '',
             facts: cloudFunding && !archived ? describeCloudComputerHours(cloudFunding, cloudComputerOffer, hoursHeld) : [], cost: null, ...(visiblePreset.setup ? { setup: visiblePreset.setup } : {}),
+            ...(!cloudFunding && !archived && canUse && visiblePreset.setup && setupScope ? { primary: {
+                label: t('machinePresets.setUpMachines'),
+                onPress: () => showStoreSoftwarePresetReview({ name: visiblePreset.name, preset: visiblePreset, scope: setupScope }),
+            } } : {}),
             // The same Edit as a preset that creates Machines, into the one editor.
             ...(editSetup ? { secondary: [{ label: t('machinePresets.editSetup'), testID: 'machine-preset.edit',
                 onPress: editSetup,

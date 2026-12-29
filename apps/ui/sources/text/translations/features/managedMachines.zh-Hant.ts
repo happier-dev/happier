@@ -715,6 +715,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         purposeTeam: ({ what, team }: { what: string; team: string }) => `${team} 中的任何人都可以從機器選擇器建立此 ${what}。`,
         purposeTeamOff: ({ team }: { team: string }) => `已與 ${team} 共享。成員暫時無法從中建立。`,
         purposePersonal: ({ what }: { what: string }) => `你可以從機器選擇器建立此 ${what}。`,
+        setUpMachines: "設定機器",
         setupOnlyPurpose: "設定你套用它的任何機器。它不會建立機器。",
         editSetup: "編輯設定",
         setupOnlyEditNote: "變更會在你下次用它設定機器時生效。已設定的機器保持現狀。",
