@@ -65,8 +65,11 @@ export const ArtifactPublicLinkListInputV1Schema = z.strictObject({ ...publicLin
 const acknowledgement = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { revision: ArtifactRevisionV1Schema }));
 export const ArtifactPublicLinkCreateInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { ...z.pick(StoredContentPublicShareCreateRequestV1Schema, {
   expiresAt: true, maxUses: true, isConsentRequired: true,
-}).shape, ...PublicShareCommentSettingsV1Schema.shape, networkOff: z.optional(z.boolean()), preserveExisting: z.optional(z.literal(true)), ...linkAudience, ...cloudSelection })).check(
-  anonymousCloudLink, z.refine(value => value.preserveExisting === undefined || value.audience === 'signed_in',
+}).shape, designSourceArtifactId: z.optional(subject.shape.artifactId), ...PublicShareCommentSettingsV1Schema.shape, networkOff: z.optional(z.boolean()), preserveExisting: z.optional(z.literal(true)), ...linkAudience, ...cloudSelection })).check(
+  anonymousCloudLink, z.refine(value => value.designSourceArtifactId === undefined
+    || (value.audience !== 'signed_in' && value.cloudDestination === undefined),
+  { message: 'A stored Design source requires an anonymous Home link' }),
+  z.refine(value => value.preserveExisting === undefined || value.audience === 'signed_in',
     { message: 'Only signed-in links support preserving an existing publication' }), z.refine(value => value.audience !== 'signed_in'
   || value.expiresAt === undefined && value.maxUses === undefined && value.isConsentRequired === undefined && value.networkOff === undefined
     && value.commentMode === undefined && value.commentVisibility === undefined,

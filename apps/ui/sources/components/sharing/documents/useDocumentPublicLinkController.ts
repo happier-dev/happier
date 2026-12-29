@@ -51,6 +51,7 @@ const EMPTY_STATE: State = { publication: null, loaded: false, loading: false, e
 /** Design Work links use the Design owner's frozen preview. Workflow links resolve their served copy in the shared Action. */
 export type DocumentPublicLinkSubject = Readonly<{
     key?: string;
+    designSourceArtifactId?: string;
     list(isCurrent: () => boolean): Promise<readonly Readonly<{ artifactId: string; frozen?: DocumentPublicLinkFrozen }>[]>;
     prepare(request: (actionId: 'artifact.get', input: unknown) => Promise<unknown | null>, isCurrent: () => boolean,
         unsplashPhotoDelivery: DesignPreviewPhotoDeliveryV1): Promise<string | null>;
@@ -280,7 +281,9 @@ export function useDocumentPublicLinkController(input: Readonly<{
             ...(options.commentMode ? { commentMode: options.commentMode } : {}),
             ...(options.commentVisibility ? { commentVisibility: options.commentVisibility } : {}) };
         const value = await request('artifact.public_link.create', audience === 'signed_in'
-            ? { artifactId: target, audience } : { artifactId: target, ...settings, ...(cloudDestination ? { cloudDestination } : {}) },
+            ? { artifactId: target, audience }
+            : { artifactId: target, ...settings, ...(cloudDestination ? { cloudDestination } : {}),
+                ...(subject?.designSourceArtifactId ? { designSourceArtifactId: subject.designSourceArtifactId } : {}) },
         { confirmed: true });
         if (value === null || !isCurrent()) return null;
         const { publicShare, publishedVersion, frozen } = ArtifactActionOutputSchemasV1['artifact.public_link.create'].parse(value);

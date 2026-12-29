@@ -499,6 +499,10 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
       return { artifactId: input.artifactId, shareId: revoke.shareId, revoked: true };
     }
     const create = ArtifactActionInputSchemasV1['artifact.public_link.create'].parse(input);
+    if (create.designSourceArtifactId !== undefined && resource.header.kind !== DESIGN_PREVIEW_ARTIFACT_KIND_V1) {
+      throw Object.assign(new Error('artifact_kind_not_shareable'), { code: 'artifact_kind_not_shareable' });
+    }
+    const sourceArtifactId = workflowSource ? resource.artifactId : create.designSourceArtifactId;
     let publication = resource;
     let pendingCopy: WorkflowPublicLinkCopyWriteV1 | undefined;
     if (workflowSource) {
@@ -528,7 +532,7 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
         ...(create.preserveExisting ? { preserveExisting: true } : {}) })
         : StoredContentPublicShareCreateRequestV1Schema.parse({ subject: { kind: 'artifact', id: targetArtifactId },
         lookupId: material.lookupId, keyDerivation: 'fragment_v1',
-        ...(workflowSource ? { workflowSourceArtifactId: resource.artifactId } : {}),
+        ...(sourceArtifactId === undefined ? {} : { workflowSourceArtifactId: sourceArtifactId }),
         ...(workflowCopyMutation ? { workflowCopyMutation } : {}),
         ...(reviewKeys ? { reviewKeys } : {}),
         ...(mayPrepareReview && commentMode === undefined && defaultArtifactPublicShareCommentModeV1(resource.header?.kind) === 'open'

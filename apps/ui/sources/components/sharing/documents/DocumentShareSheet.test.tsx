@@ -2263,6 +2263,49 @@ describe('DocumentShareSheet', () => {
         }
     });
 
+    it('sends the stored Design source when replacing its Home preview link', async () => {
+        const sourceId = 'wf-1';
+        const previewId = 'design-preview';
+        host.document = { header: { kind: 'design_work.v1', title: 'Garden' }, body: '{}' };
+        const preview = { header: { kind: 'design_preview.v1', title: 'Garden' }, body: '{}' };
+        host.workflowPublications.set(previewId, { ...storedArtifact(previewId, preview), access: 'owner',
+            ...projectArtifactStoredKind(deriveArtifactStoredKindV1(preview.header)) });
+        const { manifest } = await import('@happier-dev/plugins-design');
+        const contribution = manifest.contributes?.accountCollections?.find(row => row.id === 'preview-sources');
+        if (!contribution) throw new Error('Missing Design Preview collection declaration');
+        const { normalized: contract } = preparePluginAccountCollectionContractV1({ pluginId: manifest.id, contribution });
+        const row = encodePluginCollectionLogicalValueV1({ contract, value: { id: previewId, workArtifactId: sourceId },
+            isValidLogicalValue: value => value.id === previewId, encryptionMode: 'plain', writePolicy: null,
+            material: null, randomBytes: length => new Uint8Array(length) });
+        if (row.status !== 'encoded') throw new Error(row.reason);
+        host.previewAssociationRows = [{ rowId: row.rowId, content: row.content, projection: row.projection, revision: 1 }];
+        host.previewAssociationReads = 0;
+        host.publicShare = { id: 'existing-preview-link', subject: { kind: 'artifact', id: previewId },
+            expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
+        let disposeDesign: (() => Promise<void>) | undefined;
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            await activateWidgetHome();
+            vi.useRealTimers();
+            disposeDesign = await installDesignForShare();
+            const sheet = await renderScreen(<DocumentShareSheet artifactId={sourceId} kind="design_work.v1" />);
+            screen = sheet;
+            await sheet.pressByTestIdAsync('document-share-public-link');
+            await waitForHomeGovernance(() => expect(sheet.findByTestId('session-public-link-new')).not.toBeNull());
+            await sheet.pressByTestIdAsync('session-public-link-new');
+            await sheet.pressByTestIdAsync('session-public-link-options-create');
+            await waitForHomeGovernance(() => expect(host.publicRequests.find(request => request.method === 'POST')?.body)
+                .toMatchObject({ subject: { kind: 'artifact', id: previewId }, workflowSourceArtifactId: sourceId }));
+        } finally {
+            await screen?.unmount();
+            await disposeDesign?.();
+            host.previewAssociationReads = null;
+            host.previewAssociationRows = [];
+            recordAccountStoredContentServerRequirements({ serverUrl: HOME_ENDPOINT, requirements: undefined });
+        }
+    });
+
     it('reads the Design preview associations once when the Work changes with Cloud selected', async () => {
         host.document = { header: { kind: 'design_work.v1', title: 'Garden' }, body: '{}' };
         // Count real Action dispatches as well as requests. Collection HTTP can coalesce identical

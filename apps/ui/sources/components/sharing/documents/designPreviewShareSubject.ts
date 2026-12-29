@@ -91,6 +91,7 @@ export function designWorkPreviewShareSource(scope: ServerAccountScope, artifact
     const ref = { serverId: scope.serverId, artifactId };
     const list = createDesignPreviewReader(scope, ref);
     return (destination?: CloudDesignPreviewDestinationV1): DocumentPublicLinkSubject => ({
+        ...(destination ? {} : { designSourceArtifactId: artifactId }),
         list: isCurrent => list(isCurrent, destination),
         async prepare(request, isCurrent, unsplashPhotoDelivery) {
             const expectedRevision = revision ?? ArtifactActionOutputSchemasV1['artifact.get']
