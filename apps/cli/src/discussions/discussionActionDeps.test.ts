@@ -717,9 +717,9 @@ describe('Home Discussion resource transport', () => {
       externalActionTarget: ownedSessionAuthorization.binding.target,
     };
     const expected = actionId === 'discussion.create' ? { firstMessage: { content: attached } } : { message: { content: attached } };
-    const replayContext = { ...sessionContext, externalActionExecutionAuthorization: ownedSessionAuthorization,
-      approvedActionReplay: { artifactId: 'approved-file', origin: { surface: 'agent' as const, caller,
-        externalActionExecutionAuthorization: ownedSessionAuthorization } },
+    const replayContext: ActionExecutorContext = { ...sessionContext, authority: 'account_automation',
+      externalActionExecutionAuthorization: ownedSessionAuthorization,
+      approvedActionReplay: { artifactId: 'approved-file', origin: { authority: 'account_automation', surface: 'agent', caller } },
     };
     const replay = await deps({ actionId, input, context: replayContext });
     expect(replay).toMatchObject(expected);
@@ -2732,7 +2732,7 @@ describe('Home Discussion resource transport', () => {
       input: { discussionId, localId: 'post-1', content },
       context: { serverId: 'server-1', surface: 'agent', authority: 'account_automation', defaultSessionId: 'participant-session',
         approvalOrigin: null,
-        approvedActionReplay: { ...(artifactId ? { artifactId } : {}), origin: { surface: 'agent',
+        approvedActionReplay: { ...(artifactId ? { artifactId } : {}), origin: { authority: 'account_automation', surface: 'agent',
           caller: { kind: 'session', sessionId: 'participant-session', starterDepth: 0, turnDepth: 0 } } } } });
     expect(transportIssues).toEqual([]);
     expect(result).toMatchObject({ message: { content } });

@@ -2630,7 +2630,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     // A call that nobody typed doesn't get the Session's folder this way.
     await expect(publish({ ...context, authority: 'account_automation' })).resolves.toMatchObject({ ok: false, errorCode: 'artifact_source_unavailable' });
     const replay = { ...context, approvedActionReplay: { artifactId: 'approval',
-      origin: { surface: 'cli' as const, caller: context.actionCaller, sessionId, accountId: 'owner' } } };
+      origin: { authority: context.authority, surface: context.surface, caller: context.actionCaller, sessionId, accountId: 'owner' } } };
     const guestPath = (path: string) => join(guestDirectory, relative(directory, path));
     await runInHostedSessionScope({}, async () => {
       bindHostedSessionId(sessionId);

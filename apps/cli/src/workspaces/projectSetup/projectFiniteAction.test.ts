@@ -3296,16 +3296,16 @@ describe('authenticated finite Project Action owner', () => {
         }
     });
 
-    it.each([
+    it.each<{
+        edit: 'review' | 'teardown' | null; emptyTrash: boolean; refusal: boolean; name?: string | Buffer;
+    }>([
         { edit: 'review', emptyTrash: false, refusal: true },
         { edit: 'review', emptyTrash: false, refusal: true, name: Buffer.from([0x72, 0xff]) },
         { edit: 'teardown', emptyTrash: false, refusal: true },
         { edit: 'teardown', emptyTrash: true, refusal: true },
         { edit: null, emptyTrash: false, refusal: false },
         { edit: null, emptyTrash: true, refusal: false },
-    ])('keeps a file saved into a reviewed Session folder during $edit (emptying Trash: $emptyTrash, name: $name)', async ({ edit, emptyTrash, refusal, name = 'report.txt' }: {
-        edit: 'review' | 'teardown' | null; emptyTrash: boolean; refusal: boolean; name?: string | Buffer;
-    }) => {
+    ])('keeps a file saved into a reviewed Session folder during $edit (emptying Trash: $emptyTrash, name: $name)', async ({ edit, emptyTrash, refusal, name = 'report.txt' }) => {
         const h = await harness({ version: 1, workspace: { teardown: [{ kind: 'command', command: 'true' }] } });
         const plugin = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
             runtimeOptions: { pluginIds: [], contributes: createResolvedContributionRegistry({}) } });

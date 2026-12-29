@@ -195,7 +195,7 @@ it.each(['undecided', 'accept', 'list', 'round', 'self', 'other-review'] as cons
       return Response.json({}, { status: 404 });
     },
   });
-  const artifact: DecryptedArtifact = {
+  const artifact: Extract<DecryptedArtifact, { isDecrypted: true }> = {
     id: reviewId,
     sourceServerId: fixture.scope.serverId,
     title: 'Pushed finding',

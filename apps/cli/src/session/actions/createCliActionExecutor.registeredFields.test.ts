@@ -718,7 +718,7 @@ describe('headless registered Session field Actions', () => {
     // The recorded answer as the approval replay hands it to the saver.
     const answeredBy = (actionId: ActionId, decidingAccountId: string): Partial<ActionExecutorContext> => ({
       ...approvedBy(actionId, decidingAccountId), bypassApprovals: true,
-      approvedActionReplay: { artifactId: 'approval', origin: { surface: 'agent', caller: agentCaller } },
+      approvedActionReplay: { artifactId: 'approval', origin: { authority: 'account_automation', surface: 'agent', caller: agentCaller } },
     });
 
     it('changes the approval profile only for the owner or once the owner approved it', async () => {

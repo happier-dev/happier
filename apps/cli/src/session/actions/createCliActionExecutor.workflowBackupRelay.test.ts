@@ -596,7 +596,7 @@ function harness(
             serverIdentityId: 'srv_deployment_home', runtimeAccountId: accountId, actionRequestId: stored.binding.requestId,
             actionCaller: caller, externalActionExecutionAuthorization: prepared.authorization, externalActionTarget: target,
             originalActionEnvelope: linkDelivery.envelope, bypassApprovals: true,
-            approvedActionReplay: { artifactId: 'receiver-ask', origin: { surface: 'agent', caller, accountId } },
+            approvedActionReplay: { artifactId: 'receiver-ask', origin: { authority: 'account_automation', surface: 'agent', caller, accountId } },
           });
           return { execution, contentGuard };
         } finally { await prepared.dispose?.(); }
