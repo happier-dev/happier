@@ -1,6 +1,9 @@
 import type { SessionMessageSendAuthoredInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { HomePictureUploadIdsV1Schema } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
+import { hexToBytes } from '@noble/hashes/utils.js';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { hashBinaryContent } from '@/sync/encryption/binaryContent';
+import { HomePictureUploadIdsV1Schema, readBoundHomePictureUploadId } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
 import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
 import { randomUUID } from '@/platform/randomUUID';
 import type { ServerFetch } from '@/sync/http/client';
@@ -74,6 +77,10 @@ export function createHomeSessionPictureUpload(request: ServerFetch, target: Pic
                         ]);
                         if (!parsed.success) refusePicture('session_input_picture_invalid');
                         uploadIds.push(...parsed.data);
+                        const binding = readBoundHomePictureUploadId(parsed.data[0]!);
+                        if (binding && (binding.size !== bytes.byteLength || binding.sha256 !== encodeBase64(hexToBytes(hashBinaryContent(bytes)), 'base64url'))) {
+                            refusePicture('session_input_picture_invalid');
+                        }
                     } finally {
                         await reader.close();
                     }

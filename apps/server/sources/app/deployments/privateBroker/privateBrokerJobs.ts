@@ -20,6 +20,7 @@ import { readHostedBrokerContributions, type HostedBrokerOperatorOptions } from 
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import { createOutboundFetch, type OutboundIdentityFetch, type ResolveAddresses } from '@/app/net/outboundIdentityFetch';
 
+import { BROKER_BINARY_CONTENT_TYPE } from './privateBrokerBinaryBody';
 import { BROKER_SESSIONS_PATH } from './privateBrokerSessionContract';
 import { createPrivateBrokerSessions } from './privateBrokerSessions';
 import { registerPrivateBrokerSocialMedia } from './privateBrokerSocialMedia';
@@ -220,11 +221,14 @@ export function registerPrivateBrokerJobRoutes(
         return { ok: true, entryDigest: withdrawal.entryDigest };
     });
 
-    app.post(BROKER_SESSIONS_PATH, createPrivateBrokerSessions(store, settings, http, materialize, {
-        admit: input => admitBrokerPress({ ...input, readOAuthMode }),
-        readPressDigest: readBrokerSignedPressDigest,
-        closing: closing.signal,
-    }));
+    app.register(async route => {
+        route.addContentTypeParser(BROKER_BINARY_CONTENT_TYPE, (_request, payload, done) => done(null, payload));
+        route.post(BROKER_SESSIONS_PATH, createPrivateBrokerSessions(store, settings, http, materialize, {
+            admit: input => admitBrokerPress({ ...input, readOAuthMode }),
+            readPressDigest: readBrokerSignedPressDigest,
+            closing: closing.signal,
+        }));
+    });
     registerPrivateBrokerPermissionRoutes(app, store, {
         ...settings, supportsAction: actionId => supportsWrite(actionId)
             || (actionId === MANAGED_ACQUIRE_ACTION_ID_V1 && settings.runBuiltInScheduled !== undefined),

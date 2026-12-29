@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { createBoundHomePictureUploadId } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { AgentSessionVerifiedImageInput } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -128,7 +129,7 @@ export async function stageHomeSessionInputPicture(input: AuthenticatedPictureOw
             if (error instanceof PluginError) return null;
             throw error;
         });
-        if (!metadata || metadata.ownerEnvelope.v.runtime?.cloudBrokerStartOperationId) {
+        if (!metadata) {
             return { ok: false, error: 'session_input_picture_target_unavailable' };
         }
         const selection = readRetainedHomeCloudSelection(metadata.ownerEnvelope.v, metadata.hasTurn);
@@ -140,9 +141,12 @@ export async function stageHomeSessionInputPicture(input: AuthenticatedPictureOw
 
     const scope = requesterScope(input);
     const stagedScope = input.uploadAttemptId ? scope + attemptSeparator + input.uploadAttemptId : scope;
+    const id = randomUUID();
+    const digest = createHash('sha256').update(input.bytes).digest();
     const candidate = {
         accountId: input.actorAccountId,
-        path: `home-session-input-pictures/${randomUUID()}-${fingerprint(input.bytes)}`,
+        id: createBoundHomePictureUploadId(id, input.bytes.byteLength, digest.toString('base64url')),
+        path: `home-session-input-pictures/${id}-${digest.toString('hex')}`,
         writingReuseKey: writingPrefix + stagedScope,
         rejectedReuseKey: rejectedPrefix + scope,
         deleteIfUnrecorded: true,
@@ -315,7 +319,12 @@ export async function readAdmittedHomeSessionInputPictureBytes(input: AdmittedHo
 export async function readAdmittedHomeSessionInputPicture(input: AdmittedHomeSessionInputPicture): Promise<AgentSessionVerifiedImageInput | null> {
     const picture = await readAdmittedHomeSessionInputPictureBytes(input);
     if (!picture) return null;
-    const { bytes, mimeType } = picture;
+    return projectVerifiedHomeSessionInputPicture(picture);
+}
+
+export function projectVerifiedHomeSessionInputPicture({ bytes, mimeType }: NonNullable<
+    Awaited<ReturnType<typeof readAdmittedHomeSessionInputPictureBytes>>
+>): AgentSessionVerifiedImageInput {
     const base64 = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
     return { mimeType, url: `data:${mimeType};base64,${base64}` };
 }

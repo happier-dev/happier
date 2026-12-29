@@ -15,7 +15,7 @@ import { createHomeCloudInvocationServices, type HomeCloudStopObservation } from
 import { bindHomeCloudMetadataPublication, type readAdmittedHomeCloudOwnerMetadata } from './homeCloudOwnerMetadata';
 import { createHomeCloudPublication } from './homeCloudPublication';
 import type { HomeCloudRequester } from './homeCloudRequester';
-import { openHomeBrokerCloudRuntime } from './openHomeBrokerCloudRuntime';
+import { openHomeBrokerCloudRuntime, type ReadBrokerPictureBytes } from './openHomeBrokerCloudRuntime';
 import { openHomeCloudNativeSession } from './openHomeCloudNativeSession';
 import type { prepareAdmittedHomeCloudRuntime } from './prepareAdmittedHomeCloudRuntime';
 import { projectHomeCloudOpenConfiguration } from './projectHomeCloudOpenConfiguration';
@@ -45,7 +45,9 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
     const { agent, descriptor, connectedAccounts } = prepared;
     let credentialSelection = prepared.credentialSelection;
     const { brokerStartOperationId } = prepared;
-    const brokerRequester = brokerStartOperationId ? new AsyncLocalStorage<HomeCloudRequester>() : undefined;
+    const brokerInvocation = brokerStartOperationId
+        ? new AsyncLocalStorage<{ requester: HomeCloudRequester; readPictureBytes?: ReadBrokerPictureBytes }>()
+        : undefined;
     const { localId, identity } = agent;
     const contribution = { pluginId: identity.pluginId, localId };
     const occurrenceId = authority.sessionId + ':' + authority.publisherGeneration.toString();
@@ -58,8 +60,8 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
     });
     const runAdmittedEffect = <T>(requester: HomeCloudRequester, effectSignal: AbortSignal,
         effect: () => T | Promise<T>, stop?: HomeCloudStopObservation,
-        readVerifiedImage?: AgentSessionInputFilesService['readVerifiedImage']): Promise<T> => {
-        if (brokerRequester) return brokerRequester.run(requester, async () => await effect());
+        readVerifiedImage?: AgentSessionInputFilesService['readVerifiedImage'], readPictureBytes?: ReadBrokerPictureBytes): Promise<T> => {
+        if (brokerInvocation) return brokerInvocation.run({ requester, readPictureBytes }, async () => await effect());
         if (!credentialSelection) throw new Error('Expected admitted Home Cloud credential');
         return invocationServices.run(createAdmittedHomeCloudInvocation({
             agent, publisher: authority, credentialSelection, requester, occurrenceId,
@@ -81,7 +83,7 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
         provider: identity.agentId,
         signal,
         protectProviderContent: brokerStartOperationId ? value => value : invocationServices.protectProviderContent,
-        readAdmittedRequester: brokerRequester ? () => brokerRequester.getStore() : invocationServices.readAdmittedRequester,
+        readAdmittedRequester: brokerInvocation ? () => brokerInvocation.getStore()?.requester : invocationServices.readAdmittedRequester,
         poolTransport: params.poolTransport,
         classifyTurnFailure: params.classifyTurnFailure,
         onRuntimeEnded: params.onRuntimeEnded,
@@ -118,7 +120,8 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
                 ...(brokerStartOperationId ? { openRuntime: () => openHomeBrokerCloudRuntime({
                     sessionId: authority.sessionId, startOperationId: brokerStartOperationId, signal,
                     starting: prepared.startingOnBroker,
-                    readRequester: () => brokerRequester?.getStore(),
+                    readRequester: () => brokerInvocation?.getStore()?.requester,
+                    readPictureBytes: () => brokerInvocation?.getStore()?.readPictureBytes,
                 }) } : {}),
                 publications,
                 features: params.features,

@@ -1180,16 +1180,15 @@ function readRetainedHomeCloudCredentialSelection(metadata: SessionOwnerMetadata
     return agentTarget ? { agentTarget, connectedServices: metadata.connectedServices?.connectedServices } : null;
 }
 
-async function signHomeCloudPress(params: Readonly<{
+async function readHomeCloudPressSigner(params: Readonly<{
     account: LazyActionAccountContext;
     actionId: typeof AGENT_MODELS_LIST_ACTION_ID_V1 | typeof SESSION_SPAWN_NEW_ACTION_ID_V1 | typeof SESSION_MESSAGE_SEND_ACTION_ID_V1;
-    input: ReturnType<typeof projectNativeJsonValueForTransport>;
     ref: QualifiedConnectedAccountRef | null;
     signal?: AbortSignal;
     sessionId?: string;
     requiresBroker?: boolean;
 }>) {
-    const { account, actionId, input, ref, signal, sessionId, requiresBroker } = params;
+    const { account, actionId, ref, signal, sessionId, requiresBroker } = params;
     const fallback = { kind: requiresBroker ? 'unavailable' : 'local' } as const;
     if (!ref) return fallback;
     const bound = bindUiBrokerAccountCustody(account, signal);
@@ -1199,12 +1198,28 @@ async function signHomeCloudPress(params: Readonly<{
     const { pin } = bound;
     if (!selected.credentialRevision || !('proofLifetimeMs' in pin)) return { kind: 'unavailable' } as const;
     const entry = await bound.persistence.openBrokerCredential(selected);
-    const job = await prepareInstalledBrokerPress(await bound.authority(), {
-        actionId, brokerId: pin.brokerId, proofLifetimeMs: pin.proofLifetimeMs, entries: [entry], input, sessionId,
-    });
-    return job
-        ? { kind: 'signed', press: job.press, credentialRevision: selected.credentialRevision } as const
-        : { kind: 'unavailable' } as const;
+    const authority = await bound.authority();
+    const credentialRevision = selected.credentialRevision;
+    const { brokerId, proofLifetimeMs } = pin;
+    return {
+        kind: 'broker' as const,
+        credentialRevision,
+        async sign(input: ReturnType<typeof projectNativeJsonValueForTransport>) {
+            const job = await prepareInstalledBrokerPress(authority, {
+                actionId, brokerId, proofLifetimeMs, entries: [entry], input, sessionId,
+            });
+            return job
+                ? { kind: 'signed', press: job.press, credentialRevision } as const
+                : { kind: 'unavailable' } as const;
+        },
+    };
+}
+
+async function signHomeCloudPress(params: Parameters<typeof readHomeCloudPressSigner>[0] & Readonly<{
+    input: ReturnType<typeof projectNativeJsonValueForTransport>;
+}>) {
+    const signer = await readHomeCloudPressSigner(params);
+    return signer.kind === 'broker' ? signer.sign(params.input) : signer;
 }
 
 export async function readHomeCloudDisclosureRefusal(params: Readonly<{
@@ -1290,14 +1305,34 @@ export async function executeAccountHomeCloudAction(params: Readonly<{
             const sessionId = params.input.initialTriggers?.preparedFinalSessionId
                 ?? (creationTag ? `cloud-start-${creationTag.slice(SESSION_CREATION_TAG_V1_PREFIX.length)}` : undefined);
             const ref = readHomeCloudCredentialRef(params.input);
-            const signed = await signHomeCloudPress({ account, actionId: params.actionId, input, ref, sessionId, signal });
-            if (signed.kind === 'unavailable') return { ...failure('broker_signer_unavailable'), effectAttempted: false };
+            const signer = await readHomeCloudPressSigner({ account, actionId: params.actionId, ref, sessionId, signal });
+            if (signer.kind === 'unavailable') return { ...failure('broker_signer_unavailable'), effectAttempted: false };
             if (await account.resolveAccountMode(signal) === 'e2ee') {
                 const refusal = await readHomeCloudDisclosureRefusal({ account, ref, context, signal,
-                    brokerCredentialRevision: signed.kind === 'signed' ? signed.credentialRevision : undefined });
+                    brokerCredentialRevision: signer.kind === 'broker' ? signer.credentialRevision : undefined });
                 if (refusal) return refusal;
             }
-            if (signed.kind === 'signed') brokerPress = signed.press;
+            if (pictureSubmission) {
+                const pictureTarget = params.input.creationKey ? { creationKey: params.input.creationKey } : undefined;
+                if (!pictureTarget) return { ...failure('invalid_parameters'), effectAttempted: false };
+                const pictures = createHomeSessionPictureUpload(account.request, pictureTarget, signal);
+                const uploadIds = pictureSubmission.uploadIds ?? await pictures.stage(pictureSubmission.drafts);
+                pictureSubmission.uploadIds = uploadIds;
+                discardPictures = async () => {
+                    await pictures.discard(uploadIds);
+                    pictureSubmission.uploadIds = undefined;
+                };
+                await pictureSubmission.onUploadIdsChanged?.(uploadIds);
+                input = projectNativeJsonValueForTransport({ ...params.input, homePictureUploadIds: uploadIds });
+            }
+            if (signer.kind === 'broker') {
+                const signed = await signer.sign(input);
+                if (signed.kind === 'unavailable') {
+                    await discardPictures?.();
+                    return { ...failure('broker_signer_unavailable'), effectAttempted: false };
+                }
+                brokerPress = signed.press;
+            }
         } else if (params.sessionEncryptionMode !== 'plain') {
             // Existing Sessions use the mode of the addressed Session record.
             return { ...failure('encryption_material_unavailable'), effectAttempted: false };
@@ -1308,22 +1343,6 @@ export async function executeAccountHomeCloudAction(params: Readonly<{
             });
             if (!prepared.ok) return prepared;
             brokerPress = prepared.press;
-        }
-        account.assertCurrent();
-        signal?.throwIfAborted();
-        if (pictureSubmission && params.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) {
-            if (brokerPress) return { ...failure('unsupported_action'), effectAttempted: false };
-            const pictureTarget = params.input.creationKey ? { creationKey: params.input.creationKey } : undefined;
-            if (!pictureTarget) return { ...failure('invalid_parameters'), effectAttempted: false };
-            const pictures = createHomeSessionPictureUpload(account.request, pictureTarget, signal);
-            const uploadIds = pictureSubmission.uploadIds ?? await pictures.stage(pictureSubmission.drafts);
-            pictureSubmission.uploadIds = uploadIds;
-            discardPictures = async () => {
-                await pictures.discard(uploadIds);
-                pictureSubmission.uploadIds = undefined;
-            };
-            await pictureSubmission.onUploadIdsChanged?.(uploadIds);
-            input = projectNativeJsonValueForTransport({ ...params.input, homePictureUploadIds: uploadIds });
         }
         account.assertCurrent();
         signal?.throwIfAborted();

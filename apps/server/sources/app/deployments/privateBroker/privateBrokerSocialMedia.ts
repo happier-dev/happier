@@ -12,49 +12,14 @@ import type { BrokerSocialMediaSource } from '@happier-dev/plugins-social/schedu
 import { BrokerJobRequestWithScheduleV1Schema } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import { readConfiguredGrowthMediaDeliveryLimits, waitForGrowthMediaBody } from '@/app/growth/growthMediaDelivery';
+import { BROKER_BINARY_CONTENT_TYPE, encodeBrokerBinaryHeader, readBrokerBinaryBody } from './privateBrokerBinaryBody';
 import { brokerFailure, brokerUnavailable } from './runPrivateBrokerOperation';
 
 export const BROKER_SOCIAL_MEDIA_PATH = '/v1/private/broker/social/media';
-const contentType = 'application/octet-stream';
 const envelope = z.strictObject({
     job: BrokerJobRequestWithScheduleV1Schema,
     delivery: z.array(z.nullable(z.string())),
 });
-
-function readStream(stream: Readable, signal: AbortSignal) {
-    const iterator = stream[Symbol.asyncIterator]();
-    let buffer = Buffer.alloc(0);
-    async function read(max: number) {
-        signal.throwIfAborted();
-        if (!buffer.length) {
-            const next = await iterator.next();
-            if (next.done) return null;
-            if (!Buffer.isBuffer(next.value)) throw new Error('Expected Social media bytes');
-            buffer = next.value;
-        }
-        const bytes = buffer.subarray(0, max);
-        buffer = buffer.subarray(bytes.length);
-        return bytes;
-    }
-    async function consume(size: number, receive: (chunk: Buffer) => Promise<void>) {
-        while (size > 0) {
-            const chunk = await read(size);
-            if (!chunk?.length) throw new Error('Incomplete Social media body');
-            await receive(chunk);
-            size -= chunk.length;
-        }
-    }
-    return {
-        read,
-        consume,
-        async readPrefix(size: number) {
-            const bytes = Buffer.alloc(size);
-            let offset = 0;
-            await consume(size, async chunk => { offset += chunk.copy(bytes, offset); });
-            return bytes;
-        },
-    };
-}
 
 type LoadMedia = () => Promise<readonly BrokerSocialMediaSource[] | ReturnType<typeof brokerFailure>>;
 
@@ -65,17 +30,13 @@ export function registerPrivateBrokerSocialMedia(
 ) {
     const limits = readConfiguredGrowthMediaDeliveryLimits(env);
     app.register(async route => {
-        route.addContentTypeParser(contentType, (_request, payload, done) => done(null, payload));
+        route.addContentTypeParser(BROKER_BINARY_CONTENT_TYPE, (_request, payload, done) => done(null, payload));
         route.post<{ Body: Readable }>(BROKER_SOCIAL_MEDIA_PATH, async (request, reply) => {
             const signal = createRequestAbortSignal(reply);
-            const reader = readStream(request.body, signal);
-            const header = await (async () => {
-                const size = (await reader.readPrefix(4)).readUInt32BE();
-                if (size > app.initialConfig.bodyLimit!) return null;
-                const parsed = envelope.safeParse(JSON.parse((await reader.readPrefix(size)).toString('utf8')));
-                return parsed.success ? parsed.data : null;
-            })().catch(() => null);
-            if (!header) return reply.code(403).send(brokerUnavailable());
+            const reader = readBrokerBinaryBody(request.body, signal);
+            const parsed = envelope.safeParse(await reader.readHeader(app.initialConfig.bodyLimit!).catch(() => null));
+            if (!parsed.success) return reply.code(403).send(brokerUnavailable());
+            const header = parsed.data;
             const { brokerScheduledPublicationInput, readHostedSocialMediaDeliveryProvider } =
                 await hostedBrokerPluginImports[SOCIAL_PLUGIN_ID].load();
             const input = brokerScheduledPublicationInput.safeParse(header.job.input);
@@ -154,10 +115,6 @@ export async function* encodeBrokerSocialMediaRequest(
     job: z.output<typeof BrokerJobRequestWithScheduleV1Schema>,
     media: readonly ({ deliveryUrl: string } | { bytes: AsyncIterable<Uint8Array> })[],
 ) {
-    const header = Buffer.from(JSON.stringify({ job, delivery: media.map(item => 'deliveryUrl' in item ? item.deliveryUrl : null) }));
-    const prefix = Buffer.alloc(4);
-    prefix.writeUInt32BE(header.length);
-    yield prefix;
-    yield header;
+    yield* encodeBrokerBinaryHeader({ job, delivery: media.map(item => 'deliveryUrl' in item ? item.deliveryUrl : null) });
     for (const item of media) if ('bytes' in item) yield* item.bytes;
 }

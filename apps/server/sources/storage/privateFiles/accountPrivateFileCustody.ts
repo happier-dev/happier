@@ -46,6 +46,7 @@ export async function isAccountPrivateFileUploadActiveInTx(tx: Tx, accountId: st
 /** Capture the exact private locator before IO, under the existing Account fence. */
 export async function captureAccountPrivateFileUploadInTx(tx: Tx, input: Readonly<{
     accountId: string; path: string; reuseKey: string;
+    id?: string;
     requirePlainAccount?: true;
     metadata?: Readonly<{ width?: number; height?: number; thumbhash?: string; storedSizeBytes?: bigint }>;
 }>): Promise<Readonly<{ id: string }> | null> {
@@ -53,7 +54,7 @@ export async function captureAccountPrivateFileUploadInTx(tx: Tx, input: Readonl
     if (mode === null) return null;
     if (input.requirePlainAccount && mode !== 'plain') throw new PrivateUploadAccountModeMismatchError();
     return await tx.uploadedFile.create({ data: { accountId: input.accountId, path: input.path,
-        reuseKey: input.reuseKey, ...input.metadata }, select: { id: true } });
+        reuseKey: input.reuseKey, ...(input.id === undefined ? {} : { id: input.id }), ...input.metadata }, select: { id: true } });
 }
 
 /** Domain owners settle writing custody atomically with their own authoritative binding. */
@@ -240,6 +241,7 @@ export class PrivateUploadAccountModeMismatchError extends Error {
 /** Capture before external IO; a failed write retains exact private cleanup custody. */
 export async function writeAccountPrivateFileCandidate(input: Readonly<{
     accountId: string; path: string; writingReuseKey: string; rejectedReuseKey: string; bytes: PrivateFileWrite;
+    id?: string;
     storedSizeBytes?: bigint;
     requirePlainAccount?: true;
     deleteIfUnrecorded?: true;
@@ -247,7 +249,7 @@ export async function writeAccountPrivateFileCandidate(input: Readonly<{
     // Plain-only uploads settle the Account policy before touching the blob backend.
     if (!input.requirePlainAccount) await assertPrivateStorageAvailable();
     const captured = await inTx(tx => captureAccountPrivateFileUploadInTx(tx, {
-        accountId: input.accountId, path: input.path, reuseKey: input.writingReuseKey,
+        accountId: input.accountId, path: input.path, reuseKey: input.writingReuseKey, id: input.id,
         requirePlainAccount: input.requirePlainAccount,
         ...(input.storedSizeBytes === undefined ? {} : { metadata: { storedSizeBytes: input.storedSizeBytes } }),
     }));

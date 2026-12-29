@@ -8,7 +8,7 @@ import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/cry
 import type { admitBrokerPress, readBrokerSignedPressDigest } from './privateBrokerJobs';
 import { privateBrokerSessionAcceptedSchema, type privateBrokerSessionRequestSchema } from './privateBrokerSessionContract';
 import type { connectPrivateBrokerStore } from './privateBrokerStore';
-import { brokerFailure, brokerUnavailable, runConsumedPrivateBrokerOperation } from './runPrivateBrokerOperation';
+import { brokerUnavailable, runConsumedPrivateBrokerOperation } from './runPrivateBrokerOperation';
 
 type SessionRequest = z.output<typeof privateBrokerSessionRequestSchema>;
 type Store = Awaited<ReturnType<typeof connectPrivateBrokerStore>>;
@@ -17,9 +17,10 @@ type SendResult = z.output<typeof privateBrokerSessionAcceptedSchema> | z.output
 const admittedResult = { kind: 'cloud-session-send-admitted' };
 const settledResult = z.union([privateBrokerSessionAcceptedSchema, ActionExecuteFailureSchema]);
 
-function digestSend(homeId: string, startOperationId: string, sessionId: string, pressDigest: string, localId: string, message: string) {
+function digestSend(homeId: string, startOperationId: string, sessionId: string, pressDigest: string, localId: string,
+    message: string, pictureIds?: readonly string[]) {
     return computeCanonicalDomainSeparatedDigest('happier:broker:cloud-session-send:v1', [
-        homeId, startOperationId, sessionId, pressDigest, localId, message,
+        homeId, startOperationId, sessionId, pressDigest, localId, message, ...(pictureIds ? [pictureIds] : []),
     ]);
 }
 
@@ -38,10 +39,9 @@ export function createPrivateBrokerCloudSend(
             const parsed = SessionSendMessagePublicInputSchema.safeParse(job.input);
             if (!parsed.success || !('message' in parsed.data) || !parsed.data.localId
                 || parsed.data.sessionId !== sessionId || proof.requester.sessionId !== sessionId) return brokerUnavailable();
-            if (parsed.data.homePictureUploadIds?.length) return brokerFailure('session_input_picture_target_unavailable');
-            const { localId, message } = parsed.data;
+            const { localId, message, homePictureUploadIds } = parsed.data;
             const { operationId } = proof;
-            const digest = (pressDigest: string) => digestSend(homeId, startOperationId, sessionId, pressDigest, localId, message);
+            const digest = (pressDigest: string) => digestSend(homeId, startOperationId, sessionId, pressDigest, localId, message, homePictureUploadIds);
             const success = (pressDigest: string) => ({ ok: true as const, result: { operationId, pressDigest } });
 
             const previous = await store.readOutcome(operationId);
@@ -65,12 +65,12 @@ export function createPrivateBrokerCloudSend(
             return success(admitted.digest);
         },
         async dispatch(
-            { admission, startOperationId, sessionId, localId, message, turnId }: Extract<SessionRequest, { kind: 'send' }>,
+            { admission, startOperationId, sessionId, localId, message, turnId, homePictureUploadIds }: Extract<SessionRequest, { kind: 'send' }>,
             homeId: string,
             connection: Readonly<{ signal: AbortSignal; send(operationId: string, message: string, localId: string, turnId: string): Promise<SendResult> }> | undefined,
         ) {
             const { operationId, pressDigest } = admission;
-            const digest = digestSend(homeId, startOperationId, sessionId, pressDigest, localId, message);
+            const digest = digestSend(homeId, startOperationId, sessionId, pressDigest, localId, message, homePictureUploadIds);
             if (!connection) {
                 const previous = await store.readOutcome(operationId);
                 const replay = settledResult.safeParse(previous?.result);

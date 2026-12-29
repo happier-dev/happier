@@ -19,6 +19,7 @@ import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/regi
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
+import { registerHomeSessionInputPictureRoutes } from '@/app/api/routes/session/registerHomeSessionInputPictureRoutes';
 import { registerHomeBrokerRoutes } from '@/app/api/routes/deployments/registerHomeBrokerRoutes';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -54,12 +55,16 @@ it('recovers Broker Cloud after failed immediate take-up by Send, Open, and Stop
 it.each(['plain', 'e2ee'] as const)('requires current Allow for a signed Broker Start and inactive Open (%s)', mode =>
     exerciseBrokerCloudSession(mode, { verifyAllow: true }));
 
-async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: { verifyAllow?: true; outageOnly?: true }) {
+it('delivers signed pictures on Start and on a waiting Send', () =>
+    exerciseBrokerCloudSession('e2ee', { pictures: true }));
+
+async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: { verifyAllow?: true; outageOnly?: true; pictures?: true }) {
     const outageOnly = options?.outageOnly === true;
     const origin = 'https://cloud-broker.example.test';
     const submitToken = randomBytes(32).toString('base64url');
-    const home = await createLightSqliteHarness({ initAuth: true, initEncrypt: true, tempDirPrefix: 'broker-cloud-session-', env: {
+    const home = await createLightSqliteHarness({ initAuth: true, initEncrypt: true, initFiles: options?.pictures, tempDirPrefix: 'broker-cloud-session-', env: {
         HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+        ...(options?.pictures ? { HAPPIER_FEATURE_ATTACHMENTS_UPLOADS__ENABLED: '1' } : {}),
         HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: origin,
         HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN: submitToken,
     } });
@@ -159,7 +164,7 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: { ve
                     }
                     if (url.pathname.endsWith('/stream')) {
                         const frame = (type: string, value: unknown) => 'event: ' + type + '\ndata: ' + JSON.stringify(value) + '\n\n';
-                        const release = outageOnly ? heldRecoveryReplies.get(runId ?? '')
+                        const release = outageOnly || options?.pictures ? heldRecoveryReplies.get(runId ?? '')
                             : runId === 'run-3' ? releaseThirdReply.promise : undefined;
                         if (release || (!outageOnly && (runId === 'run-4' || runId === 'run-51' || runId === 'run-52' || runId === 'run-54'))) return new Response(new ReadableStream({
                             start(controller) {
@@ -217,6 +222,8 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: { ve
             const brokerStopRequests: string[] = [];
             const brokerStopReplies: unknown[] = [];
             let startTurnId: string | undefined;
+            let corruptNextPicture = false;
+            let corruptedPictureResponse: unknown;
             const relay = vi.spyOn(globalThis, 'fetch').mockImplementation(async (target, init) => {
                 const url = new URL(String(target));
                 expect(url.origin).toBe(origin);
@@ -227,10 +234,22 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: { ve
                     : init?.signal;
                 if (request?.kind === 'start') startTurnId = request.turnId;
                 if (request?.kind === 'stop') brokerStopRequests.push(request.sessionId);
-                const response = await priorFetch(new URL(url.pathname + url.search, address), { ...init, signal }).catch(error => {
+                let body = init?.body;
+                const willCorruptPicture = corruptNextPicture && url.pathname === BROKER_SESSIONS_PATH
+                    && new Headers(init?.headers).get('content-type') === 'application/octet-stream';
+                if (willCorruptPicture) {
+                    corruptNextPicture = false;
+                    const altered = Buffer.from(await new Response(body).arrayBuffer());
+                    const last = altered.length - 1;
+                    expect(last).toBeGreaterThanOrEqual(4 + altered.readUInt32BE());
+                    altered[last] = altered[last]! ^ 1;
+                    body = altered;
+                }
+                const response = await priorFetch(new URL(url.pathname + url.search, address), { ...init, body, signal }).catch(error => {
                     if (request?.kind === 'attach') failedAttaches += 1;
                     throw error;
                 });
+                if (willCorruptPicture) corruptedPictureResponse = await response.clone().json();
                 if (request?.kind === 'stop') brokerStopReplies.push(await response.clone().json());
                 traffic.push({ path: url.pathname, status: response.status, ...(response.ok ? {} : { failure: await response.clone().text() }) });
                 if (response.headers.get('content-type')?.startsWith('application/x-ndjson')) {
@@ -254,6 +273,7 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: { ve
             try {
                 registerExternalActionRoutes(app, { dispatch: async () => { throw new Error('Cloud must execute from its Home'); } });
                 registerHomeBrokerRoutes(app);
+                if (options?.pictures) registerHomeSessionInputPictureRoutes(app);
                 registerQualifiedConnectedAccountCredentialRoutesV4(app);
                 registerSavedSecretResourceRoutes(app);
                 const sendPath = `/v1/actions/${SESSION_MESSAGE_SEND_ACTION_ID_V1}`;
@@ -382,6 +402,114 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: { ve
                     'UPDATE broker_credential_binding SET replaced_by_digest = $2, envelope = NULL WHERE entry_digest = $1',
                     [selected.entryDigest, successor.entryDigest],
                 );
+                if (options?.pictures) {
+                    const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0AAAAABJRU5ErkJggg==', 'base64');
+                    const secondImage = Buffer.concat([image, Buffer.from([1])]);
+                    let activeHome = app;
+                    const upload = async (target: URLSearchParams, bytes: Buffer) => {
+                        const reply = await activeHome.inject({
+                            method: 'POST', url: '/v1/session-input-pictures?' + target,
+                            headers: { ...headers, 'content-type': 'application/octet-stream' }, payload: bytes,
+                        });
+                        expect(reply.statusCode, reply.body).toBe(200);
+                        return reply.json<{ uploadId: string }>().uploadId;
+                    };
+                    const candidate = { ...input, homePictureUploadIds: [
+                        await upload(new URLSearchParams({ creationKey: input.creationKey }), image),
+                    ] };
+                    const startJob = await prepareInstalledBrokerPress(authority, {
+                        brokerId, actionId, sessionId, entries: [successor], proofLifetimeMs, input: candidate,
+                    });
+                    if (!startJob) throw new Error('Expected the App to sign the picture Start');
+                    const release = Promise.withResolvers<void>();
+                    heldRecoveryReplies.set('run-1', release.promise);
+                    const startReply = await app.inject({
+                        method: 'POST', url: '/v1/actions/' + actionId, headers,
+                        payload: { v: 1, requestId: randomUUID(), input: candidate, brokerPress: startJob.press },
+                    });
+                    expect(startReply.json(), startReply.body).toMatchObject({ execution: { ok: true, result: { sessionId } } });
+
+                    function received(text: string, bytes: readonly Buffer[]) {
+                        expect(posts).toContainEqual(expect.objectContaining({ prompt: {
+                            text, images: bytes.map(value => ({ data: value.toString('base64'), mimeType: 'image/png' })),
+                        } }));
+                    }
+                    async function preparePictureSend(message: string, bytes: readonly Buffer[]) {
+                        const ids: string[] = [];
+                        for (const value of bytes) ids.push(await upload(new URLSearchParams({ sessionId }), value));
+                        const authored = { sessionId, message, localId: randomUUID(), homePictureUploadIds: ids };
+                        const signed = await prepareInstalledBrokerPress(authority, {
+                            brokerId, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, sessionId, entries: [successor],
+                            proofLifetimeMs, input: authored,
+                        });
+                        if (!signed) throw new Error('Expected the App to sign the picture Send');
+                        return { authored, submit: () => activeHome.inject({ method: 'POST', url: sendPath, headers, payload: {
+                            v: 1, requestId: authored.localId, input: authored, brokerPress: signed.press,
+                        } }) };
+                    }
+                    const sendPicture = async (message: string, bytes: readonly Buffer[]) => {
+                        const { authored, submit } = await preparePictureSend(message, bytes);
+                        const sent = await submit();
+                        expect(sent.json(), sent.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                        return authored.localId;
+                    };
+                    const awaitReply = (run: number) => vi.waitFor(async () => {
+                        const transcript = await db.sessionMessage.findMany({ where: { sessionId }, select: { content: true } });
+                        expect(JSON.stringify(transcript)).toContain('reply from Broker for run-' + run);
+                    }, { timeout: 5000 });
+
+                    try {
+                        await vi.waitFor(() => received(candidate.initialInput.text, [image]));
+                        const waitingId = await sendPicture('Waiting with a picture', [secondImage]);
+                        expect(await db.sessionPendingMessage.count({ where: { sessionId, localId: waitingId } })).toBe(1);
+                        expect(posts).toHaveLength(1);
+                    } finally {
+                        release.resolve();
+                    }
+                    await awaitReply(2);
+                    received('Waiting with a picture', [secondImage]);
+                    await publisher.close();
+                    expect(await db.session.findUnique({ where: { id: sessionId }, select: { active: true } })).toEqual({ active: false });
+
+                    activeHome = createAuthenticatedTestApp({ authentication: 'real' });
+                    const reopenedPublisher = startHomeCloudPublisherHost(activeHome, createSessionPublisherPresence());
+                    try {
+                        registerExternalActionRoutes(activeHome, { dispatch: async () => { throw new Error('Cloud must execute from its Home'); } });
+                        registerHomeSessionInputPictureRoutes(activeHome);
+                        const reopened = await activeHome.inject({ method: 'POST', url: `/v1/actions/${SESSION_OPEN_ACTION_ID_V1}`,
+                            headers, payload: { v: 1, requestId: randomUUID(), input: { sessionId, intent: 'resume' } } });
+                        expect(reopened.json(), reopened.body).toMatchObject({ execution: { ok: true, result: { sessionId } } });
+
+                        await sendPicture('Two pictures after reopening', [image, secondImage]);
+                        await awaitReply(3);
+                        received('Two pictures after reopening', [image, secondImage]);
+
+                        const beforeRefusals = providerPaths.length;
+                        corruptNextPicture = true;
+                        await sendPicture('Picture changed in transit', [image]);
+                        await vi.waitFor(() => {
+                            expect(corruptedPictureResponse).toMatchObject({ ok: false, errorCode: 'session_input_picture_invalid' });
+                        }, { timeout: 5000 });
+                        expect(providerPaths).toHaveLength(beforeRefusals);
+
+                        const disconnected = await preparePictureSend('Picture after sign-in withdrawal', [image]);
+                        const withdrawal = await prepareInstalledBrokerWithdrawal(authority, { brokerId, entry: successor, proofLifetimeMs });
+                        expect(withdrawal).toBeDefined();
+                        const withdrawn = await app.inject({
+                            method: 'POST', url: HOME_BROKER_WITHDRAW_ENTRY_PATH_V1, headers, payload: withdrawal!,
+                        });
+                        expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+                        const refused = await disconnected.submit();
+                        expect(refused.json(), refused.body).toMatchObject({
+                            execution: { ok: false, errorCode: 'broker_credential_withdrawn' },
+                        });
+                        expect(providerPaths).toHaveLength(beforeRefusals);
+                    } finally {
+                        await reopenedPublisher.close();
+                        await activeHome.close();
+                    }
+                    return;
+                }
                 const signedStart = await prepareInstalledBrokerPress(authority, {
                     brokerId, actionId, sessionId, entries: [selected], proofLifetimeMs, input,
                 });
@@ -997,36 +1125,6 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: { ve
                         ...workflow, input: { invocationRecordId, text: 'Workflow follow-up' },
                     })).toEqual({ kind: 'refused', code: 'broker_signer_unavailable' });
                     expect.soft(await db.sessionPendingMessage.count({ where: { sessionId: live.sessionId } })).toBe(pendingBefore);
-
-                    const pictureStartId = randomUUID();
-                    const pictureStartInput = { ...input, creationKey: randomUUID(), homePictureUploadIds: [randomUUID()] };
-                    const pictureStart = await prepareInstalledBrokerPress(authority, {
-                        brokerId, actionId, sessionId: pictureStartId, entries: [selected], proofLifetimeMs, input: pictureStartInput,
-                    });
-                    if (!pictureStart) throw new Error('Expected the App to sign the start with a picture');
-                    const startedWithPicture = await stopHome.inject({
-                        method: 'POST', url: `/v1/actions/${actionId}`, headers,
-                        payload: { v: 1, requestId: randomUUID(), input: pictureStartInput, brokerPress: pictureStart.press },
-                    });
-                    expect.soft(startedWithPicture.json(), startedWithPicture.body).toMatchObject({
-                        execution: { ok: false, errorCode: 'session_input_picture_target_unavailable' },
-                    });
-                    expect.soft(await db.session.count({ where: { id: pictureStartId } })).toBe(0);
-
-                    const sendPicture = { sessionId: live.sessionId, localId: randomUUID(),
-                        message: 'A message with a picture', homePictureUploadIds: [randomUUID()] };
-                    const picturePress = await prepareInstalledBrokerPress(authority, {
-                        brokerId, actionId: action, sessionId: live.sessionId, entries: [selected], proofLifetimeMs, input: sendPicture,
-                    });
-                    if (!picturePress) throw new Error('Expected the App to sign the message with a picture');
-                    const picture = await stopHome.inject({
-                        method: 'POST', url: `/v1/actions/${action}`, headers,
-                        payload: { v: 1, requestId: sendPicture.localId, input: sendPicture, brokerPress: picturePress.press },
-                    });
-                    expect.soft(picture.json(), picture.body).toMatchObject({
-                        execution: { ok: false, errorCode: 'session_input_picture_target_unavailable' },
-                    });
-                    expect.soft(await db.sessionPendingMessage.count({ where: { sessionId: live.sessionId, localId: sendPicture.localId } })).toBe(0);
 
                     const waiting = { sessionId: idle.sessionId, localId: randomUUID(), message: 'A waiting message' };
                     const waitingJob = await prepareInstalledBrokerPress(authority, {

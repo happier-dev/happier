@@ -1,4 +1,5 @@
 import { z } from 'zod/mini';
+import type { Readable } from 'node:stream';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
 import { AGENT_MODELS_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -21,6 +22,8 @@ import { readCloudModelInventory, requireHomeCloudModelProbe } from '@/app/sessi
 import { projectHomeCloudRuntimeConfiguration } from '@/app/session/cloud/projectHomeCloudOpenConfiguration';
 
 import type { BrokerEntryRow } from './privateBrokerStore';
+import { BROKER_BINARY_CONTENT_TYPE, readBrokerBinaryBody } from './privateBrokerBinaryBody';
+import { readPrivateBrokerSessionPictures } from './readPrivateBrokerSessionPictures';
 import { openBrokerNdjson } from './privateBrokerNdjson';
 import type { createBrokerEntryRenewal } from './privateBrokerEntryRenewal';
 import { createPrivateBrokerCloudSend } from './privateBrokerCloudSend';
@@ -146,10 +149,14 @@ export function createPrivateBrokerSessions(
 
     async function send(
         { opened, signal }: Connection, operationId: string,
-        prompt: string, inputId: string, turnId: string, row?: BrokerEntryRow,
+        prompt: string, inputId: string, turnId: string,
+        pictures: Extract<Awaited<ReturnType<typeof readPrivateBrokerSessionPictures>>, { ok: true }>,
+        row?: BrokerEntryRow,
     ) {
         const outcome = Promise.withResolvers<z.output<typeof privateBrokerSessionAcceptedSchema> | ReturnType<typeof brokerFailure>>();
-        const input: AgentSessionSendRequest = { inputIds: [inputId], input: { text: prompt }, delivery: { kind: 'newTurn', turnId } };
+        const input: AgentSessionSendRequest = { inputIds: [inputId], input: {
+            text: prompt, ...(pictures.structuredInput ? { structuredInput: pictures.structuredInput } : {}),
+        }, delivery: { kind: 'newTurn', turnId } };
         const subscribe = opened.runtime.watch(event => {
             if (!('inputIds' in event) || !event.inputIds.includes(inputId)) return;
             if (event.kind === 'input-accepted') outcome.resolve({ ok: true, result: 'admitted' });
@@ -157,7 +164,7 @@ export function createPrivateBrokerSessions(
         });
         const lost = () => outcome.resolve(brokerUncertain());
         signal.addEventListener('abort', lost, { once: true });
-        void opened.run(() => opened.runtime.send(input, { signal }), signal, operationId, row).then(result => {
+        void opened.run(() => opened.runtime.send(input, { signal }), signal, operationId, row, pictures.readVerifiedImage).then(result => {
             outcome.resolve(result.status === 'admitted' ? brokerUncertain() : brokerFailure(result.diagnostic.code));
         }, error => outcome.resolve(failure(error)));
         try { return await outcome.promise; }
@@ -177,10 +184,19 @@ export function createPrivateBrokerSessions(
     }
 
     return async function handle(request: FastifyRequest, reply: FastifyReply) {
-        const parsed = privateBrokerSessionRequestSchema.safeParse(request.body);
         const homeId = settings.authenticatedHome(request);
         const refuse = (result: ReturnType<typeof brokerFailure> = brokerUnavailable()) => reply.code(403).send(result);
-        if (!homeId || !parsed.success) {
+        if (!homeId) {
+            refuse();
+            return reply;
+        }
+        const body = request.headers['content-type'] === BROKER_BINARY_CONTENT_TYPE
+            ? readBrokerBinaryBody(request.body as Readable, createRequestAbortSignal(reply))
+            : undefined;
+        const parsed = privateBrokerSessionRequestSchema.safeParse(body
+            ? await body.readHeader(request.server.initialConfig.bodyLimit!).catch(() => null)
+            : request.body);
+        if (!parsed.success || body && parsed.data.kind !== 'start' && parsed.data.kind !== 'send') {
             refuse();
             return reply;
         }
@@ -237,12 +253,9 @@ export function createPrivateBrokerSessions(
             }
             const original = SessionSpawnNewHomeActionInputV2Schema.safeParse(job.input);
             const sessionId = proof.requester.sessionId;
-            if (original.success && original.data.homePictureUploadIds?.length) {
-                refuse(brokerFailure('session_input_picture_target_unavailable'));
-                return reply;
-            }
             const prompt = original.success ? original.data.initialInput?.text : undefined;
-            if (!original.success || !sessionId || !prompt || admitted.entries.length !== 1) {
+            const pictureIds = original.success ? original.data.homePictureUploadIds : undefined;
+            if (!original.success || !sessionId || (!prompt && !pictureIds?.length) || admitted.entries.length !== 1) {
                 refuse();
                 return reply;
             }
@@ -263,6 +276,8 @@ export function createPrivateBrokerSessions(
                 consume: () => store.consumeEntries(admitted.digests, operationId, admitted.digest),
                 readOutcome: () => store.readOutcome(operationId),
                 async run(rows) {
+                    const pictures = await readPrivateBrokerSessionPictures(pictureIds, body, selection.identity);
+                    if (!pictures.ok) return pictures;
                     const agent = await activateHomeCloudAgent(selection.identity, stream.signal, reportBrokerCloudCleanupFailure);
                     if (!agent) return brokerUnavailable();
                     const descriptor = agent.resolveCloudSource(selection.selection.launch)?.descriptor;
@@ -285,7 +300,7 @@ export function createPrivateBrokerSessions(
                     const providerSessionId = selection.selection.launch.kind === 'resume' ? selection.selection.launch.providerSessionId : undefined;
                     const connection = await openConnection(operationId, stream, { ...record, providerSessionId }, entry, agent);
                     connectedHere = true;
-                    const accepted = await send(connection, operationId, prompt, input.inputId, input.turnId);
+                    const accepted = await send(connection, operationId, prompt ?? '', input.inputId, input.turnId, pictures);
                     if (!accepted.ok) return accepted;
                     const retainedId = connection.readProviderSessionId();
                     if (!retainedId) return brokerUncertain();
@@ -328,7 +343,9 @@ export function createPrivateBrokerSessions(
                 async send(operationId, message, localId, turnId) {
                     const retained = await readStart(startOperationId, sessionId, homeId).catch(brokerUnavailable);
                     if (!retained.ok) return retained;
-                    return await send(connection, operationId, message, localId, turnId, retained.row);
+                    const pictures = await readPrivateBrokerSessionPictures(input.homePictureUploadIds, body, retained.record.identity);
+                    if (!pictures.ok) return pictures;
+                    return await send(connection, operationId, message, localId, turnId, pictures, retained.row);
                 },
             }));
             return reply;

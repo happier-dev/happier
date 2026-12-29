@@ -115,7 +115,8 @@ export async function submitPrivateBrokerOperation<T extends z.ZodMiniType>(
 }
 
 
-type PrivateBrokerBodyPath = typeof import('./privateBrokerSocialMedia').BROKER_SOCIAL_MEDIA_PATH;
+type PrivateBrokerBodyPath = typeof import('./privateBrokerSocialMedia').BROKER_SOCIAL_MEDIA_PATH
+    | typeof import('./privateBrokerSessionContract').BROKER_SESSIONS_PATH;
 
 type PrivateBrokerPath = typeof DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1 | typeof DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1
     | typeof PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1 | typeof PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1
@@ -192,8 +193,9 @@ export function openPrivateBrokerResponse(
     path: PrivateBrokerPath, input: unknown, signal: AbortSignal,
     env: NodeJS.ProcessEnv = process.env,
     query?: URLSearchParams,
+    stream?: ReadableStream<Uint8Array>,
 ) {
-    return openPinnedBrokerResponse(path, input, signal, env, query, streamingFetchOptions());
+    return openPinnedBrokerResponse(path, input, signal, env, query, streamingFetchOptions(), stream);
 }
 
 async function openPinnedBrokerResponse(

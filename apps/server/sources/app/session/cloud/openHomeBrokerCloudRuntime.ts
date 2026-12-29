@@ -3,16 +3,19 @@ import { z } from 'zod/mini';
 
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { HappierStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { AgentSessionRuntime, AgentSessionRuntimeEvent, AgentSessionSendResult } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { BrokerNdjsonProtocolError, BROKER_NDJSON_CONTENT_TYPE, readBrokerNdjson } from '@/app/deployments/privateBroker/privateBrokerNdjson';
 import { BROKER_SESSIONS_PATH, privateBrokerCloudTranscriptSchema, privateBrokerSessionAcceptedSchema, privateBrokerSessionDiagnosticSchema, privateBrokerSessionEventSchema, privateBrokerSessionReadingSchema, type privateBrokerSessionRequestSchema } from '@/app/deployments/privateBroker/privateBrokerSessionContract';
-import { openPrivateBrokerResponse, submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+import { encodeBrokerBinaryHeader } from '@/app/deployments/privateBroker/privateBrokerBinaryBody';
+import { openPrivateBrokerResponse, submitPrivateBrokerRequest, submitPrivateBrokerStreamBody } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 
 import type { HomeCloudRequester } from './homeCloudRequester';
 
 type SessionRequest = z.output<typeof privateBrokerSessionRequestSchema>;
+export type ReadBrokerPictureBytes = (id: string, signal: AbortSignal) => Promise<Uint8Array | null>;
 export const HOME_BROKER_REPLY_STREAM_LOST = 'broker_reply_stream_lost';
 
 function unavailable(code = 'broker_operation_unavailable') {
@@ -26,6 +29,7 @@ export async function openHomeBrokerCloudRuntime(params: Readonly<{
     starting: boolean;
     signal: AbortSignal;
     readRequester(): Pick<HomeCloudRequester, 'brokerJob' | 'brokerSendAdmission'> | undefined;
+    readPictureBytes?(): ReadBrokerPictureBytes | undefined;
 }>): Promise<AgentSessionRuntime> {
     const { sessionId, startOperationId } = params;
     const target = { sessionId, startOperationId };
@@ -44,7 +48,20 @@ export async function openHomeBrokerCloudRuntime(params: Readonly<{
         });
     }
 
-    async function stream(request: SessionRequest): Promise<AgentSessionSendResult> {
+    function pictureBody(request: SessionRequest, pictures: readonly string[], signal: AbortSignal) {
+        const readPictureBytes = params.readPictureBytes?.();
+        return ReadableStream.from((async function* () {
+            yield* encodeBrokerBinaryHeader(request);
+            for (const id of pictures) {
+                const bytes = await readPictureBytes?.(id, signal);
+                // End the body so the Broker settles its signed request with the missing-picture refusal.
+                if (!bytes) return;
+                yield bytes;
+            }
+        })());
+    }
+
+    async function stream(request: SessionRequest, pictures?: readonly string[], effectSignal?: AbortSignal): Promise<AgentSessionSendResult> {
         const ready = Promise.withResolvers<AgentSessionSendResult>();
         void read().catch(() => {
             ready.resolve(unavailable('broker_operation_outcome_uncertain'));
@@ -52,7 +69,8 @@ export async function openHomeBrokerCloudRuntime(params: Readonly<{
         return await ready.promise;
 
         async function read() {
-            const submitted = await openPrivateBrokerResponse(BROKER_SESSIONS_PATH, request, signal);
+            const body = pictures?.length ? pictureBody(request, pictures, effectSignal ?? signal) : undefined;
+            const submitted = await openPrivateBrokerResponse(BROKER_SESSIONS_PATH, request, signal, undefined, undefined, body);
             if (!submitted.ok) {
                 ready.resolve(unavailable(submitted.body.errorCode));
                 return;
@@ -125,15 +143,23 @@ export async function openHomeBrokerCloudRuntime(params: Readonly<{
             const { turnId } = input.delivery;
             const requester = params.readRequester();
             const job = requester?.brokerJob;
+            const structured = HappierStructuredInputV1Schema.safeParse(input.input.structuredInput);
+            const pictures = structured.success ? structured.data.imageInputs?.map(image => image.id) : undefined;
+            const effectSignal = options?.signal ? AbortSignal.any([signal, options.signal]) : signal;
             if (job?.press.request.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) {
-                activeRead ??= stream({ kind: 'start', job, turnId, inputId: input.inputIds[0] });
+                activeRead ??= stream({ kind: 'start', job, turnId, inputId: input.inputIds[0] }, pictures, effectSignal);
                 return await activeRead;
             }
             const admission = requester?.brokerSendAdmission;
             if (!admission) return unavailable('broker_signer_unavailable');
-            const result = await exchange({
+            const request = {
                 kind: 'send', ...target, admission, turnId, localId: input.inputIds[0], message: input.input.text,
-            }, privateBrokerSessionAcceptedSchema, options?.signal);
+                ...(pictures?.length ? { homePictureUploadIds: pictures } : {}),
+            } satisfies SessionRequest;
+            const result = pictures?.length
+                ? await submitPrivateBrokerStreamBody(BROKER_SESSIONS_PATH, pictureBody(request, pictures, effectSignal),
+                    privateBrokerSessionAcceptedSchema, effectSignal, process.env)
+                : await exchange(request, privateBrokerSessionAcceptedSchema, effectSignal);
             return result.ok ? { status: 'admitted' } : unavailable(result.errorCode);
         },
         get cloudTranscriptReadingIntervalMs() { return reading?.intervalMs; },

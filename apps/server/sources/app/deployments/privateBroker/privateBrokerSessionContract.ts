@@ -4,6 +4,7 @@ import { AGENT_MODELS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/ac
 import { PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
 import { BrokerJobV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
 import { PluginDiagnosticDataV1Schema } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
+import { HomePictureUploadIdsV1Schema } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
 import { AgentSessionRuntimeEventV1Schema } from '@happier-dev/protocol/runtime';
 
 export const BROKER_SESSIONS_PATH = '/v1/broker/sessions';
@@ -21,7 +22,8 @@ export const privateBrokerSessionRequestSchema = z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('start'), job: BrokerJobV1Schema, turnId: id, inputId: id }),
     z.strictObject({ kind: z.literal('attach'), ...target }),
     z.strictObject({ kind: z.literal('admit-send'), ...target, job: BrokerJobV1Schema }),
-    z.strictObject({ kind: z.literal('send'), ...target, admission: privateBrokerSendAdmissionSchema, localId: id, message: z.string(), turnId: id }),
+    z.strictObject({ kind: z.literal('send'), ...target, admission: privateBrokerSendAdmissionSchema, localId: id,
+        message: z.string(), turnId: id, homePictureUploadIds: z.optional(HomePictureUploadIdsV1Schema) }),
     z.strictObject({ kind: z.literal('stop'), ...target, turnId: id }),
     z.strictObject({ kind: z.literal('take-up'), ...target, turn: z.strictObject({
         ...turn, providerStopAccepted: z.optional(z.literal(true)),

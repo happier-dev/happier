@@ -7562,13 +7562,9 @@ function deferActionPort<T>(create: () => T): () => T {
       if (!accountContext || machineContext || !sessionId || source.kind !== 'session' || source.sessionId !== sessionId || !isRecord(input)) {
         return buildUnavailableSessionInputTargetFailureV1();
       }
-      const session = storage.getState().sessions[sessionId];
-      const brokerStartOperationId = session && areServerProfileIdentifiersEquivalent(session.serverId, accountContext.serverId)
-        ? session[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadata.runtime?.cloudBrokerStartOperationId
-        : undefined;
       const result = await executeWithStagedHomeSessionPictures({
         request: accountContext.request, assertCurrent: () => accountContext.assertCurrent(),
-        sessionId, input, submission: composerSubmission.homePictureSubmission, brokerStartOperationId,
+        sessionId, input, submission: composerSubmission.homePictureSubmission,
         context: resolved, execute: executeHere,
       });
       return projectVoiceApprovalGuidance(resolved, actionId, result);

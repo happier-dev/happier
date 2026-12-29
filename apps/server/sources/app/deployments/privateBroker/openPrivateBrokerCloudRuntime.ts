@@ -2,7 +2,7 @@ import { openNativeAgentSessionUntilAbort } from '@happier-dev/agent-session-hos
 import { createNativeAgentSessionPublications } from '@happier-dev/agent-session-host/nativeAgentSessionPublications';
 import { createUnavailablePluginServices } from '@happier-dev/agent-session-host/pluginServices';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import type { AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionInputFilesService, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ConnectedAccountReadContext } from '@happier-dev/plugin-sdk/connected-accounts';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -102,7 +102,8 @@ export function bindPrivateBrokerCloudInvocation(params: BrokerCloudInvocationIn
     });
     const run = <T>(
         effect: () => T | Promise<T>, signal = params.signal, requestId = params.operationId, row = params.row,
-    ) => services.run({ ...invocation(row), requester: { ...startRequester, requestId }, signal }, effect);
+        readVerifiedImage?: AgentSessionInputFilesService['readVerifiedImage'],
+    ) => services.run({ ...invocation(row), requester: { ...startRequester, requestId }, signal }, effect, undefined, readVerifiedImage);
     return { services, run };
 }
 
@@ -118,7 +119,7 @@ export async function openPrivateBrokerCloudRuntime(params: Omit<BrokerCloudInvo
             async publishSessionEvent() {
                 throw new PluginError({ code: 'plugin_host_service_unavailable', effectAttempted: false });
             },
-        }, { isEnabled: () => false }, publications, undefined));
+        }, { isEnabled: () => false }, publications, undefined, services.inputFiles));
     try {
         const runtime = await run(() => openNativeAgentSessionUntilAbort(() => agent.sessions.open(request, context), signal));
         return {
