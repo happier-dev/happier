@@ -481,7 +481,7 @@ it('gives each tester its own browser sizes and names the app that runs for all 
         }
         const screen = await renderScreen(<Draft />);
         // The names stand in their own ink, so the text comes in parts.
-        expect(screen.getTextContent()).toMatch(/Try\s+ledger-web\s+on\s+localhost:5173\s*, with no sign-in/);
+        expect(screen.getTextContent()).toMatch(/Try\s+ledger-web\s+on\s+localhost:5173\s*, with no sign\u2011in/);
         expect(screen.getTextContent()).toContain(t('reviewWalkthrough.start.tryIt.who'));
         const lines = () => screen.findAllByType(SelectionListTileFactButton).map(node => String(node.props.label));
         await vi.waitFor(() => expect(lines()).toHaveLength(2));

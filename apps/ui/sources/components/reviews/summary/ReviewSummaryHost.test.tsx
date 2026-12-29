@@ -80,6 +80,38 @@ it('says that the app is being tried while only testers run', async () => {
     } finally { await screen.unmount(); }
 });
 
+it('says that the Agent isn’t signed in, and where to sign in, instead of asking for a Provider key', async () => {
+    const reviewId = 'signed-out-review';
+    const serverId = await homes.addHome({ serverUrl: 'https://signed-out-review.example', name: 'Signed out', accountId: 'alice', active: true, serverIdentityId: 'srv_signedOut' });
+    homes.answer(serverId, `GET /v1/artifacts/${reviewId}`, { body: projectArtifactBoundaryReadRow(createPlainArtifactHttpFixture({
+        id: reviewId, title: 'Signed out', isDecrypted: true, ownerAccountId: 'alice', access: 'owner', storageMode: 'plain',
+        header: { kind: 'review.v1', v: 1, reviewId, title: 'Signed out' },
+        body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'failed', startedAt: 1, finishedAt: 2,
+            reviewerIds: ['step-1-reviewer-1'], tryItReviewerIds: ['step-1-reviewer-1'], reviewerAgentIds: { 'step-1-reviewer-1': 'happier.agent.codex/codex' },
+            runs: [{ kind: 'execution', runId: 'tester-run', machineId: 'machine-1' }],
+            reviewerOutcomes: [{ reviewerId: 'step-1-reviewer-1', outcome: 'failed', runId: 'tester-run',
+                reason: { run: 'failed', errorCode: 'provider_endpoint_auth_required',
+                    runtimeIssue: { source: 'auth_error', code: 'provider_endpoint_auth_required' } } }] }] }),
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    }, 'alice')) });
+    homes.answer(serverId, 'POST /v1/reviews/get', { select: () => ({ body: {
+        review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
+            state: 'failed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2,
+            counts: { total: 0, needsDecision: 0 } },
+        human: { reviewId, roundOrdinal: 1, requests: [], verdicts: [],
+            needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
+                requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } },
+    } }) });
+    const screen = await renderScreen(<ReviewSummaryHost reviewId={reviewId} scope={{ serverId, accountId: 'alice' }}
+        workflowFailureCode="provider_endpoint_auth_required" />);
+    try {
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('session.agentAuthRequired.title', { agent: 'Codex' })));
+        expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.glanceFailed'));
+        expect(screen.getTextContent()).not.toContain('Saved Secret');
+        expect(screen.findByTestId('review-summary:sign-in')).not.toBeNull();
+    } finally { await screen.unmount(); }
+});
+
 it('keeps transcript findings and the metadata retry visible after a cold Home failure', async () => {
     const serverId = await homes.addHome({ serverUrl: 'https://summary-review.example', name: 'Summary', accountId: 'alice' });
     homes.answer(serverId, 'POST /v1/reviews/get', { status: 503, body: { error: 'home_temporarily_unavailable' } });

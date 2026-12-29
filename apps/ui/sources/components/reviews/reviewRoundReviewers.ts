@@ -14,7 +14,7 @@ import { ProviderErrorCodeV1Schema, type ProviderErrorCodeV1 } from '@happier-de
 import { normalizeAgentCatalogId, resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { resolveAgentIdFromFlavor, type AgentId } from '@/agents/catalog/catalog';
 import { resolveSessionAgentActivityAttention } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
-import { presentSessionAgentAuthRequired } from '@/components/sessions/presentation/sessionAgentAuthRequiredPresentation';
+import { createSessionAgentSignInRoute, presentSessionAgentAuthRequired } from '@/components/sessions/presentation/sessionAgentAuthRequiredPresentation';
 import { presentExecutionRunFailureSummary, presentProviderRuntimeRefusal, presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
@@ -490,6 +490,23 @@ function endedReviewer(reviewer: ReviewRoundReviewerOutcomeV1, identity: ReturnT
     runId: reviewer.runId, startedAt: reviewer.startedAt, finishedAt: reviewer.finishedAt,
     findingsCount: null, run: null,
   };
+}
+
+/** A failed round's one cause, when its reviewers ended for one recorded reason ("Usage limit reached"); else none. */
+export function reviewRoundFailureReason(reviewers: readonly ReviewRoundReviewer[] | undefined): string | null {
+  const reasons = new Set((reviewers ?? []).flatMap(reviewer => reviewer.outcome === 'failed' && reviewer.reason ? [reviewer.reason] : []));
+  return reasons.size === 1 ? [...reasons][0]! : null;
+}
+
+/** Where a reviewer's Agent signs in on the computer that ran it; null when that isn't what stopped it. */
+export function reviewerSignInRoute(reviewer: ReviewRoundReviewer, runs: ReviewRound['runs'], serverId: string | null | undefined): string | null {
+  const run = reviewer.signInIssue && runs.find(item => item.runId === reviewer.runId);
+  return run?.kind === 'execution' ? createSessionAgentSignInRoute(reviewer.signInIssue, run.machineId, serverId) : null;
+}
+
+/** The first of a round's reviewers that a sign-in stopped says where to sign in. */
+export function reviewRoundSignInRoute(reviewers: readonly ReviewRoundReviewer[], runs: ReviewRound['runs'], serverId: string | null | undefined): string | null {
+  return reviewers.map(reviewer => reviewerSignInRoute(reviewer, runs, serverId)).find(Boolean) ?? null;
 }
 
 /**

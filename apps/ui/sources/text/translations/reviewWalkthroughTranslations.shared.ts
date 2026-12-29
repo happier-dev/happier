@@ -581,7 +581,7 @@ export const en: ReviewWalkthroughTranslations = {
             defaultInstructions: 'Try what these changes touch, and say what works and what does not.',
             addLine: 'Testers use your app and report what works',
             addOrReview: 'Try it, or another review',
-            line: ({ app, address, signIn }) => `Try ${app ? `${app} on ${address}` : address}${signIn ? `, signed in as ${signIn}` : ', with no sign-in'}`,
+            line: ({ app, address, signIn }) => `Try ${app ? `${app} on ${address}` : address}${signIn ? `, signed in as ${signIn}` : ', with no sign\u2011in'}`,
             chooseApp: 'Choose the app to try',
             everyTesterTitle: 'What every tester uses',
             everyTesterLine: 'The same app and sign-in for everyone in Try it.',

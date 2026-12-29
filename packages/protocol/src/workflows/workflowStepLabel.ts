@@ -247,6 +247,15 @@ export function workflowBlockOrdinalV1(blocks: readonly WorkflowBlock[], blockId
   return listWorkflowBlockOrdinalsV1(blocks).get(blockId) ?? null;
 }
 
+/**
+ * A reviewer's or tester's own Session. The person chose a Review, not the workflow composed for it, so its Session
+ * goes by the step's name alone: the number and lane count blocks nobody chose. Its name already tells several apart.
+ */
+export function isReviewSessionStepV1(step: Pick<WorkflowStep, 'input'>): boolean {
+  return step.input.some(input => input.kind === 'literal' && typeof input.value === 'object' && input.value !== null
+    && 'kind' in input.value && input.value.kind === 'review_session.v1');
+}
+
 /** Fresh step Sessions keep the step's name or prompt and its visible ordinal. */
 export function formatWorkflowStepSessionTitle(params: Readonly<{
   step: WorkflowStep;
@@ -256,6 +265,7 @@ export function formatWorkflowStepSessionTitle(params: Readonly<{
 }>): string | null {
   const name = params.step.name?.trim() || workflowStepPromptLabel(params.step);
   if (!name) return null;
+  if (isReviewSessionStepV1(params.step)) return name;
   const title = `${params.stepOrdinal} · ${name}`;
   if (!params.item) return title;
   const value = params.item.value;

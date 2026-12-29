@@ -87,6 +87,17 @@ export function buildReviewStepsWorkflowV1(reviewInput: ReviewStartInput, review
   } }];
   const stages = reviewInput.steps ?? [{ kind: 'review' as const, reviewers: reviewInput.reviewers, instructions: reviewInput.instructions }];
   const stageIds: string[] = [];
+  // Reviewer Sessions are listed side by side, so several with one name are numbered among themselves.
+  const sessionName = (stage: Readonly<{ kind?: string }>) => stage.kind === 'try' ? 'Try the app' : title ? `Review: ${title}` : 'Review';
+  const sessionNames = stages.flatMap(stage => stage.reviewers.flatMap(reviewer =>
+    reviewer.kind === 'person' || reviewer.kind === 'engine' ? [] : [sessionName(stage)]));
+  const namedSessions = new Map<string, number>();
+  const nextSessionName = (stage: Readonly<{ kind?: string }>) => {
+    const name = sessionName(stage);
+    const position = (namedSessions.get(name) ?? 0) + 1;
+    namedSessions.set(name, position);
+    return sessionNames.filter(other => other === name).length > 1 ? `${name} · ${position}` : name;
+  };
   const { reviewers: _reviewers, steps: _steps, then: _then, reviewRound: _round,
     reviewReviewerId: _reviewerId, reviewRetryFromRunId: _retryRunId,
     reviewRoundSettlement: _settlement, sessionId: _sessionId, outputs, narrator, ...sharedInput } = reviewInput;
@@ -150,7 +161,7 @@ Pass checkerShare: ${JSON.stringify(share)} on every reviews.comments.list reque
         inputs[participantName] = StrictJsonValueSchema.parse(reviewer.kind === 'model'
           ? { ...participant, launch: { ...reviewer.launch, permissionMode: 'read-only' } } : participant);
         declarations.push({ name: participantName, valueType: 'json', required: true, inputType: { hostType: 'agentParticipant' } });
-        return [{ id: `branch-${reviewerId}`, blocks: [{ kind: 'step' as const, id: reviewerId, name: tryIt ? 'Try the app' : title ? `Review: ${title}` : 'Review', onlyWhen,
+        return [{ id: `branch-${reviewerId}`, blocks: [{ kind: 'step' as const, id: reviewerId, name: nextSessionName(stage), onlyWhen,
           ...verification,
           document: document(instructions), execution: { participant: { kind: 'input' as const, name: participantName }, permissionMode: 'read-only' as const },
           input: [prepared, literal({ kind: 'review_session.v1', reviewerId, ...(tryIt ? { tryIt } : {}) }), ...previous, ...transcript], result: { kind: 'json' as const, schema: reviewTerminalSchema() },

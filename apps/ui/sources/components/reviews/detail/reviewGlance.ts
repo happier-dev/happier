@@ -29,7 +29,8 @@ export function projectReviewGlance(round: ReviewArtifactV1['rounds'][number] | 
   const glance = projectHappierReviewGlance(round, review ? { ...review, needsYou: options?.needsYou } : null, {
     running: progress ? t(REVIEW_CREW_WORDS.runningProgress[crew], progress) : t(REVIEW_CREW_WORDS.running[crew]),
     // The sentence says what happened to the review; its one cause follows on the facts line (J5 N2, lab detail-failed).
-    failed: presentSessionStartupFailureCause(options?.workflowFailureCode) ?? (
+    // The run's bare code can't say whose sign-in or model it was, so a reviewer's own recorded cause leads it.
+    failed: options?.failureReason ? t('reviewWalkthrough.detail.glanceFailed') : presentSessionStartupFailureCause(options?.workflowFailureCode) ?? (
       options?.workflowTranscript && review
         ? t('reviewWalkthrough.detail.findingsCount', { count: review.counts.total })
         : t('reviewWalkthrough.detail.glanceFailed')

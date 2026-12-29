@@ -10,8 +10,8 @@ vi.mock('@/text', async () => {
 
 import { reviewReviewerIdForSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 
-import { projectReviewRoundReviewers } from '../reviewRoundReviewers';
-import { projectPeople, projectRound, reviewRoundFailureReason } from './ReviewDetailHost';
+import { projectReviewRoundReviewers, reviewRoundFailureReason } from '../reviewRoundReviewers';
+import { projectPeople, projectRound } from './ReviewDetailHost';
 import { projectReviewGlance } from './reviewGlance';
 
 const human: ReviewHumanStateV1 = {

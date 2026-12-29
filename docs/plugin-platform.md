@@ -9282,7 +9282,8 @@ In unreleased 0.3 source, Workflow step editing uses the shared Session model
 picker: its heading is Model, without an Effective row. Thinking choices use
 the shared choice-control rule, with a select for larger or long-labelled
 sets and segments for short sets. Fresh named-step Sessions receive the authored
-step title through `formatWorkflowStepSessionTitle`; existing Sessions keep
+step title through `formatWorkflowStepSessionTitle` (a Review's own Sessions carry
+the step's name without its number); existing Sessions keep
 their titles. Human Wait/review answers resolve **Answered by** through the
 captured-Home People projection, never the Run starter. Session Info mounts
 the shared Habits section for Starts here and Writes here.

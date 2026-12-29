@@ -69,7 +69,7 @@ import { resolveExecutionRunAgentMarkId } from '@/components/sessions/runs/resol
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { projectReviewRoundReviewers, REVIEW_CREW_WORDS, reviewCommentEngineName, reviewCrewWorkLabel, reviewRoundCrew, reviewRoundScorerCount, reviewRoundReviewerIdentity, reviewRoundReviewerOutcomeLabel, reviewRoundReviewerStateLabel, reviewRoundReviewerWaitingLabel,
-  reviewRosterOf, projectRoundReviewerSteps, reviewRoundReviewerRowCount, reviewRoundUnfinishedReviewers, reviewerProgressFacts, type ReviewerProgress, type ReviewRoundReviewer, type ReviewRoundReviewerRead, type ReviewRoundReviewerStep } from '../reviewRoundReviewers';
+  reviewRosterOf, projectRoundReviewerSteps, reviewRoundReviewerRowCount, reviewRoundFailureReason, reviewRoundSignInRoute, reviewRoundUnfinishedReviewers, reviewerProgressFacts, reviewerSignInRoute, type ReviewerProgress, type ReviewRoundReviewer, type ReviewRoundReviewerRead, type ReviewRoundReviewerStep } from '../reviewRoundReviewers';
 import type { ReviewRetriedReviewer } from './useReviewNewRound';
 import { joinList } from '@/utils/text/joinList';
 import { resolveExecutionRunSelectionLabel, resolveRunNativeModelLabel } from '@/components/sessions/runs/resolveExecutionRunSelectionLabel';
@@ -83,7 +83,7 @@ import { ReviewFindingsList, ReviewFindingsLoading, type ReviewFindingsRowSelect
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ReviewCommentReadControls } from '../ReviewCommentReadControls';
-import { createSessionAgentSignInRoute } from '@/components/sessions/presentation/sessionAgentAuthRequiredPresentation';
+import { ReviewerSignInLink } from '../ReviewerSignInLink';
 import { useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
 import { Typography } from '@/constants/Typography';
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
@@ -258,12 +258,6 @@ export function projectRound(
 function reviewersDoneOf(reviewers: readonly ReviewRoundReviewer[] | undefined) {
   return reviewers ? { done: reviewers.filter(reviewer => reviewer.outcome !== null && reviewer.outcome !== 'running').length,
     total: reviewers.length } : undefined;
-}
-
-/** A failed round's one cause, when its reviewers ended for one recorded reason ("Usage limit reached"); else none. */
-export function reviewRoundFailureReason(reviewers: readonly ReviewRoundReviewer[] | undefined): string | null {
-  const reasons = new Set((reviewers ?? []).flatMap(reviewer => reviewer.outcome === 'failed' && reviewer.reason ? [reviewer.reason] : []));
-  return reasons.size === 1 ? [...reasons][0]! : null;
 }
 
 /** What a fixed finding says on its row and its page: the commit that fixed it once recorded (lab `detail-fixed`). */
@@ -817,7 +811,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const stoppedEngines = round?.ordinal === lastOrdinal ? selectedRoundProjection?.reviewers.filter(reviewer => reviewer.engineStopped) ?? [] : [];
   // The reason above names the first reviewer's cause, so its sign-in stands beside that reason.
   const failedSignInRoute = round?.state === 'failed'
-    ? selectedRoundProjection?.reviewers.map(reviewer => reviewerSignInRoute(reviewer, round.runs, scope?.serverId)).find(Boolean) ?? null : null;
+    ? reviewRoundSignInRoute(selectedRoundProjection?.reviewers ?? [], round.runs, scope?.serverId) : null;
   const changeStoppedEngine = newRound.changeEngine && stoppedEngines.length > 0 ? () => { void newRound.changeEngine?.(stoppedEngines); } : null;
   const findings = useReviewFindingsModel<ReviewFindingsMember>({ members: questionRuns.members, record: findingRound, openedReviewers,
     reviewerCount: round?.reviewerIds.length ?? 0, scope, accountLifetime: binding,
@@ -1737,18 +1731,6 @@ export function ReviewRoundRuns(props: Readonly<{
       })}
     </ItemGroup>
   );
-}
-
-/** Where a reviewer's Agent signs in on the computer that ran it; null when that isn't what stopped it. */
-function reviewerSignInRoute(reviewer: ReviewRoundReviewer, runs: ReviewRecordRound['runs'], serverId: string | null | undefined): string | null {
-  const run = reviewer.signInIssue && runs.find(item => item.runId === reviewer.runId);
-  return run?.kind === 'execution' ? createSessionAgentSignInRoute(reviewer.signInIssue, run.machineId, serverId) : null;
-}
-
-function ReviewerSignInLink(props: Readonly<{ testID: string; route: string }>) {
-  const router = useRouter();
-  return <TextLinkButton size="meta" testID={props.testID} label={t('session.agentAuthRequired.action')}
-    onPress={() => router.push(props.route as never)} />;
 }
 
 /**

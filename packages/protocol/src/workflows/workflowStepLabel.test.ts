@@ -107,7 +107,20 @@ describe('workflow step label', () => {
     { reviewId: 'review', roundOrdinal: 1 }, undefined, undefined, undefined, 'Fix totals · acme/reviews #1');
     const reviewer = [...walkWorkflowBlocks(definition.blocks, 'execution')].find(block => block.kind === 'step');
     if (reviewer?.kind !== 'step') throw new Error('reviewer_step_required');
-    expect(formatWorkflowStepSessionTitle({ step: reviewer, stepOrdinal: '2' })).toBe('2 · Review: Fix totals · acme/reviews #1');
+    expect(formatWorkflowStepSessionTitle({ step: reviewer, stepOrdinal: '2' })).toBe('Review: Fix totals · acme/reviews #1');
+  });
+
+  it('names tester Sessions without the number of a step nobody chose, and keeps several apart', () => {
+    const titles = (testers: readonly string[]) => {
+      const { definition } = buildReviewStepsWorkflowV1(ReviewStartInputSchema.parse({ cwd: '/repo', instructions: 'Try it.', reviewers: [{ kind: 'session', session: { serverId: 'home', sessionId: 'one' } }], steps: [{ kind: 'try',
+        reviewers: testers.map(sessionId => ({ kind: 'session', session: { serverId: 'home', sessionId } })), instructions: 'Try it.',
+        tryIt: { app: { url: 'http://localhost:5173/' }, targets: [{ targetId: 'laptop', kind: 'browser' }] } }] }),
+      { reviewId: 'review', roundOrdinal: 1 });
+      return [...walkWorkflowBlocks(definition.blocks, 'execution')].flatMap(block => block.kind === 'step'
+        ? [formatWorkflowStepSessionTitle({ step: block, stepOrdinal: workflowBlockOrdinalV1(definition.blocks, block.id)! })] : []);
+    };
+    expect(titles(['one'])).toEqual(['Try the app']);
+    expect(titles(['one', 'two'])).toEqual(['Try the app · 1', 'Try the app · 2']);
   });
 
   it('labels per-item Sessions from scalar values or the canonical occurrence position', () => {

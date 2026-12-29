@@ -126,6 +126,43 @@ describe('SessionItem workflow body', () => {
             expect(label()).not.toContain('workflows.invocationState.waiting_for_review');
         } finally { act(() => storage.setState(previous)); }
     });
+    it('names a Review tester by its step alone, without the numbers and lanes of the workflow behind it', async () => {
+        const previous = storage.getState();
+        const sessionId = 'tester-session';
+        const runId = 'run-review';
+        const definition = createWorkflowDefinitionFixture({ blocks: [
+            { kind: 'action', id: 'prepare', name: 'Prepare the Review round', actionId: 'review.prepare_round', input: {} },
+            { kind: 'parallel', id: 'step-1', name: 'Try the app', failurePolicy: 'collect_outcomes', branches: [{ id: 'branch-tester', blocks: [
+                { kind: 'step', id: 'tester', name: 'Try the app', document: { text: 'Try it', references: [], attachments: [] },
+                    input: [{ kind: 'literal', value: { kind: 'review_session.v1', reviewerId: 'tester' } }], result: { kind: 'text' } }] }] }] });
+        const run = createWorkflowRunSummaryFixture({ id: runId, state: 'running' });
+        const detail = WorkflowRunGetResultV1Schema.parse({ run, definition, authoredDefinition: definition,
+            callerAccess: { canEdit: true }, checkpoint: null, acceptedContext: {
+                startedBy: 'user', source: { kind: 'inline' }, inputs: {}, machineId: 'machine-1',
+                executionTarget: { kind: 'session' }, materializedLeaves: [], frozenChildren: {},
+                workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } },
+                origin: { kind: 'direct' },
+            } });
+        const index = createWorkflowInvocationIndexFixture({ id: 'tester-invocation', runId, sequence: '1', lifecycle: 'running' });
+        const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: '0',
+            logicalInvocationRecordId: index.id, invocationPath: { blockId: 'tester', scope: [{ kind: 'branch', blockId: 'step-1', branchId: 'branch-tester' }] },
+            execution: { kind: 'session', sessionId, localInputId: 'input' } };
+        try {
+            storage.setState({ profileScope: { serverId: 'server-a', accountId: 'account-a' } });
+            storage.getState().upsertWorkflowRuns([{ ...workflowRunRowFromSummary(run, null), detail }]);
+            storage.getState().upsertWorkflowRunInvocation({ runId, parentRevision: 1,
+                invocation: { ...index, opened: { index, progress, parentRevision: 1 } } });
+            const session = createSessionFixture({ id: sessionId, origin: { kind: 'run_step', runId },
+                metadata: { name: 'Saved title', path: '/repo', host: 'test', machineId: 'machine-1' } });
+            const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+                <SessionItem serverId="server-a" session={session} reportsDepth={1}
+                    rowViewModel={createSessionItemRowViewModel({ session, serverId: 'server-a', overrides: { identityDisplay: 'none' } })} />
+            </InjectedAuthProvider>);
+            const label = screen.findByTestId(`session-list-item-${sessionId}`)?.props.accessibilityLabel;
+            expect(label).toContain('Try the app');
+            expect(label).not.toMatch(/2 · Try the app|Try the app · /);
+        } finally { act(() => storage.setState(previous)); }
+    });
     it('does not retain another Run when a hidden recycled cell changes identity', async () => {
         const previous = storage.getState();
         const scope = { serverId: 'server-a', accountId: 'account-a' };

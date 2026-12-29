@@ -6,7 +6,8 @@ import { t } from '@/text';
 import { useReviewDetail } from '../useReviewDetail';
 import { ReviewReadFailure } from '../ReviewReadFailure';
 import { projectReviewGlance } from '../detail/reviewGlance';
-import { reviewRoundCrew } from '../reviewRoundReviewers';
+import { ReviewerSignInLink } from '../ReviewerSignInLink';
+import { projectReviewRoundReviewers, reviewRosterOf, reviewRoundCrew, reviewRoundFailureReason, reviewRoundSignInRoute } from '../reviewRoundReviewers';
 import { ReviewSummary, type ReviewSummaryProps } from './ReviewSummary';
 
 /** One opened embedded Review; metadata and comments keep their existing Account-bound readers. */
@@ -26,13 +27,15 @@ export function ReviewSummaryHost(props: Readonly<{
     progress?: readonly string[];
 }>): React.ReactElement {
     const detail = useReviewDetail(props.reviewId, { scope: props.scope });
-    // Only the opened Review says who works on it, and only a running one is named after them.
-    const running = detail.data?.review.state === 'running' ? detail.data : null;
-    useReviewDetail(props.reviewId, { scope: props.scope, enabled: running !== null, includeRecord: true });
-    const runningRound = running?.record?.rounds.find(round => round.ordinal === running.review.currentRoundOrdinal);
-    const readingCrew = running !== null && running.record === undefined && !detail.error;
-    const metadataGlance = readingCrew ? null : projectReviewGlance(undefined, detail.data?.review ?? null,
-        { ...(runningRound ? { crew: reviewRoundCrew(runningRound) } : {}), needsYou: detail.data?.human.needsYou, workflowFailureCode: props.workflowFailureCode,
+    // Only the opened Review says who works on a running round, and why a failed one stopped.
+    const told = detail.data?.review.state === 'running' || detail.data?.review.state === 'failed' ? detail.data : null;
+    useReviewDetail(props.reviewId, { scope: props.scope, enabled: told !== null, includeRecord: true });
+    const round = told?.record?.rounds.find(item => item.ordinal === told.review.currentRoundOrdinal);
+    const reviewers = round?.state === 'failed' ? projectReviewRoundReviewers(round, undefined, reviewRosterOf(told?.record?.rounds ?? [])) : undefined;
+    const signInRoute = round && reviewers ? reviewRoundSignInRoute(reviewers, round.runs, detail.scope?.serverId) : null;
+    const readingRecord = told !== null && told.record === undefined && !detail.error;
+    const metadataGlance = readingRecord ? null : projectReviewGlance(undefined, detail.data?.review ?? null,
+        { ...(round ? { crew: reviewRoundCrew(round) } : {}), failureReason: reviewRoundFailureReason(reviewers), needsYou: detail.data?.human.needsYou, workflowFailureCode: props.workflowFailureCode,
             workflowTranscript: props.workflowTranscript, progress: props.progress });
     const glance = metadataGlance ?? (detail.error ? props.transcriptGlance : undefined);
     const relevantServerIds = detail.scope ? [detail.scope.serverId] : [];
@@ -43,7 +46,9 @@ export function ReviewSummaryHost(props: Readonly<{
     return <>
         <ReviewSummary subject={props.subject ?? null} glance={glance} rows={props.rows ?? []}
             more={props.more} reviewers={props.reviewers ?? []}
-            {...(props.onOpenReview ? { onOpenReview: props.onOpenReview } : {})} footerAction={props.footerAction} />
+            {...(props.onOpenReview ? { onOpenReview: props.onOpenReview } : {})} footerAction={signInRoute ? <>
+                <ReviewerSignInLink testID="review-summary:sign-in" route={signInRoute} />{props.footerAction}
+            </> : props.footerAction} />
         <HomeReachabilityGate variant="line" presentation="inline" relevantServerIds={relevantServerIds}>
             {detail.error ? <ReviewReadFailure testID="review-summary:retry" size={metadataGlance ? 'line' : undefined}
                 failure={detail.error} onRetry={detail.refresh} serverId={detail.scope?.serverId} /> : null}
