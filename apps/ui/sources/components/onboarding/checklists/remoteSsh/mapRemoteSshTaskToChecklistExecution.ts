@@ -63,7 +63,7 @@ export function mapRemoteSshTaskToChecklistExecution(params: Readonly<{
     const currentItemId = currentStepId
         ? stepToItem.get(currentStepId) ?? snapshot.events
             .map((event) => stepToItem.get(resolveSystemTaskEventStepId(event as { stepId?: unknown }) ?? ''))
-            .findLast((itemId) => itemId !== undefined) ?? null
+            .filter((itemId) => itemId !== undefined).at(-1) ?? null
         : null;
     const currentIndex = currentItemId
         ? engagedItems.findIndex((item) => item.id === currentItemId)
