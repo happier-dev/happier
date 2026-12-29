@@ -278,6 +278,29 @@ describe('BasePermissionHandler permission-response routing (gap 28/29)', () => 
     });
   });
 
+  it('passes one spoken text answer to native application', async () => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Spoken text]' });
+    const pending = handler.handleToolCall('spoken-text-question', 'AskUserQuestion', {
+      questions: [{ id: 'choice', question: 'What short label should Marigold use?', options: [] }],
+    });
+    try {
+      await vi.waitFor(() => expect(session.agentState.requests['spoken-text-question']).toBeDefined());
+      const rpc = session.rpcHandlerManager.handlers.get('session.user_action.answer')!;
+      await expect(rpc({
+        id: 'spoken-text-question',
+        approved: true,
+        answers: { choice: [] },
+        answerDetails: { choice: { freeText: 'Blue sky' } },
+      })).resolves.toBeUndefined();
+      const answered = await pending;
+      expect(answered.answers).toEqual({ choice: ['Blue sky'] });
+      expect(answered.answerDetails).toBeUndefined();
+    } finally {
+      await handler.reset({ scope: 'foreground' });
+    }
+  });
+
   it('takes an answer that names the question and its choice in the words the person read', async () => {
     const session = new FakeSession();
     const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Question words]' });

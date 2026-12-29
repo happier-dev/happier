@@ -4098,7 +4098,7 @@ export abstract class BasePermissionHandler {
                 ...(response.answerDetails === undefined ? {} : { answerDetails: response.answerDetails }),
             });
             if (!answered) return { status: 'invalid', cause: QUESTION_ANSWER_MISMATCH };
-            response = { ...response, ...answered };
+            response = { ...response, ...answered, answerDetails: answered.answerDetails };
         }
 
         const completed = await this.handlePermissionResponseWithContext({
