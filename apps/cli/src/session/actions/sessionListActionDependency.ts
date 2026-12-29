@@ -52,7 +52,7 @@ export function createRestrictedCurrentSessionListActionDependency(params: Reado
     const [
       { runWithServerHttpBaseUrl }, { resolveAdmittedSessionListQueryAdmission },
       { fetchSessionRuntimeManagedSubtreeQueryPage, fetchSessionById }, { buildCliSessionRowModel },
-      { summarizeSessionRecord }, { isServerProfileHomeIdentity }, { readSessionPresentationContentFromMaterial },
+      { summarizeSessionRowWithMetadata }, { isServerProfileHomeIdentity }, { readSessionPresentationContentFromMaterial },
     ] = await Promise.all([
       import("@/api/client/serverHttpBaseUrl"), import("@/session/services/listSessions"),
       import("@/session/transport/http/sessionsHttp"), import("@/cli/output/session/buildCliSessionRowModel"),
@@ -116,19 +116,26 @@ export function createRestrictedCurrentSessionListActionDependency(params: Reado
       : null;
     const accountEncryptionMode = params.material.mode;
     const botFilter = query?.bot;
-    const needsPresentation = botFilter !== undefined || input.view === 'awareness';
     let botFilterUnavailableCount = 0;
     const entries = (queryMatches ? page?.sessions ?? (detail ? [detail] : []) : []).flatMap(rawSession => {
       // The current Session key is never a worker's key. Encrypted workers stay
       // locked unless their own material is admitted by the existing key owner.
-      const credentials = rawSession.id === params.sessionId ? params.credentials
+      const isCurrentSession = rawSession.id === params.sessionId;
+      const credentials = isCurrentSession ? params.credentials
         : { token: params.credentials.token, encryption: null };
+      const plain = rawSession.encryptionMode === 'plain';
+      const presentation = plain || isCurrentSession
+        ? readSessionPresentationContentFromMaterial({
+            rawSession, material: plain ? { mode: 'plain' } : params.material,
+          })
+        : null;
       const row = buildCliSessionRowModel({
         credentials,
         rawSession,
         accountEncryptionMode,
         accountSettings: null,
         contributionRegistry,
+        presentationMetadata: presentation?.metadata ?? null,
       });
       const presentationMatches = (input.includeSystem === true || row.isSystem !== true)
         && (input.activeOnly !== true || row.active === true)
@@ -140,12 +147,6 @@ export function createRestrictedCurrentSessionListActionDependency(params: Reado
         ));
       if (!presentationMatches) return [];
 
-      const plain = rawSession.encryptionMode === 'plain';
-      const presentation = needsPresentation && (plain || rawSession.id === params.sessionId)
-        ? readSessionPresentationContentFromMaterial({
-            rawSession, material: plain ? { mode: 'plain' } : params.material,
-          })
-        : null;
       const match = matchSessionBotFilterV1(presentation?.metadata, botFilter);
       if (match === 'unavailable') botFilterUnavailableCount += 1;
       return match === 'match' ? [{ rawSession, row, credentials, presentation }] : [];
@@ -179,8 +180,8 @@ export function createRestrictedCurrentSessionListActionDependency(params: Reado
     }
 
     const result = {
-      sessions: entries.map(({ rawSession, row, credentials }) => ({
-        ...summarizeSessionRecord({ credentials, accountEncryptionMode, session: rawSession }),
+      sessions: entries.map(({ rawSession, row, credentials, presentation }) => ({
+        ...summarizeSessionRowWithMetadata({ credentials, row: rawSession, metadata: presentation?.metadata ?? null }),
         agentId: row.agentId,
         vendorResumeEligible: row.vendorResume.eligible,
         ...(row.vendorResume.eligible ? {} : { vendorResumeReasonCode: row.vendorResume.reasonCode }),

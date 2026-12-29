@@ -10,28 +10,54 @@ import { createRestrictedCurrentSessionListActionDependency } from '@/session/ac
 import { encrypt, encodeBase64 } from '@/api/encryption';
 
 describe('Session awareness Action acquisition', () => {
-  it('keeps encrypted workers unreadable with the coordinator key and retains the server continuation', async () => {
+  it('shows the current Session title and Agent while keeping the encrypted worker unreadable', async () => {
     const key = new Uint8Array(32).fill(7);
-    const fullWorker = createSessionRuntimeManagedSubtreeRecordFixture({ id: 'encrypted-worker', encryptionMode: 'e2ee',
-      metadata: encodeBase64(encrypt(key, 'dataKey', { v: 1, summary: { text: 'Must not open with the coordinator key' } })) });
+    function encryptedMetadata(title: string, agentId: string) {
+      return encodeBase64(encrypt(key, 'dataKey', {
+        v: 1, summary: { text: title, updatedAt: 1 }, agentPresentation: { agentId },
+      }));
+    }
+    const current = createSessionRuntimeManagedSubtreeRecordFixture({
+      id: 'coordinator', encryptionMode: 'e2ee', metadata: encryptedMetadata('Review the release', 'codex'),
+    });
+    // Even ciphertext that opens with this key is unavailable for another Session.
+    const worker = createSessionRuntimeManagedSubtreeRecordFixture({
+      id: 'encrypted-worker', encryptionMode: 'e2ee', metadata: encryptedMetadata('Worker notes', 'claude'),
+    });
+    const sessions = [current, worker];
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
       if (String(url).endsWith('/v2/sessions/read-batch')) {
-        expect(body).toMatchObject({ underSessionId: 'coordinator' });
-        return { status: 200, data: createSessionReadBatchResponseFixture({ request: body, sessions: [fullWorker] }) };
+        expect(body).toMatchObject({ underSessionId: current.id });
+        return { status: 200, data: createSessionReadBatchResponseFixture({ request: body, sessions }) };
       }
-      return { status: 200, data: { sessions: [createCompactSessionListRowFixture(fullWorker)], nextCursor: 'next-worker', hasNext: true,
-        attentionNextCursor: null, attentionHasNext: false } };
+      return { status: 200, data: { sessions: sessions.map(createCompactSessionListRowFixture), nextCursor: 'next-worker',
+        hasNext: true, attentionNextCursor: null, attentionHasNext: false } };
     });
     vi.spyOn(axios, 'get').mockImplementation(async () => { throw new Error('Restricted listing must not read Account state'); });
     const sessionList = createRestrictedCurrentSessionListActionDependency({ credentials: { token: 'runtime-token', encryption: null },
-      sessionId: 'coordinator', serverId: 'home-a', serverHttpBaseUrl: 'https://home-a.example.test',
+      sessionId: current.id, serverId: 'home-a', serverHttpBaseUrl: 'https://home-a.example.test',
       material: { mode: 'e2ee', dataEncryptionKey: key } });
-    await expect(sessionList({ context: { surface: 'agent', authority: 'account_automation',
-      defaultSessionId: 'coordinator', sessionListAccess: 'current_session' }, view: 'awareness',
+    const input = {
+      context: { surface: 'agent', authority: 'account_automation', defaultSessionId: current.id, sessionListAccess: 'current_session' },
       query: { v: 1, storage: 'active', includeInactive: true, scope: 'all_accessible', attention: 'any',
-        audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, underSessionId: 'coordinator' } }))
-      .resolves.toMatchObject({ sessions: [{ sessionId: 'encrypted-worker', encryption: 'unknown' }],
-        nextCursor: 'next-worker', hasNext: true, view: 'awareness', projectionVersion: 1 });
+        audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, underSessionId: current.id },
+    } satisfies Parameters<typeof sessionList>[0];
+
+    const expectedCurrent = { id: current.id, title: 'Review the release', agentId: 'codex' };
+    const summary = await sessionList(input);
+    expect(summary).toMatchObject({ sessions: [expectedCurrent, { id: worker.id, agentId: null }],
+      nextCursor: 'next-worker', hasNext: true });
+    expect(summary).not.toHaveProperty('sessions.1.title');
+    expect(summary).not.toHaveProperty('rows');
+
+    await expect(sessionList({ ...input, includeRows: true })).resolves.toMatchObject({
+      sessions: [expectedCurrent, { id: worker.id, agentId: null }],
+      rows: [expectedCurrent, { id: worker.id, title: null, agentId: null }],
+    });
+    await expect(sessionList({ ...input, view: 'awareness' })).resolves.toMatchObject({
+      sessions: [{ sessionId: current.id, title: expectedCurrent.title }, { sessionId: worker.id, encryption: 'unknown' }],
+      nextCursor: 'next-worker', hasNext: true, view: 'awareness', projectionVersion: 1,
+    });
   });
   it('uses the Home subtree query for Under-self even when the credentialed host admits a current-Session corpus', async () => {
     const worker = { ...createSessionNotificationContextFixture('worker'), encryptionMode: 'plain' as const, metadata: '{}' };
