@@ -385,7 +385,7 @@ describe('workflow composer admission', () => {
         // The scalar input keeps the Inputs chip, which no longer counts a participant as its own need.
         expect(screen.findByTestId('workflow-run-inputs-inputs-chip')?.props.accessibilityLabel).not.toContain('needed');
         await screen.pressByTestIdAsync('workflow-run-inputs-participants-chip');
-        expect(screen.findAllByTestId('workflow-run-inputs-participants-picker').length).toBeGreaterThan(0);
+        expect(screen.findAllByTestId('executable-participant-picker').length).toBeGreaterThan(0);
         expect(screen.findAllByTestId('workflow-run-inputs-synthesizer-picker')).toHaveLength(0);
         expect(screen.findAllByTestId('workflow-run-inputs-synthesis:yes')).toHaveLength(0);
     });

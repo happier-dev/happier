@@ -37,11 +37,12 @@ function sameParticipant(left: AuthoredExecutableParticipantSelectionV1, right: 
   return id === null ? left === right : id === executableParticipantOptionId(right);
 }
 
-/** Demand-mounted by Browse. Choosing authors a value; only the host's later Start admits work. */
+/** Mounted by Browse, or `inPlace` as the field itself while nothing is chosen. Choosing authors a value; only the host's later Start admits work. */
 export function ExecutableParticipantPickerBody(props: ExecutableParticipantPickerInput & Readonly<{
   onResolve: (choice: ExecutableParticipantChoice | null) => void;
   /** The host's inline level takes focus on its Back when the picker opens. */
   backRef?: React.ComponentProps<typeof TextLinkButton>['controlRef'];
+  inPlace?: boolean;
 }>) {
   const { multiple, onResolve, accountLifetime } = props;
   const [chosen, setChosen] = React.useState<readonly AuthoredExecutableParticipantSelectionV1[]>(() =>
@@ -63,7 +64,7 @@ export function ExecutableParticipantPickerBody(props: ExecutableParticipantPick
   const model = useContextualStartComposer({ ...source, question: undefined },
     props.needsNewAgent ? NEW_WORKFLOW_PARTICIPANTS : WORKFLOW_PARTICIPANTS);
   return <View testID="executable-participant-picker">
-    <TextLinkButton testID="executable-participant-picker-back" label={t('common.back')} onPress={() => onResolve(null)} controlRef={props.backRef} />
+    {props.inPlace ? null : <TextLinkButton testID="executable-participant-picker-back" label={t('common.back')} onPress={() => onResolve(null)} controlRef={props.backRef} />}
     <ContextualStartComposerBody model={model} />
     {multiple ? <RoundButton testID="executable-participant-picker-done" size="small"
       title={t('workflows.start.participantDone')} disabled={chosen.length === 0}

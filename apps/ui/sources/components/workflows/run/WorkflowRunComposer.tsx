@@ -53,6 +53,7 @@ import { useInputFieldOptions } from '@/components/sessions/actions/useInputFiel
 import { ActionInputOptionsNotice } from '@/components/sessions/actions/ActionInputOptionsNotice';
 import { InputTypePickerHostProvider } from '@/components/sessions/actions/InputTypePickerHostProvider';
 import { useExecutableParticipantLabel, useExecutableParticipantLabels } from '@/components/sessions/authoring/useExecutableParticipantLabel';
+import { ExecutableParticipantPickerBody } from '@/components/sessions/authoring/ExecutableParticipantPickerBody';
 import { useInlineExecutableParticipantPicker } from '@/components/sessions/authoring/useInlineExecutableParticipantPicker';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -116,6 +117,7 @@ import {
   walkWorkflowBlocks,
 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
+import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useMachinePoolProjections } from '@/sync/engine/machines/useMachinePoolProjections';
 import { useWorkflowRequesterDisclosure, WorkflowRequesterDisclosureView } from '../presentation/WorkflowRequesterDisclosure';
 import type { WorkflowRunNowRequest, WorkflowRunNowRetainedRequest } from './useWorkflowRunNowController';
@@ -1545,6 +1547,8 @@ function WithReviewerOptions(
   );
 }
 
+const NO_SERVERS: readonly string[] = [];
+
 /** Only mounted while Inputs is open; option reads stay local to this leaf. */
 export function WorkflowRunInputs(
   props: Readonly<{
@@ -1567,6 +1571,9 @@ export function WorkflowRunInputs(
   const { theme } = useUnistyles();
   const router = useRouter();
   const accountLifetime = useWorkflowAccountLifetime();
+  // A host that names no Account resolves the Home's own, as the input picker does for Browse.
+  const homeBindings = useServerCredentialAccountScopeBindings(accountLifetime === undefined && props.serverId ? [props.serverId] : NO_SERVERS);
+  const participantLifetime = accountLifetime ?? homeBindings.values().next().value;
   const selectTheme = usePluginUiTheme(theme);
   const participantPicker = useInlineExecutableParticipantPicker();
   // Every Run form (composer, trigger, Run again) shows only what a person is asked for.
@@ -1577,6 +1584,11 @@ export function WorkflowRunInputs(
       ),
     [props.fields],
   );
+  // Who does the work is chosen in place, without a Browse first: one picker at a time, for what the run
+  // still needs or for the one input this form was opened on.
+  const unanswered = props.pending || !participantLifetime || props.pickAgentParticipant ? undefined
+    : fields.find((field) => isParticipantInput(field.definition) && (field.definition.required || fields.length === 1)
+      && field.value === undefined && !field.filledByOriginSession)?.definition;
   const pick = props.pickAgentParticipant ?? participantPicker.pick;
   const pickAgentParticipant: NonNullable<WorkflowRunComposerProps['pickAgentParticipant']> = (request) => pick({ ...request,
     needsNewAgent: fields.some((field) => field.needsNewAgent && field.definition.name === request.field) });
@@ -1648,6 +1660,22 @@ export function WorkflowRunInputs(
                     ? hint.description
                     : t('workflows.start.defaultValue', { value: formatWorkflowInputValue(definition.default) })
                 : hint.description;
+            if (participantLifetime && definition === unanswered) {
+              return (
+                <FieldItem key={definition.name} label={title} supportingText={repair ?? state}>
+                  <ExecutableParticipantPickerBody
+                    inPlace
+                    accountLifetime={participantLifetime}
+                    multiple={hint.widget === 'multiselect'}
+                    machineId={props.machineId}
+                    needsNewAgent={field.needsNewAgent}
+                    onResolve={(choice) => {
+                      if (choice !== null) props.onChangeValue(definition.name, readWorkflowSelection(choice));
+                    }}
+                  />
+                </FieldItem>
+              );
+            }
             if (isWorkflowChoiceInput(definition)) {
               const listed = resolveOptions(hint);
               const available = field.filledByOriginSession

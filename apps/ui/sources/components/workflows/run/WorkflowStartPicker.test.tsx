@@ -1560,9 +1560,6 @@ describe('WorkflowStartPicker plugin workflows', () => {
       }
       await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-participants-chip')).not.toBeNull());
       await screen.pressByTestIdAsync('workflow-run-inputs-participants-chip');
-      const picker = 'workflow-run-inputs-participants-picker';
-      await vi.waitFor(() => expect(screen.findByTestId(picker)).not.toBeNull());
-      await screen.pressByTestIdAsync(picker);
       const code = `start-as-row:preset:${DEFAULT_SESSION_PRESET_ID}`;
       await vi.waitFor(() => {
         const row = screen.findHostByTestId(code);

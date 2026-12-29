@@ -251,7 +251,7 @@ describe('Workflow inputs through real Action option resolution', () => {
         { kind: 'edit answerer', fieldName: 'answerer', workflow: 'builtin:answer-and-review', edit: true },
         { kind: 'edit reviewer', fieldName: 'reviewer', workflow: 'builtin:answer-and-review', edit: true },
         { kind: 'edit participants', fieldName: 'participants', workflow: 'builtin:debate', edit: true },
-    ] as const)('keeps participant Browse inline and commits the $kind input port result', async ({ kind, fieldName, workflow, edit }) => {
+    ] as const)('asks who does the work in place, and commits the $kind input port result', async ({ kind, fieldName, workflow, edit }) => {
         const { getBuiltinWorkflowCatalogV1 } = await import('@happier-dev/protocol/workflows/builtins/catalog');
         const definition = getBuiltinWorkflowCatalogV1().find(entry => entry.id === workflow)!.definition;
         const { act } = await import('react-test-renderer');
@@ -313,13 +313,18 @@ describe('Workflow inputs through real Action option resolution', () => {
             </WorkflowAccountLifetimeProvider>;
         }
         const screen = await renderScreen(<Host />);
-        await vi.waitFor(() => {
+        // An unanswered participant is its picker; Browse only changes a choice already made.
+        if (!edit) {
+            await vi.waitFor(() => expect(screen.findByTestId('executable-participant-picker'), screen.getTextContent()).not.toBeNull());
+            expect(screen.findByTestId('executable-participant-picker-back')).toBeNull();
+            expect(screen.findHostByTestId(`workflow-participant-${fieldName}-picker`)).toBeNull();
+        } else await vi.waitFor(() => {
             const control = screen.findHostByTestId(`workflow-participant-${fieldName}-picker`);
             expect(control, screen.getTextContent()).not.toBeNull();
             expect(control?.props.accessibilityState?.disabled ?? control?.props.disabled ?? false,
                 screen.getTextContent()).toBe(false);
         });
-        await act(async () => { screen.pressByTestId(`workflow-participant-${fieldName}-picker`); });
+        if (edit) await act(async () => { screen.pressByTestId(`workflow-participant-${fieldName}-picker`); });
         if (kind === 'own worktree') {
             // Its step works in a new worktree, where the Workflow refuses an existing Session.
             await act(async () => storage.getState().applySessions([session]));
@@ -333,11 +338,11 @@ describe('Workflow inputs through real Action option resolution', () => {
             return;
         }
         await waitForHomeGovernance(() => expect(screen.findByTestId('second-opinion.reviewer:workflow-reviewer')).not.toBeNull());
-        await screen.pressByTestIdAsync('executable-participant-picker-back');
-        expect(change).not.toHaveBeenCalled();
-        await act(async () => { screen.pressByTestId(`workflow-participant-${fieldName}-picker`); });
-        await waitForHomeGovernance(() => expect(screen.findByTestId('second-opinion.reviewer:workflow-reviewer')).not.toBeNull());
         if (edit) {
+            await screen.pressByTestIdAsync('executable-participant-picker-back');
+            expect(change).not.toHaveBeenCalled();
+            await act(async () => { screen.pressByTestId(`workflow-participant-${fieldName}-picker`); });
+            await waitForHomeGovernance(() => expect(screen.findByTestId('second-opinion.reviewer:workflow-reviewer')).not.toBeNull());
             const { SessionServerStartDraftRecipeEditor } = await import('@/components/sessions/new/SessionServerStartDraftRecipeEditor');
             const reopenRecipe = async () => {
                 await screen.pressByTestIdAsync('second-opinion.change-model');
