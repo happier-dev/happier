@@ -2924,6 +2924,7 @@ describe('Design Panel journeys from the mounted card', () => {
         { width: 1440, scenario: 'Details already open' }, { width: 390, scenario: 'card already open' },
         { width: 1440, scenario: 'cleared before the receipt' }, { width: 390, scenario: 'replaced before the receipt' },
         { width: 1440, scenario: 'cleared while waiting' }, { width: 390, scenario: 'approval read failed' },
+        { width: 1440, scenario: 'card denies A before Details' }, { width: 390, scenario: 'Details denies A before card' },
         { width: 1440, scenario: 'Details settles first with approval' }, { width: 390, scenario: 'Details settles first with denial' },
         { width: 1440, scenario: 'replaced while waiting' }, { width: 390, scenario: 'Details draft read fails before send' },
         { width: 1440, scenario: 'receipt could not be saved' },
@@ -2969,6 +2970,9 @@ describe('Design Panel journeys from the mounted card', () => {
         const approvalResult = Promise.withResolvers<{ bytes: Uint8Array }>();
         const detailsApprovalResult = Promise.withResolvers<{ bytes: Uint8Array }>();
         const detailsSettlesFirst = scenario === 'Details settles first with approval' || scenario === 'Details settles first with denial';
+        const overlappingDenials = scenario === 'card denies A before Details' || scenario === 'Details denies A before card';
+        const secondApproval = Promise.withResolvers<{ bytes: Uint8Array }>();
+        const secondApprovalId = 'drawing-approval-b';
         let markupReadUnavailable = false;
         const approvalId = 'drawing-approval';
         let approvalResultRequested = false;
@@ -3002,9 +3006,12 @@ describe('Design Panel journeys from the mounted card', () => {
             },
             async readResource(resource) {
                 if (typeof resource === 'object' && 'hostRead' in resource && resource.hostRead === 'approval.result'
+                    && resource.input.artifactId === secondApprovalId) return secondApproval.promise;
+                if (typeof resource === 'object' && 'hostRead' in resource && resource.hostRead === 'approval.result'
                     && resource.input.artifactId === approvalId && resource.input.actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1) {
                     const firstObserver = !approvalResultRequested;
                     approvalResultRequested = true;
+                    if (overlappingDenials && !firstObserver) return detailsApprovalResult.promise;
                     if ((detailsSettlesFirst || adoptsRedrawnReceipt) && firstObserver) return detailsApprovalResult.promise;
                     if (scenario === 'approval read failed') throw new Error('Approval resource unavailable');
                     return approvalResult.promise;
@@ -3023,7 +3030,8 @@ describe('Design Panel journeys from the mounted card', () => {
                             && !directAfterRedraw && !(replacesDrawing && pendingRequests === 1)) {
                             pendingRequests += 1;
                             if (delaysReceipt) await initialReceipt.promise;
-                            return { kind: 'approval_request_created', artifactId: approvalId, actionId: id };
+                            return { kind: 'approval_request_created',
+                                artifactId: overlappingDenials && pendingRequests > 1 ? secondApprovalId : approvalId, actionId: id };
                         }
                         return runSessionInputHandoffV1(request, {
                             send: async () => { throw new Error('Draw stages media in a composer.'); },
@@ -3082,7 +3090,7 @@ describe('Design Panel journeys from the mounted card', () => {
             expect(details.element.querySelector('.dce-markbar [role="status"]')?.textContent)
                 .toBe('Waiting for approval before it is sent.');
         }
-        if (!detailsSettlesFirst && !redrawBeforeCardSend && scenario !== 'Details already open' && scenario !== 'card already open'
+        if (!detailsSettlesFirst && !overlappingDenials && !redrawBeforeCardSend && scenario !== 'Details already open' && scenario !== 'card already open'
             && scenario !== 'cleared while waiting' && scenario !== 'replaced while waiting' && !delaysReceipt) {
             await act(async () => details.close());
         }
@@ -3145,6 +3153,36 @@ describe('Design Panel journeys from the mounted card', () => {
             await act(async () => resolveApproval(approved));
             expect(card.element.textContent).toContain(approved ? 'Ready in the composer' : 'Approval was declined.');
             expect(pendingRequests).toBe(1);
+            return;
+        }
+        if (overlappingDenials) {
+            await card.click('Send');
+            await details.click('Tell the agent');
+            const detailsFirst = scenario === 'Details denies A before card';
+            await act(async () => resolveApproval(false, detailsFirst ? detailsApprovalResult.resolve : approvalResult.resolve));
+            if (detailsFirst) {
+                const retryingCard = await mountJourney(runId, hostApi, undefined, surface);
+                await retryingCard.click('More');
+                await retryingCard.click('Feedback');
+                await retryingCard.click('Send');
+            } else await card.click('Send');
+            expect(pendingRequests).toBe(2);
+
+            const statusBeforeLateResult = details.element.querySelector('#status')?.textContent;
+            await act(async () => resolveApproval(false, detailsFirst ? approvalResult.resolve : detailsApprovalResult.resolve));
+            expect.soft(details.element.querySelector('#status')?.textContent).toBe(statusBeforeLateResult);
+            expectCardWaiting();
+            const reopened = await mountJourney(runId, hostApi, launch, surface);
+            await reopened.click('Draw');
+            const waiting = () => reopened.element.querySelector('.dce-markbar [role="status"]');
+            expect(waiting()?.textContent).toBe('Waiting for approval before it is sent.');
+            const retry = () => [...reopened.element.querySelectorAll<HTMLButtonElement>('.dce-markbar button')]
+                .some(button => !button.disabled && button.textContent?.trim() === 'Retry');
+            expect(retry()).toBe(false);
+            await act(async () => resolveApproval(false, secondApproval.resolve));
+            expect(waiting()).toBeNull();
+            expect(retry()).toBe(true);
+            expect(pendingRequests).toBe(2);
             return;
         }
         if (scenario === 'receipt could not be saved') {

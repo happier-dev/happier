@@ -259,6 +259,7 @@ export type DesignCanvasEditorProps = Readonly<{
   markupDraftDevice?: DesignDraftDevice;
   panelMarkupFrameId?: string;
   onSettleMarkupApproval?: (approval: NonNullable<DesignHandoff['approvalPending']>, signal: AbortSignal) => Promise<DesignMarkupApprovalObservation>;
+  onMarkupApprovalOutcome?: (message: string) => void;
   onSendMarkup?: (strokes: readonly DesignMarkupStroke[], note: string,
     capture: (scene: SavedMarkupScene) => Promise<DesignMarkupImage>) => Promise<DesignHandoff>;
   history?: DesignHistoryActions;
@@ -777,20 +778,15 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const readMarkup = useCallback(() => markupDrafts.get(markupScene), [markupDrafts, markupScene]);
   const { strokes, note: markNote, view: markView, failure: markupFailure, approvalPending: markupApprovalPending } =
     useSyncExternalStore(markupDrafts.subscribe, readMarkup, readMarkup);
-  const settleMarkupApproval = props.onSettleMarkupApproval;
+  const { onSettleMarkupApproval: settleMarkupApproval, onMarkupApprovalOutcome } = props;
   useEffect(() => {
     if (!markupApprovalPending || !settleMarkupApproval) return;
     const observer = new AbortController();
-    void settleMarkupApproval(markupApprovalPending, observer.signal).then(result => {
-      if (observer.signal.aborted || markupDrafts.get(markupScene).approvalPending !== markupApprovalPending) return;
-      if (result.settled) markupDrafts.recordHandoff(markupScene, result.handoff);
-      else markupDrafts.recordObservationFailure(markupScene, result.handoff.failure, result.handoff.outcome);
-    }, () => {
-      if (observer.signal.aborted || markupDrafts.get(markupScene).approvalPending !== markupApprovalPending) return;
-      markupDrafts.recordObservationFailure(markupScene);
-    });
+    const settle = (result?: Awaited<ReturnType<typeof settleMarkupApproval>>) =>
+      markupDrafts.settleApproval(markupScene, markupApprovalPending, result, observer.signal, onMarkupApprovalOutcome);
+    void settleMarkupApproval(markupApprovalPending, observer.signal).then(settle, () => settle());
     return () => observer.abort();
-  }, [markupApprovalPending, markupDrafts, markupScene, settleMarkupApproval]);
+  }, [markupApprovalPending, markupDrafts, markupScene, onMarkupApprovalOutcome, settleMarkupApproval]);
   const addStroke = useCallback((stroke: DesignMarkupStroke) => markupDrafts.edit(markupScene, {
     stroke,
     ...(panelMarkupFrame ? { view: { modeOverride, appearance: props.appearance } } : {}),

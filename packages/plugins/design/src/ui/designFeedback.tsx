@@ -14,7 +14,7 @@ import { buildDesignCommentParts, DESIGN_COLLABORATION_CSS, DesignCommentPopover
   type DesignCommentExpressionHost, type DesignCommentInput, type DesignCommentSubmissionResult, type DesignCommentThread, type DesignTellDrawing } from './editor/designCollaboration.js';
 import { DESIGN_EDITOR_CSS } from './editor/designEditorCss.js';
 import { DesignIcon } from './editor/designIcons.js';
-import { designFeedbackDraftKey, designFeedbackDraftTarget, designMarkupDraftKey, designPanelMarkupScene, readDesignMarkupDraft, recordDesignMarkupHandoff, type DesignDraftDevice } from './editor/designMarkupDrafts.js';
+import { designFeedbackDraftKey, designFeedbackDraftTarget, designMarkupDraftKey, designPanelMarkupScene, readDesignMarkupDraft, reconcileDesignMarkupApproval, recordDesignMarkupHandoff, type DesignDraftDevice } from './editor/designMarkupDrafts.js';
 import { captureDesignMarkup, observeDesignMarkupApproval, sendDesignMarkup, type SavedMarkupScene, type WaitForDesignMarkupApproval } from './editor/designMarkupHandoff.js';
 import { designFramePlacements, designLayerName } from './editor/designWorkProjection.js';
 import { DesignStylesheet } from './DesignStylesheet.js';
@@ -188,15 +188,8 @@ export function DesignFeedbackSheet(props: Readonly<{
           outcome: designMarkupApprovalInbox(result.handoff.outcome) } }));
         return;
       }
-      observer.throwIfAborted();
-      const latest = await readDesignMarkupDraft(device, scene);
-      observer.throwIfAborted();
-      if (latest.approvalPending?.artifactId !== receipt.artifactId) {
-        await reconcileDraft(latest, latest.approvalPending ? undefined : result.handoff);
-        return;
-      }
-      const saved = await recordDesignMarkupHandoff(device, scene, result.handoff).catch(() => undefined);
-      await reconcileDraft({ ...latest, approvalPending: null }, result.handoff, saved?.status !== 'ready');
+      const { draft, matched, saveFailed } = await reconcileDesignMarkupApproval(device, scene, receipt, result, observer);
+      await reconcileDraft(draft, draft.approvalPending ? undefined : result.handoff, matched ? saveFailed : undefined);
     };
     void observe().catch(() => updateDrawing(current => ({ ...current,
       approvalOutcome: { delivered: false, outcome: designMarkupApprovalInbox() } })));

@@ -3070,7 +3070,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               });
             } } : {}),
           } : {})}
-          {...(input.hostApi && !input.frozenPreview ? { onSendMarkup: sendMarkup, onSettleMarkupApproval: settleMarkupApproval } : {})}
+          {...(input.hostApi && !input.frozenPreview ? { onSendMarkup: sendMarkup, onSettleMarkupApproval: settleMarkupApproval, onMarkupApprovalOutcome: presentMarkupApprovalOutcome } : {})}
         />
       </DesignDiscussionDemand.Provider>
     );
@@ -3517,9 +3517,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   async function settleMarkupApproval(approval: NonNullable<DesignHandoff['approvalPending']>, signal: AbortSignal) {
     if (!input.waitForMarkupApproval) throw new Error(say('plugins.design.ui.checkInboxForTheRequest', 'Check Inbox for the request before retrying.'));
-    const observation = await observeDesignMarkupApproval(input.waitForMarkupApproval, input.hostApi, approval, signal);
-    if (observation.settled && root && !signal.aborted && !input.signal.aborted) input.onStatus(observation.handoff.outcome);
-    return observation;
+    return observeDesignMarkupApproval(input.waitForMarkupApproval, input.hostApi, approval, signal);
+  }
+
+  function presentMarkupApprovalOutcome(message: string) {
+    if (root && !input.signal.aborted) input.onStatus(message);
   }
 
   /** Name and Project are header facts of the Work: one `work/update` through the same write queue as every edit. */
