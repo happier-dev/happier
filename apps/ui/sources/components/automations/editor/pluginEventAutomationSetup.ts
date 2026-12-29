@@ -581,8 +581,11 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
         ) {
             return { kind: 'stale', reason: 'event_retired' };
         }
-        const input = reconstructPluginUiSelectedActionInput(settled);
-        if (!input || operationScope.signal.aborted) return { kind: 'unavailable' };
+        const submittedInput = reconstructPluginUiSelectedActionInput(settled);
+        if (!submittedInput || operationScope.signal.aborted) return { kind: 'unavailable' };
+        // This app may know the Home by a local address; the watching computer compares its shared identity.
+        const homeIdentityId = current.origin.origin.serverIdentityId;
+        const input = homeField ? writeInputPath(submittedInput, homeField.path, homeIdentityId) : submittedInput;
         const dispatch = params.dispatch ?? dispatchPluginSurfaceAction;
         const requestId = randomUUID();
         const outcome = await dispatch({
@@ -670,7 +673,7 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
         // place if its setup did not yield an exact named option.
         const homeLabel = !savedCheckField && homeField && submitted.home
             && isSetupSurfaceObjectInput(source.result.sourceConfig)
-            && readInputPath(source.result.sourceConfig, homeField.path) === submitted.home.value
+            && readInputPath(source.result.sourceConfig, homeField.path) === homeIdentityId
             ? submitted.home.label : undefined;
         const sourceLabel = submitted.preboundLabel ?? checkLabel ?? homeLabel;
         const displayLabel = sourceLabel === undefined ? null

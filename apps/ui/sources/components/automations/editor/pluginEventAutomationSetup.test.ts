@@ -716,7 +716,7 @@ describe('Plugin Event Automation setup orchestration', () => {
         expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ input: { v: 1, machineId: MACHINE_ID, directoryPath: chosen } }));
     });
 
-    it('names a configured Home source from the exact submitted option', async () => {
+    it('saves the Home by its own identity and names the source from the submitted option', async () => {
         const base = eligibleEvent();
         const inputSchema = { type: 'object', properties: { serverId: { type: 'string' } },
             required: ['serverId'], additionalProperties: false };
@@ -734,14 +734,16 @@ describe('Plugin Event Automation setup orchestration', () => {
         setupSchemas.set(event.setupAction.id, inputSchema);
         const params = durablePushSetupParams(event);
         const result = await configurePluginEventAutomationSetup({ ...params, observationTransport: 'checkpointedPull',
-            dispatch: async () => ({ ok: true, result: { v: 1, sourceInstanceId: 'backup-source',
-                sourceContractVersion: 3, sourceConfig: { serverId: SERVER_ID }, displayLabel: 'Machine resources' } }),
+            dispatch: async ({ input }) => ({ ok: true, result: { v: 1, sourceInstanceId: 'backup-source',
+                sourceContractVersion: 3, sourceConfig: input, displayLabel: 'Machine resources' } }),
             present: ({ form, onSubmitOptions }) => {
                 onSubmitOptions?.(path => path === 'serverId' ? { value: SERVER_ID, label: 'Dev Home' } : undefined);
                 void form.submit();
             },
         });
-        expect(result).toMatchObject({ kind: 'configured', draft: { draft: { source: { displayLabel: 'Dev Home' } } } });
+        // The watching computer knows its Home only by this identity, never by this app's own address for it.
+        expect(result).toMatchObject({ kind: 'configured', draft: { draft: { source: {
+            displayLabel: 'Dev Home', sourceConfig: { serverId: SERVER_IDENTITY_ID } } } } });
     });
 
     it('reopens a saved source and gives the shared presenter the bound Action and Account', async () => {
