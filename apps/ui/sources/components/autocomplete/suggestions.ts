@@ -109,6 +109,8 @@ export type GetSuggestionsOptions = Readonly<{
     serverId?: string | null;
     /** The Account this composer sends to, for the `expression` kind only. Omitted: the focused Account. */
     accountLifetime?: ServerAccountScopeLifetime | null;
+    /** Whether the composer picker can attach installed expressions. */
+    expressionAttachments?: boolean;
     /**
      * Aborts when this query is superseded or the host goes away (D-15).
      *
@@ -310,6 +312,7 @@ type KindResolveArgs = Readonly<{
     workspace: FileSuggestionScope | null;
     serverId: string | null;
     accountLifetime: ServerAccountScopeLifetime | null | undefined;
+    expressionAttachments: boolean | undefined;
     trigger: ComposerSuggestionTrigger;
     query: string;
     scopedQuery: string;
@@ -367,6 +370,7 @@ async function resolveKindCandidates(
         workspace: args.workspace,
         serverId: args.serverId,
         accountLifetime: args.accountLifetime,
+        expressionAttachments: args.expressionAttachments,
         trigger: args.trigger,
         query: args.query,
         scopedQuery: args.scopedQuery,
@@ -413,6 +417,7 @@ export async function getSuggestions(
         workspace: options?.workspace ?? null,
         serverId: options?.serverId ?? null,
         accountLifetime: options?.accountLifetime,
+        expressionAttachments: options?.expressionAttachments,
         trigger: parsed.trigger,
         query: parsed.query,
         scopedQuery: scope.scopedQuery,

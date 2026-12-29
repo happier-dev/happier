@@ -506,6 +506,7 @@ const ScopedAuthoringComposerOwner = React.forwardRef<
         const suggestions = await getSuggestions(null, query, {
             ...(onUpdate === undefined ? {} : { onUpdate }),
             kinds: NEW_SESSION_COMPOSER_SUGGESTION_KINDS,
+            expressionAttachments: false,
             serverId,
             workspace: resolveNewSessionFileSuggestionScope({
                 targetServerId: serverId,

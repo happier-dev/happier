@@ -58,6 +58,7 @@ import { buildSkillComposerGroups, pickSkillComposerRow, type SkillComposerSourc
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ExpressionAttachmentHandler } from '@/components/expressions/ExpressionComposerControl';
+import { resolveExpressionShortcodeSuggestions } from '@/components/expressions/expressionShortcodeSuggestions';
 import { buildExpressionAttachment, resolveExpressionAttachmentDelivery, type ExpressionAttachmentDelivery } from '@/components/expressions/expressionChoice';
 import { EXPRESSION_SHORTCODE_RESULT_LIMIT, readExpressionShortcodeSuggestions } from '@/components/expressions/readExpressionShortcodeSuggestions';
 import { buildComposerFileReferenceSelection, buildComposerSessionReferenceSelection, buildContributedComposerReferenceSelection,
@@ -202,6 +203,7 @@ export type ComposerSuggestionResolveContext = Readonly<{
     serverId: string | null;
     /** The Account this composer sends to, for its installed expression packs. Omitted: the focused Account. */
     accountLifetime?: ServerAccountScopeLifetime | null;
+    expressionAttachments?: boolean;
     /** Token query with the trigger stripped and any quoted span unquoted. */
     trigger: ComposerSuggestionTrigger;
     query: string;
@@ -1045,7 +1047,9 @@ const COMPOSER_SUGGESTION_KIND_DEFINITIONS = {
         limit: EXPRESSION_SHORTCODE_RESULT_LIMIT,
         coldStartWait: 'producer',
         sectionTitleKey: 'agentInput.expressions.typeEmoji',
-        resolve: context => readExpressionShortcodeSuggestions(context.query, context.limit, context.signal, context.publish, context.accountLifetime),
+        resolve: async (context) => context.expressionAttachments === false
+            ? resolveExpressionShortcodeSuggestions(context.query, context.limit)
+            : readExpressionShortcodeSuggestions(context.query, context.limit, context.signal, context.publish, context.accountLifetime),
         applySelection: async (args) => {
             const ref = args.suggestion.expressionRef;
             if (!ref || !args.onExpressionAttachment) return { handled: false };
