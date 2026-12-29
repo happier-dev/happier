@@ -42,11 +42,13 @@ export function createClaudeUnifiedSteerCapabilityPublisher(opts: Readonly<{
   const nowMs = opts.nowMs ?? Date.now;
   const configApplySupported = opts.inFlightConfigApplySupported === true;
 
-  function publishStatus(status: Parameters<typeof opts.publishStatus>[0]): void {
+  function publishStatus(status: Parameters<typeof opts.publishStatus>[0]): boolean {
     try {
       opts.publishStatus(status);
+      return true;
     } catch (error) {
       opts.logger.debug('[ClaudeUnifiedTerminal] steer capability publish failed (non-fatal)', { error });
+      return false;
     }
   }
 
@@ -71,18 +73,19 @@ export function createClaudeUnifiedSteerCapabilityPublisher(opts: Readonly<{
     const terminalComposerDraftPresent = snapshot.reason === 'user_terminal_draft';
     const key = `${snapshot.available}:${reason ?? ''}:${terminalComposerDraftPresent}`;
     if (key === lastPublishedKey) return;
-    lastPublishedKey = key;
-    lastPublishAtMs = nowMs();
-    publishStatus({
+    const stateUpdatedAtMs = nowMs();
+    if (!publishStatus({
       steerAvailable: snapshot.available,
       steerUnavailableReason: reason,
-      stateUpdatedAtMs: lastPublishAtMs,
+      stateUpdatedAtMs,
       terminalComposerDraftPresent,
       terminalComposerClearSupported: true,
       inFlightConfigurationApplySupported: configApplySupported,
       pendingInputInterruptAndRunLocalId,
       pendingInputInterruptAndRunStateAt,
-    });
+    })) return;
+    lastPublishedKey = key;
+    lastPublishAtMs = stateUpdatedAtMs;
   }
 
   return {

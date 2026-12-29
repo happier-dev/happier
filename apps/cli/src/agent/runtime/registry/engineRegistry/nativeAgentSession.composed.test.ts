@@ -38,6 +38,7 @@ import { createCodexNativeAppServerSessionRuntime } from '../../../../../../../p
 import { createCodexAgentRuntime } from '../../../../../../../packages/plugins/codex/src/agent/runtime/engine';
 import { registerCodexAppServerInteractionHandlers as registerCodexInteractions } from '../../../../../../../packages/plugins/codex/src/agent/runtime/appServer/interactions';
 import { createClaudeAgentRuntime, createClaudeNativeSessionRuntimeFromOperations } from '../../../../../../../packages/plugins/claude/src/agent/runtime/nativeRuntime';
+import { createClaudeUnifiedSteerCapabilityPublisher } from '../../../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/steerCapabilityPublisher';
 import { createClaudeUnifiedTerminalTurnOperations } from '../../../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/turnOperations';
 import { createClaudeAgentSdkTurnOperations } from '../../../../../../../packages/plugins/claude/src/agent/runtime/remote/sdk/session';
 import {
@@ -13424,7 +13425,19 @@ describe('native Agent session host adapter', () => {
                         },
                     });
                     activeInputService = context.session.services.activeInput;
+                    const firstWindow = { available: false, reason: 'unsafe_window' } as const;
+                    const publisher = createClaudeUnifiedSteerCapabilityPublisher({
+                        publishStatus: activeInputService.publishStatus,
+                        logger: { debug: vi.fn() },
+                        nowMs: () => 1233,
+                    });
+                    publisher.publish(firstWindow);
+                    expect(session.getAgentStateSnapshot()?.capabilities?.inFlightSteerSupported).toBeUndefined();
                     activeInputBinding = bindActiveInput();
+                    publisher.publish(firstWindow);
+                    expect(session.getAgentStateSnapshot()).toMatchObject({
+                        capabilities: { inFlightSteerSupported: true, inFlightSteerAvailable: false, inFlightSteerStateAt: 1233 },
+                    });
                     activeInputService.publishStatus(activeInputStatus);
                     return {
                         send: vi.fn(async () => ({ status: 'admitted' as const })),
