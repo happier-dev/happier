@@ -21,6 +21,7 @@ import { resolveGitHubAuthRestrictionsFromEnv } from "@/app/auth/providers/githu
 import { isMtlsMappingSetting, planMtlsMappingChangeInTx } from "@/app/auth/providers/mtls/mtlsMappingImpact";
 import type { AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
+import { FEATURE_READER_DEFAULTS } from "@/app/features/catalog/featureReaderDefaults";
 import {
     COLLECTION_DEPLOYMENT_LIMIT_KEYS,
     CollectionDeploymentLimitsError,
@@ -542,6 +543,28 @@ export async function recordFirstMtlsMappingInTx(
     await publishHomeGovernanceChangedInTx(tx, { facet: "settings" });
 }
 
+function prepareHomeSettingValues(
+    registry: ServerConfigRegistry,
+    current: HomeSettingsRecord["values"],
+    requested: Readonly<Record<string, ServerConfigValue | null>>,
+): { values: Record<string, unknown>; changes: SettingChange[] } {
+    const values = { ...current };
+    const changes: SettingChange[] = [];
+    for (const [key, requestedValue] of Object.entries(requested)) {
+        const previous = hasOwn(current, key) ? (current[key] as ServerConfigValue) : null;
+        // An unset source with linked identities denotes an inherited mapping. Reset a recorded
+        // source to the explicit default, leaving deployment-locked writes to the existing check.
+        const next = requestedValue === null && key === HOME_CERTIFICATE_SETTING_KEYS.identitySource
+            && typeof previous === "string" && !readServerConfigRaw(readRuntimeHomeBaseEnv() ?? process.env, registry[key]!)
+            ? FEATURE_READER_DEFAULTS.authMtlsIdentitySource.default
+            : requestedValue;
+        if (next === null) delete values[key];
+        else values[key] = next;
+        if (JSON.stringify(previous) !== JSON.stringify(next)) changes.push({ secret: false, key, from: previous, to: next });
+    }
+    return { values, changes };
+}
+
 /**
  * Applies one partial write under compare-and-set on `revision` (owners only, `manageHomeSettings`).
  * Every key is validated against the registry before anything is written; the first failing key is
@@ -561,16 +584,27 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         /** Settings revision from which a domain owner derived the proposed write. */
         basisRevision?: number;
         /** Resolve additional admission after locking the settings row and before locking Accounts. */
-        resolveAdmission?: () => Promise<Readonly<{ accountIds: readonly string[]; intent: AccountAdmissionIntent }> | undefined>;
+        resolveAdmission?: (
+            readCurrent: () => Promise<HomeSettingsRecord>,
+            valueChanges: readonly SettingChange[],
+        ) => Promise<Readonly<{ accountIds: readonly string[]; intent: AccountAdmissionIntent }> | undefined>;
     }>,
 ): Promise<HomeSettingsSetResult | Refusal> {
     const registry = input.registry ?? SERVER_CONFIG_REGISTRY;
-    // One admission before any domain work. The settings row comes first, keeping the Home-wide
+    // The settings row comes first, keeping the Home-wide
     // HomeSettings → Account order of the Session manager fence. The actor and the administrator
     // audience this write publishes to are then locked together and authority is decided once:
     // a withdrawal committed earlier is refused here; one arriving later waits for this commit.
     await lockHomeSettingsRowInTx(tx);
-    const admission = input.resolveAdmission ? await input.resolveAdmission() : undefined;
+    let currentRecord: Promise<HomeSettingsRecord> | undefined;
+    const readCurrent = () => currentRecord ??= readHomeSettingsInTx(tx);
+    // Use the same normalized values for cohort admission and the write. A validation refusal
+    // still reaches the caller only after the settings owner authorizes them.
+    const directValidation = input.resolveAdmission && typeof input.write !== "function" && !input.write.discardPendingRestart
+        ? validateHomeSettingsWrite(registry, input.write) : undefined;
+    const directValues = directValidation?.ok
+        ? prepareHomeSettingValues(registry, (await readCurrent()).values, directValidation.values) : undefined;
+    const admission = await input.resolveAdmission?.(readCurrent, directValues?.changes ?? []);
     await acquireHomeGovernanceAdmissionInTx(tx, {
         accountIds: [...new Set([input.actorAccountId, ...(admission?.accountIds ?? [])])].sort(),
         intent: admission?.intent === "exclusive" ? "exclusive" : "serializing",
@@ -592,10 +626,10 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         if (Object.keys(write.values).length > 0 || Object.keys(write.secrets ?? {}).length > 0) {
             return { status: "invalid_input" };
         }
-        requested = discardPendingRestartWrite(registry, await projectRecordInTx(tx, await readHomeSettingsInTx(tx), registry));
+        requested = discardPendingRestartWrite(registry, await projectRecordInTx(tx, await readCurrent(), registry));
     }
 
-    const validation = validateHomeSettingsWrite(registry, { values: requested.values, secrets: requested.secrets });
+    const validation = directValidation ?? validateHomeSettingsWrite(registry, requested);
     if (!validation.ok) return { status: "invalid", key: validation.key, reason: validation.reason };
     for (const key of [...Object.keys(validation.values), ...Object.keys(validation.secrets)]) {
         if (isGovernanceRoutedEntry(registry[key]!) || key === FEATURE_ENV_KEYS.plansConfig) {
@@ -606,18 +640,11 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         }
     }
 
-    const current = await readHomeSettingsInTx(tx);
+    const current = await readCurrent();
     if (write.expectedRevision !== current.revision) return { status: "revision_conflict" };
 
-    const values: Record<string, unknown> = { ...current.values };
+    const { values, changes } = directValues ?? prepareHomeSettingValues(registry, current.values, validation.values);
     const sealed: Record<string, string> = { ...current.sealedSecrets };
-    const changes: SettingChange[] = [];
-    for (const [key, next] of Object.entries(validation.values)) {
-        const previous = hasOwn(values, key) ? (values[key] as ServerConfigValue) : null;
-        if (next === null) delete values[key];
-        else values[key] = next;
-        if (JSON.stringify(previous) !== JSON.stringify(next)) changes.push({ secret: false, key, from: previous, to: next });
-    }
     for (const [key, next] of Object.entries(validation.secrets)) {
         const wasSet = hasOwn(sealed, key);
         if (next === null) {
@@ -823,14 +850,15 @@ export async function setHomeSettings(
     const startup = input.write.discardPendingRestart ? readStartupHomeEnv() : null;
     const mayDiscardMapping = startup !== null;
     const attempt = () => inTx(async tx => {
-        let changesMapping = writesMapping;
-        const resolveAdmission = async () => {
+        let changesMapping = false;
+        const resolveAdmission = async (readCurrent: () => Promise<HomeSettingsRecord>, valueChanges: readonly SettingChange[]) => {
+            changesMapping = valueChanges.some(({ key }) => isMtlsMappingSetting(key));
             if (startup) {
                 // Derive the affected restart setting through the same projection used by discard.
                 const registry = input.registry ?? SERVER_CONFIG_REGISTRY;
                 const mappingRegistry = Object.fromEntries(Object.entries(registry)
                     .filter(([key, entry]) => isMtlsMappingSetting(key) && entry.apply === "restart"));
-                const current = await readHomeSettingsInTx(tx);
+                const current = await readCurrent();
                 const pending = discardPendingRestartWrite(mappingRegistry, await projectRecordInTx(tx, current, mappingRegistry));
                 changesMapping ||= Object.keys(pending.values).length > 0;
             }
