@@ -39,6 +39,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { openMachinePathBrowserModal } from '@/components/ui/pathBrowser/openMachinePathBrowserModal';
+import { RequesterDisclosureLine } from '@/components/machines/managed/RequesterDisclosure';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
@@ -625,6 +626,7 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
             onSelect={setMachineId}
             managedPlace={managedPlace}
           />
+          {machine?.isShared ? <RequesterDisclosureLine machine={sentenceMachineName(machine.id)} /> : null}
           <ProjectOpenUseSection
             rows={useRows}
             selected={effectiveUse}

@@ -2523,9 +2523,16 @@ describe('Environment → Data → Add (P10)', () => {
       serverIdentityId: 'srv_database_picker', accountId: 'account-owner', currentAccount: true });
     const account = await captureLazyActionAccountContext(serverId);
     const { showDeploymentAddSheet } = await import('./DeploymentDatabasePage');
-    const { createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
+    const { t } = await import('@/text');
     const base = createDeploymentEnvironmentDetailV1();
-    const detail = { ...base, runtimeTargetLink: createDeploymentTargetLinkHeaderV1(), builtInUrls: null, memberVersions: {}, secretRevisions: [],
+    const link = createDeploymentTargetLinkHeaderV1();
+    if (link.targetKind !== 'ownServer') throw new Error('Expected own server');
+    const member = link.members[0]!;
+    await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({
+      id: member.machineId, installationId: member.installationId, activeAt: Date.now(), isShared: true,
+    })]);
+    const detail = { ...base, environment: { ...base.environment, controllerMachineId: member.machineId }, runtimeTargetLink: link,
+      builtInUrls: null, memberVersions: {}, secretRevisions: [],
       content: { ...base.content, definition: { kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'b'.repeat(64)}`,
         document: 'services:\n  app:\n    image: app:1\n', profiles: [], services: ['app'], primaryService: 'app' } } };
     const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
@@ -2540,6 +2547,8 @@ describe('Environment → Data → Add (P10)', () => {
       expect(picker?.props.initialFilters).toEqual({ category: { include: ['database'], exclude: [] } });
       // No second page frame (header, project scope chip, page ⋯) inside the sheet.
       expect(screen.findByTestId('store.kind.app')).toBeNull();
+      const notice = t('machines.sharing.recipientTrustLead', { machine: 'vps-2' });
+      expect(screen.getTextContent().split(notice)).toHaveLength(2);
     } finally { await screen.unmount(); account.dispose(); }
   });
 

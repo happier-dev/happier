@@ -137,6 +137,27 @@ async function addProjectOpenHome() {
 }
 
 describe('Project Open rendered choices', () => {
+    it('explains trust when choosing a shared computer for the Project', async () => {
+        const draftId = '00000000-0000-4000-8000-000000000081';
+        const { machine } = await seedOpenDraft(draftId);
+        const { storage } = await import('@/sync/domains/state/storage');
+        const shared = createMachineFixture({
+            id: 'shared', activeAt: Date.now(), isShared: true, metadata: { ...machine.metadata!, host: 'sharedbox' },
+        });
+        publishMachineActivityForTest([machine, shared]);
+        storage.setState({ machines: { [machine.id]: machine, [shared.id]: shared }, machineListByServerId: { home: [machine, shared] } });
+        const screen = await renderScreen(<ProjectOpenScreen routeParams={{ draftId, serverId: 'home' }} />);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('projects.open.where.row')).not.toBeNull());
+            const choice = () => screen.findAll(node => node.type === DropdownMenu && node.props.testID === 'projects.open.where')[0]!;
+            const notice = t('machines.sharing.recipientTrustLead', { machine: 'sharedbox' });
+            await act(async () => choice().props.onSelect(machine.id));
+            expect(screen.getTextContent()).not.toContain(notice);
+            await act(async () => choice().props.onSelect(shared.id));
+            expect(screen.getTextContent().split(notice)).toHaveLength(2);
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps unrelated Home reachability out of the mounted Open screen', async () => {
         const draftId = '00000000-0000-4000-8000-000000000081';
         const scope = { serverId: 'home', accountId: 'account' };

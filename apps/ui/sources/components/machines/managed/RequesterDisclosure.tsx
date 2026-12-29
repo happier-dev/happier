@@ -27,6 +27,10 @@ export function RequesterDisclosureContent({ model }: Readonly<{ model: Requeste
       learnMore: { label: t('machineRequester.howShared'), onPress: openSharedMachinesHelp } }} />;
 }
 
+export function RequesterDisclosureLine({ machine }: Readonly<{ machine: string }>) {
+  return <host.Description>{t('machines.sharing.recipientTrustLead', { machine })}</host.Description>;
+}
+
 const host: HappierRequesterDisclosureHost = {
   Title: props => <Text {...props} style={styles.title} />,
   Description: props => <Text {...props} style={styles.body} />,

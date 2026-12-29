@@ -101,6 +101,7 @@ import { useMachineListForServer } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { useActiveHomeAlwaysOnOffer, useAlwaysOnLookAfter } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
+import { RequesterDisclosureLine } from '@/components/machines/managed/RequesterDisclosure';
 import { useMachinePowerProvider } from '@/components/settings/machines/managed/machinePowerProvider';
 import { LookedAfterByField } from '@happier-dev/plugin-ui/components';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
@@ -2347,7 +2348,7 @@ export const DeploymentEnvironmentDraft = React.memo(
           }} />
       </CorePluginUiPresentationScope>
     ) : null;
-    const controllerField = (onPlatform ? deployFromField : null) ?? machineEmpty ?? (
+    const controllerChoice = (onPlatform ? deployFromField : null) ?? machineEmpty ?? (
       <SessionMachineField
         testID="project-deployments.draft.machine"
         serverId={props.lifetime?.scope.serverId ?? ''}
@@ -2364,6 +2365,12 @@ export const DeploymentEnvironmentDraft = React.memo(
         onSelectMachine={(machine) => setMachineId(machine.id)}
       />
     );
+    const controllerField = !homeDeploys && chosen?.isShared ? (
+      <View>
+        {controllerChoice}
+        <RequesterDisclosureLine machine={machineName(chosen.id)} />
+      </View>
+    ) : controllerChoice;
     const whereGroup = <>
           <ItemGroup
             // Stepped, the host's step description asks the question; omit the group header slot so head→choices matches f-c1 (28px).

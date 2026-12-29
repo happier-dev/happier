@@ -57,6 +57,7 @@ import {
   type DeploymentReviewHandle,
 } from './DeploymentEnvironmentDetail';
 import { useDeploymentTargetDeclarations } from './DeploymentPlatformTargetSheet';
+import { RequesterDisclosureLine } from '@/components/machines/managed/RequesterDisclosure';
 import { StoreRegistryItemPicker } from '@/components/store/StoreKindPage';
 import type { SettingsCollectionFilter } from '@/components/settings/shell/settingsCollectionAdapter';
 import type { RegistryCatalogItemSummary } from '@/registries/registryBrandMark';
@@ -974,6 +975,11 @@ function DeploymentAddSheetContent(props: AddSheetProps & Readonly<{
   [props.lifetime.scope.serverId, controllerMachineId]);
   const link = detail.runtimeTargetLink;
   const member = link?.targetKind === 'ownServer' ? link.members[0] : undefined;
+  const sharedDestination = useServerScopedMachine(
+    machineScope?.serverId,
+    chosen ? null : member?.machineId,
+    machine => machine?.isShared === true,
+  );
   const definition = detail.content?.definition;
   const { setChrome, onClose } = props;
   const router = useRouter();
@@ -1001,6 +1007,7 @@ function DeploymentAddSheetContent(props: AddSheetProps & Readonly<{
     return (
       <View testID="project-deployments.add.choose" style={deploymentSheetStyles.body}>
         {props.managedEntry}
+        {sharedDestination ? <RequesterDisclosureLine machine={props.machineName(member.machineId)} /> : null}
         <StoreRegistryItemPicker presented lifetime={props.lifetime} initialFilters={props.catalogFilters} onSelect={select}
           machine={machineScope}
           testID="project-deployments.add.picker" />
