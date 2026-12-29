@@ -177,7 +177,9 @@ const TeamsCollectionLanding = React.memo(function TeamsCollectionLanding() {
     const router = useRouter();
     const collection = useTeamsCollection({ query: '' });
     const { active } = collection;
-    const waiting = active.kind === 'loading' && active.rows.length === 0;
+    const answeredUnavailableHomes = active.unavailableHomes.filter((home) => home.reason !== 'loading');
+    const waiting = active.rows.length === 0 && answeredUnavailableHomes.length === 0
+        && (active.kind === 'loading' || active.unavailableHomes.length > 0);
     const landing = waiting
         ? null
         : resolveTeamsCollectionLanding(active.rows, readLastVisitedTeamsCollectionTeam());
@@ -188,8 +190,7 @@ const TeamsCollectionLanding = React.memo(function TeamsCollectionLanding() {
         {landing ? <Redirect href={teamDetailPath(landing) as never} /> : null}
     </>;
 
-    // A Home that failed to answer has not said it has no Teams: name the failure, never "No Teams yet" beside it.
-    const answeredUnavailableHomes = active.unavailableHomes.filter((home) => home.reason !== 'loading');
+    // A settled failure takes the place of the empty collection.
     return (
         <ItemList>
             <PageHeader testID="teams-directory-header" title={t('teams.title')} description={t('teams.pages.directory')} />
@@ -335,23 +336,24 @@ function useTeamsDirectoryRows(input: Readonly<{
             ));
         }
 
-        if (active.kind === 'empty') {
+        if (active.kind === 'empty' && normalizedQuery.length === 0) {
             add('empty', () => <TeamsEmptyState collection={collection} onCreate={createTeam} />);
         } else {
             // The page header already says "Teams"; only the archived list needs a title of its own.
             addTeamChunks('active', undefined, visibleActiveRows);
-            if (active.rows.length > 0 && visibleActiveRows.length === 0) {
-                add('search-empty', () => (
-                    <ItemGroup>
-                        <Item
-                            testID="teams-directory-search-empty"
-                            title={t(collection.activeIncomplete ? 'teams.directory.noLoadedMatches' : 'teams.directory.noMatches')}
-                            mode="info"
-                            showChevron={false}
-                        />
-                    </ItemGroup>
-                ));
-            }
+        }
+        const { searchEmptyKey } = collection;
+        if (searchEmptyKey) {
+            add('search-empty', () => (
+                <ItemGroup>
+                    <Item
+                        testID="teams-directory-search-empty"
+                        title={t(searchEmptyKey)}
+                        mode="info"
+                        showChevron={false}
+                    />
+                </ItemGroup>
+            ));
         }
 
         if (active.hasMore) {

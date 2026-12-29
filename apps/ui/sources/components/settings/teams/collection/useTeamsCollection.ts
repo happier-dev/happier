@@ -43,8 +43,8 @@ export type TeamsCollection = Readonly<{
     createEligibilityFailure: ScopedSnapshotError | null;
     refreshCreateEligibility: () => void;
     normalizedQuery: string;
-    /** Paging or an unavailable/stale Home prevents claiming a complete collection. */
-    activeIncomplete: boolean;
+    /** The search message for the displayed lists and their coverage. */
+    searchEmptyKey: 'teams.directory.noLoadedMatches' | 'teams.directory.noMatches' | null;
     /** Last-known count of an answered, fully paged collection, retained while refreshing. */
     activeCount: number | null;
     /**
@@ -170,6 +170,12 @@ export function useTeamsCollection(options: Readonly<{
         : [];
     const createEligibilityFailure = eligibilityErrors.find((failure) => failure.retryable) ?? eligibilityErrors[0] ?? null;
 
+    const searchIncomplete = supplemented || active.kind === 'loading' || active.hasMore || active.partial
+        || (showArchived && (!archived.answered || archived.hasMore || archived.partial));
+    const searchEmptyKey = normalizedQuery.length > 0 && visibleActiveRows.length === 0 && visibleArchivedRows.length === 0
+        ? (searchIncomplete ? 'teams.directory.noLoadedMatches' : 'teams.directory.noMatches')
+        : null;
+
     return {
         active,
         activeRows,
@@ -189,7 +195,7 @@ export function useTeamsCollection(options: Readonly<{
         normalizedQuery,
         activeCount: supplemented || active.kind === 'loading' || active.hasMore || active.unavailableHomes.length > 0
             ? null : activeRows.length,
-        activeIncomplete: supplemented || active.kind === 'loading' || active.hasMore || active.partial,
+        searchEmptyKey,
         searchable: activeRows.length > TEAMS_SEARCH_THRESHOLD || active.hasMore || normalizedQuery.length > 0,
     };
 }

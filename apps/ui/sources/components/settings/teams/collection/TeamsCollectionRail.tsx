@@ -98,7 +98,7 @@ export const TeamsCollectionRail = React.memo(function TeamsCollectionRail(props
     const drafting = pathname === '/settings/teams/new' && collection.showCreateTeam;
     const total = collection.activeRows.length;
     const searchable = collection.searchable;
-    const noMatches = total > 0 && collection.visibleActiveRows.length === 0;
+    const { searchEmptyKey } = collection;
 
     const rows: CollectionRailRow[] = [];
     const add = (key: string, render: () => React.ReactElement, estimatedHeightPx?: number) => rows.push({ key, render, estimatedHeightPx });
@@ -125,9 +125,9 @@ export const TeamsCollectionRail = React.memo(function TeamsCollectionRail(props
         </View>);
     }
     // An empty collection is said once, by its page beside the rail (DR-19); the rail adds no line.
-    if (noMatches) {
+    if (searchEmptyKey) {
         add('search-empty', () => <Item testID="teams-directory-search-empty"
-            title={t(collection.activeIncomplete ? 'teams.directory.noLoadedMatches' : 'teams.directory.noMatches')}
+            title={t(searchEmptyKey)}
             mode="info" density="compact" />);
     }
     addTeams('active', collection.visibleActiveRows);

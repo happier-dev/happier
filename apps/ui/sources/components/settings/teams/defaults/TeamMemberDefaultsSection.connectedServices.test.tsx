@@ -5,6 +5,7 @@ import { ConnectedAccountUiProjectionEntryV1Schema } from '@happier-dev/protocol
 import { CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1, CONNECTED_PRESENTATION_ROWS_ROUTE_V1,
     ConnectedAcknowledgementsRowReadResponseV1Schema, ConnectedPresentationRowReadResponseV1Schema } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { resolveManagedSessionDefaults } from '@happier-dev/protocol/teams/managedDefaults';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ProjectSessionDefaultsV1Schema, type ProjectSessionDefaultsV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsV1';
 import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -46,6 +47,13 @@ const service = { pluginId: 'happier.agent.muse', localId: 'muse-account' };
 const agentTargetKey = 'agent:happier.agent.muse/muse';
 const accountRef = { service, accountId: 'ca_f8c33cae-11ca-4b8c-a886-a92d7598b965' };
 const target = { kind: 'account' as const, account: accountRef };
+const inheritedRef = { service, accountId: 'ca_9174a755-81cd-4a2d-bf20-4b615524891b' };
+const inheritedBinding = {
+    purpose: { consumer: { pluginId: 'happier.agent.muse', localId: 'muse' }, purpose: 'muse-native' },
+    service,
+    target: { kind: 'account' as const, account: inheritedRef },
+    teamResource: null,
+};
 const descriptor = ConnectedAccountUiProjectionEntryV1Schema.parse({
     id: service.localId, serviceId: service.localId, pluginId: service.pluginId,
     provenance: 'first_party', sourceKind: 'bundled', title: 'Muse', capabilities: ['usage'], diagnostics: [],
@@ -73,6 +81,9 @@ afterEach(async () => {
 });
 
 it.each(['personal-project', 'project'] as const)('uses the %s audience for the real credential chooser and preserves each personal edit', async scope => {
+    const inherited = scope === 'personal-project' ? {
+        homeDefaults: { connectedServicesByAgentTargetKey: { [agentTargetKey]: [inheritedBinding] } },
+    } : undefined;
     const { serverId } = await account.restore({ accountId: 'admin', currentAccount: true,
         machines: [createMachineFixture({ id: 'machine-muse', activeAt: Date.now(), storageMode: 'plain' })],
         features: createRootLayoutFeaturesResponse({ features: { connectedServices: { enabled: true }, teams: { enabled: true },
@@ -85,6 +96,10 @@ it.each(['personal-project', 'project'] as const)('uses the %s audience for the 
             ref: accountRef, status: 'connected', authenticationModeId: 'device', revisionSemantics: 'revisioned',
             credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', configurationReady: true, configurationRevision: null,
             displayName: 'My Muse', scopes: [],
+        }, {
+            ref: inheritedRef, status: 'connected', authenticationModeId: 'device', revisionSemantics: 'revisioned',
+            credentialRevision: 'csr_bbbbbbbbbbbbbbbbbbbbbb', configurationReady: true, configurationRevision: null,
+            displayName: 'Inherited Muse', scopes: [],
         }], connectedAccountGroupsV4: [] }) } },
     });
     const writes: Array<ProjectSessionDefaultsV1 | null> = [];
@@ -93,7 +108,7 @@ it.each(['personal-project', 'project'] as const)('uses the %s audience for the 
             defaultAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.muse', localId: 'muse' } },
         });
         return <AppShellPluginUiProjectionProvider><ModalProvider><TeamMemberDefaultsSection
-            testID="defaults" serverId={serverId} teamId="team-1" defaults={defaults} scope={scope} context={undefined}
+            testID="defaults" serverId={serverId} teamId="team-1" defaults={defaults} scope={scope} context={inherited}
             editable busy={false} save={async next => {
                 const validated = next === null ? null : ProjectSessionDefaultsV1Schema.parse(next);
                 writes.push(validated);
@@ -133,4 +148,8 @@ it.each(['personal-project', 'project'] as const)('uses the %s audience for the 
     await waitForHomeGovernance(() => expect(writes).toHaveLength(2));
     expect(writes[1]?.connectedServicesByAgentTargetKey).toBeUndefined();
     expect(writes[1]?.defaultAgentTarget).toEqual(writes[0]?.defaultAgentTarget);
+    const launch = resolveManagedSessionDefaults({ ...inherited, agentTargetKey, personalProjectDefaults: writes[1] });
+    expect(launch.connectedServices.map(decision => decision.value)).toEqual([inheritedBinding]);
+    await waitForHomeGovernance(() => expect(screen.findAll(node => node.props.testID === rowId
+        && String(node.props.accessibilityLabel).includes('Inherited Muse'))).not.toHaveLength(0));
 });

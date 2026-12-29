@@ -6,6 +6,9 @@ import {
 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import {
     TEAM_EXACT_ARTIFACT_RESOURCE_KINDS_V1,
+    teamSharedResourceSummaryRowKeyV1,
+    type TeamSharedResourceCollectionRefV1,
+    type TeamSharedResourceSummaryRowV1,
     type TeamExactArtifactResourceKindV1, type TeamShareableResourceKindV1,
 } from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
 
@@ -17,7 +20,7 @@ import { newRoleRoute } from '@/components/settings/roles/roleCollectionRoutes';
 import { SKILLS_NEW_ROUTE } from '@/components/settings/skills/skillsCollectionModel';
 import type { IconName } from '@/components/ui/icons/iconRegistry.generated';
 import { WORKFLOWS_NEW_ROUTE } from '@/components/workflows/workflowsRoutes';
-import type { TranslationKeyNoParams } from '@/text';
+import { t, type TranslationKeyNoParams } from '@/text';
 
 type TeamSharedArtifactQuery = Readonly<{
     teamResourceKind: ArtifactTeamResourceKindV1;
@@ -111,6 +114,24 @@ export const TEAM_SHARED_KIND_PRESENTATION: Readonly<Record<TeamShareableResourc
     ...SUMMARY_KINDS,
     ...EXACT_KINDS,
 };
+
+export function teamSharedKindSubtitle(
+    kind: TeamShareableResourceKindV1 | ExactTeamKind,
+    collection: TeamSharedResourceCollectionRefV1 | null,
+    kinds: readonly TeamSharedResourceSummaryRowV1[],
+): string {
+    const { description } = TEAM_SHARED_KIND_PRESENTATION[kind];
+    if (description) return t(description);
+    // The Home's count for these kinds includes records shown in other lists.
+    if (kind !== 'otherArtifacts' && kind !== 'prompts' && kind !== 'skills') {
+        const key = teamSharedResourceSummaryRowKeyV1(collection ? { kind, collection } : { kind });
+        const row = kinds.find((candidate) => teamSharedResourceSummaryRowKeyV1(candidate) === key);
+        if (row?.status === 'available') {
+            return t('teams.overview.summary.credentialsShared', { count: row.count });
+        }
+    }
+    return t('teams.overview.shared.kindDescription');
+}
 
 /** Kinds whose own list this Team page opens; Sessions and Credentials keep their shipped Team pages. */
 export type TeamSharedListKind = Exclude<TeamShareableResourceKindV1, 'sessions' | 'credentials' | 'accountCollections'> | ExactTeamKind;

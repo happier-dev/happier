@@ -552,6 +552,7 @@ const AgentDefaultsItem = React.memo(function AgentDefaultsItem(
             entry={props.entry}
             state={props.state}
             conflicts={props.conflicts.connectedServices}
+            inherited={inherited?.connectedServices}
             testID={`${props.testID}:service`}
           />
         </>
@@ -778,6 +779,7 @@ const ConnectedServiceDefaultRows = React.memo(
       entry: ResolvedAgentCatalogEntry;
       state: RowState;
       conflicts: ReadonlySet<string>;
+      inherited: ResolvedInheritedManagedSessionDefaults['connectedServices'] | undefined;
       testID: string;
     }>,
   ) {
@@ -822,14 +824,16 @@ const ConnectedServiceDefaultRows = React.memo(
             stored.find(
               (entry) => qualifiedPurposeKey(entry.purpose) === purposeKey,
             ) ?? null;
+          const inherited = props.inherited?.find(({ value }) => value && qualifiedPurposeKey(value.purpose) === purposeKey);
+          const effective = current ?? inherited?.value;
           return (
             <ConnectedAccountPurposeTargetChooser
               key={purposeKey}
               testID={`${props.testID}:${declaration.purpose}`}
               localizedTextPluginId={identity.pluginId}
               declaration={{ ...declaration, required: false }}
-              value={current?.target ?? null}
-              teamResourceValue={current?.teamResource ?? null}
+              value={effective?.target ?? null}
+              teamResourceValue={effective?.teamResource ?? null}
               teamCredentialCatalog={teamCatalog}
               teamResourcesOnly={state.connectedServicesTeamResourcesOnly}
               noneLabel={t('teams.settings.memberDefaults.none')}

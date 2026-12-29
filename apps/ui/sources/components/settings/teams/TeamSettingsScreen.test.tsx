@@ -1157,6 +1157,24 @@ describe('TeamSettingsScreen', () => {
 });
 
 describe('TeamSettingsScreen defaults for members', () => {
+    it.each([
+        ['review-profile', 'teams.settings.memberDefaults.approvalProfile'],
+        [null, 'teams.settings.memberDefaults.approvalProfile (teams.settings.memberDefaults.approvalProfileNone)'],
+        [undefined, 'teams.settings.memberDefaults.summaryNone'],
+    ] as const)('shows a named approval profile, None or inheritance for %s', async (value, subtitle) => {
+        const serverId = await addHomeWithTeam(teamSummaryFixture({
+            capabilities: teamCapabilitiesFixture({ manageSettings: true }),
+            policy: teamPolicyFixture({ managedDefaults: {
+                team: value === undefined ? {} : { approvalProfileId: value }, groups: {},
+            }, managedDefaultsStatus: 'available' }),
+        }));
+        const screen = await renderSettings(serverId);
+        const row = 'team-settings-member-defaults';
+        await waitForTestId(screen, row);
+        const { Item } = await import('@/components/ui/lists/Item');
+        expect(screen.tree.findAllByType(Item).find(node => node.props.testID === row)?.props.subtitle).toBe(subtitle);
+    });
+
     async function claudeTargetKey(): Promise<string> {
         const { getResolvedAgentCatalogEntries } = await import('@/agents/backendCatalog/agentCatalogProjection');
         const entry = getResolvedAgentCatalogEntries({ enabledAgentIds: ['claude'] }).find((candidate) => candidate.agentId === 'claude');

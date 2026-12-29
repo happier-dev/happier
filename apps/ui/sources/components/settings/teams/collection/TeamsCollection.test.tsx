@@ -82,6 +82,36 @@ describe('Team collection draft row', () => {
 });
 
 describe('Team collection first read', () => {
+    it('waits in the wide landing when the first Home answers empty before another finds a Team', async () => {
+        const first = await addHome('early-empty');
+        const second = await addHome('late-team');
+        await harness.selectHomes([first, second]);
+        const later = createDeferred<void>();
+        harness.answer(first, LIST_PATH, { body: { items: [], nextCursor: null } });
+        harness.answer(second, LIST_PATH, {
+            body: { items: [teamSummaryFixture({ id: 'design' })], nextCursor: null },
+            respondAfter: later.promise,
+        });
+        const { HappierListDetailLayout } = await import('@happier-dev/plugin-ui/presentation');
+        const { TeamsDirectoryScreen } = await import('../TeamsDirectoryScreen');
+        const { Redirect } = await import('@/components/appShell/workspace/destinationRoute');
+        const screen = await renderScreen(<HappierListDetailLayout testID="wide-teams-layout"
+            list={<TeamsCollectionRail isDirectoryIndex />} detail={<TeamsDirectoryScreen />} minListWidth={260} minDetailWidth={360} preferredListRatio={0.3} />);
+        await act(async () => screen.findByTestId('wide-teams-layout')?.props.onLayout({
+            nativeEvent: { layout: { x: 0, y: 0, width: 1200, height: 800 } },
+        }));
+        const scope = { serverId: resolveServerProfileScopeIdForIdentifier(first), accountId: 'early-empty' };
+        const key = teamDirectoryQueryKeyV1({ v: 1, scope: 'member', archived: 'active' });
+        await vi.waitFor(() => expect(getTeamsDirectorySnapshot(scope, key)?.data).toEqual([]));
+        const displayedEmptyWhileWaiting = screen.findByTestId('teams-directory-empty') !== null;
+        const displayedLoadingWhileWaiting = screen.findByTestId('workspace-destination-body-loading') !== null;
+
+        await act(async () => later.resolve());
+        await vi.waitFor(() => expect(screen.tree.findByType(Redirect).props.href).toContain('design'));
+        expect(displayedEmptyWhileWaiting).toBe(false);
+        expect(displayedLoadingWhileWaiting).toBe(true);
+    });
+
     it('guesses no Team rows while the directory is read: one quiet line waits where they will arrive', async () => {
         const home = await addHome('held-home');
         await harness.selectHomes([home]);
@@ -140,6 +170,30 @@ it('places the second Team and Show archived at the mounted row offsets on the f
 });
 
 describe('Team collection loaded-page search', () => {
+    it.each(['rail', 'page'] as const)('finds an archived-only Team in %s search', async (surface) => {
+        const home = await addHome('search-archive');
+        await harness.selectHomes([home]);
+        harness.answer(home, LIST_PATH, { select: (input) => {
+            const archived = TeamsListInputV1Schema.parse(input).archived === 'archived';
+            return { body: {
+                items: archived
+                    ? [teamSummaryFixture({ id: 'archived', name: 'Zebra', archivedAt: 1 })]
+                    : [teamSummaryFixture({ id: 'active', name: 'Alpha' })],
+                nextCursor: archived ? null : 'more-active',
+            } };
+        } });
+        const { TeamsDirectoryScreen } = await import('../TeamsDirectoryScreen');
+        const screen = await renderScreen(surface === 'rail' ? <TeamsCollectionRail /> : <TeamsDirectoryScreen />);
+        await vi.waitFor(() => expect(screen.findByTestId('teams-directory-toggle-archived')).not.toBeNull());
+        await screen.pressByTestIdAsync('teams-directory-toggle-archived');
+        const row = `teams-row:${home}:archived`;
+        await vi.waitFor(() => expect(screen.findByTestId(row)).not.toBeNull());
+
+        await act(async () => screen.changeTextByTestId('teams-directory-search', 'Zebra'));
+        expect(screen.findByTestId(row)).not.toBeNull();
+        expect(screen.findByTestId('teams-directory-search-empty')).toBeNull();
+    });
+
     it('updates only the changed mounted Team row on a 400-Team page arrival', async () => {
         const home = await addHome('row-cost-home');
         await harness.selectHomes([home]);

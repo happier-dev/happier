@@ -198,6 +198,35 @@ describe('TeamInvitationsScreen', () => {
         expect(screen.findByTestId('team-invitations-retry') !== null).toBe(action === 'team-invitations-retry');
     });
 
+    it('moves a paged-in invitation to Finished at its deadline', async () => {
+        const serverId = await addManagedHome();
+        harness.answer(serverId, INVITATIONS_LIST_PATH, { body: {
+            items: [teamInvitationRowFixture()],
+            nextCursor: 'page-two', emailDelivery: 'available', linkDelivery: 'available',
+        } });
+        const screen = await renderInvitations(serverId);
+        await waitForTestId(screen, 'team-invitations-load-more');
+
+        const realNow = Date.now.bind(Date);
+        let now = realNow() + 60_000;
+        const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+        try {
+            const expiresAt = now + 250;
+            harness.answer(serverId, INVITATIONS_LIST_PATH, { body: {
+                items: [teamInvitationRowFixture({ id: 'later', expiresAt })],
+                nextCursor: null, emailDelivery: 'available', linkDelivery: 'available',
+            } });
+            await screen.pressByTestIdAsync('team-invitations-load-more');
+            await waitForTestId(screen, 'team-invitations-row:later');
+            expect(screen.findByTestId('team-invitations-invite-again:later')).toBeNull();
+
+            now = expiresAt + 1;
+            await waitForTestId(screen, 'team-invitations-invite-again:later');
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
     it('refreshes the invitation roster from page one when its cursor expires', async () => {
         const serverId = await addManagedHome();
         harness.answer(serverId, INVITATIONS_LIST_PATH, {
@@ -569,7 +598,7 @@ describe('TeamInvitationsScreen', () => {
         });
     });
 
-    it('hands a reissued bearer over exactly as a freshly created one', async () => {
+    it('delivers a replacement invitation only until it is revoked', async () => {
         const serverId = await addManagedHome();
         harness.answer(serverId, INVITATIONS_LIST_PATH, {
             body: {
@@ -590,6 +619,10 @@ describe('TeamInvitationsScreen', () => {
 
         const screen = await renderInvitations(serverId);
         await waitForTestId(screen, 'team-invitations-row:invitation-1');
+        harness.answer(serverId, INVITATIONS_LIST_PATH, { body: {
+            items: [teamInvitationRowFixture({ id: 'invitation-2' })],
+            nextCursor: null, emailDelivery: 'available', linkDelivery: 'available',
+        } });
         await screen.pressByTestIdAsync('team-invitations-row:invitation-1');
         await waitForTestId(screen, 'team-invitations-fresh-copy-link');
 
@@ -599,6 +632,20 @@ describe('TeamInvitationsScreen', () => {
         const ids = collectRenderedTestIds(screen.tree.toJSON());
         expect(ids).toContain('team-invitations-fresh-share-link');
         expect(ids).toContain('team-invitations-fresh-qr');
+        await waitForTestId(screen, 'team-invitations-row:invitation-2');
+
+        modalChoice.press = 'teams.invitations.revoke';
+        harness.answer(serverId, INVITATION_REVOKE_PATH, {
+            body: teamInvitationRowFixture({ id: 'invitation-2', state: 'revoked' }),
+        });
+        await screen.pressByTestIdAsync('team-invitations-row:invitation-2');
+        await vi.waitFor(() => expect(harness.requestsFor(INVITATION_REVOKE_PATH)).toHaveLength(1));
+        await vi.waitFor(() => {
+            const ids = collectRenderedTestIds(screen.tree.toJSON());
+            expect(ids).not.toContain('team-invitations-fresh-copy-link');
+            expect(ids).not.toContain('team-invitations-fresh-share-link');
+            expect(ids).not.toContain('team-invitations-fresh-qr');
+        });
     });
 
     it('offers Revoke when this Home cannot issue a replacement link', async () => {
