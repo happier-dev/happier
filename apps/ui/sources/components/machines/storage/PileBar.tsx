@@ -57,7 +57,7 @@ export const PileBar = React.memo(function PileBar(
   const { theme } = useUnistyles();
   // Docked on a phone page, the pile stands above the floating tab bar, as every pinned page bar does.
   const chromeClearance = useFloatingChromeClearance();
-  const motion = useMotionPreferences();
+  const travels = useMotionPreferences().entrance.kind === 'travel';
   const visible = props.bar.kind !== 'hidden' || props.recovery != null;
   // The first item rises from the bottom edge (12 px + opacity, 240 ms); the last leaves faster (160 ms).
   const [rise] = React.useState(() => new Animated.Value(visible ? 1 : 0));
@@ -80,7 +80,7 @@ export const PileBar = React.memo(function PileBar(
   );
   React.useEffect(() => {
     if (visible) setMounted(true);
-    if (motion.reduceMotion) {
+    if (!travels) {
       rise.setValue(visible ? 1 : 0);
       if (!visible) setMounted(false);
       return;
@@ -95,7 +95,7 @@ export const PileBar = React.memo(function PileBar(
       if (finished && !visible) setMounted(false);
     });
     return () => animation.stop();
-  }, [motion.reduceMotion, rise, visible]);
+  }, [rise, travels, visible]);
   const last = React.useRef(props.bar);
   if (visible) last.current = props.bar;
   if (!mounted) return null;

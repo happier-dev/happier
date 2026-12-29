@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform } from 'react-native';
+import { Animated, Platform } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DiskScanStateV1, HappierStorageSummaryV1, MachineStorageCategoryListResultV1, StorageItemV1 } from '@happier-dev/protocol/storage/storageV1';
@@ -2586,8 +2586,19 @@ describe('MachineStorageTab', () => {
         expect(text).toContain(t('machineStorage.worktrees.collectAll', { count: 2 }));
         const pileSets = () => calls.filter(call => call.method === RPC_METHODS.DAEMON_STORAGE_PILE_SET);
 
-        await act(async () => { screen.pressByTestId('machine-storage-worktree-wt-a-collect'); });
-        await act(async () => { await vi.waitFor(() => expect(pileSets()).toHaveLength(1)); });
+        // The platform has Reduce Motion off here; the person's Minimal preference still stops travel.
+        await act(async () => {
+            storage.getState().applySettings(settingsParse({ ...storage.getState().settings, visualEffectsLevel: 'minimal' }), 2);
+        });
+        const timing = vi.spyOn(Animated, 'timing');
+        try {
+            await act(async () => { screen.pressByTestId('machine-storage-worktree-wt-a-collect'); });
+            await act(async () => { await vi.waitFor(() => expect(pileSets()).toHaveLength(1)); });
+            await vi.waitFor(() => expect(screen.findByTestId('machine-storage-pile-review')).not.toBeNull());
+            expect(timing.mock.calls.some(([, config]) => config.toValue === 1 && config.duration === 240)).toBe(false);
+        } finally {
+            timing.mockRestore();
+        }
         expect(pileSets()[0]!.payload!.add).toEqual([{ itemId: 'wt-a', path: ITEMS[0]!.path }]);
 
         // The Project header collects all that can go: only wt-b remains, never the Keep or unchecked one.
