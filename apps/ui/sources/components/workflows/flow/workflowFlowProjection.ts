@@ -211,6 +211,8 @@ export type WorkflowFlowNodeRunState = Readonly<{
   /** The loops this occurrence sits in, outermost first: the coordinates the item selector groups by. */
   repetitions?: readonly WorkflowFlowRunStateRepetition[];
   attempt?: string;
+  /** The If choice recorded for this exact invocation. */
+  selectedBranch?: 'then' | 'otherwise';
   /** Worker-recorded timing of this exact physical attempt, absent for unopened/older rows. */
   timing?: WorkflowProgressEnvelopeV1['timing'];
   /** Exact completed item pipelines; concurrency is the frozen author's choice. */
@@ -261,12 +263,16 @@ export function listWorkflowFlowNotTakenNodeIds(
   };
   for (const node of projection.nodes) {
     if (node.kind !== 'if') continue;
+    const occurrences = runStates?.get(node.nodeId)?.filter(state => state.lifecycle !== 'superseded') ?? [];
+    const hasUnrecordedChoice = occurrences.length === 0 || occurrences.some(state => state.selectedBranch === undefined);
     const taken: string[] = [];
     const untaken: string[] = [];
     for (const childNodeId of node.childNodeIds) {
       const kind = projection.nodesById.get(childNodeId)?.kind;
       if (kind !== 'thenBranch' && kind !== 'otherwiseBranch') continue;
-      if (ran(childNodeId)) taken.push(childNodeId);
+      const branch = kind === 'thenBranch' ? 'then' : 'otherwise';
+      if (occurrences.some(state => state.selectedBranch === branch)
+          || (hasUnrecordedChoice && ran(childNodeId))) taken.push(childNodeId);
       else untaken.push(childNodeId);
     }
     if (taken.length > 0) {

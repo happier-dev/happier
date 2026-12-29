@@ -505,8 +505,8 @@ function ownsProgressFrame(progress: WorkflowProgressEnvelopeV1): boolean {
     return progress.frame?.ownerBlockId === progress.invocationPath.blockId;
 }
 
-function selectedProgressBranch(progress: WorkflowProgressEnvelopeV1, block: WorkflowBlock | undefined): 'then' | 'otherwise' | undefined {
-    return block?.kind === 'if' && progress.container?.kind === 'if' ? progress.container.selected : undefined;
+function selectedProgressBranch(progress: WorkflowProgressEnvelopeV1, blockKind: WorkflowBlock['kind'] | undefined): 'then' | 'otherwise' | undefined {
+    return blockKind === 'if' && progress.container?.kind === 'if' ? progress.container.selected : undefined;
 }
 
 function childContextFromProgress(
@@ -532,7 +532,7 @@ function childContextFromProgress(
         if (block.kind === 'loop') return { kind: 'loopBody', block, scope: path.scope };
         return null;
     }
-    const selectedBranch = selectedProgressBranch(progress, block);
+    const selectedBranch = selectedProgressBranch(progress, block.kind);
     if (block.kind === 'if' && selectedBranch !== undefined) {
         const selected = selectedBranch === 'then' ? block.then : block.otherwise;
         return { kind: 'list', blocks: selected, scope: path.scope };
@@ -885,7 +885,7 @@ export function createWorkflowInvocationStructureProjector(context: Omit<Workflo
                 case 'scopeKey': return JSON.stringify(progress.invocationPath.scope);
                 case 'ownsFrame': return ownsProgressFrame(progress);
                 case 'selectedBranch': return selectedProgressBranch(progress,
-                    blocksById.get(scopedBlockId(progress.invocationPath.blockId, progress.invocationPath.scope)));
+                    blocksById.get(scopedBlockId(progress.invocationPath.blockId, progress.invocationPath.scope))?.kind);
             }
         },
         ancestorLabelScopes(opened: InvocationEvidence | undefined): readonly string[] | null {
@@ -1000,6 +1000,7 @@ export function projectWorkflowFlowRunStates(params: Readonly<{
         const repetitions = projectWorkflowFlowRepetitions(entry.occurrence);
         const opened = params.progressByInvocationId?.get(invocation.id);
         const progress = opened?.attempt === invocation.attempt ? opened : undefined;
+        const selectedBranch = progress?.blockKind === 'if' ? selectedProgressBranch(progress, progress.blockKind) : undefined;
         const repetition = params.projection?.nodesById.get(nodeId)?.repetition;
         const maxConcurrent = repetition?.kind === 'items'
             ? repetition.itemExecution === 'sequential' ? 1 : repetition.maxConcurrent : undefined;
@@ -1011,6 +1012,7 @@ export function projectWorkflowFlowRunStates(params: Readonly<{
             attempt: invocation.attempt,
             ...(occurrenceLabel === undefined ? {} : { occurrenceLabel }),
             ...(repetitions.length === 0 ? {} : { repetitions }),
+            ...(selectedBranch === undefined ? {} : { selectedBranch }),
             ...(progress?.timing ? { timing: progress.timing } : {}),
             ...(progress?.loopProgress && repetition?.kind === 'items'
                 ? { loopProgress: { ...progress.loopProgress, ...(maxConcurrent === undefined ? {} : { maxConcurrent }) } } : {}),
