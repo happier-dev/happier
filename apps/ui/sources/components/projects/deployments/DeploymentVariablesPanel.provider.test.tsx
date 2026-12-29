@@ -475,3 +475,63 @@ it('draws no At provider column when the provider read failed, only the retryabl
   expect(text).toContain('Value from');
   expect(text).not.toContain('At provider');
 });
+
+it.each(['vercel', 'cloudflare-workers'] as const)('names saved variables %s does not have and sends them with the same Save', async targetKind => {
+  const workers = targetKind === 'cloudflare-workers';
+  const serverId = await homes.addHome({ name: 'Unsent variables', serverUrl: `https://unsent-${targetKind}.test`,
+    serverIdentityId: `srv_${(workers ? '7' : '8').repeat(32)}`, accountId: 'owner', currentAccount: true });
+  const base = createDeploymentEnvironmentDetailV1();
+  const value = { kind: 'value' as const, value: 'production' };
+  const targetLink = { ...base.targetLinks[0]!.targetLink, targetKind, machines: [], members: [], source: { kind: 'plugin' as const,
+    contribution: { pluginId: 'happier.deploy-vercel', localId: 'vercel' } } };
+  const detail = { ...base, environment: { ...base.environment, serverId, runtimeTargetLinkId: targetLink.id },
+    targetLinks: [{ targetLink }], content: { ...base.content, bindings: [
+      { purpose: 'variable' as const, name: 'MODE', phase: 'runtime' as const, source: value },
+      { purpose: 'variable' as const, name: 'BUILD_ID', phase: 'build' as const, source: value },
+      { purpose: 'variable' as const, name: 'THEIRS', phase: 'runtime' as const, source: value }] } };
+  const lifetime = { scope: { serverId, accountId: 'owner' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+  homes.answer(serverId, `GET /v1/deployments/environments/${detail.environment.id}`, {
+    body: { ok: true, environment: detail.environment, targetLinks: [targetLink] } });
+  const fact = (key: string, owned: boolean) => ({ key, providerId: `env-${key}`, present: true, secret: false, owned, drift: 'unknown' as const });
+  let atPlatform = [fact('THEIRS', false)];
+  await answerExternalActionAccountForHome(homes, serverId, { actionId: 'deployments.observation.get',
+    machineId: detail.environment.controllerMachineId, tokenEpoch: 0, execute: async () => ({ ok: true, environment: detail.environment, targetLink,
+      providerVariables: { v: 1, variables: atPlatform },
+      credentialPrincipal: { kind: 'account', accountId: 'owner',
+        purpose: { consumer: { pluginId: 'happier.deploy-vercel', localId: 'vercel' }, purpose: 'manage' },
+        target: { kind: 'account', account: { service: { pluginId: 'happier.deploy-vercel', localId: 'vercel' }, accountId: 'credential' } } } }) });
+  const saves: unknown[] = [];
+  await answerExternalActionAccountForHome(homes, serverId, { actionId: 'deployments.bindings.set',
+    machineId: detail.environment.controllerMachineId, tokenEpoch: 0, execute: raw => {
+      saves.push(raw);
+      atPlatform = [fact('THEIRS', false), fact('MODE', true), ...(workers ? [] : [fact('BUILD_ID', true)])];
+      return { ok: true, environmentId: detail.environment.id, revision: detail.environment.revision + 1, providerVariables: { v: 1, persisted: true,
+        variables: atPlatform,
+        failures: workers ? [{ key: 'BUILD_ID', code: 'deployment_content_unavailable' }] : [] } };
+    } });
+  const actions = createDeploymentActions(lifetime, detail.environment.projectSourceId);
+  function Page() {
+    const draft = useEnvironmentSecretBindingsDraft({ environmentId: detail.environment.id, lifetime,
+      snapshot: { status: 'ready', value: detail, failure: null }, setBindings: actions.setBindings });
+    return <DeploymentVariablesPanel draft={draft} phone environmentName={() => null} sealedOn={null}
+      review={{ pendingId: null, request() {}, open() {} }} environmentId={detail.environment.id}
+      projectSourceId={detail.environment.projectSourceId} providerTargetLinkId={targetLink.id} providerTargetKind={targetKind} providerVariablesActive
+      scope={lifetime.scope} lifetime={lifetime} />;
+  }
+  const screen = await renderScreen(<ListPresentationProvider value="page"><Page /></ListPresentationProvider>, {
+    createNodeMock: () => ({ offsetTop: 0, offsetHeight: 44, scrollTo() {}, getBoundingClientRect: () => new DOMRect(0, 0, 320, 44) }),
+  });
+  await measureMountedCollections(screen, { width: 320 });
+  const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
+  const notice = (name: string) => screen.findAllByType(AttentionBanner)
+    .find(node => node.props.testID === `project-deployments.environment.variables.provider.${name}`)?.props;
+  await vi.waitFor(() => expect(notice('notSent')?.details).toEqual(workers ? ['MODE'] : ['MODE', 'BUILD_ID']));
+  const neverTaken = () => screen.findAllHostsByTestId('project-deployments.environment.variables.provider.buildUnsupported').length;
+  expect(neverTaken()).toBe(workers ? 1 : 0);
+  await act(async () => notice('notSent')!.action!.onPress());
+  await vi.waitFor(() => expect(notice('notSent')).toBeUndefined());
+  expect(saves).toEqual([expect.objectContaining({ environmentId: detail.environment.id, expectedRevision: detail.environment.revision, set: [], remove: [] })]);
+  // What the platform never takes is said once, by the standing line.
+  expect(notice('partial')).toBeUndefined();
+  expect(neverTaken()).toBe(workers ? 1 : 0);
+});

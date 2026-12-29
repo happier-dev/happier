@@ -458,18 +458,21 @@ const ProjectDeploymentsPage = React.memo(
     const teardown = props.actions?.teardown;
     const link = props.actions?.link;
     const setBindings = props.actions?.setBindings;
+    const updateEnvironment = props.actions?.updateEnvironment;
     // Grant closes a removal leaves pending are retried from the removal's own result.
     const closeBrokerGrants = props.actions?.closeBrokerGrants;
     const disposition = React.useMemo(
       () => deleteEnvironment && unlink && teardown && link && setBindings
-        ? { deleteEnvironment, unlink, teardown, link, setBindings, ...(closeBrokerGrants ? { closeBrokerGrants } : {}) } : null,
-      [closeBrokerGrants, deleteEnvironment, link, setBindings, teardown, unlink],
+        ? { deleteEnvironment, unlink, teardown, link, setBindings, ...(updateEnvironment ? { updateEnvironment } : {}),
+          ...(closeBrokerGrants ? { closeBrokerGrants } : {}) } : null,
+      [closeBrokerGrants, deleteEnvironment, link, setBindings, teardown, unlink, updateEnvironment],
     );
     const inspectPlatformTarget = props.actions?.inspectPlatformTarget;
     const checkPlatformTarget = props.actions?.checkPlatformTarget;
     const platformLink = React.useMemo(
-      () => checkPlatformTarget && inspectPlatformTarget && link ? { checkPlatformTarget, inspectPlatformTarget, link } : null,
-      [checkPlatformTarget, inspectPlatformTarget, link],
+      () => checkPlatformTarget && inspectPlatformTarget && link
+        ? { checkPlatformTarget, inspectPlatformTarget, link, ...(setBindings ? { setBindings } : {}) } : null,
+      [checkPlatformTarget, inspectPlatformTarget, link, setBindings],
     );
     // A deleted Environment hands the page to its nearest sibling in this Project, or to the empty state; a phone
     // returns to the list.

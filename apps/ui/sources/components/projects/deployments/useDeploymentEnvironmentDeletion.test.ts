@@ -975,6 +975,32 @@ describe('Environment deletion client over the Action owner', () => {
         );
         expect(outcome).toEqual({ kind: 'linked', targetLinkId: 'link-successor' });
 
+        // A build machine chosen with the link is saved first, so the one bindings Save prepares both phases.
+        calls.length = 0;
+        const updateEnvironment = vi.fn(async (_environment: { revision: number }, _patch: unknown) => {
+            calls.push('updateEnvironment');
+            return { ok: true as const, environmentId: f.detail.environment.id, revision: linkedRev + 1 };
+        });
+        const building = await renderHook(() => useDeploymentEnvironmentDeletion({
+            environmentId: detailWithBindings.environment.id,
+            lifetime: f.lifetime,
+            snapshot: { status: 'ready', value: detailWithBindings, failure: null },
+            actions: { ...f.actions, link, setBindings, updateEnvironment } as never,
+            controller: null,
+            demand: shown,
+        }));
+        await act(async () => {
+            outcome = await building.getCurrent().link({ machineId: 'machine-1', installationId: 'inst-1', buildMachineId: 'machine-2' });
+        });
+        expect(calls).toEqual(['link', 'updateEnvironment', 'setBindings']);
+        expect(updateEnvironment.mock.calls[0]?.slice(0, 2)).toEqual([
+            expect.objectContaining({ id: f.detail.environment.id, revision: linkedRev }), { buildMachineId: 'machine-2' }]);
+        expect(setBindings).toHaveBeenLastCalledWith(
+            { environmentId: detailWithBindings.environment.id, expectedRevision: linkedRev + 1, set: [], remove: [] },
+            expect.anything(),
+        );
+        expect(outcome).toEqual({ kind: 'linked', targetLinkId: 'link-successor' });
+
         // Without bindings, link skips the redundant setBindings round-trip.
         calls.length = 0;
         const detailNoBindings = {

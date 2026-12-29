@@ -319,7 +319,8 @@ export const DeploymentEnvironmentDetail = React.memo(
       destination?: DeploymentEnvironmentDestinationV1;
       onNavigate?: (destination: DeploymentEnvironmentDestinationV1) => void;
       /** The Action owner's target-membership Actions (Delete environment, Link and Unlink target); absent where the page cannot write. */
-      disposition?: Pick<ReturnType<typeof createDeploymentActions>, 'deleteEnvironment' | 'unlink' | 'teardown' | 'link' | 'setBindings'> | null;
+      disposition?: Pick<ReturnType<typeof createDeploymentActions>, 'deleteEnvironment' | 'unlink' | 'teardown' | 'link' | 'setBindings'>
+        & Partial<Pick<ReturnType<typeof createDeploymentActions>, 'updateEnvironment'>> | null;
       detachReview?: Readonly<{ targetLinkId: string; onOpened: () => void }>;
       proposedServiceEdit?: DeploymentEnvironmentProposedServiceEditV1 | null;
       onDismissProposedServiceEdit?: () => void;
@@ -1203,6 +1204,7 @@ export const DeploymentEnvironmentDetail = React.memo(
         suggestedMachineId: detail.environment.controllerMachineId,
         linkedMachineId: detail.runtimeTargetLink?.source.kind === 'host' ? detail.runtimeTargetLink.machines[0] ?? null : null,
         storedDefinition: environmentContent.definition.kind === 'stored',
+        needsBuildMachine: buildMachineId === null && Boolean(manage && props.disposition?.updateEnvironment),
         run: (machine) => disposition.link(machine, { confirmed: true }),
         onApproval: review.request,
       });
@@ -1274,6 +1276,9 @@ export const DeploymentEnvironmentDetail = React.memo(
       showDeploymentPlatformTargetSheet({
         // Unlinked, it opens on the platform the Environment was created for.
         initialTargetKey: initialTargetKey ?? (intended ? `${intended.pluginId}/${intended.localId}` : null),
+        hasSavedVariables: detail.environment.capabilities.manageBindings
+          && environmentContent.bindings.some(binding => binding.purpose === 'variable'),
+        onLinked: ({ variablesLeft }) => { if (variablesLeft) openTab('variables'); },
         name: environmentContent.name,
         environment: { id: detail.environment.id, revision: detail.environment.revision,
           projectSourceId: detail.environment.projectSourceId, controllerMachineId,
@@ -2291,6 +2296,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               projectSourceId={detail.environment.projectSourceId}
               composeDocument={!platformRef && detail.content.definition.kind === 'stored' ? detail.content.definition.document : null}
               providerTargetLinkId={runtime?.source.kind === 'plugin' ? runtime.id : null}
+              providerTargetKind={runtime?.source.kind === 'plugin' ? runtime.targetKind : null}
               providerVariablesActive={props.demand.mounted && props.demand.visible && props.demand.focused}
               providerDatabase={props.platformLink && platforms.state.status === 'ready'
                 ? { detail, declarations: platforms.state.declarations, inspect: props.platformLink.inspectPlatformTarget } : undefined}

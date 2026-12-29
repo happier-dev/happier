@@ -100,7 +100,7 @@ export function useEnvironmentSecretBindingsDraft(options: EnvironmentSecretBind
         : detail?.environment.capabilities.manageBindings === true && detail.content !== null);
     const canResave = canEdit && options.setBindings !== null && !options.bindingTarget && !dirty && !saving
         && detail?.targetLinks.some(({ targetLink }) => targetLink.id === detail.environment.runtimeTargetLinkId
-            && targetLink.source.kind === 'host' && targetLink.targetKind === 'ownServer') === true;
+            && (targetLink.source.kind === 'plugin' || targetLink.targetKind === 'ownServer')) === true;
     const awaitingArtifact = draft?.awaitingArtifact;
     const current = React.useRef({ options, scope, base, bindings, providerChoices, dirty, conflict, canEdit, canResave, awaitingArtifact });
     current.current = { options, scope, base, bindings, providerChoices, dirty, conflict, canEdit, canResave, awaitingArtifact };

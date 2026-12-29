@@ -26,7 +26,8 @@ import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugin
 
 import { t } from '@/text';
 import type { InputFieldOptionsState } from '@/components/sessions/actions/inputFieldOptionsStore';
-import { readDeploymentRefusal, type DeploymentActionOutcome } from './deploymentActionOutcome';
+import { readDeploymentActionError, readDeploymentRefusal, type DeploymentActionOutcome } from './deploymentActionOutcome';
+import type { createDeploymentActions } from './deploymentActions';
 
 /**
  * One runtime platform a person can link (Vercel, Cloudflare Workers, Cloudflare Pages), read from the plugin's
@@ -88,6 +89,27 @@ export type DeploymentPlatformTarget = Readonly<{
 
 type Declaration = Readonly<{ manifest: PluginPortableReleaseManifestV1 }>;
 type UnknownRecord = Record<string, unknown>;
+
+/**
+ * The variables an Environment saved before this link go to the platform by the same bindings Save as the editor's, with
+ * nothing changed: that Save sends every applicable one. False: some are left, and Variables is where they are settled.
+ */
+export async function sendSavedPlatformVariables(
+  setBindings: ReturnType<typeof createDeploymentActions>['setBindings'],
+  linked: Readonly<{ environmentId: string; revision: number }>,
+  onApproval: (artifactId: string) => void,
+): Promise<boolean> {
+  try {
+    const result = await setBindings({ environmentId: linked.environmentId, expectedRevision: linked.revision, set: [], remove: [] },
+      { confirmed: true });
+    return result.ok && !result.providerVariables?.failures.length;
+  } catch (error) {
+    const outcome = readDeploymentActionError(error);
+    if (outcome.kind !== 'approval') return false;
+    onApproval(outcome.artifactId);
+    return true;
+  }
+}
 const record = (value: unknown): value is UnknownRecord =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value: unknown): value is string =>

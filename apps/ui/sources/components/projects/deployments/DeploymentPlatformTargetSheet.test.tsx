@@ -141,10 +141,20 @@ it.each([false, true, 'git-grant', 'pages-permission', 'builds-permission', 'bra
       failure: result => result !== null && typeof result === 'object' && 'error' in result && typeof result.error === 'string'
         ? { errorCode: result.error, error: result.error, details: 'details' in result ? result.details : result, effectAttempted: true } : null,
     });
+    // Variables saved before the link go out by the bindings Save, unchanged: accepted with a created branch, partly refused otherwise.
+    const variableSaves: unknown[] = [];
+    await answerExternalActionAccountForHome(homes, serverId, { actionId: 'deployments.bindings.set',
+      machineId: environment.controllerMachineId, installationId: 'controller-installation', tokenEpoch: 0,
+      execute: raw => {
+        variableSaves.push(raw);
+        return { ok: true, environmentId: environment.id, revision: 6, providerVariables: { v: 1, variables: [], persisted: true,
+          failures: ambiguous ? [] : [{ key: 'MODE', code: 'deployment_conflict' }] } };
+      } });
+    const onLinked = vi.fn();
     const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
     await act(async () => showDeploymentPlatformTargetSheet({ name: 'Site', environment: { ...environment, definition: { kind: 'repository' } }, ownerAccountId: 'owner',
       lifetime: context.accountLifetime, actions: createDeploymentActions(context.accountLifetime, environment.projectSourceId), onApproval: () => {},
-      initialTargetKey: `${pluginId}/beta` }));
+      initialTargetKey: `${pluginId}/beta`, hasSavedVariables: true, onLinked }));
     const mode = () => screen.root.findAllByType(SegmentedChoiceItem).find(node => node.props.testID === 'project-deployments.platform.mode');
     await waitForHomeGovernance(async () => { await act(async () => {}); expect(mode()).toBeDefined(); });
     const chooser = () => screen.root.findByType(ConnectedAccountPurposeTargetChooser);
@@ -225,6 +235,8 @@ it.each([false, true, 'git-grant', 'pages-permission', 'builds-permission', 'bra
         expect(screen.findByTestId('project-deployments.platform.create')).toBeNull(); });
       await screen.pressByTestIdAsync('project-deployments.platform.done');
       expect(screen.findByTestId('project-deployments.platform')).toBeNull();
+      expect(variableSaves).toEqual([expect.objectContaining({ environmentId: environment.id, expectedRevision: 5, set: [], remove: [] })]);
+      expect(onLinked).toHaveBeenCalledWith({ variablesLeft: false });
       await act(async () => actionOperationStore.reset());
       return;
     }
@@ -270,6 +282,10 @@ it.each([false, true, 'git-grant', 'pages-permission', 'builds-permission', 'bra
       requestKey: (creates[0] as { requestKey: string }).requestKey,
       provider: { providerIdentity: { providerResourceId: 'created-beta' } },
     });
+    // The platform kept one of its own values: the sheet closes and hands the page to Variables, where that is chosen.
+    await waitForHomeGovernance(async () => { await act(async () => {}); expect(onLinked).toHaveBeenCalledWith({ variablesLeft: true }); });
+    expect(variableSaves).toEqual([expect.objectContaining({ environmentId: environment.id, expectedRevision: 5, set: [], remove: [] })]);
+    expect(screen.findByTestId('project-deployments.platform')).toBeNull();
   } finally { await installed.dispose(); context.dispose(); }
 });
 

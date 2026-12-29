@@ -108,6 +108,7 @@ import {
   readProviderCreate,
   type PreparedPlatformTargetLink,
   readPlatformReviewNotice,
+  sendSavedPlatformVariables,
   readPlatformGitCreateReview,
   type DeploymentHostedCredentialPin,
   readPlatformReviewRuntime,
@@ -132,7 +133,7 @@ type LinkRefusal = Extract<Awaited<ReturnType<Actions['link']>>, { ok: false }>
 export type DeploymentPlatformLinkActions = Pick<
   Actions,
   'checkPlatformTarget' | 'inspectPlatformTarget' | 'link'
->;
+> & Partial<Pick<Actions, 'setBindings'>>;
 
 type PlatformLinkEnvironment = Readonly<{
   projectSourceId: string;
@@ -161,9 +162,12 @@ export type DeploymentPlatformTargetSheetInput = Readonly<{
   onApproval: (artifactId: string) => void;
   /** The platform already chosen in the draft, so the person never picks it twice. */
   initialTargetKey?: string | null;
+  /** The Environment saved variables before this link: a successful link sends them on. */
+  hasSavedVariables?: boolean;
   /** A wizard can hand the already-acknowledged association to this sheet before its operation arrives. */
   initialRecovery?: DeploymentTargetLinkProvisionedResultV1['recovery'];
-  onLinked?: () => void;
+  /** Linked, with what became of the saved variables: the ones left are settled in Variables. */
+  onLinked?: (linked: Readonly<{ variablesLeft: boolean }>) => void;
   /** The page's recovery router, for a refusal's next step (Source details, Settings, …). */
   onOpenRecoveryDestination?: (destination: DeploymentFailureRecoveryDestinationV1) => void;
 }>;
@@ -479,7 +483,7 @@ export function DeploymentPlatformTargetEditor(
   const [outcome, setOutcome] = React.useState<PlatformInspectOutcome | null>(
     null,
   );
-  const [busy, setBusy] = React.useState<'check' | 'link' | null>(null);
+  const [busy, setBusy] = React.useState<'check' | 'link' | 'variables' | null>(null);
   const [linkRefused, setLinkRefused] = React.useState<Readonly<{ code: string; details?: unknown; failureCause?: ActionExecuteFailure['failureCause'] }> | null>(null);
   // Add a token runs the one shared connect flow for this service; its account becomes this link's account,
   // and the platform's own choices and Check (what the token can do) follow in place.
@@ -879,7 +883,13 @@ export function DeploymentPlatformTargetEditor(
   };
 
   const { onClose, onApproval, onLinked, actions } = props;
-  const finishAssociation = useEventCallback(() => { onClose(); onLinked?.(); });
+  const variablesLeft = React.useRef(false);
+  const finishAssociation = useEventCallback(() => { onClose(); onLinked?.({ variablesLeft: variablesLeft.current }); });
+  const sendVariables = async (linked: Readonly<{ environmentId: string; revision: number }>) => {
+    if (!props.hasSavedVariables || !actions.setBindings) return;
+    setBusy('variables');
+    variablesLeft.current = !await sendSavedPlatformVariables(actions.setBindings, linked, onApproval);
+  };
   const connect = firstConnection.connect;
   const applyInspection = useEventCallback((inspected: Awaited<ReturnType<Actions['checkPlatformTarget']>>) => {
     if (inspected.kind === 'alreadyLinked') {
@@ -956,7 +966,8 @@ export function DeploymentPlatformTargetEditor(
       });
       const result = await actions.link(input, { confirmed: true });
       if (result.ok) {
-        onClose();
+        await sendVariables(result);
+        if (shouldContinue()) finishAssociation();
         return;
       }
       if (result.error === 'provider_scope_already_linked') setLinkSettlement(result);
@@ -998,6 +1009,8 @@ export function DeploymentPlatformTargetEditor(
       if (!shouldContinue()) return;
       if (result.ok) {
         setLinkSettlement(null);
+        await sendVariables(result);
+        if (!shouldContinue()) return;
         if (result.productionBranchOutcome) { setCreatedBranchOutcome(result.productionBranchOutcome); return; }
         finishAssociation(); return;
       }
@@ -1200,7 +1213,7 @@ export function DeploymentPlatformTargetEditor(
   const doneTitle = showDone ? t('common.done') : null;
   const footer = React.useMemo(() => (
     <ModalCardFooterActions {...(showCancel ? { cancel: { onPress: onClose, testID: 'project-deployments.platform.cancel', disabled: primaryLoading } } : {})}>
-      {doneTitle !== null ? <RoundButton testID="project-deployments.platform.done" size="normal" title={doneTitle} onPress={finishAssociation} />
+      {doneTitle !== null ? <RoundButton testID="project-deployments.platform.done" size="normal" title={doneTitle} loading={primaryLoading} disabled={primaryLoading} onPress={finishAssociation} />
         : primary ? <RoundButton size="normal" {...primary} /> : null}
     </ModalCardFooterActions>
   ), [showCancel, onClose, finishAssociation, primaryLoading, doneTitle, primary]);
@@ -1590,6 +1603,8 @@ export function DeploymentPlatformTargetEditor(
           {create ? t('projects.deployments.platformLink.leadCreate', { platform: target.title }) : t('projects.deployments.platformLink.lead')}
         </Text>}
         {createdBranchState ?? (placeApart ? null : placeRows)}
+        {busy === 'variables' ? <SurfaceStateCard testID="project-deployments.platform.sendingVariables" size="line" kind="loading"
+          title={t('projects.deployments.sendingVariables')} /> : null}
         {placeApart && showFields && createRecovery ? createRecoveryRows : null}
         {/* Setup's place card names the connection in its Account field; the recorded provider ids are the linked
             Environment's to show (its platform access section), never a group at rest in the card (R4 N6). */}

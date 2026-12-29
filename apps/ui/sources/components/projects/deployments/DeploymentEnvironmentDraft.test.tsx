@@ -2389,7 +2389,8 @@ describe('Environment draft Machine Home', () => {
         environmentId: source.environment.id, role: 'runtime', targetKind: 'beta', machines: [], members: [],
         source: { kind: 'plugin', contribution: { pluginId, localId: 'beta' } },
       }) }],
-      content: { ...source.content, definition: copiedFolder
+      content: { ...source.content, bindings: [{ purpose: 'variable' as const, name: 'MODE', phase: 'build' as const,
+        source: { kind: 'value' as const, value: 'production' } }], definition: copiedFolder
         ? { kind: 'folder' as const, workspaceId }
         : { kind: 'repository' as const, ref: 'main' } },
     };
@@ -2448,6 +2449,13 @@ describe('Environment draft Machine Home', () => {
           const create = DeploymentTargetLinkCreateIntentInputV1Schema.parse(input);
           creates.push(create);
           return { ok: true, environmentId: 'created-environment', revision: 2, targetLinkId: 'created-link', targetLinkRevision: 1 };
+        } });
+      const variableSaves: unknown[] = [];
+      await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
+        actionId: 'deployments.bindings.set', tokenEpoch: 0, execute: input => {
+          variableSaves.push(input);
+          return { ok: true, environmentId: 'created-environment', revision: 3, providerVariables: { v: 1, variables: [], persisted: true,
+            failures: copiedFolder ? [{ key: 'MODE', code: 'provider_request_failed' }] : [] } };
         } });
       await publishMachineInventoryForTest(account.accountLifetime.scope,
         [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
@@ -2539,7 +2547,10 @@ describe('Environment draft Machine Home', () => {
         source: { kind: 'plugin', contribution: { pluginId, localId: 'beta' } },
         providerCreate: { providerAccountId: 'organization', resourceName: 'new-project',
           productionBranch: 'main', sourceMethod: 'upload', providerEnvironment: { kind: 'native', selection: { kind: 'production' } } } });
-      expect(saved).toEqual([['created-environment', { projectSourceId: 'source-app' }]]);
+      // A copy brings its variables to the platform it is linked to; what could not be sent opens in Variables.
+      expect(variableSaves).toEqual(copyFrom
+        ? [expect.objectContaining({ environmentId: 'created-environment', expectedRevision: 2, set: [], remove: [] })] : []);
+      expect(saved).toEqual([['created-environment', { projectSourceId: 'source-app', ...(copiedFolder ? { tab: 'variables' } : {}) }]]);
       await screen.unmount();
     } finally { standardCleanup(); await receiver.dispose(); await installed.dispose(); account.dispose(); storage.setState(previous); }
   });

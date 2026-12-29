@@ -156,7 +156,7 @@ import { ContainedPageScopeProvider, FieldCardRowsContext, useContainedPageGutte
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { ITEM_GROUP_HEADER_NO_TITLE_PADDING_TOP_PX } from '@/components/ui/lists/itemGroupSpacing';
 import { describeDeploymentPlatformRefusal } from './deploymentPlatformRefusal';
-import { buildPlatformTargetCreateLinkInput, buildPlatformTargetLinkInput, describePreparedPlatformSetup, readPreparedPlatformAccount, readPreparedPlatformResourceName,
+import { buildPlatformTargetCreateLinkInput, buildPlatformTargetLinkInput, sendSavedPlatformVariables, describePreparedPlatformSetup, readPreparedPlatformAccount, readPreparedPlatformResourceName,
   readPlatformResourceName, readPreparedPlatformHostedCredential, readPreparedPlatformSourceMethod, type DeploymentHostedCredentialPin,
   type DeploymentPlatformTarget, type PreparedPlatformTargetLink } from './platformTargetLink';
 import type { readDeploymentPlatformTargets } from './platformTargetLink';
@@ -1060,6 +1060,8 @@ export const DeploymentEnvironmentDraft = React.memo(
           onLinked: () => openSavedEnvironment(recoveryEnvironmentId, recoveryProjectSourceId),
         });
       } : null;
+    // A copy brings its variables along; the platform gets them once it is linked.
+    const copiesVariables = props.copyFrom?.content?.bindings.some(binding => binding.purpose === 'variable') === true;
     const openPlatformRecovery = linkRecovery && !dataLinkRecovery && recoveryEnvironmentId && recoveryProjectSourceId
       && recoveryRevision !== undefined && recoveryLifetime && actions ? () => {
         showDeploymentPlatformTargetSheet({
@@ -1067,7 +1069,9 @@ export const DeploymentEnvironmentDraft = React.memo(
           environment: { id: recoveryEnvironmentId, revision: recoveryRevision, projectSourceId: recoveryProjectSourceId,
             definition, controllerMachineId: chosen?.id },
           ownerAccountId: recoveryLifetime.scope.accountId, lifetime: recoveryLifetime, actions, onApproval: onApprovalRequested,
-          onLinked: () => openSavedEnvironment(recoveryEnvironmentId, recoveryProjectSourceId),
+          hasSavedVariables: copiesVariables,
+          onLinked: ({ variablesLeft }) => openSavedEnvironment(recoveryEnvironmentId, recoveryProjectSourceId,
+            variablesLeft ? 'variables' : undefined),
         });
       } : null;
     // A retention choice belongs to the Machine it was made for.
@@ -1419,6 +1423,11 @@ export const DeploymentEnvironmentDraft = React.memo(
             ...(runtimeTargetLinkRevision !== undefined ? { revision: runtimeTargetLinkRevision } : {}),
             ...(hostedBrokerEntry ? { hostedBrokerEntry } : {}),
             ...(targetClaim ? { targetClaim } : {}) });
+          // Sent before the deploy below; what is left is settled in Variables first.
+          if (copiesVariables && !await sendSavedPlatformVariables(actions.setBindings, createdEnvironment, onApprovalRequested)) {
+            openSavedEnvironment(createdEnvironment.environmentId, createdEnvironment.projectSourceId, 'variables');
+            return;
+          }
         }
         // Stepped, the same press deploys what it created, through the Deploy Action and its admission, as the
         // Environment's own Deploy does (one press, the existing Actions in sequence; no second confirmation step).

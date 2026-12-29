@@ -515,8 +515,20 @@ before Happier stores changes or contacts the provider. The draft and its
 **Keep theirs** and **Use ours** choices stay in the editor. Replace or remove
 the named secret binding and choose **Save** again. If the secret was rotated,
 choose its current revision. Each Save syncs the applicable variables, so a secret
-you cannot open can also block changes to other rows. Cloudflare Workers skips
-build variables because its runtime variable API does not send them.
+you cannot open can also block changes to other rows.
+
+You can save variables before the Environment has a place to build or run. When
+you link Vercel, Railway or Cloudflare, Happier sends the saved variables to the
+platform in the same step. If some are left, for example because the platform
+already has its own value, **Variables** opens. It names the variables that
+aren't on the platform yet and offers **Send variables**. Where both sides have a
+value, choose **Use ours** or **Keep theirs** and save.
+Cloudflare Workers doesn't accept build variables from Happier. Set those in the
+Worker's Builds settings in Cloudflare.
+
+When you link your own server and no build machine is chosen yet, the same sheet
+asks where it **Builds on**. It starts with the server you link. Your saved build
+variables are prepared for that machine.
 
 <Callout title="A partial installation can keep a working deployment">
 A Store installation can create the Environment and deploy the app while its

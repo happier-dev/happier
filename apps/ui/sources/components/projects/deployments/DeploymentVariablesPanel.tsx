@@ -29,7 +29,7 @@ import { inlineAddDraftKey, INLINE_ADD_OPEN, INLINE_ADD_SUGGESTED_NAME, useInlin
 import { InlineAddExpander } from '@/components/ui/forms/InlineAddExpander';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
 import { Icon } from '@/components/ui/icons/Icon';
-import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
+import { AttentionBanner, type AttentionBannerAction } from '@/components/ui/lists/AttentionBanner';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
@@ -117,6 +117,11 @@ const HIDDEN_REFERENCE_READ = Object.freeze({ mounted: false, visible: false, fo
 type SecretRevisions = DeploymentEnvironmentReadDetailV1['secretRevisions'];
 /** Per variable (name, phase): the newest saved revision the running release does not have yet. */
 type RotatedSecrets = ReadonlyMap<string, number>;
+/**
+ * Cloudflare Workers keeps build values on its Builds triggers, which `variables.sync` doesn't reach. Targets declare no
+ * such fact; replace this name when one does.
+ */
+const platformTakesBuildVariables = (targetKind: string | null | undefined) => targetKind !== 'cloudflare-workers';
 const NO_ROTATED: RotatedSecrets = new Map();
 const NO_REFERENCE_STATUSES: readonly DeploymentReferenceStatus[] = Object.freeze([]);
 const rotationKey = (name: string, phase: 'build' | 'runtime') => JSON.stringify([name, phase]);
@@ -146,6 +151,7 @@ export const DeploymentVariablesPanel = React.memo(
       /** The Compose document this Environment stores for its Machine; what it needs and has no value for is named here. */
       composeDocument?: string | null;
       providerTargetLinkId?: string | null;
+      providerTargetKind?: string | null;
       providerVariablesActive?: boolean;
       providerDatabase?: Readonly<{
         detail: DeploymentEnvironmentReadDetailV1;
@@ -218,6 +224,14 @@ export const DeploymentVariablesPanel = React.memo(
       (ref: string) => catalogByRef.get(ref)?.name ?? null,
       [catalogByRef],
     );
+    // What the platform lacks: named with its Save while nothing else is being edited, or as what it never takes.
+    const { buildUnsupported, notSent } = React.useMemo(() => {
+      const takesBuild = !props.providerTargetLinkId || platformTakesBuildVariables(props.providerTargetKind);
+      const never = takesBuild ? [] : rows.filter(row => row.phase !== 'runtime').map(row => row.name);
+      const left = providerVariables ? rows.filter(row => !row.provider && (takesBuild || row.phase !== 'build') && row.binding.managedBy !== 'telemetry'
+        && (row.binding.source.kind === 'value' || row.binding.source.kind === 'secret')).map(row => row.name) : [];
+      return { buildUnsupported: [...new Set(never)], notSent: [...new Set(left)] };
+    }, [props.providerTargetKind, props.providerTargetLinkId, providerVariables, rows]);
     const providerOnly = React.useMemo(() => {
       const authored = new Set(rows.map(row => row.name));
       return providerVariables?.filter(fact => !authored.has(fact.key)) ?? [];
@@ -368,6 +382,12 @@ export const DeploymentVariablesPanel = React.memo(
       }
     }, [draft, props.environmentId, props.lifetime, props.providerTargetLinkId, props.review, provider]);
 
+    const saveFailures = (providerSave?.failures ?? []).filter(failure => !buildUnsupported.includes(failure.key));
+    // The bindings Save with nothing changed sends every variable the platform takes.
+    const sendAgain = (label: string): AttentionBannerAction | undefined => props.providerTargetLinkId
+      && (draft.canResave || (draft.saving && !draft.dirty))
+      ? { label, onPress: () => { void save([]); }, loading: draft.saving, disabled: draft.saving } : undefined;
+
     const rowMenuFor = React.useCallback((row: VariableRow): CollectionRowActions => {
       const source = row.binding.source;
       const entry = source.kind === 'secret' ? catalog.find(candidate => candidate.ref === source.ref) : undefined;
@@ -376,7 +396,7 @@ export const DeploymentVariablesPanel = React.memo(
         // The resting list (a phone, a narrow pane) has no phase column, so the menu holds "Used at" too.
         ...phases.map(phase => ({ id: phase.id, label: `${t('projects.deployments.columnUsedAt')}: ${phase.title}` })),
         ...(entry && props.scope ? [{ id: 'reveal', label: t('secretsSettings.revealValue') }] : []),
-        ...(draft.canResave && entry?.storage?.kind === 'external' ? [{ id: 'save', label: t('common.save') }] : []),
+        ...(draft.canResave && !props.providerTargetLinkId && entry?.storage?.kind === 'external' ? [{ id: 'save', label: t('common.save') }] : []),
         ...(source.kind === 'secret' && entry?.capabilities.rotate ? [{ id: 'rotate', label: t('secrets.actions.replaceValue') }] : []),
         ...(editable ? [{ id: 'remove', label: t('projects.deployments.removeVariable'), destructive: true }] : []),
       ];
@@ -388,7 +408,7 @@ export const DeploymentVariablesPanel = React.memo(
         else if (id === 'rotate') { if (source.kind === 'secret') manageSecret(source.ref); }
         else if (PHASES.includes(id as Phase)) setPhase(row, id as Phase);
       } };
-    }, [catalog, draft.canResave, editable, manageSecret, props.environmentId, props.scope, railpack, remove, save, setPhase]);
+    }, [catalog, draft.canResave, editable, manageSecret, props.environmentId, props.providerTargetLinkId, props.scope, railpack, remove, save, setPhase]);
 
     const anatomy = React.useMemo<CollectionAnatomy<VariableRow>>(() => {
       const phaseControl = (row: VariableRow) => (
@@ -628,10 +648,15 @@ export const DeploymentVariablesPanel = React.memo(
           testID="project-deployments.environment.variables.provider.unavailable"
           title={t('projects.deployments.providerVariablesUnavailable')} diagnosticCode={provider.failure}
           action={{ label: t('common.retry'), onPress: () => { void provider.refresh(); } }} /> : null}
-        {providerSave && providerSave.failures.length > 0 ? <AttentionBanner tone="warning"
+        {saveFailures.length > 0 ? <AttentionBanner tone="warning"
           testID="project-deployments.environment.variables.provider.partial"
           title={t('projects.deployments.providerVariablesPartial')}
-          details={providerSave.failures.map(failure => `${failure.key}: ${failure.code}`)} /> : null}
+          details={saveFailures.map(failure => `${failure.key}: ${failure.code}`)}
+          action={saveFailures.some(failure => failure.code !== 'deployment_conflict') ? sendAgain(t('common.retry')) : undefined} />
+          : notSent.length > 0 && sendAgain('') ? <AttentionBanner tone="warning"
+            testID="project-deployments.environment.variables.provider.notSent"
+            title={t('projects.deployments.providerVariablesNotSent')} details={notSent}
+            action={sendAgain(t('projects.deployments.providerVariablesSend'))} /> : null}
         {providerOnly.length > 0 ? <CoreCollectionScope>
           <Collection<DeploymentTargetVariableMetadataV1> model={providerOnlyModel} anatomy={providerOnlyAnatomy}
             testID="project-deployments.environment.variables.provider.unbound"
@@ -866,6 +891,14 @@ export const DeploymentVariablesPanel = React.memo(
               testID={`project-deployments.environment.variable.${disclosedRow.name}.value`}
               scope={props.scope} entry={disclosedEntry} active />
           </ItemGroup>
+        ) : null}
+        {mode === 'table' && buildUnsupported.length > 0 ? (
+          <View testID="project-deployments.environment.variables.provider.buildUnsupported" style={styles.sealed}>
+            <Icon name="info" size={14} color={theme.colors.text.tertiary} />
+            <Text variant="meta" style={[styles.sealedText, { color: theme.colors.text.secondary }]}>
+              {t('projects.deployments.providerBuildVariablesUnsupported')}
+            </Text>
+          </View>
         ) : null}
         {mode === 'table' && (props.sealedOn && sealed > 0 || teamDisclosure) ? (
           <View

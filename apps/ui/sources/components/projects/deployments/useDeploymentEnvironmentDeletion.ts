@@ -16,7 +16,7 @@ import type { DeploymentBrokerGrantCloseV1 } from '@happier-dev/protocol/deploym
 
 /** Only the target-membership Actions: a page passes the subset it holds. */
 type Actions = Pick<ReturnType<typeof createDeploymentActions>, 'deleteEnvironment' | 'unlink' | 'teardown' | 'link' | 'setBindings'>
-    & Partial<Pick<ReturnType<typeof createDeploymentActions>, 'closeBrokerGrants'>>;
+    & Partial<Pick<ReturnType<typeof createDeploymentActions>, 'closeBrokerGrants' | 'updateEnvironment'>>;
 /** Broker grant closes the Home could not get acknowledged; the requester's result offers their Retry. */
 type PendingGrantCloses = Readonly<{ pendingBrokerGrantCloses?: readonly DeploymentBrokerGrantCloseV1[] }>;
 const pendingGrantCloses = (result: PendingGrantCloses): PendingGrantCloses =>
@@ -30,8 +30,12 @@ export type DeploymentEnvironmentDeletionOutcome = DeploymentActionOutcome
     | (Readonly<{ kind: 'unlinked'; targetLinkId: string; detached: boolean }> & PendingGrantCloses)
     | Readonly<{ kind: 'linked'; targetLinkId: string; secretRecipients?: readonly DeploymentSecretRecipientV1[] }>
     | Readonly<{ kind: 'reinstalled'; targetLinkId: string; replacedTargetLinkId: string; secretRecipients?: readonly DeploymentSecretRecipientV1[] }>;
-/** The Machine a runtime link names, with the installation the target link records, and the retention choice made for it. */
-export type DeploymentLinkMachine = Readonly<{ machineId: string; installationId: string; retention?: DeploymentRetentionChoiceValue }>;
+/**
+ * The Machine a runtime link names, with the installation the target link records, and the retention choice made for it.
+ * `buildMachineId` is the Environment's build machine, when the link is also where the person chose it.
+ */
+export type DeploymentLinkMachine = Readonly<{ machineId: string; installationId: string; retention?: DeploymentRetentionChoiceValue;
+    buildMachineId?: string }>;
 export type DeploymentEnvironmentDeletionOptions = Readonly<{
     environmentId: string;
     lifetime: ServerAccountScopeLifetime | null;
@@ -141,9 +145,16 @@ export function useDeploymentEnvironmentDeletion(options: DeploymentEnvironmentD
                 requestKey: operation?.actionRequestId ?? randomUUID() }, invoked);
             if (!linked.ok) return readDeploymentActionResult(linked);
             const outcome = { kind: 'linked' as const, targetLinkId: linked.targetLinkId };
+            let revision = linked.revision;
+            if (machine.buildMachineId && actions.updateEnvironment) {
+                const building = await actions.updateEnvironment({ ...value.environment, revision },
+                    { buildMachineId: machine.buildMachineId }, invoked);
+                if (!building.ok) return readDeploymentActionResult(building, 'refused');
+                revision = building.revision;
+            }
             const hasBindings = (value.content?.bindings.length ?? 0) > 0 || (value.savedSecretRevisions?.length ?? 0) > 0;
             if (hasBindings && value.environment.capabilities.manageBindings) {
-                const sealed = await actions.setBindings({ environmentId: value.environment.id, expectedRevision: linked.revision,
+                const sealed = await actions.setBindings({ environmentId: value.environment.id, expectedRevision: revision,
                     set: [], remove: [] }, invoked);
                 if (!sealed.ok) return readDeploymentActionResult(sealed, 'refused');
                 if (sealed.secretRecipients) return { ...outcome, secretRecipients: sealed.secretRecipients };

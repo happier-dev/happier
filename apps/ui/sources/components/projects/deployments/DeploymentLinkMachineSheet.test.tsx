@@ -45,3 +45,24 @@ it('says why only Machines are offered and holds the primary on the linked Machi
     expect(screen.findByTestId('project-deployments.link')).toBeNull();
   }
 });
+
+it.each(['the linked Machine', 'another Machine'] as const)('chooses %s to build where the link is made', async builder => {
+  const scope = { serverId: 'home', accountId: 'account' };
+  storage.setState({ profileScope: scope });
+  storage.getState().applyMachines([
+    createMachineFixture({ id: 'machine-a', installationId: 'installation-a' }),
+    createMachineFixture({ id: 'machine-b', installationId: 'installation-b' }),
+  ], true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+  const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
+  const run = vi.fn(async () => ({ kind: 'linked' as const, targetLinkId: 'link' }));
+  await act(async () => showDeploymentLinkMachineSheet({ name: 'Production', serverId: scope.serverId,
+    suggestedMachineId: 'machine-a', needsBuildMachine: true, run, onApproval: () => {} }));
+  const { SessionMachineField } = await import('@/components/sessions/new/placement/SessionPlacementChips');
+  if (builder === 'another Machine') {
+    const field = screen.findAllByType(SessionMachineField).find(node => node.props.testID === 'project-deployments.link.buildsOn')!;
+    await act(async () => field.props.onSelectMachine(field.props.machines.find((machine: { id: string }) => machine.id === 'machine-b')));
+  }
+  await screen.pressByTestIdAsync('project-deployments.link.confirm');
+  expect(run).toHaveBeenCalledWith(expect.objectContaining({ machineId: 'machine-a',
+    buildMachineId: builder === 'another Machine' ? 'machine-b' : 'machine-a' }));
+});
