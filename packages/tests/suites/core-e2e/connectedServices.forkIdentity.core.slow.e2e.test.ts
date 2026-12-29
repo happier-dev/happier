@@ -1,10 +1,13 @@
+import { resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
-  openEncryptedDataKeyEnvelopeV1,
+  ConnectedServiceBindingsV2Schema,
+  readBuiltInLegacyConnectedAccountServiceKeyIngress,
   RPC_METHODS,
   SessionForkRpcResultSchema,
 } from '@happier-dev/protocol';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 
 import {
   spawnConnectedCodexSession,
@@ -12,70 +15,18 @@ import {
   startFakeTokenServer,
   type StartedConnectedServicesCodexDaemonFixture,
 } from '../../src/testkit/connectedServicesCodexDaemon';
+import { writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { fetchJson } from '../../src/testkit/http';
 import { type StartedServer } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { encryptDataKeyBase64, decryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
+import { encryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
+import { readDecryptedSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { createTestAccountMachineRpcClient } from '../../src/testkit/syntheticAgent/rpcClient';
-import { unwrapSerializedJsonValue } from '../../src/testkit/unwrapSerializedJsonValue';
 
 const run = createRunDirs({ runLabel: 'core' });
-
-type SessionCryptoSnapshot = Readonly<{
-  metadataCiphertextBase64: string;
-  dataEncryptionKeyBase64: string;
-}>;
-
-async function fetchSessionCryptoSnapshot(params: {
-  baseUrl: string;
-  token: string;
-  sessionId: string;
-}): Promise<SessionCryptoSnapshot> {
-  const res = await fetchJson<{ session?: { metadata?: unknown; dataEncryptionKey?: unknown } }>(
-    `${params.baseUrl}/v2/sessions/${params.sessionId}`,
-    {
-      headers: { Authorization: `Bearer ${params.token}` },
-      timeoutMs: 20_000,
-    },
-  );
-  if (res.status !== 200) {
-    throw new Error(`Failed to fetch session crypto snapshot (status=${res.status})`);
-  }
-  const metadata = res.data?.session?.metadata;
-  const dataEncryptionKey = res.data?.session?.dataEncryptionKey;
-  if (typeof metadata !== 'string' || metadata.length === 0) {
-    throw new Error('Expected session metadata ciphertext');
-  }
-  if (typeof dataEncryptionKey !== 'string' || dataEncryptionKey.length === 0) {
-    throw new Error('Expected session dataEncryptionKey');
-  }
-  return {
-    metadataCiphertextBase64: metadata,
-    dataEncryptionKeyBase64: dataEncryptionKey,
-  };
-}
-
-function openSessionDataKey(snapshot: SessionCryptoSnapshot, machineKey: Uint8Array): Uint8Array {
-  const dataKey = openEncryptedDataKeyEnvelopeV1({
-    envelope: new Uint8Array(Buffer.from(snapshot.dataEncryptionKeyBase64, 'base64')),
-    recipientSecretKeyOrSeed: machineKey,
-  });
-  if (!dataKey || dataKey.length !== 32) {
-    throw new Error('Failed to open session dataEncryptionKey');
-  }
-  return dataKey;
-}
-
-function readMetadata(ciphertextBase64: string, dataKey: Uint8Array): Record<string, unknown> {
-  const decrypted = unwrapSerializedJsonValue(decryptDataKeyBase64(ciphertextBase64, dataKey));
-  if (!decrypted || typeof decrypted !== 'object' || Array.isArray(decrypted)) {
-    throw new Error('Expected decryptable session metadata object');
-  }
-  return decrypted as Record<string, unknown>;
-}
 
 function readMaterializationIdentityId(metadata: Record<string, unknown>): string {
   const identity = metadata.connectedServiceMaterializationIdentityV1;
@@ -148,8 +99,18 @@ describe('core e2e: connected-services fork materialization identity', () => {
       }),
     });
 
+    const testDir = run.testDir('connected-services-fork-identity');
+    // replay fork starts a child from Machine configuration, without the parent's process overrides.
+    const machineCodex = await writeFakeCodexAppServerScript({
+      dir: testDir,
+      requestLogPath: resolve(testDir, 'fork-codex-requests.jsonl'),
+    });
     const fixture = await startConnectedServicesCodexDaemon({
-      testDir: run.testDir('connected-services-fork-identity'),
+      testDir,
+      daemonExtraEnv: {
+        HAPPIER_CODEX_PATH: machineCodex,
+        HAPPIER_CODEX_APP_SERVER_BIN: machineCodex,
+      },
       testName: 'connected-services-fork-identity',
       tokenUrl: fakeTokenServer.tokenUrl,
       accessToken: 'initial-access',
@@ -176,12 +137,21 @@ describe('core e2e: connected-services fork materialization identity', () => {
       throw new Error('Expected dataKey fixture machineKey');
     }
 
-    const parentCrypto = await fetchSessionCryptoSnapshot({
+    const sessionAccess = {
       baseUrl: fixture.serverBaseUrl,
       token: fixture.auth.token,
-      sessionId: parentSessionId,
-    });
-    const parentSessionKey = openSessionDataKey(parentCrypto, machineKey);
+      machineKeys: [machineKey],
+      accountEncryptionMaterials: [{
+        type: 'dataKey' as const,
+        machineKey,
+        contentRoot: deriveAccountContentRootV2(fixture.accountSecret),
+      }],
+    };
+    const { metadata: parentMetadata, selectedSecret: parentSessionKey, selectedUsesDataKeyVariant } =
+      await readDecryptedSessionMetadataV2({ ...sessionAccess, sessionId: parentSessionId });
+    if (!parentSessionKey || !selectedUsesDataKeyVariant) {
+      throw new Error('Expected the parent Session data key for UI messages');
+    }
 
     await postDataKeyUiTextMessage({
       baseUrl: fixture.serverBaseUrl,
@@ -201,12 +171,13 @@ describe('core e2e: connected-services fork materialization identity', () => {
     });
 
     const parent = await fetchSessionV2(fixture.serverBaseUrl, fixture.auth.token, parentSessionId);
-    const parentMetadata = readMetadata(parentCrypto.metadataCiphertextBase64, parentSessionKey);
-    expect(parentMetadata.connectedServices).toMatchObject({
-      v: 1,
-      bindingsByServiceId: {
-        'openai-codex': { source: 'connected', profileId: 'work' },
-      },
+    const codexServiceKey = readBuiltInLegacyConnectedAccountServiceKeyIngress('openai-codex');
+    if (!codexServiceKey) throw new Error('Expected the bundled Codex connected-service key');
+    const parentBindings = ConnectedServiceBindingsV2Schema.parse(parentMetadata.connectedServices);
+    expect(parentBindings.bindingsByServiceId[codexServiceKey]).toMatchObject({
+      source: 'connected',
+      selection: 'profile',
+      profileId: 'work',
     });
     const parentIdentityId = readMaterializationIdentityId(parentMetadata);
 
@@ -232,14 +203,10 @@ describe('core e2e: connected-services fork materialization identity', () => {
     }
     expect(forkResult).toMatchObject({ ok: true });
 
-    const child = await fetchSessionV2(fixture.serverBaseUrl, fixture.auth.token, forkResult.childSessionId);
-    const childCrypto = await fetchSessionCryptoSnapshot({
-      baseUrl: fixture.serverBaseUrl,
-      token: fixture.auth.token,
+    const { metadata: childMetadata, sessionBefore: child } = await readDecryptedSessionMetadataV2({
+      ...sessionAccess,
       sessionId: forkResult.childSessionId,
     });
-    const childSessionKey = openSessionDataKey(childCrypto, machineKey);
-    const childMetadata = readMetadata(childCrypto.metadataCiphertextBase64, childSessionKey);
     expect(childMetadata.forkV1).toMatchObject({
       v: 1,
       parentSessionId,
