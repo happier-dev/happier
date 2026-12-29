@@ -176,8 +176,8 @@ function readArtifactResponse(value: unknown, credentials: AuthCredentials): Art
         ...(Object.hasOwn(value, 'ownerDisplayName') ? { ownerDisplayName: ArtifactHttpReadV1Schema.shape.ownerDisplayName.parse(Reflect.get(value, 'ownerDisplayName')) } : {}),
         ...(Object.hasOwn(value, 'sharedWithTeamScope') ? { sharedWithTeamScope: ArtifactHttpReadV1Schema.shape.sharedWithTeamScope.parse(Reflect.get(value, 'sharedWithTeamScope')) } : {}),
         ...(Object.hasOwn(value, 'bodyWrittenBy') ? { bodyWrittenBy: ArtifactHttpReadV1Schema.shape.bodyWrittenBy.parse(Reflect.get(value, 'bodyWrittenBy')) } : {}),
-        publicAudience: ArtifactPublicAudienceV1ReadSchema.parse(Reflect.get(value, 'publicAudience')),
-        hasOpenDesignPreviewLink: ArtifactHttpReadV1Schema.shape.hasOpenDesignPreviewLink.parse(Reflect.get(value, 'hasOpenDesignPreviewLink')) };
+        ...(Object.hasOwn(value, 'hasOpenDesignPreviewLink') ? { hasOpenDesignPreviewLink: ArtifactHttpReadV1Schema.shape.hasOpenDesignPreviewLink.parse(Reflect.get(value, 'hasOpenDesignPreviewLink')) } : {}),
+        publicAudience: ArtifactPublicAudienceV1ReadSchema.parse(Reflect.get(value, 'publicAudience')) };
 }
 
 /** One row this App cannot read never fails its neighbours. The log names no content. */
