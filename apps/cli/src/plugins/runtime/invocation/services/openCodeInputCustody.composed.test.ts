@@ -69,6 +69,7 @@ async function composeCustody(identity: 'matching' | 'missing-session' | 'foreig
         } else if (url.pathname === `/session/${nativeSessionId}/message/msg_original`) json(messages[0]);
         else if (url.pathname === '/session/status') json(busy ? { [nativeSessionId]: { type: 'busy' } } : {});
         else if (url.pathname === `/session/${nativeSessionId}/abort`) json(true);
+        else if (request.method === 'GET' && url.pathname === '/config/providers') json({ providers: [], default: {} });
         else if (['/agent', '/command', '/skill', '/provider', '/config', '/mcp', '/permission', '/question'].includes(url.pathname)) json([]);
         else {
             unexpectedRoutes.push(`${request.method} ${url.pathname}`);
