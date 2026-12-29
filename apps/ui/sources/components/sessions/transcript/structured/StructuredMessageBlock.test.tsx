@@ -8,6 +8,9 @@ import { ScmDiffSummaryGenerateOutputSchema, ScmDiffSummaryGenerateSuccessSchema
 import { ScmDiffSummaryPublicationReceiptSchema } from '@happier-dev/protocol/scm/diffSummaryResult';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { createToolCallMessageFixture, renderWithSessionTranscriptSource as renderScreen } from '@/dev/testkit';
+import { matchFindText } from '@happier-dev/plugin-ui/presentation';
+import { TranscriptFindProvider } from '../find/TranscriptFindContext';
+import { createTranscriptFindRowStore } from '../find/transcriptFindRowStore';
 import { buildCapturedComparisonFiles } from '@/components/sessions/files/comparison/capturedComparisonFiles';
 import { createTestSessionTranscriptSource } from '@/dev/testkit/sessionTranscriptSource';
 import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -185,7 +188,7 @@ describe('StructuredMessageBlock', () => {
         ]));
     });
 
-    it('says what an update changed from the owner facts, never inferring a merge from vanished stops', async () => {
+    it('shows and searches only the visible update facts, never inferring a merge from vanished stops', async () => {
         const stop = (id: string, title: string) => ({ id, title, explanationMarkdown: 'Why.', changeRefs: [] as string[] });
         const payload = ScmDiffSummaryGenerateSuccessSchema.parse({ success: true, sourceKey: 'cmp-8', resultId: 'saved-2', revision: 4,
             metadata: { source: { kind: 'workingTree' }, sourceKey: 'cmp-8' },
@@ -200,13 +203,28 @@ describe('StructuredMessageBlock', () => {
                 scmResultUpdate: { status: 'published', canUndo: true, titleEditKept: true,
                     updateNotice: { revision: 4, ...notice }, outputs: [{ kind: 'walkthrough', change: 'updated' }] } } });
         const facts = (notice: Record<string, unknown>) => projectStructuredMessageFindText(message(notice))
-            ?.find((block) => block.id === 'structured-scm-receipt:facts')?.text;
+            ?.find((block) => block.id === 'structured-scm-receipt:facts')?.text.trimStart().replace(/^· /, '');
 
         expect(facts({ kind: 'generation', affectedStopIds: ['checkout', 'tests', 'mechanical'] }))
             .toBe('stops 2–3 changed · 1 stop removed · your title edit kept');
         expect(facts({ kind: 'edit', affectedStopIds: ['checkout', 'mechanical'], mergedStopIds: ['checkout', 'mechanical'] }))
             .toBe('2 stops merged into stop 2 · your title edit kept');
         expect(facts({ kind: 'undo', affectedStopIds: ['checkout'] })).toBe('last change undone · your title edit kept');
+
+        const update = message({ kind: 'undo', affectedStopIds: ['checkout'] });
+        const blocks = projectStructuredMessageFindText(update)!;
+        const factBlock = blocks.find(block => block.id === 'structured-scm-receipt:facts')!;
+        const options = { regex: false, matchCase: true };
+        const matches = matchFindText(factBlock.text, 'last change', options);
+        const ranges = 'ranges' in matches ? matches.ranges : [];
+        const store = createTranscriptFindRowStore();
+        store.publish(new Map([[update.id, { blocks: [{ id: factBlock.id,
+            sourceRanges: ranges.map(([start, end]) => ({ start, end, current: true })) }] }]]));
+        const screen = await renderScreen(<TranscriptFindProvider store={store}>
+            <StructuredMessageBlock message={update} sessionId="s1" interaction={editableInteraction} onJumpToAnchor={() => {}} />
+        </TranscriptFindProvider>);
+        expect.soft(screen.findAllHostsByTestId('find-match-current').map(node => node.children.join(''))).toEqual(['last change']);
+        expect(blocks.map(block => block.text).join(' ')).not.toContain('Kept title');
     });
 
     it('renders a persisted structured snapshot without resolving current daemon content', async () => {
