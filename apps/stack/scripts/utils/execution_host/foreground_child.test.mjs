@@ -49,6 +49,26 @@ test('foreground child forwarding keeps the wrapper alive until delegated cleanu
 });
 
 
+test('an interruption from a shared terminal reaches the child once', async () => {
+  const interrupt = async (detached, signal) => {
+    let onSignal;
+    let close;
+    const kills = [];
+    const running = runForegroundChild({ command: 'node', args: [], options: { stdio: 'inherit', detached }, boundary: {
+      spawn: () => ({ once(event, listener) { if (event === 'close') close = listener; }, kill: value => { kills.push(value); } }),
+      onSignal(handler) { onSignal = handler; return () => {}; },
+      sharesTerminal: () => true,
+    } });
+    onSignal(signal);
+    close(0, null);
+    assert.deepEqual(await running, { exitCode: null, signal });
+    return kills;
+  };
+  assert.deepEqual(await interrupt(false, 'SIGINT'), []);
+  assert.deepEqual(await interrupt(true, 'SIGINT'), ['SIGINT']);
+  assert.deepEqual(await interrupt(false, 'SIGTERM'), ['SIGTERM']);
+});
+
 test('the public Stack launcher forwards interruption and waits for external-command cleanup', { skip: process.platform === 'win32' ? 'POSIX SIGINT cleanup contract' : false }, async (t) => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-foreground-signal-' });
   const bin = fixture.path('bin');

@@ -32,6 +32,7 @@ export function releaseChildFromLauncher(child) {
 export function defaultForegroundChildBoundary() {
   return {
     spawn: spawnChildWithLauncherLifeline,
+    sharesTerminal: () => process.platform !== 'win32' && process.stdin.isTTY === true,
     onSignal(handler) {
       const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
       for (const signal of signals) process.on(signal, handler);
@@ -47,6 +48,8 @@ export async function runForegroundChild({ command, args, options, boundary = de
   let interruptionSignal = null;
   const removeSignalHandlers = boundary.onSignal((signal) => {
     interruptionSignal ??= signal;
+    // Ctrl+C in a terminal already reached a child in the same process group; a second one would cut its cleanup short.
+    if (signal === 'SIGINT' && !options?.detached && boundary.sharesTerminal?.()) return;
     try {
       child.kill(signal);
     } catch {
