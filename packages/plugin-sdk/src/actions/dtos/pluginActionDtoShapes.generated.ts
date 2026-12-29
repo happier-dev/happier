@@ -1128,13 +1128,6 @@ export type ActionDtoShape_0409e27b580e1571 = [
 export type ActionDtoShape_040ca5b5238cad60 = [
     undefined | ActionDtoShape_36f3d407e1b28297
 ][0];
-export type ActionDtoShape_040d4e2884e6e154 = [
-    {
-        who: 'everyone' | 'nobody';
-        machinesAtOncePerPerson?: number | undefined;
-        standardHoursPerPersonPerMonth?: number | undefined;
-    }
-][0];
 export type ActionDtoShape_040dfd5c1ae1db7f = [
     undefined | ActionDtoShape_22cf3a2802d1d61e
 ][0];
@@ -12833,6 +12826,19 @@ export type ActionDtoShape_3269e80f0f983ed8 = [
 export type ActionDtoShape_326f806bb5639922 = [
     undefined | ActionDtoShape_7a428ff145b8320a
 ][0];
+export type ActionDtoShape_327754df618b3c3c = [
+    {
+        revision: number;
+        isDeploymentLocked: boolean;
+        providers: ActionDtoShape_78c033f0a0958b4e[];
+        choices: ActionDtoShape_cdd802caee2450a4[];
+        access: ActionDtoShape_6a62cde760a1329c;
+        plansDecide: boolean;
+        dailySpendUsd?: number | undefined;
+        payerSpendLimits?: ActionDtoShape_d60cae4e911efd6b;
+        operatorDetails?: ActionDtoShape_f83714dd2396af49;
+    }
+][0];
 export type ActionDtoShape_327d583e4900f7f6 = [
     {
         id: string;
@@ -19035,6 +19041,12 @@ export type ActionDtoShape_4b14909fff008046 = [
         backendId: string;
     }
 ][0];
+export type ActionDtoShape_4b1dc3fb87127403 = [
+    {
+        dailySpendUsd?: number | undefined;
+        monthlySpendUsd?: number | undefined;
+    }
+][0];
 export type ActionDtoShape_4b1e9708344336f5 = [
     string | ActionDtoShape_a3772375c0262535
 ][0];
@@ -24994,17 +25006,6 @@ export type ActionDtoShape_628cce82cdad9a4f = [
 export type ActionDtoShape_628e215fc455396d = [
     undefined | ActionDtoShape_b0f17818cf1e47b6
 ][0];
-export type ActionDtoShape_6293698cc3f02ff0 = [
-    {
-        revision: number;
-        isDeploymentLocked: boolean;
-        providers: ActionDtoShape_78c033f0a0958b4e[];
-        choices: ActionDtoShape_cdd802caee2450a4[];
-        access: ActionDtoShape_040d4e2884e6e154;
-        plansDecide: boolean;
-        dailySpendUsd?: number | undefined;
-    }
-][0];
 export type ActionDtoShape_6296913edec41f16 = [
     {
         v: 1;
@@ -27040,6 +27041,15 @@ export type ActionDtoShape_6a5309d84790711c = [
         widgetAreas?: undefined;
         routeAliases?: undefined;
         failureActions?: undefined;
+    }
+][0];
+export type ActionDtoShape_6a62cde760a1329c = [
+    {
+        who: 'everyone' | 'nobody' | 'selected';
+        accountIds?: string[] | undefined;
+        teamIds?: string[] | undefined;
+        machinesAtOncePerPerson?: number | undefined;
+        standardHoursPerPersonPerMonth?: number | undefined;
     }
 ][0];
 export type ActionDtoShape_6a648c5ea9a51cdc = [
@@ -34350,17 +34360,6 @@ export type ActionDtoShape_86e0081c091f7ef8 = [
         headers?: string[] | undefined;
         sseEvents?: string[] | undefined;
         errorFields?: Record<string, string[]> | undefined;
-    }
-][0];
-export type ActionDtoShape_86e50d03ffcb433d = [
-    {
-        choices: ActionDtoShape_cdd802caee2450a4[];
-        revision: number;
-        providers: ActionDtoShape_78c033f0a0958b4e[];
-        isDeploymentLocked: boolean;
-        memberLimit: ActionDtoShape_9716ec46435470c5;
-        dailySpendUsd?: number | undefined;
-        invalidProviders?: ActionDtoShape_bd18381b306dc544;
     }
 ][0];
 export type ActionDtoShape_86e5f5d725db1524 = [
@@ -45715,6 +45714,13 @@ export type ActionDtoShape_b3e88769d2b42ccf = [
 export type ActionDtoShape_b3eac77d5e5e1592 = [
     ActionDtoShape_53e419b5c8a1f504 | ActionDtoShape_c2e5b49ba0a4c37f
 ][0];
+export type ActionDtoShape_b3f3af7a9f42e1e2 = [
+    {
+        sizeRates: ActionDtoShape_b7ad782c8a91dff4[];
+        failedLeaseCount: number;
+        billing?: ActionDtoShape_36f129b0f235d2dc;
+    }
+][0];
 export type ActionDtoShape_b3f991d747f9b23e = [
     undefined | ActionDtoShape_ac8bf3593bbf6f45
 ][0];
@@ -46678,6 +46684,12 @@ export type ActionDtoShape_b78ebc2a96d924cf = [
     {
         elapsedFraction: number;
         usedFraction: number;
+    }
+][0];
+export type ActionDtoShape_b7ad782c8a91dff4 = [
+    {
+        size: 'large' | 'small' | 'standard' | 'xlarge';
+        estimatedHourUsd: number;
     }
 ][0];
 export type ActionDtoShape_b7b2a49875ada140 = [
@@ -54599,6 +54611,9 @@ export type ActionDtoShape_d5fdeee79f4223ff = [
         completion?: JsonValue | undefined;
     }
 ][0];
+export type ActionDtoShape_d60cae4e911efd6b = [
+    undefined | ActionDtoShape_4b1dc3fb87127403
+][0];
 export type ActionDtoShape_d60d5c0385971bef = [
     {
         members: (ActionDtoShape_db857e6c81ee6f92)[];
@@ -56398,6 +56413,20 @@ export type ActionDtoShape_de026e843fedd3e7 = [
     {
         name: string;
         pin?: ActionDtoShape_49e477cca298afa9;
+    }
+][0];
+export type ActionDtoShape_de0aea7653b049c7 = [
+    {
+        choices: ActionDtoShape_cdd802caee2450a4[];
+        revision: number;
+        providers: ActionDtoShape_78c033f0a0958b4e[];
+        isDeploymentLocked: boolean;
+        memberLimit: ActionDtoShape_9716ec46435470c5;
+        dailySpendUsd?: number | undefined;
+        payerSpendLimits?: ActionDtoShape_d60cae4e911efd6b;
+        operatorDetails?: ActionDtoShape_f83714dd2396af49;
+        memberOverrides?: Record<string, null | number> | undefined;
+        invalidProviders?: ActionDtoShape_bd18381b306dc544;
     }
 ][0];
 export type ActionDtoShape_de0bd46774d663c3 = [
@@ -62712,6 +62741,9 @@ export type ActionDtoShape_f835a7e6594ffebd = [
         v: 1;
         kind: 'workos_sso';
     }
+][0];
+export type ActionDtoShape_f83714dd2396af49 = [
+    Record<string, ActionDtoShape_b3f3af7a9f42e1e2> | undefined
 ][0];
 export type ActionDtoShape_f842056257703965 = [
     null | undefined | ActionDtoShape_65c1fafb39c8d7c0

@@ -564,6 +564,7 @@ export const SETTINGS_DISCOVERY_ENGLISH_TITLE_ALIASES: Readonly<Record<string, s
   "settingsSessionPages.wizard.steps.profiles": "Preset",
   "settingsVoice.diagnostics.enabled": "Save diagnostic audio",
   "settingsVoice.local.conversation.chatModelId.title": "Chosen model",
+  "settingsVoice.local.daemonInference.execution.title": "Where it runs",
   "settingsVoice.local.mediatorChatModelSource": "Model",
   "settingsVoice.local.models.installSubtitle": "Tap to install it on your Voice machine",
   "settingsVoice.local.testTts": "Hear a sample",
