@@ -72,6 +72,10 @@ export const TeamCredentialCreateActionInputV1Schema = lazyZodSchema(() => z.str
 }));
 export type TeamCredentialCreateActionInputV1 = z.infer<typeof TeamCredentialCreateActionInputV1Schema>;
 
+export const TeamCredentialCreateActionOutputV1Schema = lazyZodSchema(() => z.safeExtend(TeamCredentialResourceSummaryV1Schema, {
+  readableCopiesNotice: z.optional(z.string()),
+}));
+
 export async function prepareTeamCredentialCreateActionInput(
   input: TeamCredentialCreateActionInputV1,
   prepare: ActionExecutorDeps['privateLabelPrepare'],
@@ -244,7 +248,7 @@ export const TEAM_CREDENTIAL_ACTION_OUTPUT_SCHEMAS_V1 = lazyDefinition(() => ({
   'teams.credentials.sourceResources.list': TeamCredentialSourceResourceListOutputV1Schema,
   'teams.credentials.get': TeamCredentialResourceSummaryV1Schema,
   'teams.credentials.entitled.list': z.union([TeamCredentialResourceEntitledPageV1Schema, TeamCredentialResourceDiscoveryPageV1Schema]),
-  'teams.credentials.create': TeamCredentialResourceSummaryV1Schema,
+  'teams.credentials.create': TeamCredentialCreateActionOutputV1Schema,
   'teams.credentials.update': TeamCredentialResourceMutationResultV1Schema,
   'teams.credentials.audience.set': TeamCredentialResourceMutationResultV1Schema,
   'teams.credentials.delete': TeamCredentialResourceMutationResultV1Schema,

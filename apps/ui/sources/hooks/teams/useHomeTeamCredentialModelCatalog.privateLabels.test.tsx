@@ -60,6 +60,42 @@ describe('Team catalog private labels in the settings groups', () => {
 });
 
 describe('Team catalog private labels in the model picker', () => {
+    it('explains why an offline Direct share needs the lender’s computer for a Plain Account', async () => {
+        const agentTargetKey = 'agent:happier.agent.pi/pi';
+        const serverId = await home.addHome({ name: 'Provider Home', serverUrl: 'https://direct-labels.example.test',
+            accountId: 'recipient', accountEncryptionMode: 'plain', teamsEnabled: true, credentialResourcesEnabled: true });
+        home.answer(serverId, '/v1/teams/list', { body: { items: [teamSummaryFixture({ id: 'team-1' })], nextCursor: null } });
+        const locked = encodeBase64(new Uint8Array(40).fill(7), 'base64');
+        const resources = ['direct-models', 'private-models'].map((id, index) => TeamCredentialResourceCatalogEntryV1Schema.parse({
+            id, teamId: 'team-1', resourceRevision: 1, sourceOwnerDisplayName: index === 0 ? 'Grace Hopper' : 'Alan Turing',
+            displayName: index === 0 ? { content: { t: 'plain', v: 'Research models' }, recipientEnvelope: null, legacyPlaintext: true }
+                : { content: { t: 'encrypted', c: locked }, recipientEnvelope: null },
+            readiness: { kind: 'broker_unavailable', reason: 'projection_unavailable' }, recoveryAction: 'retry',
+            mayBroker: false, mayReceiveDirect: true, allowedRoutes: ['direct'], directMaterialState: 'never_delivered',
+            sessionUsePolicy: 'personal_allowed', providerModels: [], sourcePresentation: null,
+        }));
+        home.answer(serverId, '/v1/teams/credential-resources/entitled/list', { body: { resources, nextCursor: null } });
+        home.answer(serverId, '/v1/teams/credential-resources/entitled/discover', { body: { resources, nextCursor: null, failures: [] } });
+        function Picker() {
+            const catalog = useHomeTeamCredentialModelCatalog({ serverId, enabled: true, declarationProjection: null });
+            return <SessionModelPicker agentTargetKey={agentTargetKey} declarationContext={{ kind: 'account' }}
+                nativeModels={[]} providerGroups={[]} providerProjectionAuthoritative selected={null} onSelect={vi.fn()}
+                teamCredentialResources={catalog.resources} teamCredentialDisplayNames={catalog.displayNames} />;
+        }
+        const screen = await renderScreen(<Picker />);
+        const disclosure = `selection-list-section-disclosure:unavailable:${t('teams.credentials.unavailableShort.brokerOffline')}`;
+        await waitForHomeGovernance(() => expect(screen.findByTestId(disclosure)).toBeTruthy());
+        await screen.pressByTestIdAsync(disclosure);
+        await waitForHomeGovernance(() => {
+            const rendered = screen.getTextContent();
+            expect(rendered).toContain('Research models');
+            expect(rendered).toContain('Shared by Grace Hopper');
+            expect(rendered).toContain('Shared by Alan Turing');
+            expect(rendered).not.toContain(locked);
+            expect(rendered.split('This share needs the lender’s computer online to deliver the key.')).toHaveLength(3);
+        });
+    });
+
     it.each([
         { locked: false, available: false, missing: false }, { locked: true, available: false, missing: false },
         { locked: false, available: true, missing: false }, { locked: false, available: false, missing: true },

@@ -9,7 +9,7 @@ import {
   ProviderSettingsV1Schema, formatSharedSavedSecretRefV1, sealSavedSecretResourceStoredContentV1, splitProviderSettingsV1,
   type ProviderContributionV1,
 } from '@happier-dev/protocol';
-import { applyNativeAgentConfigurationUpdate, projectNativeAgentProviderBindingConfiguration } from '@happier-dev/agent-session-host/nativeSessionConfiguration';
+import { applyNativeAgentConfigurationUpdate, projectNativeAgentProviderBindingConfiguration, resolveNativeAgentProviderBindingConfiguration } from '@happier-dev/agent-session-host/nativeSessionConfiguration';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID, readProviderReasoningEffortOption } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { sessionModelSelectionV2TeamBindingIntent } from '@happier-dev/protocol/providers/selection/v2';
 import { readRestrictedSpawnTeamSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
@@ -192,7 +192,8 @@ async function shareConnection(providerId: keyof typeof providers, contribution:
     });
   };
   const startAdmitted = (modelId: string, allowedProtocols: ('openai-chat' | 'openai-responses')[], vendorUrl: string,
-    agentId: 'codex' | 'opencode' = 'opencode') => {
+    agentId: 'codex' | 'opencode' = 'opencode',
+    reasoningEffort = { allowedValues: ['off', 'on'], value: 'on' }) => {
     const payload = publish();
     if (payload.material.kind !== 'provider_api_key') throw new Error('Expected the same-key Provider share');
     const { runtimeBinding } = payload.material;
@@ -203,7 +204,7 @@ async function shareConnection(providerId: keyof typeof providers, contribution:
     const agentTargetKey = agents[agentId].targetKey;
     // The Home transaction checks this accepted record without a named application.
     const providerModelSelection = { agentTargetKey, modelId, directAdmission: {
-      allowedProtocols, ...(agentId === 'opencode' ? { reasoningEffort: { allowedValues: ['off', 'on'], value: 'on' } } : {}),
+      allowedProtocols, ...(agentId === 'opencode' ? { reasoningEffort } : {}),
     } };
     return openSessionTeamCredentialProviderBinding({
       sessionId: 'session', machineId: 'member-machine', agentId, agentTargetKey, modelId,
@@ -280,10 +281,15 @@ it('starts a lent OpenRouter model with the reasoning choice admitted by its Tea
 });
 
 it.each([
-  { name: 'omitted effort', protocol: 'openai-responses', model: 'fixture/probed-reasoning', running: false },
-  { name: 'excluded same-key protocol', protocol: 'openai-chat', model: 'fixture/probed-reasoning', running: false },
-  { name: 'running model change', protocol: 'openai-responses', model: 'fixture/replacement', running: true },
-] as const)('uses the admitted route and effort on the first vendor request for $name', async ({ protocol, model, running }) => {
+  { name: 'omitted effort', protocol: 'openai-responses', model: 'fixture/probed-reasoning', memberEffort: null, allowedValues: ['off', 'on'], enabled: true },
+  { name: 'excluded same-key protocol', protocol: 'openai-chat', model: 'fixture/probed-reasoning', memberEffort: null, allowedValues: ['off', 'on'], enabled: true },
+  { name: 'a running model change that still offers the member’s effort', protocol: 'openai-responses', model: 'fixture/replacement',
+    memberEffort: 'off', allowedValues: ['off', 'on'], enabled: false },
+  { name: 'a running model change that no longer offers the member’s effort', protocol: 'openai-responses', model: 'fixture/replacement',
+    memberEffort: 'off', allowedValues: ['on'], enabled: true },
+  { name: 'a running model change after accepting the first share default', protocol: 'openai-responses', model: 'fixture/replacement',
+    memberEffort: null, allowedValues: ['off', 'on'], enabled: true },
+] as const)('uses the admitted route and the effective effort on the first vendor request for $name', async ({ protocol, model, memberEffort, allowedValues, enabled }) => {
   const requests: unknown[] = [];
   const server = createServer(async (request, response) => {
     const chunks: Buffer[] = [];
@@ -297,34 +303,56 @@ it.each([
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Missing vendor address');
   const share = await shareConnection('openrouter');
-  const opened = await share.startAdmitted(model, [protocol], `http://127.0.0.1:${address.port}/v1`);
-  if (!opened) throw new Error('Expected a materialized Direct binding');
-  onTestFinished(() => opened.cleanup());
-  const unset = { value: null, updatedAtMs: 1 };
-  const initial = { model: { ...unset, value: 'fixture/previous-model' }, mode: unset, permissionIntent: unset,
-    options: running ? { [PROVIDER_REASONING_EFFORT_OPTION_ID]: { value: 'off', updatedAtMs: 1 } } : {} };
-  const configuration = running
-    ? applyNativeAgentConfigurationUpdate(initial, { modelId: model, providerBinding: opened.providerBinding }).request
-    : projectNativeAgentProviderBindingConfiguration(initial, opened.providerBinding);
-  const env = Object.fromEntries(opened.environmentOverlay.flatMap(entry => entry.value === undefined ? [] : [[entry.name, entry.value]]));
-  const config = readOpenCodeProviderConfigPart(opened.providerBinding, env, configuration.options);
-  const prompt = normalizeOpenCodePromptConfigUpdate(projectOpenCodeSessionConfiguration(configuration, running).updates[0]!);
-  // OpenCode's external process boundary consumes the real adapter config and prompt variant.
-  const [providerId, ...modelParts] = String(config?.model).split('/');
-  const modelId = modelParts.join('/');
-  const provider = asRecord(asRecord(config?.provider)?.[providerId]);
-  const nativeModel = asRecord(asRecord(provider?.models)?.[modelId]);
-  const variant = prompt.variant ? asRecord(asRecord(nativeModel?.variants)?.[prompt.variant]) : undefined;
-  const chat = provider?.npm === '@ai-sdk/openai-compatible';
-  const options = asRecord(provider?.options);
-  const baseURL = options?.baseURL;
-  const keyName = /^\{env:(.+)\}$/.exec(String(options?.apiKey))?.[1];
-  if (typeof baseURL !== 'string' || !keyName) throw new Error('Expected the native upstream and credential reference');
-  const response = await fetch(baseURL + (chat ? '/chat/completions' : '/responses'), {
-    method: 'POST', headers: { authorization: `Bearer ${env[keyName]}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ model: modelId, ...(chat ? variant : asRecord(variant?.extraBody)) }),
+  const url = `http://127.0.0.1:${address.port}/v1`;
+  const send = async (opened: Awaited<ReturnType<typeof share.startAdmitted>>,
+    configuration: ReturnType<typeof projectNativeAgentProviderBindingConfiguration>, isUpdate: boolean) => {
+    const env = Object.fromEntries(opened.environmentOverlay.flatMap(entry => entry.value === undefined ? [] : [[entry.name, entry.value]]));
+    const config = readOpenCodeProviderConfigPart(opened.providerBinding, env, configuration.options);
+    const prompt = normalizeOpenCodePromptConfigUpdate(projectOpenCodeSessionConfiguration(configuration, isUpdate).updates[0]!);
+    // OpenCode's external process boundary consumes the real adapter config and prompt variant.
+    const [providerId, ...modelParts] = String(config?.model).split('/');
+    const modelId = modelParts.join('/');
+    const provider = asRecord(asRecord(config?.provider)?.[providerId]);
+    const nativeModel = asRecord(asRecord(provider?.models)?.[modelId]);
+    const variant = prompt.variant ? asRecord(asRecord(nativeModel?.variants)?.[prompt.variant]) : undefined;
+    const chat = provider?.npm === '@ai-sdk/openai-compatible';
+    const options = asRecord(provider?.options);
+    const baseURL = options?.baseURL;
+    const keyName = /^\{env:(.+)\}$/.exec(String(options?.apiKey))?.[1];
+    if (typeof baseURL !== 'string' || !keyName) throw new Error('Expected the native upstream and credential reference');
+    const response = await fetch(baseURL + (chat ? '/chat/completions' : '/responses'), {
+      method: 'POST', headers: { authorization: `Bearer ${env[keyName]}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: modelId, ...(chat ? variant : asRecord(variant?.extraBody)) }),
+    });
+    expect(response.ok).toBe(true);
+  };
+  const expectedRequest = (model: string, enabled: boolean) => ({
+    path: protocol === 'openai-chat' ? '/v1/chat/completions' : '/v1/responses',
+    authorization: 'Bearer shared-team-key', body: { model, reasoning: { enabled } },
   });
-  expect(response.ok).toBe(true);
-  expect(requests).toEqual([{ path: protocol === 'openai-chat' ? '/v1/chat/completions' : '/v1/responses',
-    authorization: 'Bearer shared-team-key', body: { model, reasoning: { enabled: true } } }]);
+  const previousModel = 'fixture/probed-reasoning';
+  const running = model !== previousModel;
+  const unset = { value: null, updatedAtMs: 1 };
+  const initial = { model: { ...unset, value: previousModel }, mode: unset, permissionIntent: unset,
+    options: memberEffort === null ? {} : { [PROVIDER_REASONING_EFFORT_OPTION_ID]: { value: memberEffort, updatedAtMs: 1 } } };
+  const opened = await share.startAdmitted(model, [protocol], url, 'opencode', { allowedValues: [...allowedValues], value: 'on' });
+  onTestFinished(() => opened.cleanup());
+  if (!running) {
+    await send(opened, projectNativeAgentProviderBindingConfiguration(initial, opened.providerBinding), false);
+    expect(requests).toEqual([expectedRequest(model, enabled)]);
+    return;
+  }
+  const first = await share.startAdmitted(previousModel, [protocol], url, 'opencode', { allowedValues: ['off', 'on'], value: 'off' });
+  onTestFinished(() => first.cleanup());
+  const started = resolveNativeAgentProviderBindingConfiguration(initial, first.providerBinding, 'start');
+  await send(first, started.configuration, false);
+  expect(requests).toEqual([expectedRequest(previousModel, false)]);
+
+  const changed = applyNativeAgentConfigurationUpdate(started.intent, { modelId: model, providerBinding: opened.providerBinding }, undefined, first.providerBinding);
+  await send(opened, changed.request, true);
+  expect(requests).toEqual([expectedRequest(previousModel, false), expectedRequest(model, enabled)]);
+
+  const reopened = resolveNativeAgentProviderBindingConfiguration(changed.snapshot, opened.providerBinding, 'existing');
+  await send(opened, reopened.configuration, false);
+  expect(requests[2]).toEqual(expectedRequest(model, enabled));
 });

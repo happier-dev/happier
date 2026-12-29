@@ -1,3 +1,4 @@
+import { isRecord } from '../../common/records.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { sameQualifiedConnectedAccountGroupRef, type QualifiedConnectedAccountGroupRef } from '../../connect/qualifiedConnectedAccountsV4.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
@@ -177,7 +178,11 @@ async function execute(request: Input): Promise<unknown> {
       source: projectTeamCredentialShareSourceV1(home.source, share?.poolAccountIds),
       routes: home.deliveryPolicy.preferredAllowedModes, unencryptedRecipients: share?.unencryptedRecipients ?? false };
     const result = await request.callHome(home);
-    return await settle(host.store, { previous: null, seen: null, next }, result);
+    const settled = await settle(host.store, { previous: null, seen: null, next }, result);
+    if (!next.unencryptedRecipients && next.routes.includes('direct') && isRecord(settled) && !readActionFailureEnvelope(settled)) {
+      return { ...settled, readableCopiesNotice: 'Members without encryption can use this share via Direct only while your computer is online unless you allow a readable copy by setting share.unencryptedRecipients to true.' };
+    }
+    return settled;
   }
 
   const { share, ...home } = request.input;

@@ -126,6 +126,8 @@ export type SessionModelPickerOption = OptionPickerOption<SessionModelPickerOpti
     /** Recovery can be clickable while the model remains unavailable for selection. */
     availability?: 'available' | 'unavailable';
     unavailableReason?: string | null;
+    /** A row explanation that stays visible when its short reason heads a group. */
+    unavailableDetail?: string;
     /** What the model is chosen for refuses it, so it doesn't come back by itself. */
     refusedHere?: boolean;
     /** What choosing a Team's shared account means, also part of `description`; for lists that word their own rows. */

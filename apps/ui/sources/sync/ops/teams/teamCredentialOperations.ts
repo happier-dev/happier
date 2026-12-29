@@ -61,6 +61,7 @@ import {
 } from '@happier-dev/protocol/teams';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { TeamCredentialCreateActionOutputV1Schema } from '@happier-dev/protocol/teams/credentials/actionsV1';
 import type { PlannedSessionTeamCredentialContextV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { TeamCredentialProviderApplicationQueryV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import type { PrivateLabelStoredV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
@@ -501,7 +502,7 @@ export function createTeamCredentialResource(params: Readonly<{
         actionId: 'teams.credentials.create',
         ...(params.confirmedByPresentUser ? { approval: 'surface_confirmed' } : {}),
         resourceId: params.resourceId,
-        parse: (value) => TeamCredentialResourceSummaryV1Schema.parse(value),
+        parse: (value) => TeamCredentialCreateActionOutputV1Schema.parse(value),
         ...(params.handlers ? { handlers: params.handlers } : {}),
         input: { teamId: params.address.teamId, resourceId: params.resourceId, displayName: params.displayName,
             source: params.source, deliveryPolicy: params.deliveryPolicy, sessionUsePolicy: params.sessionUsePolicy,

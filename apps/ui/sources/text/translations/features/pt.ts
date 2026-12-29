@@ -21645,6 +21645,7 @@ const portuguese: TeamsTranslationRoot = {
                 memberNotEligible: 'Esta pessoa n\u00e3o pode usar esta credencial.',
                 sessionPolicyIncompatible: 'Esta credencial n\u00e3o pode ser usada nesta sess\u00e3o com a sua pol\u00edtica de partilha.',
                 brokerUnavailable: 'A máquina por onde passa esta credencial não está acessível agora. Tente de novo quando ela voltar.',
+                directKeyNeedsLenderComputer: 'Este compartilhamento precisa que o computador de quem compartilha esteja online para entregar a chave.',
                 brokerInitiatorUnavailable: 'A conex\u00e3o para usar credenciais compartilhadas ainda n\u00e3o est\u00e1 pronta na m\u00e1quina que executa o agente. Verifique a conex\u00e3o da m\u00e1quina com este Home e tente novamente.',
                 sourceOwnerRequired: 'Só quem detém esta fonte pode fazer esta alteração.',
                 nativeDeliveryUnavailable: 'A entrega nativa de credenciais não está disponível ou não pôde ser verificada nesta máquina. Escolha outra máquina ou credencial partilhada.',

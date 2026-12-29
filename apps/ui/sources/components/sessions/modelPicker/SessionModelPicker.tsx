@@ -940,11 +940,12 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             title: t('common.unavailable'),
             present: (option, _section, sharedReason) => ({
                 ...option,
-                description: sharedReason
-                    ? option.source?.label
-                    : joinHappierFacts(option.source?.label, option.unavailableReason) || option.description,
+                description: option.unavailableDetail
+                    ? joinHappierFacts(option.source?.label, option.unavailableDetail)
+                    : sharedReason ? option.source?.label
+                        : joinHappierFacts(option.source?.label, option.unavailableReason) || option.description,
                 // Why it can't be chosen here is the point of the row, also on a phone.
-                descriptionLines: option.refusedHere ? 0 : undefined,
+                descriptionLines: option.refusedHere || option.unavailableDetail ? 0 : undefined,
                 ...(option.source ? { source: { ...option.source, inDescription: true } } : {}),
             }),
         });

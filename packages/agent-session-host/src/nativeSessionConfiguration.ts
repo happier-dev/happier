@@ -34,24 +34,43 @@ import type { RuntimeConfigUpdateOutcomeV1, RuntimeTurnConfigUpdate } from './ru
 export function projectNativeAgentProviderBindingConfiguration(
     configuration: AgentSessionConfigurationSnapshot,
     providerBinding: AgentSessionOpenRequest['providerBinding'],
-    appliesBindingAdmission = true,
 ): AgentSessionConfigurationSnapshot {
+    return resolveNativeAgentProviderBindingConfiguration(configuration, providerBinding, 'start').configuration;
+}
+
+export function resolveNativeAgentProviderBindingConfiguration(
+    intent: AgentSessionConfigurationSnapshot,
+    providerBinding: AgentSessionOpenRequest['providerBinding'],
+    phase: 'start' | 'existing' | 'current',
+): Readonly<{ intent: AgentSessionConfigurationSnapshot; configuration: AgentSessionConfigurationSnapshot }> {
     // The host refuses unlisted tools when the Agent asks. Where no tool is listed, no mode may act without asking.
-    const allowsNoTool = configuration.unlistedTools === 'deny' && !configuration.allowedTools?.length;
+    const allowsNoTool = intent.unlistedTools === 'deny' && !intent.allowedTools?.length;
     const source = providerBinding?.source?.kind === 'team_resource' ? providerBinding.source : undefined;
+    const choice = intent.options[PROVIDER_REASONING_EFFORT_OPTION_ID];
+    let options = intent.options;
+    // On a replacement or reopen, a preference carries only where the bound model offers it.
+    if (phase === 'existing' && providerBinding && choice?.value != null
+        && !offersModelReasoningEffort(providerBinding.model.modelOptions, choice.value)) {
+        const { [PROVIDER_REASONING_EFFORT_OPTION_ID]: _unavailable, ...remaining } = options;
+        options = remaining;
+    }
     const defaultEffort = source?.reasoningEffortAtAdmission ?? source?.reasoningEffortDefault;
-    const admittedEffort = appliesBindingAdmission ? source?.reasoningEffortAtAdmission : undefined;
-    const effort = admittedEffort ?? (defaultEffort !== undefined
-        && configuration.options[PROVIDER_REASONING_EFFORT_OPTION_ID]?.value == null
-        && providerBinding && readProviderReasoningEffortOption(providerBinding.model)?.options?.some(option => option.value === defaultEffort)
-        ? defaultEffort : undefined);
+    // The first open uses the Home's exact admission. After that, a surviving member choice takes precedence.
+    const effort = (phase === 'start' ? source?.reasoningEffortAtAdmission : undefined)
+        ?? (defaultEffort !== undefined
+            && options[PROVIDER_REASONING_EFFORT_OPTION_ID]?.value == null
+            && providerBinding && readProviderReasoningEffortOption(providerBinding.model)?.options?.some(option => option.value === defaultEffort)
+            ? defaultEffort : undefined);
+    const snapshot = {
+        ...intent, options,
+        ...(allowsNoTool ? { permissionIntent: { ...intent.permissionIntent, value: 'read-only' as const } } : {}),
+        ...(providerBinding ? { model: { ...intent.model, value: providerBinding.model.id } } : {}),
+    };
     return {
-        ...configuration,
-        ...(allowsNoTool ? { permissionIntent: { ...configuration.permissionIntent, value: 'read-only' as const } } : {}),
-        ...(providerBinding ? { model: { ...configuration.model, value: providerBinding.model.id } } : {}),
-        ...(effort !== undefined ? { options: { ...configuration.options,
-            [PROVIDER_REASONING_EFFORT_OPTION_ID]: { value: effort, updatedAtMs: configuration.model.updatedAtMs },
-        } } : {}),
+        intent: snapshot,
+        configuration: effort === undefined ? snapshot : { ...snapshot, options: { ...options,
+            [PROVIDER_REASONING_EFFORT_OPTION_ID]: { value: effort, updatedAtMs: intent.model.updatedAtMs },
+        } },
     };
 }
 
@@ -76,14 +95,6 @@ export function applyNativeAgentConfigurationUpdate(
         || typeof configOptionValue === 'number'
         || typeof configOptionValue === 'boolean'
     );
-    const nextModel = update.providerBinding?.model;
-    const effort = current.options[PROVIDER_REASONING_EFFORT_OPTION_ID];
-    // An effort chosen for the model before stays only where the next one offers it.
-    const { [PROVIDER_REASONING_EFFORT_OPTION_ID]: _effort, ...otherOptions } = current.options;
-    const nextSource = update.providerBinding?.source;
-    const hasAdmittedEffort = nextSource?.kind === 'team_resource' && nextSource.reasoningEffortAtAdmission !== undefined;
-    const options = hasAdmittedEffort || (nextModel && nextModel.id !== currentProviderBinding?.model.id && effort
-        && !offersModelReasoningEffort(nextModel.modelOptions, effort.value)) ? otherOptions : current.options;
     const workspaceWrites = update.workspaceWrites ?? (getWorkspaceWrites ? getWorkspaceWrites() : current.workspaceWrites);
     const intent = AgentSessionConfigurationSnapshotV1Schema.parse({
         ...(current.allowedTools === undefined ? {} : { allowedTools: current.allowedTools }),
@@ -101,17 +112,18 @@ export function applyNativeAgentConfigurationUpdate(
             : current.permissionIntent,
         options: hasConfigOptionValue
             ? {
-                ...options,
+                ...current.options,
                 [configOptionId]: { value: configOptionValue, updatedAtMs },
             }
-            : options,
+            : current.options,
     });
-    const applied = projectNativeAgentProviderBindingConfiguration(intent, update.providerBinding ?? currentProviderBinding, Boolean(update.providerBinding));
+    const applied = resolveNativeAgentProviderBindingConfiguration(
+        intent, update.providerBinding ?? currentProviderBinding, update.providerBinding ? 'existing' : 'current',
+    );
     return {
-        // The share's default is runtime configuration, never stored as member intent.
-        snapshot: { ...applied, options: intent.options },
+        snapshot: applied.intent,
         request: {
-            ...applied,
+            ...applied.configuration,
             ...(update.providerBinding ? { providerBinding: update.providerBinding } : {}),
         },
     };

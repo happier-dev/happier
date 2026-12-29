@@ -250,13 +250,19 @@ export function buildTeamCredentialModelPickerSections(
             }];
         });
         if (options.length === 0) {
-            const unavailableReason = teamCredentialUnavailableReason(resource, undefined, false, input.teamCredentialDisplayNames);
+            const needsLenderComputer = !resource.deliveryUnavailableReason
+                && resource.readiness.kind === 'broker_unavailable'
+                && (resource.readiness.reason === undefined || resource.readiness.reason === 'projection_unavailable')
+                && resource.allowedRoutes?.every(route => route === 'direct') && resource.mayReceiveDirect
+                && resource.directMaterialState !== 'current';
+            const unavailableDetail = needsLenderComputer ? t('teams.credentials.errors.directKeyNeedsLenderComputer') : undefined;
+            const unavailableReason = unavailableDetail ?? teamCredentialUnavailableReason(resource, undefined, false, input.teamCredentialDisplayNames);
             if (!unavailableReason) return [];
             const policyDenied = resource.readiness.kind === 'policy_denied' && resource.readiness.reason !== undefined;
             const recoveryPresentation = policyDenied ? null : teamCredentialRecoveryPresentation(
                 resource.recoveryAction, { isSourceCustodian: false },
             );
-            const recovery = recoveryPresentation === null || namesOwnRecovery(resource, input.teamCredentialDisplayNames)
+            const recovery = recoveryPresentation === null || unavailableDetail || namesOwnRecovery(resource, input.teamCredentialDisplayNames)
                 ? null : teamCredentialRecoveryLabel(recoveryPresentation);
             options.push({
                 value: null,
@@ -267,6 +273,7 @@ export function buildTeamCredentialModelPickerSections(
                     .filter((value): value is string => Boolean(value)).join(' · '),
                 disabled: policyDenied || !input.onRecoverTeamCredentialResource,
                 availability: 'unavailable',
+                ...(unavailableDetail ? { unavailableDetail } : {}),
                 unavailableReason: teamCredentialUnavailableReason(resource, undefined, true)
                     ?? resourceShortUnavailableLabel(resource.readiness,
                         input.teamCredentialResourceStatusByKey?.get(`${resource.teamId}:${resource.id}`)),

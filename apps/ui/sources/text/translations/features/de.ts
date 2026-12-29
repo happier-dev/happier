@@ -21459,6 +21459,7 @@ const german: TeamsTranslationRoot = {
                 memberNotEligible: 'Diese Person kann diese Zugangsdaten nicht verwenden.',
                 sessionPolicyIncompatible: 'Diese Zugangsdaten k\u00f6nnen in dieser Session unter ihrer Freigaberichtlinie nicht verwendet werden.',
                 brokerUnavailable: 'Der Rechner, über den diese Zugangsdaten laufen, ist gerade nicht erreichbar. Versuche es erneut, sobald er zurück ist.',
+                directKeyNeedsLenderComputer: 'Diese Freigabe braucht den Computer der teilenden Person online, um den Schl\u00fcssel zu \u00fcbergeben.',
                 brokerInitiatorUnavailable: 'Die Verbindung f\u00fcr geteilte Zugangsdaten ist auf dem Rechner, auf dem der Agent l\u00e4uft, noch nicht bereit. Pr\u00fcfe seine Verbindung zu diesem Home und versuche es erneut.',
                 sourceOwnerRequired: 'Nur wer diese Quelle besitzt, kann diese Änderung vornehmen.',
                 nativeDeliveryUnavailable: 'Die native Bereitstellung von Zugangsdaten ist auf diesem Rechner nicht verfügbar oder konnte nicht geprüft werden. Wähle einen anderen Rechner oder geteilte Zugangsdaten.',

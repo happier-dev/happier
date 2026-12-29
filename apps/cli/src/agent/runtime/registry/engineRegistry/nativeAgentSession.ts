@@ -20,7 +20,6 @@ import { resolveConfiguredNativeHomePath } from '@happier-dev/plugin-sdk/fs';
 import { CODEX_NATIVE_HOME } from '@happier-dev/protocol/agents/codex/native-home-policy';
 import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { readSessionModelSelectionProviderConnectionId, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
-import { offersModelReasoningEffort, PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { omitAccountsReplacedByProvider, withoutAccountsReplacedByProvider } from './leftOutConnectedAccounts';
 import { projectNativeProviderReplacementEnvironment } from './nativeProviderReplacementEnvironment';
 import { createSessionHolderAdoptedTurnReader, hasSessionHolderAdoptToken } from '@/subprocess/supervision/sessionHolder';
@@ -79,10 +78,7 @@ import { resolveLinkedExternalSessionAuthorityV1, resolveLinkedExternalSessionMe
 import { SESSION_AGENT_ACTIVITY_HEADLINE_METADATA_KEY } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 import { SessionActivityHeadlineBundleV1Schema } from '@happier-dev/protocol/sessions/work/sessionActivityHeadlineBundleV1';
 import type { ExternalSessionsSource, SessionEnvOverlayV1, SessionRuntimeIssueV1, PluginMachineMaterializationRefV1, PluginSourceCustodyV1, CodingPromptBehaviorV1 } from '@happier-dev/protocol';
-import {
-    applyNativeAgentConfigurationUpdate,
-    projectNativeAgentProviderBindingConfiguration,
-} from '@happier-dev/agent-session-host/nativeSessionConfiguration';
+import { resolveNativeAgentProviderBindingConfiguration } from '@happier-dev/agent-session-host/nativeSessionConfiguration';
 import {
     getAgentLocalControlCapability,
     getAgentCatalogDefinition,
@@ -3176,16 +3172,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 : null;
             const openingExistingBinding = replacementReason === 'runtime_recovery'
                 || (!replacementReason && (openIntent.kind === 'resume' || sessionInput.resume.existingSessionId !== undefined));
-            const savedEffort = openInputs.configuration.options[PROVIDER_REASONING_EFFORT_OPTION_ID];
-            const keepsLaterEffort = openingExistingBinding && savedEffort !== undefined
-                && savedEffort.updatedAtMs > openInputs.configuration.model.updatedAtMs
-                && offersModelReasoningEffort(openInputs.providerBinding?.model.modelOptions, savedEffort.value);
-            openInputs = Object.freeze({
-                ...openInputs,
-                configuration: projectNativeAgentProviderBindingConfiguration(
-                    projectToolListForAgent(openInputs.configuration), openInputs.providerBinding, !keepsLaterEffort,
-                ),
-            });
+            const bindingConfiguration = resolveNativeAgentProviderBindingConfiguration(
+                projectToolListForAgent(openInputs.configuration), openInputs.providerBinding, openingExistingBinding ? 'existing' : 'start',
+            );
+            openInputs = Object.freeze({ ...openInputs, configuration: bindingConfiguration.configuration });
             const agentEnvironment = hostRuntimeParams.agentEnvironment;
             if (agentEnvironment) {
                 const values = Object.freeze({ ...openInputs.launchEnvironment.values, ...agentEnvironment });
@@ -4037,7 +4027,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 ? null
                 : parsedAppliedTeamCredentialModel.success ? Object.freeze(parsedAppliedTeamCredentialModel.data) : undefined;
             const openedWithoutConnectedServices = (openRequest.connectedAccounts?.length ?? 0) === 0;
-            let configurationAfterSavedModelRestore = openInputs.configuration;
+            let configurationAfterSavedModelRestore = bindingConfiguration.intent;
             const unavailableSavedModel = session.unavailableSavedModel;
             if (unavailableSavedModel && openRequest.configuration?.model.value === unavailableSavedModel.requestedModelId) {
                 hostRuntimeParams.onUnavailableSavedModel?.(unavailableSavedModel, openRequest.configuration.model.updatedAtMs);

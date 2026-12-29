@@ -50,6 +50,18 @@ describe('recording a Team share', () => {
     expect(refused.shares()).toEqual([]);
   });
 
+  it.each([undefined, false, true])('explains unreadable Direct copies when the lender chooses %s', async unencryptedRecipients => {
+    const w = world();
+    const result = await w.create({ deliveryPolicy: { preferredAllowedModes: ['direct'] },
+      ...(unencryptedRecipients === undefined ? {} : { share: { unencryptedRecipients } }) });
+    expect(w.shares()).toMatchObject([{ routes: ['direct'], unencryptedRecipients: unencryptedRecipients === true }]);
+    if (unencryptedRecipients) {
+      expect(result).not.toHaveProperty('readableCopiesNotice');
+    } else {
+      expect(result).toHaveProperty('readableCopiesNotice', expect.stringMatching(/computer is online.*share\.unencryptedRecipients/));
+    }
+  });
+
   it('names the existing share when the Home accepted it but the record could not be saved', async () => {
     const w = world({ failWrite: 1 });
     await expect(w.create()).resolves.toMatchObject({ ok: false, errorCode: 'share_again_required',
