@@ -1,11 +1,11 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { flushHookEffects, renderScreen, standardCleanup, teamSummaryFixture } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderScreen, standardCleanup, teamSummaryFixture } from '@/dev/testkit';
 import { installPromptStacksCommonModuleMocks } from '@/components/settings/prompts/stacks/promptStacksScreenTestHelpers';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowMutationRequestV1Schema, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowMutationRequestV1Schema, ProjectAccountRowReadRequestV1Schema, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { PROJECT_SOURCES_READ_BATCH_PATH_V1, ProjectSourcesUpdateInputV1Schema, type ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { ArtifactAccessGrantsListResponseV1Schema, type ArtifactAccessGrantRowV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -243,6 +243,74 @@ describe('ProjectContextBody', () => {
         if (signedIn) expect(sourceReads.length).toBeGreaterThan(0);
         else expect(sourceReads).toHaveLength(0);
         expect(sourceReads.every(request => request.serverId === serverId)).toBe(true);
+    });
+
+    it.each(['leaving Context', 'switching Projects in place'] as const)('keeps a completed detach in its original Project without offering Undo after %s', async (navigation) => {
+        const { readPresentationNotices, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+        retirePresentationNotice();
+        const serverUrl = 'https://project-detach.test';
+        const serverId = await homes.addHome({ name: 'Project detach', serverUrl, accountId: scope.accountId });
+        const capturedScope = { serverId, accountId: scope.accountId };
+        const settings = { ...settingsDefaults, actionsSettingsV1: { v: 1 as const, actions: {},
+            approvalWaivedSurfaces: { 'projects.context.update': ['ui' as const] } } };
+        storage.setState({ settings, settingsScope: capturedScope, profileScope: capturedScope });
+        homes.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: settings }, version: 8 } });
+        publishAppliedActiveServerSnapshot({ serverId, serverUrl, generation: 2 });
+        const projectA = { ...workspaceRef, serverId };
+        const projectB = { ...projectA, id: 'wr_2', rootPath: '/repo/other', projectKey: 'other' };
+        const memory = entry('memory-entry', 'memory-1');
+        const otherGuide = entry('other-guide', 'guide-1');
+        const organizations = ([[projectA, memory], [projectB, otherGuide]] as const).map(([project, document]) => ({
+            key: { kind: 'project-organization' as const, serverId, projectKey: project.projectKey },
+            revision: 1,
+            value: { promptStack: [document] },
+        }));
+        const rows = new Map(organizations.map(({ key, revision, value }): [string, ProjectAccountRowV1] =>
+            [key.projectKey, { key, revision, content: { t: 'plain', v: { key, value } } }]));
+        storage.getState().activateProjectAccountRowsScope(capturedScope);
+        storage.getState().applyProjectAccountRowsForScope(capturedScope, {
+            scope: capturedScope, status: 'ready', coverage: 'complete', workspaceRefs: [projectA, projectB],
+            relationships: [], revisionsByPhysicalKey: {}, organizations,
+        });
+        homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, { select: input => {
+            const { key } = ProjectAccountRowReadRequestV1Schema.parse(input);
+            expect(key.kind).toBe('project-organization');
+            return key.kind === 'project-organization' ? { body: { status: 'present', row: rows.get(key.projectKey) } } : undefined;
+        } });
+        const detachReply = createDeferred<void>(caseSignal);
+        homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/mutate`, { select: input => {
+            const [mutation] = ProjectAccountRowMutationRequestV1Schema.parse(input).mutations;
+            if (!mutation || mutation.key.kind !== 'project-organization') throw new Error('Expected a Project organization mutation');
+            const row = { key: mutation.key, revision: 2, content: mutation.content };
+            rows.set(row.key.projectKey, row);
+            return { body: { status: 'updated', rows: [row], cursor: row.revision },
+                ...(row.key.projectKey === projectA.projectKey ? { respondAfter: detachReply.promise } : {}) };
+        } });
+        const screen = await renderScreen(<ProjectContextBody workspaceRef={projectA} />);
+        await screen.pressByTestIdAsync('project-context.memory.detach');
+        await settled(() => expect(rows.get(projectA.projectKey)?.revision).toBe(2));
+        expect(screen.findByTestId('project-context.memory.detach')).toBeTruthy();
+
+        let otherScreen = screen;
+        if (navigation === 'leaving Context') {
+            await screen.unmount();
+            otherScreen = await renderScreen(<ProjectContextBody workspaceRef={projectB} />);
+        } else {
+            await screen.update(<ProjectContextBody workspaceRef={projectB} />);
+        }
+        expect(otherScreen.findByTestId('project-context.personal.other-guide')).toBeTruthy();
+        await act(async () => { detachReply.resolve(); });
+        await settled(() => expect(storage.getState().projectAccountRows?.organizations.find(
+            ({ key }) => key.projectKey === projectA.projectKey,
+        )?.value.promptStack).toEqual([]));
+        const notices = readPresentationNotices().filter(notice => notice.undo);
+        await act(async () => { for (const notice of notices) notice.undo?.run(); });
+        await flushHookEffects();
+        expect(rows.get(projectB.projectKey)?.revision).toBe(1);
+        expect(notices).toEqual([]);
+        await otherScreen.update(<ProjectContextBody workspaceRef={projectA} />);
+        expect(otherScreen.findByTestId('project-context.memory.detach')).toBeNull();
+        expect(otherScreen.findByTestId('project-context.memory.remember')).toBeTruthy();
     });
 
     describe('attached document audience through the real Source and Artifact Actions', () => {

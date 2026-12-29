@@ -101,11 +101,11 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
   );
 
   const settle = React.useCallback(
-    (run: Promise<ProjectContextOutcome>, tag: string) => {
+    (run: Promise<ProjectContextOutcome>, tag: string, isCurrent?: () => boolean) => {
       setRefusal(null);
       fireAndForget(
         run.then((outcome) => {
-          if (outcome === 'conflict' || outcome === 'refused') setRefusal(outcome);
+          if ((outcome === 'conflict' || outcome === 'refused') && isCurrent?.() !== false) setRefusal(outcome);
         }),
         { tag },
       );
@@ -150,16 +150,29 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
 
   const latest = React.useRef({ shared, personal });
   React.useLayoutEffect(() => { latest.current = { shared, personal }; }, [personal, shared]);
-  // Undo writes through this page's Source reader, so it leaves with the page.
+  // The removal notice and its inverse belong to this visit to the Project's Context.
   const removedNotice = `project-context-removed:${projectRef.serverId}:${projectRef.projectKey}`;
-  React.useEffect(() => () => retirePresentationNotice(removedNotice), [removedNotice]);
+  const sourceId = props.workspaceRef.source?.sourceId;
+  const removalScope = React.useRef<symbol | null>(null);
+  React.useLayoutEffect(() => {
+    removalScope.current = Symbol();
+    return () => {
+      removalScope.current = null;
+      retirePresentationNotice(removedNotice);
+    };
+  }, [removedNotice, sourceId]);
 
   /** Attaches the same entry again, with its switch and budget, in front of the document it stood before. */
-  const restore = React.useCallback(async (layer: Layer, entry: PromptStackEntryV1, nextId: string | undefined): Promise<ProjectContextOutcome> => {
+  const restore = React.useCallback(async (
+    layer: Layer,
+    entry: PromptStackEntryV1,
+    nextId: string | undefined,
+    isCurrent: () => boolean,
+  ): Promise<ProjectContextOutcome> => {
     const attached = layer === 'shared'
       ? await latest.current.shared.update({ kind: 'attach', attachment: { purpose: 'context', entry } })
       : await latest.current.personal.update({ kind: 'attach', entry });
-    if (attached !== 'applied' || !nextId || !latest.current[layer].entries.some(({ id }) => id === nextId)) return attached;
+    if (attached !== 'applied' || !isCurrent() || !nextId || !latest.current[layer].entries.some(({ id }) => id === nextId)) return attached;
     return layer === 'shared'
       ? latest.current.shared.update({ kind: 'reorder', attachmentId: entry.id, beforeId: nextId })
       : latest.current.personal.update({ kind: 'reorder', entryId: entry.id, siblingId: nextId, position: 'before' });
@@ -167,6 +180,9 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
 
   const remove = React.useCallback(
     (layer: Layer, entry: PromptStackEntryV1, title: string) => {
+      const scope = removalScope.current;
+      if (scope === null) return;
+      const isCurrent = () => removalScope.current === scope;
       // Only a document this viewer can read can be attached again, so only then does Undo take the question's place.
       const restorable = presentations.status(entry) === 'ready';
       const { entries: before } = layer === 'shared' ? shared : personal;
@@ -181,6 +197,7 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
               destructive: true,
             },
           )) return;
+          if (!isCurrent()) return;
           shareOffers.clear(entry.ref.artifactId);
           const removal = layer === 'shared'
             ? shared.update({
@@ -189,11 +206,16 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
                 attachmentId: entry.id,
               })
             : personal.update({ kind: 'detach', entryId: entry.id });
-          settle(removal, 'ProjectContext.detach');
-          if (await removal !== 'applied' || !restorable) return;
+          settle(removal, 'ProjectContext.detach', isCurrent);
+          if (await removal !== 'applied' || !restorable || !isCurrent()) return;
           publishPresentationNotice({ key: removedNotice, severity: 'info', emphasis: title,
             message: t('contextPages.project.removed', { document: title }),
-            undo: { label: t('common.undo'), run: () => settle(restore(layer, entry, nextId), 'ProjectContext.undoRemove') } });
+            undo: {
+              label: t('common.undo'),
+              run: () => {
+                if (isCurrent()) settle(restore(layer, entry, nextId, isCurrent), 'ProjectContext.undoRemove', isCurrent);
+              },
+            } });
         })(),
         { tag: 'ProjectContext.remove' },
       );
