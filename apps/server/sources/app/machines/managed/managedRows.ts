@@ -642,16 +642,21 @@ type ManagedPublicationTarget = Readonly<{ homeId: string; managedId: string; ne
     | Readonly<{ controllerMachineId?: string }>;
 type ReadManagedAdditionalPublicationAccounts = (tx: Tx, row: StoredManagedMachine) => Promise<readonly string[]>;
 
+/** Without a managing computer, changes go to the custodian. */
+function managedCustodianPublicationAccountIds(row: Pick<StoredManagedMachine, 'controllerMachineId' | 'custodianAccountId'>): string[] {
+    return row.controllerMachineId === null ? [row.custodianAccountId] : [];
+}
+
 /** The same pure census serves managed endpoints and ordinary enrollment before Machine writes. */
 export async function readManagedMachinePublicationAudienceInTx(tx: Tx, target: ManagedPublicationTarget,
     additionalMachineIds: readonly string[] = [], readAdditionalAccountIdsInTx?: ReadManagedAdditionalPublicationAccounts): Promise<string[]> {
     let machineIds: string[];
-    let creatorAccountId: string | undefined;
+    let rowAccountIds: readonly string[] = [];
     let additionalAccountIds: readonly string[] = [];
     if (!('managedId' in target)) machineIds = target.controllerMachineId ? [target.controllerMachineId] : [];
     else {
         const row = await readManagedMachineInTx(tx, target);
-        creatorAccountId = readManagedAdmissionState(row.admittedInput).enrollmentAccountId ?? row.custodianAccountId;
+        rowAccountIds = [readManagedEnrollmentAccountId(row), ...managedCustodianPublicationAccountIds(row)];
         machineIds = [row.controllerMachineId, row.enrolledMachineId, target.nextControllerMachineId]
             .filter((id): id is string => typeof id === 'string');
         if (readAdditionalAccountIdsInTx) additionalAccountIds = await readAdditionalAccountIdsInTx(tx, row);
@@ -662,7 +667,7 @@ export async function readManagedMachinePublicationAudienceInTx(tx: Tx, target: 
         : new Map<string, string[]>();
     return [...new Set([
         ...uniqueMachineIds.flatMap(machineId => audiences.get(machineId) ?? []),
-        ...(creatorAccountId ? [creatorAccountId] : []),
+        ...rowAccountIds,
         ...additionalAccountIds,
     ])];
 }
@@ -990,7 +995,7 @@ function managedPolicyMachineIds(row: StoredManagedMachine): string[] {
 
 function projectManagedPolicyPublicationAudience(row: StoredManagedMachine, admittedInput: StoredManagedMachine['admittedInput'],
     audiences: ReadonlyMap<string, string[]>, access: ManagedPublicationRoles) {
-    const controllerAccountIds = row.controllerMachineId ? audiences.get(row.controllerMachineId) ?? [] : [row.custodianAccountId];
+    const controllerAccountIds = row.controllerMachineId ? audiences.get(row.controllerMachineId) ?? [] : managedCustodianPublicationAccountIds(row);
     const candidates = [...new Set([...controllerAccountIds, ...(row.enrolledMachineId ? audiences.get(row.enrolledMachineId) ?? [] : [])])];
     const recipients = candidates.filter(accountId => resolveManagedMachineRole(row, accountId,
         row.controllerMachineId ? access.get(row.controllerMachineId)?.get(accountId) ?? null : null,
@@ -1005,7 +1010,7 @@ async function readManagedPolicyPublicationFactsInTx(tx: Tx, rows: readonly Stor
     const audiences = await readMachineAudienceAccountIdsForMachinesInTx(tx, [...machineIds, ...additionalMachineIds]);
     const access = await resolveEffectiveMachineAccessForMachinesInTx(tx, { machineIds,
         accountIds: [...new Set([...machineIds.flatMap(id => audiences.get(id) ?? []),
-            ...rows.filter(row => row.controllerMachineId === null).map(row => row.custodianAccountId)])] });
+            ...rows.flatMap(managedCustodianPublicationAccountIds)])] });
     return { audiences, access };
 }
 
