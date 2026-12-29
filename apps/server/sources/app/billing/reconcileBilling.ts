@@ -514,21 +514,24 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     const firstPurchasedAt = purchase?.firstStartedAt?.getTime() ?? purchasedAt;
                     for (const source of verifiedSources) {
                         if (source.facts.supporter.earned) continue;
-                        const moved = await transferSupporterRecordInTx(tx, source.id, destination.id, (prior, restored) => {
-                            // The signed transfer names the predecessor. Match both grants to its Store purchase
-                            // before replacing a number assigned by an earlier Restore.
-                            if (destination.polarSupporter.earned) return false;
-                            const grantedAt = prior.grantedAt?.getTime();
-                            if (prior.kind === "supporter_once" && restored.kind === "supporter_once") {
-                                const standalonePurchase = revenueCat.standaloneSupporterPurchasedAt;
-                                return rest.length === 1 && standalonePurchase !== null
-                                    && grantedAt === standalonePurchase && restored.grantedAt?.getTime() === standalonePurchase;
-                            }
-                            return source.id === from
-                                && prior.kind === "plan" && restored.kind === "plan"
-                                && grantedAt !== undefined && firstPurchasedAt !== undefined && purchasedAt !== undefined
-                                && (grantedAt === firstPurchasedAt || grantedAt === purchasedAt)
-                                && restored.grantedAt?.getTime() === purchasedAt;
+                        const moved = await transferSupporterRecordInTx(tx, source.id, destination.id, {
+                            now,
+                            matches: (prior, restored) => {
+                                // The signed transfer names the predecessor. Match both grants to its Store purchase
+                                // before replacing a number assigned by an earlier Restore.
+                                if (destination.polarSupporter.earned) return false;
+                                const grantedAt = prior.grantedAt?.getTime();
+                                if (prior.kind === "supporter_once" && restored.kind === "supporter_once") {
+                                    const standalonePurchase = revenueCat.standaloneSupporterPurchasedAt;
+                                    return rest.length === 1 && standalonePurchase !== null
+                                        && grantedAt === standalonePurchase && restored.grantedAt?.getTime() === standalonePurchase;
+                                }
+                                return source.id === from
+                                    && prior.kind === "plan" && restored.kind === "plan"
+                                    && grantedAt !== undefined && firstPurchasedAt !== undefined && purchasedAt !== undefined
+                                    && (grantedAt === firstPurchasedAt || grantedAt === purchasedAt)
+                                    && restored.grantedAt?.getTime() === purchasedAt;
+                            },
                         });
                         if (moved) {
                             movedFrom = source.id;

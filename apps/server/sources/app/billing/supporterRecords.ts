@@ -74,7 +74,10 @@ type SupporterGrant = Readonly<{ kind: string | null; grantedAt: Date | null }>;
 
 /** A store restore moves the number while the destination owns the resulting record. */
 export async function transferSupporterRecordInTx(
-    tx: Tx, from: string, to: string, replacesGrant?: (source: SupporterGrant, target: SupporterGrant) => boolean,
+    tx: Tx, from: string, to: string, replacement?: Readonly<{
+        matches: (source: SupporterGrant, target: SupporterGrant) => boolean;
+        now: Date;
+    }>,
 ): Promise<boolean> {
     const sourceWhere = isSupporterCode(from) ? { code: from } : { accountId: from };
     const toCode = isSupporterCode(to);
@@ -85,9 +88,22 @@ export async function transferSupporterRecordInTx(
         ...grant, code: true, publicName: true, publicLink: true, githubLogin: true, discordUserId: true,
     } });
     if (!source || source.number === null || source.kind === "github_sponsor") return false;
-    if (target?.number != null && !replacesGrant?.(source, target)) return false;
-    if (!toCode && !await tx.account.findUnique({ where: { id: to }, select: { id: true } })) return false;
-    if (target) await tx.supporterRecord.delete({ where: { id: target.id }, select: { id: true } });
+    if (!toCode && !target && !await tx.account.findUnique({ where: { id: to }, select: { id: true } })) return false;
+    if (target?.number != null) {
+        if (!replacement?.matches(source, target)) return false;
+        // Keep the issued number in the allocator. The reserved value is outside the public code grammar.
+        await tx.supporterRecord.update({
+            where: { id: target.id },
+            data: {
+                accountId: null, code: `retired-number:${target.number}`, revokedAt: replacement.now,
+                kind: null, grantedAt: null, recurringActive: false, recurringSince: null,
+                publicName: null, publicLink: null, githubLogin: null, discordUserId: null,
+            },
+            select: { id: true },
+        });
+    } else if (target) {
+        await tx.supporterRecord.delete({ where: { id: target.id }, select: { id: true } });
+    }
     await tx.supporterRecord.update({
         where: { id: source.id },
         data: {

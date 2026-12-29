@@ -1,4 +1,4 @@
-import { createHmac, randomUUID } from "node:crypto";
+import { createHmac, generateKeyPairSync, randomUUID } from "node:crypto";
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as privacyKit from "privacy-kit";
@@ -3141,6 +3141,10 @@ describe("RevenueCat billing on SQLite", () => {
         const app = createAuthenticatedTestApp({ authentication: "real" });
         billingRoutes(app, { env, fetchImpl });
         registerAccountPlanRoute(app);
+        const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+        vi.stubEnv("GOOGLE_WALLET_ISSUER_ID", "123456");
+        vi.stubEnv("GOOGLE_WALLET_SERVICE_ACCOUNT_EMAIL", "wallet@happier.example");
+        vi.stubEnv("GOOGLE_WALLET_PRIVATE_KEY_PEM", privateKey.export({ type: "pkcs8", format: "pem" }));
         try {
             const webhook = (event: Record<string, unknown>, authorization = env.REVENUECAT_WEBHOOK_AUTH) => app.inject({
                 method: "POST", url: "/v1/billing/revenuecat", headers: { authorization }, payload: { event },
@@ -3209,7 +3213,26 @@ describe("RevenueCat billing on SQLite", () => {
                 });
                 expect(result.statusCode, result.body).toBe(200);
             };
+            const walletCode = async (token: string) => {
+                const pass = await app.inject({ method: "POST", url: "/v1/supporter/wallet/google",
+                    headers: { authorization: `Bearer ${token}` }, payload: { card: "supporter" } });
+                expect(pass.statusCode, pass.body).toBe(200);
+                const [, encoded] = new URL(pass.json<{ saveUrl: string }>().saveUrl).pathname.split(".");
+                return JSON.parse(Buffer.from(encoded!, "base64url").toString()).payload.genericObjects[0].barcode.value;
+            };
+            const qr = (number: number) => `https://happier.dev/s/${String(number).padStart(4, "0")}`;
             if (orderOfDelivery !== "webhook first") await restore();
+            const provisionalNumber = orderOfDelivery === "restore first" ? (await recordFor(to.id))?.number : null;
+            const issuedQr = provisionalNumber == null ? null : await walletCode(toToken);
+            if (provisionalNumber != null) {
+                const wall = await app.inject("/v1/supporters/public");
+                expect(wall.statusCode, wall.body).toBe(200);
+                expect(wall.json().entries).toContainEqual(expect.objectContaining({ number: provisionalNumber }));
+            }
+            if (orderOfDelivery === "restore first") {
+                expect(provisionalNumber).toBeGreaterThan(original!.number!);
+                expect(issuedQr).toBe(qr(provisionalNumber!));
+            }
             if (orderOfDelivery === "refund first") {
                 state.set(to.id, subscriber(false, true));
                 expect((await webhook({ type: "CANCELLATION", app_user_id: to.id, environment: "PRODUCTION" })).statusCode).toBe(200);
@@ -3261,6 +3284,21 @@ describe("RevenueCat billing on SQLite", () => {
             expect((await analysis()).subscriptions?.months.find(row => row.month === "2026-02")).toEqual(februaryPayers);
             expect(await db.account.findUnique({ where: { id: to.id } })).toMatchObject({ supporterRing: false });
 
+            if (orderOfDelivery === "webhook first" || orderOfDelivery === "restore first") {
+                const next = await db.account.create({ data: { publicKey: randomUUID() } });
+                polar.state.orders.push(order(next.id, "supporter", "paid"));
+                expect((await webhook({ type: "RENEWAL", app_user_id: next.id })).statusCode).toBe(200);
+                const nextToken = await createAccountTokenForTests(next.id, { kind: "account", authority: "present_user" });
+                const nextNumber = (await recordFor(next.id))?.number;
+                expect.soft(nextNumber).toBeGreaterThan(provisionalNumber ?? original!.number!);
+                expect.soft(await walletCode(nextToken)).not.toBe(issuedQr ?? qr(original!.number!));
+                if (provisionalNumber != null) {
+                    const wall = await app.inject("/v1/supporters/public");
+                    expect(wall.statusCode, wall.body).toBe(200);
+                    expect.soft(wall.json().entries).not.toContainEqual(expect.objectContaining({ number: provisionalNumber }));
+                }
+            }
+
             const sandboxToken = await createAccountTokenForTests(sandbox.id, { kind: "account", authority: "present_user" });
             const sandboxPlan = async () => AccountPlanResponseV1Schema.parse((await app.inject({
                 url: "/v1/account/plan", headers: { authorization: `Bearer ${sandboxToken}` },
@@ -3289,6 +3327,7 @@ describe("RevenueCat billing on SQLite", () => {
             await db.account.update({ where: { id: sandbox.id }, data: { planEndsAt: new Date(Date.now() - DAY_MS) } });
             expect((await sandboxPlan()).plan).toBeNull();
         } finally {
+            vi.unstubAllEnvs();
             vi.useRealTimers();
             await app.close();
         }
