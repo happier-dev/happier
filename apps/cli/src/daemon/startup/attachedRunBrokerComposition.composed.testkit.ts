@@ -273,7 +273,13 @@ export async function composeAttachedRunJourney(params: Readonly<{
         deliveryMode: parentDeliveryMode,
         teamId: 'team-a',
     });
-    testState.acceptedTeamCredentialBinding = parentTeamCredentialBinding;
+    testState.acceptedTeamCredentialBinding = Object.freeze({
+        ...parentTeamCredentialBinding,
+        providerModelSelection: {
+            agentTargetKey: parentModelSelection.ref.agentTargetKey,
+            modelId: parentModelSelection.ref.modelId,
+        },
+    });
     const tracked: TrackedSession = {
         trackingKey: legacyPidSessionTrackingKey(process.pid),
         pid: process.pid,
