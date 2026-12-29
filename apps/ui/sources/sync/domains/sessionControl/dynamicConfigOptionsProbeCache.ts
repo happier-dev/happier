@@ -10,9 +10,16 @@ export type DynamicConfigOptionsProbeCacheEntry = ProbedResourceFailure & (
         expiresAt: number;
         value: readonly AcpConfigOption[];
         modelConfigOptionId?: string;
-        unavailable?: boolean;
+        unavailable?: never;
     }>
-    | Readonly<{ kind: 'error'; updatedAt: number; expiresAt: number }>);
+    | Readonly<{
+        kind: 'error';
+        updatedAt: number;
+        expiresAt: number;
+        value?: readonly AcpConfigOption[];
+        modelConfigOptionId?: never;
+        unavailable?: true;
+    }>);
 
 export const DYNAMIC_CONFIG_OPTIONS_PROBE_SUCCESS_TTL_MS = 24 * 60 * 60_000;
 export const DYNAMIC_CONFIG_OPTIONS_PROBE_ERROR_BACKOFF_MS = 60_000;
@@ -66,7 +73,7 @@ function readTransientUnavailable(key: string, nowMs = Date.now()): DynamicConfi
         return null;
     }
     return {
-        kind: 'success',
+        kind: 'error',
         updatedAt: entry.updatedAt,
         expiresAt: entry.expiresAt,
         value: entry.value,

@@ -583,7 +583,7 @@ describe('machine launch readiness', () => {
         const hook = await renderHook(() => useNewSessionAvailabilityState({
             machineAgents,
             selectedMachineId: machine.id, selectedMachine: machine, capabilityServerId: home.id,
-            machineProbesEnabled: false, runtimeCarrierAgentId: 'acme.resume/resume',
+            machineProbesEnabled: false, staticAgentId: 'coderabbit', runtimeCarrierAgentId: 'acme.resume/resume',
             externalSessionsFeatureEnabled: false, settings: settingsDefaults, resumeSessionId: null,
             backendNewSessionOptionStateByTargetKey: {}, resolvedBackendEntries: [], selectedBackendEntry: null,
             setBackendTarget: vi.fn(), machines: [machine], allProfiles: [],

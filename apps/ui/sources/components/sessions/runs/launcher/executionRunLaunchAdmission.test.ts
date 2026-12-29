@@ -432,6 +432,29 @@ afterEach(async () => {
 });
 
 describe('real execution Run launch admission', () => {
+    it.each([true, false])('uses the reported Run inventory (populated: %s)', async (populated) => {
+        const { input, session, machine, home } = await launchFixture();
+        const activeMachine = { ...machine, active: true, activeAt: Date.now() };
+        storage.setState({ settingsScope: input.accountLifetime.scope, profileScope: input.accountLifetime.scope,
+            settings: { ...settingsDefaults, experiments: true, featureToggles: { 'execution.runs': true } },
+            machines: { [machine.id]: activeMachine }, machineListByServerId: { [home.id]: [activeMachine] },
+        });
+        await publishMachineInventoryForTest(input.accountLifetime.scope, [activeMachine]);
+        const tool = supportedCapabilities.results['tool.executionRuns'];
+        const backends = populated ? tool.data.backends : {};
+        boundary.rpc.mockResolvedValue({ ...supportedCapabilities, results: { ...supportedCapabilities.results,
+            'tool.executionRuns': { ...tool, data: { ...tool.data, backends } },
+        } });
+        const hook = await renderHook(() => ({
+            backends: useSessionExecutionRunLaunchability(session.id, session, input.serverId).executionRunsBackends,
+            launcher: useSessionAgentLauncher({ sessionId: session.id, serverId: input.serverId,
+                scopeId: 'owner-launcher', session, subagents: [] }),
+        }));
+        await vi.waitFor(() => expect(hook.getCurrent().backends).toMatchObject(backends));
+        expect(hook.getCurrent().launcher.intents).toEqual(populated ? ['review'] : []);
+        await hook.unmount();
+    });
+
     it('does not rerender inactive launchability for unrelated settings while backend enablement still reaches admission', async () => {
         const { input, session, machine, home } = await launchFixture();
         storage.setState({ settingsScope: input.accountLifetime.scope, profileScope: input.accountLifetime.scope,

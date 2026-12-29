@@ -5447,8 +5447,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         { ready: !cloudHomeSelected || homeCloudStorageAllowed, reason: t('newSession.cloudWhere.controllerRequired') },
         { ready: !cloudAccountMissing, reason: t('projects.sources.chooseAccount') },
         { ready: cloudSelected || inheritsPresetDirectory || directoryPreflight.ready,
-            reason: directoryPreflight.code === 'invalid_directory' ? t('errors.permissionDenied')
-                : directoryPreflight.code ? t('newSession.requesterFoldersFailed') : t('common.loading') },
+            reason: directoryPreflight.reason
+                ?? (directoryPreflight.code ? t('newSession.requesterFoldersFailed') : t('common.loading')) },
         { ready: !configuredTargetBlocksStart,
             reason: agentLaunchBlockedReason ?? `${t('settings.acpCatalog')} · ${t('common.unavailable')}` },
         // What follows judges the Agent on screen, which nobody chose and which may still change.

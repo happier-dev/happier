@@ -164,15 +164,8 @@ export function useNewSessionAvailabilityState(params: Readonly<{
         systemToolCapabilities: selectedMachineCapabilitiesSnapshot?.response,
     }), [machineAgents, selectedMachineCapabilitiesSnapshot]);
 
-    // The Agent this picker describes is the OPERATIONAL runtime carrier, not
-    // the bundled catalog id. `staticAgentId` is null for every installed
-    // Agent, and `canAgentResume`'s non-bundled branch additionally needs the
-    // current projection's Agent capabilities — so the picker could never
-    // appear for one. `useResumeCapabilityOptions` is the single owner of that
-    // capability read; the bundled fallback order is preserved exactly.
-    const resumeAgentId = staticAgentId ?? params.runtimeCarrierAgentId ?? null;
     const { resumeCapabilityOptions: resumeCapabilityOptionsResolved } = useResumeCapabilityOptions({
-        agentId: resumeAgentId,
+        agentId: behaviorAgentId,
         machineId: params.selectedMachineId,
         serverId: params.capabilityServerId,
         settings: params.settings,
@@ -182,8 +175,8 @@ export function useNewSessionAvailabilityState(params: Readonly<{
 
     const resumeBackendTarget = params.selectedBackendEntry?.backendTarget;
     const showResumePicker = React.useMemo(() => (
-        resumeAgentId !== null && canAgentResume(resumeAgentId, { ...resumeCapabilityOptionsResolved, backendTarget: resumeBackendTarget })
-    ), [resumeAgentId, resumeBackendTarget, resumeCapabilityOptionsResolved]);
+        behaviorAgentId !== null && canAgentResume(behaviorAgentId, { ...resumeCapabilityOptionsResolved, backendTarget: resumeBackendTarget })
+    ), [behaviorAgentId, resumeBackendTarget, resumeCapabilityOptionsResolved]);
 
     const wizardInstallableDeps = React.useMemo(() => {
         const results = selectedMachineCapabilitiesSnapshot?.response.results;

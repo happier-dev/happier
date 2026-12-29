@@ -106,4 +106,31 @@ describe('useDeferredRememberedEngineSelection', () => {
         expect(commitA).not.toHaveBeenCalled();
         expect(commitB).not.toHaveBeenCalled();
     });
+
+    it('keeps choices for both backend targets through the deferred Account write', async () => {
+        vi.useFakeTimers();
+        const { readRememberedEngineSelection } = await import('@/sync/domains/session/authoring/rememberedEngineSelections');
+        type Selections = Parameters<typeof readRememberedEngineSelection>[0]['selectionsByScope'];
+        const second = { ...target, backendId: 'claude' };
+        const lifetime = createLifetime(accountA);
+        let selections: Selections = {};
+        const hook = await renderHook(() => useDeferredRememberedEngineSelection({
+            enabled: true, selectionsByScope: selections, serverId: accountA.serverId,
+            accountSettingsScope: accountA, accountLifetime: lifetime.lifetime,
+            commit: next => { selections = next; },
+        }));
+        const choose = (backend: typeof target, mode: string) => hook.getCurrent()(backend, {
+            acpSessionModeId: mode, modelSelection: null, sessionConfigOptionOverrides: null,
+        });
+        await act(async () => {
+            choose(target, 'plan');
+            choose(second, 'acceptEdits');
+            await vi.advanceTimersByTimeAsync(REMEMBERED_ENGINE_SELECTION_WRITE_DELAY_MS);
+        });
+        await hook.unmount();
+        const read = (backendTarget: typeof target) => readRememberedEngineSelection({
+            enabled: true, selectionsByScope: selections, serverId: accountA.serverId, backendTarget,
+        })?.acpSessionModeId;
+        expect([read(target), read(second)]).toEqual(['plan', 'acceptEdits']);
+    });
 });

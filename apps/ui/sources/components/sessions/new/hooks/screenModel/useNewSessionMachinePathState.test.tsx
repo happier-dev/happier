@@ -9,6 +9,8 @@ import { createMachineFixture, createMachineMetadataFixture, createSessionFixtur
 import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import type { Machine, Session } from '@/sync/domains/state/storageTypes';
+import { projectSessionWorkspaceLaunchErrorV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
+import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import type { ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
@@ -575,19 +577,33 @@ describe('useNewSessionMachinePathState', () => {
             homeDir: '/custodian/private', agentIsolation: { enabled: true, memberProvisioning: 'linuxUsersV1' } } });
         network.respond('machines.agentIsolation.status', { protection: 'member_separated',
             status: { kind: 'effective', platform: 'linux' }, directories: { home: '/member/home', workspace: '/member/workspace' } });
-        network.respond('daemon.sessionCreation.directoryPreflight.v1', { ok: false, code: 'invalid_directory' });
+        const file = projectSessionWorkspaceLaunchErrorV1('workspace_not_directory');
+        const denied = projectSessionWorkspaceLaunchErrorV1('workspace_access_denied');
+        network.respond('daemon.sessionCreation.directoryPreflight.v1', {
+            ok: false, code: 'invalid_directory', launchError: file,
+        });
         const hook = await renderMachinePathState({ serverId, machines: [machine], recentMachinePaths: [],
-            machineIdParam: machine.id, pathParam: '/custodian/private' });
+            machineIdParam: machine.id, pathParam: '/custodian/file' });
         try {
             await act(async () => {});
             expect(hook.getCurrent()).toHaveProperty('directoryPreflight');
             await waitForTestEvent(hook.subscribe, () => hook.getCurrent().directoryPreflight,
                 value => value.code !== null);
-            expect(hook.getCurrent().selectedPath).toBe('/custodian/private');
-            expect(hook.getCurrent().directoryPreflight).toMatchObject({ ready: false, code: 'invalid_directory' });
+            expect(hook.getCurrent().selectedPath).toBe('/custodian/file');
+            expect(hook.getCurrent().directoryPreflight).toMatchObject({ ready: false, code: 'invalid_directory',
+                reason: presentSessionStartupFailureCause(file.code),
+            });
             expect(network.requests.filter(request => request.method === 'daemon.sessionCreation.directoryPreflight.v1')).toHaveLength(1);
+            network.respond('daemon.sessionCreation.directoryPreflight.v1', {
+                ok: false, code: 'invalid_directory', launchError: denied,
+            });
+            await act(async () => hook.getCurrent().setSelectedPath('/custodian/private'));
+            await waitForTestEvent(hook.subscribe, () => hook.getCurrent().directoryPreflight, value => value.code !== null);
+            expect(hook.getCurrent().directoryPreflight).toMatchObject({ ready: false, code: 'invalid_directory',
+                reason: presentSessionStartupFailureCause(denied.code),
+            });
             network.respond('daemon.sessionCreation.directoryPreflight.v1', { ok: true, directory: '/member/workspace',
-                directoryKind: 'path', directoryCreationRequired: false, checkout: null });
+                directoryKind: 'path', directoryCreationRequired: true, checkout: null });
             await act(async () => hook.getCurrent().setSelectedPath('/member/workspace'));
             await waitForTestEvent(hook.subscribe, () => hook.getCurrent().directoryPreflight, value => value.ready);
             expect(hook.getCurrent().directoryPreflight).toMatchObject({ ready: true, code: null });

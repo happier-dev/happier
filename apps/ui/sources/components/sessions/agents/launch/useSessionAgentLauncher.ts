@@ -81,10 +81,10 @@ export function useSessionAgentLauncher(params: Readonly<{
     const intents = React.useMemo(() => {
         // A colleague continues with the Session's own Agent; these asks choose one, which only the owner can.
         if (recipient) return [];
-        const available = executionRunsBackends ? resolveExecutionRunLauncherIntents(executionRunsBackends) : [];
-        // While the backends are still being read, offer every ask rather than none; the launcher
-        // itself says which backend can take it.
-        return available.length > 0 ? available : EXECUTION_RUN_LAUNCH_INTENTS;
+        // Before the Machine reports its backends, the launcher can still explain what's available.
+        return executionRunsBackends == null
+            ? EXECUTION_RUN_LAUNCH_INTENTS
+            : resolveExecutionRunLauncherIntents(executionRunsBackends);
     }, [executionRunsBackends, recipient]);
 
     const agentIds = React.useMemo(
