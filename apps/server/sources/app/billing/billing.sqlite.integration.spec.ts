@@ -3304,7 +3304,7 @@ describe("RevenueCat billing on SQLite", () => {
         const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
         vi.stubEnv("GOOGLE_WALLET_ISSUER_ID", "123456");
         vi.stubEnv("GOOGLE_WALLET_SERVICE_ACCOUNT_EMAIL", "wallet@happier.example");
-        vi.stubEnv("GOOGLE_WALLET_PRIVATE_KEY_PEM", privateKey.export({ type: "pkcs8", format: "pem" }));
+        vi.stubEnv("GOOGLE_WALLET_PRIVATE_KEY_PEM", privateKey.export({ type: "pkcs8", format: "pem" }).toString());
         try {
             const webhook = (event: Record<string, unknown>, authorization = env.REVENUECAT_WEBHOOK_AUTH) => app.inject({
                 method: "POST", url: "/v1/billing/revenuecat", headers: { authorization }, payload: { event },
