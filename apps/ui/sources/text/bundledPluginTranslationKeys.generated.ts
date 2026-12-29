@@ -5660,6 +5660,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.mutations.commentCreate.confirmation.body'
     | 'plugins.github.mutations.commentCreate.confirmation.confirmLabel'
     | 'plugins.github.mutations.commentCreate.confirmation.title'
+    | 'plugins.github.mutations.commentDelete.confirmation.body'
+    | 'plugins.github.mutations.commentDelete.confirmation.title'
+    | 'plugins.github.mutations.commentDelete.label'
     | 'plugins.github.mutations.commentEdit.confirmation.body'
     | 'plugins.github.mutations.commentEdit.confirmation.confirmLabel'
     | 'plugins.github.mutations.commentEdit.confirmation.title'
@@ -17542,6 +17545,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.mutations.commentCreate.confirmation.body",
   "plugins.github.mutations.commentCreate.confirmation.confirmLabel",
   "plugins.github.mutations.commentCreate.confirmation.title",
+  "plugins.github.mutations.commentDelete.confirmation.body",
+  "plugins.github.mutations.commentDelete.confirmation.title",
+  "plugins.github.mutations.commentDelete.label",
   "plugins.github.mutations.commentEdit.confirmation.body",
   "plugins.github.mutations.commentEdit.confirmation.confirmLabel",
   "plugins.github.mutations.commentEdit.confirmation.title",
