@@ -45,7 +45,9 @@ import { markTranscriptPromptAnswered } from '@/components/tools/shell/permissio
 import { NO_PERMISSION_COMPOSER, NO_PERMISSION_REDIRECT_TARGETS, type PermissionComposerPlacement, type PermissionRedirectTarget } from './sessionPermissionComposer';
 import { resolveSessionComposerSendActions } from '@/sync/domains/session/control/submitMode';
 import { resendNewSessionFirstTurn } from '@/components/sessions/pending/resendNewSessionFirstTurn';
-import { readWaitingMessagesForNewSession } from '@/components/sessions/pending/waitingMessagesForNewSession';
+import { isRetainedContinuationRefusal, readWaitingMessagesForNewSession } from '@/components/sessions/pending/waitingMessagesForNewSession';
+import { SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
+import { findLatestUserTextMessage } from '@/sync/domains/messages/latestUserTextMessage';
 import { canDeliverHeldInputByResume, canUseDirectPendingDeliveryActions, findUneditedFirstTurn, isLaunchOwnedPendingMessage, isPendingMessageBlockedUntilRestart, isUnacknowledgedLocalPendingMessage, offersPendingDeliverAndResume, pendingDeliveryWaitsForOwnerInEmbed, readQueuedInputDeliverable, resolvePendingMessageContentPresentation, resolvePendingMessageEditMode } from '@/components/sessions/pending/pendingMessageVisualState';
 import { isPendingMessageInDelivery } from '@/sync/domains/pending/pendingTranscriptProjection';
 import { sendPendingMessageWithIntent } from '@/components/sessions/pending/pendingMessageSendActions';
@@ -6694,7 +6696,7 @@ export function useSessionComposerController({
                 ? JSON.stringify([sessionAccountScopeKey, sessionId, guardMachineId, guardComposerState.countdownTo]) : null });
         // The approval cards' own source: an open ask there is said by its card, never as "Ready".
         const approvalAskWaiting = approvalRequests.some(request => request.approval.status === 'open');
-        const startFailureNotice = React.useMemo(() => {
+        const startFailureCandidate = React.useMemo(() => {
             // Wait for the queue to settle so the notice points to the appropriate way to retry.
             const queuedInputDeliverable = readQueuedInputDeliverable(pendingMessages, session,
                 pendingMessagesLoaded === true || pendingReadState === 'error');
@@ -6711,6 +6713,19 @@ export function useSessionComposerController({
             });
             // The catalog can bring the name of the person who shares the Session's model.
         }, [pendingMessages, pendingMessagesLoaded, pendingReadState, providerLaunchBinding, session, teamCredentialCatalog.resources]);
+        const canReadMovedInput = startFailureCandidate?.continuesWithHistory === true
+            && transcriptSource.kind === 'app' && pendingMessagesLoaded === true && !pendingReadState && pendingMessages.length === 0;
+        const refusedInputMoved = useStorage((state) => {
+            if (!canReadMovedInput) return false;
+            const transcript = state.sessionMessages[sessionId];
+            if (!transcript) return false;
+            const newestInput = findLatestUserTextMessage(transcript.messageIdsOldestFirst, transcript.messagesById);
+            // The move answers only this latest input. An input still in Home custody can need Continue.
+            return newestInput?.notDelivered?.reason === SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1
+                && !state.sessionPending[sessionId]?.discarded.some(message =>
+                    isPendingMessageForRecipient(message, undefined) && isRetainedContinuationRefusal(message));
+        }, canReadMovedInput ? { sessionMessages: [sessionId], sessionPending: [sessionId] } : {});
+        const startFailureNotice = refusedInputMoved ? null : startFailureCandidate;
         // The account the person chose after the refusal; the Session's own sign-in has no name here.
         const startFailureChosenAccount = startFailureNotice
             && typeof ownerMetadata?.connectedServicesUpdatedAt === 'number'

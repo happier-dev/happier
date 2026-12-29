@@ -862,6 +862,64 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
     });
 
     it.each([
+        { outcome: 'clears the refusal when the refused input moves', anotherWaiting: false, laterRefusal: false },
+        { outcome: 'shows a later refusal in the old Session', anotherWaiting: false, laterRefusal: true },
+        { outcome: 'keeps the refusal while another input waits', anotherWaiting: true, laterRefusal: false },
+        { outcome: 'keeps the refusal while another refused input can still move', anotherWaiting: 'refused', laterRefusal: false },
+    ])('$outcome', async ({ anotherWaiting, laterRefusal }) => {
+        updateSession({ active: false, activeAt: 300, lastRuntimeIssue: conversationGone, pendingActivationAuthorization: null });
+        const { normalizeRawMessage } = await import('@happier-dev/session-core/raw');
+        const { SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1 } =
+            await import('@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1');
+        const question = normalizeRawMessage('moved-question', 'moved-question', 299, {
+            role: 'user', content: { type: 'text', text: 'Question that moved' },
+        }, { seq: 1 });
+        if (!question) throw new Error('Expected the question to normalize');
+        const second = durablePendingRow('still-waiting', 'enqueue');
+        const messages = anotherWaiting === true ? [second] : [];
+        const discarded = anotherWaiting === 'refused' ? [{
+            ...second, discardedAt: 302, discardedReason: 'resume_failed' as const,
+            pendingFailure: { code: 'resume_failed' as const, errorDetail: { kind: 'launch_error' as const, code: conversationGone.code } },
+        }] : [];
+        storage.getState().applyPendingSnapshot('s1', {
+            messages: [{ ...durablePendingRow('moved-question'), ...refusedRow }, ...messages], discarded,
+        });
+        showFullTranscript = true;
+        const screen = await renderSessionView();
+        try {
+            await screen.pressByTestIdAsync('session-start-failure-continue-with-history');
+            await vi.waitFor(() => expect(routerPushSpy).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/new' })));
+            await act(async () => {
+                storage.getState().applyPendingSnapshot('s1', { messages, discarded });
+                storage.getState().applyMessages('s1', [{
+                    ...question, notDelivered: { reason: SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1 },
+                }]);
+            });
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('session.sourceContext.movedAway'));
+            if (anotherWaiting) {
+                expect(screen.findByTestId('session-start-failure-continue-with-history')).not.toBeNull();
+                return;
+            }
+            expect(screen.findByTestId('session-start-failure') === null).toBe(true);
+            expect(screen.findByTestId('session-start-failure-continue-with-history')).toBeNull();
+
+            if (laterRefusal) {
+                const later = normalizeRawMessage('later-question', 'later-question', 400, {
+                    role: 'user', content: { type: 'text', text: 'Question refused later' },
+                }, { seq: 2 });
+                if (!later) throw new Error('Expected the later question to normalize');
+                await act(async () => {
+                    storage.getState().applyMessages('s1', [later]);
+                    updateSession({ lastRuntimeIssue: { ...conversationGone, occurredAt: 401 } });
+                });
+                expect(screen.findByTestId('session-start-failure')).not.toBeNull();
+                expect(screen.findByTestId('session-start-failure-continue-with-history')).not.toBeNull();
+                expect(screen.getTextContent()).toContain('session.sourceContext.movedAway');
+            }
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([
         { name: 'whose computer was off when the message was sent', active: false, onSession: true, row: {
             pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'session_input_target_unavailable' } },
         { name: 'whose computer was on', active: true, onSession: false, row: refusedRow },
