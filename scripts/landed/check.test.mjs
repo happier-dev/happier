@@ -837,6 +837,9 @@ test('a case that needs a built package did not run, and an older failure of it 
   file('two', "it('uses a helper program', () => { throw new Error('tests require native preparation of the target artifacts (missing)'); }); it('is one', () => expect(value).toBe(1));");
   commit('test: use a helper program', 'FOUR');
   assert.deepEqual((await tests()).failures, {});
+  file('released', "it('sees the released version', () => { throw new Error('The released checkout was not found beside this one.'); }); it('is one', () => expect(value).toBe(1));");
+  commit('test: compare with the released version', 'RELEASED');
+  assert.deepEqual((await tests()).failures, {});
   // The same when no case of the file is left that ran.
   const only = path => imports + start(path).replace(/ it\('is one'.*$/u, '');
   file('three', only('/src/gone.js'));
