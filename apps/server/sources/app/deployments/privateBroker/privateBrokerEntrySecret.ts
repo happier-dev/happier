@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 
-import { createBrokerEntrySealContextV1, type BrokerEntryHeaderV1, type BrokerSealedSecretV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { createBrokerEntrySealContextV1, type BrokerEntryHeaderV1, type BrokerScopedEntryHeaderV1, type BrokerSealedSecretV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { openXWingBoxV1WithPortableKem, sealXWingBoxV1, type PrivateBrokerPublicKeyV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
@@ -15,7 +15,7 @@ export function readBrokerEntryWrappingKey({ key, previousKeys }: BrokerEntryKey
 }
 
 export function openBrokerStoredEntrySecret<T extends z.ZodMiniType>(
-    keys: BrokerEntryKeyring, scope: BrokerEntryHeaderV1, envelope: BrokerSealedSecretV1 | null, schema: T,
+    keys: BrokerEntryKeyring, scope: BrokerEntryHeaderV1 | BrokerScopedEntryHeaderV1, envelope: BrokerSealedSecretV1 | null, schema: T,
 ): Promise<z.output<T> | null> {
     const key = envelope && readBrokerEntryWrappingKey(keys, envelope.keyId);
     return key ? openBrokerEntrySecret(key, createBrokerEntrySealContextV1(scope, key.keyId), envelope, schema) : Promise.resolve(null);

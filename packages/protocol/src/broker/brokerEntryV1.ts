@@ -24,12 +24,45 @@ export const BrokerSavedSecretRefV1Schema = lazyZodSchema(() => z.strictObject({
     savedSecret: SavedSecretResourceIdV1Schema, revision: DeploymentRevisionV1Schema,
 }));
 
-const entryHeaderFields = () => ({
-    ...brokerScopeFieldsV1(), accountId: id, entryId: z.uuid(), entryVersion: DeploymentRevisionV1Schema,
+export const BrokerScopedOwnerV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('home') }),
+    z.strictObject({ kind: z.literal('team'), teamId: id }),
+]));
+export type BrokerScopedOwnerV1 = z.output<typeof BrokerScopedOwnerV1Schema>;
+export type BrokerOwnerV1 = BrokerScopedOwnerV1 | { kind: 'account'; accountId: string };
+
+export function sameBrokerOwnerV1(left: BrokerOwnerV1, right: BrokerOwnerV1): boolean {
+    switch (left.kind) {
+        case 'account': return right.kind === 'account' && left.accountId === right.accountId;
+        case 'home': return right.kind === 'home';
+        case 'team': return right.kind === 'team' && left.teamId === right.teamId;
+    }
+}
+
+export function readBrokerOwnerV1(scope: { accountId: string } | { owner: BrokerScopedOwnerV1 }): BrokerOwnerV1 {
+    return 'owner' in scope ? scope.owner : { kind: 'account', accountId: scope.accountId };
+}
+
+const commonEntryHeaderFields = () => ({
+    ...brokerScopeFieldsV1(), entryId: z.uuid(), entryVersion: DeploymentRevisionV1Schema,
     ref: z.union([asProtocolZod(QualifiedConnectedAccountRefSchema), BrokerSavedSecretRefV1Schema]),
-    authenticationModeId: id, destination: z.nullable(z.string()), replaces: z.optional(digest),
+    authenticationModeId: id, destination: z.nullable(z.string()),
     settings: z.record(z.string(), StrictJsonValueSchema), ownerSigningPublicKey: z.string().check(base64url),
 });
+
+const entryHeaderFields = () => ({ ...commonEntryHeaderFields(), accountId: id, replaces: z.optional(digest) });
+const scopedHeaderFields = () => ({
+    ...commonEntryHeaderFields(), owner: BrokerScopedOwnerV1Schema, ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
+});
+const isScopedCredential = (entry: { authenticationModeId: string }) =>
+    entry.authenticationModeId !== BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1;
+export const BrokerScopedEntryHeaderV1Schema = lazyZodSchema(() => z.strictObject(scopedHeaderFields())
+    .check(z.refine(isScopedCredential)));
+export type BrokerScopedEntryHeaderV1 = z.output<typeof BrokerScopedEntryHeaderV1Schema>;
+export const BrokerScopedEntryV1Schema = lazyZodSchema(() => z.strictObject({
+    ...scopedHeaderFields(), sealedSecretDigest: digest,
+}).check(z.refine(isScopedCredential)));
+export type BrokerScopedEntryV1 = z.output<typeof BrokerScopedEntryV1Schema>;
 
 function hasValidSavedSecretEntry(header: Readonly<{
     ref: z.output<typeof BrokerSavedSecretRefV1Schema> | QualifiedConnectedAccountRef;
@@ -80,6 +113,18 @@ export const BrokerEntrySubmissionV1Schema = lazyZodSchema(() => z.extend(Signed
     returnValue: z.optional(digest),
 }).check(z.refine(body => body.sealedSecret === undefined || body.returnValue === undefined)));
 export type BrokerEntrySubmissionV1 = z.output<typeof BrokerEntrySubmissionV1Schema>;
+export const BrokerScopedEntrySubmissionV1Schema = lazyZodSchema(() => z.strictObject({
+    entry: BrokerScopedEntryV1Schema, signature: z.string().check(base64url), sealedSecret: BrokerSealedSecretV1Schema,
+}));
+export const BrokerScopedAddressV1Schema = lazyZodSchema(() => z.strictObject({
+    ...brokerScopeFieldsV1(), owner: BrokerScopedOwnerV1Schema,
+}));
+export type BrokerScopedAddressV1 = z.output<typeof BrokerScopedAddressV1Schema>;
+// Lifecycle callers address the Home's authenticated Broker without importing its private configuration.
+export const BrokerScopeEndV1Schema = lazyZodSchema(() => z.extend(BrokerScopedAddressV1Schema, {
+    brokerId: z.optional(brokerIdentifierSchemaV1),
+}));
+
 export const BrokerEntrySuccessV1Schema = lazyZodSchema(() => z.strictObject({ ok: z.literal(true), entryDigest: digest }));
 
 const encoder = new TextEncoder();
@@ -89,7 +134,11 @@ export function readBrokerEntryHeaderV1({ sealedSecretDigest: _secretDigest, com
     return header;
 }
 
-export function createBrokerEntrySigningInputV1(entry: BrokerEntryV1): Uint8Array {
+export function readBrokerScopedEntryHeaderV1({ sealedSecretDigest: _secretDigest, ...header }: BrokerScopedEntryV1): BrokerScopedEntryHeaderV1 {
+    return header;
+}
+
+export function createBrokerEntrySigningInputV1(entry: BrokerEntryV1 | BrokerScopedEntryV1): Uint8Array {
     return brokerCanonicalBytesV1({ domain: 'happier:broker:entry:v1', entry });
 }
 
@@ -97,10 +146,10 @@ export function computeBrokerSealedSecretDigestV1({ keyId, ciphertext }: BrokerS
     return computeCanonicalDomainSeparatedDigest('happier:broker:sealed-secret:v1', [keyId, ciphertext]);
 }
 
-export function computeBrokerEntryDigestV1(entry: BrokerEntryV1): string {
+export function computeBrokerEntryDigestV1(entry: BrokerEntryV1 | BrokerScopedEntryV1): string {
     return computeCanonicalDomainSeparatedDigest('happier:broker:entry-digest:v1', [createBrokerEntrySigningInputV1(entry)]);
 }
 
-export function createBrokerEntrySealContextV1(header: BrokerEntryHeaderV1, keyId: string): Uint8Array {
+export function createBrokerEntrySealContextV1(header: BrokerEntryHeaderV1 | BrokerScopedEntryHeaderV1, keyId: string): Uint8Array {
     return brokerCanonicalBytesV1({ domain: 'happier:broker:entry-seal:v1', header, keyId });
 }

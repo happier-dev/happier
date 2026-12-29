@@ -9,7 +9,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
 import { z } from '../zodRuntimePolicy.js';
 import {
-    BrokerJobV1Schema, BrokerPressV1Schema, BrokerSealedSecretV1Schema, type BrokerSealedSecretV1,
+    BrokerJobV1Schema, BrokerPressV1Schema, BrokerScopedAddressV1Schema, BrokerSealedSecretV1Schema, type BrokerSealedSecretV1,
 } from './brokerJobV1.js';
 
 export const BROKER_PERMISSIONS_PATH_V1 = '/v1/private/broker/permissions';
@@ -64,6 +64,20 @@ export const BrokerPermissionEnrollmentV1Schema = lazyZodSchema(() => z.strictOb
 }));
 export type BrokerPermissionEnrollmentV1 = z.output<typeof BrokerPermissionEnrollmentV1Schema>;
 
+export const BrokerScopedPermissionV1Schema = lazyZodSchema(() => z.extend(BrokerScopedAddressV1Schema, {
+    permissionId: z.uuid(),
+    entryDigest: BrokerPressV1Schema.shape.inputDigest,
+    signingPublicKey: publicKey(),
+    actions: z.array(BrokerPressV1Schema.shape.actionId).check(z.minLength(1), z.refine(actions =>
+        actions.every((action, index) => index === 0 || actions[index - 1]! < action))),
+}));
+export type BrokerScopedPermissionV1 = z.output<typeof BrokerScopedPermissionV1Schema>;
+
+export const BrokerPermissionAdmissionV1Schema = lazyZodSchema(() => z.union([
+    BrokerPermissionEnrollmentV1Schema,
+    z.strictObject({ scopedPermission: BrokerScopedPermissionV1Schema, signature: signature() }),
+]));
+
 export const BrokerPermissionEnrollmentSuccessV1Schema = lazyZodSchema(() =>
     z.extend(BrokerPermissionRefV1Schema, { ok: z.literal(true) }));
 
@@ -103,11 +117,11 @@ export const BrokerJobRequestWithScheduleV1Schema = lazyZodSchema(() => z.union(
 const encoder = new TextEncoder();
 const canonicalBytes = (value: unknown) => encoder.encode(createCanonicalJsonSigningInput(value));
 
-export function createBrokerPermissionSigningInputV1(permission: BrokerPermissionV1): Uint8Array {
+export function createBrokerPermissionSigningInputV1(permission: BrokerPermissionV1 | BrokerScopedPermissionV1): Uint8Array {
     return canonicalBytes({ domain: 'happier:broker:permission:v1', permission });
 }
 
-export function computeBrokerPermissionDigestV1(permission: BrokerPermissionV1): string {
+export function computeBrokerPermissionDigestV1(permission: BrokerPermissionV1 | BrokerScopedPermissionV1): string {
     return computeCanonicalDomainSeparatedDigest('happier:broker:permission-digest:v1', [createBrokerPermissionSigningInputV1(permission)]);
 }
 

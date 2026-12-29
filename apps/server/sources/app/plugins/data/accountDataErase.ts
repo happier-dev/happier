@@ -1,3 +1,4 @@
+import { drainEndedTeamBrokerScopes, recordEndedTeamBrokerScopeInTx } from '@/app/deployments/privateBroker/endTeamBrokerScope';
 import { readDeploymentEnvironmentAutomationDisableAudienceInTx } from '@/app/automations/automationDeploymentEnvironment';
 import { listTeamIdsWithIdleComputeProvidersInTx, teamHasStandingProviderComputersInTx } from '@/app/sandboxes/homeComputeProviderStorage';
 import { finishHostedAnalyticsEnvironmentErasure } from '@/app/deployments/hostedAnalyticsService';
@@ -848,6 +849,7 @@ async function readTeamsBecomingEmptyInTx(tx: Tx, accountId: string): Promise<Re
 async function endEmptyTeamInTx(tx: Tx, id: string): Promise<void> {
     if (await teamHasStandingProviderComputersInTx(tx, [id])) return;
     if ((await tx.team.deleteMany({ where: { id, ...emptyTeam } })).count !== 1) return;
+    await recordEndedTeamBrokerScopeInTx(tx, id);
     await deleteProjectSourcesOfEndedTeamInTx(tx, id);
     await forgetSubscriberInTx(tx, 'team', id, new Date());
 }
@@ -902,6 +904,7 @@ export async function finishPendingAccountErasures(): Promise<void> {
             }
         }
     }
+    await drainEndedTeamBrokerScopes();
     if (pending.length > 0) {
         log({ module: "account-erasure", examined: pending.length, deleted }, "Account erasure completion sweep ran");
     }

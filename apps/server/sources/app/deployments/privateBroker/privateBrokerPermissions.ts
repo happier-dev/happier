@@ -3,12 +3,12 @@ import { z } from 'zod/mini';
 
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
 import {
-    hasValidBrokerPressTime, isAfterBrokerRestore, verifyBrokerOwnerSignatureV1,
+    hasValidBrokerPressTime, isAfterBrokerRestore, verifyBrokerOwnerSignatureV1, sameBrokerOwnerV1, readBrokerOwnerV1,
     type BrokerPressTimeSettings, type BrokerPressV1, type BrokerSealedSecretV1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
     BROKER_PERMISSIONS_PATH_V1, BROKER_WITHDRAW_PERMISSION_PATH_V1,
-    BrokerPermissionEnrollmentV1Schema, SignedBrokerPermissionWithdrawalV1Schema,
+    BrokerPermissionAdmissionV1Schema, SignedBrokerPermissionWithdrawalV1Schema, type BrokerScopedPermissionV1,
     computeBrokerPermissionDelegateDigestV1, computeBrokerPermissionDigestV1,
     createBrokerPermissionDelegateContextV1, createBrokerPermissionSigningInputV1,
     createBrokerPermissionWithdrawalReceiptSigningInputV1, createBrokerPermissionWithdrawalSigningInputV1,
@@ -70,13 +70,30 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
     brokerId: string;
     authenticatedHome: (request: FastifyRequest) => string | undefined;
     supportsAction: (actionId: BrokerPressV1['actionId']) => boolean;
+    supportsScopedAction: (actionId: BrokerPressV1['actionId']) => Promise<boolean>;
 }> & BrokerEntryKeyring) {
     const matchesHome = (input: Pick<BrokerPressV1, 'homeId' | 'brokerId'>, request: FastifyRequest) =>
         input.brokerId === settings.brokerId && input.homeId === settings.authenticatedHome(request);
 
     app.post(BROKER_PERMISSIONS_PATH_V1, async (request, reply) => {
-        const parsed = BrokerPermissionEnrollmentV1Schema.safeParse(request.body);
-        if (!parsed.success || !matchesHome(parsed.data.permission, request)) return reply.code(403).send(brokerUnavailable());
+        const parsed = BrokerPermissionAdmissionV1Schema.safeParse(request.body);
+        if (!parsed.success) return reply.code(403).send(brokerUnavailable());
+        if ('scopedPermission' in parsed.data) {
+            const { scopedPermission: permission, signature } = parsed.data;
+            if (!matchesHome(permission, request)
+                || (await Promise.all(permission.actions.map(settings.supportsScopedAction))).includes(false)) {
+                return reply.code(403).send(brokerUnavailable());
+            }
+            if (!await verifyBrokerOwnerSignatureV1(permission.signingPublicKey, signature, createBrokerPermissionSigningInputV1(permission))) {
+                return reply.code(403).send(signerUnavailable());
+            }
+            const permissionDigest = computeBrokerPermissionDigestV1(permission);
+            if (!await store.enrollScopedPermission(permission, permissionDigest, signature)) {
+                return reply.code(403).send(signerUnavailable());
+            }
+            return reply.code(201).send({ ok: true, permissionId: permission.permissionId, permissionDigest });
+        }
+        if (!matchesHome(parsed.data.permission, request)) return reply.code(403).send(brokerUnavailable());
         const { permission, signature, sealedDelegate } = parsed.data;
         const { permissionId, homeId, brokerId, ownerAccountId: accountId, entries, subject, actions, replaces, issuedAt, endsAt } = permission;
         const permissionDigest = computeBrokerPermissionDigestV1(permission);
@@ -105,7 +122,8 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
         const ownerKey = pins[0]?.scope.ownerSigningPublicKey;
         if (!ownerKey || pins.length !== digests.length
             || !pins.every(({ scope }) => scope.homeId === homeId && scope.brokerId === brokerId
-                && scope.accountId === accountId && scope.ownerSigningPublicKey === ownerKey)
+                && sameBrokerOwnerV1(readBrokerOwnerV1(scope), { kind: 'account', accountId })
+                && scope.ownerSigningPublicKey === ownerKey)
             || !await verifyBrokerOwnerSignatureV1(ownerKey, signature, signingBytes)) {
             return reply.code(403).send(signerUnavailable());
         }
@@ -169,6 +187,17 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
         `, [permissionResourceId(permissionId), signed]);
         return stored.rows[0]?.receipt ?? reply.code(403).send(brokerUnavailable());
     });
+}
+
+/** The consumer supplies its fixed action and the entry selected by its own authenticated flow. */
+export async function admitPrivateBrokerScopedPermission(
+    store: Store,
+    scope: Readonly<Pick<BrokerScopedPermissionV1, 'homeId' | 'brokerId' | 'owner' | 'entryDigest'>
+        & BrokerPermissionRefV1 & { actionId: BrokerPressV1['actionId'] }>,
+) {
+    const permission = await store.readScopedPermission(scope);
+    if (!permission || !permission.actions.includes(scope.actionId)) return brokerUnavailable();
+    return { ok: true as const, permission, permissionResourceId: permissionResourceId(scope.permissionId) };
 }
 
 export async function admitPrivateBrokerScheduledJob(

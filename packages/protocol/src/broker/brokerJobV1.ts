@@ -12,6 +12,7 @@ import { z } from '../zodRuntimePolicy.js';
 import {
     brokerBase64UrlSchemaV1 as base64url, brokerCanonicalBytesV1 as canonicalBytes, brokerDigestSchemaV1 as digest,
     brokerIdentifierSchemaV1 as id, brokerScopeFieldsV1 as fields,
+    BrokerScopedAddressV1Schema, BrokerScopedEntrySubmissionV1Schema, BrokerEntrySubmissionV1Schema,
 } from './brokerEntryV1.js';
 
 export {
@@ -19,11 +20,14 @@ export {
     BrokerEntrySubmissionV1Schema, BrokerEntrySuccessV1Schema, BrokerEntryV1Schema, BrokerSavedSecretRefV1Schema,
     BrokerSealedSecretV1Schema, SignedBrokerEntryV1Schema, computeBrokerEntryDigestV1,
     computeBrokerSealedSecretDigestV1, createBrokerEntrySealContextV1, createBrokerEntrySigningInputV1,
-    readBrokerEntryHeaderV1,
+    readBrokerEntryHeaderV1, BrokerScopedAddressV1Schema, BrokerScopedEntryHeaderV1Schema,
+    BrokerScopedEntrySubmissionV1Schema, BrokerScopedEntryV1Schema, BrokerScopedOwnerV1Schema, BrokerScopeEndV1Schema,
+    readBrokerOwnerV1, readBrokerScopedEntryHeaderV1, sameBrokerOwnerV1,
 } from './brokerEntryV1.js';
 export type {
     BrokerConnectedAccountCredentialV1, BrokerEntryHeaderV1, BrokerEntrySubmissionV1, BrokerEntryV1,
-    BrokerSealedSecretV1, SignedBrokerEntryV1,
+    BrokerSealedSecretV1, SignedBrokerEntryV1, BrokerScopedAddressV1, BrokerScopedEntryHeaderV1,
+    BrokerScopedEntryV1, BrokerScopedOwnerV1, BrokerOwnerV1,
 } from './brokerEntryV1.js';
 
 export const BROKER_ENTRIES_PATH_V1 = '/v1/private/broker/entries';
@@ -63,6 +67,30 @@ export type BrokerWithdrawalV1 = z.output<typeof BrokerWithdrawalV1Schema>;
 export const SignedBrokerWithdrawalV1Schema = lazyZodSchema(() => z.strictObject({
     request: BrokerWithdrawalV1Schema, signature: z.string().check(base64url),
 }));
+
+export const BrokerEntryKeyPinV1Schema = lazyZodSchema(() => z.extend(BrokerScopedAddressV1Schema, {
+    entryDigest: digest, signingPublicKey: z.string().check(base64url),
+    replacesSigningKey: z.optional(z.literal(true)),
+    addedSigningPublicKey: z.string().check(z.refine(value =>
+        decodeCanonicalBase64UrlFixedLength(value, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES) !== null)),
+}));
+export type BrokerEntryKeyPinV1 = z.output<typeof BrokerEntryKeyPinV1Schema>;
+export const BrokerEntryEnrollmentV1Schema = lazyZodSchema(() => z.union([
+    BrokerEntrySubmissionV1Schema, BrokerScopedEntrySubmissionV1Schema, z.strictObject({
+        pin: BrokerEntryKeyPinV1Schema, signature: z.string().check(base64url),
+    }),
+]));
+export const BrokerScopedEntryWithdrawalV1Schema = lazyZodSchema(() =>
+    z.extend(BrokerScopedAddressV1Schema, { entryDigest: digest }));
+export type BrokerScopedEntryWithdrawalV1 = z.output<typeof BrokerScopedEntryWithdrawalV1Schema>;
+export const BrokerEntryWithdrawalV1Schema = lazyZodSchema(() =>
+    z.union([SignedBrokerWithdrawalV1Schema, BrokerScopedEntryWithdrawalV1Schema]));
+export const BrokerScopeEndSuccessV1Schema = lazyZodSchema(() =>
+    z.strictObject({ ok: z.literal(true), ended: z.literal(true) }));
+
+export function createBrokerEntryPinSigningInputV1(pin: BrokerEntryKeyPinV1): Uint8Array {
+    return canonicalBytes({ domain: 'happier:broker:entry-pin:v1', pin });
+}
 
 export function createBrokerPressSigningInputV1(request: BrokerPressV1): Uint8Array {
     return canonicalBytes({ domain: 'happier:broker:press:v1', request });

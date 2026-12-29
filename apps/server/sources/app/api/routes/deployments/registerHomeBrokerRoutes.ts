@@ -11,19 +11,25 @@ import {
     HOME_BROKER_ENTRIES_PATH_V1,
     HOME_BROKER_JOBS_PATH_V1,
     HOME_BROKER_WITHDRAW_ENTRY_PATH_V1,
-    BrokerEntrySubmissionV1Schema,
-    SignedBrokerWithdrawalV1Schema,
+    BrokerEntryEnrollmentV1Schema,
+    BrokerEntryWithdrawalV1Schema,
+    type BrokerScopedAddressV1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
     BROKER_PERMISSIONS_PATH_V1, BROKER_WITHDRAW_PERMISSION_PATH_V1, HOME_BROKER_PERMISSIONS_PATH_V1,
     HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, BrokerJobRequestWithScheduleV1Schema,
-    BrokerPermissionEnrollmentV1Schema, BrokerPermissionEnrollmentSuccessV1Schema,
+    BrokerPermissionAdmissionV1Schema, BrokerPermissionEnrollmentSuccessV1Schema,
     BrokerPermissionWithdrawalReceiptV1Schema, SignedBrokerPermissionWithdrawalV1Schema,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { BrokerOAuthPendingAnswerV1Schema, BrokerOAuthSealedStartAnswerV1Schema, BrokerOAuthSealedCompletionAnswerV1Schema } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import { z } from 'zod/mini';
 
 import type { Fastify } from '@/app/api/types';
+import { authorizeTeamIdentityAdministrationInTx } from '@/app/teams/identity/teamIdentityAdministrationAuthority';
+import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
+import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { inTx } from '@/storage/inTx';
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import { brokerFailure, brokerUnavailable } from '@/app/deployments/privateBroker/runPrivateBrokerOperation';
 import { submitPrivateBrokerRequestWithStatus } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
@@ -37,9 +43,11 @@ function registerHomeBrokerRoute<TBody extends z.ZodMiniType, TAnswer extends z.
         privatePath: Parameters<typeof submitPrivateBrokerRequestWithStatus>[0];
         body: TBody;
         answer: TAnswer;
-        accountId: (body: z.output<TBody>) => string;
+        accountId?: (body: z.output<TBody>) => string | undefined;
         project?: (body: z.output<TBody>, response: { status: number; body: unknown }) => Promise<{ status: number; body: unknown }>;
-        admit?: (body: z.output<TBody>) => Promise<ReturnType<typeof brokerFailure> | undefined>;
+        admit?: (body: z.output<TBody>, request: Parameters<typeof readTeamOperationAuthenticationFromRequest>[0] & {
+            userId: string;
+        }) => Promise<ReturnType<typeof brokerFailure> | undefined>;
     },
 ) {
     app.post<{ Body: z.output<TBody>; Reply: unknown }>(route.homePath, {
@@ -57,10 +65,11 @@ function registerHomeBrokerRoute<TBody extends z.ZodMiniType, TAnswer extends z.
     }, async (request, reply) => {
         if (request.validationError) return reply.code(403).send(brokerUnavailable());
         const body = request.body as z.output<TBody>;
-        if (route.accountId(body) !== request.userId) {
+        const accountId = route.accountId?.(body);
+        if (accountId !== undefined && accountId !== request.userId) {
             return reply.code(403).send(brokerFailure('broker_signer_unavailable'));
         }
-        const failure = await route.admit?.(body);
+        const failure = await route.admit?.(body, request);
         if (failure) return reply.code(403).send(failure);
         const response = await submitPrivateBrokerRequestWithStatus(
             route.privatePath, body, route.answer, createRequestAbortSignal(reply),
@@ -71,16 +80,42 @@ function registerHomeBrokerRoute<TBody extends z.ZodMiniType, TAnswer extends z.
     });
 }
 
+async function admitScopedBrokerOwner(
+    scope: Pick<BrokerScopedAddressV1, 'homeId' | 'owner'>,
+    request: Parameters<typeof readTeamOperationAuthenticationFromRequest>[0] & { userId: string },
+    initialKey?: string,
+) {
+    if (request.authAuthority !== 'present_user') return brokerFailure('broker_signer_unavailable');
+    const authentication = readTeamOperationAuthenticationFromRequest(request);
+    return inTx(async tx => {
+        if (scope.homeId !== await readCurrentServerIdentityId(authentication.env, tx)) return brokerUnavailable();
+        const authority = await authorizeTeamIdentityAdministrationInTx(tx, {
+            ...authentication, actorAccountId: request.userId, teamId: scope.owner.kind === 'team' ? scope.owner.teamId : null,
+        });
+        if (!authority.ok || !authority.canMutate) return brokerFailure('broker_signer_unavailable');
+        if (initialKey === undefined) return;
+        const account = await tx.account.findUnique({ where: { id: request.userId }, select: { encryptionMode: true } });
+        if (account?.encryptionMode === 'plain') return;
+        const key = account?.encryptionMode === 'e2ee' ? await readCurrentAccountPqBindingInTx(tx, request.userId) : null;
+        if (key?.binding.mlDsa65Pk !== initialKey) return brokerFailure('broker_signer_unavailable');
+    });
+}
+
 /** Bind the signed request to the authenticated Account before forwarding it to its private owner. */
 export function registerHomeBrokerRoutes(app: Fastify): void {
     registerHomeBrokerRoute(app, {
         homePath: HOME_BROKER_ENTRIES_PATH_V1,
         privatePath: BROKER_ENTRIES_PATH_V1,
-        body: BrokerEntrySubmissionV1Schema,
+        body: BrokerEntryEnrollmentV1Schema,
         answer: z.union([BrokerEntrySuccessV1Schema, BrokerOAuthPendingAnswerV1Schema, BrokerOAuthSealedStartAnswerV1Schema, BrokerOAuthSealedCompletionAnswerV1Schema]),
-        accountId: body => body.entry.accountId,
-        admit: admitHomeChannelAppInstallation,
-        project: completeHomeChannelAppInstallation,
+        accountId: body => 'entry' in body && 'accountId' in body.entry ? body.entry.accountId : undefined,
+        admit: async (body, request) => {
+            if ('pin' in body) return admitScopedBrokerOwner(body.pin, request);
+            if ('owner' in body.entry) return admitScopedBrokerOwner(body.entry, request, body.entry.ownerSigningPublicKey);
+            return admitHomeChannelAppInstallation({ ...body, entry: body.entry });
+        },
+        project: (body, response) => 'entry' in body && 'accountId' in body.entry
+            ? completeHomeChannelAppInstallation({ ...body, entry: body.entry }, response) : Promise.resolve(response),
     });
     registerHomeBrokerRoute(app, {
         homePath: HOME_BROKER_JOBS_PATH_V1,
@@ -99,9 +134,11 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
     registerHomeBrokerRoute(app, {
         homePath: HOME_BROKER_PERMISSIONS_PATH_V1,
         privatePath: BROKER_PERMISSIONS_PATH_V1,
-        body: BrokerPermissionEnrollmentV1Schema,
+        body: BrokerPermissionAdmissionV1Schema,
         answer: BrokerPermissionEnrollmentSuccessV1Schema,
-        accountId: body => body.permission.ownerAccountId,
+        accountId: body => 'permission' in body ? body.permission.ownerAccountId : undefined,
+        admit: (body, request) => 'scopedPermission' in body
+            ? admitScopedBrokerOwner(body.scopedPermission, request) : Promise.resolve(undefined),
     });
     registerHomeBrokerRoute(app, {
         homePath: HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1,
@@ -113,8 +150,9 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
     registerHomeBrokerRoute(app, {
         homePath: HOME_BROKER_WITHDRAW_ENTRY_PATH_V1,
         privatePath: BROKER_WITHDRAW_ENTRY_PATH_V1,
-        body: SignedBrokerWithdrawalV1Schema,
+        body: BrokerEntryWithdrawalV1Schema,
         answer: BrokerEntrySuccessV1Schema,
-        accountId: body => body.request.accountId,
+        accountId: body => 'request' in body ? body.request.accountId : undefined,
+        admit: (body, request) => 'owner' in body ? admitScopedBrokerOwner(body, request) : Promise.resolve(undefined),
     });
 }

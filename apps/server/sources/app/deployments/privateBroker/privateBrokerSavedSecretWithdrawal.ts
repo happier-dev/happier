@@ -27,12 +27,12 @@ export function createPrivateBrokerSavedSecretWithdrawal(store: Awaited<ReturnTy
         });
         if (!admission.ok) return reply.code(403).send(admission);
         const [entry] = admission.entries;
-        if (!entry || entry.scope.authenticationModeId !== BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1
+        if (!entry || !entry.scope.accountId || entry.scope.authenticationModeId !== BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1
             || !('savedSecret' in entry.scope.ref)) return reply.code(403).send(brokerUnavailable());
 
         const entryDigest = entry.entry_digest;
         if (!entry.withdrawn) {
-            if (!await store.withdrawEntry({ ...entry.scope, entryDigest })) {
+            if (!await store.withdrawEntry({ ...entry.scope, accountId: entry.scope.accountId, entryDigest })) {
                 return reply.code(409).send(brokerUnavailable());
             }
         }
