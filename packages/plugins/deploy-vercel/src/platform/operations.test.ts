@@ -163,6 +163,13 @@ describe('Vercel internal platform producer', () => {
     expect(h.requests).toHaveLength(2);
   });
 
+  it('ends as a plain failure when the traffic read before the create gets no answer', async () => {
+    const h = boundary([{ failure: true }]);
+    expect(await provider.deployVercelCommit({ ...preparation, sourceIntent: source }, h.context))
+      .toMatchObject({ v: 1, code: 'deployment_unavailable', phase: 'source' });
+    expect(h.requests.map(r => r.method)).toEqual(['GET']);
+  });
+
   it('settles a structured create 503 by exact observation once the deployment id is known', async () => {
     const h = boundary([
       { body: project },

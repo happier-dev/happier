@@ -888,8 +888,16 @@ export async function deployVercelFiles(input: UploadSelection & Readonly<{
 async function deployVercelRelease(input: UploadSelection, source: Readonly<Record<string, unknown>>, context: VercelPlatformContext,
   repositoryKind?: Repository['kind']): Promise<Outcome> {
   const identity = input.providerIdentity;
-  const traffic = input.providerEnvironment.selection.kind === 'production'
-    ? await readVercelProjectTraffic(identity, context) : null;
+  let traffic: Awaited<ReturnType<typeof readVercelProjectTraffic>> | null = null;
+  if (input.providerEnvironment.selection.kind === 'production') {
+    try { traffic = await readVercelProjectTraffic(identity, context); }
+    catch (error) {
+      if (isPluginError(error)) throw error;
+      context.signal.throwIfAborted();
+      // Nothing was sent yet, so this is a failure and not an unknown outcome.
+      return failure('deployment_unavailable', 'source', { error });
+    }
+  }
   const needsPromotion = traffic?.autoAssignCustomDomains === false
     && traffic.job?.type === 'rollback';
   const accepted = await createVercelDeployment(input, source, context, repositoryKind, traffic ? true : undefined);
