@@ -5,11 +5,17 @@ import { DEFAULT_SESSION_MEDIA_TRANSFER_CONFIG } from '@/transfers/targets/resol
 import { canonicalAbsolutePathsEqual, resolveCanonicalAbsolutePath } from '@/utils/path/expandHomeDirPath';
 import { check, directoriesAtDepth, entries, exists, inUse, item, mapBounded, STORAGE_FS_WALK_CONCURRENCY, unavailableDirectory, opaqueItemTitle, isCategoryPathInScope } from './filesystem';
 import { StorageCategoryAdapterError } from './types';
-import type { StorageCategoryContext, StorageCategoryDefinition, StorageCategoryVerdict, StorageCategoryAdapter, StorageCategoryCatalogDeps } from './types';
+import type { StorageCategoryContext, StorageCategoryDefinition, StorageCategoryVerdict, StorageCategoryAdapter, StorageCategoryCatalogDeps, StorageCleanupItem } from './types';
 import { bindFilesystemItem, filesystemAdapterForEntry } from './filesystemAdapters';
 import { readStoragePathIdentity, removeStoragePath } from '../trash/removeStoragePath';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { MachineStoragePolicyV1Schema } from '@happier-dev/protocol/storage/storageV1';
+
+const MANAGED_DIRECTORY_RECORD_EVIDENCE = 'managed_session_directory_record';
+
+export function isManagedSessionDirectory(item: Pick<StorageCleanupItem, 'categoryId' | 'evidence'>): boolean {
+    return item.categoryId === 'sessionFolders' && item.evidence.includes(MANAGED_DIRECTORY_RECORD_EVIDENCE);
+}
 
 const AllocationOwnerDataSchema = z.strictObject({ kind: z.literal('allocation'), allocationId: z.string().check(z.regex(/^[a-f0-9]{64}$/u)) });
 const StoredAllocationOwnerDataSchema = createStoredReadSchema(AllocationOwnerDataSchema);
@@ -151,7 +157,7 @@ export const sessionFolders: StorageCategoryDefinition = {
         await loadStopped(uploadItems.map(path => basename(path)));
         const result = [...allocationItems].map(([path, record]) => ({
             ...item('sessionFolders', path, sessionFolderCanGoForSession(record?.sessionId ? sessionById.get(record.sessionId) : undefined, context),
-                { title: opaqueItemTitle(path, 'Session folder'), evidence: record ? ['managed_session_directory_record'] : ['managed_session_directory_record_unavailable'] }),
+                { title: opaqueItemTitle(path, 'Session folder'), evidence: record ? [MANAGED_DIRECTORY_RECORD_EVIDENCE] : ['managed_session_directory_record_unavailable'] }),
             ...(record?.sessionId ? { sessionId: record.sessionId, allocationPlacement: record.payloadPlacement } : {}),
         }));
         for (const path of uploadItems) {

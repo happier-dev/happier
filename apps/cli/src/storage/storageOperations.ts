@@ -15,6 +15,7 @@ import { storagePathsEqual as canonicalAbsolutePathsEqual, storagePathContains,
 import type { StorageOperationActor, StorageServiceDeps } from './storageService';
 import type { createStorageCategoryCatalog, StorageCategoryItem } from './categoryCatalog';
 import { foldStorageDescendantVerdicts, projectRootsRequiringCheckoutProtection, publicStorageItem } from './categoryCatalog';
+import { isManagedSessionDirectory } from './categories/sessionFolders';
 import { createPileStore, minimalPileUnion } from './pileStore';
 import { PileFactError, readPileFacts, reviewPile, type PileReviewDeps } from './reviewPile';
 import { applyPile } from './applyPile';
@@ -174,10 +175,14 @@ export function createStorageOperations(input: Readonly<{
             volumeRoots: deps.readVolumes().map(volume => volume.mount), trashRoots,
             mainCheckouts: projectRootsRequiringCheckoutProtection(projectRoots, discovered),
             inUsePaths: [...new Set(use?.paths ?? [])], inUseCwds: [...new Set(use?.cwdPaths)],
-            cwdExemptPaths: discovered.flatMap(item => item.categoryId === 'agentSessions' ? agentSessionItemPaths(item)
-                : item.categoryId === 'worktrees' && item.repositoryRoot
-                && item.retirementKind !== 'main' && item.retirementKind !== 'common'
-                && !canonicalAbsolutePathsEqual(item.repositoryRoot, item.path) ? [item.path] : []),
+            cwdExemptPaths: discovered.flatMap(item => {
+                if (item.categoryId === 'agentSessions') return agentSessionItemPaths(item);
+                // A verified stopped allocation can sit beneath the idle host's cwd.
+                if (item.collectable && isManagedSessionDirectory(item)) return [item.path];
+                return item.categoryId === 'worktrees' && item.repositoryRoot
+                    && item.retirementKind !== 'main' && item.retirementKind !== 'common'
+                    && !canonicalAbsolutePathsEqual(item.repositoryRoot, item.path) ? [item.path] : [];
+            }),
             inUseSessions: use?.sessions ?? [], userProtectedFolders: policy().protectedFolders.map(folder => folder.path),
             agentHomes: discovered.filter(item => item.categoryId === 'agentHomes' && item.verdict === 'keep').map(item => item.path),
             cloudSyncedFolders: [...(environment?.cloudSyncedFolders ?? []), process.env.OneDrive, process.env.OneDriveConsumer, process.env.OneDriveCommercial]

@@ -8,7 +8,7 @@ import { contains, exists, isPermissionError, storagePermissionReadIssue, unavai
 import { worktrees, readStorageWorktreeItems } from './categories/worktrees';
 import { caches, managedAcpCacheCleanupLimitation } from './categories/caches';
 import { modelPacks } from './categories/modelPacks';
-import { sessionFolders } from './categories/sessionFolders';
+import { isManagedSessionDirectory, sessionFolders } from './categories/sessionFolders';
 import { logs } from './categories/logs';
 import { agentHomes } from './categories/agentHomes';
 import { agentSessions } from './categories/agentSessions';
@@ -110,13 +110,25 @@ export function createStorageCategoryCatalog(deps: StorageCategoryCatalogDeps) {
             ...(incomplete.length ? { incomplete } : {}) };
     }
     function projectDiscoveredItems(discovered: readonly StorageCategoryItem[]): readonly StorageCategoryItem[] {
-        // Recording files can also live in session uploads; the specialized owner wins exact duplicates.
         const byPath = new Map<string, StorageCategoryItem>();
         for (const discoveredItem of discovered) {
             // Supplementation retains projected rows. Recompose their intrinsic facts,
             // not the descendant losses/evidence already folded into the last projection.
             const item = intrinsicStorageItem(discoveredItem);
-            if (!byPath.has(item.path) || item.categoryId === 'recordings') byPath.set(item.path, item);
+            const existing = byPath.get(item.path);
+            // Recording files can also live in Session uploads.
+            if (!existing || item.categoryId === 'recordings') {
+                byPath.set(item.path, item);
+                continue;
+            }
+            const allocation = isManagedSessionDirectory(existing) ? existing : item;
+            const checkout = allocation === existing ? item : existing;
+            if (isManagedSessionDirectory(allocation) && checkout.categoryId === 'worktrees'
+                && (checkout.retirementKind === 'main' || checkout.repositoryRoot === undefined)) {
+                // A fresh Git probe can discover a main checkout at a known allocation.
+                // Keep the Session ref for the Pile and carry the SCM root into cleanup review.
+                byPath.set(item.path, { ...allocation, repositoryRoot: checkout.repositoryRoot ?? checkout.path });
+            }
         }
         const items = [...byPath.values()];
         // Catalog paths come from this machine's filesystem. Normalize each once,
@@ -215,7 +227,8 @@ export function createStorageCategoryCatalog(deps: StorageCategoryCatalogDeps) {
                     canonicalAbsolutePathsEqual(project.repositoryRoot, worktree.repositoryRoot))),
                 inUse: inUse ?? UNAVAILABLE_PATH_USE, sessions: deps.readTrackedSessions?.() ?? [], discoveryIssues });
             const refreshed = [...supplemental, ...discoveryIssues];
-            return projectDiscoveredItems([...current.filter(item => !refreshed.some(value => canonicalAbsolutePathsEqual(value.path, item.path))), ...refreshed]);
+            return projectDiscoveredItems([...refreshed, ...current.filter(item => isManagedSessionDirectory(item)
+                || !refreshed.some(value => canonicalAbsolutePathsEqual(value.path, item.path)))]);
         },
         groupedCleanupLimitation(path: string, discovered: readonly StorageCategoryItem[]): StorageReasonV1 | null {
             const owner = discovered.find(item => !canonicalAbsolutePathsEqual(item.path, path)
