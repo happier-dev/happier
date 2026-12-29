@@ -1,3 +1,4 @@
+import { preloadTranslationsForSettings, setPreferredLanguageFromSettings } from '@/text';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { expect, it, vi } from 'vitest';
@@ -785,17 +786,23 @@ it('shows a duration in a jumped historical window only when its closing anchor 
     }
 });
 
-it('shows a usage-limited turn’s failure duration on cold open when the terminal row was absorbed by the reducer', async () => {
+it.each([
+    { language: 'en', expected: 'Failed after 4s' },
+    { language: 'de', expected: 'Nach 4 s fehlgeschlagen' },
+])('shows a usage-limited turn’s failure duration in $language when the terminal row was absorbed by the reducer', async ({ language, expected }) => {
+    await preloadTranslationsForSettings(language);
+    setPreferredLanguageFromSettings(language);
     legendViewport.renderAllRows = true;
     const screen = await renderScreen(coldMarkerTab(failedId, 3), { wrapper: runtime.Wrapper });
     try {
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Marker reply'));
         expect(storage.getState().sessionMessages[failedId]?.latestNonRenderableMessageSeq).toBe(3);
-        expect(screen.getTextContent()).toContain('Failed after 4s');
+        expect(screen.getTextContent()).toContain(expected);
         expect(screen.getTextContent()).not.toContain('Stopped after');
     } finally {
         await screen.unmount();
         legendViewport.renderAllRows = false;
+        setPreferredLanguageFromSettings('en');
     }
 });
 
