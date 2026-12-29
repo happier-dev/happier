@@ -1,3 +1,5 @@
+import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectStartersActionIdsV1';
+import { ProjectStarterReceiptRetryV1Schema } from '@happier-dev/protocol/projects/starters/createV1';
 import { readForeignSessionCollectorRelaySourceV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 import { logger } from '@/ui/logger';
@@ -1525,6 +1527,15 @@ resolveServerFeaturesSnapshot?: () =>
           }, ...(moveExecutor ? { execute: operation => moveExecutor.execute('projects.service.relocate', request.input, operation) } : {}) });
         } } : {}),
         prepareHostReviewedChildren: async request => {
+          if (request.actionId === PROJECT_STARTER_CREATE_ACTION_ID_V1) {
+            const retry = ProjectStarterReceiptRetryV1Schema.safeParse(request.input).data;
+            if (retry) {
+              const ingress = resolveRequesterIngress(request.context);
+              const prepared = await apiMachineForSessions?.prepareStarterReceiptRetry(retry, ingress ?? request.context,
+                request.context.runtimeAccountId);
+              return prepared || { ok: false as const, errorCode: 'action_operation_unavailable', error: 'action_operation_unavailable' };
+            }
+          }
           if (request.actionId === 'localServices.actions.restartManaged') {
             const ingress = resolveRequesterIngress(request.context);
             await localServicesActionFeatureGate.refresh();

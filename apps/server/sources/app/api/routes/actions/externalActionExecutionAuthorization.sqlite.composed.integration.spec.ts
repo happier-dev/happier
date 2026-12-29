@@ -2,7 +2,7 @@ import { installationRecipientFixture, installationXWingFixture, installationXWi
 import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectStartersActionIdsV1';
 import { PROJECT_SOURCE_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
-import { ProjectStarterCreateInputV1Schema, ProjectStarterCreateOutputV1Schema } from '@happier-dev/protocol/projects/starters/createV1';
+import { ProjectStarterCreateInputV1Schema, ProjectStarterCreateInvocationV1Schema, ProjectStarterCreateOutputV1Schema } from '@happier-dev/protocol/projects/starters/createV1';
 import { createSnapshotActionSettingsProvider } from '../../../../../../cli/src/settings/actionsSettingsProvider';
 import { createCliActionExecutorHarness } from '../../../../../../cli/src/session/actions/createCliActionExecutorHarness';
 import { prepareProjectOpenReceiptPersistence } from '../../../../../../cli/src/daemon/actionOperations/projectOpenReceiptPersistence';
@@ -1784,8 +1784,8 @@ describe("external Action execution authorization", () => {
         try {
             const serverHttpBaseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
             let operationRuntime = await openOperationRuntime();
-            const executeSigned = async (input: ReturnType<typeof ProjectStarterCreateInputV1Schema.parse>) => {
-                const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: crypto.randomUUID(), target, input });
+            const executeSigned = async (input: ReturnType<typeof ProjectStarterCreateInvocationV1Schema.parse>, requestId = crypto.randomUUID()) => {
+                const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target, input });
                 const authorization = await mint(app, fixture, actionId, envelope, token);
                 expect(authorization.binding).toMatchObject({ accountId: account.id, requestId: envelope.requestId });
                 const confirmed = bindPresentUserActionConfirmationV1(actionId, input, { surface: 'ui', authority: 'present_user',
@@ -1810,6 +1810,12 @@ describe("external Action execution authorization", () => {
                         }, savedSettings) } : {}),
                 }, {
                     runActionOperation: operationRuntime.runActionOperation,
+                    prepareHostReviewedChildren: async request => {
+                        const invocation = ProjectStarterCreateInvocationV1Schema.parse(request.input);
+                        if (!('resumeOperationId' in invocation)) return null;
+                        return await operationRuntime.prepareStarterReceiptRetry(invocation, {}, request.context.runtimeAccountId)
+                            ?? { ok: false, errorCode: 'action_operation_unavailable', error: 'action_operation_unavailable' };
+                    },
                     filesystemActionExecute: ({ actionId, input }) => executeConfiguredFilesystemEffect({
                         workingDirectory: directory, accessPolicy: { kind: 'restrictedRoots', roots: [directory] },
                     }, { actionId, input }),
@@ -1841,7 +1847,8 @@ describe("external Action execution authorization", () => {
                 expect(result.response.requestId).toBe(envelope.requestId);
                 return result.response.execution;
             };
-            const first = await executeSigned(initialInput);
+            const initialRequestId = crypto.randomUUID();
+            const first = await executeSigned(initialInput, initialRequestId);
             expect(first.ok, JSON.stringify(first)).toBe(true);
             if (!first.ok) throw new Error('Signed Starter did not reach Source');
             const partial = ProjectStarterCreateOutputV1Schema.parse(first.result);
@@ -1856,7 +1863,10 @@ describe("external Action execution authorization", () => {
 
             operationRuntime = await openOperationRuntime();
             sourceUnavailable = false;
-            const retry = await executeSigned(ProjectStarterCreateInputV1Schema.parse({ ...initialInput, resume: partial.resume }));
+            const receipts = await operationRuntime.handlers.listV2({ requestIdentity: { actionId, requestId: initialRequestId } });
+            expect(receipts.items).toHaveLength(1);
+            const retry = await executeSigned({ serverId: homeId, machineId: machine.id,
+                resumeOperationId: receipts.items[0]!.operationId });
             expect(sourceWrites, JSON.stringify(retry)).toEqual([
                 { status: 503, requester: null, effect: null },
                 { status: 200, requester: account.id, effect: PROJECT_SOURCE_CREATE_ACTION_ID_V1 },

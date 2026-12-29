@@ -1,10 +1,13 @@
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isProjectCheckoutRemovalActionIdV1, isSessionSpawnNewActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectStartersActionIdsV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/adminAccessActionIdsV1';
 import { ManagedMachineActionInputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { MANAGED_EXEC_ACTION_ID_V1, isMachineSetupOperationActionIdV1, isOrdinaryMachineSetupNativeActionIdV1, MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import type { ProjectStarterReceiptRetryV1 } from '@happier-dev/protocol/projects/starters/createV1';
+import type { HostReviewedChildrenPlanV1 } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps, ActionOperationDomainRefV1, ActionOperationSnapshotV1, ActionOperationDeclarationV1 } from '@happier-dev/protocol/actions';
 import { buildActionExecutorContextForRpc, type RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { deriveActionActorV1, readActionWorkflowOriginRunIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -186,6 +189,8 @@ export type HostActionOperationRuntime = Readonly<{
   preparePendingDeploymentObservation(
     request: PendingDeploymentObservationRequest,
   ): Promise<((context: ActionExecutorContext) => Promise<ActionExecuteResult>) | undefined>;
+  prepareStarterReceiptRetry(request: ProjectStarterReceiptRetryV1, context: ActionOperationRpcContext,
+    accountId: string | null | undefined): Promise<Readonly<{ input: unknown; children: HostReviewedChildrenPlanV1['children'] }> | null>;
   readRestorePreparation(request: Readonly<{
     operationId: string; context?: ActionOperationRpcContext;
   }>): Promise<ActionOperationSnapshotV1 | null>;
@@ -703,6 +708,16 @@ export function createHostActionOperationRuntime(deps: Readonly<{
   const activity: LiveWorkProducerV1 = Object.freeze({ read: store.readLiveWork, subscribe: store.subscribe });
   return Object.freeze({ store, runner, handlers, observeExecution, runActionOperation, observePluginExecution, attachOwner, activity,
     preparePendingDeploymentObservation,
+    async prepareStarterReceiptRetry(request: ProjectStarterReceiptRetryV1, context: ActionOperationRpcContext,
+      accountId: string | null | undefined) {
+      const scope = await resolveObservedScope(context);
+      if (!scope || scope.accountId !== accountId || request.machineId !== scope.machineId
+        || !await isServerProfileHomeIdentity(deps.custodyBinding?.serverId ?? deps.serverId, request.serverId)) return null;
+      const input = store.readStarterReceiptRetry(scope, request);
+      if (!input) return null;
+      const children = getActionSpec(PROJECT_STARTER_CREATE_ACTION_ID_V1).hostReviewedChildren;
+      return typeof children === 'function' ? { input, children: children(input) } : null;
+    },
     /** Restore evidence stays under the same requester/Machine custody as its
      * existing Action operation; another Account cannot select it by ID. */
     async readRestorePreparation(request: Readonly<{ operationId: string; context?: ActionOperationRpcContext }>) {

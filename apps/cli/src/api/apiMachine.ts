@@ -1519,6 +1519,10 @@ export class ApiMachineClient {
         return this.actionOperationRuntime.preparePendingDeploymentObservation(request);
     }
 
+    prepareStarterReceiptRetry(...request: Parameters<HostActionOperationRuntime['prepareStarterReceiptRetry']>) {
+        return this.actionOperationRuntime.prepareStarterReceiptRetry(...request);
+    }
+
     readRestorePreparation(request: Parameters<HostActionOperationRuntime['readRestorePreparation']>[0]) {
         return this.actionOperationRuntime.readRestorePreparation(request);
     }

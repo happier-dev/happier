@@ -1,3 +1,4 @@
+import { ProjectStarterCreateInputV1Schema } from '../projects/starters/createV1.js';
 import { PROMPT_DOC_ARTIFACT_KIND_V2 } from '../artifacts/artifactKindV1.js';
 import { adoptStoreWorkflow, checkStoreCopyUpdate, readStoreCopyWorkflowVersion, applyStoreCopyWorkflowUpdate, type WorkflowStorePorts } from './executor/workflowStoreActions.js';
 import { readShownProviderAddressChangeV1 } from '../providers/connections/endpointPolicyReviewV1.js';
@@ -6508,7 +6509,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const retainedChildPort = existingAdmission?.context.hostReviewedChild ?? ctx.hostReviewedChild;
       const retainedChildParent = readHostAdmittedReviewedParentV1(retainedChildPort);
       const starter = actionId === PROJECT_STARTER_CREATE_ACTION_ID_V1
-        ? admittedInput as AdmittedActionInputById[typeof PROJECT_STARTER_CREATE_ACTION_ID_V1] : undefined;
+        ? ProjectStarterCreateInputV1Schema.safeParse(admittedInput).data : undefined;
       // Admitted nested children retain their original sibling plan. A new
       // root carries reviewed authority only after its exact person approval.
       // An admitted Start lists its own Project files steps.
@@ -6592,7 +6593,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             options?.approvalReplay === true, undefined, options?.sessionTargetLeaf === true);
         };
         return await startActionOperation({ actionId, input: admittedInput, context: ctx, execute,
-          ...(deploymentReview !== undefined && isDeploymentActionIdV1(actionId) && semanticInput !== admittedInput
+          ...(semanticInput !== admittedInput && (deploymentReview !== undefined && isDeploymentActionIdV1(actionId)
+            || actionId === PROJECT_STARTER_CREATE_ACTION_ID_V1 && 'resumeOperationId' in readRecord(semanticInput))
             ? { semanticInput } : {}),
           ...(actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1 ? { resume: async (operationContext: ActionExecutorContext): Promise<ActionExecuteResult> => {
             const authorization = ctx.externalActionExecutionAuthorization;

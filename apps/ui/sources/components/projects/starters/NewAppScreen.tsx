@@ -67,6 +67,7 @@ import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { resolveMachineActionCandidates } from '@/utils/sessions/resolveMachineActionCandidates';
+import { isMachineUnreachableFailureCode } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
@@ -737,16 +738,16 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   );
 
   const submit = React.useCallback(async (retry = false) => {
-    const reviewedInput = retry ? submittedInput.current ?? input : input;
-    if (!reviewedInput || !scope || !lifetime || !lifetime.isCurrent()) return;
-    const actionInput = retry && (create?.kind === 'failed' || create?.kind === 'outcomeUnknown') && create.resume
-      ? { ...reviewedInput, resume: create.resume }
-      : reviewedInput;
+    const receiptRetry = retry ? starterReceipt?.retry : undefined;
+    const reviewedInput = receiptRetry ? null : retry ? submittedInput.current ?? input : input;
+    if ((!reviewedInput && !receiptRetry) || !scope || !lifetime || !lifetime.isCurrent()) return;
+    const resume = retry && (create?.kind === 'failed' || create?.kind === 'outcomeUnknown') ? create.resume : undefined;
+    const actionInput = reviewedInput && resume ? { ...reviewedInput, resume } : reviewedInput;
     // A visible retry keeps the submitted operands, including an earlier continuation after transport failure.
     submittedInput.current = actionInput;
     setStep('create');
     setCreate({ kind: 'running' });
-    if (suggestion) {
+    if (suggestion && actionInput) {
       const { serverId: _serverId, starterId: _starterId, source: _source, description: submittedDescription, ...createInput } = actionInput;
       // The reviewed setup names the forge the person kept.
       const applied = await applyDeploySuggestion({ serverId: scope.serverId,
@@ -769,6 +770,9 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       } else if (settled.kind === 'needsAnotherName') setStep('describe');
       return;
     }
+    const invocation = receiptRetry ?? actionInput;
+    if (!invocation) return;
+    const acknowledgedResume = actionInput?.resume ?? resume;
     let outcome: StarterCreateOutcome;
     try {
       const execute = createFrontDoorUiActionExecutor(undefined, {
@@ -777,8 +781,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       });
       // This review is the Action's designed confirmation (uiConfirmation: 'direct').
       outcome = readStarterCreateOutcome(
-        await execute(CREATE_ACTION, actionInput, { confirmed: true }),
-        actionInput.resume,
+        await execute(CREATE_ACTION, invocation, { confirmed: true }),
+        acknowledgedResume,
       );
     } catch (error) {
       const code =
@@ -788,7 +792,10 @@ export const NewAppScreen = React.memo(function NewAppScreen(
         typeof error.code === 'string'
           ? error.code
           : 'starter_create_failed';
-      outcome = readStarterCreateOutcome({ kind: 'failed', code }, actionInput.resume);
+      outcome = readStarterCreateOutcome({ kind: 'failed', code }, acknowledgedResume);
+      if (receiptRetry && outcome.kind === 'failed' && (code === 'target_unavailable' || isMachineUnreachableFailureCode(code))) {
+        outcome = { ...outcome, remediation: t('machineOfflineInlineTitle') };
+      }
     }
     setCreate(outcome);
     if (outcome.kind === 'needsScmAccount') {
@@ -798,7 +805,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     }
     if (outcome.kind === 'needsAnotherName') setStep('describe');
     if (outcome.kind === 'created') settleCreated(outcome, await startSession(outcome, lifetime));
-  }, [create, forge.markNeedsAccount, input, lifetime, scope, settleCreated, startSession, suggestion]);
+  }, [create, forge.markNeedsAccount, input, lifetime, scope, settleCreated, startSession, starterReceipt, suggestion]);
 
   // Use this setup (journey-deploy F4): the suggestion owner routes it. A starter continues in this flow's review, which
   // creates through the owner with the plan brief; a catalog app continues in this dialog's Where it runs.
@@ -948,7 +955,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
           && (submittedInput.current || input))
           ? {
               title: t('newApp.retry'),
-              disabled: !submittedInput.current && !input,
+              disabled: !starterReceipt?.retry && !submittedInput.current && !input,
               onPress: () => {
                 void submit(true);
               },

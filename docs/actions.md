@@ -14481,9 +14481,11 @@ uses existing Session creation as a separately represented effect.
 Disconnected SCM returns `scm_account_required` with the existing SCM connect
 remediation before checkout or publication. A later failure retains completed
 repository/Source/workspace facts in a typed partial result. After publication,
-that result includes an opaque `resume` value. An explicit retry passes it with
-the original reviewed input, reuses the published checkout and skips completed
-SCM effects. If a Source was acknowledged, retry opens the Project against that
+that result includes an opaque `resume` value. Retry in the open creation sheet
+uses the original reviewed input and this value. From Activity, Continue then
+Retry sends the receipt ID to the original Machine, which reads the reviewed
+input from its local receipt. Both paths reuse the published checkout and skip
+completed SCM effects. If a Source was acknowledged, retry opens the Project against that
 Source instead of creating another one. Before publication completes, recovery
 remains with the existing SCM owners. Never automatically create another
 repository. This is

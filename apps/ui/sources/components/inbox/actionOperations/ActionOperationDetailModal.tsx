@@ -214,7 +214,11 @@ export const ActionOperationDetailModal = React.memo(
     const setupReviewScope = operation?.snapshot.setupReview ? operationScope : null;
     const starterOutcome = operationScope && starterResult !== undefined ? readStarterCreateOutcome(starterResult) : null;
     const starterReceipt = operationScope && (starterOutcome?.kind === 'created' || starterOutcome?.kind === 'outcomeUnknown')
-      ? { scope: operationScope, outcome: starterOutcome } : null;
+      ? { scope: operationScope, outcome: starterOutcome }
+      : operationScope && starterOutcome?.kind === 'failed' && starterOutcome.resume && observedSnapshot?.scope.machineId
+        ? { scope: operationScope, outcome: starterOutcome, retry: { serverId: operationScope.serverId,
+          machineId: observedSnapshot.scope.machineId, resumeOperationId: observedSnapshot.operationId } }
+        : null;
     // An open setup review is the one decision this operation waits on: it leads, named after its project, and
     // nothing above it restates the status or the Machine its question already names.
     const reviewLeads = Boolean(operation?.snapshot.setupReview && setupReviewScope);

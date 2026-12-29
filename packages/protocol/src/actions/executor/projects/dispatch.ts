@@ -1,7 +1,7 @@
 import { PROJECT_SOURCE_READ_PUBLISHED_SETUP_ROLE_V1 } from '../../specs/projectSourcesActionIdsV1.js';
 import { createProjectFromStarter } from './starters.js';
 import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from '../../specs/projectStartersActionIdsV1.js';
-import type { ProjectStarterCreateInputV1 } from '../../../projects/starters/createV1.js';
+import { ProjectStarterCreateInputV1Schema, type ProjectStarterCreateInputV1 } from '../../../projects/starters/createV1.js';
 import { PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 } from '../../specs/projectSourcesActionIdsV1.js';
 import { readSourceSetupRequirementsV1 } from '../../../projects/projectSetupChangeV1.js';
 import { ArtifactActionOutputSchemasV1 } from '../../../artifacts/artifactActionsV1.js';
@@ -78,7 +78,8 @@ export async function dispatchProjectsDispatch1(inv: Pick<CoreInvocation, 'actio
       } }) };
   }
   if (actionId === PROJECT_STARTER_CREATE_ACTION_ID_V1) {
-    const input = parsed.data as AdmittedActionInputById[typeof PROJECT_STARTER_CREATE_ACTION_ID_V1];
+    const input = ProjectStarterCreateInputV1Schema.safeParse(parsed.data).data;
+    if (!input) return { ok: false, errorCode: 'action_operation_unavailable', error: 'action_operation_unavailable' };
     return createProjectFromStarter(input,
       (childId, childInput) => ctx.hostReviewedChild?.invoke({ action: childId, role: childId, input: projectNativeJsonValueForTransport(childInput) })
         ?? Promise.resolve({ ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' }));

@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import type { ProjectStarterReceiptRetryV1 } from '@happier-dev/protocol/projects/starters/createV1';
 import { WizardStepDots } from '@/components/onboarding/ui/WizardStepDots';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { Modal } from '@/modal';
@@ -41,8 +42,8 @@ export type NewAppSuggestionContext = Readonly<{
 }>;
 export type NewAppStarterReceipt = Readonly<{
   scope: ServerAccountScope;
-  outcome: Extract<StarterCreateOutcome, { kind: 'created' | 'outcomeUnknown' }>;
-}>;
+}> & (Readonly<{ outcome: Extract<StarterCreateOutcome, { kind: 'created' | 'outcomeUnknown' }>; retry?: undefined }>
+  | Readonly<{ outcome: Extract<StarterCreateOutcome, { kind: 'failed' }>; retry: ProjectStarterReceiptRetryV1 }>);
 
 export type NewAppContext = Readonly<{
   serverId?: string | null;

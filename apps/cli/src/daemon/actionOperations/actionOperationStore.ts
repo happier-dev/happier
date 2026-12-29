@@ -1,3 +1,5 @@
+import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectStartersActionIdsV1';
+import { ProjectStarterCreateInputV1Schema, ProjectStarterCreateOutputV1Schema, type ProjectStarterReceiptRetryV1 } from '@happier-dev/protocol/projects/starters/createV1';
 import { isSetupUserServiceRestartAction } from './projectOpenReceiptPersistence';
 import type { BackupOutcomeEventV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -989,6 +991,17 @@ export function createActionOperationStore(options?: Readonly<{
         if (id === precedingOperationId) preceding = true;
       }
       return false;
+    },
+    /** Resume operands are read only on the accepting Machine, under the receipt's existing Account scope. */
+    readStarterReceiptRetry(scope: ActionOperationQueryScope, request: ProjectStarterReceiptRetryV1) {
+      const snapshot = snapshots.get(request.resumeOperationId);
+      const metadata = invocationMetadata.get(request.resumeOperationId);
+      if (!snapshot || snapshot.actionId !== PROJECT_STARTER_CREATE_ACTION_ID_V1 || !inScope(snapshot, scope)
+        || snapshot.state !== 'succeeded' || !metadata) return undefined;
+      const original = ProjectStarterCreateInputV1Schema.safeParse(readPreparedInput(metadata)).data;
+      const result = ProjectStarterCreateOutputV1Schema.safeParse(snapshot.result).data;
+      if (!original || original.machineId !== request.machineId || result?.kind !== 'partial' || !result.resume) return undefined;
+      return { ...original, resume: result.resume };
     },
     /** Host-only reconstruction of the exact input already held by this owner.
      * Never included in operation snapshots or RPC responses. */
