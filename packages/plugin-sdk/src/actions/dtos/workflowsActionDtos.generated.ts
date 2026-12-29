@@ -1041,19 +1041,23 @@ export type WorkflowsActionResultById = {
     } | {
         runSummaries: {
             runId: string;
-            purpose?: 'suite' | 'test' | undefined;
-            outcome?: 'failed' | 'flaky' | 'not_run' | 'not_set_up' | 'passed' | 'skipped' | undefined;
             memberResults?: undefined | {
+                at: string;
                 workflowRef: string;
                 blockId: string;
                 outcome: 'failed' | 'flaky' | 'not_run' | 'not_set_up' | 'passed' | 'skipped';
-                at: string;
+                invocationId?: string | undefined;
+                errorCode?: string | undefined;
+                failedStepTitle?: string | undefined;
                 row?: undefined | {
                     blockId: string;
                     index: number;
                 }[];
-                invocationId?: string | undefined;
             }[];
+            errorCode?: string | undefined;
+            failedStepTitle?: string | undefined;
+            purpose?: 'suite' | 'test' | undefined;
+            outcome?: 'failed' | 'flaky' | 'not_run' | 'not_set_up' | 'passed' | 'skipped' | undefined;
         }[];
         nextCursor?: string | undefined;
     } | {
@@ -2070,6 +2074,7 @@ export type WorkflowsActionResultById = {
             workflow: string;
             path: string;
             purpose?: 'suite' | 'test' | undefined;
+            title?: string | undefined;
         } | {
             status: 'invalid';
             failure: ActionDtoShape_c9b505b9fbb11ce9;
