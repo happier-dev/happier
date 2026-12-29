@@ -1,3 +1,4 @@
+import { parseWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
 import { listRestrictedWorkflowStepActionIdsV1 } from '../../workflows/workflowRunLaunchProfilesV1.js';
 import {
   createWorkflowActionApprovalSigningInputV1,
