@@ -1,5 +1,10 @@
 // @vitest-environment jsdom
 import { act } from 'react';
+import { designSelectionAttachment } from './designWorkIntents.js';
+import { SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
+import { DESIGN_REFINEMENT_ATTACHMENT_ID } from '../actions/designAttachmentIds.js';
+import { DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
+import type { ComposerSnapshotV1 } from '@happier-dev/plugin-sdk/ui';
 import { afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { CanvasEditDecisionInputV1Schema, prepareCanvasDiscussionMutationV1, type ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
@@ -368,6 +373,87 @@ it.each(['renamed', 'redrawn'] as const)('reviews a proposal that arrives after 
     expect(home.revisions.get(ref.artifactId)).toEqual({ headerVersion: now.headerVersion + 1, bodyVersion: now.bodyVersion + 1 });
     expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Shorter' });
 });
+
+it.each(['untouched badge', 'replaced badge'] as const)('retires the unused producer composer selection after accepting an adjustment with %s', async badge => {
+    const home = await createDesignMixFixture({ proposalSessionId: session.sessionId });
+    onTestFinished(home.dispose);
+    const first = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('Opening idea'), target: target() } as Invocation) as { firstMessage: { messageRef: ProposalRef } };
+    let notify!: (event: MountedAction) => void;
+    let composer: ComposerSnapshotV1 = {
+        revision: 1, ref: { kind: 'session', sessionId: session.sessionId }, text: '', references: [], attachments: [],
+        layout: 'wrap', capabilities: { text: true, references: true, attachments: true, submit: true },
+        state: { focused: false, editable: true, submittable: true, submitting: false, running: false },
+    };
+    const applyComposer: PluginUiHostApi['applyComposer'] = async (_ref, transaction) => {
+        expect(transaction.expectedRevision).toBe(composer.revision);
+        let attachments = [...composer.attachments];
+        for (const operation of transaction.operations) {
+            if (operation.kind === 'attachment.add') attachments = [{
+                v: 1, instanceId: 'refinement', attachment: { pluginId: DESIGN_PLUGIN_ID, localId: operation.attachmentLocalId }, ...operation.value,
+                presentation: { ...operation.value.presentation, typeLabel: 'Design selection' }, availability: { status: 'ready' },
+            }];
+            else if (operation.kind === 'attachment.remove') attachments = attachments.filter(item => item.instanceId !== operation.instanceId);
+            else throw new Error('Unexpected change to the person’s draft');
+        }
+        composer = { ...composer, attachments, revision: composer.revision + 1 };
+        return { status: 'applied', revision: composer.revision };
+    };
+    const view = surface();
+    await act(async () => { view.detach = mountDesignEditor({
+        element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'details', canEdit: true, onStatus: vi.fn(),
+        executeAction: homeActions(home), opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: home.rows.get(ref.artifactId)! },
+        initialProposalRef: first.firstMessage.messageRef, refinement: true, startRefinement: true,
+        reopen: async now => ({ artifactId: ref.artifactId, revision: now ?? home.revisions.get(ref.artifactId)!, title: 'Plans', work: home.rows.get(ref.artifactId)! }),
+        editorOptions: { focusNodeId: frameId, initialSelection: { frameId, layerId: 'card' } },
+        hostApi: { publishCurrentUiContext: vi.fn(), openSideChat: vi.fn(async () => {}), readComposer: async () => ({ status: 'ready', snapshot: composer }), applyComposer,
+            watchCurrentUiAction: async listener => { notify = listener; return { dispose() {} }; } },
+    }); });
+    expect(composer.attachments).toHaveLength(1);
+    let parent = first.firstMessage.messageRef;
+    for (const [request, resultText] of [['Make it shorter.', 'Shorter'], ['Use a stronger verb.', 'Direct']] as const) {
+        await view.askAgain(request);
+        const sent = home.sends.at(-1)!;
+        expect(sent).toMatchObject({ session, input: { text: request } });
+        const delivered = await home.resolveAttachment(sent.input.attachments![0]!);
+        expect(JSON.parse(delivered.attachments[0]!.context!)).toMatchObject({ parentMessageRef: parent, target: target() });
+        const adjustment = { ...change(resultText), target: target(), parentMessageRef: parent };
+        const result = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, adjustment as Invocation) as { message: { messageRef: ProposalRef } };
+        await act(async () => notify({ action: DESIGN_ACTION_IDS.proposalsCreate, input: adjustment as JsonValue, result }));
+        parent = result.message.messageRef;
+        const next = [...view.element.querySelectorAll<HTMLButtonElement>('[aria-label="Proposal"] button')]
+            .find(item => item.textContent?.includes('proposed a change'))!;
+        await act(async () => next.click());
+        expect(view.review()).toContain(`Why ${resultText}`);
+    }
+    const kept = composer.attachments[0]!;
+    const otherWork = { ...target(), ref: pinned('first').ref };
+    const replacement = designSelectionAttachment({
+        frameId, target: otherWork, selection: [otherWork.nodeId], guidance: 'Use this selection.',
+    }, DESIGN_REFINEMENT_ATTACHMENT_ID).value;
+    const newer = { ...kept, key: replacement.key, value: replacement.value };
+    composer = { ...composer, revision: composer.revision + 1, text: 'My next note',
+        attachments: badge === 'replaced badge' ? [newer] : [kept] };
+    await view.press('Accept');
+    expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Direct' });
+    const attachments = composer.attachments.map(item => ({
+        attachmentLocalId: item.attachment.localId, value: { key: item.key, value: item.value, presentation: replacement.presentation },
+    }));
+    await home.executeNative(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
+        v: 1, sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [session] } },
+        delivery: 'send', idempotencyKey: 'typed-follow-up',
+        input: { text: composer.text, ...(attachments.length ? { attachments } : {}) },
+    });
+    const sent = home.sends.at(-1)!;
+    expect(sent).toMatchObject({ session, input: { text: 'My next note' } });
+    if (badge === 'replaced badge') {
+        expect(sent.input.attachments).toHaveLength(1);
+        const delivered = await home.resolveAttachment(sent.input.attachments![0]!);
+        expect(JSON.parse(delivered.attachments[0]!.context!)).toMatchObject({ target: otherWork });
+    } else {
+        expect(sent.input.attachments ?? []).toEqual([]);
+    }
+});
+
 
 it.each(['card', 'copy'])('describes the reviewed frame and layer %s when asking for a second proposal', async nodeId => {
     const home = await createDesignMixFixture({ proposalSessionId: session.sessionId });

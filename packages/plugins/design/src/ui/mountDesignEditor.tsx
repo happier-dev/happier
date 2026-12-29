@@ -1494,6 +1494,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     } }, { signal: observationSignal });
   }
 
+  let retireRefinementSelection: (() => Promise<void>) | undefined;
+
   async function openRefinementSession(host: Pick<PluginUiHostApi, 'openSideChat' | 'readComposer' | 'applyComposer'>,
     session: { serverId: string; sessionId: string }, target: CanvasNodeRefV1, parentMessageRef?: DiscussionOpenedMessageV1['messageRef'],
     { fallbackOnUnavailable = false } = {}) {
@@ -1514,9 +1516,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (fallbackOnUnavailable) return false;
       throw new PluginError({ code: composer.status, message });
     }
+    const attachment = designSelectionAttachment(refinementSelection(target, parentMessageRef), DESIGN_REFINEMENT_ATTACHMENT_ID);
     const applied = await host.applyComposer(ref, { expectedRevision: composer.snapshot.revision,
-      operations: [{ kind: 'attachment.add',
-        ...designSelectionAttachment(refinementSelection(target, parentMessageRef), DESIGN_REFINEMENT_ATTACHMENT_ID) }],
+      operations: [{ kind: 'attachment.add', ...attachment }],
     }, options);
     if (applied.status !== 'applied') {
       throw new PluginError({ code: applied.status === 'invalidOperation' ? applied.reason : applied.status,
@@ -1524,6 +1526,19 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           ? say('plugins.design.ui.theComposerChangedTryAdding', 'The composer changed. Try adding these parts again.')
           : message });
     }
+    retireRefinementSelection = async () => {
+      const current = await host.readComposer(ref, options);
+      if (current.status !== 'ready') throw new PluginError({ code: current.status, message });
+      const attached = current.snapshot.attachments.find(item => item.attachment.pluginId === DESIGN_PLUGIN_ID
+        && item.attachment.localId === DESIGN_REFINEMENT_ATTACHMENT_ID && item.key === attachment.value.key);
+      if (!attached || observationSignal.aborted) return;
+      const removed = await host.applyComposer(ref, { expectedRevision: current.snapshot.revision,
+        operations: [{ kind: 'attachment.remove', instanceId: attached.instanceId }],
+      }, options);
+      if (removed.status !== 'applied') {
+        throw new PluginError({ code: removed.status === 'invalidOperation' ? removed.reason : removed.status, message });
+      }
+    };
     return true;
   }
 
@@ -1671,13 +1686,24 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const disposition = await applyDecision(refuse);
       if (disposition?.state !== 'accepted') return;
       continuation = undefined;
-      const { target: { frameId }, operations } = proposal;
-      const revision = disposition.acceptedRevision;
-      const { work: edited, inverse } = editLinkedDesignLayers(snapshot, repoTokenModes, frameId, operations, revision.bodyVersion);
-      const frameRevision = edited.frames[frameId]!.frameRevision;
-      await adoptMutation({ revision }, 'proposal', { frameId, frameRevision });
-      if (committed?.frames[frameId]?.frameRevision !== frameRevision || artifactBasis().revision.bodyVersion !== revision.bodyVersion) return;
-      layerHistory.record({ frameId, inverse });
+      try {
+        const { target: { frameId }, operations } = proposal;
+        const revision = disposition.acceptedRevision;
+        const { work: edited, inverse } = editLinkedDesignLayers(snapshot, repoTokenModes, frameId, operations, revision.bodyVersion);
+        const frameRevision = edited.frames[frameId]!.frameRevision;
+        await adoptMutation({ revision }, 'proposal', { frameId, frameRevision });
+        if (committed?.frames[frameId]?.frameRevision !== frameRevision || artifactBasis().revision.bodyVersion !== revision.bodyVersion) return;
+        layerHistory.record({ frameId, inverse });
+      } finally {
+        if (retireRefinementSelection) {
+          try {
+            await retireRefinementSelection();
+            retireRefinementSelection = undefined;
+          } catch (error) {
+            await presentActionFailure(error, say('plugins.design.ui.theSessionComposerCouldNot', 'The Session composer could not verify this Design badge.'));
+          }
+        }
+      }
     });
     else void applyDecision().then(disposition => {
       if (!disposition) return;
