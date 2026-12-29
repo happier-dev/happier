@@ -39,6 +39,7 @@ import { compareSessionMessageContentAndRole } from "@/app/session/sessionTransc
 import type { SessionReadyProjectionUpdate } from "@/app/session/sessionWriteService";
 import { logger } from "@/utils/logging/log";
 import {
+    derivePendingSendAsNewLocalId,
     holdsPendingQueuePosition,
     pendingFifoNeedsSuccessors,
     readBackgroundSteeringInvocation,
@@ -69,7 +70,7 @@ const pendingMessageEligibleForMaterializationWhere = {
 };
 const pendingClaimCandidateSelect = {
     localId: true, messageRole: true, requestedAction: true, providerAction: true, inputAdmissionReceipt: true,
-    autonomousExchangeCause: true, deliveryState: true, deliveryBlockedReason: true, deliveryFailure: true, position: true, createdAt: true, updatedAt: true,
+    predecessorLocalId: true, autonomousExchangeCause: true, deliveryState: true, deliveryBlockedReason: true, deliveryFailure: true, position: true, createdAt: true, updatedAt: true,
 } as const;
 export type PendingMaterializationDeliveryStateMode = "provider";
 export type PendingMaterializationDeliveryTiming = "after_foreground_ready" | "after_runtime_idle";
@@ -679,7 +680,7 @@ async function materializePendingTargetInTx(
             };
             const delivering = targetCandidates?.filter(row => row.deliveryState === 'delivering') ?? await tx.sessionPendingMessage.findMany({
                 where: { ...candidateScope, deliveryState: 'delivering' },
-                select: { localId: true, providerAction: true, deliveryState: true },
+                select: { localId: true, providerAction: true, deliveryState: true, position: true },
             });
 
             const acceptedCustody = ordinarySessionClaim
@@ -697,9 +698,25 @@ async function materializePendingTargetInTx(
             const unresolved = delivering.filter(row => !ignoredProviderPredecessors.has(row.localId));
             const { steerPipelineOpen, heldSteerLocalIds } = readPendingSteerCustody(
                 unresolved, foregroundState, params.custodyLocalIds ?? []);
-            // Return a lost claim before offering more work. While steerable, the
-            // runner already owns any held steers and needs only the unheld claim.
-            const rejoin = retainedFollowWakeSource === undefined && !steerPipelineOpen && unresolved.length > 0 ? await resolvePendingProviderRejoinInTx({
+            // Send as new occupies the original input's place. If that copy is the
+            // queue head, a younger old steer may neither rejoin nor start ahead of it.
+            const readSendAsNewHead = async (beforePosition: number) => {
+                if (!ordinarySessionClaim || foregroundState !== 'ready' || explicitActionsOnly) return null;
+                const head = await tx.sessionPendingMessage.findFirst({
+                    where: { ...candidateScope, position: { lt: beforePosition } },
+                    orderBy: [{ position: 'asc' }, { createdAt: 'asc' }, { localId: 'asc' }],
+                    select: pendingClaimCandidateSelect,
+                });
+                return head && head.deliveryState === null && head.predecessorLocalId
+                    && head.localId === derivePendingSendAsNewLocalId(sessionId, head.predecessorLocalId)
+                    ? head : null;
+            };
+            let sendAsNewHead = unresolved.length > 0 && unresolved.every(row => row.providerAction === 'steer')
+                ? await readSendAsNewHead(unresolved.reduce((position, row) => Math.min(position, row.position), Infinity))
+                : null;
+            // While steerable, the runner already owns any held steers and needs
+            // only the unheld claim.
+            const rejoin = retainedFollowWakeSource === undefined && !steerPipelineOpen && !sendAsNewHead && unresolved.length > 0 ? await resolvePendingProviderRejoinInTx({
                 tx,
                 session: sessionRow,
                 authority: publisherAuthority,
@@ -827,6 +844,9 @@ async function materializePendingTargetInTx(
                     }
                 }
                 const hasReturnedSteer = pendingCandidates.some(row => row.deliveryBlockedReason === RETURNED_CONDITIONAL_STEER_REASON);
+                if (hasReturnedSteer && earliestExact && !sendAsNewHead) {
+                    sendAsNewHead = await readSendAsNewHead(earliestExact.position);
+                }
                 if (!needsFifoSuccessors && earliestExact && (blockedPredecessors.length > 0 || hasReturnedSteer)) {
                     // Include the next priority action so a returned steer cannot claim ahead of it.
                     const explicitWhere = makeExactActionWhere(hasReturnedSteer && foregroundState === 'ready' && !blockedPredecessors.length
@@ -863,12 +883,16 @@ async function materializePendingTargetInTx(
                     }
                 }
             }
+            if (sendAsNewHead && !pendingCandidates.some(row => row.localId === sendAsNewHead?.localId)) {
+                pendingCandidates.push(sendAsNewHead);
+            }
             const invocationSelection = selectPendingProviderInvocation({
                 rows: pendingCandidates,
                 foregroundState,
                 deliveryTiming,
                 steerPipelineOpen,
                 explicitActionsOnly,
+                sendAsNewHeadLocalId: sendAsNewHead?.localId,
                 allowBackgroundSteering: ordinarySessionClaim,
                 waitingSendNowLocalIds: params.waitingSendNowLocalIds?.length ? new Set(params.waitingSendNowLocalIds) : undefined,
                 ...(openingActor ? { canSteerWaitingInput: (candidate) => {

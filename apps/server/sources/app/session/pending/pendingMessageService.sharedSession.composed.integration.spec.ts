@@ -6326,6 +6326,42 @@ describe("pendingMessageService (shared sessions)", () => {
             : { ok: true, didMaterialize: false, deferredReason: "waiting_for_runtime_activity" });
     });
 
+    it.each(["returned", "unresolved"] as const)("sends an uncertain input as new ahead of a younger %s steer", async (younger) => {
+        const owner = await createAccount("resend-before-returned-steer");
+        const session = await createSession(owner.id);
+        const scope = { actorUserId: owner.id, sessionId: session.id };
+        const first = "first-steer";
+        const second = "second-steer";
+        for (const localId of [first, second]) {
+            await expect(enqueuePendingMessage({
+                ...scope, localId, ciphertext: `cipher-${localId}`, requestedAction: { v: 1, kind: "steer_if_active" },
+            })).resolves.toMatchObject({ ok: true });
+        }
+        const claim = (foregroundState: "ready" | "active_steerable", custodyLocalIds: string[] = []) => materializeNextPendingMessage({
+            ...scope, foregroundState, custodyLocalIds, deliveryState: "provider",
+        });
+        await expect(claim("active_steerable")).resolves.toMatchObject({ ok: true, didMaterialize: true, message: { localId: first, providerAction: "steer" } });
+        await expect(claim("active_steerable", [first])).resolves.toMatchObject({ ok: true, didMaterialize: true, message: { localId: second, providerAction: "steer" } });
+        await expect(blockPendingDelivery({ ...scope, localId: first, reason: "delivery_outcome_uncertain" }))
+            .resolves.toMatchObject({ ok: true, didUpdate: true });
+        if (younger === "returned") {
+            await expect(blockPendingDelivery({ ...scope, localId: second, reason: "conditional_steer_unavailable" }))
+                .resolves.toMatchObject({ ok: true, didUpdate: true });
+            await expect(claim("ready")).resolves.toMatchObject({ ok: true, didMaterialize: false });
+        }
+
+        const resend = await sendPendingDeliveryAsNew({ ...scope, localId: first });
+        if (!resend.ok) throw new Error("Expected the earlier input to be sent as new");
+        await expect(claim("ready")).resolves.toMatchObject({
+            ok: true, didMaterialize: true, message: { localId: resend.newLocalId, providerAction: "send" },
+        });
+        await expect(resolveAcceptedPendingDelivery({ ...scope, localId: resend.newLocalId }))
+            .resolves.toMatchObject({ ok: true, didResolve: true });
+        await expect(claim("ready")).resolves.toMatchObject({ ok: true, didMaterialize: true, message: { localId: second } });
+        await expect(resolveAcceptedPendingDelivery({ ...scope, localId: second })).resolves.toMatchObject({ ok: true, didResolve: true });
+        await expect(claim("ready")).resolves.toMatchObject({ ok: true, didMaterialize: false, pendingCount: 0 });
+    });
+
     it("keeps an explicit steer strict when steering is unavailable before provider effect", async () => {
         const owner = await createAccount("explicit-steer-unavailable-owner");
         const session = await createSession(owner.id);

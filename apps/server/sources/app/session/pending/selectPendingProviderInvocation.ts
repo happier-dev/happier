@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { INPUT_STOPPED_BEFORE_READ, isPendingTerminalTeamRefusal, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import {
     normalizePendingRequestedActionV1,
@@ -46,6 +47,13 @@ export function isRefusedPendingInput(row: Readonly<{
         return SessionRuntimeIssueV1Schema.safeParse(row.deliveryFailure).data?.failureCause?.code === 'provider_model_not_found';
     }
     return row.deliveryBlockedReason === 'provider_rejected_before_acceptance' || row.deliveryBlockedReason === 'runtime_config_blocked';
+}
+
+export function derivePendingSendAsNewLocalId(sessionId: string, localId: string): string {
+    const digest = createHash("sha256")
+        .update(`happier.pending.send-as-new.v1\0${sessionId}\0${localId}`, "utf8")
+        .digest("hex");
+    return `send-as-new-${digest}`;
 }
 
 /** Stored beside the requested action: a person sent this refused message again, so it goes with the Session's current permission mode. */
@@ -224,6 +232,7 @@ export function selectPendingProviderInvocation(params: Readonly<{
     explicitActionsOnly?: PendingExplicitActionsOnlyReason;
     allowBackgroundSteering?: boolean;
     waitingSendNowLocalIds?: ReadonlySet<string>;
+    sendAsNewHeadLocalId?: string;
     canSteerWaitingInput?: (candidate: PendingInvocationCandidate) => boolean;
 }>): PendingProviderInvocationSelection {
     const ordered = orderedPendingCandidates(params.rows);
@@ -265,7 +274,7 @@ export function selectPendingProviderInvocation(params: Readonly<{
         }
         return exactAction;
     }
-    if (returnedSteer) return returnedSteer;
+    if (returnedSteer && ordered[0]?.localId !== params.sendAsNewHeadLocalId) return returnedSteer;
     if (params.canSteerWaitingInput && params.foregroundState === 'active_steerable'
         && !steerPipelineOpen && params.explicitActionsOnly !== 'waiting_for_quota_reset' && !waitingForReturnedSteer) {
         // Wait for earlier steering to settle so a returned input still holds the front.
