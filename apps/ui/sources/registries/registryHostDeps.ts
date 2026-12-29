@@ -1,4 +1,4 @@
-import { listAppRegistrySources } from '@/registries/appRegistrySources';
+import { appRegistryPackageContent, listAppRegistrySources } from '@/registries/appRegistrySources';
 import { readHomeCommunitySource } from '@/registries/homeCommunitySource';
 import * as React from 'react';
 import { Platform } from 'react-native';
@@ -242,7 +242,9 @@ export function invalidateUiRegistrySourcesMemoV1(scope: Readonly<{ serverId: st
     invalidateUiRegistryReadMemoV1(scope, 'registries.sources.list', input);
 }
 
-function waitForRegistrySearch(signal: AbortSignal | undefined): Promise<void> {
+export type RegistryListReadGroup = Readonly<{ signal: AbortSignal; debounce?: () => Promise<void> }>;
+
+export function waitForRegistrySearch(signal: AbortSignal | undefined): Promise<void> {
     signal?.throwIfAborted();
     return new Promise((resolve, reject) => {
         const cancel = scheduleSearchQuery(() => {
@@ -269,7 +271,7 @@ const readLatestInApp: NonNullable<Parameters<typeof checkRegistryAppUpdatesV1>[
 /** Compose the protocol registry owner with the captured Account's existing row CAS and Machine transport. */
 async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: PromptLibraryStackActionPortV1,
     context: ActionExecutorContext, options?: Readonly<{ explicitRefresh?: boolean; retrySourceIds?: readonly string[];
-        skillMachineFallback?: RegistryHostDepsV1['skillMachineFallback']; debounceRegistryQuery?: true;
+        skillMachineFallback?: RegistryHostDepsV1['skillMachineFallback']; registryListRead?: RegistryListReadGroup;
         onReadSources?: Parameters<NonNullable<ActionExecutorDeps['registryActionExecute']>>[0]['onReadSources'] }>) {
     const { runtimeFetch } = await import('@/utils/system/runtimeFetch');
     const memo = memoFor(account);
@@ -284,10 +286,11 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
     };
     const readSourcesWith = async (readSignal: AbortSignal | undefined, fresh = false): Promise<readonly RegistrySourceDescriptorV1[]> => {
         assertAccountStillCurrent(); readSignal?.throwIfAborted();
+        const group = fresh ? options?.registryListRead : undefined;
         const projection = await memo.pendingSourceCatalog.run(
             'registry-sources',
             flightSignal => port.readCatalog(flightSignal, 'registry-sources'),
-            { scope: memo, signal: readSignal, fresh },
+            { scope: group ? [memo, group.signal] : memo, signal: readSignal, fresh: fresh && !group },
         );
         assertAccountStillCurrent(); readSignal?.throwIfAborted();
         const read = readPromptLibraryCatalogRecordV1({ ...projection, key: 'registry-sources' });
@@ -332,7 +335,7 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
         const admitSource: NonNullable<RegistryHostDepsV1['admitSource']> = async source => ({
             http: isUserGitHubRegistrySourceV1(source) && 'url' in source
                 ? createUiRegistryHttpV1(runtimeFetch, readSignal, Date.now, memo.rateLimitedUntil, jsonScope, source.url, openToken) : http,
-            signal: readSignal, withAppCatalog: memo.appCatalogIndexes,
+            signal: readSignal, withAppCatalog: memo.appCatalogIndexes, packageContent: appRegistryPackageContent(source),
         });
         const innerHost = createRegistryHostV1({ host: Platform.OS === 'web' ? 'web' : 'native', signal: readSignal,
             sha256Bytes: bytes => digest('SHA-256', bytes),
@@ -531,8 +534,8 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
                 const reusable = cached?.pages.every(page => page.status.state === 'ok' || page.status.state === 'unreachable' || page.status.state === 'rate_limited'
                     && (page.status.retryAt === undefined || page.status.retryAt > Date.now()));
                 if (cached && !args.refresh && reusable && !isCommunityRegistrySource(source)) return project(cached);
-                if (options?.debounceRegistryQuery && source.format === 'open-vsx' && query?.trim() && !input.cursor && !args.refresh) {
-                    await waitForRegistrySearch(context.signal);
+                if (options?.registryListRead?.debounce && source.format === 'open-vsx' && query?.trim() && !input.cursor && !args.refresh) {
+                    await options.registryListRead.debounce();
                 }
                 const runList = async (readSignal: AbortSignal | undefined): Promise<{ pages: RegistryListPageV1[] }> => {
                     const listHost = buildRegistryHost(readSignal, allSources).host;
@@ -662,7 +665,7 @@ export async function createUiRegistryHostV1(account: LazyActionAccountContext, 
 }
 
 export function createUiRegistryActionExecuteV1(account: LazyActionAccountContext,
-    port: PromptLibraryStackActionPortV1, debounceRegistryQuery?: true): NonNullable<ActionExecutorDeps['registryActionExecute']> {
+    port: PromptLibraryStackActionPortV1, registryListRead?: RegistryListReadGroup): NonNullable<ActionExecutorDeps['registryActionExecute']> {
     return async ({ actionId, input, context, onReadSources }) => {
         const list = actionId === REGISTRY_ITEMS_LIST_ACTION_ID_V1
             ? REGISTRY_ACTION_INPUT_SCHEMAS_V1[REGISTRY_ITEMS_LIST_ACTION_ID_V1].parse(input) : undefined;
@@ -675,7 +678,7 @@ export function createUiRegistryActionExecuteV1(account: LazyActionAccountContex
         const retrySourceIds = listRefresh ? list.sourceIds : itemRefresh && item ? [item.sourceId] : undefined;
         return (await composeUiRegistryHostV1(account, port, context, {
             explicitRefresh: itemRefresh || actionId === 'registries.updates.check' || listRefresh,
-            retrySourceIds, debounceRegistryQuery, onReadSources,
+            retrySourceIds, registryListRead, onReadSources,
         })).executeAdmitted(actionId, admitted);
     };
 }

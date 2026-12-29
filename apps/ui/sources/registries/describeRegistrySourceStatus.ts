@@ -74,7 +74,8 @@ export function registrySourceFailureRecovery(state: string): 'field' | 'waits' 
 /** Human-facing source identity and typed reason; transport exception text is never presentation input. */
 export function describeRegistrySourceFailure(status: RegistryFailureStatus | null, sourceTitle?: string | null): string {
     // A read that failed without a typed status still says what happened, never a bare "Unavailable".
-    if (sourceTitle && (!status || status.state === 'unreachable')) return t('promptLibrary.registriesStatus.unreachableSource', { source: sourceTitle });
+    // A known catalog whose answer can't be read is out of reach too; the typed code stays behind Details.
+    if (sourceTitle && (!status || status.state === 'unreachable' || status.state === 'invalid_source' || status.state === 'not_found')) return t('promptLibrary.registriesStatus.unreachableSource', { source: sourceTitle });
     const reason = status ? describeRegistrySourceStatus(status) : t('promptLibrary.registriesStatus.unreachable');
     return sourceTitle ? `${sourceTitle} · ${reason}` : reason;
 }

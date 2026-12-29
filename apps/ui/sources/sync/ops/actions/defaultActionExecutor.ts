@@ -75,7 +75,7 @@ import { replayLiveCliApproval } from './liveCliApprovalReplay';
 import { createWidgetInputActionDepsV1 } from './widgetInputActionDeps';
 import { createUiProjectWorkerActionV1 } from './projectWorkerAction';
 import { describeHomeCommunitySource } from '@/registries/homeCommunitySource';
-import { createUiRegistryActionExecuteV1, createUiRegistryHostV1 } from '@/registries/registryHostDeps';
+import { createUiRegistryActionExecuteV1, createUiRegistryHostV1, type RegistryListReadGroup } from '@/registries/registryHostDeps';
 import { createUiSkillActionExecuteV1, refreshUiSkillActionAcknowledgements } from './skillActionDeps';
 import { readUiPluginSkillV1, readUiSkillLibraryCatalogV1 } from './pluginSkillActionDeps';
 import { isPluginSkillIdV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
@@ -961,7 +961,7 @@ function deferActionPort<T>(create: () => T): () => T {
   managedMachineGetBatchMember?: ManagedMachineGetBatchMember;
   /** Private HTTP Artifact delivery for the mounted Deployment inventory. */
   deliverDeploymentInventoryArtifacts?: import('@/sync/api/deployments/deploymentActions').DeploymentInventoryArtifactDelivery;
-  debounceRegistryQuery?: true;
+  registryListRead?: RegistryListReadGroup;
   workflowTriggerArmingPreset?: WorkflowTriggerArmingPreset;
   newWorkflowTriggerId?: AutomationTriggerId;
   /** Admitted for one preset Save and consumed by its host-only Action preparation. */
@@ -2404,7 +2404,7 @@ function deferActionPort<T>(create: () => T): () => T {
   const readProfileAction = deferActionPort(() => accountContext
     ? createUiProfileActionExecuteV1(accountContext, { onRpcDispatched: opts?.onProviderRpcDispatched }) : undefined);
   const readRegistryAction = deferActionPort(() => accountContext && promptLibraryStore?.organization
-    ? createUiRegistryActionExecuteV1(accountContext, promptLibraryStore.organization, opts?.debounceRegistryQuery) : undefined);
+    ? createUiRegistryActionExecuteV1(accountContext, promptLibraryStore.organization, opts?.registryListRead) : undefined);
   const readPersonalSavedSecretAction = deferActionPort(() => {
     const home = readRawHomeDomainAction();
     return accountContext && home ? createUiPersonalSavedSecretActionExecute(accountContext, home,
@@ -7538,7 +7538,7 @@ export type DefaultActionExecutorOptions = Parameters<typeof buildDefaultActionE
 export type UiActionExecutorContext = import('@/components/plugins/surfaces/pluginSurfaceActionDispatch').PluginSurfaceActionExecutorContext & NativeAnswerDeliveryContext & Readonly<{
   expectedAccountId?: string;
   /** Subsequent keystrokes may defer an uncached Open VSX HTTP read inline with Universal Search. */
-  debounceRegistryQuery?: true;
+  registryListRead?: RegistryListReadGroup;
   /** Exact-read transport for one inventory refresh. Never serialized. */
   managedMachineGetBatchMember?: ManagedMachineGetBatchMember;
   /** Private HTTP Artifact delivery for the mounted Deployment inventory. */
@@ -7582,7 +7582,7 @@ type ActionAdmissionInvocation = Readonly<{
 }>;
 
 type DefaultActionExecuteContext = Pick<UiActionExecutorContext, 'expectedAccountId' | 'externalActionCredential' | 'openRoute' | 'archiveOperation' | 'defaultSessionId' | 'contributedActionInvocation' | 'voiceSpeechSource' | 'managedMachineGetBatchMember'
-  | 'deliverDeploymentInventoryArtifacts' | 'workflowTriggerArmingPreset' | 'newWorkflowTriggerId' | 'debounceRegistryQuery'> & Readonly<{
+  | 'deliverDeploymentInventoryArtifacts' | 'workflowTriggerArmingPreset' | 'newWorkflowTriggerId' | 'registryListRead'> & Readonly<{
   archiveInput?: unknown;
   invocation?: ActionAdmissionInvocation;
   serverId: string;
@@ -8079,7 +8079,7 @@ export async function withDefaultActionExecuteContext<TResult>(
       const result = await work(buildDefaultActionExecutor({ ...opts, archiveInvocation,
         managedMachineGetBatchMember: context.managedMachineGetBatchMember,
         deliverDeploymentInventoryArtifacts: context.deliverDeploymentInventoryArtifacts,
-        debounceRegistryQuery: context.debounceRegistryQuery,
+        registryListRead: context.registryListRead,
         workflowTriggerArmingPreset: context.workflowTriggerArmingPreset,
         newWorkflowTriggerId: context.newWorkflowTriggerId,
         listedProjectSourceRequirements: executedActionId === PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1
@@ -8492,7 +8492,7 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
       input = parsed.data;
     }
     const { openRoute, archiveOperation, reviewedManagedMachine, voiceSpeechSource, managedMachineGetBatchMember,
-      deliverDeploymentInventoryArtifacts, workflowTriggerArmingPreset, newWorkflowTriggerId, debounceRegistryQuery, ...actionContext } = context ?? {};
+      deliverDeploymentInventoryArtifacts, workflowTriggerArmingPreset, newWorkflowTriggerId, registryListRead, ...actionContext } = context ?? {};
     const custodyFailure = opts?.filesystemActionDelivery?.actionId === actionId ? null : resolveUiFilesystemTransferCustodyFailure(actionId, input);
     if (custodyFailure) return custodyFailure;
     const api = await apiTokenTransport(context, actionId);
@@ -8518,7 +8518,7 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
     }
     try {
       const execute = (signal?: AbortSignal) => withDefaultActionExecuteContext(executorOpts, { ...actionContext, signal, openRoute, archiveOperation, voiceSpeechSource,
-        managedMachineGetBatchMember, deliverDeploymentInventoryArtifacts, workflowTriggerArmingPreset, newWorkflowTriggerId, debounceRegistryQuery,
+        managedMachineGetBatchMember, deliverDeploymentInventoryArtifacts, workflowTriggerArmingPreset, newWorkflowTriggerId, registryListRead,
         archiveInput: input, invocation: { actionId, input, context }, serverId }, async (executor, account, settings) => {
         if (authorInput) {
           const prepared = prepareAuthoredInput(settings);

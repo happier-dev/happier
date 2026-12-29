@@ -4,7 +4,7 @@ import { COMMUNITY_INDEX_LISTING_UPDATES_HTTP_PATH_V1, CommunityIndexNotFoundV1S
 import { CommunityIndexSlugV1Schema, CommunityIndexVersionV1Schema } from './communityIndexAssetAddressV1.js';
 import type { RegistryHttpResultV1 } from './formats/registryFormatAdapterV1.js';
 import { RegistryFetchErrorV1 } from './registryListV1.js';
-import { COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1, COMMUNITY_INDEX_HTTP_PATH_V1, isCommunityIndexCatalogUrlV1, type RegistrySourceV1, type RegistrySourceDescriptorV1 } from './registrySourcesV1.js';
+import { COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1, COMMUNITY_INDEX_HTTP_PATH_V1, isCommunityIndexCatalogUrlV1, type RegistrySourceV1, type RegistrySourceDescriptorV1, type RegistryRemoteSourceDescriptorV1 } from './registrySourcesV1.js';
 
 const listingsPath = `${COMMUNITY_INDEX_HTTP_PATH_V1}/listings`;
 const missingUpdateRoute = z.strictObject({
@@ -54,10 +54,11 @@ export function isCommunityIndexExactReadUrlV1(url: string, source: RegistrySour
   return target.origin === new URL(source.url).origin && target.pathname.startsWith(`${listingsPath}/`);
 }
 
-/** A missing Index endpoint means the source is unavailable. Exact items retain not_found. */
-export function readCommunityIndexCatalogFailureV1(status: number, url: string, source: RegistrySourceV1 | undefined) {
+/** Built-in Index endpoints can be absent on a deployment. Sources added by the person still report an outage. */
+export function readCommunityIndexCatalogFailureV1(status: number, url: string,
+  source: (RegistrySourceV1 & Partial<Pick<RegistryRemoteSourceDescriptorV1, 'origin'>>) | undefined) {
   if (status === 404 && source?.format === 'happier-catalog' && source.url === url && isCommunityIndexCatalogUrlV1(url)) {
-    return { state: 'unreachable' as const };
+    return { state: source.origin?.kind === 'built_in' ? 'not_found' as const : 'unreachable' as const };
   }
   return undefined;
 }

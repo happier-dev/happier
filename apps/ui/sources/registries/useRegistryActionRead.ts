@@ -1,11 +1,11 @@
 import * as React from 'react';
-import type { RegistryActionIdV1, RegistrySourceStatusV1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries';
+import type { RegistryActionIdV1, RegistryListPageV1, RegistrySourceStatusV1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries';
 import { REGISTRY_ITEMS_LIST_ACTION_ID_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/registries/registryActionIdsV1';
 import { type RegistryFailureStatus } from './describeRegistrySourceStatus';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
-import { invalidateUiRegistryItemMemoV1, invalidateUiRegistryUpdateMemoV1, invalidateUiRegistrySourcesMemoV1, useRegistryCarrierRecovery } from './registryHostDeps';
+import { invalidateUiRegistryItemMemoV1, invalidateUiRegistryUpdateMemoV1, invalidateUiRegistrySourcesMemoV1, useRegistryCarrierRecovery, waitForRegistrySearch } from './registryHostDeps';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useStoreActionTarget } from '@/components/settings/plugins/model/useStoreMachineScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -58,10 +58,14 @@ export function useRegistryActionRead<T, K extends RegistryActionIdV1>(actionId:
     const latest = React.useRef(state);
     latest.current = state;
     const generation = React.useRef(0);
-    const pending = React.useRef<AbortController | null>(null);
+    const pending = React.useRef<{ controller: AbortController; retry?: (key: string, ids: readonly string[]) => Promise<void> | undefined } | null>(null);
     const lastSearch = React.useRef<{ scopeKey: string; revision: unknown; query: string; debounce: boolean } | null>(null);
     const load = React.useCallback(async (force: boolean, refreshedSourceIds?: readonly string[]) => {
-        pending.current?.abort();
+        const readKey = JSON.stringify([scopeKey, inputKey, revision]);
+        const retry = force && refreshedSourceIds && pending.current?.retry?.(readKey, refreshedSourceIds);
+        if (retry) return retry;
+        pending.current?.controller.abort();
+        pending.current = null;
         const request = ++generation.current;
         if (!demand.current) {
             lastSearch.current = null;
@@ -69,7 +73,8 @@ export function useRegistryActionRead<T, K extends RegistryActionIdV1>(actionId:
         }
         if (!execution.ready || recovery?.resolving) return;
         const controller = new AbortController();
-        pending.current = controller;
+        const operation: NonNullable<typeof pending.current> = { controller };
+        pending.current = operation;
         const previous = latest.current;
         const explicitRetry = force;
         const query = searchQuery?.trim() ?? '';
@@ -98,21 +103,11 @@ export function useRegistryActionRead<T, K extends RegistryActionIdV1>(actionId:
             return { scopeKey, revision: sameAuthority ? previous.revision : revision, inputKey: sameAuthority ? previous.inputKey : inputKey,
                 searchQuery, value: sameAuthority ? previous.value : null, loading: true, error: null, status: null };
         });
-        try {
-            const value = actionId === REGISTRY_ITEMS_LIST_ACTION_ID_V1 && (force || refreshedSourceIds) && args && typeof args === 'object'
-                ? { ...args, ...(refreshedSourceIds ? { sourceIds: refreshedSourceIds } : {}), ...(force ? { refresh: true } : {}) } : args;
-            const result = await execution.execute(actionId, value, { signal: controller.signal, externalActionTarget,
-                ...(debounce && !force && !refreshedSourceIds ? { debounceRegistryQuery: true } : {}) });
-            if (request !== generation.current || !execution.isCurrent()) return;
-            if (!result.ok) throw new RegistryActionFailure(result);
-            // The registry protocol host already validated this same-process Action result.
-            const parsed = parser.current(result.result as ReturnType<(typeof REGISTRY_ACTION_OUTPUT_SCHEMAS_V1)[K]['parse']>, previous.scopeKey === scopeKey && previous.inputKey === inputKey
-                && Object.is(previous.revision, revision) ? previous.value : null, refreshedSourceIds);
-            setState(previous => ({ scopeKey, inputKey, revision, searchQuery, value: previous.scopeKey === scopeKey && Object.is(previous.revision, revision)
-                && sameStrictJsonValue(previous.value, parsed)
-                ? previous.value : parsed, loading: false, error: null, status: null }));
-        } catch (error) {
-            if (request !== generation.current || !execution.isCurrent()) return;
+        const current = () => request === generation.current && execution.isCurrent() && !controller.signal.aborted;
+        const fail = (error: unknown) => {
+            if (!current()) return;
+            controller.abort();
+            if (pending.current === operation) pending.current = null;
             setState(previous => {
                 const sameAuthority = previous.scopeKey === scopeKey && previous.searchQuery === searchQuery && (Object.is(previous.revision, revision)
                     || (actionId === 'registries.sources.list' && previous.inputKey === inputKey));
@@ -121,7 +116,58 @@ export function useRegistryActionRead<T, K extends RegistryActionIdV1>(actionId:
                     error: error instanceof Error ? error.message : 'registry_unavailable',
                     status: error instanceof RegistryActionFailure ? error.status : null };
             });
-        } finally { if (pending.current === controller) pending.current = null; }
+        };
+        const retained = previous.scopeKey === scopeKey && previous.searchQuery === searchQuery
+            && Object.is(previous.revision, revision) ? previous.value : null;
+        let parsed = previous.inputKey === inputKey ? retained : null;
+        const publish = (value: unknown, loading: boolean, sourceIds?: readonly string[]) => {
+            // The registry protocol host already validated this same-process Action result.
+            const next = parser.current(value as ReturnType<(typeof REGISTRY_ACTION_OUTPUT_SCHEMAS_V1)[K]['parse']>, parsed, sourceIds);
+            parsed = sameStrictJsonValue(retained, next) ? retained : next;
+            setState({ scopeKey, inputKey, revision, searchQuery, value: parsed, loading, error: null, status: null });
+        };
+        const ids = refreshedSourceIds ?? recoveryOptions.current?.sourceIds;
+        const split = actionId === REGISTRY_ITEMS_LIST_ACTION_ID_V1 && ids && ids.length > 1 && args && typeof args === 'object';
+        let delay: Promise<void> | undefined;
+        const debounceQuery = debounce && !force && !refreshedSourceIds ? () => delay ??= waitForRegistrySearch(controller.signal) : undefined;
+        const registryListRead = split || debounceQuery ? { signal: controller.signal, debounce: debounceQuery } : undefined;
+        const execute = (value: unknown) => execution.execute(actionId, value, { signal: controller.signal, externalActionTarget, registryListRead });
+        if (split) {
+            const flights = new Map<string, Promise<void>>();
+            const run = async (sourceIds: readonly string[], refresh: boolean) => {
+                await Promise.all(sourceIds.map(id => {
+                    const active = flights.get(id);
+                    if (active) return active;
+                    const read = execute({ ...args, sourceIds: [id], ...(refresh ? { refresh: true } : {}) }).then(result => {
+                        if (!current()) return;
+                        let value = result.ok ? result.result : undefined;
+                        if (!result.ok) {
+                            const failure = new RegistryActionFailure(result);
+                            if (!failure.status) throw failure;
+                            value = { pages: [{ sourceId: id, status: failure.status, items: [], nextCursor: null }] satisfies RegistryListPageV1[] };
+                        }
+                        flights.delete(id);
+                        if (!flights.size) pending.current = null;
+                        publish(value, flights.size > 0, [id]);
+                    });
+                    flights.set(id, read);
+                    return read;
+                })).catch(fail);
+            };
+            // Retrying an answered source joins this generation without retiring its siblings.
+            operation.retry = (key, sourceIds) => key === readKey && sourceIds.length && current() ? run(sourceIds, true) : undefined;
+            await run(ids, force);
+            return;
+        }
+        try {
+            const value = actionId === REGISTRY_ITEMS_LIST_ACTION_ID_V1 && (force || refreshedSourceIds) && args && typeof args === 'object'
+                ? { ...args, ...(refreshedSourceIds ? { sourceIds: refreshedSourceIds } : {}), ...(force ? { refresh: true } : {}) } : args;
+            const result = await execute(value);
+            if (!current()) return;
+            if (!result.ok) throw new RegistryActionFailure(result);
+            publish(result.result, false, refreshedSourceIds);
+        } catch (error) { fail(error); }
+        finally { if (pending.current === operation) pending.current = null; }
     }, [actionId, enabled, execution.execute, execution.isCurrent, execution.ready, scopeKey, scope, inputKey, revision, searchQuery, externalActionTarget, recovery?.resolving]);
     const refresh = React.useCallback(() => load(true), [load]);
     const refreshSources = React.useCallback((sourceIds: readonly string[]) => load(true, sourceIds), [load]);
@@ -133,7 +179,7 @@ export function useRegistryActionRead<T, K extends RegistryActionIdV1>(actionId:
     }, [load]);
     React.useEffect(() => {
         void load(false);
-        return () => { generation.current += 1; pending.current?.abort(); };
+        return () => { generation.current += 1; pending.current?.controller.abort(); };
     }, [load, revision]);
     const current = state.scopeKey === scopeKey && state.searchQuery === searchQuery && (Object.is(state.revision, revision)
         || (actionId === 'registries.sources.list' && state.inputKey === inputKey))

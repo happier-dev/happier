@@ -8,9 +8,10 @@ export function isUserGitHubRegistrySourceV1(source: RegistrySourceDescriptorV1)
 
 /** D13/R4's single placement decision; the host only executes this ordered plan. */
 export function resolveRegistryFetchPlanV1(input: Readonly<{ host: 'web' | 'native' | 'node';
-  adapter: RegistryFormatAdapterV1; source: RegistrySourceDescriptorV1; op?: 'list' | 'read' | 'files'; kind?: RegistryKindV1; themeContent?: true }>): readonly ('direct' | 'daemon')[] {
+  adapter: RegistryFormatAdapterV1; source: RegistrySourceDescriptorV1; op?: 'list' | 'read' | 'files'; kind?: RegistryKindV1; themeContent?: true;
+  hasLocalPackageContent?: boolean }>): readonly ('direct' | 'daemon')[] {
   if (input.host === 'node') return ['direct'];
-  if ('packageContent' in input.source) return ['daemon'];
+  if ('packageContent' in input.source) return [input.hasLocalPackageContent ? 'direct' : 'daemon'];
   if (input.source.token && readRegistryGitHubRepositoryV1(input.source)) {
     return input.host === 'native' ? ['direct'] : ['daemon'];
   }

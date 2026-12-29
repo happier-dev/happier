@@ -14,7 +14,7 @@ import { claudeMarketplaceRegistryAdapterV1, createClaudeMarketplaceRegistryAdap
 import { couldReadWellKnownSkillsV1, readWellKnownSkillsV1 } from './formats/wellKnownSkills.js';
 import { composeCatalogRegistryAdapterV1 } from './formats/composeCatalog.js';
 import type { RegistryDetectedSourceV1,RegistryFetchContextV1,RegistryHttpV1,RegistryFormatAdapterV1 } from './formats/registryFormatAdapterV1.js';
-import { HAPPIER_PICKS_SOURCE_ID,deriveRegistrySourceIdV1,normalizeRegistrySourceUrlV1,isRegistrySourceAtV1,REGISTRY_FORMAT_KINDS_V1,resolveLegacyRegistrySourceRefV1,readBuiltInRegistryAppTemplateHintsV1,registrySourceSupportsKindV1,type RegistrySourceV1,type RegistrySourceDescriptorV1,type RegistryRemoteSourceDescriptorV1 } from './registrySourcesV1.js';
+import { HAPPIER_PICKS_SOURCE_ID,deriveRegistrySourceIdV1,normalizeRegistrySourceUrlV1,isRegistrySourceAtV1,isCommunityIndexCatalogUrlV1,REGISTRY_FORMAT_KINDS_V1,resolveLegacyRegistrySourceRefV1,readBuiltInRegistryAppTemplateHintsV1,registrySourceSupportsKindV1,type RegistrySourceV1,type RegistrySourceDescriptorV1,type RegistryRemoteSourceDescriptorV1 } from './registrySourcesV1.js';
 import { DeploymentTemplateV1Schema } from '../plugins/contributions/deploymentTemplates.js';
 import { readRegistryPackageCatalogValueV1 } from './registryPackageContentV1.js';
 import { listHappierStarterCatalogV1, parseStarterCatalogV1, readHappierStarterCatalogItemV1 } from './formats/happierStarterCatalog.js';
@@ -171,7 +171,7 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
       : { op: 'error', status: { state: 'needs_machine' } };
   };
   const withFetchPlacement = async <T>(source: RegistrySourceDescriptorV1,
-    intent: Pick<Parameters<typeof resolveRegistryFetchPlanV1>[0], 'op' | 'kind' | 'themeContent'>,
+    intent: Pick<Parameters<typeof resolveRegistryFetchPlanV1>[0], 'op' | 'kind' | 'themeContent' | 'hasLocalPackageContent'>,
     read: (placement: 'direct' | 'daemon') => Promise<T>,
     readStatus?: (response: T) => RegistrySourceStatusV1 | null): Promise<T> => {
     const placements = resolveRegistryFetchPlanV1({ host: deps.host, adapter: adapterFor(source), source, ...intent });
@@ -339,13 +339,26 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
       const appTemplateHints = request.op === 'read' && request.kind === 'app' && !('packageContent' in source)
         ? readBuiltInRegistryAppTemplateHintsV1(source, request.itemId) : undefined;
       const fetchSelected = (operationCtx: RegistryFetchContextV1) => withFetchPlacement(source, {
-        op: request.op, kind: request.kind, ...(request.op === 'read' && request.themeContent ? { themeContent: request.themeContent } : {}),
+        op: request.op, kind: request.kind, hasLocalPackageContent: operationCtx.packageContent !== undefined,
+        ...(request.op === 'read' && request.themeContent ? { themeContent: request.themeContent } : {}),
       }, async placement => {
-        const response = placement === 'direct'
-          ? await direct(request, source, { ...operationCtx, appTemplateHints })
-          : await viaDaemon(request, source);
+        const read = placement === 'direct'
+          ? direct(request, source, { ...operationCtx, appTemplateHints })
+          : viaDaemon(request, source);
+        // A Home without its community catalog answers 404: the built-in source is empty, nothing failed.
+        const communityList = request.op === 'list' && source.origin.kind === 'built_in' && 'url' in source
+          && source.format === 'happier-catalog' && isCommunityIndexCatalogUrlV1(source.url);
+        const response = communityList ? await read.catch(error => {
+          if (error instanceof RegistryFetchErrorV1 && error.status.state === 'not_found') return { op: 'error' as const, status: error.status };
+          throw error;
+        }) : await read;
         if (placement === 'direct' && response.op === 'read' && response.item.payload.kind === 'asset') return response;
         const admitted = admitRegistryFetchResponseV1(response);
+        const status = admitted.op === 'list' ? admitted.page.status : admitted.op === 'error' ? admitted.status : undefined;
+        if (communityList && status?.state === 'not_found') {
+          return { op: 'list' as const, page: { sourceId: source.id, status: { state: 'ok' as const, fetchedAt: Date.now() },
+            items: [], nextCursor: null, total: 0 } };
+        }
         return admitted.op === 'read' ? { ...admitted, item: applyRegistryAppTemplateHintsV1(admitted.item, appTemplateHints) } : admitted;
       }, response => response.op === 'list' ? response.page.status : response.op === 'error' ? response.status : null);
       return await (admittedCtx.git?.withOperation
