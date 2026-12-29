@@ -23,7 +23,8 @@ import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { captureConsoleText } from '@/testkit/logger/captureOutput';
 import { spawnStoppableHttpDaemon, withConfiguredDaemonTestHome, writeDaemonStateFixture } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { reserveEphemeralPort, waitForHttpReady } from '@/testkit/http/portUtils';
-import { setServerProfileEndpointsById } from '@/server/serverProfiles';
+import { applyResolvedServerSelection, resolveServerSelectionFromArgs } from '@/server/serverSelection';
+import { listServerProfiles, setServerProfileEndpointsById } from '@/server/serverProfiles';
 import { computePromptBundleDigestV1 } from '@happier-dev/protocol/prompts/library/promptLibraryDigests';
 import { createSkillStore } from '@/prompts/skills/store/skillStore';
 
@@ -505,6 +506,32 @@ describe('happier auth logout', () => {
           else expect(output.text()).toMatch(/signed out locally\. could not confirm/iu);
         });
       } finally { await home.close(); }
+    });
+
+    it.each([true, false])('ends an unsaved sign-in after logout-all when its Home is selected and names it otherwise (selected: %s)', async (selected) => {
+      const saved = await openHome();
+      const unsaved = await openHome();
+      try {
+        await withConfiguredDaemonTestHome({ prefix: 'auth-logout-unsaved-home-' }, async () => {
+          await setServerProfileEndpointsById({ id: 'saved', serverUrl: saved.url, webappUrl: saved.url, use: true });
+          await writeStoredCredentialsForServerId('saved', { token: expired, refreshCredential: 'hpr1.sign-in.0', encryption: null });
+          reloadConfiguration();
+          const { selection } = await resolveServerSelectionFromArgs(['--server-url', unsaved.url, '--no-persist', 'auth', 'logout']);
+          if (!selection) throw new Error('Expected an unsaved Home selection');
+          await writeStoredCredentialsForServerId(selection.activeServerId, { token: expired, refreshCredential: 'hpr1.sign-in.0', encryption: null });
+          expect((await listServerProfiles()).map(profile => profile.id)).toEqual(['saved']);
+          if (selected) await applyResolvedServerSelection(selection);
+          const output = captureConsoleText();
+          try { await handleAuthCommand(['logout', '--all', '--yes']); } finally { output.restore(); }
+          expect(saved.signedIn()).toBe(false);
+          expect(unsaved.signedIn()).toBe(!selected);
+          if (selected) expect(output.text()).not.toContain('Could not confirm');
+          else {
+            expect(output.text()).toContain('Could not confirm');
+            expect(output.text()).toContain(selection.activeServerId);
+          }
+        });
+      } finally { await saved.close(); await unsaved.close(); }
     });
 
     it('signs out of Homes that are not the active one at the address this computer uses for them', async () => {
