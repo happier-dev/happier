@@ -116,7 +116,7 @@ export type TriageBulkSessionOutcomeV1 = TriageBulkSessionUnitResultV1<
 
 function readBulkStartFailure(results: readonly TriageBulkSessionOutcomeV1[]) {
     for (const result of results) {
-        if (result.status === 'notStarted' && result.failure !== undefined) return result.failure;
+        if (result.status !== 'settled' && result.failure !== undefined) return result.failure;
     }
     return undefined;
 }
@@ -284,7 +284,11 @@ export function mergeTriageBulkRetryResultsV1(
         if (result.status === 'settled' && replacement.status !== 'settled') return result;
         if (result.status === 'unknownOutcome'
             && (replacement.status !== 'settled'
-                || !resolvesTriageUnknownSessionStartV1(replacement.outcome.start))) return result;
+                || !resolvesTriageUnknownSessionStartV1(replacement.outcome.start))) {
+            // Still unknown, but why is what the latest try was told.
+            return replacement.status === 'settled' || replacement.failure === undefined
+                ? result : Object.freeze({ ...result, failure: replacement.failure });
+        }
         if (result.status !== 'settled' || replacement.status !== 'settled') return replacement;
         return Object.freeze({
             ...replacement,

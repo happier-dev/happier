@@ -268,6 +268,9 @@ describe('runTriageBulkEntrySessions', () => {
         // for one entry.
         expect(results[1]!.unit).toBe(units[1]!);
         expect(results[1]!.unit.creationKey).toBe('key-2');
+        // A typed refusal keeps its reason, as the single press keeps it; an untyped loss has none to give.
+        expect(results[1]).toEqual({ unit: units[1], status: 'unknownOutcome',
+            ...(error instanceof PluginError ? { failure: { codes: ['plugin_action_handler_missing'] } } : {}) });
     });
 
     it('stops on cancellation, keeps what already settled, and never claims the rest ran', async () => {

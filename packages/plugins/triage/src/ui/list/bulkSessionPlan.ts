@@ -224,7 +224,7 @@ export type TriageBulkSessionUnitResultV1<TOutcome, TEntry = TriageBulkEntrySele
     unit: TriageBulkSessionUnitV1<TEntry>;
 }> & (
     | Readonly<{ status: 'settled'; outcome: TOutcome }>
-    | Readonly<{ status: 'unknownOutcome' }>
+    | Readonly<{ status: 'unknownOutcome'; failure?: TriageNewSessionFailureV1 }>
     | Readonly<{ status: 'notStarted'; failure?: TriageNewSessionFailureV1 }>
 );
 
@@ -265,11 +265,16 @@ export async function runTriageBulkEntrySessions<
         } catch (error) {
             // The host can prove admission refused before the handler ran.
             // Only an unproven rejection leaves creation uncertain. Both retain
-            // the original key for the person's explicit recovery.
-            results.push(isPluginActionHandlerInvocationNotStartedAdvisory(error)
-                ? { status: 'notStarted', unit, failure: projectTriageNewSessionFailureV1(error) }
-                : { status: 'unknownOutcome', unit });
-            if (isHostCancellation(error, input.signal)) cancelled = true;
+            // the original key for the person's explicit recovery, and the
+            // reason they were given; a withdrawal has none.
+            const withdrawn = isHostCancellation(error, input.signal);
+            const failure = withdrawn ? undefined : projectTriageNewSessionFailureV1(error);
+            results.push({
+                status: isPluginActionHandlerInvocationNotStartedAdvisory(error) ? 'notStarted' : 'unknownOutcome',
+                unit,
+                ...(failure === undefined ? {} : { failure }),
+            });
+            if (withdrawn) cancelled = true;
         }
     }
     return Object.freeze(results);
