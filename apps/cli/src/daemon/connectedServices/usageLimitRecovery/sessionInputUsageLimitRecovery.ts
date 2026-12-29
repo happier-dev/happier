@@ -43,6 +43,7 @@ async function readEnqueuedNativeContinuation(input: Readonly<{
     const outcome = await findTranscriptEncryptedMessageByLocalIdV2({ ...address, localId, includeRetainedInput: true });
     if (outcome.type === 'found') return outcome.message;
     if (outcome.type !== 'not_found') throw outcome.error;
+    return undefined;
   };
 
   let interruptedOriginId = issue.agentTurnId;

@@ -483,7 +483,7 @@ export function createNativeAgentExecutionRunPermissions(
                 });
                 assertCurrent();
                 // The Agent hears its own denial; the Run still has nobody to ask.
-                if (isExecutionRunInteractionUnavailable(result.reasonCode)) params.onUnavailable?.(request.toolName);
+                if ('reasonCode' in result && isExecutionRunInteractionUnavailable(result.reasonCode)) params.onUnavailable?.(request.toolName);
                 return result;
             } catch (error) {
                 if (error !== null && typeof error === 'object' && 'code' in error
