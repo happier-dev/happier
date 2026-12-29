@@ -215,7 +215,7 @@ export async function readDeploymentPreparation(deps: ActionExecutorDeps, action
   executeCanonicalAction?: ExecutePreparationAction,
 ): Promise<
   | Readonly<{ input: unknown; preview: JsonValue; hostReviewedChildren?: HostReviewedChildrenPreparationV1;
-    placement?: import('./types.js').MachineSetupApplyPlacement; defaultUiConfirmation?: false }>
+    placement?: import('./types.js').MachineSetupApplyPlacement; defaultUiConfirmation?: boolean }>
   | ActionExecuteFailure
   | Extract<Awaited<ReturnType<NonNullable<ActionExecutorDeps['prepareDeploymentAction']>>>, { observePendingOperation: unknown }>
   | null
@@ -342,8 +342,9 @@ export async function readDeploymentPreparation(deps: ActionExecutorDeps, action
   if (!reviewed.success) return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
   if (context.signal?.aborted) return { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
   const deploymentPreview = readRecord(prepared.preview);
-  const routing = prepared.defaultUiConfirmation === false && actionId === 'deployments.deploy'
-    ? { defaultUiConfirmation: false as const } : {};
+  // The host explicitly waives review only after a clean inspection.
+  const routing = actionId === 'deployments.deploy'
+    ? { defaultUiConfirmation: prepared.defaultUiConfirmation !== false } : {};
   const strategy = deploymentPreview.buildStrategy;
   if (strategy !== undefined) {
     const parsedStrategy = DeploymentRailpackReviewV1Schema.safeParse(strategy);

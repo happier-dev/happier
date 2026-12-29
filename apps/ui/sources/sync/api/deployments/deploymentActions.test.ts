@@ -277,12 +277,14 @@ it('deploys an enrolled Environment grant from the web Environment target withou
         return { body: receipt };
     } });
     const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-    const result = await createDefaultActionExecutor().executeConfirmed('deployments.deploy',
+    const presentUserActionConfirmation = vi.fn(async () => false);
+    const result = await createDefaultActionExecutor({ presentUserActionConfirmation }).execute('deployments.deploy',
         { serverId, environmentId: environment.id, ...target, branch }, {
             ...uiHost, serverId, expectedAccountId: writer.accountId, actionRequestId: 'grant-deploy',
         });
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: receipt });
     expect(homes.requestsFor(deployPath)).toHaveLength(1);
+    expect(presentUserActionConfirmation).not.toHaveBeenCalled();
 });
 
 it('signs the native deploy of a confirmed target and refuses a substituted project before Home submission', async () => {

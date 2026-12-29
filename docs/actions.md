@@ -1513,8 +1513,8 @@ transport checks; it does not grant authority or relax their target binding.
 In 0.3 development, a trusted person's direct app UI press is their decision:
 the shared approval owner does not add a second approval card from the Action's
 automation safety default. Designed local reviews and destructive confirmations
-remain declaration-owned. Account and profile Ask settings govern automation and
-other-person requests; the person's own UI admission answers those settings too.
+remain declaration-owned. A saved Ask for the person's own app use still asks.
+An admitted review answers the question for that exact invocation.
 Agent, CLI and MCP callers retain their declared defaults, and unknown
 surfaces fail closed. Present-user UI authority comes from a host-mediated control:
 `Action.Control`, or a host-created committing control with a declarative Action
@@ -1648,13 +1648,14 @@ exact CLI subscribers for sibling scopes. Explicit orphan-row
 removal uses `actions.policy.set` with `change.kind: 'scoped_approval_remove'`.
 
 Declared `uiConfirmationForInput` retains the designed in-place product review.
-Otherwise `uiConfirmation: 'policy'` retains local confirmation. Irreversibility
-alone does not add an approval card to the person's own UI press. The routing
-owner reports local reviews separately as `uiConfirmationRequired`; the existing
-UI host presents them without creating an approval Artifact. This retains the
-existing irreversible product-confirmation default unless the declaration is
-`direct`. Missing UI presentation refuses the review instead of producing an
-agent-approval card.
+For the person's own app press, `uiConfirmation: 'policy'` asks by default for
+irreversible Actions and the consequential Actions in
+[`typedCommandActionIds.ts`](../packages/protocol/src/actions/typedCommandActionIds.ts).
+The ordinary app press answers the other policy defaults. The router still
+honors host-prepared reviews, contextual danger, and required person decisions.
+It reports local reviews as `uiConfirmationRequired`, which the existing UI host
+presents in place. The existing irreversible default applies unless the
+declaration is `direct`. A missing UI presenter refuses the review.
 A saved Ask-on-UI preference requests this same local confirmation, including
 when the Action's default is direct. A scoped choice takes precedence over the
 global preference. Prepared children's required reviews fold into the parent's

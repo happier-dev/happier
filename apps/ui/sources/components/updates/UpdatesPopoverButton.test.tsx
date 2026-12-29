@@ -239,7 +239,7 @@ describe('UpdatesPopoverButton', () => {
         expect(screen.findAll((node) => typeof node.type === 'string' && node.props?.children === '3').length).toBeGreaterThan(0);
     });
 
-    it('pressing Update on another machine confirms once, then runs it inline: no approval request, the popover stays open', async () => {
+    it('pressing Update on another machine runs it inline without a confirmation: no approval request, the popover stays open', async () => {
         await activateAccount();
         modal.confirm.mockClear();
         rpc.machineRpc.mockClear();
@@ -259,13 +259,11 @@ describe('UpdatesPopoverButton', () => {
         });
         expect(screen.findAllByTestId('updates.row.studio:happier-cli').length).toBe(0);
         await screen.pressByTestIdAsync('updates.machine.machine:studio.action');
-        // The Action's default (no explicit Ask-first preference) is one present-user confirmation (a559acc1ca),
-        // not a deferred approval request.
         const updates = () => rpc.machineRpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.MACHINES_CLI_UPDATE_REMOTE);
         await vi.waitFor(() => expect(updates()).toHaveLength(1));
         expect(updates()[0]![0]).toMatchObject({ machineId: 'studio' });
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('updates.row.waitingReconnect'));
-        expect(modal.confirm).toHaveBeenCalledTimes(1);
+        expect(modal.confirm).not.toHaveBeenCalled();
         expect(artifacts.list()).toHaveLength(0);
         expect(screen.findAllByTestId('updates.content.popover').length).toBeGreaterThan(0);
         // "Open Updates" stays the footer link to the full list.

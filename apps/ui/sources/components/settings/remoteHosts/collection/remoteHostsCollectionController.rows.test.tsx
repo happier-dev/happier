@@ -101,7 +101,7 @@ it('keeps a new-host editor on its draft until the Account acknowledges Save', a
   navigationBoundary.spies.replace.mockClear();
   const serverId = await home.addHome({ name: 'Draft Home', serverUrl: 'https://remote-host-draft.test', accountId: 'account' });
   const scope = { serverId, accountId: 'account' };
-  const settings = { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'remote_hosts.save': ['ui'] } } };
+  const settings = { actionsSettingsV1: { v: 1 } };
   resetRemoteHostCatalogSnapshotsForTests();
   storage.setState({ profileScope: scope, settingsScope: scope, settings: settingsParse(settings) });
   publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
@@ -154,7 +154,7 @@ it('keeps device overrides unchanged until the captured row save is acknowledged
     ssh: { target: 'dev@private.example', authMode: 'agent' as const } };
   resetRemoteHostCatalogSnapshotsForTests();
   deleteRemoteHostLocalOverrides(host.id);
-  const settings = { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'remote_hosts.save': ['ui'] } } };
+  const settings = { actionsSettingsV1: { v: 1 } };
   storage.setState({ profileScope: scope, settingsScope: scope, settings: settingsParse(settings) });
   publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
   applyRemoteHostCatalogSnapshot(scope, { status: 'ready', revision: 4, hosts: [host], diagnostics: [] }, true);
@@ -333,7 +333,7 @@ it('preserves the Page device-path draft after durable Save when native override
   const scope = { serverId, accountId: 'account' };
   const host = { id: 'device-draft-host', name: 'Host', createdAt: 1, updatedAt: 2, lastUsedAt: null,
     ssh: { target: 'dev@private.example', authMode: 'keyfile' as const } };
-  const settings = { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'remote_hosts.save': ['ui'] } } };
+  const settings = { actionsSettingsV1: { v: 1 } };
   resetRemoteHostCatalogSnapshotsForTests();
   storage.setState({ profileScope: scope, settingsScope: scope, settings: settingsParse(settings) });
   publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
@@ -410,7 +410,7 @@ it('retains the new Page host credential identity after an acknowledged Save and
   const serverId = await home.addHome({ name: 'Credential draft Home', serverUrl: 'https://remote-host-credential-draft.test',
     accountId: 'account', credentialResourcesEnabled: true });
   const scope = { serverId, accountId: 'account' };
-  const settings = { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'remote_hosts.save': ['ui'] } } };
+  const settings = { actionsSettingsV1: { v: 1 } };
   resetRemoteHostCatalogSnapshotsForTests();
   storage.setState({ profileScope: scope, settingsScope: scope, settings: settingsParse(settings) });
   publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
@@ -763,7 +763,7 @@ it.each([
   const editsDevicePath = scenario === 'device-path';
   const host = { id: 'rename-host', name: 'Host', createdAt: 1, updatedAt: 2, lastUsedAt: null,
     ssh: { target: 'dev@previous.example', authMode: editsDevicePath ? 'keyfile' as const : 'agent' as const } };
-  const settings = { actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'remote_hosts.save': ['ui'] } } };
+  const settings = { actionsSettingsV1: { v: 1 } };
   resetRemoteHostCatalogSnapshotsForTests();
   modalBoundary.spies.alert.mockClear();
   storage.setState({ profileScope: scope, settingsScope: scope, settings: settingsParse(settings) });
@@ -818,6 +818,8 @@ it.each([
     await act(async () => { await refreshRemoteHostCatalog(scope); });
     await vi.waitFor(() => expect(getRemoteHostCatalogSnapshot(scope)?.catalog).toMatchObject({ status: 'ready', revision: 5 }));
     if (scenario === 'clean' || editsDevicePath) await edit();
+    const savePath = '/v1/account/entity-rows/remote-hosts';
+    const writesBefore = home.requestsFor(savePath).filter(request => request.method === 'POST').length;
     await screen.pressByTestIdAsync('settings.remoteHosts.host.save');
     await vi.waitFor(() => expect(row.status !== 'present' || row.revision !== 5 || modalBoundary.spies.alert.mock.calls.length > 0).toBe(true));
     expect(screen.findByTestId('remote-host-form-name')?.props.value).toBe('Rename draft');
@@ -848,6 +850,7 @@ it.each([
           ...(scenario === 'machine-link' ? { linkedMachineId: linkedHost.linkedMachineId, lastUsedAt: linkedHost.lastUsedAt } : {}) }),
         ...(addsOtherHost || isNew ? [otherHost] : []),
       ]) } } });
+      expect(home.requestsFor(savePath).filter(request => request.method === 'POST')).toHaveLength(writesBefore + 1);
       expect(modalBoundary.spies.alert).not.toHaveBeenCalled();
       if (editsDevicePath) {
         await vi.waitFor(() => expect(screen.findByTestId('settings.remoteHosts.host.save')?.props.disabled).toBe(true));

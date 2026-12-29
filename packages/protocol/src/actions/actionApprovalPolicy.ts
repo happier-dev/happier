@@ -47,7 +47,7 @@ import { readSessionApprovalConsentModeV1 } from './sessionApprovalConsentsV1.js
 import { APPROVAL_PROFILE_CHOICE_FIELDS_V1 } from './approvalProfileIdV1.js';
 import { PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from './specs/projectSourcesActionIdsV1.js';
 import { TEAM_POLICY_SET_ACTION_ID_V1 } from '../teams/actionIdsV1.js';
-import { asksDespiteTypedCommandV1 } from './typedCommandActionIds.js';
+import { asksDespiteAppPressV1, asksDespiteTypedCommandV1 } from './typedCommandActionIds.js';
 import { MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1 } from './specs/machine/accessActionIdsV1.js';
 import { isApprovalRuleChangeActionId, SESSION_APPROVAL_PROFILE_SET_ACTION_ID } from './actionPolicyActionIds.js';
 import type { MachineAccessClassV1 } from '../machines/machineAccessV1.js';
@@ -758,7 +758,8 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   const credentialRequiresApproval = profiled?.credentialRequiresApproval === true;
   const surface = args.context?.surface;
   const approvalAlreadyOwned = args.approvalReplay || args.approvalOwner === 'receiver' || approvalControl;
-  const directReviewInvocation = isOwnUiInvocation(args.actionId, args.context)
+  const ownUiInvocation = isOwnUiInvocation(args.actionId, args.context);
+  const directReviewInvocation = ownUiInvocation
     || isSignedCliMachineGrantReviewInvocationV1(args.actionId, args.context)
     || args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && args.context?.surface === 'cli'
       && args.context.requesterReviewRequired === true && isPresentUserHostInvocation(args.context)
@@ -813,6 +814,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
       || explicitPreference !== false && args.context?.presentUserConfirmation?.actionId !== args.actionId
       && (args.defaultUiConfirmation ?? policy?.uiConfirmationForInput?.(args.input)
         ?? (policy?.uiConfirmation === 'policy'
+          && (!ownUiInvocation || args.context?.contentFromAnotherPerson === true || asksDespiteAppPressV1(args.actionId))
           || policy?.uiConfirmation !== 'direct' && args.spec.irreversible === true
           || args.defaultSafety === 'danger' || args.defaultConfirmation === true))));
   const shareConsent = (policy?.shareConsent === true && args.shareConsentGranted === true

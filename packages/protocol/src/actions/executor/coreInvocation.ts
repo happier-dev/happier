@@ -57,7 +57,7 @@ export type PreparedCoreAdmission = Readonly<{
     memoryAdmissionAtExecution?: true;
     /** Exact host preparation retained across the person's review and dispatch. */
     deploymentReview?: import('../../json/strictJsonValue.js').JsonValue;
-    defaultDeployUiConfirmation?: false;
+    defaultDeployUiConfirmation?: boolean;
     /** Placement retained only for immediate dispatch of this Setup Apply. */
     machineSetupPlacement?: MachineSetupApplyPlacement;
     /** Workflow-step-local approved-operation read reused from prepare to dispatch; never crosses steps/replay. */

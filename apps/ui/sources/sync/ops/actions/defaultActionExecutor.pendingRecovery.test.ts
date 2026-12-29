@@ -425,7 +425,7 @@ describe('registered UI Pending recovery Action delivery', () => {
         expect(await createDefaultActionExecutor().execute(actionId, input, context)).toEqual({ ok: true,
             result: actionId === 'session.pending.sendAsNew' ? { newLocalId: 'replacement' }
                 : actionId === 'session.pending.action.set' ? { didUpdate: true, requestedAction: { v: 1, kind: 'enqueue' } } : { ok: true } });
-        expect(Modal.confirm).toHaveBeenCalledTimes(actionId === 'session.pending.action.set' ? 0 : 1);
+        expect(Modal.confirm).toHaveBeenCalledTimes(actionId === 'session.pending.sendAsNew' ? 1 : 0);
         expect(homes.requestsFor(path)).toMatchObject([{ serverId }]);
         expect(homes.requests.filter(request => request.path.includes('/delivery/') || request.path.endsWith('/input/action'))).toHaveLength(1);
     });
@@ -447,9 +447,9 @@ describe('registered UI Pending recovery Action delivery', () => {
         expect(homes.requestsFor(path)).toHaveLength(1);
     });
 
-    it('does not mutate a dismissal when confirmation is denied', async () => {
+    it('does not mutate a dismissal when a saved Ask is declined', async () => {
         const actionId = 'session.pending.dismiss';
-        const { path, input, context } = await targetFixture(actionId);
+        const { path, input, context } = await targetFixture(actionId, 'ask');
         vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
         expect(await createDefaultActionExecutor().execute(actionId, input, context)).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
         expect(homes.requestsFor(path)).toEqual([]);

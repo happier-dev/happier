@@ -138,8 +138,7 @@ type CatalogScreenFixture = Awaited<ReturnType<typeof restoreNotificationsSettin
 
 /** The present person's own UI uses the real confirmation before its original Action can write. */
 async function approveCatalogMutation(fixture: CatalogScreenFixture, actionId: ActionId,
-    start: () => unknown, terminalStatus: 'executed' | 'failed' | 'canceled' = 'executed', whilePending?: () => Promise<void>,
-    followUpReview?: ActionId) {
+    start: () => unknown, terminalStatus: 'executed' | 'failed' | 'canceled' = 'executed', whilePending?: () => Promise<void>) {
     const { screen } = fixture;
     const artifactsBefore = fixture.artifacts.list();
     const recordBefore = structuredClone(fixture.readRecord());
@@ -164,17 +163,8 @@ async function approveCatalogMutation(fixture: CatalogScreenFixture, actionId: A
         expect(modalAlert.mock.calls).toEqual([]);
         await whilePending?.();
         await screen.pressByTestIdAsync(terminalStatus === 'canceled' ? cancel : approve);
-        if (followUpReview) {
-            await vi.waitFor(() => {
-                expect(vi.mocked(Modal.show).mock.calls[previousModalCount + 1]?.[0]).toMatchObject({
-                    chrome: { testID: 'actions.confirmation-review.modal' }, props: { actionId: followUpReview },
-                });
-                expect(screen.findHostByTestId(approve)).not.toBeNull();
-            });
-            expect(fixture.readRecord().channels[0]).toMatchObject({ enabled: true });
-            await screen.pressByTestIdAsync(approve);
-        }
         await act(async () => { await operation; });
+        expect(vi.mocked(Modal.show).mock.calls).toHaveLength(previousModalCount + 1);
         pendingCatalogOperation = undefined;
         expect(screen.findHostByTestId(approve)).toBeNull();
         expect(fixture.artifacts.list()).toEqual(artifactsBefore);
@@ -198,10 +188,10 @@ function catalogControl(screen: CatalogScreenFixture['screen'], setting: Setting
 }
 
 async function setControl(fixture: CatalogScreenFixture, setting: SettingRef, value: boolean,
-    terminalStatus: 'executed' | 'failed' = 'executed', followUpReview?: ActionId) {
+    terminalStatus: 'executed' | 'failed' = 'executed') {
     const { onValueChange } = catalogControl(fixture.screen, setting);
     if (!onValueChange) throw new Error(`Missing notification switch handler for ${setting.anchor}`);
-    await approveCatalogMutation(fixture, 'notifications.expoPush.update', () => onValueChange(value), terminalStatus, undefined, followUpReview);
+    await approveCatalogMutation(fixture, 'notifications.expoPush.update', () => onValueChange(value), terminalStatus);
 }
 
 describe('NotificationsSettingsView catalog control authority', () => {
@@ -341,9 +331,7 @@ describe('NotificationsSettingsView catalog control authority', () => {
         const webhook = WebhookNotificationChannelRecordV1Schema.parse({ v: 1, id: 'test-channel', kind: 'webhook',
             url: 'https://hooks.example.test/notify', signingSecretRef: null, topics: {} });
         const fixture = await restoreNotificationsSettingsCatalog({ accountId: 'notification-test-send',
-            serverUrl: 'https://notification-test-send.example.test', rawSettings: {
-                actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'notifications.webhooks.test': ['ui'] } },
-            }, catalog: { status: 'present', record: { v: 1, channels: [webhook] } } });
+            serverUrl: 'https://notification-test-send.example.test', rawSettings: {}, catalog: { status: 'present', record: { v: 1, channels: [webhook] } } });
         disposeHome = fixture.dispose;
         const { NotificationsSettingsView } = await import('./NotificationsSettingsView');
         const screen = await renderSettingsView(<NotificationsSettingsView />);
@@ -421,7 +409,6 @@ describe('NotificationsSettingsView catalog control authority', () => {
     it('submits Enter and Add once, keeps later URL input and saves it against the acknowledged channel instead of adding another', async () => {
         const fixture = await openCatalogScreen('builtin', false, ActionsSettingsV1Schema.parse({ v: 1,
             actions: { 'notifications.webhooks.add': { approvalRequiredSurfaces: [] } },
-            approvalWaivedSurfaces: { 'notifications.webhooks.add': ['ui'] },
         }));
         const editorId = 'settings-notifications-webhook-new-url';
         await act(async () => { fixture.screen.pressRow('settings-notifications-add-webhook'); });
@@ -495,10 +482,7 @@ describe('NotificationsSettingsView catalog control authority', () => {
     });
 
     it('keeps later signing input while the Resource HTTP transaction acknowledges the submitted secret', async () => {
-        // Explicit user policy permits this Action on UI. Ask-first signing is
-        // separately blocked by required-secret observation admission (Main).
-        const fixture = await openCatalogScreen('builtin', false, ActionsSettingsV1Schema.parse({ v: 1,
-            approvalWaivedSurfaces: { 'notifications.webhooks.signingSecret.set': ['ui'] } }));
+        const fixture = await openCatalogScreen('builtin');
         await act(async () => { fixture.screen.pressRow('settings-notifications-add-webhook'); });
         await act(async () => { fixture.screen.changeTextByTestId('settings-notifications-webhook-new-url', 'https://signed.example.test/hook'); });
         await approveCatalogMutation(fixture, 'notifications.webhooks.add', () =>
@@ -656,7 +640,7 @@ describe('NotificationsSettingsView catalog control authority', () => {
         const fixture = await openCatalogScreen('builtin');
         const originalTopics = fixture.readRecord().channels[0]?.topics;
         const settings = NOTIFICATIONS_SETTINGS.settings;
-        await setControl(fixture, settings.pushEnabled, true, 'executed', 'notifications.push.permission.request');
+        await setControl(fixture, settings.pushEnabled, true);
         expect(modalAlert.mock.calls).toEqual([]);
         expect(fixture.pairedWrites).not.toHaveLength(0);
         expect(fixture.readRecord().channels[0]).toMatchObject({ enabled: true,
@@ -773,7 +757,7 @@ describe('NotificationsSettingsView catalog control authority', () => {
         expect(fixture.pairedWrites).toEqual([]);
 
         const setting = NOTIFICATIONS_SETTINGS.settings.pushEnabled;
-        await setControl(fixture, setting, true, 'executed', 'notifications.push.permission.request');
+        await setControl(fixture, setting, true);
 
         expect(fixture.readRecord().channels).toEqual([expect.objectContaining({
             id: BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID, enabled: true,

@@ -163,22 +163,18 @@ describe('PushNotificationTroubleshootingView', () => {
         };
     });
 
-    it('leaves devices unqueried after dismissing approval and lets Refresh ask again', async () => {
+    it('loads devices on open and refresh without asking', async () => {
         answerPushTokens([]);
-        modalConfirmMock.mockResolvedValueOnce(false);
         const { PushNotificationTroubleshootingView } = await import('./PushNotificationTroubleshootingView');
         const screen = await renderSettingsView(<PushNotificationTroubleshootingView />, true);
-        await waitForHomeGovernance(() => {
-            expect(modalConfirmMock).toHaveBeenCalled();
-            expect(screen.findRowByTitle('common.loading')).toBeNull();
-        });
-        expect(harness.requestsFor('/v1/push-tokens')).toHaveLength(0);
-        expect(screen.findGroup('settingsNotifications.pushTroubleshooting.devices.title')).toBeNull();
-        expect(screen.findRow('settings-notifications-push-troubleshooting-test-remote')?.props.disabled).toBe(true);
-        expect(modalAlertMock).not.toHaveBeenCalled();
+        const expectEmptyInventory = () => expect(screen.findRowByTitle('settingsNotifications.pushTroubleshooting.devices.emptyTitle')).toBeTruthy();
+        await waitForHomeGovernance(expectEmptyInventory);
+        expect(harness.requestsFor('/v1/push-tokens')).toHaveLength(1);
         await act(async () => { screen.pressByTestId('settings-notifications-push-troubleshooting-refresh'); });
-        await waitForHomeGovernance(() => expect(screen.findRowByTitle('settingsNotifications.pushTroubleshooting.devices.emptyTitle')).toBeTruthy());
-        expect(modalConfirmMock).toHaveBeenCalledTimes(2);
+        await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/push-tokens')).toHaveLength(2));
+        expectEmptyInventory();
+        expect(modalConfirmMock).not.toHaveBeenCalled();
+        expect(modalAlertMock).not.toHaveBeenCalled();
     });
 
     it('keeps a failed initial token inventory distinct from a successful empty inventory and recovers on refresh', async () => {

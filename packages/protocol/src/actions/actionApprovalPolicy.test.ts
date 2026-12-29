@@ -37,6 +37,71 @@ import {
 
 const EMPTY_SETTINGS: ActionsSettingsV1 = { v: 1, actions: {} as any };
 
+describe('confirmation after a person’s own app press', () => {
+  const ui = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+
+  it.each([
+    ['updates.check', false],
+    ['notifications.push.tokens.list', false],
+    ['remote_hosts.save', false],
+    ['session.pending.dismiss', false],
+    ['deployments.deploy', false],
+    ['machines.reboot', true],
+    ['projects.prepare', true],
+    ['deployments.environments.delete', true],
+    ['session.public_link.create', false],
+  ] satisfies ReadonlyArray<readonly [ActionId, boolean]>)('routes %s with confirmation=%s', (actionId, asks) => {
+    const decision = resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), context: ui, settings: EMPTY_SETTINGS });
+    expect(decision.required).toBe(false);
+    expect(decision.uiConfirmationRequired === true).toBe(asks);
+  });
+
+  // A new Action that declares a question is missing here until somebody decides: this list, or the one of those that ask.
+  it('runs exactly these Actions at once although they declare a question', () => {
+    const runsAtOnce = ACTION_IDS.filter(actionId => {
+      const spec = getActionSpec(actionId);
+      return spec.surfaces.ui === true && spec.approvalPolicy?.uiConfirmation === 'policy' && spec.irreversible !== true
+        && !resolveActionApprovalRouting({ actionId, spec, context: ui, settings: EMPTY_SETTINGS }).uiConfirmationRequired;
+    });
+    expect([...runsAtOnce].sort()).toEqual([
+    'automation.run.reply_handoff.retry', 'automation.run.result.redeliver', 'deployments.deploy',
+    'machines.agents.install', 'machines.cli.update', 'machines.cli.updateRemote', 'machines.managed.bootstrap.retry',
+    'notifications.desktop.permission.read', 'notifications.desktop.permission.request',
+    'notifications.push.permission.read', 'notifications.push.permission.request', 'notifications.push.register',
+    'notifications.push.test', 'notifications.push.tokens.list', 'notifications.sounds.preview',
+    'notifications.webhooks.add', 'notifications.webhooks.list', 'notifications.webhooks.signingSecret.set',
+    'notifications.webhooks.test', 'notifications.webhooks.update', 'plugin.webhook.delivery.movePending',
+    'plugin.webhook.delivery.replay', 'providers.connections.enable_detected', 'providers.connections.secrets.bind',
+    'remote_hosts.add', 'remote_hosts.cli.install_or_update', 'remote_hosts.connect', 'remote_hosts.credential.change',
+    'remote_hosts.daemon.install_or_update', 'remote_hosts.daemon.restart', 'remote_hosts.daemon.start',
+    'remote_hosts.duplicate', 'remote_hosts.edit', 'remote_hosts.relay.install_or_update', 'remote_hosts.relay.start',
+    'remote_hosts.relay.test', 'remote_hosts.relay.use', 'remote_hosts.save', 'remote_hosts.setup_as_machine',
+    'session.pending.dismiss', 'session.pending.markHandled', 'store.listing.appeal', 'store.listing.report',
+    'updates.batch.start', 'updates.batch.stop', 'updates.check', 'updates.get',
+    ]);
+  });
+
+  it('still asks for a saved app preference, and retains Agent, plugin-page and Workflow routing', () => {
+    const actionId = 'deployments.deploy';
+    const spec = getActionSpec(actionId);
+    const settings = normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } });
+    expect(resolveActionApprovalRouting({ actionId, spec, settings, context: ui }))
+      .toMatchObject({ required: false, uiConfirmationRequired: true });
+    expect(resolveActionApprovalRouting({ actionId, spec, settings: EMPTY_SETTINGS,
+      context: { ...ui, contentFromAnotherPerson: true } })).toMatchObject({ required: false, uiConfirmationRequired: true });
+    const contexts = [
+      { surface: 'agent', authority: 'account_automation' },
+      { surface: 'plugin', authority: 'account_automation', mountedHostedUiEffect: true,
+        actionCaller: { kind: 'plugin', pluginId: 'example.page' } },
+      { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'workflowRun', runId: 'run',
+        authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } },
+    ] as const;
+    for (const context of contexts) {
+      expect(resolveActionApprovalRouting({ actionId, spec, settings: EMPTY_SETTINGS, context })).toMatchObject({ required: true });
+    }
+  });
+});
+
 it('asks an Agent for a Team access change or an explicit Ask, and allows an ordinary budget update', () => {
   const actionId = TEAM_POLICY_SET_ACTION_ID_V1;
   const budget = { v: 1, teamId: 'team', usageBudgets: [{ subject: { kind: 'team' }, monthlyUsd: 40 }] };
@@ -840,13 +905,13 @@ describe('isApprovalRequiredByActionsSettings', () => {
       context: { surface: 'agent', authority: 'account_automation' } }).required).toBe(true);
   });
 
-  it('reviews receiver-prepared rollouts by default and retains one completed review or an explicit waiver', () => {
+  it('honors receiver-prepared rollout reviews, completed reviews and explicit waivers', () => {
     const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
     for (const actionId of ['deployments.deploy', 'deployments.promote', 'deployments.rollback'] as const) {
       const spec = getActionSpec(actionId);
       expect(spec.requiredAuthority).toBe('account_automation');
       expect(resolveActionApprovalRouting({ actionId, spec, context, settings: EMPTY_SETTINGS }).required).toBe(false);
-      expectOwnUiReview(resolveActionApprovalRouting({ actionId, spec, context, settings: EMPTY_SETTINGS }), true);
+      expectOwnUiReview(resolveActionApprovalRouting({ actionId, spec, context, settings: EMPTY_SETTINGS }), actionId !== 'deployments.deploy');
       expectOwnUiReview(resolveActionApprovalRouting({ actionId, spec, context,
         settings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['ui'] } }) }), false);
       expectOwnUiReview(resolveActionApprovalRouting({ actionId, spec, context, settings: EMPTY_SETTINGS,
@@ -1775,15 +1840,15 @@ describe('isApprovalRequiredByActionsSettings', () => {
     }
   });
 
-  it('requires interactive review to retry a managed-machine install while retaining the agent floor', () => {
+  it('retries a managed-machine install from the app press while retaining the agent floor', () => {
     const actionId = 'machines.managed.bootstrap.retry';
     const spec = getActionSpec(actionId);
-    expect(resolveActionApprovalRouting({
+    expectOwnUiReview(resolveActionApprovalRouting({
       actionId,
       spec,
       settings: EMPTY_SETTINGS,
       context: { surface: 'ui', authority: 'present_user' },
-    })).toMatchObject({ required: false, uiConfirmationRequired: true });
+    }), false);
     expect(resolveActionApprovalRouting({
       actionId,
       spec,
@@ -3196,7 +3261,7 @@ describe('isApprovalRequiredByActionsSettings', () => {
         spec,
         settings: EMPTY_SETTINGS,
         context,
-      }), true);
+      }), actionId === 'plugin.webhook.delivery.discard');
       const settings = normalizeActionsSettingsV1({
         v: 1,
         approvalWaivedSurfaces: { [actionId]: ['ui'] },

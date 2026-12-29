@@ -6108,7 +6108,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(widgetSourceRead ? { widgetSurfaceRead: widgetSourceRead } : {}),
       ...(memoryAdmission && options?.dispatchImmediately ? { memoryAdmissionAtExecution: true as const } : {}),
       ...(deploymentReview === undefined ? {} : { deploymentReview }),
-      ...(preparedDeployConfirmation === false ? { defaultDeployUiConfirmation: false as const } : {}),
+      ...(preparedDeployConfirmation === undefined ? {} : { defaultDeployUiConfirmation: preparedDeployConfirmation }),
       ...(machineSetupPlacement && options?.dispatchImmediately ? { machineSetupPlacement } : {}),
       ...(workflowRunId && options?.approvalReplay !== true && workflowApprovedOperationResolved
         ? { workflowApprovedOperationResolved: true as const, workflowApprovedOperation } : {}),
@@ -6644,7 +6644,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ...(widgetSourceRead ? { widgetSurfaceRead: widgetSourceRead } : {}),
         ...(memoryAdmission ? { memoryAdmissionAtExecution: true as const } : {}),
         ...(deploymentReview === undefined ? {} : { deploymentReview }),
-        ...(preparedDeployConfirmation === false ? { defaultDeployUiConfirmation: false as const } : {}),
+        ...(preparedDeployConfirmation === undefined ? {} : { defaultDeployUiConfirmation: preparedDeployConfirmation }),
         ...(machineSetupPlacement ? { machineSetupPlacement } : {}),
         ...(hostReviewedChildren ? { hostReviewedChildren } : {}),
         ...(childPolicies ? { hostReviewedChildPolicies: childPolicies } : {}),
