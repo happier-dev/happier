@@ -11,6 +11,7 @@ import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/pro
 import { ArtifactReadBatchInputV1Schema, ArtifactReadHeadersBatchInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
+import { HomeGovernancePolicyProjectionV1Schema, HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -90,6 +91,7 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
   let outsider: Account;
   let machine: Machine;
   let nativeLog: string;
+  let nativeExecutable: string;
   let codexLog: string;
   let restoreFirstUseAnswer: (() => void) | undefined;
   const batchedArtifactReads: string[] = [];
@@ -102,6 +104,7 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
       method === 'POST' && path === '/v1/artifacts/read';
     fixture = await startTeamSetupFFixture({ testDir, dbProvider, personActionSurface: 'coreAction',
       observeActionRequests: true, advertiseRequestObservationEndpoint: true,
+      serverEnv: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' },
       captureRequestBody: isArtifactBatchRead,
       beforeForwardResponse: request => {
         if (!isArtifactBatchRead(request)) return;
@@ -114,8 +117,9 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
       },
     });
     const native = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, 'native'),
-      captureEnvironmentKeys: ['RELEASE_REGION', 'RELEASE_TOKEN'], logFullStdin: true, captureStartupInstructions: true, scenario: 'delegate-evidence-json' });
+      captureEnvironmentKeys: ['RELEASE_REGION', 'RELEASE_TOKEN', 'ANTHROPIC_API_KEY'], logFullStdin: true, captureStartupInstructions: true, scenario: 'delegate-evidence-json' });
     nativeLog = native.logPath;
+    nativeExecutable = native.executablePath;
     codexLog = join(testDir, 'codex-native-requests.jsonl');
     const codexExecutable = await writeFakeCodexAppServerScript({ dir: testDir, requestLogPath: codexLog,
       assistantReply: 'The release evidence is ready for review.' });
@@ -201,26 +205,32 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
     return presetReads(requests).filter(({ method }) => method === 'POST');
   }
 
-  async function shareMachineWithRequester() {
+  async function shareMachineWithRequester(recipient = requester, custodian = owner, computer = machine) {
     const ownerId = readAccountIdFromToken(owner.credentials.token);
-    const requesterId = readAccountIdFromToken(requester.credentials.token);
+    const requesterId = readAccountIdFromToken(recipient.credentials.token);
     if (!ownerId || !requesterId) throw new Error('Expected both signed Crew Account identities');
-    const readGrant = () => requester.execute('machines.access.grants.list', machine.target);
+    const readGrant = () => recipient.execute('machines.access.grants.list', computer.target);
     const existing = await readGrant();
     if (existing.ok && MachineAccessGrantsListResponseV1Schema.safeParse(existing.result).data?.access.accessState === 'ready') return;
     const team = await owner.executeAsPerson('teams.create', {
       v: 1, name: 'Release collaborators', initialOwnerAccountId: ownerId, requestKey: randomUUID(),
     });
     const { id: teamId } = TeamSummaryV1Schema.parse(succeeded(team, 'teams.create'));
+    if (custodian !== owner) {
+      const custodianId = readAccountIdFromToken(custodian.credentials.token);
+      if (!custodianId) throw new Error('Expected the Machine custodian’s signed Account identity');
+      succeeded(await owner.executeAsPerson('teams.members.add', { v: 1, teamId,
+        accountId: custodianId, role: 'member', historyAccess: 'all_existing' }), 'teams.members.add');
+    }
     expect(await owner.executeAsPerson('teams.members.add', { v: 1, teamId,
       accountId: requesterId, role: 'member', historyAccess: 'all_existing' })).toMatchObject({ ok: true });
-    const grant = await owner.executeAsPerson('machines.access.grant.set', {
-      ...machine.target, principal: { kind: 'account', accountId: requesterId }, level: 'view', accessClass: 'full',
+    const grant = await custodian.executeAsPerson('machines.access.grant.set', {
+      ...computer.target, principal: { kind: 'account', accountId: requesterId }, level: 'view', accessClass: 'full',
     });
     expect(grant, JSON.stringify(grant)).toMatchObject({ ok: true, result: { kind: 'saved' } });
     const access = await readGrant();
     if (access.ok && MachineAccessGrantsListResponseV1Schema.parse(access.result).access?.accessState === 'key_pending') {
-      await owner.executeAsPerson('machines.access.prepareKeys', machine.target);
+      await custodian.executeAsPerson('machines.access.prepareKeys', computer.target);
     }
     expect(await readGrant()).toMatchObject({ ok: true, result: { access: { accessState: 'ready' } } });
   }
@@ -689,7 +699,10 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
       const events = await readFakeClaudeLogEvents(nativeLog);
       const received = events.find(event => event.type === 'sdk_stdin' && JSON.stringify(event).includes(prompt));
       const launch = events.find(event => event.type === 'invocation' && event.invocationId === received?.invocationId);
-      return { launchId: received?.invocationId, values: launch?.environmentAttestation };
+      const values = launch?.environmentAttestation;
+      return { launchId: received?.invocationId, values: isRecord(values) ? {
+        RELEASE_REGION: values.RELEASE_REGION, RELEASE_TOKEN: values.RELEASE_TOKEN,
+      } : undefined };
     };
     const present = (value: string) => ({ present: true, byteLength: value.length,
       sha256: createHash('sha256').update(value).digest('hex') });
@@ -774,6 +787,83 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
       instructions: 'Check the Web release evidence.' }, requester);
     readDelegateRun(delegate);
     expect(artifactReads([crewId, apiCrewId])).toEqual([]);
+  }, 480_000);
+
+  it('settles both nested Crew branches for their Plain Account requester on another Account’s Machine', async () => {
+    const home = HomeGovernanceProjectionV1Schema.parse(succeeded(
+      await owner.executeAsPerson('home.governance.get', {}), 'home.governance.get'));
+    HomeGovernancePolicyProjectionV1Schema.parse(succeeded(await owner.executeAsPerson('home.policy.set', {
+      expectedRevision: home.policy.revision, confirmWidening: true,
+      authenticationPolicy: { v: 1, permittedAccountModes: ['e2ee', 'plain'], recommendedProvisioningMode: 'plain' },
+    }), 'home.policy.set'));
+    const recipient = await fixture.createAccount('plain-crew-requester', { encryptionMode: 'plain' });
+    const custodian = await fixture.createAccount('plain-crew-machine-custodian', { encryptionMode: 'plain' });
+    const computer = await fixture.enrollDaemon(custodian, { env: { HAPPIER_CLAUDE_PATH: nativeExecutable } });
+    await shareMachineWithRequester(recipient, custodian, computer);
+    const ownValue = SYNTHETIC_CREDENTIAL_MARKER + randomUUID();
+    const ownKey = await selectOwnAgentKey(recipient, ownValue);
+    const apiCheck = { ...check, rowId: 'api-check', job: 'Check the API release' };
+    const webCheck = { ...check, rowId: 'web-check', job: 'Check the Web release', parentRowId: builder.rowId };
+    const apiCrewId = await createCrew({ name: 'API release', lead, members: [apiCheck] }, recipient);
+    const apiLead = { ...builder, rowId: 'api-lead', label: 'API lead',
+      setup: { kind: 'crew', crewId: apiCrewId, crewName: 'API release' } };
+    const crewId = await createCrew({ name: 'Release branches', lead, members: [builder, webCheck, apiLead] }, recipient);
+    const parentId = await recipient.withPersonActionClient(async execute => {
+      const started = await execute('session.spawn_new', {
+        crewId, executionTarget: computer.target, directory: { kind: 'path', path: computer.workspaceDir },
+        agentTarget: claude, permissionMode: 'default', approvalProfileId: null,
+        connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' },
+      });
+      const joined = await joinSessionStart({ executeAsPerson: execute }, computer.target.serverId, started);
+      if (!joined.ok) {
+        const details = isRecord(joined.details) ? joined.details : {};
+        throw new Error(`Borrowed Plain Crew lead refused: ${joined.errorCode} (${String(details.reason ?? details.code ?? 'no typed reason')})`);
+      }
+      return readSessionId(joined.result);
+    });
+    artifactReads([crewId, apiCrewId]);
+
+    const startBranch = async (crewRowId: string) => readSessionId(succeeded(
+      await nativeAction(parentId, 'session.spawn_new', { crewRowId }, recipient), 'session.spawn_new'));
+    const webId = await startBranch(builder.rowId);
+    expect(artifactReads([crewId, apiCrewId])).toEqual([]);
+    const apiId = await startBranch(apiLead.rowId);
+    expect(artifactReads([crewId, apiCrewId])).toEqual([apiCrewId]);
+
+    for (const [sessionId, allowed, hidden] of [[webId, webCheck, apiCheck], [apiId, apiCheck, webCheck]] as const) {
+      expect(await roster(sessionId, recipient)).toContain(allowed.rowId);
+      expect(await roster(sessionId, recipient)).not.toContain(hidden.rowId);
+      expect(await nativeAction(sessionId, 'subagents.delegate.start', {
+        sessionId, crewRowId: hidden.rowId, instructions: hidden.job,
+      }, recipient)).toMatchObject({ ok: false, errorCode: 'crew_row_unavailable' });
+      const instructions = `Work Loop delegate: describe the file change and its check outcome. ${allowed.rowId} ${randomUUID()}`;
+      const runId = readDelegateRun(await nativeAction(sessionId, 'subagents.delegate.start', {
+        sessionId, crewRowId: allowed.rowId, instructions, ...ownKey, modelSelection: null, permissionMode: 'default', notifyParentOnCompletion: false,
+      }, recipient));
+      // The parent Session's MCP command also quotes the Run instructions.
+      const isRunPrompt = (text: string) => text.includes(instructions) && !text.includes('SESSION_MCP_ACTION_JSON:');
+      await waitForFakeClaudeUserText(nativeLog, isRunPrompt, { timeoutMs: turnWaitMs });
+      const events = await readFakeClaudeLogEvents(nativeLog);
+      const turn = events.find(event => event.type === 'sdk_stdin'
+        && typeof event.userText === 'string' && isRunPrompt(event.userText));
+      const launch = events.find(event => event.type === 'invocation' && event.invocationId === turn?.invocationId);
+      expect.soft(launch?.environmentAttestation, allowed.rowId).toMatchObject({ ANTHROPIC_API_KEY: {
+        present: true, sha256: createHash('sha256').update(ownValue).digest('hex'),
+      } });
+      expect(await outsider.execute('execution.run.get', { sessionId, runId })).toMatchObject({ ok: false });
+      const readRun = async () => ExecutionRunGetResponseSchema.parse(succeeded(await recipient.execute('execution.run.get', {
+        sessionId, runId, includeStructured: true,
+      }), 'execution.run.get'));
+      await waitFor(async () => (await readRun()).run.attention?.kind === 'user_action_required',
+        { context: 'the branch Run asks its requester', timeoutMs: turnWaitMs });
+      const [requestId] = (await readRun()).run.attention?.requestIds ?? [];
+      if (!requestId) throw new Error('The branch Run did not publish its question');
+      succeeded(await recipient.withPersonActionClient(execute => execute('session.user_action.answer', {
+        sessionId, requestId, answers: [{ question: 'path', answer: 'choice-1' }],
+      })), 'session.user_action.answer');
+      await waitFor(async () => (await readRun()).run.status === 'succeeded',
+        { context: 'the branch Run settles after its requester answers', timeoutMs: turnWaitMs });
+    }
   }, 480_000);
 
   it('lets the existing work depth stop a cycle of Crew references (Presets and Crews U3, F13)', async () => {
