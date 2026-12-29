@@ -77,7 +77,7 @@ it.each([
 
 it('renders local control from the current Agent declaration for a managed Kimi Session', async () => {
     const declaration = BUNDLED_CANONICAL_AGENT_DECLARATIONS.kimi;
-    const kimi = KIMI_MANIFEST.contributes.agents[0];
+    const kimi = KIMI_MANIFEST.contributes.agents?.[0];
     if (!declaration || !kimi) throw new Error('Missing Kimi declaration');
     daemon.intercept(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, async () =>
         DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1, projection: {
@@ -94,10 +94,10 @@ it('renders local control from the current Agent declaration for a managed Kimi 
     await vi.waitFor(() => expect(screen.findHostByTestId(header)).not.toBeNull());
     await screen.pressByTestIdAsync(header);
     const badges = screen.findByType(BadgeGrid).props.items;
-    expect(badges.find(item => item.id === 'localControl')).toMatchObject({
+    expect(badges.find((item: { id: string }) => item.id === 'localControl')).toMatchObject({
         status: 'negative', detail: 'settingsAgents.notSupported',
     });
-    expect(badges.find(item => item.id === 'resume')).toMatchObject({ status: 'positive' });
+    expect(badges.find((item: { id: string }) => item.id === 'resume')).toMatchObject({ status: 'positive' });
 });
 
 it.each(['none', 'offline'] as const)('keeps the Agents root reachable with %s Machine availability and returns there from an explicit detail', async availability => {
