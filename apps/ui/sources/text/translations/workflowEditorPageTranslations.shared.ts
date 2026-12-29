@@ -36,6 +36,7 @@ export const en = {
         clear: 'Clear',
         required: 'Required',
         noFields: 'Nothing to set for this action.',
+        oneValueOnly: 'This field takes one value, but this result holds several. Choose one part of it.',
         asksLabel: 'Asks when it runs',
         asksWhenItRuns: ({ names }: { names: string }) => `Asks for ${names} when it runs`,
         moreSettings: ({ count }: { count: number }) => (count === 1 ? '1 more setting' : `${count} more settings`),

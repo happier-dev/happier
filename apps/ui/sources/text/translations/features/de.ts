@@ -23341,6 +23341,7 @@ const de: WorkflowEditorPageTranslations = {
         clear: 'Leeren',
         required: 'Erforderlich',
         noFields: 'Für diese Aktion ist nichts festzulegen.',
+        oneValueOnly: 'Dieses Feld nimmt einen einzelnen Wert, dieses Ergebnis enthält mehrere. Wähle einen Teil davon.',
         asksLabel: 'Fragt beim Ausführen',
         asksWhenItRuns: ({ names }: { names: string }) => `Fragt beim Ausführen nach ${names}`,
         moreSettings: ({ count }: { count: number }) => (count === 1 ? '1 weitere Einstellung' : `${count} weitere Einstellungen`),

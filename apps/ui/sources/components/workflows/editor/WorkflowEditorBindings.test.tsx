@@ -4,6 +4,7 @@ import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/
 import { act } from 'react-test-renderer';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import type { WorkflowResultContract } from '@happier-dev/protocol/workflows/workflowV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
 import { normalizePluginActionInputHintsV2, overlayPluginActionAuthoredInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
@@ -350,6 +351,28 @@ describe('workflow editor declared bindings', () => {
         const selected = await renderScreen(<harness.WorkflowActionBlockEditor {...props} selected />);
         expect(selected.findByTestId('editor-action-verify-asks')).toBeNull();
         expect(selected.findByTestId('editor-action-verify-field-env')).not.toBeNull();
+    });
+
+    it('says at once when a one-value field is given a result of several values, and stays quiet when nothing types it', async () => {
+        const whole = { kind: 'result' as const, producer: { blockId: 'check', scope: { kind: 'current' as const } }, path: [] };
+        const render = async (output: WorkflowResultContract | undefined, path: string[] = []) => {
+            const block = { kind: 'action' as const, id: 'tell', actionId: 'notifications.notify_me', input: {
+                message: { kind: 'literal' as const, value: 'Done' }, title: { ...whole, path },
+            } };
+            const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'tell', name: 'Tell me',
+                definition: createWorkflowDefinitionFixture({ blocks: [
+                    { kind: 'code', id: 'check', name: 'Check', input: [], code: 'return {};', ...(output === undefined ? {} : { output }) }, block,
+                ] }) });
+            const screen = await renderScreen(<harness.WorkflowActionBlockEditor block={block} draft={draft} selected ordinal={1} total={2}
+                actions={[]} onSelect={() => {}} onChangeBlock={() => {}} testIDPrefix="editor" />);
+            return screen.findByTestId('editor-action-tell-field-title-issue');
+        };
+        const named: WorkflowResultContract = { kind: 'json', schema: { type: 'object',
+            properties: { folder: { type: 'string' }, files: { type: 'array', items: { type: 'string' } } } } };
+        expect(await render(named)).not.toBeNull();
+        expect(await render(named, ['files'])).not.toBeNull();
+        expect(await render(named, ['folder'])).toBeNull();
+        expect(await render(undefined)).toBeNull();
     });
 
     it('keeps unset optional fields behind one more-settings control until asked for', async () => {

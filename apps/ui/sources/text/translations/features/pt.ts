@@ -23817,6 +23817,7 @@ const pt: WorkflowEditorPageTranslations = {
         clear: 'Limpar',
         required: 'Obrigatório',
         noFields: 'Nada a definir para esta ação.',
+        oneValueOnly: 'Este campo aceita um único valor, mas este resultado contém vários. Escolha uma parte dele.',
         asksLabel: 'Pede ao executar',
         asksWhenItRuns: ({ names }: { names: string }) => `Pede ${names} ao executar`,
         moreSettings: ({ count }: { count: number }) => (count === 1 ? 'Mais 1 configuração' : `Mais ${count} configurações`),

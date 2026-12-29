@@ -23860,6 +23860,7 @@ const pl: WorkflowEditorPageTranslations = {
         clear: 'Wyczyść',
         required: 'Wymagane',
         noFields: 'Dla tej akcji nie ma nic do ustawienia.',
+        oneValueOnly: 'To pole przyjmuje jedną wartość, a ten wynik zawiera ich kilka. Wybierz jedną jego część.',
         asksLabel: 'Pyta przy uruchomieniu',
         asksWhenItRuns: ({ names }: { names: string }) => `Przy uruchomieniu pyta o: ${names}`,
         moreSettings: ({ count }: { count: number }) => `Więcej ustawień: ${count}`,

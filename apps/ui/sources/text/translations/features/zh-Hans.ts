@@ -23708,6 +23708,7 @@ const zhHans: WorkflowEditorPageTranslations = {
         clear: '清除',
         required: '必填',
         noFields: '此操作没有需要设置的内容。',
+        oneValueOnly: '此字段只接受一个值，但该结果包含多个值。请选择其中一部分。',
         asksLabel: '运行时询问',
         asksWhenItRuns: ({ names }: { names: string }) => `运行时询问 ${names}`,
         moreSettings: ({ count }: { count: number }) => `另外 ${count} 项设置`,

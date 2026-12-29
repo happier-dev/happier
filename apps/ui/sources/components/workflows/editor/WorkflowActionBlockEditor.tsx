@@ -45,6 +45,7 @@ import { WorkflowStepOptionsMore } from './WorkflowStepOptionsChip';
 import type { WorkflowDocumentStepSlots } from './workflowDocumentPresentation';
 import { workflowEditorStyles } from './workflowEditorStyles';
 import { WorkflowKindCard } from './WorkflowKindCard';
+import { workflowValueHoldsSeveral } from './workflowConditionValueOptions';
 import { formatWorkflowExecutionLiteral, formatWorkflowFieldLabel } from '../presentation/workflowValuePresentation';
 import { WorkflowActionFieldTextValue, WorkflowBindingRow, WorkflowValueReferenceEditor } from './WorkflowStepDataEditor';
 import { WorkflowActionTextFieldEditor } from './WorkflowActionTextFieldEditor';
@@ -60,6 +61,9 @@ const NO_OPEN_GROUPS: ReadonlySet<string> = new Set();
 function textCapable(hint: EffectiveActionInputField | null, literalOnly: boolean): boolean {
     return !literalOnly && hint !== null && (hint.widget === 'text' || hint.widget === 'url' || hint.widget === 'textarea');
 }
+
+/** The field widgets that take exactly one value. A long-text field can stand for any JSON, so it is not among them. */
+const ONE_VALUE_WIDGETS: ReadonlySet<EffectiveActionInputField['widget']> = new Set(['text', 'url', 'number', 'integer', 'boolean']);
 
 /** The literal a newly set field starts from: a switch's only value or off, an empty selection for a multi-select, empty text otherwise. */
 function initialActionFieldLiteral(hint: EffectiveActionInputField | null): WorkflowActionFieldBindingV1 {
@@ -403,6 +407,9 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 const choosesConnection = databaseTarget && (binding === undefined || fixedConnection
                     || (binding.kind === 'literal' && binding.value === ''));
                 const typed = !choosesConnection && binding !== undefined && textCapable(row.hint, literalOnly) && binding.kind !== 'list' && binding.kind !== 'object';
+                const takesOneValue = !databaseTarget && row.hint !== null && row.nestedFields === undefined && ONE_VALUE_WIDGETS.has(row.hint.widget);
+                const holdsSeveral = takesOneValue && binding !== undefined && binding.kind !== 'text' && binding.kind !== 'list'
+                    && binding.kind !== 'object' && workflowValueHoldsSeveral(props.draft, binding);
                 const unsetLabel = choosesConnection && editable ? t('common.choose') : row.hint?.unsetLabel;
                 // A field with a declared default has nothing to clear to: an emptied choice is the default again.
                 // A switch that can only be on is no longer set once it is off.
@@ -455,7 +462,8 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                         editing={props.selected === true}
                         onEdit={props.onSelect}
                         {...(choosesSendTo && sendToChoice.recipientsUnavailable ? { issue: t('workflows.bi.scheduledDestinationUnavailable') }
-                            : props.fieldIssues?.[row.key] === undefined ? {} : { issue: props.fieldIssues[row.key] })}
+                            : props.fieldIssues?.[row.key] !== undefined ? { issue: props.fieldIssues[row.key] }
+                                : holdsSeveral ? { issue: t('workflows.page.blocks.oneValueOnly') } : {})}
                         formatLiteral={(value) => {
                             if (fixedConnection) return <WorkflowDatabaseTargetValue value={value} machineId={catalogScope.machineId} />;
                             // A declared execution value reads in words even where the spec's

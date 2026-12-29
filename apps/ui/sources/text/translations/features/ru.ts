@@ -23871,6 +23871,7 @@ const ru: WorkflowEditorPageTranslations = {
         clear: 'Очистить',
         required: 'Обязательно',
         noFields: 'Для этого действия нечего задавать.',
+        oneValueOnly: 'Это поле принимает одно значение, а этот результат содержит несколько. Выберите одну его часть.',
         asksLabel: 'Спрашивает при запуске',
         asksWhenItRuns: ({ names }: { names: string }) => `При запуске спрашивает: ${names}`,
         moreSettings: ({ count }: { count: number }) => `Ещё настроек: ${count}`,

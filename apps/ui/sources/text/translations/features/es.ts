@@ -23769,6 +23769,7 @@ const es: WorkflowEditorPageTranslations = {
         clear: 'Borrar',
         required: 'Obligatorio',
         noFields: 'No hay nada que definir para esta acción.',
+        oneValueOnly: 'Este campo admite un solo valor, pero este resultado contiene varios. Elige una parte.',
         asksLabel: 'Pide al ejecutarse',
         asksWhenItRuns: ({ names }: { names: string }) => `Pide ${names} al ejecutarse`,
         moreSettings: ({ count }: { count: number }) => (count === 1 ? '1 ajuste más' : `${count} ajustes más`),

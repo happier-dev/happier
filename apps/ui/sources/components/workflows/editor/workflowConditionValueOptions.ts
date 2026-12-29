@@ -228,6 +228,14 @@ export function resolveWorkflowConditionValueFacts(
   }
 }
 
+/** Whether the definition says this value is a list or a set of named fields, which no one-value field can take. */
+export function workflowValueHoldsSeveral(draft: WorkflowEditorDraft, reference: WorkflowValueReference): boolean {
+  if (resolveWorkflowConditionValueFacts(draft, reference).type === 'list') return true;
+  if (reference.kind !== 'result' || reference.path.length > 0) return false;
+  const projection = resultFieldsOf(draft, reference.producer.blockId);
+  return projection !== null && (projection.kind === 'fields' || projection.valuePath.length > 0);
+}
+
 function typeLabelFor(facts: WorkflowConditionValueFacts): string | null {
   switch (facts.type) {
     case 'boolean':

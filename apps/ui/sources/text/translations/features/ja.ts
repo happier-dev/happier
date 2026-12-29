@@ -23768,6 +23768,7 @@ const ja: WorkflowEditorPageTranslations = {
         clear: 'クリア',
         required: '必須',
         noFields: 'このアクションで設定する項目はありません。',
+        oneValueOnly: 'このフィールドに入る値は1つですが、この結果には複数の値があります。その一部を選んでください。',
         asksLabel: '実行時に確認',
         asksWhenItRuns: ({ names }: { names: string }) => `実行時に ${names} を確認します`,
         moreSettings: ({ count }: { count: number }) => `その他の設定 ${count} 件`,

@@ -23847,6 +23847,7 @@ const ca: WorkflowEditorPageTranslations = {
         clear: 'Esborra',
         required: 'Obligatori',
         noFields: 'No hi ha res a definir per a aquesta acció.',
+        oneValueOnly: 'Aquest camp admet un sol valor, però aquest resultat en conté diversos. Tria’n una part.',
         asksLabel: 'Demana en executar-se',
         asksWhenItRuns: ({ names }: { names: string }) => `Demana ${names} quan s’executa`,
         moreSettings: ({ count }: { count: number }) => (count === 1 ? '1 ajust més' : `${count} ajustos més`),

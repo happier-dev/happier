@@ -243,6 +243,14 @@ describe('workflow prompt reference scope', () => {
         expect(resolveWorkflowConditionValueFacts(draft, { ...whole, path: [] })).toEqual({ type: 'unknown' });
     });
 
+    it('leaves a Code result that declares nothing untyped, as Code can return anything', () => {
+        const draft = createWorkflowEditorDraft({ draftId: 'untyped-code', blocks: [
+            { kind: 'code', id: 'check', input: [], code: 'return { count: 1 };' }, step('next')] });
+        const whole = listWorkflowConditionValueOptions(draft, 'next').filter(option => option.reference.kind === 'result');
+        expect(whole.map(option => option.typeLabel)).toEqual([null, null]);
+        expect(whole.some(option => option.opensPath === true)).toBe(true);
+    });
+
     it('exposes declared JSON output fields from upstream code blocks in value options and facts', () => {
         const codeBlock: WorkflowCodeLeafV1 = {
             kind: 'code',

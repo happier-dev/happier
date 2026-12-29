@@ -220,7 +220,10 @@ function projectWorkflowBlockAnswerFields(
     { name: 'reason', type: 'text', required: false },
   ] };
   if (block.kind === 'step' || block.kind === 'wait') return projectWorkflowResultFields(block.result);
-  return block.kind === 'code' ? projectWorkflowResultFields(block.output) : null;
+  if (block.kind !== 'code') return null;
+  // Code may return any JSON unless it declares more than the default Text, which no Run checks.
+  const output = projectWorkflowResultFields(block.output);
+  return output.kind === 'text' ? { kind: 'advanced' } : output;
 }
 
 const IMAGE_RESULT_VALUE = 'value';

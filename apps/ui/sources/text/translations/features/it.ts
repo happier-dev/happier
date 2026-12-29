@@ -23832,6 +23832,7 @@ const it: WorkflowEditorPageTranslations = {
         clear: 'Cancella',
         required: 'Obbligatorio',
         noFields: 'Niente da impostare per questa azione.',
+        oneValueOnly: 'Questo campo accetta un solo valore, ma questo risultato ne contiene più di uno. Scegline una parte.',
         asksLabel: 'Chiede all’esecuzione',
         asksWhenItRuns: ({ names }: { names: string }) => `Chiede ${names} all’esecuzione`,
         moreSettings: ({ count }: { count: number }) => (count === 1 ? '1 altra impostazione' : `${count} altre impostazioni`),

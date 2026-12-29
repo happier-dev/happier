@@ -23907,6 +23907,7 @@ const fr: WorkflowEditorPageTranslations = {
         clear: 'Effacer',
         required: 'Obligatoire',
         noFields: 'Rien à définir pour cette action.',
+        oneValueOnly: 'Ce champ prend une seule valeur, mais ce résultat en contient plusieurs. Choisissez-en une partie.',
         asksLabel: 'Demande à l’exécution',
         asksWhenItRuns: ({ names }: { names: string }) => `Demande ${names} à l’exécution`,
         moreSettings: ({ count }: { count: number }) => (count === 1 ? '1 autre réglage' : `${count} autres réglages`),

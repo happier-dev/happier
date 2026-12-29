@@ -23729,6 +23729,7 @@ const zhHant: WorkflowEditorPageTranslations = {
         clear: '清除',
         required: '必填',
         noFields: '此動作沒有需要設定的內容。',
+        oneValueOnly: '此欄位只接受一個值，但該結果包含多個值。請選擇其中一部分。',
         asksLabel: '執行時詢問',
         asksWhenItRuns: ({ names }: { names: string }) => `執行時詢問 ${names}`,
         moreSettings: ({ count }: { count: number }) => `另外 ${count} 項設定`,
