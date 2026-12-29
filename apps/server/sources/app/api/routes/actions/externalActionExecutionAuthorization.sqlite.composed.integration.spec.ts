@@ -318,7 +318,10 @@ import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/p
 import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
-import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, REVIEW_IMPORT_ACTION_ID_V1, SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, EXECUTION_RUN_LIST_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1,
+    EXECUTION_RUN_START_ACTION_ID_V1, EXECUTION_RUN_STOP_ACTION_ID_V1, REVIEW_IMPORT_ACTION_ID_V1, SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1,
+    SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1,
+    WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { PROJECT_DEFINITION_ACTION_IDS } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
 import { createWorkflowActionExecutor } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
 import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/executor/workflowDefinitions';
@@ -5652,6 +5655,124 @@ describe("external Action execution authorization", () => {
             return { fixture, requesterFixture, presence, requester, classic, installation, homeId, machineId, installationId, currentPolicyAt, app, mint, signInFor, spawnInput,
                 registerInstallationKey, readMachine, startAgentSession };
         }
+
+        it.each([
+            [WORKFLOW_RUN_START_ACTION_ID_V1],
+            [EXECUTION_RUN_START_ACTION_ID_V1],
+            [EXECUTION_RUN_SEND_ACTION_ID_V1],
+            [EXECUTION_RUN_STOP_ACTION_ID_V1],
+            [EXECUTION_RUN_LIST_ACTION_ID_V1],
+        ] as const)('relays encrypted Restricted work through the Home (%s)', async actionId => {
+            const { readCurrentAccountResourceRecipientsInTx } = await import('@/app/encryption/accountContentKeyAdmission');
+            const { accountSettingsParse } = await import('@happier-dev/protocol/account/settings/accountSettings');
+            const { projectArmedWorkflowLaunchFactsV1 } = await import('@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1');
+            const { isScopedDetachedRunBindingV1 } = await import('@happier-dev/protocol/actions/externalActionApi');
+            const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+            const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+            const { loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+            const { signMachineInstallationBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
+            const { sealManagedControllerActionCodecV1 } = await import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1');
+            const { sealOwnResourceDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+            const { projectExternalActionEncryptionBindingV2 } = await import('@happier-dev/protocol/actions/externalActionEncryption');
+            const material = { type: 'dataKey' as const, machineKey: randomBytes(32) };
+            const daemonTransport = vi.fn<ExternalActionDaemonDispatcher>(async ({ executionAuthorization, envelope }) => {
+                if (!executionAuthorization || envelope.v !== 2) throw new Error('Expected the signed encrypted request');
+                const binding = executionAuthorization.binding;
+                const prepared = prepareExternalActionResponseV2({
+                    binding: projectExternalActionEncryptionBindingV2(binding), request: envelope, material, randomBytes,
+                    executedMachineId: binding.machineId,
+                    execution: { ok: false, errorCode: 'action_not_admitted', error: 'action_not_admitted', effectAttempted: false },
+                });
+                return { kind: 'response', prepared };
+            });
+            const shared = await sharedFullMachine('post-quantum E2EE', 'account', 'view', { daemonTransport });
+            const { app, fixture, requester, installation, homeId, machineId, installationId } = shared;
+            try {
+                await db.machineGrant.update({ where: { principalKind: 'account', machineId_accountId: { machineId, accountId: requester.accountId } },
+                    data: { accessClass: 'restricted' } });
+                await shared.registerInstallationKey();
+                const recoverySecret = new Uint8Array(32).fill(17 + 12);
+                const installationBinding = await signMachineInstallationBindingV1({ recoverySecret, randomBytes,
+                    accountMlDsa65Pk: encodeProtocolBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)), 'base64url'),
+                    payload: { v: 1, homeId, accountId: fixture.account.id, machineId, installationId,
+                        installationEd25519Pk: encodeProtocolBase64(fixture.keyPair.publicKey, 'base64url'),
+                        installationXWingPk: encodeProtocolBase64(installation.publicKey, 'base64url') } });
+                if (!installationBinding) throw new Error('Expected the owner-signed installation binding');
+                await db.machine.update({ where: { id: machineId }, data: { installationBinding } });
+
+                const runId = crypto.randomUUID();
+                const inputs = {
+                    [WORKFLOW_RUN_START_ACTION_ID_V1]: { runId, source: { kind: 'inline', definition: {
+                        version: 1, defaults: {}, inputs: [], blocks: [{ kind: 'code', id: 'check', input: [], code: 'return 1;' }],
+                    } } },
+                    [EXECUTION_RUN_START_ACTION_ID_V1]: {
+                        intent: 'plan', backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                        instructions: 'Plan the change', permissionMode: 'default', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+                    },
+                    [EXECUTION_RUN_SEND_ACTION_ID_V1]: { runId, sessionId: null, message: 'Continue the plan' },
+                    [EXECUTION_RUN_STOP_ACTION_ID_V1]: { runId, sessionId: null },
+                    [EXECUTION_RUN_LIST_ACTION_ID_V1]: {},
+                };
+                const input = getActionSpec(actionId).inputSchema.parse(inputs[actionId]);
+                const binding = { serverIdentityId: homeId, accountId: requester.accountId,
+                    authentication: { kind: 'account' as const, tokenEpoch: requester.tokenEpoch }, actionId,
+                    requestId: crypto.randomUUID(), target: { kind: 'machine' as const, machineId } };
+                const envelope = sealExternalActionRequestV2({ writePolicy: 'invocation', binding, input, material, randomBytes,
+                    projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+                const workflowRequesterConfirmation = actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+                    ? { runId, inputDigest: computeActionInputApprovalDigestV1(actionId, input), stepActionIds: [],
+                        requesterDisclosure: { custodianAccountId: fixture.account.id, effectiveAccessClass: 'restricted' } }
+                    : undefined;
+                const bearer = await shared.signInFor(requester.accountId, 'app');
+                const headers = { authorization: `Bearer ${bearer}` };
+                const request = { v: 1, machineId, envelope };
+                const minted = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                    headers, payload: { ...request, ...(workflowRequesterConfirmation ? { workflowRequesterConfirmation } : {}) } });
+                expect(minted.statusCode, minted.statusCode === 200 ? undefined : minted.body).toBe(200);
+                const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+                expect(authorization.binding).toMatchObject({ accountId: requester.accountId, custodianAccountId: fixture.account.id,
+                    accountEncryptionMode: 'e2ee', restrictedTarget: true, machineId, installationId });
+
+                const installationKeys = { installationPublicKey: fixture.keyPair.publicKey,
+                    installationXWing: { publicKey: installation.publicKey, kem: await loadXWingDraft11() } };
+                expect(() => sealExternalActionRequesterAccountContextV1({ authorization, ...installationKeys, randomBytes,
+                    credentials: { token: bearer }, purpose: { kind: 'external_action' }, transportMaterial: material }))
+                    .toThrow(expect.objectContaining({ errorCode: 'requester_account_material_unavailable', effectAttempted: false }));
+
+                let restrictedWorkflowBirth: Parameters<typeof sealManagedControllerActionCodecV1>[0]['restrictedWorkflowBirth'];
+                const guestWorkKey = randomBytes(32);
+                if (actionId === WORKFLOW_RUN_START_ACTION_ID_V1) {
+                    expect(authorization.binding).toMatchObject({ restrictedWorkflowStart: true });
+                    const recipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [requester.accountId]))).get(requester.accountId)?.recipient;
+                    if (!recipient) throw new Error('Expected the requester’s current public key');
+                    const dataKey = randomBytes(32);
+                    restrictedWorkflowBirth = {
+                        birth: {
+                            runDataKey: encodeBase64(dataKey),
+                            dataEncryptionKey: encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
+                                purpose: 'workflow-run', contentRoot: requester.rotatedRoot, dataKey, randomBytes })),
+                            launchFacts: projectArmedWorkflowLaunchFactsV1(accountSettingsParse({})),
+                        },
+                        accountXWingPublicKey: encodeBase64(recipient.publicKey),
+                        accountXWingPublicKeyFingerprint: recipient.bindingFingerprint,
+                    };
+                } else {
+                    expect(isScopedDetachedRunBindingV1(authorization.binding)).toBe(true);
+                }
+                const executionAuthorization = sealManagedControllerActionCodecV1({
+                    authorization, material, ...installationKeys, randomBytes,
+                    ...(restrictedWorkflowBirth ? { restrictedWorkflowBirth }
+                        : actionId === EXECUTION_RUN_START_ACTION_ID_V1 ? { guestWorkKey } : { guestWorkProofKeys: [guestWorkKey] }),
+                });
+                const executed = await app.inject({ method: 'POST', url: EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 + actionId,
+                    headers, payload: { ...request, executionAuthorization } });
+                expect(executed.statusCode, executed.statusCode === 200 ? undefined : executed.body).toBe(200);
+                expect(daemonTransport).toHaveBeenCalledTimes(1);
+                expect(daemonTransport.mock.calls[0]?.[0]).toMatchObject({ actionId,
+                    admittedMachine: { machineId, installationId }, executionAuthorization });
+                expect(executed.json()).toMatchObject({ v: 2, actionId, requestId: binding.requestId, payload: { t: 'encrypted' } });
+            } finally { await app.close(); }
+        });
 
         it('commits the requester-owned encrypted birth from an admitted Agent start across three Accounts', async () => {
             const { readOrCreateInstallationIdentity } = await import('../../../../../../cli/src/daemon/identity/store');

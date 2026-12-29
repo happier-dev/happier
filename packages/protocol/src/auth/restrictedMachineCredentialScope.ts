@@ -85,9 +85,15 @@ export function isRestrictedWorkflowStartBindingV1(binding: ExternalActionExecut
   return binding.restrictedWorkflowStart === true;
 }
 
-function isDirectScopedRunTargetV1(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
+type ScopedRunBindingFactsV1 = Parameters<typeof isDelegatedPresetStartV1>[0]
+  & Partial<Pick<ExternalActionExecutionAuthorizationBindingV1, 'target' | 'machineId' | 'fullRequesterStart'
+    | 'sessionActionOrigin' | 'sessionActionSource' | 'workflowActionOrigin' | 'enrolledWorkflowRunStep'
+    | 'managedContinuation' | 'handoffAdmission' | 'handoffContinuation' | 'handoffPreflight'>>
+  & Readonly<{ managedAdmission?: unknown; nativeCredentialSpawnChild?: unknown }>;
+
+function isDirectScopedRunTargetV1(binding: ScopedRunBindingFactsV1): boolean {
   return binding.restrictedTarget === true && 'authentication' in binding && !binding.fullRequesterStart
-    && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
+    && binding.target?.kind === 'machine' && binding.target.machineId === binding.machineId
     && (binding.accountEncryptionMode === 'plain' || binding.accountEncryptionMode === 'e2ee')
     && !binding.sessionActionOrigin && !binding.sessionActionSource && !binding.workflowActionOrigin && !binding.enrolledWorkflowRunStep
     && !binding.managedAdmission && !binding.managedContinuation && !binding.sessionPresetAcquisition
@@ -95,8 +101,8 @@ function isDirectScopedRunTargetV1(binding: ExternalActionExecutionAuthorization
 }
 
 /** An exact machine-targeted Run invocation admitted without Account custody. */
-export function isScopedDetachedRunBindingV1(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
-  return isDirectScopedRunTargetV1(binding) && isScopedDetachedRunActionIdV1(binding.actionId);
+export function isScopedDetachedRunBindingV1(binding: ScopedRunBindingFactsV1): boolean {
+  return binding.actionId !== undefined && isDirectScopedRunTargetV1(binding) && isScopedDetachedRunActionIdV1(binding.actionId);
 }
 
 /** A direct Review start whose children inherit the requester's scoped admission. */
@@ -111,6 +117,7 @@ export function readRestrictedRequesterAccountRefusalV1(
     restrictedTarget?: true;
     restrictedSessionSpawnCodec?: true;
     restrictedReviewStartCodec?: true;
+    restrictedWorkflowStart?: true;
     telemetryCollectorCodec?: true;
     managedAcquireDelegation?: true;
     managedAdmission?: Readonly<{ actionId: string; authority?: 'creator_recovery'; input?: unknown }>;
@@ -119,7 +126,7 @@ export function readRestrictedRequesterAccountRefusalV1(
     actionId?: string;
     accountId?: string;
     custodianAccountId?: string;
-  }> & Parameters<typeof isDelegatedPresetStartV1>[0],
+  }> & ScopedRunBindingFactsV1,
   carrier: 'account_credentials' | 'forwarded_context',
 ) {
   // Home derives delegation from the preset. An Account or terminal root sent
@@ -137,7 +144,8 @@ export function readRestrictedRequesterAccountRefusalV1(
       || isManagedEnrollmentRecoveryChildV1(managedAdmission.actionId, 'machines.agentIsolation.preview'));
   // A requester's read of its own operations travels with a one-use transport codec, never the person's sign-in.
   const scopedCodec = binding.restrictedSessionSpawnCodec || binding.restrictedReviewStartCodec || binding.telemetryCollectorCodec || binding.requesterOperationRead
-    || delegatedAcquire || managedCodec || isDelegatedPresetStartV1(binding);
+    || delegatedAcquire || managedCodec || isDelegatedPresetStartV1(binding)
+    || (binding.accountEncryptionMode === 'e2ee' && (binding.restrictedWorkflowStart || isScopedDetachedRunBindingV1(binding)));
   if (scopedCodec ? carrier === 'forwarded_context' : !binding.restrictedTarget) return null;
   return refuseActionOnSessionWithoutRequesterSignInV1();
 }
