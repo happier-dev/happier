@@ -229,6 +229,61 @@ describe('Workflow sibling read recovery', () => {
         });
     });
 
+    it('tests a step no Run reached from the last result of the step it reads, or says what it needs', async () => {
+        const { WorkflowStepIoOverlay } = await import('../editor/stepIo/WorkflowStepIoOverlay');
+        const { createWorkflowEditorReadable } = await import('../editor/workflowEditorDraftStore');
+        const { buildWorkflowEditorDraftFromDefinition } = await import('@/sync/domains/workflows/workflowAuthoring');
+        const { publishOpenedWorkflowRunDetail } = await import('@/sync/engine/workflows/refreshWorkflowRun');
+        const scope = { serverId, accountId: 'recovery-account' };
+        const text = (id: string, reads?: string) => ({ kind: 'step' as const, id, name: id, document: { text: id, references: [], attachments: [] },
+            input: reads === undefined ? [] : [{ kind: 'result' as const, producer: { blockId: reads, scope: { kind: 'current' as const } }, path: [] }],
+            result: { kind: 'text' as const } });
+        const ran = createWorkflowDefinitionFixture({ blocks: [text('Check')] });
+        const draftStore = createWorkflowEditorReadable(buildWorkflowEditorDraftFromDefinition({ draftId: sourceArtifactId, name: 'Files',
+            definition: createWorkflowDefinitionFixture({ blocks: [text('Check'), text('Notify', 'Check')] }) }));
+        const root = createWorkflowInvocationIndexFixture({ id: 'root', runId, sequence: '0' });
+        const check = createWorkflowInvocationIndexFixture({ id: 'check', runId, parentRecordId: root.id, sequence: '1', lifecycle: 'completed' });
+        const invocationPath = { blockId: 'Check', scope: [] };
+        const envelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+            binding: { v: 1, purpose: 'invocation_progress', accountId: scope.accountId, runId, recordId: check.id,
+                sequence: check.sequence, parentRecordId: check.parentRecordId, memberOrdinal: check.memberOrdinal, attempt: check.attempt },
+            progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'step',
+                attempt: check.attempt, logicalInvocationRecordId: check.id, invocationPath, result: 'Two issues' }) }));
+        home.answer(serverId, route, { select: raw => (raw as { invocationId?: string }).invocationId === undefined
+            ? { body: { invocations: [root, check], parentRevision: 2 } }
+            : { body: { invocations: [check], parentRevision: 2, keyCensus: invocationPage(root, 2).keyCensus,
+                progressEnvelopesByInvocationId: { [check.id]: envelope } } } });
+        publishOpenedWorkflowRunDetail(WorkflowRunGetResultV1Schema.parse({
+            run: createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: scope.accountId, machineId: 'machine', origin: { kind: 'direct' }, sourceArtifactId }),
+            definition: ran, authoredDefinition: ran, callerAccess: { canEdit: true }, checkpoint: null,
+            acceptedContext: { startedBy: 'user', source: { kind: 'inline' }, inputs: {}, machineId: 'machine',
+                executionTarget: { kind: 'session' }, origin: { kind: 'direct' }, materializedLeaves: [], frozenChildren: {},
+                workspaceTarget: { project: { machineId: 'machine', directory: '/project', checkoutRootPath: '/project' } } },
+        }), scope);
+        const onTestStep = vi.fn();
+        function Overlay(props: Readonly<{ runs: readonly string[] }>) {
+            const lifetime = useActiveServerAccountScopeLifetime();
+            return <WorkflowStepIoOverlay draftStore={draftStore} blockId="Notify" editable compact initialTab="settings"
+                anchorRef={React.useRef(null)} onChange={() => {}} onInsertPromptValue={() => {}} onClose={() => {}} renderStepTab={null} settings={null}
+                runId={null} runChoices={props.runs.map(id => ({ id, title: id }))} onSelectRun={() => {}} runDefinition={null}
+                runHistory={useWorkflowRunInvocationHistory(null, lifetime)} runLifetime={lifetime} debugCut={null} canSeedRun={false}
+                pinScope={null} onTestStep={onTestStep} testIDPrefix="editor" />;
+        }
+        const never = await renderScreen(<Overlay runs={[]} />);
+        expect(never.findByTestId('editor-step-io-test-step-note')).toBeNull();
+        await never.pressByTestIdAsync('editor-step-io-test-step');
+        expect(onTestStep).not.toHaveBeenCalled();
+        expect(never.findByTestId('editor-step-io-test-step-note')).not.toBeNull();
+        await never.unmount();
+
+        const screen = await renderScreen(<Overlay runs={[runId]} />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('editor-step-io-test-step-note')).not.toBeNull());
+        await screen.pressByTestIdAsync('editor-step-io-test-step');
+        const lastResults = [{ occurrencePath: invocationPath, output: 'Two issues' }];
+        expect(onTestStep).toHaveBeenCalledWith({ fromOccurrencePath: { blockId: 'Notify', scope: [] }, mockOutputs: lastResults, lastResults });
+        await screen.unmount();
+    });
+
     it.each([false, true])('opens, pins and tests the same selected loop item from the inspected Run (debug: %s)', async (debug) => {
         const { WorkflowStepIoOverlay } = await import('../editor/stepIo/WorkflowStepIoOverlay');
         const { createWorkflowEditorReadable } = await import('../editor/workflowEditorDraftStore');

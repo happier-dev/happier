@@ -49,6 +49,7 @@ import { workflowBlockKindLabel, workflowBlockReferenceLabel } from '@/sync/doma
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import type { WorkflowPinnedOutput } from '@/sync/domains/workflows/workflowPinnedOutputs';
 import { t } from '@/text';
+import { joinList } from '@/utils/text/joinList';
 import { DefaultBackButton } from '@/components/navigation/Header';
 import type { WorkflowDebugOccurrence } from '@/sync/domains/workflows/workflowDebugRunSeed';
 
@@ -74,9 +75,11 @@ import {
   rememberWorkflowStepIoPaneWidth,
   useWorkflowStepIoPaneWidths,
 } from './workflowStepIoPaneWidths';
+import { useWorkflowTestStepResults } from './useWorkflowTestStepResults';
 import {
   canTestWorkflowStepOccurrence,
   filterWorkflowTestStepMockOutputs,
+  listWorkflowTestStepRequiredResults,
   resolveWorkflowStepOccurrencePath,
   workflowEditorBlockIdForRunOccurrence,
 } from './workflowStepOccurrence';
@@ -90,6 +93,8 @@ export type WorkflowTestStepSource = Readonly<{
   seed?: Readonly<{ seededFromRunId: string; sourceAttemptId: string }>;
   sourceInputs?: WorkflowRunGetResultV1['acceptedContext']['inputs'];
   sourceProject?: WorkflowProjectTargetV1;
+  /** The earlier steps' last known results this test starts from, for a step no Run has reached yet. */
+  lastResults?: readonly WorkflowPinnedOutput[];
 }>;
 
 /** Device pins are read again for each Test step request. */
@@ -102,6 +107,7 @@ type WorkflowStepIoExpansion = Readonly<{ expanded: boolean; onChange: (expanded
 type WorkflowStepIoNavigation = Readonly<{ onShowResult: () => void }>;
 type WorkflowStepIoSettings = React.ReactNode | ((navigation: WorkflowStepIoNavigation) => React.ReactNode);
 
+const NO_PATHS: readonly WorkflowInvocationPathV1[] = Object.freeze([]);
 const NO_PINS: readonly WorkflowPinnedOutput[] = Object.freeze([]);
 
 function readBlockFacts(
@@ -254,12 +260,31 @@ export function WorkflowStepIoOverlay(
   const invocationId = cut ? cut.sourceAttemptId : found?.fact.id;
   const sourceUnresolved = props.runId !== null && previousSource == null && !cut
     && (selectedDetail === null || (!invocationId && (props.runHistory.pending || props.runHistory.failure !== null)));
-  const testStepBusy = props.testStepPending === true || (sourceUnresolved && props.runHistory.failure === null);
   const livePins = useWorkflowPinnedOutputs(
     props.pinScope?.scope ?? null,
     props.pinScope?.workflowId ?? null,
   );
   const pins = props.pinScope === null ? NO_PINS : livePins;
+  // A partial Test is a result to inspect. The original admitted cut remains the replay source.
+  const retainedSource = previousSource && sameStrictJsonValue(previousSource.fromOccurrencePath, occurrence)
+    ? previousSource : undefined;
+  const selectedSeed = !previousSource && invocationId && props.runId && props.canSeedRun
+    ? { seededFromRunId: props.runId, sourceAttemptId: invocationId } : undefined;
+  const seed = retainedSource?.seed ?? selectedSeed;
+  // Without a Run that reached this step, its earlier results come from the last Run that has them.
+  const requiredResults = useWorkflowEditorSelector(draftStore, (draft) => canTestStep && seed === undefined
+    ? JSON.stringify(listWorkflowTestStepRequiredResults(draft, occurrence)) : null);
+  const neededResults = React.useMemo((): readonly WorkflowInvocationPathV1[] => requiredResults === null ? NO_PATHS
+    : (JSON.parse(requiredResults) as WorkflowInvocationPathV1[]).filter(path =>
+      !pins.some(pin => sameStrictJsonValue(pin.occurrencePath, path))), [pins, requiredResults]);
+  const recentRunIds = React.useMemo(() => [...new Set([...(props.runId === null ? [] : [props.runId]),
+    ...props.runChoices.map(run => run.id)])], [props.runChoices, props.runId]);
+  const lastResults = useWorkflowTestStepResults({ enabled: neededResults.length > 0 && !sourceUnresolved,
+    needed: neededResults, runIds: recentRunIds, retained: previousSource?.lastResults, lifetime: props.runLifetime });
+  const testStepBusy = props.testStepPending === true || lastResults.searching || (sourceUnresolved && props.runHistory.failure === null);
+  const missingResults = neededResults.filter(path =>
+    !lastResults.results.some(result => sameStrictJsonValue(result.occurrencePath, path)));
+  const [missingResultsAsked, setMissingResultsAsked] = React.useState(false);
   const [kind, name, label, runs, agentId] =
     facts === null ? [null, '', '', '', null] : (JSON.parse(facts) as [string, string, string, string, string | null]);
   const renderStepTab = props.renderStepTab;
@@ -366,6 +391,13 @@ export function WorkflowStepIoOverlay(
   const stepNumber = position === null ? null : (JSON.parse(position) as [number])[0];
   const [stepPosition, stepTotal, previousId, nextId] = position === null || props.onOpenBlock === undefined
     ? [null, null, null, null] : (JSON.parse(position) as [number, number, string | null, string | null]);
+  const stepNames = (paths: readonly WorkflowInvocationPathV1[]) => joinList(paths.map(path => {
+    const producer = findWorkflowBlock(draftStore.get(), path.blockId);
+    return producer === null ? path.blockId : workflowBlockReferenceLabel(producer);
+  }));
+  const testStepNote = missingResults.length > 0
+    ? missingResultsAsked && !lastResults.searching ? t('workflows.run.stepIo.testNeedsResult', { steps: stepNames(missingResults) }) : null
+    : neededResults.length > 0 ? t('workflows.run.stepIo.testUsesLastResult', { steps: stepNames(neededResults) }) : null;
   const header = (
     <>
       {kind === 'step' ? (
@@ -409,6 +441,9 @@ export function WorkflowStepIoOverlay(
           <Text testID={`${id}-kind`} style={styles.kindLine} numberOfLines={1}>{kindLine}</Text>
         )}
         {sourceEdited ? <Text style={styles.kindLine}>{t('workflows.run.stepIo.editedSinceRun')}</Text> : null}
+        {testStepNote === null ? null : (
+          <Text testID={`${id}-test-step-note`} style={styles.kindLine} accessibilityLiveRegion="polite" role="status">{testStepNote}</Text>
+        )}
       </View>
     </>
   );
@@ -445,14 +480,11 @@ export function WorkflowStepIoOverlay(
           busy={testStepBusy}
           disabled={testStepBusy || sourceUnresolved}
           onPress={() => {
-            // A partial Test is a result to inspect. The original admitted cut remains the replay source.
-            const retainedSource = previousSource && sameStrictJsonValue(previousSource.fromOccurrencePath, occurrence)
-              ? previousSource : undefined;
-            const selectedRunId = props.runId;
-            const selectedSeed = !previousSource && invocationId && selectedRunId && props.canSeedRun
-              ? { seededFromRunId: selectedRunId, sourceAttemptId: invocationId } : undefined;
+            if (missingResults.length > 0) {
+              setMissingResultsAsked(true);
+              return;
+            }
             const acceptedContext = selectedSeed ? selectedDetail?.acceptedContext : undefined;
-            const seed = retainedSource?.seed ?? selectedSeed;
             const sourceInputs = retainedSource
               ? selectedDetail?.acceptedContext.inputs ?? retainedSource.sourceInputs
               : acceptedContext?.inputs;
@@ -464,8 +496,9 @@ export function WorkflowStepIoOverlay(
               mockOutputs: filterWorkflowTestStepMockOutputs({
                 draft: draftStore.get(),
                 fromOccurrencePath: occurrence,
-                pins,
+                pins: [...pins, ...lastResults.results],
               }),
+              ...(neededResults.length === 0 ? {} : { lastResults: lastResults.results }),
               ...(seed === undefined ? {} : { seed }),
               ...(sourceInputs === undefined ? {} : { sourceInputs }),
               ...(sourceProject === undefined ? {} : { sourceProject }),

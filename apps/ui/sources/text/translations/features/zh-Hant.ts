@@ -26065,6 +26065,8 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
             restore: "還原",
             renameStep: "重新命名步驟",
             editedSinceRun: "執行後已編輯",
+            testUsesLastResult: ({ steps }: { steps: string }) => `使用${steps}的上次結果`,
+            testNeedsResult: ({ steps }: { steps: string }) => `此測試需要${steps}的結果。請先執行一次工作流程，或輸入一個值。`,
             testStep: "測試步驟",
             previousStep: "上一步",
             nextStep: "下一步",

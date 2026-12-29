@@ -26153,6 +26153,8 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
             restore: "Restaurar",
             renameStep: "Renomear etapa",
             editedSinceRun: "Editado desde a execução",
+            testUsesLastResult: ({ steps }: { steps: string }) => `Usa o último resultado de ${steps}`,
+            testNeedsResult: ({ steps }: { steps: string }) => `Este teste precisa do resultado de ${steps}. Execute o fluxo uma vez ou digite um valor.`,
             testStep: "Testar etapa",
             previousStep: "Etapa anterior",
             nextStep: "Próxima etapa",

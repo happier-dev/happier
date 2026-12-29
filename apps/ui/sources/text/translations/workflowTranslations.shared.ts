@@ -1033,6 +1033,8 @@ export const en = {
             restore: "Restore",
             renameStep: "Rename step",
             editedSinceRun: "Edited since the run",
+            testUsesLastResult: ({ steps }: { steps: string }) => `Uses the last result of ${steps}`,
+            testNeedsResult: ({ steps }: { steps: string }) => `This test needs the result of ${steps}. Run the workflow once or type a value.`,
             testStep: "Test step",
             previousStep: "Previous step",
             nextStep: "Next step",

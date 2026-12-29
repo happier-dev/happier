@@ -2366,6 +2366,38 @@ describe('editor workflow composer', () => {
         expect(router.push).toHaveBeenLastCalledWith(`/workflows/runs/${startRequests()[0]!.runId}?invocationId=review&serverId=${encodeURIComponent(getStorage().getState().profileScope!.serverId)}`);
     });
 
+    it('tests a step no Run has reached with the last result of the step it reads, past an unfinished later step', async () => {
+        const definitionId = '8fab3a81-5e64-4000-8000-000000000017';
+        const check = { kind: 'code' as const, id: 'check', name: 'Check', input: [], code: 'return "Two issues";' };
+        const definition = createWorkflowDefinitionFixture({ inputs: [], blocks: [check,
+            { kind: 'action', id: 'notify', actionId: 'notifications.notify_me', input: {
+                message: { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: [] } } }] });
+        await seedSavedDefinition(definitionId, definition);
+        runStart.mockImplementation(async (request) => {
+            return { admission: 'created', run: createWorkflowRunSummaryFixture({ id: request.runId, sourceArtifactId: definitionId }) };
+        });
+        const screen = await renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} /></AppPaneProvider>, {
+            createNodeMock: () => ({ measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40) }),
+        });
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const body = screen.root.findByType(WorkflowEditorBody);
+        await act(async () => {
+            body.props.onChangeProjectTarget?.({ machineId: 'machine-1', directory: '/repo' });
+            body.props.onChange({ ...body.props.draftStore.get(), blocks: [...body.props.draftStore.get().blocks,
+                { kind: 'step', id: 'later', document: { text: '', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] });
+        });
+        const fromOccurrencePath = { blockId: 'notify', scope: [] };
+        const lastResults = [{ occurrencePath: { blockId: 'check', scope: [] }, output: 'Two issues' }];
+        await act(async () => { body.props.onTestStep?.({ fromOccurrencePath, mockOutputs: lastResults, lastResults }); });
+        await waitForHomeGovernance(() => expect(startRequests()).toHaveLength(1));
+        const source = startRequests()[0]?.source;
+        expect(source).toMatchObject({ kind: 'inline', testStep: { fromOccurrencePath, mockOutputs: lastResults } });
+        expect(source?.kind === 'inline' && source.definition.blocks.map(block => block.id)).toEqual(['check', 'notify']);
+        await vi.waitFor(() => expect(body.props.testStepSource).toMatchObject({ fromOccurrencePath, lastResults }));
+        // The unfinished step still belongs to the workflow being edited.
+        expect(body.props.draftStore.get().blocks).toHaveLength(3);
+    });
+
     it('starts Test step from the selected occurrence with only earlier pins as mock outputs', async () => {
         const definitionId = '8fab3a81-5e64-4000-8000-000000000003';
         const definition = createWorkflowDefinitionFixture({ inputs: [], blocks: [

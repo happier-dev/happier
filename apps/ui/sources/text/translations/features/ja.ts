@@ -26104,6 +26104,8 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
             restore: "元に戻す",
             renameStep: "ステップ名を変更",
             editedSinceRun: "実行後に編集済み",
+            testUsesLastResult: ({ steps }: { steps: string }) => `${steps}の前回の結果を使用`,
+            testNeedsResult: ({ steps }: { steps: string }) => `このテストには${steps}の結果が必要です。ワークフローを一度実行するか、値を入力してください。`,
             testStep: "ステップをテスト",
             previousStep: "前のステップ",
             nextStep: "次のステップ",

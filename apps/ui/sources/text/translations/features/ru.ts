@@ -26207,6 +26207,8 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
             restore: "Восстановить",
             renameStep: "Переименовать шаг",
             editedSinceRun: "Изменено после запуска",
+            testUsesLastResult: ({ steps }: { steps: string }) => `Использует последний результат: ${steps}`,
+            testNeedsResult: ({ steps }: { steps: string }) => `Для этой проверки нужен результат: ${steps}. Запустите процесс один раз или введите значение.`,
             testStep: "Проверить шаг",
             previousStep: "Предыдущий шаг",
             nextStep: "Следующий шаг",

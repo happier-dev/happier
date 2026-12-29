@@ -323,19 +323,32 @@ export function useWorkflowRunStepOutput(input: Readonly<{
 }
 
 const EMPTY_PRODUCER_PROGRESS: ReadonlyMap<string, WorkflowProgressEnvelopeV1> = new Map();
+const EMPTY_COMPLETED: ReadonlySet<string> = new Set();
 
-/**
- * Read the exact upstream invocation bodies for Input Values through the reader shared with Output.
- * Schema mode and the bodyless canvas never open these bodies.
- */
-export function useWorkflowInputProducerProgress(input: Readonly<{
+type WorkflowInputProducerRead = Readonly<{
     enabled: boolean;
     runId: string | null;
     definition: WorkflowDefinitionV1 | null;
     history?: WorkflowRunInvocationHistoryRead | undefined;
     lifetime?: ServerAccountScopeLifetime | null | undefined;
     visitProducerPaths: (read: (path: WorkflowInvocationPathV1) => WorkflowProgressEnvelopeV1 | undefined) => void;
-}>): ReadonlyMap<string, WorkflowProgressEnvelopeV1> {
+}>;
+
+/**
+ * Read the exact upstream invocation bodies for Input Values through the reader shared with Output.
+ * Schema mode and the bodyless canvas never open these bodies.
+ */
+export function useWorkflowInputProducerProgress(input: WorkflowInputProducerRead): ReadonlyMap<string, WorkflowProgressEnvelopeV1> {
+    return useWorkflowInputProducerReads(input).progress;
+}
+
+/** The same read with whether the Run's steps or a body are still being opened, for a consumer that acts on an absent result. */
+export function useWorkflowInputProducerReads(input: WorkflowInputProducerRead): Readonly<{
+    progress: ReadonlyMap<string, WorkflowProgressEnvelopeV1>;
+    /** The producers whose invocation completed, so its result is settled. */
+    completed: ReadonlySet<string>;
+    opening: boolean;
+}> {
     const activeLifetime = useActiveServerAccountScopeLifetime();
     const lifetime = input.lifetime === undefined ? activeLifetime : input.lifetime;
     const visible = useDestinationVisibility();
@@ -353,9 +366,10 @@ export function useWorkflowInputProducerProgress(input: Readonly<{
     );
     const matched = React.useMemo(() => {
         if (!enabled || definition === null || invocations === undefined) {
-            return { progress: EMPTY_PRODUCER_PROGRESS, toOpen: [] as readonly Readonly<{ id: string; contentRevision: string }>[] };
+            return { progress: EMPTY_PRODUCER_PROGRESS, completed: EMPTY_COMPLETED, toOpen: [] as readonly Readonly<{ id: string; contentRevision: string }>[] };
         }
         const progress = new Map<string, WorkflowProgressEnvelopeV1>();
+        const completed = new Set<string>();
         const toOpen: Array<Readonly<{ id: string; contentRevision: string }>> = [];
         const seenOpen = new Set<string>();
         // A producer can supply the index of another read. Walk the visible references again
@@ -368,6 +382,7 @@ export function useWorkflowInputProducerProgress(input: Readonly<{
             const fact = blockProjection?.byPathKey.get(key)?.fact;
             if (fact?.opened && fact.opened.index.contentRevision === fact.contentRevision) {
                 progress.set(key, fact.opened.progress);
+                if (fact.lifecycle === 'completed') completed.add(key);
                 return fact.opened.progress;
             }
             const requested = fact ?? selectWorkflowTestStepRead(invocations, definition, path.blockId, path.scope);
@@ -377,7 +392,7 @@ export function useWorkflowInputProducerProgress(input: Readonly<{
             }
             return undefined;
         });
-        return { progress, toOpen };
+        return { progress, completed, toOpen };
     }, [definition, enabled, invocations, visitProducerPaths]);
 
     const openSignature = matched.toOpen.map((item) => `${item.id}:${item.contentRevision}`).join('|');
@@ -394,7 +409,7 @@ export function useWorkflowInputProducerProgress(input: Readonly<{
         return () => { controller.abort(); retirement.dispose(); };
     }, [enabled, lifetime, onReadFailure, openSignature, readAttempt, runId, visible]);
 
-    return matched.progress;
+    return { progress: matched.progress, completed: matched.completed, opening: invocations === undefined || matched.toOpen.length > 0 };
 }
 
 /** In-place results consume the same paged Action, fact store and Home wake as Run detail. */

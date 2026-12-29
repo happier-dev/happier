@@ -176,7 +176,7 @@ import { isSideChatOpenPresented } from '@/components/sessions/sideChat/sideChat
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
 import { useWorkflowAgentRevision } from '../authoring/useWorkflowAgentRevision';
 import type { WorkflowTestStepRequest, WorkflowTestStepSource } from '../editor/stepIo/WorkflowStepIoOverlay';
-import { workflowEditorBlockIdForRunOccurrence } from '../editor/stepIo/workflowStepOccurrence';
+import { draftForWorkflowTestStep, workflowEditorBlockIdForRunOccurrence } from '../editor/stepIo/workflowStepOccurrence';
 import { buildWorkflowAgentAuthoringSeed } from '@/sync/domains/workflows/workflowAgentAuthoringSeed';
 import { glassSurfaceBackgroundColor } from '@/components/ui/glass/glassSurfacePaint';
 import { useMachineListForServer } from '@/sync/domains/state/storage';
@@ -1298,7 +1298,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const runProjectTarget = testStepProject ?? runPool ?? ownRunTarget;
         if (retained === null && (runProjectTarget === null || runProjectTarget.directory.trim().length === 0)) return;
         if (retained === null && !testStepProject && runPool === null && ownRunTarget !== startTarget) setProjectTarget(ownRunTarget);
-        const validation = validateWorkflowEditorDraft(draft);
+        const validation = validateWorkflowEditorDraft(testStep === null ? draft : draftForWorkflowTestStep(draft, testStep));
         // Authoring edits and runtime availability describe the next start. Recovery
         // belongs to the controller's already-reviewed snapshot, including Plan comparison.
         const normalizedDefinition = retained?.input.source.kind === 'inline'
@@ -1431,6 +1431,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                     fromOccurrencePath: admittedTestStep.fromOccurrencePath,
                     ...(admittedTestStep.seed === undefined ? {} : { seed: admittedTestStep.seed }),
                     ...(sourceInputs === undefined ? {} : { sourceInputs }),
+                    ...(testStep?.lastResults === undefined ? {} : { lastResults: testStep.lastResults }),
                     ...(testStepProject === undefined ? {} : { sourceProject: testStepProject }),
                 },
             });
@@ -1592,15 +1593,19 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             t('workflows.editor.history.where'));
         setProjectTarget(next);
     });
+    const testStepPath = testStep?.fromOccurrencePath;
+    const testStepSeed = testStep?.seed;
     const reviewedDraft = React.useMemo(() => {
         if (runReviewDraft === null || retainedDefinition !== null) return null;
-        const validation = validateWorkflowEditorDraft(runReviewDraft);
+        const startedDraft = testStepPath === undefined ? runReviewDraft
+            : draftForWorkflowTestStep(runReviewDraft, { fromOccurrencePath: testStepPath, seed: testStepSeed });
+        const validation = validateWorkflowEditorDraft(startedDraft);
         const issue = firstBlockingWorkflowIssue(validation);
         return {
             definition: validation.normalizedDefinition,
-            draftIssue: issue === null ? null : { issue, draft: runReviewDraft },
+            draftIssue: issue === null ? null : { issue, draft: startedDraft },
         };
-    }, [retainedDefinition, runReviewDraft]);
+    }, [retainedDefinition, runReviewDraft, testStepPath, testStepSeed]);
     const inputModalProps = React.useMemo<WorkflowRunComposerModalProps | null>(() => runReviewDraft === null ? null : ({
         definition: retainedDefinition ?? reviewedDraft?.definition,
         draftIssue: reviewedDraft?.draftIssue,

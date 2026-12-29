@@ -26185,6 +26185,8 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
             restore: "Restaura",
             renameStep: "Canvia el nom del pas",
             editedSinceRun: "Editat des de l’execució",
+            testUsesLastResult: ({ steps }: { steps: string }) => `Fa servir l’últim resultat de ${steps}`,
+            testNeedsResult: ({ steps }: { steps: string }) => `Aquesta prova necessita el resultat de ${steps}. Executa el flux una vegada o escriu un valor.`,
             testStep: "Prova el pas",
             previousStep: "Pas anterior",
             nextStep: "Pas següent",

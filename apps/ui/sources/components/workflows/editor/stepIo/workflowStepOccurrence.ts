@@ -1,5 +1,7 @@
 import {
   getWorkflowDraftBlockIndex,
+  removeWorkflowBlock,
+  rewriteWorkflowBlockReferences,
   type WorkflowBlockListRef,
 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import {
@@ -9,8 +11,9 @@ import {
 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { WorkflowAuthoredProducerRef } from '@happier-dev/protocol/workflows/workflowReferenceV1';
-import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowAuthoredProducerRef, WorkflowAuthoredResultReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { walkWorkflowBlocks, type WorkflowBlock, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { firstBlockingWorkflowIssue, resolveWorkflowIssueBlockId, validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import type { WorkflowPinnedOutput } from '@/sync/domains/workflows/workflowPinnedOutputs';
 
@@ -170,4 +173,106 @@ export function filterWorkflowTestStepMockOutputs(params: Readonly<{
     filtered.push(pin);
   }
   return filtered;
+}
+
+/** The blocks around this one, inside out. */
+function enclosingBlockIds(draft: WorkflowEditorDraft, blockId: string): readonly string[] {
+  const { parentBlockIdByBlockId } = getWorkflowDraftBlockIndex(draft);
+  const ids: string[] = [];
+  for (let id = parentBlockIdByBlockId.get(blockId); id !== undefined; id = parentBlockIdByBlockId.get(id)) ids.push(id);
+  return ids;
+}
+
+/** Calls back with what a Test step of this block reads: its own fields, and those of the containers it starts in. */
+function visitTestStepReads(draft: WorkflowEditorDraft, blockId: string, visit: Readonly<{
+  result: (reference: WorkflowAuthoredResultReference) => void;
+  producer: (producer: WorkflowAuthoredProducerRef) => void;
+}>): void {
+  const { blocksById } = getWorkflowDraftBlockIndex(draft);
+  const read = (block: WorkflowBlock): void => {
+    rewriteWorkflowBlockReferences(block, {
+      reference: (reference) => {
+        if (reference.kind === 'result') visit.result(reference);
+        if ('producer' in reference) visit.producer(reference.producer);
+        return reference;
+      },
+      producer: (producer) => { visit.producer(producer); return producer; },
+      inputName: (name) => name,
+      child: (child) => child,
+    });
+  };
+  const target = blocksById.get(blockId);
+  if (target === undefined) return;
+  // The tested step starts whatever its own condition says, so that condition reads nothing.
+  read('onlyWhen' in target ? { ...target, onlyWhen: undefined } : target);
+  for (const id of enclosingBlockIds(draft, blockId)) {
+    const container = blocksById.get(id);
+    if (container !== undefined && container.kind !== 'step') read(container);
+  }
+}
+
+/** The earlier results a Test step of this occurrence cannot start without, in the order it reads them. */
+export function listWorkflowTestStepRequiredResults(
+  draft: WorkflowEditorDraft,
+  fromOccurrencePath: WorkflowInvocationPathV1,
+): readonly WorkflowInvocationPathV1[] {
+  const paths = new Map<string, WorkflowInvocationPathV1>();
+  visitTestStepReads(draft, fromOccurrencePath.blockId, {
+    result: (reference) => {
+      if (reference.optional === true) return;
+      const path = resolveWorkflowProducerOccurrencePath(draft, reference.producer, fromOccurrencePath);
+      if (path !== null) paths.set(JSON.stringify(path), path);
+    },
+    producer: () => {},
+  });
+  if (paths.size === 0) return [];
+  const locate = createWorkflowAuthoredOccurrenceLocatorV1(draftAsStructuralDefinition(draft), {});
+  const target = locate(fromOccurrencePath);
+  if (target === undefined) return [];
+  return [...paths.values()].filter((path) => {
+    const producer = locate(path);
+    return producer !== undefined && compareWorkflowAuthoredOccurrenceOrderV1(producer.order, target.order) === 'before';
+  });
+}
+
+/**
+ * The draft a Test step starts: the authored one without the unfinished steps this test never reaches. What it runs, the
+ * containers around it and the steps it reads stay, so their problems still stop it. A test that reuses a Run keeps every
+ * earlier step in its place, as that Run is matched by position.
+ */
+export function draftForWorkflowTestStep(
+  draft: WorkflowEditorDraft,
+  test: Readonly<{ fromOccurrencePath: WorkflowInvocationPathV1; seed?: unknown }>,
+): WorkflowEditorDraft {
+  const { blockId } = test.fromOccurrencePath;
+  const { blocksById } = getWorkflowDraftBlockIndex(draft);
+  const target = blocksById.get(blockId);
+  if (target === undefined) return draft;
+  const kept = new Set([...walkWorkflowBlocks([target]).map((block) => block.id), ...enclosingBlockIds(draft, blockId)]);
+  visitTestStepReads(draft, blockId, { result: () => {}, producer: (producer) => {
+    kept.add(producer.blockId);
+    for (const id of enclosingBlockIds(draft, producer.blockId)) kept.add(id);
+  } });
+  const locate = createWorkflowAuthoredOccurrenceLocatorV1(draftAsStructuralDefinition(draft), {});
+  const targetOrder = locate(test.fromOccurrencePath)?.order;
+  const reachedBefore = (id: string): boolean => {
+    const order = locate(resolveWorkflowStepOccurrencePath(draft, id))?.order;
+    return order === undefined || targetOrder === undefined
+      || compareWorkflowAuthoredOccurrenceOrderV1(order, targetOrder) !== 'after';
+  };
+  let next = draft;
+  for (;;) {
+    const issue = firstBlockingWorkflowIssue(validateWorkflowEditorDraft(next));
+    if (issue === null) return next;
+    if (issue.path.startsWith('/finalOutput') && next.finalOutput !== undefined) {
+      const { finalOutput: _unreached, ...rest } = next;
+      next = rest;
+      continue;
+    }
+    const ownerId = resolveWorkflowIssueBlockId(next, issue);
+    if (ownerId === null || kept.has(ownerId) || (test.seed !== undefined && reachedBefore(ownerId))) return next;
+    const removal = removeWorkflowBlock(next, ownerId);
+    if (removal.removed === null) return next;
+    next = removal.draft;
+  }
 }

@@ -26044,6 +26044,8 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
             restore: "还原",
             renameStep: "重命名步骤",
             editedSinceRun: "运行后已编辑",
+            testUsesLastResult: ({ steps }: { steps: string }) => `使用${steps}的上次结果`,
+            testNeedsResult: ({ steps }: { steps: string }) => `此测试需要${steps}的结果。请先运行一次工作流，或输入一个值。`,
             testStep: "测试步骤",
             previousStep: "上一步",
             nextStep: "下一步",
