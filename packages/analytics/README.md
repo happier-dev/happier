@@ -6,7 +6,7 @@ Works across **Web (HTML, Next.js, Vite)**, **React Native / Expo (iOS & Android
 - **Zero dependencies.**
 - **Non-blocking delivery:** `capture()` enqueues in memory. Serialization and network delivery run asynchronously in batches.
 - **Zero idle timers:** no background intervals when the queue is empty.
-- **Failure-safe:** bounded 3 s request timeout (`AbortSignal.timeout` with fallback), bounded queue, silent error containment so analytics can never stall or crash your app.
+- **Failure-safe:** bounded 3 s request timeout (`AbortSignal.timeout` with fallback), bounded queue, silent error containment so analytics can never stall or crash your app. While the page stays open, a batch that got no answer or a server error is sent again with the next one, under the same event IDs.
 - **Multi-surface ready:** pass `serviceName` (`'website'`, `'docs'`, `'app-ios'`, `'app-desktop'`, `'cli'`, `'server'`) so all surfaces flow into one unified Happier Environment.
 
 ## Quick start

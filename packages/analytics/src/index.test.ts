@@ -3,13 +3,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { createAnalyticsClient, HAPPIER_ANALYTICS_MAX_BUFFERED_EVENTS } from './index.js';
 
 describe('@happier-dev/analytics', () => {
-  it('tags serviceName/serviceVersion/metadata, batches asynchronously, and never blocks or throws on failures', async () => {
+  it('tags serviceName/serviceVersion/metadata and batches asynchronously', async () => {
     const sent: Array<{ url: string; events: unknown[] }> = [];
     const fetchMock = vi.fn<typeof globalThis.fetch>(async (input, init) => {
       const body = JSON.parse(String(init?.body ?? '{}')) as { events: unknown[] };
       sent.push({ url: String(input), events: body.events });
-      if (sent.length === 1) return new Response('unavailable', { status: 500 });
-      if (sent.length === 2) throw new TypeError('offline');
       return new Response('{"accepted":50}', { status: 200 });
     });
     const client = createAnalyticsClient({
@@ -38,6 +36,77 @@ describe('@happier-dev/analytics', () => {
       properties: { index: 0, platform: 'ios', os: 'iOS' },
     });
     client.dispose();
+  });
+
+  it.each(['503', 'network error'])('replays the same pageviews after collector failure (%s)', async failure => {
+    type Captured = { id: string; path: string; at: number };
+    const accepted: Captured[] = [];
+    const failed: Captured[] = [];
+    let collectorAvailable = false;
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => {
+      const { events } = JSON.parse(String(init?.body)) as { events: Captured[] };
+      if (!collectorAvailable) {
+        failed.push(...events);
+        if (failure === 'network error') throw new TypeError('offline');
+        return new Response('unavailable', { status: 503 });
+      }
+      accepted.push(...events);
+      return new Response(JSON.stringify({ accepted: events.length }), { status: 200 });
+    });
+    const client = createAnalyticsClient({
+      url: 'https://analytics.example.test/v1/analytics/events',
+      key: 'pub_test', fetch, flushOnPageHide: false,
+    });
+    try {
+      client.pageview('/outage-recover-one');
+      await client.flush();
+      client.pageview('/outage-recover-two');
+      await client.flush();
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(failed.map(event => event.path)).toContain('/outage-recover-two');
+
+      collectorAvailable = true;
+      client.pageview('/recovered-spa');
+      await client.flush();
+      await client.flush();
+
+      expect(accepted.map(event => event.path)).toEqual([
+        '/outage-recover-one', '/outage-recover-two', '/recovered-spa',
+      ]);
+      for (const replayed of accepted.slice(0, 2)) {
+        expect(replayed).toEqual(failed.find(event => event.path === replayed.path));
+      }
+    } finally {
+      client.dispose();
+    }
+  });
+
+  it.each(['reset', 'optOut'] as const)('does not replay an in-flight batch discarded by %s', async discard => {
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>(resolve => { finish = resolve; });
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(null, { status: 204 }))
+      .mockImplementationOnce(() => pending);
+    const client = createAnalyticsClient({
+      url: 'https://analytics.example.test/v1/analytics/events',
+      key: 'pub_test', fetch, flushOnPageHide: false,
+    });
+    try {
+      client.pageview('/discarded');
+      const sending = client.flush();
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+      client[discard]();
+      client.optIn();
+      finish(new Response(null, { status: 503 }));
+      await sending;
+
+      client.pageview('/retained');
+      await client.flush();
+      const lastRequest = fetch.mock.calls.at(-1)?.[1];
+      const { events } = JSON.parse(String(lastRequest?.body)) as { events: Array<{ path: string }> };
+      expect(events.map(event => event.path)).toEqual(['/retained']);
+    } finally {
+      client.dispose();
+    }
   });
 
   it('drops queued events on optOut and supports pageview, screen, identify, and group', async () => {

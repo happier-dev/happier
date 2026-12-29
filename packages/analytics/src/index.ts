@@ -200,6 +200,7 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
   const queue: (AnalyticsEventPayload & { id: string; at: number })[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
   let inFlight: Promise<void> | undefined;
+  let sending: typeof queue | undefined;
   let consent: 'allowed' | 'optedOut' | 'disposed' = 'allowed';
   let distinctId: string | undefined;
   let hasPageview = false;
@@ -220,7 +221,7 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
     timer = undefined;
   }
 
-  async function send(events: AnalyticsEventPayload[]): Promise<void> {
+  async function send(events: AnalyticsEventPayload[]): Promise<boolean> {
     let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
     try {
       let signal: AbortSignal;
@@ -232,7 +233,7 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
         signal = controller.signal;
       }
       const body = JSON.stringify({ events });
-      await transport(postUrl, {
+      const response = await transport(postUrl, {
         method: 'POST',
         headers: { authorization: `Bearer ${options.key}`, 'content-type': 'application/json' },
         body,
@@ -241,8 +242,9 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
         credentials: 'omit',
         signal,
       });
+      return response.status < 500;
     } catch {
-      // Analytics must never interrupt or throw into the host application.
+      return false;
     } finally {
       if (fallbackTimer !== undefined) clearTimeout(fallbackTimer);
     }
@@ -267,9 +269,18 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
     if (!queue.length) return Promise.resolve();
     inFlight = Promise.resolve().then(async () => {
       try {
-        while (queue.length && !trackingDisabled()) await send(takeBatch(MAX_REQUEST_BYTES));
+        while (queue.length && !trackingDisabled()) {
+          const batch = takeBatch(MAX_REQUEST_BYTES);
+          sending = batch;
+          if (!await send(batch)) {
+            // Retry on the next capture or explicit flush, retaining the original event IDs.
+            if (sending === batch && !trackingDisabled()) queue.unshift(...batch);
+            break;
+          }
+        }
         if (trackingDisabled()) queue.length = 0;
       } finally {
+        sending = undefined;
         inFlight = undefined;
       }
     });
@@ -310,7 +321,11 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
     properties?: AnalyticsProperties,
     extra?: Pick<AnalyticsEventPayload, 'path' | 'referrer' | 'utm_source' | 'utm_medium' | 'utm_campaign' | 'properties'>,
   ): boolean {
-    if (trackingDisabled() || !name || queue.length >= maxBuffered) return false;
+    if (trackingDisabled() || !name) return false;
+    if (queue.length + (sending?.length ?? 0) >= maxBuffered) {
+      if (!inFlight) void flush();
+      return false;
+    }
     const { properties: campaignDetails, ...fields } = extra ?? {};
     const scalars = extractScalars({ ...properties, ...options.metadata });
     const eventProperties = campaignDetails ? { ...campaignDetails, ...scalars } : scalars;
@@ -368,6 +383,7 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
     if (consent === 'disposed') return;
     consent = 'optedOut';
     stopVitals();
+    sending = undefined;
     queue.length = 0;
     clearTimer();
   }
@@ -399,6 +415,7 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
     reset() {
       distinctId = undefined;
       stopVitals();
+      sending = undefined;
       queue.length = 0;
       clearTimer();
     },
