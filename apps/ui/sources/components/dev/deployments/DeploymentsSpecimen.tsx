@@ -709,8 +709,9 @@ function transportFor(
       return { ...read, value: { ...read.value, items: read.value.items.flatMap((item) => {
         const service = connections.domains[item.domain.id.slice('domain-'.length)];
         if (service === undefined) return [];
-        const { service: _named, ...target } = item.content.target;
-        return [{ ...item, content: { ...item.content, target: service ? { ...target, service } : target } }];
+        const { target } = item.content;
+        return [{ ...item, content: { ...item.content, target: !service ? { kind: 'provider' as const }
+          : target.kind === undefined || target.kind === 'native' ? { ...target, service } : target } }];
       }) } };
     },
     observeEnvironmentHealth: (scope, detail, publish, options) =>
