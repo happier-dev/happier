@@ -44,7 +44,7 @@ import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/
 import type { MentionRefV1, PortableComposerAttachmentV1, ExecutionRunResultContractV1, SessionInputAdmissionResultV1, SessionInputSourceAuthorityV1, SessionInputWorkflowV2 } from '@happier-dev/protocol';
 
 export type WorkflowSessionInputObservation = (
-  | Readonly<{ kind: 'pending' }>
+  | Readonly<{ kind: 'pending'; usage?: undefined }>
   | Readonly<{ kind: 'completed'; result: string; usage?: SessionInputUsageV1 }>
   | Readonly<{ kind: 'failed'; code: string; message: string; runtimeIssueV1?: SessionRuntimeIssueV1; usage?: SessionInputUsageV1 }>
   | Readonly<{ kind: 'cancelled'; usage?: SessionInputUsageV1 }>

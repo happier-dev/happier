@@ -1007,7 +1007,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
       const settleCurrent = async (localId: string, result: WorkflowSessionInputObservation,
         carryObservation = false): Promise<WorkflowInvocationRecoveryObservation> => {
         let homeOrigin = false;
-        const completion = input.observationOnly ? {} : {
+        const completion: Pick<Extract<WorkflowInvocationRecoveryObservation, { kind: 'unresolved' }>, 'waitForCompletion'> = input.observationOnly ? {} : {
           // A Stop acknowledgement is followed by exact terminal evidence.
           waitForCompletion: async onWaiting => {
             const settled = await readExact(localId, homeOrigin ? { observeThroughHomeReplyWait: true }
