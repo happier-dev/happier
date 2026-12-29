@@ -17,7 +17,7 @@ const logSpy = vi.hoisted(() => vi.fn());
 vi.mock('@/log', () => ({ log: { log: logSpy } }));
 
 import type { SelectionListStep } from '@/components/ui/selectionList';
-import type { ActionListItem } from '@/components/ui/lists/ActionListSection';
+import { ActionListSection, type ActionListItem } from '@/components/ui/lists/ActionListSection';
 import { AgentInputChipPickerPopover } from '@/components/sessions/agentInput/components/AgentInputChipPickerPopover';
 import type { AgentInputChipPickerOption } from '@/components/sessions/agentInput/components/AgentInputChipPickerTypes';
 import { AgentInputContentPopover } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
@@ -244,7 +244,7 @@ describe('plugin contributed composer Action chips', () => {
             .toBe('Open the accessible overflow control');
     });
 
-    it('takes declared Resource control state only through the nested resource boundary for both chip and collapsed-row rendering', () => {
+    it('renders the Resource count and announces it with the authored name in the collapsed action row', async () => {
         const staticControl = composerControl({
             localId: 'static-control',
             definition: {
@@ -259,11 +259,14 @@ describe('plugin contributed composer Action chips', () => {
                 label: 'Fallback control',
                 icon: 'add',
                 state: { resource: 'control-state' },
+                overflow: { label: 'Visible outside conversations', icon: 'add', accessibilityLabel: 'Open outside conversations' },
                 interaction: { kind: 'action', action: 'refresh' },
             },
         });
+        let count = 1;
         const renderControlResourceState = vi.fn<PluginComposerControlHost['renderControlResourceState']>((input) => input.children({
             label: 'Live control',
+            count,
             enabled: true,
             selected: true,
         }, null));
@@ -316,26 +319,23 @@ describe('plugin contributed composer Action chips', () => {
             openCollapsedPopover: vi.fn(),
         });
         if (!collapsed || !('id' in collapsed)) throw new Error('expected a collapsed control action');
-        const renderItem = (collapsed as unknown as Readonly<{
-            renderItem?: (
-                item: Readonly<{ id: string; label: string; disabled?: boolean }>,
-                renderDefaultItem: (item: Readonly<{ id: string; label: string; disabled?: boolean }>) => React.ReactNode,
-            ) => React.ReactNode;
-        }>).renderItem;
-        expect(renderItem).toEqual(expect.any(Function));
-        const renderDefaultItem = vi.fn((item: Readonly<{ id: string; label: string; disabled?: boolean }>) => (
-            <React.Fragment>{item.label}</React.Fragment>
-        ));
-        renderItem?.({
-            id: collapsed.id,
-            label: collapsed.label,
-            ...(collapsed.disabled === undefined ? {} : { disabled: collapsed.disabled }),
-        }, renderDefaultItem);
-        expect(renderDefaultItem).toHaveBeenLastCalledWith(expect.objectContaining({
-            label: 'Live control',
-            disabled: false,
-        }));
-        expect(renderControlResourceState).toHaveBeenCalledTimes(2);
+        const row = () => <ActionListSection actions={[collapsed]} />;
+        const screen = await renderScreen(row());
+        try {
+            expect(screen.getTextContent()).toContain('Visible outside conversations');
+            expect(screen.getTextContent()).toContain('1');
+            const announced = () => screen.findAll(node => typeof node.type === 'string'
+                && typeof node.props.accessibilityLabel === 'string'
+                && node.props.accessibilityLabel.startsWith('Open outside conversations'));
+            expect(announced()[0]?.props.accessibilityLabel).toBe('Open outside conversations. 1');
+
+            count = 0;
+            await screen.update(row());
+            expect(screen.getTextContent()).not.toContain('0');
+            expect(announced()[0]?.props.accessibilityLabel).toBe('Open outside conversations');
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('projects only current-scope controls in normalized order, then routes Resource-state Actions through the supplied dispatcher owner', () => {
