@@ -8098,6 +8098,7 @@ export function useSessionComposerController({
                     scope={sessionAccountScope}
                     composerRef={sessionComposerRef}
                     offer={promptLinkBanner.offer}
+                    automaticInsertion={promptLinkBanner.automaticInsertion}
                     blocked={currentSessionDraftConflict !== null}
                     collapsed={promptLinkBanner.collapsed}
                     onHide={promptLinkBanner.toggle}

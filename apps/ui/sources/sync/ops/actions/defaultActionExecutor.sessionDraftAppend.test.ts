@@ -189,6 +189,48 @@ describe('Session draft append through the real Action executor', () => {
         } finally { stop(); }
     });
 
+    it('does not reinsert a cleared linked prompt after queued edit and still inserts a distinct offer', async () => {
+        const scope = { serverId, accountId: 'alice' };
+        const ref = { kind: 'session' as const, sessionId: 'lead' };
+        const composer = createExistingSessionComposerDocumentOwner({ scope, ref });
+        const { readPromptLinkOffer } = await import('@/components/appShell/workspace/promptLinkParams');
+        const { PromptLinkComposerBanner, usePromptLinkComposerBanner } = await import('@/components/sessions/composerBanners/PromptLinkComposerBanner');
+        const { projectComposerDocumentSnapshot } = await import('@/components/sessions/composer/composerSnapshotProjection');
+        const { registerSessionComposerPresentationTarget } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
+        const stop = registerSessionComposerPresentationTarget({ serverId, sessionId: ref.sessionId }, {
+            readScope: () => scope, readRevision: () => composer.read().revision,
+            readSnapshot: () => projectComposerDocumentSnapshot({ owner: composer, attachmentCatalog: { entriesById: null },
+                presentation: { layout: 'wrap', focused: true, editable: true, submittable: true, submitting: false, running: false } }),
+            replace: () => composer.read().revision,
+            commitDocument: ({ expectedRevision, mutation }) => composer.apply(expectedRevision, mutation),
+        });
+        function Entry({ offer, editingQueuedMessage }: {
+            offer: ReturnType<typeof readPromptLinkOffer>;
+            editingQueuedMessage: boolean;
+        }) {
+            const banner = usePromptLinkComposerBanner(offer);
+            return banner.offer && !editingQueuedMessage ? React.createElement(PromptLinkComposerBanner, {
+                key: banner.entryRevision,
+                scope, composerRef: ref, offer: banner.offer, automaticInsertion: banner.automaticInsertion, blocked: false,
+                collapsed: banner.collapsed, onHide: banner.toggle, onDismiss: banner.dismiss,
+            }) : null;
+        }
+        try {
+            const first = readPromptLinkOffer({ prompt: 'First linked prompt' }, 'session');
+            const second = readPromptLinkOffer({ prompt: 'Second linked prompt' }, 'session');
+            const screen = await renderScreen(React.createElement(Entry, { offer: first, editingQueuedMessage: false }));
+            expect(composer.read().document.text).toBe('First linked prompt');
+            await act(async () => { writeExistingSessionDraft({ scope, sessionId: ref.sessionId, patch: { text: '' } }); });
+            await screen.update(React.createElement(Entry, { offer: first, editingQueuedMessage: true }));
+            expect(screen.findByTestId('prompt-link-composer-banner')).toBeNull();
+            await screen.update(React.createElement(Entry, { offer: first, editingQueuedMessage: false }));
+            expect(composer.read().document.text).toBe('');
+            await screen.update(React.createElement(Entry, { offer: second, editingQueuedMessage: false }));
+            expect(composer.read().document.text).toBe('Second linked prompt');
+            await screen.unmount();
+        } finally { stop(); }
+    });
+
     it('treats person overlay typing as direct composer input even when UI Actions require approval', async () => {
         const scope = { serverId, accountId: 'alice' };
         const ref = { kind: 'session' as const, sessionId: 'lead' };
