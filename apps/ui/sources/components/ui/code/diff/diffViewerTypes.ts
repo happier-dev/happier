@@ -1,5 +1,5 @@
 import type { CodeLinesViewProps } from '@/components/ui/code/view/CodeLinesView';
-import type { CodeLine } from '@/components/ui/code/model/codeLineTypes';
+import type { CodeLine, CodeLineCommentTarget } from '@/components/ui/code/model/codeLineTypes';
 import type { ReactNode } from 'react';
 import type { FindController } from '@happier-dev/plugin-ui/presentation';
 import type { ReviewUnit } from '@happier-dev/protocol/scm/comparisonOccurrences';
@@ -111,7 +111,7 @@ export type DiffViewerBaseProps = Readonly<{
     interactionMode?: CodeLinesViewProps['interactionMode'];
     rangeSelectionActive?: CodeLinesViewProps['rangeSelectionActive'];
     onPressLine?: CodeLinesViewProps['onPressLine'];
-    onPressLineRange?: CodeLinesViewProps['onPressLineRange'];
+    onPressLineRange?: (lines: readonly CodeLine[], side?: CodeLineCommentTarget['diffSide']) => void;
     pressLineWhenNotSelectable?: CodeLinesViewProps['pressLineWhenNotSelectable'];
     onPressAddComment?: CodeLinesViewProps['onPressAddComment'];
     isCommentActive?: (line: CodeLine, side?: 'before' | 'after') => boolean;

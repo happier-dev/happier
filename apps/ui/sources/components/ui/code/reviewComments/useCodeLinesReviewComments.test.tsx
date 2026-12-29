@@ -87,6 +87,33 @@ describe('useCodeLinesReviewComments', () => {
         expect(range.some((line) => hook.getCurrent()!.isCommentActive(line))).toBe(false);
         expect(onError).toHaveBeenCalled();
     });
+    it('closes the range composer from a selected line before the endpoint', async () => {
+        const lines = buildCodeLinesFromFile({ text: 'first();\nlast();' });
+        const hook = await renderHook(() => useCodeLinesReviewComments({ enabled: true, filePath: 'a.ts', source: 'file', lines, drafts: [] }));
+        await act(async () => hook.getCurrent()!.onPressAddCommentRange(lines));
+        expect(hook.getCurrent()!.isCommentActive(lines[0])).toBe(true);
+
+        await act(async () => hook.getCurrent()!.onPressAddComment(lines[0]));
+
+        expect(lines.some((line) => hook.getCurrent()!.isCommentActive(line))).toBe(false);
+        expect(lines.every((line) => hook.getCurrent()!.renderAfterLine(line) === null)).toBe(true);
+    });
+
+    it('opens the other side when a diff range ends on the same context row', async () => {
+        const lines = buildCodeLinesFromUnifiedDiff({ unifiedDiff: '@@ -1,2 +1,2 @@\n-old();\n+new();\n shared();' });
+        const before = lines.find((line) => line.kind === 'remove')!;
+        const shared = lines.find((line) => line.kind === 'context')!;
+        const hook = await renderHook(() => useCodeLinesReviewComments({ enabled: true, filePath: 'a.ts', source: 'diff', lines, drafts: [] }));
+        await act(async () => hook.getCurrent()!.onPressAddCommentRange([before, shared], 'before'));
+        expect(hook.getCurrent()!.isCommentActive(shared, 'before')).toBe(true);
+        expect(hook.getCurrent()!.isCommentActive(shared, 'after')).toBe(false);
+
+        await act(async () => hook.getCurrent()!.onPressAddComment({ ...shared, diffSide: 'after' }));
+
+        expect(hook.getCurrent()!.isCommentActive(shared, 'after')).toBe(true);
+        expect(hook.getCurrent()!.isCommentActive(shared, 'before')).toBe(false);
+    });
+
     it('toggles an inline composer after pressing add-comment for a line', async () => {
         const lines = [
             {

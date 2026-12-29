@@ -768,7 +768,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
         return map;
     }, [codeLines]);
 
-    const mapPierreDiffLineToCodeLine = React.useCallback((event: Pick<OnDiffLineClickProps, 'annotationSide' | 'lineNumber'> & Partial<Pick<OnDiffLineClickProps, 'lineType' | 'numberElement'>>): CodeLine | null => {
+    const mapPierreDiffLineToCodeLine = React.useCallback((event: Pick<OnDiffLineClickProps, 'annotationSide' | 'lineNumber'> & Partial<Pick<OnDiffLineClickProps, 'lineType' | 'numberElement'>>): CodeLineCommentTarget | null => {
         const lineNumber = event.lineNumber;
         if (typeof lineNumber !== 'number' || lineNumber <= 0) return null;
         const lineType = event.lineType;
@@ -789,8 +789,8 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
             if (preferredSide === 'deletions') return deletionCandidate ? commentTarget(deletionCandidate, 'deletions') : additionCandidate;
             return additionCandidate ? commentTarget(additionCandidate, 'additions') : deletionCandidate;
         }
-        if (event.annotationSide === 'deletions') return codeLinesByDeletionLine?.get(lineNumber) ?? null;
-        return codeLinesByAdditionLine?.get(lineNumber) ?? null;
+        const line = (event.annotationSide === 'deletions' ? codeLinesByDeletionLine : codeLinesByAdditionLine)?.get(lineNumber);
+        return line ? commentTarget(line, event.annotationSide) : null;
     }, [codeLinesByAdditionLine, codeLinesByDeletionLine]);
 
     const commitSelection = props.interactionMode === 'commitSelection';
@@ -825,7 +825,12 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
             return;
         }
         const lines = resolveCodeLineRangeSelection({ lines: codeLines, startLineId: start.id, endLineId: end.id });
-        if (lines.length) props.onPressLineRange?.(lines);
+        if (!lines.length) return;
+        if (props.interactionMode === 'comment' && range.side && (range.endSide ?? range.side) === range.side) {
+            props.onPressLineRange?.(lines, range.side === 'deletions' ? 'before' : 'after');
+        } else {
+            props.onPressLineRange?.(lines);
+        }
     });
 
     // The band over the region Find opened sits after the last row before it, or above the first row of the file.
@@ -1122,7 +1127,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
             : null;
 
         const active = mapped && !mapped.renderIsHeaderLine && props.isCommentActive
-            ? props.isCommentActive(mapped)
+            ? props.isCommentActive(mapped, mapped.diffSide)
             : false;
 
         return (

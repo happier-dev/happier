@@ -55,6 +55,7 @@ function ActiveReviewCommentComposer(props: Readonly<{
     onDeleteDraft?: (commentId: string) => void;
     onError?: (message: string) => void;
     savingRef: React.MutableRefObject<boolean>;
+    gutterCloseRef: React.Ref<() => void>;
 }>) {
     const {
         initialBody,
@@ -156,6 +157,14 @@ function ActiveReviewCommentComposer(props: Readonly<{
         targetSide,
     ]);
 
+    React.useImperativeHandle(props.gutterCloseRef, () => () => {
+        if (commentBody.trim() && commentBody.trim() !== initialBody.trim()) {
+            if (onUpsertDraft) handleSave();
+            return;
+        }
+        onClose();
+    }, [commentBody, handleSave, initialBody, onClose, onUpsertDraft]);
+
     const handleDelete = React.useMemo(() => existing ? () => {
         onDeleteDraft?.(existing.id);
         onClose();
@@ -205,6 +214,7 @@ export function useCodeLinesReviewComments(params: {
     const [initialCommentBody, setInitialCommentBody] = React.useState('');
     const [composerSessionId, setComposerSessionId] = React.useState(0);
     const savingRef = React.useRef(false);
+    const gutterCloseRef = React.useRef<(() => void) | null>(null);
 
     const closeComposer = React.useCallback(() => {
         setActiveTarget(null);
@@ -223,28 +233,32 @@ export function useCodeLinesReviewComments(params: {
     const isCommentActive = React.useCallback((line: CodeLine, side?: CodeLineCommentTarget['diffSide']): boolean => {
         if (!enabled) return false;
         if (line.renderIsHeaderLine) return false;
-        if (side) return activeTarget?.id === line.id && activeTarget.diffSide === side;
-        if (activeCommentRangeLines?.some((rangeLine) => rangeLine.id === line.id) === true) return true;
-        return activeTarget?.id === line.id;
+        if (!activeTarget || (side && side !== activeTarget.diffSide)) return false;
+        return activeTarget.id === line.id || activeCommentRangeLines?.some((rangeLine) => rangeLine.id === line.id) === true;
     }, [activeTarget, activeCommentRangeLines, enabled]);
 
     const onPressAddComment = React.useCallback((line: CodeLineCommentTarget) => {
         if (!enabled || savingRef.current) return;
         if (line.renderIsHeaderLine) return;
 
+        if (isCommentActive(line, line.diffSide)) {
+            (gutterCloseRef.current ?? closeComposer)();
+            return;
+        }
         const existingDraft = (draftsByLineId.get(line.id) ?? [])[0] ?? null;
-        setActiveTarget((prev) => prev?.id === line.id && prev.diffSide === line.diffSide
-            ? null : { id: line.id, diffSide: line.diffSide });
+        const lineSide = line.diffSide ?? (source === 'diff' ? (line.kind === 'remove' ? 'before' : 'after') : undefined);
+        setActiveTarget({ id: line.id, diffSide: lineSide });
         setActiveCommentRangeLines(null);
         setActiveEditingDraftId(existingDraft?.id ?? null);
         setInitialCommentBody(existingDraft?.body ?? '');
         setComposerSessionId((prev) => prev + 1);
-    }, [draftsByLineId, enabled]);
+    }, [closeComposer, draftsByLineId, enabled, isCommentActive, source]);
 
     const onPressAddCommentRange = React.useCallback((rangeLines: readonly CodeLine[], side?: CodeLineCommentTarget['diffSide']) => {
         if (!enabled || savingRef.current) return;
         const filtered = rangeLines.filter((line) => !line.renderIsHeaderLine);
-        if (resolveReviewCommentRangeSide(source, filtered) === null) {
+        const inferredSide = resolveReviewCommentRangeSide(source, filtered);
+        if (inferredSide === null) {
             onError?.(t('files.selectionFailed'));
             return;
         }
@@ -252,7 +266,7 @@ export function useCodeLinesReviewComments(params: {
         if (!endLine) return;
 
         const existingDraft = (draftsByLineId.get(endLine.id) ?? [])[0] ?? null;
-        setActiveTarget({ id: endLine.id, diffSide: side });
+        setActiveTarget({ id: endLine.id, diffSide: side ?? inferredSide });
         setActiveCommentRangeLines(filtered);
         setActiveEditingDraftId(existingDraft?.id ?? null);
         setInitialCommentBody(existingDraft?.body ?? '');
@@ -313,6 +327,7 @@ export function useCodeLinesReviewComments(params: {
                         onDeleteDraft={onDeleteDraft}
                         onError={onError}
                         savingRef={savingRef}
+                        gutterCloseRef={gutterCloseRef}
                     />
                 ) : null}
             </View>

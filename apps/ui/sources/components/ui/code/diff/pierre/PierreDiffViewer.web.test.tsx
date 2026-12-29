@@ -1895,6 +1895,51 @@ describe('PierreDiffViewer (web)', () => {
         expect(lineArg?.renderCodeText).toBe('one');
     });
 
+    it('closes a split range from an interior gutter on its own side, saving the typed draft', async () => {
+        const { DiffReviewCommentsViewer } = await import('../reviewComments/DiffReviewCommentsViewer');
+        const { TextInput } = await import('react-native');
+        await (await import('./pierreRendererLoader.web')).loadPierreRenderer();
+        const upsert = vi.fn<(draft: import('@/sync/domains/input/reviewComments/reviewCommentTypes').ReviewCommentDraft) => Promise<void>>()
+            .mockRejectedValueOnce(new Error('Disconnected'))
+            .mockResolvedValueOnce(undefined);
+        const onError = vi.fn();
+        storage.setState({ settings: { ...storage.getState().settings, filesDiffRendererMode: 'pierre' } });
+        realDomRenderer.useWebDiffViewer = true;
+        const screen = await renderScreen(<DiffReviewCommentsViewer filePath="a.ts"
+            unifiedDiff={'@@ -1,4 +1,5 @@\n one\n two\n three\n four\n+added\n'}
+            virtualized={false} reviewCommentsEnabled reviewCommentDrafts={[]}
+            onUpsertReviewCommentDraft={upsert} onReviewCommentError={onError} />);
+        realDomRenderer.useWebDiffViewer = false;
+        const body = () => screen.findAllByType('FileDiff')[0]!.props;
+        const gutter = (side: 'deletions' | 'additions') => body().renderGutterUtility(() => ({ lineNumber: 2, side }));
+        try {
+            await renderer.act(async () => {
+                body().options.onLineSelected({ start: 1, end: 3, side: 'deletions' });
+            });
+            expect(body().lineAnnotations).toMatchObject([{ side: 'deletions', lineNumber: 3 }]);
+            expect.soft((await findPierreHoverUtilityButtonProps(gutter('deletions')))['data-active']).toBe('true');
+            expect.soft((await findPierreHoverUtilityButtonProps(gutter('additions')))['data-active']).toBeUndefined();
+            const composer = await renderScreen(body().renderAnnotation(body().lineAnnotations[0]));
+            try {
+                await renderer.act(async () => { composer.findAllByType(TextInput)[0]!.props.onChangeText('Check this range'); });
+                await renderer.act(async () => { clickPierreHoverUtility(gutter('deletions')); });
+                expect(onError).toHaveBeenCalledWith('Disconnected');
+                expect(composer.findAllByType(TextInput)[0]?.props.value).toBe('Check this range');
+                await renderer.act(async () => { clickPierreHoverUtility(gutter('deletions')); });
+                expect(upsert.mock.calls[0]?.[0]).toMatchObject({
+                    anchor: { kind: 'range', side: 'before', startLine: 1, endLine: 3 },
+                    body: 'Check this range',
+                });
+                expect(upsert.mock.calls[1]?.[0]).toEqual(upsert.mock.calls[0]?.[0]);
+                expect(body().lineAnnotations).toHaveLength(0);
+            } finally {
+                await composer.unmount();
+            }
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('saves comments from shifted split context text and gutters on the clicked side', async () => {
         const { FileDiff } = await import('@pierre/diffs');
         const { DiffReviewCommentsViewer } = await import('../reviewComments/DiffReviewCommentsViewer');
