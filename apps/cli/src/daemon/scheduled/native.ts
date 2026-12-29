@@ -1,4 +1,5 @@
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { access, readdir, readFile, stat } from 'node:fs/promises';
 import { homedir, userInfo } from 'node:os';
 import { join } from 'node:path';
 
@@ -99,6 +100,7 @@ export async function readNativeScheduledSources(options: { signal?: AbortSignal
             source(USER_CRON, async () => {
                 try { return parseCrontab(await command('crontab', ['-l'], signal), USER_CRON, false); }
                 catch (error) {
+                    if (nativeReason(error) === 'native_ENOENT') return [];
                     // crontab(1) distinguishes an absent table with this C-locale diagnostic.
                     if (typeof error === 'object' && error !== null && 'code' in error && error.code === 1
                         && 'stderr' in error && /^no crontab for [^\r\n]+\s*$/.test(String(error.stderr))) return [];
@@ -154,6 +156,15 @@ export function subscribeNativeScheduledChanges(onChange: (attachedSource?: stri
                 if (nativeReason(error) === 'native_ENOENT') return '/var/spool/cron';
                 throw error;
             });
+            // crontab(1) can read a user's table even when the daemon cannot
+            // watch the protected spool. That source still reads on presentation
+            // and explicit refresh, like the other sources without push.
+            try { await access(directory, constants.R_OK | constants.X_OK); }
+            catch (error) {
+                const reason = nativeReason(error);
+                if (reason === 'native_EACCES') return;
+                if (reason !== 'native_ENOENT') throw error;
+            }
             if (active) watch(join(directory, username), USER_CRON);
         })().catch(error => unavailable(USER_CRON, `watch_${nativeReason(error)}`));
     } else if (process.platform === 'darwin') {
