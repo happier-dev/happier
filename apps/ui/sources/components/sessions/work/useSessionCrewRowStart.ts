@@ -1,7 +1,8 @@
 import type { SessionCrewRowV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
-import { crewRoleProblem, crewRoleProblemText, crewSetupProblemText } from '@/components/settings/crews/CrewRosterRow';
+import { crewSetupProblemText } from '@/components/settings/crews/CrewRosterRow';
+import { crewRoleProblem, crewRoleProblemText } from '@/components/settings/crews/crewRowPresentation';
 import { useCrewRowEngines } from '@/components/settings/crews/useCrewRowEngines';
 import type { CrewReferences } from '@/hooks/projects/useProjectCrewReferences';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';

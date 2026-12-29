@@ -11,10 +11,11 @@ import type { useRoleEnginePresentation } from '@/components/roles/catalog/useRo
 import { resolveSessionAuthoringFieldTitle } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import { readSetupAuthoringSelection, readSetupEngine } from '@/components/sessions/authoring/customAgent/setupAuthoringSelection';
 import { getPermissionModeLabel } from '@/sync/domains/permissions/permissionModeOptions';
-import { findRoleDisplayName, resolveRoleDisplayName, type RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
+import { findRoleDisplayName, resolveRoleDisplayName, roleDisplayName, type RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import { t } from '@/text';
 
 import type { CrewSummary } from './crewEditorActions';
+import type { RoleCatalogState } from '@/components/roles/catalog/useRoleCatalog';
 
 /** A Role the catalog does not list is only called unavailable once that catalog has answered. */
 export function crewRowTitle(row: Pick<CrewRowV1, 'label' | 'roleId'>, role: RoleCatalogEntry | undefined,
@@ -167,4 +168,15 @@ export function crewRowChangeFacts(
             now: placement(row.parentRowId, crews.next), was: placement(previous.parentRowId, crews.previous),
         })] : []),
     ];
+}
+
+/** Why a row's Role can't run: gone from the catalog, or turned off. The resolver refuses both the same way. */
+export function crewRoleProblem(row: Pick<CrewRowV1, 'roleId'>, role: RoleCatalogEntry | undefined, rolesStatus: RoleCatalogState['status']): 'gone' | 'off' | null {
+    if (!row.roleId || rolesStatus !== 'ready') return null;
+    return role === undefined ? 'gone' : role.role.enabled ? null : 'off';
+}
+/** That reason in words, on the row it stops; on the lead it stops the whole crew. */
+export function crewRoleProblemText(problem: 'gone' | 'off', role: RoleCatalogEntry | undefined, lead: boolean): string {
+    return problem === 'off' && role ? t(lead ? 'crews.leadRoleOff' : 'crews.memberRoleOff', { name: roleDisplayName(role.role) })
+        : t(lead ? 'crews.leadRoleGone' : 'crews.memberRoleGone');
 }

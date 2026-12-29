@@ -21,7 +21,7 @@ import { InlineTextField } from '@/components/ui/text/InlineTextField';
 import { Text } from '@/components/ui/text/Text';
 import { useCommitOnBlurDraft } from '@/components/ui/forms/useCommitOnBlurDraft';
 import { Typography } from '@/constants/Typography';
-import { crewRowOwnSetupLabel, crewRowSetupLabel, crewRowTitle } from './crewRowPresentation';
+import { crewRoleProblemText, crewRowOwnSetupLabel, crewRowSetupLabel, crewRowTitle } from './crewRowPresentation';
 import { listRolesByOrigin } from '@/components/roles/catalog/roleOrigins';
 import { roleDisplayName, type RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import type { RoleCatalogState } from '@/components/roles/catalog/useRoleCatalog';
@@ -51,16 +51,6 @@ export const acceptsCrewRole = (entry: RoleCatalogEntry, as: CrewRowV1['as']) =>
 /** A Role already in the crew can be used again only by a row with its own name. */
 export const isCrewRoleUsed = (crew: CrewArtifactV1, roleId: string, exceptRowId?: string) =>
     [crew.lead, ...crew.members].some(row => row !== undefined && row.rowId !== exceptRowId && row.roleId === roleId);
-/** Why a row's Role can't run: gone from the catalog, or turned off. The resolver refuses both the same way. */
-export function crewRoleProblem(row: Pick<CrewRowV1, 'roleId'>, role: RoleCatalogEntry | undefined, rolesStatus: RoleCatalogState['status']): 'gone' | 'off' | null {
-    if (!row.roleId || rolesStatus !== 'ready') return null;
-    return role === undefined ? 'gone' : role.role.enabled ? null : 'off';
-}
-/** That reason in words, on the row it stops; on the lead it stops the whole crew. */
-export function crewRoleProblemText(problem: 'gone' | 'off', role: RoleCatalogEntry | undefined, lead: boolean): string {
-    return problem === 'off' && role ? t(lead ? 'crews.leadRoleOff' : 'crews.memberRoleOff', { name: roleDisplayName(role.role) })
-        : t(lead ? 'crews.leadRoleGone' : 'crews.memberRoleGone');
-}
 /** Why a row's Setup can't run, in words. */
 export function crewSetupProblemText(problem: CrewRowSetupProblem, row: Pick<CrewRowV1, 'setup'>, lead: boolean): string {
     return problem.kind === 'agentChangesFiles' ? t('errors.rolePolicyUnenforceable')
