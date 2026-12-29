@@ -59,7 +59,7 @@ export async function createDeploymentArtifactForHost(input: Readonly<{
     } else created = await input.artifacts.create({ ...content, ...(input.owner.kind === 'team' ? { sealAsOwner: false } : {}) });
     // Receipt publication applies the Environment audience at the server owner.
     // Its codec prepares that admitted audience, without selecting grants here.
-    if (!input.content.prepareRecipients && input.owner.kind === 'team') {
+    if (!input.content.prepareRecipients && input.owner.kind === 'team' && content.owner?.kind !== 'team') {
         await input.assertCurrent();
         const shared = await input.artifacts.accessGrants.set({ artifactId: created.artifactId,
             principal: input.owner, accessLevel: 'admin' }, input.content.signal,

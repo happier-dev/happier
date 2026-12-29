@@ -1233,7 +1233,8 @@ export const DeploymentEnvironmentDraft = React.memo(
             setSavedDraft({ ...revising, saved, authored });
           }
         } else if (!retryLink && !run) {
-          let pastedCreateTarget: Readonly<{ projectSourceId: string }> | Readonly<{ newProject: DeploymentNewProjectV1 }> | null = null;
+          let pastedCreateTarget: Readonly<{ projectSourceId: string; expectedOwner: ProjectSourceV1['owner'] }>
+            | Readonly<{ newProject: DeploymentNewProjectV1 }> | null = null;
           pendingAttachProjectRef.current = null;
           if (props.pastedRepository && place.kind === 'machine') {
             if (attachProjectSourceId) {
@@ -1246,10 +1247,10 @@ export const DeploymentEnvironmentDraft = React.memo(
                 readProjectSourceRepositoryIdentityV1(project.repository), pastedRepositoryIdentity,
               );
               if (!project.repository) {
-                pastedCreateTarget = { projectSourceId: project.id };
+                pastedCreateTarget = { projectSourceId: project.id, expectedOwner: project.owner };
                 pendingAttachProjectRef.current = { id: project.id, revision: project.revision };
               } else if (matches) {
-                pastedCreateTarget = { projectSourceId: project.id };
+                pastedCreateTarget = { projectSourceId: project.id, expectedOwner: project.owner };
                 resolvedPastedSource = project;
               } else if (pastedNewProject) {
                 pastedCreateTarget = { newProject: pastedNewProject };
@@ -1288,8 +1289,10 @@ export const DeploymentEnvironmentDraft = React.memo(
           const definitionInput = await authorDefinition();
           authored = authorEnvironment(definitionInput);
           const createProjectTarget = projectSelection && 'newProject' in projectSelection ? { newProject: projectSelection.newProject }
-            : projectSelection ? { projectSourceId: projectSelection.projectSourceId }
-            : pastedCreateTarget ?? (resolvedSourceId ? { projectSourceId: resolvedSourceId } : {});
+            : projectSelection ? { projectSourceId: projectSelection.projectSourceId,
+              ...(props.projectChoice?.owner ? { expectedOwner: props.projectChoice.owner } : {}) }
+            : pastedCreateTarget ?? (resolvedSourceId ? { projectSourceId: resolvedSourceId,
+              ...(source?.id === resolvedSourceId ? { expectedOwner: source.owner } : {}) } : {});
           createdNewProject = 'newProject' in createProjectTarget;
           const next = await actions.prepareCreate(withPastedCreateKey<Parameters<Actions['prepareCreate']>[0]>({
             ...createProjectTarget,

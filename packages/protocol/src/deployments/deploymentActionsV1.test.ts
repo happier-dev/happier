@@ -863,6 +863,19 @@ describe('repository-free create intent', () => {
     expect(DeploymentActionInputSchemasV1['deployments.environments.create'].safeParse({ ...input,
       newProject: { ...input.newProject, owner: undefined } }).success).toBe(false);
   });
+
+  it('carries the owner shown to the requester for an existing Project only', () => {
+    const input = { serverId: 'home', requestKey: 'create-app', name: 'App', mode: 'preview',
+      protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+      definition: { from: 'repository', ref: 'main' } };
+    const expectedOwner = { kind: 'team', teamId: 'team' };
+    expect(DeploymentActionInputSchemasV1['deployments.environments.create'].parse({
+      ...input, projectSourceId: 'existing', expectedOwner,
+    })).toMatchObject({ projectSourceId: 'existing', expectedOwner });
+    expect(DeploymentActionInputSchemasV1['deployments.environments.create'].safeParse({ ...input, expectedOwner,
+      newProject: { name: 'App project', owner: expectedOwner, requestKey: 'create-app-project' },
+    }).success).toBe(false);
+  });
 });
 
 describe('deployment child promotion routing', () => {

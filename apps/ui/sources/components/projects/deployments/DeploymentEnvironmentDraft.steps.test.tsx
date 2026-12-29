@@ -110,6 +110,8 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
     const frames: DeploymentDraftFrame[] = [];
     const writes: unknown[] = [];
     const created: unknown[] = [];
+    const project = scenario === 'not found' ? { id: 'saved-project', name: 'Team project', revision: 1,
+      owner: { kind: 'team' as const, teamId: 'publisher-team' }, audience: [], createdByAccountId: 'colleague' } : null;
     const environment = createDeploymentEnvironmentHeaderV1({ id: 'saved-image', revision: 3, projectSourceId: 'saved-project',
       controllerMachineId: 'runtime', runtimeTargetLinkId: 'saved-runtime-link', serverId: identity });
     const refusalCode = reason ? 'native_failed' : 'deployment_image_pull_denied';
@@ -122,7 +124,12 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       { code: 'deployment_registry_secret_invalid', effectAttempted: false }));
     else deploy.mockResolvedValue({ ok: true, environmentId: environment.id, revision: 4, deploymentId: 'first-deploy', deploymentRevision: 1, state: 'succeeded' });
     try {
-      homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
+      homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: project ? [project] : [],
+        coverage: { complete: true, nextCursor: null } } });
+      if (project) homes.answer(serverId, `GET /v1/projects/sources/${project.id}`, { body: { ok: true, source: project, canManage: true } });
+      if (project) homes.answer(serverId, 'GET /v1/deployments/environments', {
+        body: { ok: true, items: [], coverage: 'complete', nextCursor: null },
+      });
       homes.answer(serverId, 'GET /v1/deployments/environments/saved-image', { body: { ok: true, environment, targetLinks: [] } });
       await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
         actionId: 'deployments.environments.create', tokenEpoch: 0, execute: input => {
@@ -150,7 +157,8 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       const actions = { ...createDeploymentActions(account.accountLifetime), deploy };
       const steps = { onFrame: (frame: DeploymentDraftFrame) => { frames.push(frame); }, onExit: () => {} };
       function ImageDraft() {
-        const projectChoice = useDeploymentProjectChoice({ lifetime: account.accountLifetime, initiallyNew: true, initialNewProjectName: 'Image app' });
+        const projectChoice = useDeploymentProjectChoice({ lifetime: account.accountLifetime, initiallyNew: !project,
+          initialProjectSourceId: project?.id, initialNewProjectName: 'Image app' });
         return <DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId={null} projectChoice={projectChoice}
           definitionKind={scenario === 'compose app' ? 'compose' : 'image'} phone={false} actions={actions} steps={steps}
           onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />;
@@ -174,6 +182,7 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       await act(async () => frame().press());
       await settle(() => expect(screen.findByTestId('project-deployments.draft.progress.failed')).not.toBeNull());
       expect(created).toHaveLength(1);
+      if (project) expect(created[0]).toMatchObject({ projectSourceId: project.id, expectedOwner: project.owner });
       expect(deploy).toHaveBeenCalledTimes(1);
       expect(writes).toEqual([]);
       if (reason !== 'deployment_image_pull_denied' || scenario === 'compose app') {

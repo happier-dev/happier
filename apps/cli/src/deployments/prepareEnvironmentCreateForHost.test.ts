@@ -1209,7 +1209,7 @@ describe('authored Environment creation through protected preparation and the ex
 
         const first = await materialize({ input: baseInput, context: {}, projectOwner });
         if ('errorCode' in first) throw new Error(first.errorCode);
-        const replay = await materialize({ input: baseInput, context: {}, projectOwner });
+        const replay = await materialize({ input: { ...baseInput, expectedOwner: projectOwner }, context: {}, projectOwner });
         if ('errorCode' in replay) throw new Error(replay.errorCode);
         const changed = await materialize({ input: { ...baseInput,
             definition: { from: 'compose', document: 'services:\n  app:\n    image: nginx:2\n', profiles: [], services: ['app'] } },

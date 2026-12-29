@@ -77,6 +77,7 @@ export function useDeploymentProjectChoice(input: Readonly<{ lifetime: ServerAcc
     : !source ? t('capabilities.store.appPage.chooseProject') : null;
   return { selection, missing, newProject, newProjectName, setNewProject, setNewProjectName, sourceId, setSourceId,
     ownerId, setOwnerId, demandTeams, sources, teams: teamsDirectory.rows, serverId, fixed, fixedProject,
+    owner: newProject && !fixed ? owner : source?.owner ?? null,
     resetNewProjectRequestKey };
 }
 

@@ -2589,6 +2589,27 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                   sessionCreationDefaults: context.sessionCreationDefaults, actionCaller: { kind: 'host' as const },
                   surface: 'cli' as const, authority: originalContext.authority ?? resolveInvocationAuthority({ credential: 'terminal', surface: 'cli' }),
                   externalActionTarget: requesterTarget, ...(signal ? { signal } : {}) };
+                if (originalCliCaller && !ownLocal && parsedActionId.data === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1) {
+                  const authored = DeploymentEnvironmentCreateIntentInputV1Schema.safeParse(admittedInput);
+                  if (authored.success && authored.data.projectSourceId && !authored.data.expectedOwner && !authored.data.preview) {
+                    const [{ createCliProjectSourceActionDeps }, { ProjectSourcesReadOutputV1Schema }] = await Promise.all([
+                      import('./projectSourceActionDeps'), import('@happier-dev/protocol/projects/sources/projectSourceV1'),
+                    ]);
+                    const { projectSourcesRead } = createCliProjectSourceActionDeps({ serverHttpBaseUrl: resolveActionServerApiUrl(),
+                      admitAccount: async serverId => await isServerProfileHomeIdentity(approvalServerId, serverId)
+                        ? null : actionFailure('server_scope_mismatch'),
+                      resolveRequestHeaders: () => ({ ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+                        Authorization: `Bearer ${credentials.token}` }),
+                    });
+                    const read = await projectSourcesRead!({ serverId: authored.data.serverId,
+                      sourceId: authored.data.projectSourceId }, requesterContext);
+                    if (isActionExecuteFailure(read)) return read;
+                    const project = ProjectSourcesReadOutputV1Schema.parse(read);
+                    if (!project.ok) return actionFailure(project.error);
+                    if (project.source.id !== authored.data.projectSourceId) return actionFailure('source_unavailable');
+                    admittedInput = { ...authored.data, expectedOwner: project.source.owner };
+                  }
+                }
                 // The executor sent this step here after its parent admitted it; executing it again would only return here.
                 const admittedChild = settlesChoicesHere
                   && readHostReviewedChildOperationV1(requesterContext, parsedActionId.data, admittedInput) !== null;

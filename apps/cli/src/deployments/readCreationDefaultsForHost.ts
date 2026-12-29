@@ -77,6 +77,7 @@ export async function prepareDeploymentEnvironmentDefaultsForHost(request: Reado
 /** One-shot creation preparation. Review retains values, never a pointer to future defaults. */
 export async function prepareDeploymentCreationDefaultsForHost(request: Readonly<{
     projectSourceId?: string; newProject?: Pick<ProjectSourcesCreateInputV1, 'name' | 'requestKey'> & { owner: ProjectSourceOwnerV1 };
+    admitProjectOwner?: (owner: ProjectSourceOwnerV1) => void;
     actionId: CreationPreparationActionId; context: ActionExecutorContext;
     explicit?: DeploymentCreationDefaultsInputV1['explicit']; target: DeploymentCreationDefaultsInputV1['target'];
 }>, host: CreationDefaultsHost): Promise<ReturnType<typeof resolveDeploymentCreationDefaultsV1> & Readonly<{
@@ -85,6 +86,7 @@ export async function prepareDeploymentCreationDefaultsForHost(request: Readonly
     await host.assertCurrent(request.context);
     if (request.newProject) {
         const projectOwner = request.newProject.owner;
+        request.admitProjectOwner?.(projectOwner);
         const inputs = await readDeploymentCreationDefaultInputsForHost({ projectOwner, context: request.context,
             actionId: request.actionId }, host);
         return { ...resolveDeploymentCreationDefaultsV1({ projectOwner, ...inputs,
@@ -102,6 +104,7 @@ export async function prepareDeploymentCreationDefaultsForHost(request: Readonly
     if (!source.ok) return refuse('errorCode' in source ? source : source.error);
     if (source.source.id !== request.projectSourceId || !source.canManage) return refuse('source_access_denied');
     const projectOwner = source.source.owner;
+    request.admitProjectOwner?.(projectOwner);
     const inputs = await readDeploymentCreationDefaultInputsForHost({ ...request, projectOwner,
         sourceRevision: source.source.revision }, host);
     const resolved = resolveDeploymentCreationDefaultsV1({ ...request, projectOwner, ...inputs });

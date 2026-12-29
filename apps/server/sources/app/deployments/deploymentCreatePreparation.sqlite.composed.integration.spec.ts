@@ -14,14 +14,18 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, encodePlainArtifactStoredContent,
     DeploymentTargetLinkInputV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema, SOCKET_RPC_EVENTS,
     ArtifactJsonCreateHttpInputV1Schema, ArtifactJsonUpdateHttpInputV1Schema, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
-import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { createDeploymentEnvironmentDetailV1, createDeploymentV1 } from '@happier-dev/deployments/testing/v1';
 import { DeploymentTemplateInstantiateInputV1Schema } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { EnvironmentSecretClientBindingsInputV1Schema } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
-import { ExternalActionExecutionAuthorizationBindingV1Schema, projectDeploymentPreparationAdmissionV1,
+import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationBindingV1Schema,
+    ExternalActionExecutionAuthorizationV1Schema, projectDeploymentPreparationAdmissionV1, type ExternalActionExecutionAuthorizationV1,
     createDeploymentCandidatePublicationV1, createDeploymentLinkContentArtifactIdV1,
     createDeploymentEnvironmentContentArtifactIdV1, type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createHostReviewedChildPortV1, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
-import { DeploymentTargetLinkCreateIntentInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentDeployAdmissionInputV1Schema, DeploymentEnvironmentCreateStorageInputV1Schema, DeploymentReceiptResultV1Schema,
+    DeploymentTargetLinkCreateIntentInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { nameArtifactProjectSourceV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
+import { newProjectSourceIdV1 } from '@happier-dev/protocol/projects/sources/projectSourceIdentityV1';
 import { prepareRuntimeTargetCreateForHost } from '../../../../cli/src/deployments/runtimeTargetCreateForHost';
 import { auth } from '@/app/auth/auth';
 import type { Server } from 'socket.io';
@@ -36,19 +40,21 @@ import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest';
 import { createReleaseLessDeclarationV1 } from '@/app/plugins/availability/currentDeclaration';
 import { registerManagedMachineRoutes } from '@/app/machines/managed/managedRoutes';
 import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
-import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { type createAuthenticatedTestApp, withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { buildItemSharesKvKeyV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { kvRoutes } from '@/app/api/routes/kv/kvRoutes';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
+import { registerTeamMemberRoutes } from '@/app/teams/memberships/registerTeamMemberRoutes';
 import { projectSourceRoutes } from '@/app/api/routes/projects/projectSourceRoutes';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { computeExternalActionRequestEnvelopeDigestV1, computeExternalActionMachineRpcParamsDigestV1, signExternalActionMachineRpcRequestV1, encodeReviewedActionChildHttpProofV1, encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_REVIEWED_CHILD_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { DeploymentChildRpcV1Schema, projectDeploymentChildRoutingV1, DeploymentDomainMutationResultV1Schema, deploymentDomainObservationProofPayloadV1 } from '@happier-dev/protocol';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { verifyExternalActionMachineRpcExecution, verifyExternalActionDomainExecutionRequest,
     isDeploymentNativeHttpPurpose } from '@/app/auth/externalActionExecutionAuthorization';
@@ -65,17 +71,18 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createExternalActionAuthorizedRequestHeaders } from '../../../../cli/src/api/externalActionExecutionAuthorization';
 import { createDeploymentArtifactForHost } from '../../../../cli/src/deployments/createArtifactForHost';
-import { createAccountArtifactStore } from '../../../../cli/src/api/artifacts/accountArtifactStore';
+import { createAccountArtifactStore, createCredentialedAccountArtifactStore } from '../../../../cli/src/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '../../../../cli/src/api/client/serverHttpBaseUrl';
 import { createMachineContentCodec } from '../../../../cli/src/api/machine/machineStoredContent';
-import { createDeploymentPreparationContentArtifactIdV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
-import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1,
-    DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_TARGET_LINK_ACTION_ID_V1,
+import { createDeploymentPreparationContentArtifactIdV1, createDeploymentPreparationEnvironmentIdV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
+import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1,
+    DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_TARGET_LINK_ACTION_ID_V1,
     DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, deploymentCopyDataLinkChildRoleV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { MACHINE_SERVICE_ADOPT_ACTION_ID } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { createDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import { listDeploymentTargetLinksInTx } from './deploymentTargetLinkReadService';
+import { sealEnrolledRecipientKey } from './deploymentAccountRecipient.testkit';
 import { isDeploymentPreparationAuthorizedInTx, isDeploymentPreparationHttpPurposeInTx,
     readDeploymentCreateHttpPurposeInTx, readDeploymentLinkPreparationHttpPurpose,
     readDeploymentPreparationAuthorizationInTx } from './deploymentPreparationAuthorization';
@@ -88,6 +95,366 @@ describe('reviewed create preparation authority', () => {
             env: { HAPPIER_SERVER_IDENTITY_ID: serverId } });
     }, 180_000);
     afterAll(async () => { await harness?.close(); });
+
+    const token = (accountId: string) => auth.createToken(accountId, undefined,
+        { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+    const bearer = (value: string) => ({ ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${value}` });
+    const environmentsPath = '/v1/deployments/environments';
+
+    function deploymentClient(app: ReturnType<typeof createAuthenticatedTestApp>, machine: {
+        id: string; installationId: string; privateKey: Uint8Array;
+    }) {
+        const target = { kind: 'machine' as const, machineId: machine.id };
+        const signedHeaders = (root: ExternalActionExecutionAuthorizationV1, request: Readonly<{ method: string; path: string; body?: unknown }>) => ({
+            ...currentAccountStoredContentCompatibilityHeaders,
+            ...createExternalActionAuthorizedRequestHeaders({ authorization: root, effectActionId: root.binding.actionId,
+                target, installationId: machine.installationId, ...request, privateKey: machine.privateKey }),
+        });
+        const mint = (rootActionId: string, value: string, envelope: ReturnType<typeof sealExternalActionRequestV2>
+            | Readonly<{ v: 1; requestId: string; target: typeof target; input: unknown }>) => app.inject({
+            method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(rootActionId),
+            headers: bearer(value), payload: { v: 1, envelope, machineId: machine.id },
+        });
+        const save = (root: ExternalActionExecutionAuthorizationV1, body: ReturnType<typeof DeploymentEnvironmentCreateStorageInputV1Schema.parse>) => app.inject({
+            method: 'POST', url: environmentsPath, payload: body, headers: signedHeaders(root, { method: 'POST', path: environmentsPath, body }),
+        });
+        async function reserve(input: {
+            accountId: string; custodianAccountId: string; token: string; environmentId: string; projectSourceId: string;
+            contentArtifactId: string; linkArtifactId: string; owner: Parameters<typeof createDeploymentArtifactForHost>[0]['owner'];
+            artifacts: ReturnType<typeof createCredentialedAccountArtifactStore>; title: string;
+            envelope: (actionId: string, actionInput: unknown) => Parameters<typeof mint>[2];
+        }) {
+            const readPath = `${environmentsPath}/${input.environmentId}?serverId=${serverId}`;
+            const current = await app.inject({ method: 'GET', url: readPath, headers: bearer(input.token) });
+            expect(current.statusCode, current.body).toBe(200);
+            const detail = current.json<{ environment: { revision: number }; targetLinks: Array<{ id: string; revision: number }> }>();
+            const targetLink = detail.targetLinks[0]!;
+            const deployAction = DEPLOYMENT_DEPLOY_ACTION_ID_V1;
+            const authored = { serverId, environmentId: input.environmentId, targetLinkId: targetLink.id, requestKey: crypto.randomUUID() };
+            const admitted = await mint(deployAction, input.token, input.envelope(deployAction, authored));
+            expect(admitted.statusCode, admitted.body).toBe(200);
+            const root = ExternalActionExecutionAuthorizationV1Schema.parse(admitted.json());
+            expect(root.binding).toMatchObject({ accountId: input.accountId, custodianAccountId: input.custodianAccountId });
+            const candidate = root.binding.deploymentCandidatePublication;
+            expect(candidate).toMatchObject({ environmentId: input.environmentId, source: { id: input.projectSourceId } });
+            const authorizationHeaders: Parameters<typeof input.artifacts.create>[0]['authorizationHeaders'] = async request => signedHeaders(root, request);
+            const readOptions = { expectedOwner: input.owner, prepareRecipients: false, includeSharedAudience: false, authorizationHeaders };
+            for (const artifactId of [input.contentArtifactId, input.linkArtifactId]) {
+                expect(await input.artifacts.read(artifactId, readOptions)).toMatchObject({ artifactId, body: expect.any(String) });
+            }
+            const receipt = await createDeploymentArtifactForHost({ artifacts: input.artifacts, owner: input.owner,
+                projectSourceId: input.projectSourceId, environmentId: input.environmentId,
+                receiptOf: { targetLinkArtifactId: input.linkArtifactId }, async assertCurrent() {},
+                content: { artifactId: candidate!.contentArtifactId, prepareRecipients: true,
+                    header: { kind: 'deployment-receipt.v1', title: input.title }, body: JSON.stringify(createDeploymentV1().content.v),
+                    authorizationHeaders },
+            });
+            const body = DeploymentDeployAdmissionInputV1Schema.parse({ ...authored, actionOperationId: authored.requestKey,
+                expectedRevision: detail.environment.revision, expectedTargetLinkRevision: targetLink.revision,
+                contentArtifactId: receipt.artifactId, contentHeaderVersion: receipt.revision.headerVersion,
+                contentBodyVersion: receipt.revision.bodyVersion });
+            const deployPath = `${environmentsPath}/${input.environmentId}/deploy`;
+            const reserved = await app.inject({ method: 'POST', url: deployPath, payload: body,
+                headers: signedHeaders(root, { method: 'POST', path: deployPath, body }) });
+            expect(reserved.statusCode, reserved.body).toBe(200);
+            const result = DeploymentReceiptResultV1Schema.parse(reserved.json());
+            expect(result).toMatchObject({ ok: true, state: 'queued' });
+            if (!result.ok || !('deploymentId' in result)) throw new Error('Expected a reserved deployment');
+            expect(await db.deployment.findUnique({ where: { id: result.deploymentId } })).toMatchObject({
+                environmentId: input.environmentId, targetLinkId: targetLink.id, requestedByAccountId: input.accountId,
+                contentArtifactId: receipt.artifactId, state: 'queued', acceptedControllerMachineId: machine.id,
+            });
+            return result;
+        }
+        return { mint, save, signedHeaders, reserve };
+    }
+
+    function registerDeploymentClientRoutes(app: ReturnType<typeof createAuthenticatedTestApp>) {
+        registerExternalActionRoutes(app, { dispatch: async () => { throw new Error('Unexpected daemon dispatch'); } });
+        registerDeploymentRoutes(app);
+        registerAccountEncryptionRoutes(app);
+        artifactsRoutes(app);
+    }
+
+    it.each([
+        { project: 'existing', requesterMode: 'encrypted' },
+        { project: 'new', requesterMode: 'encrypted' },
+        { project: 'new', requesterMode: 'plain' },
+    ] as const)('preserves Team custody with a $requesterMode requester in the $project Project', async ({ project, requesterMode }) => {
+        const [custodian, reader] = await Promise.all([createRotatedE2eeAccount(), createRotatedE2eeAccount()]);
+        const encryptedRequester = requesterMode === 'encrypted' ? await createRotatedE2eeAccount() : undefined;
+        const requester = encryptedRequester ?? await db.account.create({ data: { encryptionMode: 'plain' },
+            select: { id: true, tokenEpoch: true } }).then(({ id, tokenEpoch }) => ({ accountId: id, tokenEpoch }));
+        const team = await db.team.create({ data: { name: 'Deployment team' } });
+        const owner = { kind: 'team' as const, teamId: team.id };
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: custodian.accountId, role: 'owner' },
+            { teamId: team.id, accountId: reader.accountId, role: 'member' },
+            { teamId: team.id, accountId: requester.accountId, role: 'admin' },
+        ] });
+        const installation = nacl.sign.keyPair();
+        const installationId = crypto.randomUUID();
+        const machineKey = nacl.randomBytes(32);
+        const machineOwnerEnvelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey,
+            recipientPublicKey: custodian.retiredContent.publicKey, randomBytes: nacl.randomBytes });
+        const { id: machineId } = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.accountId,
+            active: true, metadata: createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: machineKey, encryptionVariant: 'dataKey' })
+                .encodeStored({ host: 'Team computer' }),
+            dataEncryptionKey: machineOwnerEnvelope,
+            installationId, installationPublicKey: installation.publicKey, operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
+        } });
+        expect(await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: custodian.accountId,
+            machineId, principal: owner, level: 'admin' }))).toMatchObject({ kind: 'saved' });
+        for (const account of encryptedRequester ? [reader, encryptedRequester] : [reader]) {
+            const recipient = await sealEnrolledRecipientKey(account.accountId, machineKey, 'machine');
+            await db.machineKeyEnvelope.create({ data: { machineId, recipientAccountId: account.accountId,
+                encryptedDataKey: privacyKit.decodeBase64(recipient.encryptedDataKey),
+                machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(machineOwnerEnvelope),
+                recipientContentPublicKeyFingerprint: recipient.recipientContentPublicKeyFingerprint,
+            } });
+        }
+        const newProject = { name: 'Team Project', requestKey: crypto.randomUUID(), owner };
+        const existingSource = project === 'existing' ? await inTx(tx => createProjectSourceInTx(tx, custodian.accountId, {
+            serverId, ...newProject,
+        })) : undefined;
+        if (existingSource && !existingSource.ok) throw new Error('Expected the Team Project');
+        const selectedProject = existingSource ? { projectSourceId: existingSource.source.id } : { newProject };
+        const firstTargetLink = { machines: [{ machineId, installationId }] };
+        const storageBase = { serverId, ...selectedProject, requestKey: crypto.randomUUID(),
+            protection: 'nonProduction' as const, purpose: 'standard' as const, deployerMode: 'members' as const,
+            controllerMachineId: machineId, buildMachineId: machineId };
+        const input = DeploymentEnvironmentCreateIntentInputV1Schema.parse({ ...storageBase, mode: 'apply',
+            name: 'Colleague deployment', definition: { from: 'compose', document: 'services: {app: {image: nginx:1}}',
+                profiles: [], services: ['app'] }, firstTargetLink });
+        const encryption = (account: typeof custodian) => ({ type: 'dataKey' as const, publicKey: account.retiredContent.publicKey,
+            machineKey: account.retiredContent.secretKey, contentRoot: account.rotatedRoot });
+        const [custodianToken, readerToken, requesterToken] = await Promise.all([
+            token(custodian.accountId), token(reader.accountId), token(requester.accountId),
+        ]);
+        const actionId = DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1;
+        const target = { kind: 'machine' as const, machineId };
+        const seal = (rootActionId: string, rootInput: unknown, account?: typeof custodian) => {
+            const requestId = crypto.randomUUID();
+            return account ? sealExternalActionRequestV2({ input: rootInput, material: { ...encryption(account), machineKey },
+                randomBytes: nacl.randomBytes, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                binding: { serverIdentityId: serverId, actionId: rootActionId, accountId: account.accountId, target, requestId,
+                    authentication: { kind: 'account', tokenEpoch: account.tokenEpoch } },
+            }) : { v: 1 as const, requestId, target, input: rootInput };
+        };
+
+        await withAuthenticatedTestApp(app => {
+            registerDeploymentClientRoutes(app);
+            registerTeamMemberRoutes(app);
+        }, async app => {
+            const client = deploymentClient(app, { id: machineId, installationId, privateKey: installation.secretKey });
+            const envelope = seal(actionId, input, encryptedRequester);
+            const minted = await client.mint(actionId, requesterToken, envelope);
+            const authorization = await (async () => {
+                if (encryptedRequester) {
+                    expect(minted.statusCode, minted.body).toBe(200);
+                    return ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+                }
+                expect(minted.statusCode, minted.body).toBe(409);
+                expect(minted.json()).toMatchObject({ code: 'target_unavailable',
+                    failureCause: { errorCode: 'recipient_encryption_incompatible' } });
+                // Exercise Home storage from an already admitted root for this mixed-mode pair.
+                return auth.mintExternalActionExecutionAuthorization({ serverIdentityId: serverId,
+                    accountId: requester.accountId, authentication: { kind: 'account', tokenEpoch: requester.tokenEpoch },
+                    actionId, requestId: envelope.requestId, target, machineId, installationId, custodianAccountId: custodian.accountId,
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                    deploymentPreparationAdmission: projectDeploymentPreparationAdmissionV1(actionId, input),
+                }, { input });
+            })();
+            expect(authorization.binding).toMatchObject({ accountId: requester.accountId, custodianAccountId: custodian.accountId });
+            const url = await app.listen({ host: '127.0.0.1', port: 0 });
+            await runWithServerHttpBaseUrl(url, async () => {
+                const store = (account: typeof custodian, value: string) =>
+                    createCredentialedAccountArtifactStore({ token: value, encryption: encryption(account) }, { serverIdentityId: serverId });
+                const writer = store(custodian, custodianToken);
+                const environmentBody = JSON.stringify({ ...createDeploymentEnvironmentDetailV1().content, name: input.name });
+                const linkBody = JSON.stringify({ services: ['private-app'] });
+                const prepare = async (root: ExternalActionExecutionAuthorizationV1) => {
+                    const preparedEnvironmentId = createDeploymentPreparationEnvironmentIdV1(root.binding);
+                    const projectSourceId = existingSource?.source.id ?? newProjectSourceIdV1(preparedEnvironmentId);
+                    const publish = async (slot: 'environment' | 'runtimeLink', kind: string, body: string) => {
+                        const artifactId = createDeploymentPreparationContentArtifactIdV1(root.binding, slot);
+                        const created = await writer.create({ artifactId, owner, savedBy: null, body,
+                            header: nameArtifactProjectSourceV1({ kind, title: input.name, environmentId: preparedEnvironmentId }, projectSourceId, owner) });
+                        return { contentArtifactId: created.artifactId, contentHeaderVersion: created.revision.headerVersion,
+                            contentBodyVersion: created.revision.bodyVersion };
+                    };
+                    const environment = await publish('environment', 'deployment-environment.v1', environmentBody);
+                    const link = await publish('runtimeLink', 'deployment-target-link.v1', linkBody);
+                    const payload = DeploymentEnvironmentCreateStorageInputV1Schema.parse({ ...storageBase, preparedEnvironmentId,
+                        definitionCommitment: 'a'.repeat(43), ...environment, firstTargetLink: { ...firstTargetLink, ...link } });
+                    return { preparedEnvironmentId, projectSourceId, environment, link, payload };
+                };
+                const { preparedEnvironmentId, projectSourceId, environment, link, payload } = await prepare(authorization);
+                const stored = await db.artifact.findMany({ where: { id: { in: [environment.contentArtifactId, link.contentArtifactId] } } });
+                expect(stored).toHaveLength(2);
+                for (const artifact of stored) {
+                    expect(artifact).toMatchObject({ accountId: null, ownerTeamId: team.id, teamEncryptionMode: 'e2ee',
+                        bodyWrittenBy: custodian.accountId });
+                }
+                expect(await db.artifact.count({ where: { accountId: requester.accountId } })).toBe(0);
+                const first = await client.save(authorization, payload);
+                if (!encryptedRequester) {
+                    expect(first.statusCode, first.body).toBe(403);
+                    expect(first.json()).toMatchObject({ ok: false, error: 'deployment_access_denied' });
+                    expect(await db.projectSource.findUnique({ where: { id: projectSourceId } })).toBeNull();
+                    expect(await db.artifactKeyEnvelope.count({ where: { recipientAccountId: requester.accountId,
+                        artifactId: { in: [environment.contentArtifactId, link.contentArtifactId] } } })).toBe(0);
+                    return;
+                }
+                expect(first.statusCode, first.body).toBe(200);
+                // Retry the same authored key after losing the response, through a fresh signed invocation and publication.
+                const renewed = await client.mint(actionId, requesterToken, seal(actionId, input, encryptedRequester));
+                expect(renewed.statusCode, renewed.body).toBe(200);
+                const freshRoot = ExternalActionExecutionAuthorizationV1Schema.parse(renewed.json());
+                expect(freshRoot.binding.requestId).not.toBe(authorization.binding.requestId);
+                const freshPreparation = await prepare(freshRoot);
+                expect(freshPreparation.preparedEnvironmentId).not.toBe(preparedEnvironmentId);
+                expect(freshPreparation.payload.requestKey).toBe(payload.requestKey);
+                const retry = await client.save(freshRoot, freshPreparation.payload);
+                expect(retry.statusCode, retry.body).toBe(200);
+                expect(retry.json()).toMatchObject({ ok: true, replayed: true, environmentId: preparedEnvironmentId, projectSourceId });
+                expect(await db.deploymentEnvironment.findUnique({ where: { id: freshPreparation.preparedEnvironmentId } })).toBeNull();
+                if (project === 'new') expect(await db.projectSource.findUnique({ where: { id: freshPreparation.projectSourceId } })).toBeNull();
+                expect(await db.deploymentEnvironment.findMany({ where: { projectSourceId },
+                    select: { id: true, createdByAccountId: true, runtimeTargetLinkId: true } })).toEqual([
+                    { id: preparedEnvironmentId, createdByAccountId: requester.accountId, runtimeTargetLinkId: expect.any(String) },
+                ]);
+                const links = await db.deploymentTargetLink.findMany({ where: { environmentId: preparedEnvironmentId },
+                    select: { id: true, createdByAccountId: true } });
+                expect(links).toEqual([{ id: expect.any(String), createdByAccountId: requester.accountId }]);
+                const readPath = `${environmentsPath}/${preparedEnvironmentId}?serverId=${serverId}&includeArtifacts=true`;
+                const reopen = async (account: typeof custodian, value: string) => {
+                    const response = await app.inject({ method: 'GET', url: readPath, headers: bearer(value) });
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(response.json()).toMatchObject({ ok: true,
+                        environment: { owner, createdByAccountId: requester.accountId, runtimeTargetLinkId: links[0]!.id,
+                            capabilities: { read: true, deploy: true } },
+                        targetLinks: links,
+                        artifacts: expect.arrayContaining([expect.objectContaining({ id: environment.contentArtifactId, owner })]),
+                    });
+                    const artifacts = store(account, value);
+                    const readOptions = { expectedOwner: owner, prepareRecipients: false, includeSharedAudience: false };
+                    expect(await artifacts.read(environment.contentArtifactId, readOptions))
+                        .toMatchObject({ owner, body: environmentBody });
+                    expect(await artifacts.read(link.contentArtifactId, readOptions))
+                        .toMatchObject({ owner, body: linkBody });
+                };
+                const reserve = (account: typeof custodian, value: string) => client.reserve({
+                    accountId: account.accountId, custodianAccountId: custodian.accountId, token: value, environmentId: preparedEnvironmentId,
+                    projectSourceId, contentArtifactId: environment.contentArtifactId, linkArtifactId: link.contentArtifactId, owner,
+                    artifacts: store(account, value), title: input.name, envelope: (deployAction, authored) => seal(deployAction, authored, account),
+                });
+                const cancel = async (deployment: Awaited<ReturnType<typeof reserve>>, value: string) => {
+                    const cancelled = await app.inject({ method: 'POST', url: `${environmentsPath}/${preparedEnvironmentId}/deployments/${deployment.deploymentId}/transitions`,
+                        headers: bearer(value), payload: { serverId, environmentId: preparedEnvironmentId, deploymentId: deployment.deploymentId,
+                            expectedReceiptRevision: deployment.deploymentRevision, kind: 'cancel' } });
+                    expect(cancelled.statusCode, cancelled.body).toBe(200);
+                };
+                await cancel(await reserve(encryptedRequester, requesterToken), requesterToken);
+                await reopen(custodian, custodianToken);
+                await reopen(reader, readerToken);
+                await cancel(await reserve(custodian, custodianToken), custodianToken);
+                await cancel(await reserve(reader, readerToken), readerToken);
+                const left = await app.inject({ method: 'POST', url: '/v1/teams/members/leave', headers: bearer(requesterToken),
+                    payload: { v: 1, teamId: team.id } });
+                expect(left.statusCode, left.body).toBe(200);
+                await reopen(custodian, custodianToken);
+                await reopen(reader, readerToken);
+                await cancel(await reserve(custodian, custodianToken), custodianToken);
+                await reserve(reader, readerToken);
+                const removed = await app.inject({ method: 'GET', url: readPath, headers: bearer(requesterToken) });
+                expect(removed.json()).toMatchObject({ ok: false });
+                const deniedId = crypto.randomUUID();
+                const sample = stored[0]!;
+                const deniedWrite = await app.inject({ method: 'POST', url: '/v1/artifacts', headers: bearer(requesterToken),
+                    payload: { id: deniedId, owner, kind: sample.kind, header: privacyKit.encodeBase64(sample.header),
+                        body: privacyKit.encodeBase64(sample.body), dataEncryptionKey: privacyKit.encodeBase64(sample.dataEncryptionKey) } });
+                expect(deniedWrite.statusCode, deniedWrite.body).toBe(403);
+                expect(deniedWrite.json()).toEqual({ error: 'artifact_access_forbidden' });
+                expect(await db.artifact.findUnique({ where: { id: deniedId } })).toBeNull();
+            });
+        }, { authentication: 'real' });
+    });
+
+    it('lets a plain Personal Project owner create and reserve the first deployment on another plain Account’s Machine', async () => {
+        const createPlainAccount = () => db.account.create({
+            data: { encryptionMode: 'plain' }, select: { id: true },
+        });
+        const [custodian, requester] = await Promise.all([createPlainAccount(), createPlainAccount()]);
+        const owner = { kind: 'account' as const, accountId: requester.id };
+        const installation = nacl.sign.keyPair();
+        const installationId = crypto.randomUUID();
+        const { id: machineId } = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
+            active: true, metadata: encodePlainMachineStoredContent({ host: 'Shared Personal computer', platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/tmp', happyHomeDir: '/tmp/happier' }),
+            dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), installationId, installationPublicKey: installation.publicKey,
+            operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
+        } });
+        await makeShareEligibleForTest(custodian.id, requester.id);
+        expect(await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: custodian.id,
+            machineId, principal: owner, level: 'admin' }))).toMatchObject({ kind: 'saved', readiness: 'ready' });
+        const requesterToken = await token(requester.id);
+        const target = { kind: 'machine' as const, machineId };
+        const envelope = (_actionId: string, input: unknown) => ({ v: 1 as const, requestId: crypto.randomUUID(), target, input });
+        const firstTargetLink = { machines: [{ machineId, installationId }] };
+        const storageBase = { serverId, newProject: { name: 'Personal Project', requestKey: crypto.randomUUID(), owner },
+            requestKey: crypto.randomUUID(), protection: 'nonProduction' as const, purpose: 'standard' as const, deployerMode: 'managers' as const,
+            controllerMachineId: machineId, buildMachineId: machineId };
+        const input = DeploymentEnvironmentCreateIntentInputV1Schema.parse({ ...storageBase, mode: 'apply', name: 'Personal deployment',
+            definition: { from: 'compose', document: 'services: {app: {image: nginx:1}}', profiles: [], services: ['app'] }, firstTargetLink });
+
+        await withAuthenticatedTestApp(registerDeploymentClientRoutes, async app => {
+            const client = deploymentClient(app, { id: machineId, installationId, privateKey: installation.secretKey });
+            const actionId = DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1;
+            const minted = await client.mint(actionId, requesterToken, envelope(actionId, input));
+            expect(minted.statusCode, minted.body).toBe(200);
+            const root = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+            expect(root.binding).toMatchObject({ accountId: requester.id, custodianAccountId: custodian.id, accountEncryptionMode: 'plain' });
+            const environmentId = createDeploymentPreparationEnvironmentIdV1(root.binding);
+            const projectSourceId = newProjectSourceIdV1(environmentId);
+            const artifacts = createCredentialedAccountArtifactStore({ token: requesterToken, encryption: null }, { serverIdentityId: serverId });
+            const url = await app.listen({ host: '127.0.0.1', port: 0 });
+            await runWithServerHttpBaseUrl(url, async () => {
+                const publish = async (slot: 'environment' | 'runtimeLink', kind: string, body: unknown) => {
+                    const created = await createDeploymentArtifactForHost({ artifacts, owner, projectSourceId, environmentId,
+                        publication: 'create', async assertCurrent() {},
+                        content: { artifactId: createDeploymentPreparationContentArtifactIdV1(root.binding, slot),
+                            header: { kind, title: input.name }, body: JSON.stringify(body),
+                            authorizationHeaders: async request => client.signedHeaders(root, request) },
+                    });
+                    return { contentArtifactId: created.artifactId, contentHeaderVersion: created.revision.headerVersion,
+                        contentBodyVersion: created.revision.bodyVersion };
+                };
+                const environment = await publish('environment', 'deployment-environment.v1', { ...createDeploymentEnvironmentDetailV1().content, name: input.name });
+                const link = await publish('runtimeLink', 'deployment-target-link.v1', { services: ['app'] });
+                const saved = await client.save(root, DeploymentEnvironmentCreateStorageInputV1Schema.parse({ ...storageBase,
+                    preparedEnvironmentId: environmentId, definitionCommitment: 'a'.repeat(43), ...environment,
+                    firstTargetLink: { ...firstTargetLink, ...link } }));
+                expect(saved.statusCode, saved.body).toBe(200);
+                expect(saved.json()).toMatchObject({ ok: true, environmentId, projectSourceId });
+                expect(await db.deploymentEnvironment.findUnique({ where: { id: environmentId } })).toMatchObject({
+                    createdByAccountId: requester.id, controllerMachineId: machineId, contentArtifactId: environment.contentArtifactId,
+                });
+                expect(await db.deploymentTargetLink.findMany({ where: { environmentId }, select: { createdByAccountId: true, contentArtifactId: true } }))
+                    .toEqual([{ createdByAccountId: requester.id, contentArtifactId: link.contentArtifactId }]);
+                for (const artifactId of [environment.contentArtifactId, link.contentArtifactId]) {
+                    const stored = await db.artifact.findUnique({ where: { id: artifactId } });
+                    expect(stored).toMatchObject({ accountId: requester.id, ownerTeamId: null, bodyWrittenBy: requester.id });
+                    expect(privacyKit.encodeBase64(stored!.dataEncryptionKey)).toBe(ARTIFACT_PLAIN_DATA_KEY_MARKER);
+                }
+                await client.reserve({ accountId: requester.id, custodianAccountId: custodian.id, token: requesterToken,
+                    environmentId, projectSourceId, contentArtifactId: environment.contentArtifactId, linkArtifactId: link.contentArtifactId,
+                    owner, artifacts, title: input.name, envelope });
+            });
+        }, { authentication: 'real' });
+    });
 
     async function fixture() {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });

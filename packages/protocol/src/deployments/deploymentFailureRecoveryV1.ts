@@ -97,7 +97,7 @@ const dockerSocketRemedy = (endpoint: string) =>
 const unreviewedRecipientRemedy = (computer: string) =>
     `This would send secrets to ${computer}. Nothing was sent. Save the variables yourself to allow it.`;
 
-const recoveries = {
+const localizedRecoveries = {
     [PAIRING_CONTENT_RELINK_REQUIRED]: recovery(
         "This Machine can't open your Account's encrypted content. If the Machine is yours, link it again. If someone else owns it, deploy from a Machine of your own for now.",
         'machines', 'Review Machine access',
@@ -323,6 +323,23 @@ const recoveries = {
     private_service_destination_unreachable: recovery('The shared service is not accepting connections on its Machine. Check that it is running there, then deploy again.', 'machines', 'Check shared service'),
     machine_carrier_unavailable: recovery('Happier could not reach the other Machine over the Happier network. Check that both Machines are online, then deploy again.', 'machines', 'Check Machine connection'),
     private_service_container_bridge_unavailable: recovery("Happier could not connect this app's containers to the shared service. Check the container service on this Machine, then deploy again.", 'machines', 'Check container connection'),
+} as const;
+
+// These create refusals use the owner's English until their locale entries ship.
+const recoveries = {
+    ...localizedRecoveries,
+    deployment_personal_create_requires_own_machine: recovery(
+        'Choose a Machine you own to create a personal Environment. To use this shared Machine, choose a Team Project.',
+        'machines', 'View Machines',
+    ),
+    deployment_create_machine_encryption_unavailable: recovery(
+        "This Machine can't save the Environment with the encryption your Account requires. Choose another Machine or ask this Machine's owner to check encryption on it.",
+        'machines', 'View Machines',
+    ),
+    deployment_create_requires_machine_owner_fresh_create: recovery(
+        "Ask this Machine's owner to create the Environment from a device with their original Account key.",
+        'machines', 'View Machines',
+    ),
 } as const;
 
 const missingFacts = {
@@ -742,7 +759,7 @@ export function projectDeploymentSourceCheckoutRequiredV1(target: OpenProjectInp
         'deployment_source_checkout_required');
 }
 
-const sentences = { ...recoveries, ...missingFacts, ...cases } as const;
+const sentences = { ...localizedRecoveries, ...missingFacts, ...cases } as const;
 /** One of this owner's sentences, by the refusal or missing fact it answers. */
 export type DeploymentRecoverySentenceIdV1 = keyof typeof sentences;
 export type DeploymentRecoverySentenceV1 = Readonly<{ id: DeploymentRecoverySentenceIdV1; values?: undefined }> | DeploymentRecoveryNamedSentenceV1;

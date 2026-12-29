@@ -1883,6 +1883,13 @@ Create uses Machine Use only to carry the original Account Action to its host;
 the host's existing definition admission requires Manage before preparation or
 creation and returns `deployment_access_denied` for a Use requester. This also
 applies to authored and prepared Create inputs on a foreign Machine.
+On a shared Machine, Team Project Create binds the Team selected by the
+requester. The Machine owner's ordinary Team access writes the Environment
+and Target Link, and Home records the requester as author. For an encrypted
+requester, Team Project Create requires the Machine owner's Account encryption
+material before publishing either item. Existing Environment content follows
+that Environment's deployer admission. A plain Account can create its own
+Personal Environment using its existing Account storage.
 Host admission permits Machine Use for an existing deployment's stored-definition redeploy,
 rollback and deployment-scoped `deployments.restart`, not creation or definition
 overrides. Machine-wide service control remains Manage-only. Restart selects

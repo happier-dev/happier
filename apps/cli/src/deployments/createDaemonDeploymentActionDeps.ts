@@ -180,7 +180,7 @@ import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity
 import { executePreviewTemplateCreationForHost, type PreviewTemplateCreationPlanForHost } from './templates/previewCreate';
 import type { HostReviewedChildInvocationV1, HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/executor/types';
 import { readDeploymentTemplateDeployIntentV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
-import { createEnvironmentDatabaseReaderAdmission, explainEnvironmentLockedForAnotherPerson, openEnvironmentArtifactWithCustodianFallback } from './openEnvironmentArtifactForHost';
+import { createEnvironmentDatabaseReaderAdmission, createEnvironmentDeployerArtifactStore, explainEnvironmentLockedForAnotherPerson, openEnvironmentArtifactWithCustodianFallback } from './openEnvironmentArtifactForHost';
 import { executeOpenedDeploymentEnvironmentGetForHost, readDeploymentEnvironmentContentForHost, readDeploymentEnvironmentForHost, readRetainedDeploymentEnvironmentForHost, requireLiveDeploymentEnvironmentForHost, requireOpenedDeploymentEnvironmentForHost, type OpenedDeploymentEnvironmentDetailV1 } from './readEnvironmentForHost';
 import {
     readDeploymentEnvironmentListPreviewHeadsForHost,
@@ -432,10 +432,10 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
     type ReadAdmission = Parameters<typeof openEnvironmentArtifactWithCustodianFallback>[0]['admitOpened'];
     const open = async (id: string | null, context: ActionExecutorContext,
         authorizationHeaders: ArtifactRequestAuthorizationHeaders = artifactAuthorization(context), expectedOwner?: ArtifactOwnerV1,
-        admitOpened?: ReadAdmission) => {
+        admitOpened?: ReadAdmission, store = artifacts) => {
         await assertCurrent(context);
         if (id === null) return null;
-        const artifact = await atHome(() => artifacts.read(id, { signal: context.signal, prepareRecipients: false,
+        const artifact = await atHome(() => store.read(id, { signal: context.signal, prepareRecipients: false,
             includeSharedAudience: false, authorizationHeaders, admitOpened, ...(expectedOwner ? { expectedOwner } : {}),
             allowHostedDeploymentRead: context.authority !== 'account_automation' })).catch((error: unknown) => {
             throw explainEnvironmentLockedForAnotherPerson(error, context, host.installedCredentials);
@@ -446,6 +446,12 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
     };
     const openEnvironmentContent = (id: string, context: ActionExecutorContext, expectedOwner?: ArtifactOwnerV1) =>
         open(id, context, undefined, expectedOwner);
+    const openCreateSource = (environmentId: string, context: ActionExecutorContext) => {
+        const store = createEnvironmentDeployerArtifactStore({ requester: host.credentials, installed: host.installedCredentials,
+            serverHttpBaseUrl: host.serverHttpBaseUrl, context, createSourceEnvironmentId: environmentId });
+        return store ? (id: string, current: ActionExecutorContext, expectedOwner?: ArtifactOwnerV1) =>
+            open(id, current, undefined, expectedOwner, undefined, store) : undefined;
+    };
     const pendingDeploymentContent = (context: ActionExecutorContext) => ({
         // The Environment resource carries the sealed pending intent. Its
         // receipt candidate belongs to the reviewed Deploy effect.
@@ -1446,9 +1452,11 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
     function previewCreateHost(context: ActionExecutorContext) {
         const defaultsHost = atHome(() => creationDefaultsHost(context));
         return { ...host, assertCurrent: defaultsHost.assertCurrent, resolveRequestHeaders: headers,
-            readPreviewTemplate: (request: Readonly<{ environmentId: string; context: ActionExecutorContext; expectedOwner?: ArtifactOwnerV1 }>) =>
-                readDeploymentEnvironmentForHost(request, { readMetadata: readEnvironmentMetadata, assertCurrent,
-                    open: (id, current, expectedOwner) => openEnvironmentContent(id, current, expectedOwner ?? request.expectedOwner) }) };
+            readPreviewTemplate: (request: Readonly<{ environmentId: string; context: ActionExecutorContext; expectedOwner?: ArtifactOwnerV1 }>) => {
+                const openSource = openCreateSource(request.environmentId, request.context) ?? openEnvironmentContent;
+                return readDeploymentEnvironmentForHost(request, { readMetadata: readEnvironmentMetadata, assertCurrent,
+                    open: (id, current, expectedOwner) => openSource(id, current, expectedOwner ?? request.expectedOwner) });
+            } };
     }
     function prepareEnvironmentCreate(request: CreatePreparationRequest & { nativeOrigin: import('@happier-dev/deployments/contracts/v1').DeploymentNativeComposeOriginV1 }): Promise<NativeCreatePreparation>;
     function prepareEnvironmentCreate(request: CreatePreparationRequest & { nativeOrigin?: undefined }): Promise<CreatePreparation>;
@@ -1456,6 +1464,9 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         try {
             await requireDefinitionManage(context, 'deployment_access_denied');
             if (input.serverId !== host.serverId) return failure('server_scope_mismatch');
+            const binding = context.externalActionExecutionAuthorization?.binding;
+            const foreignCreate = binding !== undefined && binding.accountId !== binding.custodianAccountId
+                && binding.actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1;
             const reviewedCommitment = creationReview?.definitionCommitment;
             if (input.definition?.from === 'catalogApp') return reviewedCommitment !== undefined
                 ? failure('approval_stale') : getTemplates().prepareCreate(input, context, creationReview);
@@ -1470,6 +1481,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 : admittedPreview;
             const copy = await resolveEnvironmentCreateCopyForHost({ input: preview.input, context }, {
                 ...createHost, readMetadata: readEnvironmentMetadata,
+                ...(preview.input.copyFrom ? { openCopySource: openCreateSource(preview.input.copyFrom.environmentId, context) } : {}),
                 async readDataProvisionDeclaration(source) {
                     const lease = host.acquirePluginRuntimeRegistryLease
                         ? await host.acquirePluginRuntimeRegistryLease() : tryAcquireAuthoritativePluginRuntimeRegistryLease();
@@ -1489,11 +1501,24 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             const authored = copy.input;
             const defaults = await atHome(() => prepareDeploymentCreationDefaultsForHost({
                 projectSourceId: authored.projectSourceId, newProject: authored.newProject, actionId: 'deployments.environments.create', context,
+                ...(foreignCreate ? { admitProjectOwner(owner: ArtifactOwnerV1) {
+                    const expected = authored.newProject?.owner ?? authored.expectedOwner;
+                    if ((owner.kind === 'team' && !expected) || (expected && !sameArtifactOwnerV1(expected, owner))) return refuse('source_changed');
+                    if (owner.kind === 'account' && binding.accountEncryptionMode === 'e2ee'
+                        && !readRequesterAccountActionTransportContext(context.externalActionExecutionAuthorization)?.credentials.encryption) {
+                        return refuse('deployment_personal_create_requires_own_machine');
+                    }
+                } } : {}),
                 explicit: { ...(authored.controllerMachineId === undefined ? {} : { controllerMachineId: authored.controllerMachineId }),
                     ...(authored.buildMachineId === undefined ? {} : { buildMachineId: authored.buildMachineId }),
                     ...(authored.retainPreviousDeployments === undefined ? {} : { retainPreviousDeployments: authored.retainPreviousDeployments }) },
                 target: { kind: 'ownServer', machines: authored.firstTargetLink?.machines.map(machine => machine.machineId) ?? [] },
             }, defaultsHost));
+            const foreignTeamCreate = foreignCreate && defaults.projectOwner.kind === 'team';
+            const teamCustodian = foreignTeamCreate ? host.installedCredentials : undefined;
+            if (foreignTeamCreate && (!teamCustodian || readAccountIdFromToken(teamCustodian.token) !== binding.custodianAccountId)) {
+                return { ...failure('deployment_create_machine_encryption_unavailable'), effectAttempted: false };
+            }
             if (nativeOrigin) {
                 const existing = await findExistingNativeComposeTargetLinkV1({ machineId: host.machineId, origin: nativeOrigin }, {
                     async list(selection, cursor) {
@@ -1527,12 +1552,12 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             // The person's compact Apply can cross two signed requests for review.
             // Keep its definition plan stable until the receiving executor admits its effect.
             const deferred = input.mode !== 'preview' && !authored.preview && !nativeOrigin
-                && context.surface === 'ui' && !isSharedRequesterActionV1(context)
-                && isHomeAdmittedPresentUserHostInvocation(context, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1);
+                && (foreignTeamCreate || context.surface === 'ui' && !isSharedRequesterActionV1(context)
+                    && isHomeAdmittedPresentUserHostInvocation(context, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1));
             const { telemetry, ...creationValues } = defaults.values;
             const resolved = { ...authored, ...creationValues };
             const plan = await planCreate({ input: resolved, telemetry, projectOwner: defaults.projectOwner,
-                context, copy, nativeOrigin, admittedPreview: preview }, deferred || reviewedCommitment !== undefined);
+                context, copy, nativeOrigin, admittedPreview: preview, teamCustodian }, deferred || reviewedCommitment !== undefined);
             if ('errorCode' in plan) return plan;
             const definition = input.mode === 'preview' && authored.definition?.from === 'folder' ? authored.definition : undefined;
             if (definition && (resolved.controllerMachineId !== host.machineId
@@ -1558,6 +1583,10 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         pullRequestNumber: preview.provenance.pullRequestNumber,
                         ...(authored.preview?.pullRequestTitle ? { pullRequestTitle: authored.preview.pullRequestTitle } : {}),
                     } } : {}) });
+            if (foreignTeamCreate && input.mode === 'preview') {
+                return { input: { ...resolved, mode: 'apply' },
+                    preview: review(defaults.values.controllerMachineId, resolved.buildMachineId, plan.definitionCommitment) };
+            }
             if (deferred) {
                 if (!plan.definitionCommitment) return failure('invalid_action_output');
                 const preview = review(defaults.values.controllerMachineId, resolved.buildMachineId, plan.definitionCommitment);

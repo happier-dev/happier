@@ -46,6 +46,7 @@ export { resolveEnvironmentCreateCopyForHost, type EnvironmentCreateCopyResoluti
 
 export type EnvironmentCreateRequest = Readonly<{ input: DeploymentEnvironmentCreateIntentInputV1; context: ActionExecutorContext;
     projectOwner: ProjectSourceOwnerV1; copy?: EnvironmentCreateCopyResolution;
+    teamCustodian?: StoredCredentials;
     telemetry?: import('@happier-dev/protocol/deployments/deploymentTelemetryV1').DeploymentTelemetryCapabilitiesV1;
     admittedPreview?: EnvironmentCreatePreviewResolution;
     /** Captured on the target host, never an operand of the public create Action. */
@@ -193,14 +194,14 @@ export async function resolveEnvironmentCreatePreviewForHost(
 /** Called once by Action preparation after defaults resolve, never by the prepared storage carrier. */
 export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHost) {
     const artifacts = host.accountArtifacts ?? createCredentialedAccountArtifactStore(host.credentials);
-    return async ({ input, context, projectOwner, copy, nativeOrigin, admittedPreview, telemetry }: EnvironmentCreateRequest,
+    return async ({ input, context, projectOwner, copy, nativeOrigin, admittedPreview, telemetry, teamCustodian }: EnvironmentCreateRequest,
         _commitDefinitionForReview = false,
     ): Promise<Readonly<{ content: DeploymentEnvironmentContentV1; definitionCommitment: string;
         publish(context: ActionExecutorContext): Promise<DeploymentEnvironmentCreateInputV1 | ActionExecuteFailure> }> | ActionExecuteFailure> => {
         const projectFailure = (error: unknown, signal: AbortSignal | undefined) => {
             if (!signal?.aborted && (error instanceof ArtifactEncryptionMaterialUnavailableError
                 || error instanceof Error && 'code' in error && error.code === 'account_storage_currentness_unavailable')) {
-                return projectDeploymentFailure('client_required', error);
+                return projectDeploymentFailure(teamCustodian ? 'deployment_create_machine_encryption_unavailable' : 'client_required', error);
             }
             return projectDeploymentException(error, { signal });
         };
@@ -253,23 +254,29 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                     ...(input.preview?.templateOwner ? { previewTemplateOwner: input.preview.templateOwner } : {}),
                     ...(context.executionRunWorkflowRunId ? { previewCreationRunId: context.executionRunWorkflowRunId } : {}) }) });
             const requester = readRequesterAccountActionTransportContext(context.externalActionExecutionAuthorization);
-            const credentials = context.externalActionExecutionAuthorization ? requester?.credentials : host.credentials;
-            const accountId = requester?.authorization.binding.accountId ?? (credentials && readAccountIdFromToken(credentials.token));
+            const binding = context.externalActionExecutionAuthorization?.binding;
+            const credentials = teamCustodian ?? (binding ? requester?.credentials : host.credentials);
+            const accountId = binding?.accountId ?? (credentials && readAccountIdFromToken(credentials.token));
             if (!credentials || !accountId) return { ok: false, errorCode: 'client_required', error: 'client_required' };
-            const authorizationHeaders = await host.resolveRequestHeaders(context, 'deployments.environments.create',
+            const authorizationHeaders = teamCustodian ? undefined : await host.resolveRequestHeaders(context, 'deployments.environments.create',
                 { method: 'GET', path: '/v1/account/encryption/currentness' });
-            if (!authorizationHeaders) return { ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' };
+            if (!teamCustodian && !authorizationHeaders) return projectDeploymentFailure('action_forbidden');
             // Identity borrows the live push-maintained observation for own-Account Bearer reads (0 HTTP);
             // signed Action headers still read fresh HTTP, and Home enforces live authority on publish().
             const storage = await resolveCliAccountContentStorageContext({ credentials, serverBaseUrl: host.serverHttpBaseUrl,
                 authorizationHeaders, signal: context.signal, usage: 'identity', predecessor: 'read' });
             const { mode, material } = storage;
+            if (teamCustodian && (mode === 'e2ee' ? !material : binding?.accountEncryptionMode !== 'plain')) {
+                return { ...projectDeploymentFailure('deployment_create_machine_encryption_unavailable'), effectAttempted: false };
+            }
             if (material?.type === 'contentRoot') {
+                if (teamCustodian) return { ...projectDeploymentFailure('deployment_create_requires_machine_owner_fresh_create'), effectAttempted: false };
                 return { ok: false, errorCode: 'rotation_requires_fresh_create', effectAttempted: false,
                     error: `Create Environment "${input.name}" from a client that holds the original Account key.`,
                     details: { environmentName: input.name } };
             }
-            const { mode: _presentationMode, ...resolvedInput } = input;
+            // Admission already checked expectedOwner. Commit the resolved Project owner below.
+            const { mode: _presentationMode, expectedOwner: _expectedOwner, ...resolvedInput } = input;
             // Keep create equality across rotations when the original key is held locally.
             const definitionCommitment = deriveDeploymentEnvironmentCreateCommitmentV1({ accountId, mode,
                 material, intent: projectNativeJsonValueForTransport({ input: resolvedInput,
@@ -277,6 +284,14 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
             const previewDataLinks = preview.dataTargetLinks ?? [];
             const preparedEnvironmentId = prepareDeploymentEnvironmentId(context);
             const secretAnchor = createEnvironmentSecretAnchorForHost({ credentials, mode, owner: projectOwner, environmentId: preparedEnvironmentId });
+            if (teamCustodian && mode === 'e2ee' && !secretAnchor) {
+                return { ...projectDeploymentFailure('deployment_create_machine_encryption_unavailable'), effectAttempted: false };
+            }
+            // This store only publishes the new Team items. Existing items still use the requester's scoped reader.
+            const publicationArtifacts = teamCustodian
+                ? createCredentialedAccountArtifactStore(teamCustodian, {
+                    serverIdentityId: binding?.serverIdentityId, getAccountEncryptionMode: async () => mode,
+                }) : artifacts;
             async function publish(context: ActionExecutorContext): Promise<DeploymentEnvironmentCreateInputV1 | ActionExecuteFailure> {
                 try {
                     const createContent = async (kind: typeof DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 | typeof DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
@@ -286,7 +301,7 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                         const artifactId = binding && deploymentPreparationOperationForActionV1(binding.actionId) === 'create'
                             ? createDeploymentPreparationContentArtifactIdV1(binding, slot) : undefined;
                         const created = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => createDeploymentArtifactForHost({
-                            artifacts, owner: projectOwner, environmentId: preparedEnvironmentId,
+                            artifacts: publicationArtifacts, owner: projectOwner, environmentId: preparedEnvironmentId,
                             projectSourceId: input.projectSourceId ?? newProjectSourceIdV1(preparedEnvironmentId),
                             ...(secretAnchor && kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1
                                 ? { secretMark: environmentSecretMarkV1(secretAnchor, 'target') } : {}),
@@ -294,11 +309,11 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                                 ...(artifactId === undefined ? {} : { artifactId }),
                                 header: { kind, title: input.name }, body: JSON.stringify(body), signal: context.signal,
                                 beforeWrite: () => host.assertCurrent(context),
-                                authorizationHeaders: async transport => {
+                                ...(teamCustodian ? { owner: projectOwner, savedBy: null } : { authorizationHeaders: async (transport) => {
                                     const headers = await host.resolveRequestHeaders(context, 'deployments.environments.create', transport);
                                     if (!headers) throw createActionExecuteFailureError({ ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' });
                                     return headers;
-                                },
+                                } }),
                         } }));
                         return { contentArtifactId: created.artifactId, contentHeaderVersion: created.revision.headerVersion,
                             contentBodyVersion: created.revision.bodyVersion };

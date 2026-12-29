@@ -69,7 +69,7 @@ describe('Environment draft Machine Home', () => {
         [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
       await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
         actionId: 'deployments.environments.create', tokenEpoch: 0, execute: raw => {
-          const { definition, mode: _mode, name: _name, firstTargetLink: _link, ...selectors } =
+          const { definition, mode: _mode, name: _name, firstTargetLink: _link, expectedOwner: _expectedOwner, ...selectors } =
             DeploymentEnvironmentCreateIntentInputV1Schema.parse(raw);
           definitions.push(definition);
           return DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: { ...selectors,
@@ -113,7 +113,7 @@ describe('Environment draft Machine Home', () => {
       await answerExternalActionAccountForHome(homes, serverId, { machineId, installationId: 'runtime-installation',
         actionId: 'deployments.environments.create', tokenEpoch: 0, execute: raw => {
           const intent = DeploymentEnvironmentCreateIntentInputV1Schema.parse(raw);
-          const { mode: _mode, name: _name, definition: _definition, firstTargetLink: _link, ...selectors } = intent;
+          const { mode: _mode, name: _name, definition: _definition, firstTargetLink: _link, expectedOwner: _expectedOwner, ...selectors } = intent;
           return DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: { ...selectors,
             controllerMachineId: machineId, contentArtifactId: 'reviewed-content', contentHeaderVersion: 1, contentBodyVersion: 1 },
             review: { creationDefaults: { values: { controllerMachineId: machineId, retainPreviousDeployments: 1 },
@@ -182,7 +182,7 @@ describe('Environment draft Machine Home', () => {
           if (typeof input === 'object' && input !== null && 'mode' in input) {
             const intent = DeploymentEnvironmentCreateIntentInputV1Schema.parse(input);
             authored.push(intent);
-            const { mode: _mode, name: _name, definition: _definition, firstTargetLink: _link, ...selectors } = intent;
+            const { mode: _mode, name: _name, definition: _definition, firstTargetLink: _link, expectedOwner: _expectedOwner, ...selectors } = intent;
             return DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: { ...selectors,
               controllerMachineId: 'runtime', contentArtifactId: 'reviewed-content', contentHeaderVersion: 1, contentBodyVersion: 1 },
               review: { creationDefaults: { values: { controllerMachineId: 'runtime', retainPreviousDeployments: 1 },
@@ -1720,7 +1720,7 @@ describe('Environment draft Machine Home', () => {
             previewRequests++;
             // The daemon response is a genuine system boundary. Its canonical
             // defaults resolution/Team exclusion is exercised by D1's CLI owners.
-            const { mode: _mode, name: _name, definition: _definition, firstTargetLink, ...selectors } = authored;
+            const { mode: _mode, name: _name, definition: _definition, firstTargetLink, expectedOwner: _expectedOwner, ...selectors } = authored;
             const source = projectDefaults ? 'project' : owner.kind === 'team' ? 'builtin' : 'account';
             const preview = DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: {
               ...selectors, controllerMachineId: expected.controllerMachineId, buildMachineId: expected.buildMachineId,
@@ -1964,7 +1964,7 @@ describe('Environment draft Machine Home', () => {
       await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
         actionId: 'deployments.environments.create', tokenEpoch: 0, execute: input => {
           authored = DeploymentEnvironmentCreateIntentInputV1Schema.parse(input);
-          const { mode: _mode, name: _name, definition: _definition, firstTargetLink, ...selectors } = authored;
+          const { mode: _mode, name: _name, definition: _definition, firstTargetLink, expectedOwner: _expectedOwner, ...selectors } = authored;
           return { kind: 'preview', input: { ...selectors, controllerMachineId: 'runtime', buildMachineId: 'runtime',
             contentArtifactId: 'folder-definition', contentHeaderVersion: 1, contentBodyVersion: 1,
             firstTargetLink: { ...firstTargetLink, contentArtifactId: 'folder-target', contentHeaderVersion: 1, contentBodyVersion: 1 },
@@ -2224,7 +2224,7 @@ describe('Environment draft Machine Home', () => {
         execute: input => {
           if (typeof input === 'object' && input !== null && 'mode' in input) {
             authored = DeploymentEnvironmentCreateIntentInputV1Schema.parse(input) as Record<string, unknown>;
-            const { mode: _mode, name: _name, definition: _definition, intendedPlatform: _intended, ...selectors } = authored;
+            const { mode: _mode, name: _name, definition: _definition, intendedPlatform: _intended, expectedOwner: _expectedOwner, ...selectors } = authored;
             const preview = DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: {
               ...selectors, controllerMachineId: 'runtime', buildMachineId: 'runtime',
               contentArtifactId: 'host-prepared-content', contentHeaderVersion: 2, contentBodyVersion: 3,
@@ -2423,7 +2423,7 @@ describe('Environment draft Machine Home', () => {
             workspaceReadRefused = copiedFolder && (admission?.operation !== 'create' || admission.workspace?.id !== workspaceId);
             if (workspaceReadRefused) return { errorCode: 'action_forbidden' };
             if (sourceKind === 'unavailable folder') return { errorCode: 'deployment_folder_source_not_shared' };
-            const { mode: _mode, name: _name, definition: _definition, intendedPlatform: _intended, ...selectors } = authored;
+            const { mode: _mode, name: _name, definition: _definition, intendedPlatform: _intended, expectedOwner: _expectedOwner, ...selectors } = authored;
             return DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: {
               ...selectors, ...(copyFrom ? { copyPlan: { bindings: [] }, copyIntentCommitment: 'A'.repeat(43) } : {}),
               controllerMachineId: 'runtime', buildMachineId: 'runtime',
@@ -2622,7 +2622,7 @@ describe('Environment draft Machine Home', () => {
         execute: input => {
           if (typeof input === 'object' && input !== null && 'mode' in input) {
             const authored = DeploymentEnvironmentCreateIntentInputV1Schema.parse(input) as Record<string, unknown>;
-            const { mode: _mode, name: _name, definition: _definition, intendedPlatform: _intended, ...selectors } = authored;
+            const { mode: _mode, name: _name, definition: _definition, intendedPlatform: _intended, expectedOwner: _expectedOwner, ...selectors } = authored;
             expect(_intended).toEqual({ pluginId, localId: 'beta' });
             return DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: {
               ...selectors, controllerMachineId: 'runtime', buildMachineId: 'runtime',
