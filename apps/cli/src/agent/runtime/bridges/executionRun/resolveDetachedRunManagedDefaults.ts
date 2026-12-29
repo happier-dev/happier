@@ -77,6 +77,7 @@ export async function resolveDetachedRunManagedDefaults(params: ExecutionRunMana
     const signIns = readScopedRunSignIns(authorization);
     const connectedServices = readBackgroundRunAccountsV1({
       agentTargetKey: buildBackendTargetKeyV2(agentTarget), connectedServices: params.connectedServices,
+      connectedServicesDefaultServiceIds: params.connectedServicesDefaultServiceIds,
     }, signIns);
     // Reviews use their own admitted runner rather than the detached Run's requester choices.
     if (isScopedReviewStartBindingV1(authorization.binding)) return { scoped: true as const, connectedServices };
@@ -117,10 +118,8 @@ export async function resolveDetachedRunManagedDefaults(params: ExecutionRunMana
   const accountSettingsContext = bootstrap?.accountSettingsContext ?? requester?.accountSettingsContext;
   const operationContext = bootstrap?.savedSecretOperationContext ?? requester?.savedSecretOperationContext;
   // The person's own device names the account of a Run on another person's computer, which can't look up their default.
-  const connectedServices = params.connectedServices === undefined && params.connectedServicesDefaultServiceIds?.length
-    ? undefined
-    : readBackgroundRunAccountsV1({ agentTargetKey: buildBackendTargetKeyV2(agentTarget),
-      connectedServices: params.connectedServices }, requester?.runSignIns);
+  const connectedServices = readBackgroundRunAccountsV1({ agentTargetKey: buildBackendTargetKeyV2(agentTarget),
+    connectedServices: params.connectedServices, connectedServicesDefaultServiceIds: params.connectedServicesDefaultServiceIds }, requester?.runSignIns);
   const requesterHome = bootstrap?.homeServerIdentityId && bootstrap.readHomeSessionDefaults
     ? { homeId: bootstrap.homeServerIdentityId, read: bootstrap.readHomeSessionDefaults,
         isCurrent: () => bootstrap.isCurrent(params.signal) }

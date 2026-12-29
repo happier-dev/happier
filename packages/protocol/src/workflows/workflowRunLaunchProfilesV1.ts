@@ -328,13 +328,18 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
 }>)): WorkflowRunSignInNeeds {
   const agentTargets = new Map<string, AgentExecutionTargetV1>();
   const startAgentTargets = new Map<string, AgentExecutionTargetV1>();
+  const defaultServiceIdsByAgentTargetKey = new Map<string, ReadonlySet<string>>();
   const connectedServices: ConnectedServiceBindingsV2[] = [];
   const providerConnectionIds = new Set<ProviderConnectionId>();
   const roleIds = new Set<string>();
-  const addAgent = (target: AgentExecutionTargetV1, usesDefault: boolean) => {
+  const addAgent = (target: AgentExecutionTargetV1, usesDefault: boolean, named?: ReadonlySet<string>) => {
     const key = buildBackendTargetKeyV2(target);
     startAgentTargets.set(key, target);
-    if (usesDefault) agentTargets.set(key, target);
+    if (!usesDefault) return;
+    const previous = defaultServiceIdsByAgentTargetKey.get(key);
+    if (!named) defaultServiceIdsByAgentTargetKey.delete(key);
+    else if (!agentTargets.has(key) || previous) defaultServiceIdsByAgentTargetKey.set(key, new Set([...(previous ?? []), ...named]));
+    agentTargets.set(key, target);
   };
   const readTargetKey = (key: string) => {
     const targetKey = readBackendTargetKeyV2(key);
@@ -344,23 +349,26 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
     const bindings = ConnectedServiceBindingsV2IngressSchema.safeParse(value);
     if (bindings.success) connectedServices.push(bindings.data);
   };
-  const addSignIns = (target: unknown, model: unknown, connectedServices: unknown, presetModel?: SessionModelSelection | null) => {
+  const addSignIns = (target: unknown, model: unknown, connectedServices: unknown,
+    presetModel?: SessionModelSelection | null, named?: readonly string[]) => {
     const agentTarget = AgentExecutionTargetV1Schema.safeParse(target).data;
     const ref = SessionModelSelectionSchema.safeParse(model).data?.ref ?? PersonalSessionModelRefSchema.safeParse(model).data;
     const provider = ref && readSessionModelRefProviderConnectionId(ref);
     const presetProvider = presetModel && readSessionModelRefProviderConnectionId(presetModel.ref);
     if (provider) providerConnectionIds.add(provider);
     if (presetProvider) providerConnectionIds.add(presetProvider);
-    if (agentTarget) addAgent(agentTarget, !!readWorkflowStepDefaultAccountAgentV1({ agentTarget, connectedServices,
+    if (agentTarget) addAgent(agentTarget, !!named?.length || !!readWorkflowStepDefaultAccountAgentV1({ agentTarget, connectedServices,
       providerConnectionId: presetModel === undefined ? provider
         : presetModel && backendTargetKeysMatch(agentTarget, presetModel.ref.agentTargetKey) ? presetProvider : undefined,
-    }));
+    }), named?.length ? new Set(named) : undefined);
     addAccounts(connectedServices);
   };
-  const needs = { agentTargets, startAgentTargets, connectedServices, providerConnectionIds, roleIds };
+  const needs = { agentTargets, startAgentTargets, connectedServices, providerConnectionIds, roleIds, defaultServiceIdsByAgentTargetKey };
 
   if ('acceptedStarts' in input) {
-    for (const { facts } of input.acceptedStarts) addSignIns(facts.agentTarget, facts.modelSelection, facts.connectedServices);
+    for (const { facts } of input.acceptedStarts) {
+      addSignIns(facts.agentTarget, facts.modelSelection, facts.connectedServices, undefined, facts.connectedServicesDefaultServiceIds);
+    }
     if (!input.override) return needs;
   }
 
@@ -423,7 +431,7 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
           const needs = readBackgroundRunSignInNeedsV1(resolved.effectiveInput);
           const target = readBackgroundRunAgentTargetV1(resolved.effectiveInput)?.target;
           if (target?.definitionId) addAgent(target, false);
-          needs.agentTargets.forEach(target => addAgent(target, true));
+          needs.agentTargets.forEach((target, key) => addAgent(target, true, needs.defaultServiceIdsByAgentTargetKey?.get(key)));
           needs.providerConnectionIds.forEach(id => providerConnectionIds.add(id));
           connectedServices.push(...needs.connectedServices);
         } else addStart(definition, { ...request.facts, roleId: roleId ?? request.roleId }, selectedRoleId);

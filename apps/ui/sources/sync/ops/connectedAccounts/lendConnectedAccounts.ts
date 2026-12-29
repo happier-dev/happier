@@ -90,7 +90,8 @@ async function readPoolAccountInContext(account: LazyActionAccountContext,
 
 /** This person's default accounts for each Agent, by its target key. */
 export async function readAgentSignInDefaultsInContext(account: LazyActionAccountContext, agentTargets: Iterable<AgentExecutionTargetV1>,
-    machineId: string, signal?: AbortSignal, sessionSource: 'local' | 'cloud' = 'local'): Promise<Record<string, ConnectedServiceBindingsV2>> {
+    machineId: string, signal?: AbortSignal, sessionSource: 'local' | 'cloud' = 'local',
+    defaultServiceIdsByAgentTargetKey?: WorkflowSignInNeeds['defaultServiceIdsByAgentTargetKey']): Promise<Record<string, ConnectedServiceBindingsV2>> {
     const defaultsByAgentTargetKey: Record<string, ConnectedServiceBindingsV2> = {};
     const [{ resolveSpawnConnectedServicesSelectionInContext }, { resolveBundledAgentIdFromContributionIdentity }] = await Promise.all([
         import('@/sync/ops/actions/agentInventoryActionDeps'), import('@/agents/catalog/catalog')]);
@@ -109,21 +110,23 @@ export async function readAgentSignInDefaultsInContext(account: LazyActionAccoun
             agentId: resolveBundledAgentIdFromContributionIdentity(target.identity) ?? undefined,
             backendTargetKey: key, machineId, serverId: account.serverId, signal });
         if (!agent) continue;
+        const named = defaultServiceIdsByAgentTargetKey?.get(key);
+        const declarations = selectAgentConnectedAccountPurposesForSessionSource(agent.projectedConnectedAccounts, sessionSource);
         const { v, bindingsByServiceId } = resolveAgentConnectedServicesDefaultBindings({ consumer: target.identity,
-            declarations: selectAgentConnectedAccountPurposesForSessionSource(agent.projectedConnectedAccounts, sessionSource), purposeBindings });
+            declarations: named ? declarations.filter(entry => named.has(buildQualifiedPluginContributionKey(entry.service))) : declarations, purposeBindings });
         if (Object.keys(bindingsByServiceId).length > 0) defaultsByAgentTargetKey[key] = { v, bindingsByServiceId };
     }
     return defaultsByAgentTargetKey;
 }
 
-type SignInChoiceNeeds = Pick<WorkflowSignInNeeds, 'agentTargets' | 'connectedServices' | 'providerConnectionIds'>;
+type SignInChoiceNeeds = Pick<WorkflowSignInNeeds, 'agentTargets' | 'connectedServices' | 'providerConnectionIds' | 'defaultServiceIdsByAgentTargetKey'>;
 
 /** Which accounts a Run uses, by name: those it names, and this person's default for each Agent it names. */
 export async function readSignInChoicesInContext(account: LazyActionAccountContext,
-    { agentTargets, connectedServices }: Pick<SignInChoiceNeeds, 'agentTargets' | 'connectedServices'>, machineId: string, signal?: AbortSignal) {
+    { agentTargets, connectedServices, defaultServiceIdsByAgentTargetKey }: Pick<SignInChoiceNeeds, 'agentTargets' | 'connectedServices' | 'defaultServiceIdsByAgentTargetKey'>, machineId: string, signal?: AbortSignal) {
     if (agentTargets.size === 0 && connectedServices.length === 0) return undefined;
     const defaultsByAgentTargetKey = agentTargets.size > 0
-        ? await readAgentSignInDefaultsInContext(account, agentTargets.values(), machineId, signal) : {};
+        ? await readAgentSignInDefaultsInContext(account, agentTargets.values(), machineId, signal, 'local', defaultServiceIdsByAgentTargetKey) : {};
     const choices = [...connectedServices, ...Object.values(defaultsByAgentTargetKey)];
     const pools = await readWorkflowRunPoolAccountsV1(choices, pool => readPoolAccountInContext(account, pool, signal));
     return { signIns: { defaultsByAgentTargetKey, ...(pools.length > 0 ? { pools } : {}) }, accounts: listWorkflowRunLentAccountsV1(choices, pools) };

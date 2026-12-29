@@ -60,10 +60,10 @@ export async function lendConnectedAccount({ credentials, serverHttpBaseUrl, acc
 
 /** This person's default accounts for one Agent. */
 export async function readAgentSignInDefault({ credentials, serverHttpBaseUrl, signal, isCurrent }: Pick<Lender, 'credentials' | 'serverHttpBaseUrl' | 'signal'>
-  & Readonly<{ isCurrent(): Promise<boolean> }>, target: AgentExecutionTargetV1, sessionSource: 'local' | 'cloud' = 'local'): Promise<ConnectedServiceBindingsV2 | null> {
+  & Readonly<{ isCurrent(): Promise<boolean> }>, target: AgentExecutionTargetV1, sessionSource: 'local' | 'cloud' = 'local', defaultServiceIds?: ReadonlySet<string>): Promise<ConnectedServiceBindingsV2 | null> {
   const resolveTeamCredentialResourceCatalog = createCredentialsSpawnConnectedServicesTeamResourceCatalogResolver(credentials);
   const defaults = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveSessionSpawnConnectedServicesDefaultsPayload({
-    credentials, isCurrent, agentId: resolveExecutionRunRuntimeBackendId(target), sessionSource, ...(signal ? { signal } : {}),
+    credentials, isCurrent, agentId: resolveExecutionRunRuntimeBackendId(target), sessionSource, defaultServiceIds, ...(signal ? { signal } : {}),
     ...(resolveTeamCredentialResourceCatalog ? { resolveTeamCredentialResourceCatalog } : {}) })).catch((error: unknown) => {
     if (!(error instanceof ConnectedServicesDefaultUnavailableError)) throw error;
     throw createActionExecuteFailureError({ ok: false, errorCode: error.code, error: error.reason, effectAttempted: false });
@@ -100,15 +100,15 @@ async function lendProviders(lender: RunLender, connectionIds: ReadonlySet<Provi
  * can't be lent keeps its reason.
  */
 async function readSignIns(lender: RunLender,
-  { agentTargets, connectedServices, providerConnectionIds }: Pick<ReturnType<typeof readArmedWorkflowSignInNeedsV1>,
-    'agentTargets' | 'connectedServices' | 'providerConnectionIds'>, computer?: RunComputer): ReturnType<ReadKeptWorkflowSignInsV1> {
+  { agentTargets, connectedServices, providerConnectionIds, defaultServiceIdsByAgentTargetKey }: Pick<ReturnType<typeof readArmedWorkflowSignInNeedsV1>,
+    'agentTargets' | 'connectedServices' | 'providerConnectionIds' | 'defaultServiceIdsByAgentTargetKey'>, computer?: RunComputer): ReturnType<ReadKeptWorkflowSignInsV1> {
   const versions: Awaited<ReturnType<ReadKeptWorkflowSignInsV1>>['accounts'] = [];
   const lentProviders = computer ? await lendProviders(lender, providerConnectionIds, computer) : {};
   if (agentTargets.size === 0 && connectedServices.length === 0) return { accounts: versions,
     ...(lentProviders.providers ? { signIns: { defaultsByAgentTargetKey: {}, accounts: [], ...lentProviders } } : {}) };
   const defaultsByAgentTargetKey: Record<string, ConnectedServiceBindingsV2> = {};
   for (const [key, target] of agentTargets) {
-    const defaults = await readAgentSignInDefault(lender, target);
+    const defaults = await readAgentSignInDefault(lender, target, 'local', defaultServiceIdsByAgentTargetKey?.get(key));
     if (defaults) defaultsByAgentTargetKey[key] = defaults;
   }
   const accounts: WorkflowRunSignInsV1['accounts'] = [];
@@ -127,7 +127,8 @@ async function readSignIns(lender: RunLender,
 
 export async function readRestrictedWorkflowRunSignIns(lender: RunLender,
   needs: Parameters<typeof readSignIns>[1], machineId: string): Promise<WorkflowRunSignInsV1 | undefined> {
-  const defaults = await Promise.all([...needs.agentTargets.values()].map(target => readAgentSignInDefault(lender, target)));
+  const defaults = await Promise.all([...needs.agentTargets].map(([key, target]) =>
+    readAgentSignInDefault(lender, target, 'local', needs.defaultServiceIdsByAgentTargetKey?.get(key))));
   const choices = [...needs.connectedServices, ...defaults.flatMap(value => value ? [value] : [])];
   const pools = await readWorkflowRunPoolAccountsV1(choices, async group => (await runWithServerHttpBaseUrl(lender.serverHttpBaseUrl, () =>
     readQualifiedConnectedAccountGroupV4({ token: lender.credentials.token, group, signal: lender.signal })))?.activeConnectedAccountId ?? null);

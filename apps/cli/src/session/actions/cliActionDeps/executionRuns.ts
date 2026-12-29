@@ -433,11 +433,11 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     if (!requester?.runSignIns || !agentTargetKey || !startsSessionRunOnPersonsAccountV1('execution.run.start', { ...request, sessionId })) return request;
     params.machineActionDirectTargetTransport?.keepRunSignIns?.(sessionId, requester.authorization.binding.accountId, requester.runSignIns);
     // An own Agent alone brings no account, so the request stays as it was asked.
-    if (start.connectedServices === undefined && !asksForAgentDefault) return request;
-    const accounts = readBackgroundRunAccountsV1({ agentTargetKey,
-      ...(start.connectedServices === undefined ? {} : { connectedServices: ConnectedServiceBindingsV2IngressSchema.parse(start.connectedServices) }) }, requester.runSignIns) ?? null;
+    if (start.connectedServices === undefined && !start.connectedServicesDefaultServiceIds?.length && !asksForAgentDefault) return request;
+    const accounts = readBackgroundRunAccountsV1({ agentTargetKey, connectedServicesDefaultServiceIds: start.connectedServicesDefaultServiceIds,
+      ...(start.connectedServices === undefined ? {} : { connectedServices: ConnectedServiceBindingsV2IngressSchema.parse(start.connectedServices) }) }, requester.runSignIns);
     return { ...start, ...(asksForAgentDefault ? { modelSelection: null } : {}),
-      connectedServices: accounts };
+      connectedServices: start.connectedServicesDefaultServiceIds?.length ? accounts : accounts ?? null };
   };
 
   /** The named Review helps the sending device choose the key. */

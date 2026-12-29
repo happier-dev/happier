@@ -5,10 +5,10 @@ import { RequesterRunTeamCredentialSelectionV1Schema } from '../actions/external
 import { TeamCredentialDirectMaterialPayloadV1Schema } from '../teams/credentials/directMaterialV1.js';
 import { AgentExecutionTargetV1Schema, type AgentExecutionTargetV1 } from '../agents/executionTargetV1.js';
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
-import { ConnectedServiceBindingsV2IngressSchema, ConnectedServiceBindingsV2Schema, type ConnectedServiceBindingsV2 } from '../connect/connectedServiceBindings.js';
+import { ConnectedServiceBindingsV2Schema, type ConnectedServiceBindingsV2 } from '../connect/connectedServiceBindings.js';
 import { QualifiedConnectedAccountRefSchema, sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '../connect/qualifiedConnectedAccountPersistence.js';
 import { QualifiedConnectedAccountGroupRefSchema } from '../connect/qualifiedConnectedAccountProjectionsV4.js';
-import { readBackgroundRunAgentTargetV1, startsRunOnAgentDefaultAccountV1 } from '../execution/runs/runPrimitives.js';
+import { readBackgroundRunAgentTargetV1, readRunConnectedServiceSelectionV1, startsRunOnAgentDefaultAccountV1 } from '../execution/runs/runPrimitives.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
@@ -175,6 +175,8 @@ export type WorkflowRunProviderSignInsV1 = z.infer<typeof WorkflowRunProviderSig
 
 export type WorkflowSignInNeeds = Readonly<{
   agentTargets: ReadonlyMap<string, AgentExecutionTargetV1>;
+  /** A target absent from this map requests its whole default selection. */
+  defaultServiceIdsByAgentTargetKey?: ReadonlyMap<string, ReadonlySet<string>>;
   connectedServices: readonly ConnectedServiceBindingsV2[];
   providerConnectionIds: ReadonlySet<ProviderConnectionId>;
   roleIds: ReadonlySet<string>;
@@ -182,17 +184,22 @@ export type WorkflowSignInNeeds = Readonly<{
 
 /** A background Run brings the sign-ins it names. A named Provider replaces an unasked Agent default. */
 export function readBackgroundRunSignInNeedsV1(input: unknown): WorkflowSignInNeeds {
-  const { connectedServices, sessionId, modelSelection } = readRecord(input);
+  const { sessionId, modelSelection } = readRecord(input);
+  const choice = readRunConnectedServiceSelectionV1(input);
   const model = sessionId ? null : PersonalSessionModelRefSchema.safeParse(modelSelection);
   const provider = model?.success ? readSessionModelRefProviderConnectionId(model.data) : null;
   const providerConnectionIds = new Set(provider ? [provider] : []);
-  if (connectedServices !== undefined) {
-    const chosen = ConnectedServiceBindingsV2IngressSchema.safeParse(connectedServices);
-    return { agentTargets: new Map(), connectedServices: chosen.success ? [chosen.data] : [], providerConnectionIds, roleIds: new Set() };
-  }
-  const agent = provider || (sessionId && !startsRunOnAgentDefaultAccountV1(EXECUTION_RUN_START_ACTION_ID_V1, input))
-    ? null : readBackgroundRunAgentTargetV1(input);
-  return { connectedServices: [], providerConnectionIds, roleIds: new Set(), agentTargets: agent ? new Map([[agent.key, agent.target]]) : new Map() };
+  const defaultServiceIds = choice.ok ? choice.defaultServiceIds : [];
+  const wantsAllDefaults = choice.ok && choice.bindings === undefined && !provider
+    && (!sessionId || startsRunOnAgentDefaultAccountV1(EXECUTION_RUN_START_ACTION_ID_V1, input));
+  const agent = defaultServiceIds.length > 0 || wantsAllDefaults ? readBackgroundRunAgentTargetV1(input) : null;
+  return {
+    connectedServices: choice.ok && choice.bindings ? [choice.bindings] : [],
+    providerConnectionIds, roleIds: new Set(),
+    agentTargets: agent ? new Map([[agent.key, agent.target]]) : new Map(),
+    ...(agent && defaultServiceIds.length > 0
+      ? { defaultServiceIdsByAgentTargetKey: new Map([[agent.key, new Set(defaultServiceIds)]]) } : {}),
+  };
 }
 
 /** The own Agent to send along with this background Run. */
@@ -212,18 +219,36 @@ export function withRunOwnAgentsV1(signIns: WorkflowRunSignInsV1 | undefined, ow
 
 /** Why this Run can't start with its accounts, or null. Nothing runs without an account it was given. */
 export function readBackgroundRunSignInRefusalV1(input: unknown, signIns: WorkflowRunSignInsV1 | undefined): z.infer<typeof refusalSchema> | null {
-  for (const choice of [...readBackgroundRunSignInNeedsV1(input).connectedServices, ...Object.values(signIns?.defaultsByAgentTargetKey ?? {})]) {
+  const { connectedServices, agentTargets, defaultServiceIdsByAgentTargetKey } = readBackgroundRunSignInNeedsV1(input);
+  const defaults = [...agentTargets.keys()].flatMap(key => {
+    const choice = selectRunDefaultServicesV1(signIns?.defaultsByAgentTargetKey[key], defaultServiceIdsByAgentTargetKey?.get(key));
+    return choice ? [choice] : [];
+  });
+  for (const choice of [...connectedServices, ...defaults]) {
     const lent = selectWorkflowStepSignInGrantsV1(signIns, choice);
     if (!lent.ok) return lent.code;
   }
   return null;
 }
 
-/** The accounts a Run starts with: those it names or, where it names none, the person's default for its Agent. For a Pool, the account it used at the start. */
-export function readBackgroundRunAccountsV1(run: Readonly<{ agentTargetKey: string; connectedServices?: ConnectedServiceBindingsV2 | null }>,
-  signIns: WorkflowRunSignInsV1 | undefined): ConnectedServiceBindingsV2 | null | undefined {
-  const chosen = run.connectedServices === undefined ? signIns?.defaultsByAgentTargetKey[run.agentTargetKey] : run.connectedServices;
-  return chosen && signIns ? replaceWorkflowRunPoolsV1(chosen, signIns.pools) : chosen;
+/** Limit this request to the services it asked to default before opening their accounts. */
+function selectRunDefaultServicesV1(bindings: ConnectedServiceBindingsV2 | undefined,
+  serviceIds: ReadonlySet<string> | undefined): ConnectedServiceBindingsV2 | undefined {
+  if (!bindings || !serviceIds) return bindings;
+  const selected = Object.entries(bindings.bindingsByServiceId).filter(([id]) => serviceIds.has(id));
+  return selected.length > 0 ? { v: 2, bindingsByServiceId: Object.fromEntries(selected) } : undefined;
+}
+
+/** Start with the requested accounts, resolving their pools from the requester's lent material. */
+export function readBackgroundRunAccountsV1(run: Readonly<{ agentTargetKey: string; connectedServices?: ConnectedServiceBindingsV2 | null;
+  connectedServicesDefaultServiceIds?: readonly string[] }>, signIns: WorkflowRunSignInsV1 | undefined): ConnectedServiceBindingsV2 | null | undefined {
+  if (!signIns || run.connectedServices === null) return run.connectedServices;
+  const named = run.connectedServicesDefaultServiceIds?.length ? new Set(run.connectedServicesDefaultServiceIds) : undefined;
+  const defaults = (named || run.connectedServices === undefined)
+    ? selectRunDefaultServicesV1(signIns.defaultsByAgentTargetKey[run.agentTargetKey], named) : undefined;
+  const chosen = defaults && run.connectedServices ? { v: 2 as const,
+    bindingsByServiceId: { ...defaults.bindingsByServiceId, ...run.connectedServices.bindingsByServiceId } } : run.connectedServices ?? defaults;
+  return chosen && replaceWorkflowRunPoolsV1(chosen, signIns.pools);
 }
 
 /** Which account a step was stopped for, by its own name. */

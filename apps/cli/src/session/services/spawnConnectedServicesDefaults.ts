@@ -272,6 +272,7 @@ type SessionSpawnConnectedServicesDefaultTarget = Readonly<{
   contributions?: AgentSpawnPurposeContributions;
   catalogEntry?: AgentCatalogEntry | null;
   explicitBindings?: ConnectedServiceBindingsV2;
+  defaultServiceIds?: ReadonlySet<string>;
   teamCredentialModel?: TeamCredentialProviderModelSelectionV1 | null;
   onConnectedServicesDefaultWarning?: (warning: ConnectedServicesDefaultUnavailableDetailsV1) => void;
   resolveTeamCredentialResourceCatalog?: ResolveSpawnConnectedServicesTeamResourceCatalog;
@@ -311,6 +312,7 @@ async function applyAdmittedSpawnConnectedServicesDefaults(
       return named !== undefined && named.source !== 'native';
     }).filter(entry =>
       !target.optionalAgentPurposeKeys?.has(qualifiedPurposeKey(entry.purpose))
+      && (target.defaultServiceIds?.has(buildQualifiedPluginContributionKey(entry.service)) ?? true)
       && !Object.hasOwn(target.explicitBindings?.bindingsByServiceId ?? {}, buildQualifiedPluginContributionKey(entry.service))),
     explicitBindings: target.explicitBindings,
     ...(target.resolveTeamCredentialResourceCatalog ? { resolveTeamCredentialResourceCatalog: target.resolveTeamCredentialResourceCatalog } : {}),

@@ -72,7 +72,7 @@ export type AgentStartFactsV1 = Readonly<{
   /** Presence of explicit launch overrides; no environment values enter admission facts. */
   hasEnvironmentVariables?: boolean | Unresolved;
   /** A named default chooses a sign-in. Only the launch host needs its concrete binding. */
-  requestsConnectedServiceDefaults?: true;
+  connectedServicesDefaultServiceIds?: readonly string[];
 }> & { readonly [Key in keyof AgentStartConfigurationV1]?: AgentStartConfigurationV1[Key] | Unresolved
   | (Key extends AgentStartClearFieldV1 ? null : never) };
 
@@ -232,7 +232,7 @@ function deriveOverrides(facts: AgentStartFactsV1, baseline: AgentStartBaselineV
     configOptions: differs(facts.configOptions, configuration?.configOptions),
     profileId: differs(facts.profileId, configuration?.profileId),
     environmentVariables: facts.hasEnvironmentVariables === true || isUnresolved(facts.hasEnvironmentVariables),
-    connectedServices: facts.requestsConnectedServiceDefaults === true
+    connectedServices: (facts.connectedServicesDefaultServiceIds?.length ?? 0) > 0
       || differs(facts.connectedServices, configuration?.connectedServices),
     capabilitySelection: differs(facts.capabilitySelection, configuration?.capabilitySelection),
     transcriptStorage: differs(facts.transcriptStorage, configuration?.transcriptStorage),

@@ -30,7 +30,7 @@ import { projectCapturedSessionSpawnModel, readNamedModelOnCallerProvider, selec
 import { resolveExecutionBackendTargetSelectionForValue } from '../resolveActionBackendTargetSelection.js';
 import { TeamCredentialProviderModelSelectionV1Schema } from '../../teams/credentials/resourceV1.js';
 import { findAssignedProviderModelCredentialBinding, readAuthoredSessionModelSelection } from '../../teams/credentials/sessionBindingIntentV1.js';
-import { ExecutionRunIntentSchema, type ExecutionRunIntent } from '../../execution/runs/runPrimitives.js';
+import { readRunConnectedServiceSelectionV1, ExecutionRunIntentSchema, type ExecutionRunIntent } from '../../execution/runs/runPrimitives.js';
 import { executionRunKindForIntent } from '../../execution/runs/startRequest.js';
 import { AgentExecutionTargetV1Schema } from '../../agents/executionTargetV1.js';
 import { projectExecutionRunChildChoiceV1, withExecutionRunStartFailureDetails } from '../../execution/runs/responseSchemas.js';
@@ -1123,10 +1123,9 @@ export function executionRunStartFactsV1(input: Readonly<Record<string, unknown>
         : shorthand !== undefined ? shorthandOptions.success
             ? Object.fromEntries(Object.entries(shorthandOptions.data).map(([key, value]) => [key, { value, updatedAtMs: baseline.configuration?.configOptions?.[key]?.updatedAtMs ?? 0 }]))
             : unresolved : undefined;
-    const connected = input.connectedServices === undefined ? undefined : normalizeConnectedServiceSelectionInput(input.connectedServices);
-    const connectedServices = connected && !connected.ok ? unresolved : connected?.bindings;
-    const hasNamedDefault = (Array.isArray(input.connectedServicesDefaultServiceIds) && input.connectedServicesDefaultServiceIds.length > 0)
-        || (connected?.ok === true && connected.defaultServiceIds.length > 0);
+    const connected = readRunConnectedServiceSelectionV1(input);
+    const connectedServices = connected.ok ? connected.bindings : unresolved;
+    const defaultServiceIds = connected.ok ? connected.defaultServiceIds : [];
     const runMachineId = context.executionRunTargetMachineId
         ?? (context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.machineId : undefined);
     return {
@@ -1141,7 +1140,7 @@ export function executionRunStartFactsV1(input: Readonly<Record<string, unknown>
         ...(configOptions !== undefined ? { configOptions } : {}),
         ...(input.launchProfileId !== undefined ? { profileId: selection(SessionSpawnNewInputV2Schema.shape.profileId._zod.def.innerType, input.launchProfileId) } : {}),
         ...(connectedServices !== undefined ? { connectedServices } : {}),
-        ...(hasNamedDefault ? { requestsConnectedServiceDefaults: true } : {}),
+        ...(defaultServiceIds.length > 0 ? { connectedServicesDefaultServiceIds: defaultServiceIds } : {}),
         ...(input.capabilitySelection !== undefined ? { capabilitySelection: selection(SessionSpawnNewInputV2Schema.shape.capabilitySelection._zod.def.innerType, input.capabilitySelection) } : {}),
         ...(input.transcriptStorage !== undefined ? { transcriptStorage: selection(SessionSpawnNewInputV2Schema.shape.transcriptStorage._zod.def.innerType, input.transcriptStorage) } : {}),
     };
