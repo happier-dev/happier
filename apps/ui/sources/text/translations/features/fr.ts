@@ -15133,6 +15133,13 @@ const fr: PersonalHomeDecisionTranslation = {
         endpointUnreachableTitle: 'Le Home de cet ordinateur ne répond pas',
         endpointUnreachableStatus: 'Vérifie que son service en arrière-plan fonctionne, puis réessaie.',
     },
+    steps: {
+        runtimeHealthy: 'Installer et démarrer ton Home',
+        identityVerified: 'Vérifier qu’il répond',
+        authenticated: 'Te connecter',
+        signupClosed: 'Le fermer aux nouvelles inscriptions',
+        daemonReady: 'Connecter cet ordinateur',
+    },
 };
 
 const personalHomeDecisionTranslations = { fr };

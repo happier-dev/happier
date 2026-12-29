@@ -123,6 +123,31 @@ describe('derivePersonalHomeSetupProgress', () => {
         expect(blocked.working).toBe(false);
     });
 
+    it('names where every step stands from the same milestones', () => {
+        const states = (snapshot: PersonalHomeBootstrapSnapshot) => derivePersonalHomeSetupProgress(snapshot).steps.map((step) => step.state);
+        const twoProven = { ...base.progressMilestones!, runtimeHealthy: true, identityVerified: true };
+        const homeProven = { runtimeHealthy: true, identityVerified: true, authenticated: true, signupClosed: true };
+
+        expect(states(base)).toEqual(['upcoming', 'upcoming', 'upcoming', 'upcoming', 'upcoming']);
+        expect(states({ ...base, phase: 'ensuring-home', progressMilestones: twoProven }))
+            .toEqual(['done', 'done', 'running', 'upcoming', 'upcoming']);
+        expect(states({ ...base, phase: 'blocked', action: 'retry', progressMilestones: twoProven }))
+            .toEqual(['done', 'done', 'failed', 'upcoming', 'upcoming']);
+        // The Home is still being adopted: this computer is neither being connected nor the thing that failed.
+        expect(states({ ...base, phase: 'ensuring-home', progressMilestones: homeProven }).at(-1)).toBe('upcoming');
+        expect(states({ ...base, phase: 'blocked', action: 'retry', progressMilestones: homeProven }).at(-1)).toBe('upcoming');
+        expect(states({ ...base, phase: 'preparing-computer', homeReady: true, progressMilestones: homeProven }).at(-1)).toBe('running');
+        expect(states({ ...base, phase: 'ready', homeReady: true, daemonReady: true, progressMilestones: homeProven }))
+            .toEqual(['done', 'done', 'done', 'done', 'done']);
+    });
+
+    it('lists no steps when setup stopped at none of them', () => {
+        const steps = (snapshot: PersonalHomeBootstrapSnapshot) => derivePersonalHomeSetupProgress(snapshot).steps;
+        expect(steps({ ...base, phase: 'blocked', action: 'retry', progressMilestones: undefined })).toEqual([]);
+        expect(steps({ ...base, phase: 'blocked', action: 'retry',
+            detail: { code: 'personal_home_erased', message: 'erased', retryable: true } })).toEqual([]);
+    });
+
     it('marks exactly the operating phases as working', () => {
         expect(derivePersonalHomeSetupProgress(base).working).toBe(true);
         expect(derivePersonalHomeSetupProgress({ ...base, phase: 'ensuring-home' }).working).toBe(true);

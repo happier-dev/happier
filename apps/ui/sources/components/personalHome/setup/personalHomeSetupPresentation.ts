@@ -1,8 +1,9 @@
 import { resolveCliAcquisitionFailureMessage } from '@/components/systemTasks/cliAcquisitionPresentation';
 import { presentThisComputerConnection } from '@/components/settings/machines/localControl/thisComputerConnectionPresentation';
-import { t, tLoose } from '@/text';
+import { t, tLoose, type TranslationKeyNoParams } from '@/text';
 
 import type { PersonalHomeBootstrapSnapshot } from '../bootstrap/personalHomeBootstrapTypes';
+import type { PersonalHomeSetupMilestone } from './personalHomeSetupProgress';
 
 /**
  * What the setup surface says in each state of the canonical bootstrap snapshot: one heading and one
@@ -10,7 +11,8 @@ import type { PersonalHomeBootstrapSnapshot } from '../bootstrap/personalHomeBoo
  * `phase`, `action` and typed `detail.code` already did.
  */
 export type PersonalHomeSetupPresentation =
-  | Readonly<{ kind: 'working'; title: string; status: string }>
+  /** `status` is null while the running step already says what happens. */
+  | Readonly<{ kind: 'working'; title: string; status: string | null }>
   | Readonly<{ kind: 'ready'; title: string; status: string }>
   | Readonly<{
       kind: 'choice';
@@ -43,15 +45,16 @@ function reasonCopy(code: string | undefined): string | null {
   return typeof value === 'string' && value !== key ? value : null;
 }
 
-function workingStatus(phase: PersonalHomeBootstrapSnapshot['phase']): string {
-  switch (phase) {
-    case 'checking':
-      return t('personalHome.bootstrap.checkingStatus');
-    case 'preparing-computer':
-      return t('personalHome.bootstrap.preparingComputerStatus');
-    default:
-      return t('personalHome.bootstrap.ensuringHomeStatus');
-  }
+const STEP_TITLE_KEYS = {
+  'runtime-healthy': 'personalHome.bootstrap.steps.runtimeHealthy',
+  'identity-verified': 'personalHome.bootstrap.steps.identityVerified',
+  authenticated: 'personalHome.bootstrap.steps.authenticated',
+  'signup-closed': 'personalHome.bootstrap.steps.signupClosed',
+  'daemon-ready': 'personalHome.bootstrap.steps.daemonReady',
+} as const satisfies Record<PersonalHomeSetupMilestone, TranslationKeyNoParams>;
+
+export function presentPersonalHomeSetupStep(milestone: PersonalHomeSetupMilestone): string {
+  return t(STEP_TITLE_KEYS[milestone]);
 }
 
 export function presentPersonalHomeSetup(
@@ -68,7 +71,7 @@ export function presentPersonalHomeSetup(
     return {
       kind: 'working',
       title: t('personalHome.bootstrap.title'),
-      status: workingStatus(snapshot.phase),
+      status: snapshot.phase === 'checking' ? t('personalHome.bootstrap.checkingStatus') : null,
     };
   }
 

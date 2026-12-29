@@ -41,6 +41,13 @@ export const en = {
         endpointUnreachableTitle: 'The Home on this computer isn’t answering',
         endpointUnreachableStatus: 'Check that its background service is running, then try again.',
     },
+    steps: {
+        runtimeHealthy: 'Install and start your Home',
+        identityVerified: 'Check that it responds',
+        authenticated: 'Sign you in',
+        signupClosed: 'Stop new sign-ups',
+        daemonReady: 'Connect this computer',
+    },
 };
 
 

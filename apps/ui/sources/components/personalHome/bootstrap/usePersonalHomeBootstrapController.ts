@@ -3,6 +3,7 @@ import * as React from 'react';
 import { derivePersonalHomeBootstrapSnapshot } from './derivePersonalHomeBootstrapSnapshot';
 import { readThisComputerConnectionFromError } from './personalHomeComputerErrors';
 import { isPersonalHomeBootstrapRuntimeHost } from '@/utils/platform/personalHomeBootstrapHost';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import type {
     PersonalHomeBootstrapOperation,
     PersonalHomeBootstrapSnapshot,
@@ -18,9 +19,15 @@ export type PersonalHomeBootstrapOperationContext = Readonly<{
     previousErrorCode?: string;
 }>;
 
+/** Facts a running operation has just proven, so setup shows each step when it is done and not at the end. */
+export type PersonalHomeProvenFactsReporter = (
+    proven: Partial<Pick<PersonalHomeFacts, 'relayRuntime' | 'localHomeReachability' | 'localHomeIdentity' | 'localHomeAuth' | 'anonymousSignup'>>,
+) => void;
+
 export type PersonalHomeBootstrapOperationRunner = (
     facts: PersonalHomeFacts,
     context?: PersonalHomeBootstrapOperationContext,
+    reportProven?: PersonalHomeProvenFactsReporter,
 ) => Promise<void>;
 
 export type PersonalHomeBootstrapControllerOptions = Readonly<{
@@ -214,6 +221,8 @@ export function usePersonalHomeBootstrapController(
             await runner(facts, context ?? {
                 trigger: 'manual',
                 ...(existingRuntimeErrorCode ? { previousErrorCode: existingRuntimeErrorCode } : {}),
+            }, (proven) => {
+                if (mountedRef.current) setFacts((current) => current ? retainDeep(current, { ...current, ...proven }) : current);
             });
         } catch (cause: unknown) {
             operationError = cause instanceof Error ? cause : new Error(String(cause));

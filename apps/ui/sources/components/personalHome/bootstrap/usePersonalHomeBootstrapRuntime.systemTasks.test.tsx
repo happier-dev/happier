@@ -11,6 +11,7 @@ import type { ServerProfile } from '@/sync/domains/server/serverProfiles';
 import type { PersonalHomeFacts } from './personalHomeBootstrapTypes';
 import { usePersonalHomeBootstrapRuntime } from './usePersonalHomeBootstrapRuntime';
 import { usePersonalHomeBootstrapController } from './usePersonalHomeBootstrapController';
+import { derivePersonalHomeSetupProgress } from '../setup/personalHomeSetupProgress';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -788,6 +789,28 @@ describe('usePersonalHomeBootstrapRuntime system-task composition', () => {
             action: 'retry',
             detail: { code: 'system_task_start_failed', message: 'Runtime status refused before starting', retryable: true },
         });
+    });
+
+    it('reports each step of a new Home when it is proven, in order, while the one operation still runs', async () => {
+        const reported: number[] = [];
+        const hook = await renderHook(() => {
+            const runtime = usePersonalHomeBootstrapRuntime();
+            const controller = usePersonalHomeBootstrapController({
+                readFacts: runtime.readFacts,
+                operations: { 'ensure-home-ready': runtime.operations['ensure-home-ready'] },
+            });
+            const { completedMilestones, working } = derivePersonalHomeSetupProgress(controller.snapshot);
+            if (controller.isOperating && working && reported.at(-1) !== completedMilestones) reported.push(completedMilestones);
+            return controller;
+        });
+        for (let cycle = 0; cycle < 80 && !hook.getCurrent().snapshot.homeReady; cycle += 1) {
+            await act(async () => { await vi.dynamicImportSettled(); vi.runOnlyPendingTimers(); });
+            await flushHookEffects();
+        }
+        expect(hook.getCurrent().snapshot.homeReady).toBe(true);
+        // Two facts proven in one flush may arrive together; none waits for the end and none goes back.
+        expect(reported).toEqual([...reported].sort((left, right) => left - right));
+        expect(reported).toEqual(expect.arrayContaining([0, 2, 3, 4]));
     });
 
     it.each([

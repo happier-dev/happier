@@ -15100,6 +15100,13 @@ const ca: PersonalHomeDecisionTranslation = {
         endpointUnreachableTitle: 'El Home d’aquest ordinador no respon',
         endpointUnreachableStatus: 'Comprova que el seu servei en segon pla s’està executant i torna-ho a provar.',
     },
+    steps: {
+        runtimeHealthy: 'Instal·la i inicia el teu Home',
+        identityVerified: 'Comprova que respon',
+        authenticated: 'Inicia la teva sessió',
+        signupClosed: 'Tanca’l a nous registres',
+        daemonReady: 'Connecta aquest ordinador',
+    },
 };
 
 const personalHomeDecisionTranslations = { ca };

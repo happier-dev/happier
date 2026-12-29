@@ -82,6 +82,22 @@ describe('PersonalHomeSetupSurface accessibility', () => {
         expect(screen.findByTestId('personal-home-bootstrap-phase')?.props.accessibilityLiveRegion).toBe('polite');
     });
 
+    it('announces only the step that starts, not the list again', async () => {
+        const setup = (progressMilestones: { runtimeHealthy: boolean; identityVerified: boolean; authenticated: boolean; signupClosed: boolean }) => (
+            <PersonalHomeSetupSurface snapshot={{
+                shouldGateShell: true, homeReady: false, daemonReady: false, phase: 'ensuring-home',
+                daemonState: 'not-started', action: 'none', progressMilestones,
+            }} />
+        );
+        const nothing = { runtimeHealthy: false, identityVerified: false, authenticated: false, signupClosed: false };
+        const screen = await renderScreen(setup(nothing));
+        await screen.update(setup({ ...nothing, runtimeHealthy: true, identityVerified: true }));
+        const live = screen.root.findAll((node) => typeof node.type === 'string' && node.props.accessibilityLiveRegion === 'polite');
+        const words = live.flatMap((node) => node.findAll((child) => typeof child.props.children === 'string').map((child) => child.props.children));
+        expect(new Set(words)).toEqual(new Set([t('personalHome.bootstrap.steps.authenticated')]));
+        expect(live.some((node) => node.findAll((child) => child.props.testID === 'personal-home-bootstrap-steps').length > 0)).toBe(false);
+    });
+
     it('focuses the first recovery action once when setup becomes blocked', async () => {
         const retryFocus = vi.fn();
         const preparing = {

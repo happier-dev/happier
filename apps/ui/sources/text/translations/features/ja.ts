@@ -15055,6 +15055,13 @@ const ja: PersonalHomeDecisionTranslation = {
         endpointUnreachableTitle: 'このコンピューターの Home が応答しません',
         endpointUnreachableStatus: 'バックグラウンドサービスが実行中か確認してから、もう一度お試しください。',
     },
+    steps: {
+        runtimeHealthy: 'Home をインストールして開始',
+        identityVerified: '応答を確認',
+        authenticated: 'サインイン',
+        signupClosed: '新規登録を締め切る',
+        daemonReady: 'このコンピューターを接続',
+    },
 };
 
 const personalHomeDecisionTranslations = { ja };

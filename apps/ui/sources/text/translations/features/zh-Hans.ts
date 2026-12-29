@@ -14995,6 +14995,13 @@ const zhHans: PersonalHomeDecisionTranslation = {
         endpointUnreachableTitle: '这台电脑上的 Home 没有响应',
         endpointUnreachableStatus: '请检查它的后台服务是否正在运行，然后重试。',
     },
+    steps: {
+        runtimeHealthy: '安装并启动你的 Home',
+        identityVerified: '检查它是否响应',
+        authenticated: '为你登录',
+        signupClosed: '关闭新用户注册',
+        daemonReady: '连接这台电脑',
+    },
 };
 
 const personalHomeDecisionTranslations = { zhHans };

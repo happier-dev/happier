@@ -80,6 +80,11 @@ function getStatusLabel(status: PlanChecklistItemStatus): string | null {
     }
 }
 
+/** The widest of these lines is the room a step's state takes, whichever state it is in. */
+function statusRoomText(): string {
+    return [t('common.running'), t('common.done'), t('common.error')].join('\n');
+}
+
 function normalizeNodeText(node: React.ReactNode): string | null {
     if (typeof node === 'string' || typeof node === 'number') {
         const value = String(node).trim();
@@ -221,6 +226,14 @@ const stylesheet = StyleSheet.create((theme) => ({
     trailingOnboarding: {
         paddingTop: theme.space.s2,
     },
+    statusColumn: {
+        alignItems: 'flex-end',
+    },
+    statusRoom: {
+        height: 0,
+        opacity: 0,
+        overflow: 'hidden',
+    },
     statusLabel: {
         color: theme.colors.text.secondary,
         ...Typography.variant('meta', 'semiBold'),
@@ -350,6 +363,9 @@ export const PlanChecklistRow = React.memo(function PlanChecklistRow(props: Plan
     const dimRow = props.phase === 'select' && props.item.disabled && props.item.satisfied;
     const statusSlotTestID = props.testID ? `${props.testID}-status-slot` : undefined;
     const usesOnboardingVariant = props.variant === 'onboarding';
+    // An onboarding title wraps, so its state keeps the same room before, while and after the step runs: a title never
+    // breaks into another line, and never moves the steps below it, because its state arrived.
+    const holdsStatusRoom = usesOnboardingVariant && props.phase === 'execute';
     const usesCompactNestedRow = usesOnboardingVariant && (props.depth ?? 0) > 0;
     const timelineNodeIndex = props.positionIndex ?? 1;
 
@@ -472,8 +488,17 @@ export const PlanChecklistRow = React.memo(function PlanChecklistRow(props: Plan
                 </View>
 
                 <View style={[styles.trailing, usesOnboardingVariant ? styles.trailingOnboarding : null]}>
-                    {statusLabel ? (
-                        <Text style={[styles.statusLabel, needsAttention ? styles.statusLabelNeedsAttention : null]}>{statusLabel}</Text>
+                    {statusLabel || holdsStatusRoom ? (
+                        <View style={styles.statusColumn}>
+                            {statusLabel ? (
+                                <Text style={[styles.statusLabel, needsAttention ? styles.statusLabelNeedsAttention : null]}>{statusLabel}</Text>
+                            ) : null}
+                            {holdsStatusRoom ? (
+                                <View style={styles.statusRoom} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+                                    <Text style={styles.statusLabel}>{statusRoomText()}</Text>
+                                </View>
+                            ) : null}
+                        </View>
                     ) : null}
                     {props.item.badge && shouldRenderBadge(statusLabel, props.item.badge) ? (
                         <View style={styles.badge}>

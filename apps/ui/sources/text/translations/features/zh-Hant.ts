@@ -15016,6 +15016,13 @@ const zhHant: PersonalHomeDecisionTranslation = {
         endpointUnreachableTitle: '這台電腦上的 Home 沒有回應',
         endpointUnreachableStatus: '請檢查它的背景服務是否正在執行，然後重試。',
     },
+    steps: {
+        runtimeHealthy: '安裝並啟動你的 Home',
+        identityVerified: '檢查它是否回應',
+        authenticated: '為你登入',
+        signupClosed: '關閉新使用者註冊',
+        daemonReady: '連接這台電腦',
+    },
 };
 
 const personalHomeDecisionTranslations = { zhHant };

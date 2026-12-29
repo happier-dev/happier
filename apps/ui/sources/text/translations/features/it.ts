@@ -15108,6 +15108,13 @@ const it: PersonalHomeDecisionTranslation = {
         endpointUnreachableTitle: 'L’Home di questo computer non risponde',
         endpointUnreachableStatus: 'Verifica che il suo servizio in background sia attivo, poi riprova.',
     },
+    steps: {
+        runtimeHealthy: 'Installa e avvia il tuo Home',
+        identityVerified: 'Controlla che risponda',
+        authenticated: 'Accedi con il tuo account',
+        signupClosed: 'Chiudilo alle nuove iscrizioni',
+        daemonReady: 'Connetti questo computer',
+    },
 };
 
 const personalHomeDecisionTranslations = { it };

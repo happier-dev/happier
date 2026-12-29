@@ -27,6 +27,7 @@ import {
 import { isDaemonOnActiveRelay, readDaemonStatusAlternateRelayUrl } from '@/sync/domains/server/relayDrift/relayDriftModel';
 import { resolveThisComputerConnection } from '@/sync/domains/server/relayDrift/thisComputerConnection';
 import { useLocalRelayRuntimeControl } from '@/components/settings/server/localControl/useLocalRelayRuntimeControl';
+import { readRelayRuntimeStatusData } from '@/components/settings/server/localControl/relayRuntimeStatus';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
 import {
@@ -76,7 +77,11 @@ import {
     type PersonalHomeEndpointSnapshot,
     type PersonalHomeExistingRuntimeDisposition,
 } from './runPersonalHomeBootstrapFromSystemTasks';
-import type { PersonalHomeBootstrapOperationContext, PersonalHomeBootstrapOperationRunner } from './usePersonalHomeBootstrapController';
+import type {
+    PersonalHomeBootstrapOperationContext,
+    PersonalHomeBootstrapOperationRunner,
+    PersonalHomeProvenFactsReporter,
+} from './usePersonalHomeBootstrapController';
 
 export function shouldBypassPersonalHomeBootstrapForSegments(segments: readonly string[], signedOutHomeIntent = false): boolean {
     const normalized = segments.filter((segment) => !(segment.startsWith('(') && segment.endsWith(')')));
@@ -448,6 +453,7 @@ export function usePersonalHomeBootstrapRuntime(): PersonalHomeBootstrapRuntime 
     const runBootstrapWithDisposition = React.useCallback(async (
         existingRuntimeDisposition?: PersonalHomeExistingRuntimeDisposition,
         trigger: 'automatic' | 'retry' | 'manual' = 'manual',
+        reportProven?: PersonalHomeProvenFactsReporter,
     ): Promise<void> => {
         inFlightFactsRef.current = null;
         try {
@@ -460,9 +466,22 @@ export function usePersonalHomeBootstrapRuntime(): PersonalHomeBootstrapRuntime 
                     // mutation. It only delays the request, so the canonical admission/precondition
                     // owners still decide whether a competing uninstall/erase wins.
                     await awaitPersonalHomeBootstrapQaMutationPause(kind);
-                    return await runRelayTaskAndWait(kind, options);
+                    const task = await runRelayTaskAndWait(kind, options);
+                    const relayRuntime = kind === 'relay.runtime.status.v1' ? mapRelayStatus(readRelayRuntimeStatusData(task)) : null;
+                    if (relayRuntime?.status === 'healthy') reportProven?.({ relayRuntime });
+                    return task;
                 },
-                probeEndpoint: probePersonalHomeEndpoint,
+                probeEndpoint: async (endpoint, token) => {
+                    const home = await probePersonalHomeEndpoint(endpoint, token);
+                    if (home.status === 'ready') {
+                        reportProven?.({
+                            localHomeReachability: 'reachable',
+                            localHomeIdentity: home.serverIdentityId,
+                            anonymousSignup: home.anonymousSignup,
+                        });
+                    }
+                    return home;
+                },
                 readCredentials: async ({ serverUrl, serverIdentityId }) => (
                     await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId: serverIdentityId })
                 ),
@@ -556,11 +575,15 @@ export function usePersonalHomeBootstrapRuntime(): PersonalHomeBootstrapRuntime 
                         target.canonicalServerUrl,
                         credentialTarget,
                     );
-                    return isExactTokenOnlyCredential(readback, credentials.token);
+                    const persisted = isExactTokenOnlyCredential(readback, credentials.token);
+                    if (persisted) reportProven?.({ localHomeAuth: 'present' });
+                    return persisted;
                 },
-                verifyAuthenticatedAccess: async ({ endpoint, token }) => (
-                    await probeAuthenticatedServerAuthPingEndpoint({ endpoint, token })
-                ).status === 'ready',
+                verifyAuthenticatedAccess: async ({ endpoint, token }) => {
+                    const verified = (await probeAuthenticatedServerAuthPingEndpoint({ endpoint, token })).status === 'ready';
+                    if (verified) reportProven?.({ localHomeAuth: 'present' });
+                    return verified;
+                },
                 clearPendingBootstrapSeed: async ({ serverUrl, serverIdentityId }) => {
                     const identityCleared = await TokenStorage.clearPendingPersonalHomeBootstrapSeed(
                         serverUrl,
@@ -635,16 +658,18 @@ export function usePersonalHomeBootstrapRuntime(): PersonalHomeBootstrapRuntime 
     const runBootstrap = React.useCallback<PersonalHomeBootstrapOperationRunner>(async (
         _facts,
         context: Readonly<{ trigger: 'automatic' | 'retry' | 'manual' }> = { trigger: 'manual' },
+        reportProven,
     ) => {
-        await runBootstrapWithDisposition(undefined, context.trigger);
+        await runBootstrapWithDisposition(undefined, context.trigger, reportProven);
     }, [runBootstrapWithDisposition]);
     const useExistingRuntime = React.useCallback<PersonalHomeBootstrapOperationRunner>(async (
         _facts,
         context: PersonalHomeBootstrapOperationContext = { trigger: 'manual' },
+        reportProven,
     ) => {
         const updateRequested = context.previousErrorCode === 'personal_home_endpoint_update_required'
             || context.previousErrorCode === 'cli_acquisition_resolvingRelease_failed';
-        await runBootstrapWithDisposition(updateRequested ? 'update-this-local-home' : 'use-this-local-home', context.trigger);
+        await runBootstrapWithDisposition(updateRequested ? 'update-this-local-home' : 'use-this-local-home', context.trigger, reportProven);
     }, [runBootstrapWithDisposition]);
 
     const prepareComputer = React.useCallback<PersonalHomeBootstrapOperationRunner>(async (
@@ -813,9 +838,9 @@ function PersonalHomeBootstrapRuntimeInner(props: Readonly<{
             : facts;
     }, [runtime.readFacts, props.requested]);
     const router = useRouter();
-    const useExistingRuntime = React.useCallback<PersonalHomeBootstrapOperationRunner>(async (facts, context) => {
+    const useExistingRuntime = React.useCallback<PersonalHomeBootstrapOperationRunner>(async (facts, context, reportProven) => {
         try {
-            await runtime.useExistingRuntime(facts, context);
+            await runtime.useExistingRuntime(facts, context, reportProven);
         } catch (error) {
             if (shouldRouteExistingRuntimeToGenericHome(error, facts)) {
                 props.onSettled();

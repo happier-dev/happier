@@ -15143,6 +15143,13 @@ const ru: PersonalHomeDecisionTranslation = {
         endpointUnreachableTitle: 'Home на этом компьютере не отвечает',
         endpointUnreachableStatus: 'Проверьте, что его фоновая служба запущена, и повторите попытку.',
     },
+    steps: {
+        runtimeHealthy: 'Установить и запустить ваш Home',
+        identityVerified: 'Проверить, что он отвечает',
+        authenticated: 'Выполнить вход',
+        signupClosed: 'Закрыть новые регистрации',
+        daemonReady: 'Подключить этот компьютер',
+    },
 };
 
 const personalHomeDecisionTranslations = { ru };
