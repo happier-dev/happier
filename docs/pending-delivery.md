@@ -1406,9 +1406,10 @@ blocked predecessors, when a person wrote them, retain FIFO for later `enqueue` 
 Discussion asks; addressing grants neither a queue-priority override nor proof
 of native acceptance. Later rows remain Queued, with the predecessor defer
 reason naming the blocked message when its text is visible, even while the
-runtime is unavailable. The earlier row keeps its repair controls. For an Agent
-startup failure, the App and CLI read the cause from that input's recorded
-transcript diagnostic.
+runtime is unavailable. An explicit **Send now** on a later message can pass
+that predecessor in a Session or a Run. The earlier row keeps its repair
+controls. For an Agent startup failure, the App and CLI read the cause from
+that input's recorded transcript diagnostic.
 The per-row Retry Send control is for a failed local outbox operation, not a
 second recovery owner for uncertain server custody.
 

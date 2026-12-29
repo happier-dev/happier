@@ -115,7 +115,7 @@ import {
     createRuntimeTurnFailureAlreadySurfacedError,
     readRuntimeTurnFailureAlreadySurfacedEvent,
 } from '@happier-dev/agent-session-host/runtimeTurnOperations';
-import { STEER_REQUIRES_OWN_TURN } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { INPUT_STOPPED_BEFORE_READ, STEER_REQUIRES_OWN_TURN } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { resolveStructuredInputProviderDispatchContext } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
 import { readConnectedServiceChildMemberLogContextFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { logger } from '@/ui/logger';
@@ -1806,6 +1806,8 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             const evidence = { ...event, emittedAtMs: event.emittedAtMs ?? Date.now() };
             for (const listener of runtimeEventListeners) listener(evidence);
             if (event.kind === 'input-accepted') return;
+            // Stop settles the turn separately. This refusal only settles the unread input.
+            if (event.kind === 'input-rejected' && event.diagnostic.code === INPUT_STOPPED_BEFORE_READ) return;
             // The caller of this pending Send settles its own refusal.
             if (event.kind === 'input-rejected' && !bounded && !openingInitialInput
                 && event.inputIds.length === 1 && event.inputIds[0] !== undefined

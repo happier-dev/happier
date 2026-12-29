@@ -1763,7 +1763,9 @@ In 0.3 development, the working Run turn can finish after a steer reports
 uncertain custody. Its answer or failure follows the turn's own accepted input,
 and the added message keeps its own Pending status until custody is resolved.
 A refused message restores the preceding input anchor, so a resting Run can
-still report work the Agent starts on its own.
+still report work the Agent starts on its own. When Stop clears a queued
+message before the Agent reads it, that refusal settles only the message.
+The turn settles on its own outcome, and a kept Run can accept another message.
 
 The new conversation operation also enforces each input's resolved public
 `permissionIntent` before native input effects. The host derives it through the

@@ -158,6 +158,28 @@ it('reports unconfirmed delivery once when Pi exits before replying to a kept Ru
   } finally { await conversation.dispose(); }
 }));
 
+it('answers the next message after Stop clears unread steering from a kept Run', () => withPiEngine(async engine => {
+  const conversation = await startRun(engine, 'First message');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
+    await engine.vendor.say('The first answer has started.');
+    await conversation.sendWhileBusy('Unread addition', 'add to turn');
+    expect(engine.vendor.steers).toHaveLength(1);
+
+    await conversation.stop();
+    expect(await conversation.outcome()).toMatchObject({ status: 'cancelled' });
+    expect(conversation.readRun()).toMatchObject({ status: 'running' });
+
+    await conversation.send('Next message');
+    await vi.waitFor(() => expect(engine.vendor.prompts[1]?.text).toContain('Next message'));
+    expect(engine.vendor.prompts[1]?.text).not.toContain('Unread addition');
+    await engine.vendor.say('The next answer.');
+    await engine.vendor.finishTurn();
+    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+    expect(conversation.shown()).toContain('The next answer.');
+  } finally { await conversation.dispose(); }
+}));
+
 it('reopens the same detached Pi conversation on ordinary input after an idle exit', () => withPiEngine(async engine => {
   const conversation = await startRun(engine, 'First message');
   try {

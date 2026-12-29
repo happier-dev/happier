@@ -143,6 +143,7 @@ export const withPiEngine = (
         prompts.push(prompt);
         return;
       }
+      if (command.type === 'clear_queue') return reply({ steering: queued.splice(0), followUp: [] });
       if (command.type === 'abort') {
         stops += 1;
         if (recordedStop) {

@@ -6743,8 +6743,7 @@ export class ApiSessionClient extends EventEmitter {
             reconcilePendingProviderInputCustodyBeforeMaterialization: async () => {
                 if (!binding.isCurrent()) return false;
                 await this.reofferPendingProviderInputSettlements(binding);
-                return binding.isCurrent()
-                    && ![...this.materializationRuntime.pendingQueueMaterializedLocalIds].some(ownsLocalId);
+                return binding.isCurrent();
             },
             materializeNextPendingMessageSafely: (opts) => this.interactionApi.materializeNextExecutionRunPendingMessageSafely({
                 ...binding,
