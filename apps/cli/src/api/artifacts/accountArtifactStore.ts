@@ -1047,6 +1047,7 @@ export function createAccountArtifactStore(params: Readonly<{
     }
     const recipientsLeaf = `recipients${sourceQuery.size ? `?${sourceQuery}` : ''}`;
     let ownerWaits = false;
+    let withoutKey: ReadonlySet<string> = new Set();
     const delivered = await runArtifactRecipientKeyPreparationV1({
       homeId: await resolveHomeId(signal) ?? undefined, artifactId: stored.id, dataKey: codec.dataKey,
       provenanceDataKey: provenanceCodec?.dataKey, openedProvenanceDataEncryptionKey: stored.provenanceDataEncryptionKey,
@@ -1060,8 +1061,12 @@ export function createAccountArtifactStore(params: Readonly<{
         return admitArtifactRecipientsV1(census, { ...ownRecord, readRecorded,
           ...(publication?.attaching && publication.projectSourceId ? { publishedTo: publication.projectSourceId } : {}), readOpenedItem: async () => openForSealing(codec, provenanceCodec, stored) });
       },
-      readCensus: async () => ArtifactAccessRecipientCensusResponseV1Schema.parse(requireAccessResponse(
-        await axios.get(accessUrl(stored.id, recipientsLeaf), await authorizedAccessConfig(stored.id, recipientsLeaf, 'GET', signal, authorizationHeaders)))),
+      readCensus: async () => {
+        const census = ArtifactAccessRecipientCensusResponseV1Schema.parse(requireAccessResponse(
+          await axios.get(accessUrl(stored.id, recipientsLeaf), await authorizedAccessConfig(stored.id, recipientsLeaf, 'GET', signal, authorizationHeaders))));
+        withoutKey = new Set(census.recipients.flatMap(row => row.signedXWingRecipient ? [] : [row.recipientAccountId]));
+        return census;
+      },
       commit: async (input) => {
         const body = { ...input, ...(publication?.projectSourceId ? { projectSourceId: publication.projectSourceId,
           ...(publication.projectSourcePatch ? { projectSourcePatch: publication.projectSourcePatch } : {}) } : {}) };
@@ -1072,6 +1077,7 @@ export function createAccountArtifactStore(params: Readonly<{
     // Without its key the owner could neither roll back nor delete what runs, so the deployment stops here; the next try delivers it.
     if (receiptOwner && ownerWaits && !delivered.appliedRecipientAccountIds.includes(receiptOwner.accountId))
       throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+    return { withoutKey };
   };
   /** The Environment's owner, when this computer is theirs and keeps the record of somebody else's deployment. */
   const readReceiptOwner = (owner: ArtifactOwnerV1 | undefined) => owner?.kind === 'account'
@@ -1373,9 +1379,9 @@ export function createAccountArtifactStore(params: Readonly<{
   };
   const prepareCurrent = async (artifactId: string, signal?: AbortSignal, authorizationHeaders?: ArtifactRequestAuthorizationHeaders,
     readRecorded?: ReadShareAdmissions, open = openCurrent) => {
-    await withPredecessorHistory({ signal, authorizationHeaders }, async history => {
+    return withPredecessorHistory({ signal, authorizationHeaders }, async history => {
       const current = await open(artifactId, signal, authorizationHeaders, history);
-      await prepare(current.stored, current.codec, signal, authorizationHeaders, { history }, readRecorded);
+      return prepare(current.stored, current.codec, signal, authorizationHeaders, { history }, readRecorded);
     });
   };
   const setAccessGrant = async (input: ArtifactAccessGrantSetInputV1, onKeyRefusal: 'fail' | 'keep_receipt', signal?: AbortSignal,
@@ -1383,9 +1389,15 @@ export function createAccountArtifactStore(params: Readonly<{
     const shares = options?.shares ?? shareArtifactWithV1(emptyItemSharesV1('artifact'), input.artifactId, input.principal);
     const result = ArtifactAccessGrantMutationResponseV1Schema.parse(requireAccessResponse(await axios.put(accessUrl(input.artifactId, 'grants'), input,
       await authorizedAccessConfig(input.artifactId, 'grants', 'PUT', signal, options?.authorizationHeaders, input))));
-    return completeArtifactAccessMutationPreparationV1({ result, onKeyRefusal,
-      prepare: () => prepareCurrent(input.artifactId, signal, options?.authorizationHeaders,
-        options?.followsProject ? readRecordedShares(signal) : namedBy(shares), onKeyRefusal === 'fail' ? openNamed : openCurrent) });
+    let waitsForKey = false;
+    const completed = await completeArtifactAccessMutationPreparationV1({ result, onKeyRefusal,
+      prepare: async () => {
+        const prepared = await prepareCurrent(input.artifactId, signal, options?.authorizationHeaders,
+          options?.followsProject ? readRecordedShares(signal) : namedBy(shares), onKeyRefusal === 'fail' ? openNamed : openCurrent);
+        waitsForKey = input.principal.kind === 'account' && prepared?.withoutKey.has(input.principal.accountId) === true;
+      } });
+    // This person has no key of their own yet; the ordinary delivery sends theirs later.
+    return waitsForKey ? { ...completed, preparation: { status: 'pending' as const } } : completed;
   };
   const sharedWriteContext = async (stored: StoredArtifact, currentHeader: Readonly<Record<string, unknown>>,
     candidateHeader: Readonly<Record<string, unknown>>, signal?: AbortSignal, candidateBody?: ArtifactBodyV1 | null,
