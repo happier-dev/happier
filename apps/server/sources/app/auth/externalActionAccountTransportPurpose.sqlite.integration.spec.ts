@@ -55,6 +55,7 @@ import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { manifest as klipyManifest } from '@happier-dev/plugins-klipy';
 import * as klipyPlugin from '@happier-dev/plugins-klipy/manifest';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { createPluginHomeMediaFixture, createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { KLIPY_MEDIA_SOURCE_PATHS_V1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import { registerKlipyMediaSourceRoutes } from '@/app/api/routes/mediaSources/registerKlipyMediaSourceRoutes';
@@ -1951,7 +1952,7 @@ describe('signed Account Action transport purpose', () => {
         expect(vendor).toHaveBeenCalledTimes(1);
         vendor.mockClear();
         const personalKey = vi.fn().mockResolvedValue('klipy-personal-fixture');
-        const unused = (): never => { throw new Error('Unexpected settings operation'); };
+        const unused = (): never => { throw new Error('Unexpected secret operation'); };
         const requesterSettings = AccountSettingsSchema.parse({ askBeforeLoadingExternalGifs: false });
         const homeMediaForSurface = (surface: 'ui' | 'agent') => createPluginHomeMediaFixture({
           surface, readAskBeforeLoadingExternalGifs: () => requesterSettings.askBeforeLoadingExternalGifs,
@@ -1968,8 +1969,8 @@ describe('signed Account Action transport purpose', () => {
         });
         const kit = await createPluginTestkit({ manifest: klipyPlugin.manifest, module: klipyPlugin,
           services: {
-            settings: { forScope: () => ({ get: personalKey, snapshot: unused, describe: unused,
-              set: unused, reset: unused, watch: unused }) },
+            secrets: { get: personalKey, status: unused, set: unused, delete: unused,
+              saveShared: unused, readSavedSecret: unused },
             http: createPluginHttpFixture({ async request(input, options) {
               const response = await fetch(input.url, { method: input.method, signal: options?.signal });
               return { status: response.status, headers: {}, body: new Uint8Array(await response.arrayBuffer()) };
@@ -1980,9 +1981,10 @@ describe('signed Account Action transport purpose', () => {
           expect(await kit.invokeAction(source.search, body, { surface: 'ui',
             accountScope: { serverId: requester.homeId, accountId: requester.account.id } }))
             .toEqual({ kind: 'results', items: [] });
-          expect(vendor.mock.calls.every(([url]) => String(url).includes('/klipy-personal-fixture/'))).toBe(true);
+          expect(vendor.mock.calls.map(([url]) => new URL(String(url)).pathname))
+            .toEqual(['/api/v1/klipy-personal-fixture/gifs/search']);
           vendor.mockClear();
-          personalKey.mockResolvedValue(null);
+          personalKey.mockRejectedValue(new PluginError({ code: 'plugin_secret_missing' }));
           expect(await kit.invokeAction(source.search, body, { surface: 'agent',
             services: { homeMedia: homeMediaForSurface('agent') },
             sessionId: session.id, agentCaller: true, requesterAccount: { accountId: requester.account.id },

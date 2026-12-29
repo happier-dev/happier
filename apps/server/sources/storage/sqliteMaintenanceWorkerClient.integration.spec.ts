@@ -13,6 +13,8 @@ import { createSqliteMaintenanceWorkerClient } from "@/storage/sqliteMaintenance
 import { checkpointSqliteWal, maintainSqliteWal, reclaimSqliteFreePages } from "@/storage/sqliteWalCheckpoint";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
+const registerSourceRuntime = fileURLToPath(new URL("../../../../packages/cli-common/registerSourceRuntime.mjs", import.meta.url));
+
 const workerClientModuleUrl = pathToFileURL(
     resolve(dirname(fileURLToPath(import.meta.url)), "./sqliteMaintenanceWorkerClient.ts"),
 ).href;
@@ -81,7 +83,11 @@ describe("storage/sqliteMaintenanceWorkerClient (integration)", () => {
                 "utf8",
             );
 
-            const result = spawnSync(process.execPath, [entryPath], {
+            const result = spawnSync(process.execPath, [
+                "--conditions=happier-source",
+                "--import", registerSourceRuntime,
+                entryPath,
+            ], {
                 encoding: "utf8",
                 stdio: ["ignore", "pipe", "pipe"],
                 timeout: 15_000,
@@ -89,7 +95,7 @@ describe("storage/sqliteMaintenanceWorkerClient (integration)", () => {
 
             expect(result.error).toBeUndefined();
             expect(result.signal).toBeNull();
-            expect(result.status).toBe(0);
+            expect(result.status, result.stderr).toBe(0);
 
             const stdout = (result.stdout ?? "").trim();
             expect(
