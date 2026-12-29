@@ -20,6 +20,7 @@ import { StoryDeckPreviewDevSection } from '@/components/dev/StoryDeckPreviewDev
 import { WebHmrDevSettingsSection } from '@/components/dev/WebHmrDevSettingsSection';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon } from '@/components/ui/icons/Icon';
+import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
 import { DIAGNOSIS_SETTINGS } from '@/components/settings/diagnosis/diagnosisSettings';
 
@@ -29,7 +30,8 @@ export default function DevScreen() {
     const writeSetting = useSettingActionWriter();
     const [verboseLogging, setVerboseLogging] = React.useState(false);
     const socketStatus = useSocketStatus();
-    const anonymousId = sync.encryption!.anonID;
+    const encryptionMode = useAccountEncryptionMode();
+    const anonymousId = encryptionMode === 'e2ee' ? sync?.encryption?.anonID : undefined;
     const { theme } = useUnistyles();
 
     const handleEditServerUrl = async () => {
@@ -138,10 +140,7 @@ export default function DevScreen() {
                     title="Platform"
                     detail={`${Constants.platform?.ios ? 'iOS' : 'Android'} ${Constants.systemVersion || ''}`}
                 />
-                <Item
-                    title="Anonymous ID"
-                    detail={anonymousId}
-                />
+                {anonymousId ? <Item title="Anonymous ID" detail={anonymousId} /> : null}
             </ItemGroup>
 
             {/* Debug Options */}
