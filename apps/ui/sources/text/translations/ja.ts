@@ -7428,6 +7428,7 @@ localTailscale: {
     detectedCodexPetsTitle: 'Codex で見つかったペット',
     detectCodexPetsSubtitle: 'ローカルの Codex homes から互換ペットを探します。',
     detectedCodexPetsTileSubtitle: 'Codex で見つかり、このデバイスに参加する準備ができています。',
+    detectedCodexPetsPartialTitle: 'Codex ペットの検出が完了しませんでした。もう一度検出を実行してください。',
     detectedCodexPetsEmptyTitle: 'Codex ペットが見つかりません',
     detectedCodexPetsEmptySubtitle: 'Codex で作成してから、もう一度検出してください。',
     detectedCodexPetsErrorTitle: 'Codex ペットを検出できませんでした',

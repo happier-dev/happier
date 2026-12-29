@@ -207,7 +207,7 @@ export function PetsSettingsScreen() {
                 setDiscoveredPetsTargetKey(targetKey);
                 storage.getState().upsertLocalPetSources(normalizeLocalPetSourceMetadata(visiblePets, daemonTarget));
                 setCodexDetectionTargetKey(targetKey);
-                setCodexDetectionState(detectedPets.length > 0 ? 'success' : 'empty');
+                setCodexDetectionState(parsed.partial ? 'partial' : detectedPets.length > 0 ? 'success' : 'empty');
             } else {
                 setDiscoveredPets([]);
                 setDiscoveredPetsTargetKey(targetKey);

@@ -6709,6 +6709,7 @@ const enSettingsPets = {
   detectCodexPetsSubtitle: 'Look for compatible pets in local Codex homes.',
   detectedCodexPetsTileSubtitle:
     'Found in Codex and ready to join this device.',
+  detectedCodexPetsPartialTitle: 'Codex pet scan incomplete. Run detection again to retry.',
   detectedCodexPetsEmptyTitle: 'No Codex pets found',
   detectedCodexPetsEmptySubtitle:
     'Create one in Codex, then run detection again.',

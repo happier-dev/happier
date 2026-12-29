@@ -6838,6 +6838,7 @@ export const zhHans: TranslationStructure = {
     detectedCodexPetsTitle: '在 Codex 中找到',
     detectCodexPetsSubtitle: '在本地 Codex homes 中查找兼容宠物。',
     detectedCodexPetsTileSubtitle: '已在 Codex 中找到，准备加入此设备。',
+    detectedCodexPetsPartialTitle: 'Codex 宠物扫描未完成。请重新运行检测。',
     detectedCodexPetsEmptyTitle: '未找到 Codex 宠物',
     detectedCodexPetsEmptySubtitle: '在 Codex 中创建一个，然后再次运行检测。',
     detectedCodexPetsErrorTitle: '无法检测 Codex 宠物',

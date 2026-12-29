@@ -1076,6 +1076,23 @@ describe('PetsSettingsScreen', () => {
         expect(screen.findByTestId('settings-pets-detected-codex-pets-list')).toBeNull();
     });
 
+    it.each([
+        { pets: [], hasPet: false },
+        { pets: [detectedPet], hasPet: true },
+    ])('discloses a partial Codex scan with results present: $hasPet', async ({ pets, hasPet }) => {
+        machineRpcWithServerScopeMock.mockImplementation(async ({ method }: { method: string }) =>
+            method === PET_DAEMON_RPC_METHODS.DISCOVER_PACKAGES ? { ok: true, pets, partial: true } : null,
+        );
+        const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
+        const screen = await renderScreen(<PetsSettingsScreen />);
+
+        await screen.pressByTestIdAsync('settings-pets-detect-codex-pets');
+
+        expect(screen.findByTestId('settings-pets-detected-codex-pets-partial')).not.toBeNull();
+        expect(screen.findByTestId('settings-pets-detected-codex-pets-empty')).toBeNull();
+        expect(screen.findByTestId('settings-pets-detected-source-blink-e2e-fixture') !== null).toBe(hasPet);
+    });
+
     it('shows an error state when Codex pet detection fails', async () => {
         machineRpcWithServerScopeMock.mockRejectedValueOnce(new Error('daemon unavailable'));
 

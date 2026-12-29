@@ -6191,6 +6191,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
 		        detectedCodexPetsTitle: '在 Codex 中找到',
 		        detectCodexPetsSubtitle: '在本機 Codex homes 中尋找相容寵物。',
 		        detectedCodexPetsTileSubtitle: '已在 Codex 中找到，準備加入此裝置。',
+		        detectedCodexPetsPartialTitle: 'Codex 寵物掃描未完成。請重新執行偵測。',
 		        detectedCodexPetsEmptyTitle: '找不到 Codex 寵物',
 		        detectedCodexPetsEmptySubtitle: '在 Codex 中建立一個，然後再次執行偵測。',
 		        detectedCodexPetsErrorTitle: '無法偵測 Codex 寵物',

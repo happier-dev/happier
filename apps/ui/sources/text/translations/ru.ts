@@ -6820,6 +6820,7 @@ export const ru: TranslationStructure = {
     detectedCodexPetsTitle: 'Найдено в Codex',
     detectCodexPetsSubtitle: 'Искать совместимых питомцев в локальных домашних каталогах Codex.',
     detectedCodexPetsTileSubtitle: 'Найден в Codex и готов присоединиться к этому устройству.',
+    detectedCodexPetsPartialTitle: 'Поиск питомцев Codex завершён не полностью. Запустите поиск ещё раз.',
     detectedCodexPetsEmptyTitle: 'Питомцы Codex не найдены',
     detectedCodexPetsEmptySubtitle: 'Создайте питомца в Codex, затем запустите обнаружение снова.',
     detectedCodexPetsErrorTitle: 'Не удалось обнаружить питомцев Codex',
