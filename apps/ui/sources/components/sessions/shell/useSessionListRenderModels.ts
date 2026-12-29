@@ -1,3 +1,4 @@
+import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useSessionAudienceContext } from '@/hooks/teams/useSessionAudienceContext';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import * as React from 'react';
@@ -15,6 +16,7 @@ import {
     useSessionListReachabilityRenderablesForItems,
     useSessionListRowRenderablesForItems,
     useMachineDisplayById,
+    useMachineDisplaysByServerId,
 } from '@/sync/domains/state/storage';
 
 import { filterCollapsedSessionListItems } from './filterCollapsedSessionListItems';
@@ -542,6 +544,16 @@ export function useSessionListRenderModels(input: Readonly<{
     // freshly built row view models.
     const runtimeNowMs = useSessionListRuntimeNowMs(clocksActive);
 
+    const flatMachineServerId = useActiveServerSnapshot().serverId;
+    const otherMachineServerIds = React.useMemo(() => {
+        const ids = new Set<string>();
+        for (const item of listItems) {
+            if (item.type === 'session' && item.serverId?.trim()) ids.add(item.serverId.trim());
+        }
+        return [...ids].filter(id => !areServerProfileIdentifiersEquivalent(id, flatMachineServerId));
+    }, [flatMachineServerId, listItems]);
+    const machinesByServerId = useMachineDisplaysByServerId(otherMachineServerIds);
+
     const selectMachinePresentation = React.useMemo(() => {
         let previousMachines: Readonly<Record<string, MachineDisplayRenderable>> | undefined;
         let previousPresentation: Readonly<{
@@ -565,6 +577,8 @@ export function useSessionListRenderModels(input: Readonly<{
                     cache: sessionReachabilitySummaryCacheRef.current,
                     listItems,
                     machinesById: machines,
+                    machinesByServerId,
+                    flatMachineServerId,
                     renderablesByKey: reachabilityRenderablesByKey,
                     workspaceRefs: normalizedShellState.workspaceRefs,
                     workspaceColorsByServerId,
@@ -592,7 +606,7 @@ export function useSessionListRenderModels(input: Readonly<{
         };
     }, [input.machineDisplayById, input.workspacePathDisplayModeV1, input.projectOrganizations,
         input.workspaceRefsServerId, input.workspaceColorsByServerId, input.legacyWorkspaceLabelDisplayStatesByKey, normalizedShellState.workspaceLabels, listItems,
-        normalizedShellState.workspaceRefs, reachabilityRenderablesByKey]);
+        normalizedShellState.workspaceRefs, reachabilityRenderablesByKey, flatMachineServerId, machinesByServerId]);
     const { sessionReachabilitySummary, projectHeaderViewModelState: baseProjectHeaderState } = useMachineDisplayById(selectMachinePresentation);
     const projectHeaderViewModelState = useSessionListGroupMachineFacts({ listItems,
         headerState: baseProjectHeaderState,
