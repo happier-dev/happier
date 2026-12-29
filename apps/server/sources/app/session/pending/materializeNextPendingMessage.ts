@@ -819,10 +819,11 @@ async function materializePendingTargetInTx(
                 });
                 const earliest = earliestExact ?? (explicitActionsOnly ? null : await readFifoPosition());
                 // Keep the selector's existing tie order independent of the database collation.
-                pendingCandidates = earliest ? visibleCandidates(await tx.sessionPendingMessage.findMany({
+                const headCandidates = earliest ? await tx.sessionPendingMessage.findMany({
                     where: { ...(earliestExact ? exactActionWhere : candidateScope), position: earliest.position },
                     select: pendingClaimCandidateSelect,
-                })) : [];
+                }) : [];
+                pendingCandidates = visibleCandidates(headCandidates);
                 let needsFifoSuccessors = earliest !== null && !earliestExact && pendingFifoNeedsSuccessors(pendingCandidates);
                 const blockedPredecessors = earliestExact && !explicitActionsOnly && (sessionBefore.pendingBlockedCount ?? 0) > 0
                     ? visibleCandidates(await tx.sessionPendingMessage.findMany({
@@ -870,17 +871,20 @@ async function materializePendingTargetInTx(
                     }));
                 }
                 if (openingActor) {
-                    const head = await tx.sessionPendingMessage.findFirst({
-                        where: { ...candidateScope, OR: [{ deliveryState: null }, { deliveryState: { not: 'delivering' } }] },
-                        orderBy: { position: 'asc' }, select: { position: true },
-                    });
-                    if (head) {
-                        const seen = new Set(pendingCandidates.map(row => row.localId));
-                        const tied = await tx.sessionPendingMessage.findMany({
-                            where: { ...candidateScope, position: head.position }, select: pendingClaimCandidateSelect,
+                    // A FIFO head with a non-delivering row already supplies all ties for steering.
+                    let tied = headCandidates;
+                    if (earliestExact || explicitActionsOnly
+                        || (earliest && !headCandidates.some(row => row.deliveryState !== 'delivering'))) {
+                        const head = await tx.sessionPendingMessage.findFirst({
+                            where: { ...candidateScope, OR: [{ deliveryState: null }, { deliveryState: { not: 'delivering' } }] },
+                            orderBy: { position: 'asc' }, select: { position: true },
                         });
-                        pendingCandidates.push(...tied.filter(row => !seen.has(row.localId)));
+                        tied = head ? await tx.sessionPendingMessage.findMany({
+                            where: { ...candidateScope, position: head.position }, select: pendingClaimCandidateSelect,
+                        }) : [];
                     }
+                    const seen = new Set(pendingCandidates.map(row => row.localId));
+                    pendingCandidates.push(...tied.filter(row => !seen.has(row.localId)));
                 }
             }
             if (sendAsNewHead && !pendingCandidates.some(row => row.localId === sendAsNewHead?.localId)) {

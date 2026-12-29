@@ -542,9 +542,15 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
             content: content('edited') })).toMatchObject({ ok: true });
         expect(await deletePendingMessage({ ...context, authentication, localId: 'removed' })).toMatchObject({ ok: true });
 
-        expect(await claim('active_steerable', 'first')).toMatchObject({
+        const steer = await operations(() => claim('active_steerable', 'first'));
+        expect(steer.result).toMatchObject({
             ok: true, didMaterialize: true, message: { localId: 'second', providerAction: 'steer', content: content('edited') },
         });
+        // The FIFO position and rows also serve steering when the FIFO head can steer.
+        expect.soft(count(steer.operations, operation => operation === 'SessionPendingMessage.findFirst')).toBe(2);
+        expect.soft(count(steer.operations, operation => operation === 'SessionPendingMessage.findMany')).toBe(2);
+        // The opener receipt and the selected input's transcript conflict are separate reads.
+        expect(count(steer.operations, operation => operation === 'SessionMessage.findFirst')).toBe(2);
         if (result === 'returned at quota') {
             expect(await blockPendingDelivery({ ...context, publisherAuthority, localId: 'second',
                 reason: 'conditional_steer_unavailable' })).toMatchObject({ ok: true, didUpdate: true });
