@@ -2389,7 +2389,7 @@ describe('VoiceConversationController', () => {
       callId: 'call-controller-1',
       toolName: 'sendSessionMessage',
       order: 0,
-      arguments: { message: 'controller projection effect' },
+      arguments: { sessionTitle: null, message: 'controller projection effect' },
     }];
     connection.events.push({ type: 'session.created', event_id: 'controller-session-created' }, {
       type: 'conversation.item.input_audio_transcription.completed',
@@ -2522,7 +2522,7 @@ describe('VoiceConversationController', () => {
       await new Promise(resolve => setTimeout(resolve, 0));
       controller.stopActiveResponse();
       fixture.emitControl({ type: 'tool_calls', responseId: 'stopped', calls: [
-        { v: 1, responseId: 'stopped', callId: 'late-call', toolName: 'sendSessionMessage', order: 0, arguments: { message: 'late' } },
+        { v: 1, responseId: 'stopped', callId: 'late-call', toolName: 'sendSessionMessage', order: 0, arguments: { sessionTitle: null, message: 'late' } },
       ] });
       expect(await submitted.promise).toEqual([expect.objectContaining({ callId: 'late-call', status: 'cancelled' })]);
       expect(executeCall).not.toHaveBeenCalled();
@@ -2536,9 +2536,9 @@ describe('VoiceConversationController', () => {
     const connection = createConnectionFixture();
     const first = {
       v: 1 as const, responseId: 'stopped-response', callId: 'admitted-call',
-      toolName: 'sendSessionMessage', order: 0, arguments: { message: 'first' },
+      toolName: 'sendSessionMessage', order: 0, arguments: { sessionTitle: null, message: 'first' },
     };
-    const second = { ...first, callId: 'next-call', order: 1, arguments: { message: 'second' } };
+    const second = { ...first, callId: 'next-call', order: 1, arguments: { sessionTitle: null, message: 'second' } };
     connection.events.push(openAiToolResponse(first.responseId, [first, second]));
     const entered = deferred<void>();
     const release = deferred<void>();
@@ -2588,7 +2588,7 @@ describe('VoiceConversationController', () => {
       callId: 'call-no-resume',
       toolName: 'sendSessionMessage',
       order: 0,
-      arguments: { message: 'do not rerun' },
+      arguments: { sessionTitle: null, message: 'do not rerun' },
     }];
     first.events.push(openAiToolResponse('response-no-resume', calls));
     const deliveryStarted = vi.fn();

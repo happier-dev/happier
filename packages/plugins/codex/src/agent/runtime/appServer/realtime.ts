@@ -1,4 +1,3 @@
-import { CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE } from '@happier-dev/protocol/voice/realtime/agentSession';
 import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import {
@@ -524,7 +523,7 @@ export function createCodexAppServerRealtimeConversation(params: Readonly<{
       return {
         availability: unavailable(
           'feature_unavailable',
-          CODEX_REALTIME_SHARED_ACCOUNT_UNAVAILABLE,
+          'codex_realtime_shared_account_unavailable',
           'Codex Realtime Voice is unavailable with this shared account, and you can still use Codex in chat or choose another Voice service.',
         ),
       };
