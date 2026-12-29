@@ -106,9 +106,9 @@
   },
   "/agents/grok": {
     "title": "Grok Build CLI from your phone — Happier",
-    "description": "xAI’s coding CLI on your own computer, driven from any device. The integration is experimental and this page names what it does not support yet.",
+    "description": "xAI’s coding CLI on your own computer, driven from any device. Plan, fork and rewind a Grok session from your phone, with your own xAI account.",
     "ogTitle": "Grok Build CLI from your phone or your desk",
-    "ogDescription": "xAI’s coding CLI, running on your own computer with your own xAI account. The Happier integration is experimental, and this page says so before you install anything.",
+    "ogDescription": "xAI’s coding CLI, running on your own computer with your own xAI account. Plan with it, branch a conversation or go back in it, and follow all of that from your phone.",
     "ogImageAlt": "The Happier wordmark over the words: One client for every AI coding agent."
   },
   "/vs/claude-code-remote-control": {

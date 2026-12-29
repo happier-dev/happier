@@ -2653,6 +2653,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.failure.database_team_login_not_disabled'
     | 'plugins.database.failure.deployment_target_role_unavailable'
     | 'plugins.database.failure.read_role_invalid'
+    | 'plugins.database.failure.saved_secret_forbidden'
     | 'plugins.database.failure.target_mismatch'
     | 'plugins.database.file.backToTables'
     | 'plugins.database.fileUnavailable.body'
@@ -3702,6 +3703,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.chooseHowToApplyThe'
     | 'plugins.design.ui.chooseImage'
     | 'plugins.design.ui.chooseMachine'
+    | 'plugins.design.ui.chooseOneOfTheOptions'
     | 'plugins.design.ui.chooseProjectCheckout'
     | 'plugins.design.ui.chooseSvgFolder'
     | 'plugins.design.ui.chooseTheDesignSystemThis'
@@ -3951,8 +3953,12 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.elementChanged'
     | 'plugins.design.ui.elevated'
     | 'plugins.design.ui.ellipse'
+    | 'plugins.design.ui.enterAColorLike'
+    | 'plugins.design.ui.enterANumberFromTo'
+    | 'plugins.design.ui.enterANumberFromToInSteps'
     | 'plugins.design.ui.enterAWebsiteAddressLike'
     | 'plugins.design.ui.enterTheUrlOfA'
+    | 'plugins.design.ui.enterTrueOrFalse'
     | 'plugins.design.ui.enterValidDesignCssDeclarations'
     | 'plugins.design.ui.esc'
     | 'plugins.design.ui.everyAspectRead'
@@ -4001,6 +4007,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.filesSkipped'
     | 'plugins.design.ui.fill'
     | 'plugins.design.ui.fill2'
+    | 'plugins.design.ui.fillInThisField'
     | 'plugins.design.ui.fillKind'
     | 'plugins.design.ui.fillOrDesign'
     | 'plugins.design.ui.fillParameters'
@@ -14664,6 +14671,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.failure.database_team_login_not_disabled",
   "plugins.database.failure.deployment_target_role_unavailable",
   "plugins.database.failure.read_role_invalid",
+  "plugins.database.failure.saved_secret_forbidden",
   "plugins.database.failure.target_mismatch",
   "plugins.database.file.backToTables",
   "plugins.database.fileUnavailable.body",
@@ -15713,6 +15721,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.chooseHowToApplyThe",
   "plugins.design.ui.chooseImage",
   "plugins.design.ui.chooseMachine",
+  "plugins.design.ui.chooseOneOfTheOptions",
   "plugins.design.ui.chooseProjectCheckout",
   "plugins.design.ui.chooseSvgFolder",
   "plugins.design.ui.chooseTheDesignSystemThis",
@@ -15962,8 +15971,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.elementChanged",
   "plugins.design.ui.elevated",
   "plugins.design.ui.ellipse",
+  "plugins.design.ui.enterAColorLike",
+  "plugins.design.ui.enterANumberFromTo",
+  "plugins.design.ui.enterANumberFromToInSteps",
   "plugins.design.ui.enterAWebsiteAddressLike",
   "plugins.design.ui.enterTheUrlOfA",
+  "plugins.design.ui.enterTrueOrFalse",
   "plugins.design.ui.enterValidDesignCssDeclarations",
   "plugins.design.ui.esc",
   "plugins.design.ui.everyAspectRead",
@@ -16012,6 +16025,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.filesSkipped",
   "plugins.design.ui.fill",
   "plugins.design.ui.fill2",
+  "plugins.design.ui.fillInThisField",
   "plugins.design.ui.fillKind",
   "plugins.design.ui.fillOrDesign",
   "plugins.design.ui.fillParameters",
