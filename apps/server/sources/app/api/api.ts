@@ -175,6 +175,7 @@ export const API_CORS_EXPOSED_HEADERS = [
     CHANGES_AFTER_CURSOR_HTTP_HEADER,
     'server-timing',
     'x-happier-retry-reason',
+    'retry-after',
     'x-happier-sql-stats',
     'x-happier-sql-n1',
     'etag',

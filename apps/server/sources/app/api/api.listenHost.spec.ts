@@ -185,6 +185,7 @@ describe('createApiCorsOptions', () => {
     app.get('/probe', async (_request, reply) => {
       reply.header('Server-Timing', 'happier_v2_sessions_total;dur=1.000');
       reply.header('x-happier-retry-reason', 'server_unavailable');
+      reply.header('Retry-After', '1');
       reply.header('ETag', '"current-public-representation"');
       reply.header('x-happier-account-settings-protocols', 'remote-alert-policy-v1');
       reply.header('x-happier-account-remote-alert-policy-status', 'stale');
@@ -231,6 +232,8 @@ describe('createApiCorsOptions', () => {
     expect(preflight.headers['access-control-allow-headers']).toContain(CHANGES_AFTER_CURSOR_HTTP_HEADER);
     expect(preflight.headers['access-control-allow-headers']).toContain(MACHINE_ACCESS_CLASS_READ_HEADER_V1);
     expect(response.headers['access-control-expose-headers']).toContain(CHANGES_AFTER_CURSOR_HTTP_HEADER);
+    expect(response.headers['access-control-expose-headers']).toContain('retry-after');
+    expect(response.headers['retry-after']).toBe('1');
     expect(response.headers['access-control-expose-headers']).toContain('x-happier-account-settings-protocols');
     expect(response.headers['x-happier-account-settings-protocols']).toBe('remote-alert-policy-v1');
     expect(response.headers['access-control-expose-headers']).toContain('x-happier-account-remote-alert-policy-status');
