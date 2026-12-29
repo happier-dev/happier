@@ -712,6 +712,7 @@
   "plugins.triage.surface.bulk.seeded": "{count} attached to New Session",
   "plugins.triage.surface.bulk.settled.started.one": "{count} started",
   "plugins.triage.surface.bulk.settled.started.other": "{count} started",
+  "plugins.triage.surface.bulk.settled.startedTitled": "Started · {title}",
   "plugins.triage.surface.bulk.settled.unconfirmed.one": "{count} unconfirmed",
   "plugins.triage.surface.bulk.settled.unconfirmed.other": "{count} unconfirmed",
   "plugins.triage.surface.bulk.settled.notStarted.one": "{count} not started",

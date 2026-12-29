@@ -711,6 +711,7 @@
   "plugins.triage.surface.bulk.seeded": "已将 {count} 项附加到新会话",
   "plugins.triage.surface.bulk.settled.started.one": "{count} 个已启动",
   "plugins.triage.surface.bulk.settled.started.other": "{count} 个已启动",
+  "plugins.triage.surface.bulk.settled.startedTitled": "已启动 · {title}",
   "plugins.triage.surface.bulk.settled.unconfirmed.one": "{count} 个未确认",
   "plugins.triage.surface.bulk.settled.unconfirmed.other": "{count} 个未确认",
   "plugins.triage.surface.bulk.settled.notStarted.one": "{count} 个未启动",

@@ -711,6 +711,7 @@
   "plugins.triage.surface.bulk.seeded": "{count} dołączono do nowej sesji",
   "plugins.triage.surface.bulk.settled.started.one": "uruchomione: {count}",
   "plugins.triage.surface.bulk.settled.started.other": "uruchomione: {count}",
+  "plugins.triage.surface.bulk.settled.startedTitled": "Uruchomiono · {title}",
   "plugins.triage.surface.bulk.settled.unconfirmed.one": "niepotwierdzone: {count}",
   "plugins.triage.surface.bulk.settled.unconfirmed.other": "niepotwierdzone: {count}",
   "plugins.triage.surface.bulk.settled.notStarted.one": "nieuruchomione: {count}",

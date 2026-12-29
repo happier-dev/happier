@@ -1,7 +1,10 @@
 import * as React from 'react';
+import type { SessionId } from '@happier-dev/plugin-sdk/sessions';
 import type { TriageSourceWorkflowSubjectV1 } from '@happier-dev/triage-protocol/v1';
 import {
   Button,
+  Icon,
+  IconButton,
   List,
   type IconName,
   Row,
@@ -23,8 +26,9 @@ import { ActionFailureDetails } from '../ActionFailureDetails.js';
 import type { TriageNewSessionFailureV1 } from '../header/newSessionSeedCommand.js';
 import { describeTriageEntrySessionPhaseV1 } from '../header/sessionStartOutcome.js';
 import { useTriagePluralCount } from '../pluralCount.js';
+import { useLinkedSessionOpen } from '../detail/useLinkedSessionOpen.js';
 import type { TriageBulkSessionDestinationV1 } from './bulkSessionPlan.js';
-import { summarizeTriageBulkSettlementV1, wasTriageTaskTakenFirstV1, type TriageBulkSettlementSummaryV1 } from './bulkSessionOutcome.js';
+import { isTriageTakeOverV1, readTriageOnlyStartedSessionV1, summarizeTriageBulkSettlementV1, wasTriageTaskTakenFirstV1, type TriageBulkSettlementSummaryV1 } from './bulkSessionOutcome.js';
 import type {
   TriageBulkSessionsPhaseV1,
   TriageBulkSettledPhaseV1,
@@ -227,7 +231,9 @@ export function TriageBulkActionBar(props: TriageBulkActionBarPropsV1): React.Re
     (candidate) => candidate.reason !== null,
   )?.reason ?? null;
 
-  if (!snapshot.isSelectionMode) return null;
+  // A Take that is over leaves no row chosen: its result stays readable alone, and is no news for a later selection.
+  const takeOver = props.takeAgain !== undefined && isTriageTakeOverV1(props.phase);
+  if (!snapshot.isSelectionMode) return takeOver ? <TriageBulkPhaseStatus phase={props.phase} onClose={props.onDismiss} /> : null;
   const busy = isTriageBulkSessionsPhaseRunningV1(props.phase);
   const retry = canRetryTriageBulkSessionsForSelectionV1(props, snapshot.selectedKeys) ? props.onRetry
     : props.takeAgain !== undefined && snapshot.selectedKeys.size === 1 && snapshot.selectedKeys.has(props.takeAgain.key)
@@ -272,10 +278,11 @@ export function TriageBulkActionBar(props: TriageBulkActionBarPropsV1): React.Re
       {action === undefined ? <Status tone="warning"
         labelKey="plugins.triage.surface.bulk.noApplicableActions"
         label="None of your configured actions can run on the entries you selected." /> : null}
-      <Row gap="small" align="center">
-        {props.phase.kind === 'idle' && unavailableDestinationReason !== null
-          ? <TriageBulkUnavailableStatus reason={unavailableDestinationReason} />
-          : <TriageBulkPhaseStatus phase={props.phase} />}
+      <Row gap="small" align="center" wrap>
+        {props.phase.kind !== 'idle' && !takeOver ? <TriageBulkPhaseStatus phase={props.phase} />
+          // What the action can't do is said once the person chose it, or when it leaves no way to start at all.
+          : unavailableDestinationReason !== null && (props.selectedActionId === action?.actionId || destinations.every(({ reason }) => reason !== null))
+            ? <TriageBulkUnavailableStatus reason={unavailableDestinationReason} /> : null}
         {retry === null ? null : (
           <Button
             titleKey="plugins.triage.surface.bulk.retry"
@@ -319,6 +326,8 @@ function useTriageBulkCounts(): (counts: Partial<TriageBulkSettlementSummaryV1>)
  */
 function TriageBulkPhaseStatus(props: Readonly<{
   phase: TriageBulkSessionsPhaseV1;
+  /** Puts away a result that stands alone, without a selection to clear. */
+  onClose?: () => void;
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
   const counts = useTriageBulkCounts();
@@ -369,9 +378,13 @@ function TriageBulkPhaseStatus(props: Readonly<{
     );
   }
   if (phase.kind === 'settled' && phase.results.some(result => result.status === 'settled' && wasTriageTaskTakenFirstV1(result.outcome.start))) {
-    return <Status tone="warning" labelKey="plugins.triage.tasks.ready.takenFirst"
+    const taken = <Status tone="warning" labelKey="plugins.triage.tasks.ready.takenFirst"
       label="Somebody changed or took this task first, so nothing was sent to the new session." />;
+    return props.onClose === undefined ? taken
+      : <Row gap="small" align="center"><Stack style={RESULT_TEXT_STYLE_V1}>{taken}</Stack><CloseResultButton onClose={props.onClose} /></Row>;
   }
+  const started = readTriageOnlyStartedSessionV1(phase);
+  if (started !== null) return <TriageStartedSessionNotice {...started} {...(props.onClose === undefined ? {} : { onClose: props.onClose })} />;
   if (phase.kind === 'settled') {
     const summary = summarizeTriageBulkSettlementV1({
       results: phase.results,
@@ -392,6 +405,25 @@ function TriageBulkPhaseStatus(props: Readonly<{
     );
   }
   return <TriageBulkUnavailableStatus reason={phase.reason} failure={phase.failure} />;
+}
+
+function CloseResultButton({ onClose }: Readonly<{ onClose: () => void }>) {
+  const text = usePluginTranslation();
+  return <IconButton icon={<Icon name="close" tone="secondary" />}
+    accessibilityLabel={text('plugins.triage.surface.close', 'Close')} onPress={onClose} />;
+}
+
+/** What a press started, in the words Happier uses after a start from the entry's own page, with the way to it. */
+function TriageStartedSessionNotice({ sessionId, title, onClose }: Readonly<{ sessionId: SessionId; title: string; onClose?: () => void }>) {
+  const text = usePluginTranslation();
+  const { busySessionId, open } = useLinkedSessionOpen();
+  return <Status tone="success" presentation="singleLineNotice"
+    label={text('plugins.triage.surface.bulk.settled.startedTitled', 'Started · {title}', { title })}
+    action={<Row gap="xsmall" align="center">
+      <Button titleKey="plugins.triage.surface.peek.open" title="Open" variant="plain" size="small"
+        disabled={busySessionId !== null} onPress={() => { void open(sessionId); }} />
+      {onClose === undefined ? null : <CloseResultButton onClose={onClose} />}
+    </Row>} />;
 }
 
 /**
@@ -517,4 +549,5 @@ const UNAVAILABLE_COPY: Readonly<Record<
   },
 });
 
+const RESULT_TEXT_STYLE_V1 = Object.freeze({ flex: 1, minWidth: 0 });
 const BULK_PROGRESS_STYLE_V1 = Object.freeze({ minWidth: 160, flex: 1 });

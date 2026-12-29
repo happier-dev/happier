@@ -1,5 +1,6 @@
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import type { TriageStartEntrySessionResultV1 } from '../../actions/entrySessionProtocol.js';
+import type { TriageBulkSessionsPhaseV1 } from '../../sessions/bulkEntrySessionsController.js';
 
 export type TriageBulkEntryOutcomeV1 = ReturnType<
     typeof import('../../actions/configuredActionRunProtocol.js').TriageBulkEntryOutcomeV1Schema.parse
@@ -43,6 +44,22 @@ const TASK_TAKEN_FIRST_CODES_V1: readonly string[] = ['task_version_conflict', '
 /** The Task owner refused this start's Take: somebody was faster, so pressing again with the same facts can't win. */
 export function wasTriageTaskTakenFirstV1(start: TriageStartEntrySessionResultV1): boolean {
     return start.type === 'linkPending' && start.failure?.codes.some((code) => TASK_TAKEN_FIRST_CODES_V1.includes(code)) === true;
+}
+
+/** The one Session a press started, with nothing left out: it is named and opened, not counted. */
+export function readTriageOnlyStartedSessionV1(phase: TriageBulkSessionsPhaseV1) {
+    if (phase.kind !== 'settled' || phase.results.length !== 1 || phase.unavailableKeys.length > 0 || phase.refusals.length > 0) return null;
+    const result = phase.results[0]!;
+    if (result.status !== 'settled' || result.outcome.entries.some(isTriageBulkEntryOutcomeIncompleteV1)) return null;
+    const { start } = result.outcome;
+    const title = result.unit.entries[0]?.presentation.label;
+    return title === undefined || (start.type !== 'linked' && start.type !== 'opened') ? null : { sessionId: start.sessionId, title };
+}
+
+/** Pressing this Take again can change nothing: its Session started, or somebody else has the Task. */
+export function isTriageTakeOverV1(phase: TriageBulkSessionsPhaseV1): boolean {
+    return readTriageOnlyStartedSessionV1(phase) !== null || (phase.kind === 'settled' && phase.results.some(result =>
+        result.status === 'settled' && wasTriageTaskTakenFirstV1(result.outcome.start)));
 }
 
 /**

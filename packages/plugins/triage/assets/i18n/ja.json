@@ -711,6 +711,7 @@
   "plugins.triage.surface.bulk.seeded": "{count} 件を新規セッションに添付しました",
   "plugins.triage.surface.bulk.settled.started.one": "{count} 件を開始",
   "plugins.triage.surface.bulk.settled.started.other": "{count} 件を開始",
+  "plugins.triage.surface.bulk.settled.startedTitled": "開始しました · {title}",
   "plugins.triage.surface.bulk.settled.unconfirmed.one": "{count} 件は未確認",
   "plugins.triage.surface.bulk.settled.unconfirmed.other": "{count} 件は未確認",
   "plugins.triage.surface.bulk.settled.notStarted.one": "{count} 件は未開始",

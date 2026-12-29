@@ -114,7 +114,7 @@ import {
   type TriageListGroupIdV1,
   type TriageListItemV1,
 } from '../list/sections.js';
-import { isTriageBulkEntryOutcomeIncompleteV1 } from '../list/bulkSessionOutcome.js';
+import { isTriageTakeOverV1 } from '../list/bulkSessionOutcome.js';
 import { TriageBulkActionBar, TriageBulkActionPicker, planTriageBulkOfferedActionsV1 } from '../list/BulkActionBar.js';
 import { useTriageRetainedComposerOriginV1 } from './retainedComposerOrigin.js';
 import {
@@ -1771,8 +1771,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     if (takePress.current === null || bulkSessions.phase.kind !== 'settled') return;
     // The row leaves Ready, or shows who has it.
     refresh();
-    if (bulkSessions.phase.results.length > 0 && bulkSessions.phase.results.every(result => result.status === 'settled' && result.outcome.start.type === 'linked'
-      && !result.outcome.entries.some(isTriageBulkEntryOutcomeIncompleteV1))) dismissBulkSelection();
+    // Started, or taken by somebody else: the row is let go so the others can be taken, and the bar keeps the result.
+    if (isTriageTakeOverV1(bulkSessions.phase)) bulkSelection.exit();
   // Once per settled press: the callbacks change with the list this read replaces.
   }, [bulkSessions.phase]);
   const takenKey = takePress.current;

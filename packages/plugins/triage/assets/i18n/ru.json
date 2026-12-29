@@ -711,6 +711,7 @@
   "plugins.triage.surface.bulk.seeded": "{count} прикреплено к новой сессии",
   "plugins.triage.surface.bulk.settled.started.one": "запущено: {count}",
   "plugins.triage.surface.bulk.settled.started.other": "запущено: {count}",
+  "plugins.triage.surface.bulk.settled.startedTitled": "Запущена · {title}",
   "plugins.triage.surface.bulk.settled.unconfirmed.one": "не подтверждено: {count}",
   "plugins.triage.surface.bulk.settled.unconfirmed.other": "не подтверждено: {count}",
   "plugins.triage.surface.bulk.settled.notStarted.one": "не запущено: {count}",

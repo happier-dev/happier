@@ -1557,16 +1557,31 @@ describe('the mounted PRs & Issues surface', () => {
         await vi.waitFor(() => expect(starts).toHaveLength(2));
         expect(starts[1]).toMatchObject({ entryRef: { entryId: 'ready-0' }, take: { expectedVersion: 3 }, finalOpen: 'suppressed' });
         await vi.waitFor(async () => {
-            expect(document.body.textContent).not.toContain('Ready task 0');
+            expect(document.querySelector('[aria-label="Take Ready task 0"]')).toBeNull();
             // The bar of a finished Take goes away by itself.
             expect(document.querySelector('[data-testid="triage-bulk-action-bar"]')).toBeNull();
         });
         expect(taskReads).toBe(3);
+        // What it started stays said, with the way to it, until the next press or the person puts it away.
+        expect(document.body.textContent).toContain('Started · Ready task 0');
+        await shell.getByRole('button', { name: 'Open' });
 
         await take('Ready task 1');
         await vi.waitFor(() => expect(document.body.textContent).toContain('Somebody changed or took this task first, so nothing was sent to the new session.'));
         await vi.waitFor(() => expect(taskReads).toBe(4));
         expect(document.querySelector('[aria-label="Try again"]')).toBeNull();
+        expect(document.body.textContent).not.toContain('Started ·');
+        // The lost task is not left chosen, so the others can be taken at once and the reason stays readable.
+        await vi.waitFor(() => expect(document.querySelector('[data-testid="triage-bulk-action-bar"]')).toBeNull());
+        expect(document.body.textContent).toContain('Somebody changed or took this task first');
+        if (count > 2) {
+            await take('Ready task 2');
+            await vi.waitFor(() => expect(starts).toHaveLength(4));
+            await vi.waitFor(() => expect(document.body.textContent).toContain('Started · Ready task 2'));
+            expect(document.body.textContent).not.toContain('Somebody changed or took this task first');
+        }
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Close' })); });
+        expect(document.body.textContent).not.toMatch(/Started ·|took this task first/u);
     });
 
     it('offers no Take outside Ready', async () => {
