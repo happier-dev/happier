@@ -197,10 +197,11 @@ export async function readOwnAgentVersionSourceInContext(account: LazyActionAcco
 
 /** The accounts and own Agents themselves, for a saved start that another person's computer keeps, and which version of each that is. */
 export async function readKeptWorkflowSignInsInContext(account: LazyActionAccountContext,
-    start: Parameters<ReadKeptWorkflowSignInsV1>[0] & Pick<Parameters<typeof readArmedWorkflowSignInNeedsV1>[0], 'launchProfiles'>, computer: OtherComputer, signal?: AbortSignal, keepStartContent = false): ReturnType<ReadKeptWorkflowSignInsV1> {
+    start: Parameters<ReadKeptWorkflowSignInsV1>[0] & Pick<Parameters<typeof readArmedWorkflowSignInNeedsV1>[0], 'launchProfiles'>, computer: OtherComputer, renewal: boolean, signal?: AbortSignal, keepStartContent = false): ReturnType<ReadKeptWorkflowSignInsV1> {
     const needs = readArmedWorkflowSignInNeedsV1(start);
     const { signIns, accounts } = await readSignInsInContext(account, needs, computer, signal);
     const own = await prepareKeptOwnAgentsV1(needs.startAgentTargets.values(), {
+        requiredDefinitionIds: renewal ? undefined : needs.stepAgentDefinitionIds,
         readOwnAgentVersionSource: () => readOwnAgentVersionSourceInContext(account, signal),
         readSavedSecretValues: refs => readSavedSecretValuesInContext(account, refs,
             createSavedSecretComputerInContext(account, computer.custodianAccountId, signal), signal) });

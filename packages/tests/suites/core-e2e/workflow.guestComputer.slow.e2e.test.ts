@@ -18,6 +18,8 @@ import { QualifiedConnectedAccountCredentialMutationSuccessV4Schema, QualifiedCo
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { LaunchProfileArtifactReferenceV1Schema } from '@happier-dev/protocol/launchProfiles/launchProfileArtifactV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { HomeGovernancePolicyProjectionV1Schema, HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
@@ -40,6 +42,7 @@ import { createOwnAcpAgent } from '../../src/testkit/ownAcpAgent';
 import { repoRootDir } from '../../src/testkit/paths';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
+import { addFriend, setUsername } from '../../src/testkit/socialFriends';
 import { waitFor } from '../../src/testkit/timing';
 
 const FEATURES = { HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' };
@@ -646,6 +649,80 @@ it("runs an encrypted guest's schedule with their own Agent and its saved key on
     expect(await filesContaining(machine.homeDir, [first, second])).toEqual([]);
   } finally { database.close(); }
 }, 900_000);
+
+it("runs an encrypted guest's schedule with a shared Preset on its owner's Full computer", async () => {
+  const { owner, guest } = people.encrypted;
+  const agent = await createOwnAcpAgent(join(testDir, 'shared-preset-agent'));
+  const definitionId = 'shared-preset-agent';
+  const agentTarget = { ...agent.target, definitionId };
+  const backend = (whose: string) => {
+    const row = agent.backend(whose, { t: 'literal', v: 'fixture' });
+    return { backend: { ...row.backend, id: definitionId } };
+  };
+  const machine = await fixture.enrollDaemon(owner, { env: FEATURES });
+  await setUsername(fixture.server.baseUrl, owner.credentials.token, 'schedule_preset_owner');
+  await setUsername(fixture.server.baseUrl, guest.credentials.token, 'schedule_preset_guest');
+  await addFriend(fixture.server.baseUrl, owner.credentials.token, accountIdOf(guest));
+  await addFriend(fixture.server.baseUrl, guest.credentials.token, accountIdOf(owner));
+  const principal = { kind: 'account', accountId: accountIdOf(guest) } as const;
+  await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full', principal });
+  expect(await accept(owner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
+  await accept(owner, 'agents.acp.backends.upsert', backend('owner'));
+  const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: randomUUID(), name: 'Shared schedule Preset',
+    preferredAgentTargetKey: buildBackendTargetKeyV2(agentTarget), createdAt: Date.now(), updatedAt: Date.now() });
+  await accept(owner, 'launch_profiles.create', { profile, expectedRevision: 'absent' });
+  const published = await owner.executeReviewed('launch_profiles.publish', { profileId: profile.id });
+  if (!published.ok) throw new Error(`Preset publication refused: ${published.errorCode}`);
+  const { artifactId } = LaunchProfileArtifactReferenceV1Schema.parse(published.result);
+  const granted = await owner.executeReviewed('artifact.access.grants.set', { artifactId, principal, accessLevel: 'view' });
+  if (!granted.ok) throw new Error(`Preset share refused: ${granted.errorCode}`);
+
+  const { machineId } = machine.target;
+  const project = { machineId, directory: machine.workspaceDir };
+  const onMachine = { executionRunTargetMachineId: machineId, externalActionTarget: { kind: 'machine', machineId, project } } as const;
+  const save = (execute: Execute, defaults: object, blocks: readonly unknown[]) => execute('workflow.trigger.add', {
+    project, target: { kind: 'inline', definition: { version: 1, inputs: [], defaults, blocks } },
+    trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'cron', scheduleExpr: '0 0 1 1 *', everyMs: null, timezone: 'UTC' } },
+  }, onMachine);
+  const defaults = { profileId: profile.id, permissionMode: 'read-only' };
+  const blocks = [{ kind: 'step', id: 'guest-work', document: document('Do one thing.'), input: [],
+    execution: { conversation: { kind: 'fresh' } }, result: { kind: 'text' } }];
+  const refused = await guest.withPersonActionClient(execute => save(execute, defaults, blocks));
+  expect(refused).toMatchObject({ ok: false, errorCode: 'target_unavailable', details: { reason: 'engine_unavailable' } });
+  await guest.withPersonActionClient(async execute => {
+    const registered = await execute('agents.acp.backends.upsert', backend('guest'), onMachine);
+    expect(registered).toMatchObject({ ok: true });
+  });
+  const saved = await guest.withPersonActionClient(execute => save(execute, defaults, blocks));
+  if (!saved.ok) throw new Error(`Schedule refused: ${JSON.stringify(saved)}`);
+  const { triggerId, set } = WorkflowTriggerWriteResultV1Schema.parse(saved.result);
+  if (!triggerId) throw new Error('The saved schedule has no identity');
+
+  const database = new DatabaseSync(join(fixture.server.dataDir, 'happier-server-light.sqlite'));
+  database.exec('PRAGMA busy_timeout = 30000');
+  try {
+    expect(database.prepare('UPDATE "AutomationTrigger" SET "nextRunAt" = ? WHERE "id" = ?').run(Date.now() - 60_000, triggerId).changes).toBe(1);
+    // A real trigger mutation wakes the Home, which then finds the guest's schedule due.
+    expect(await owner.withPersonActionClient(execute => save(execute, {}, [{ kind: 'wait', id: 'pause', document: document('Wait') }]))).toMatchObject({ ok: true });
+    const header = { Authorization: `Bearer ${guest.credentials.token}` };
+    const readRuns = async () => AutomationV3RunListResponseSchema.parse((await fetchJson<unknown>(
+      `${fixture.server.baseUrl}/v3/automations/${set.automationId}/runs`, { headers: header })).data).runs;
+    await waitFor(async () => (await readRuns()).some(run => run.state === 'succeeded' || run.state === 'failed'),
+      { timeoutMs: 180_000, intervalMs: 1_000, failFast: true, context: 'the shared Preset occurrence settles' });
+    const [run] = await readRuns();
+    expect(run, (await inspectDaemonAdmission(machine.homeDir, run?.id)).join('\n')).toMatchObject({ state: 'succeeded' });
+    expect(await agent.starts()).toEqual(['guest fixture']);
+  } finally { database.close(); }
+}, 900_000);
+
+async function inspectDaemonAdmission(homeDir: string, runId: string | undefined) {
+  if (!runId) return [];
+  const files = await readdir(homeDir, { recursive: true, withFileTypes: true });
+  const logs = files.filter(entry => entry.isFile() && entry.name.endsWith('.log'));
+  const lines = await Promise.all(logs.map(async entry => (await readFile(join(entry.parentPath, entry.name), 'utf8'))
+    .split('\n').filter(line => line.includes(runId) && (line.includes('Run could not start') || line.includes('Trigger admission refused')))));
+  return lines.flat();
+}
 
 it("runs an encrypted guest's schedule on a computer shared with them, also after a restart, until they switch it off", async () => {
   const { guest, machine, act, namedAccount, defaultAccount, keys, step, askedFor, keysOf, signedInWith, schedule, database, makeDue, stillDue } =

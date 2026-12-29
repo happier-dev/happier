@@ -312,6 +312,7 @@ type WorkflowSignInRequest = Readonly<{
 
 type WorkflowRunSignInNeeds = WorkflowSignInNeeds & Readonly<{
   startAgentTargets: ReadonlyMap<string, AgentExecutionTargetV1>;
+  stepAgentDefinitionIds: ReadonlySet<string>;
 }>;
 
 /** Account material for the concrete starts the sender knows about. */
@@ -328,6 +329,7 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
 }>)): WorkflowRunSignInNeeds {
   const agentTargets = new Map<string, AgentExecutionTargetV1>();
   const startAgentTargets = new Map<string, AgentExecutionTargetV1>();
+  const stepAgentDefinitionIds = new Set<string>();
   const defaultServiceIdsByAgentTargetKey = new Map<string, ReadonlySet<string>>();
   const connectedServices: ConnectedServiceBindingsV2[] = [];
   const providerConnectionIds = new Set<ProviderConnectionId>();
@@ -362,8 +364,9 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
         : presetModel && backendTargetKeysMatch(agentTarget, presetModel.ref.agentTargetKey) ? presetProvider : undefined,
     }), named?.length ? new Set(named) : undefined);
     addAccounts(connectedServices);
+    return agentTarget;
   };
-  const needs = { agentTargets, startAgentTargets, connectedServices, providerConnectionIds, roleIds, defaultServiceIdsByAgentTargetKey };
+  const needs = { agentTargets, startAgentTargets, stepAgentDefinitionIds, connectedServices, providerConnectionIds, roleIds, defaultServiceIdsByAgentTargetKey };
 
   if ('acceptedStarts' in input) {
     for (const { facts } of input.acceptedStarts) {
@@ -391,7 +394,7 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
     const model = roleEngine ? readRoleEngineSessionModelSelectionV1(roleEngine) : !role || role.ok ? start.modelSelection : undefined;
     const { preferredModelSelection = start.presetFallback?.modelSelection } = preset ?? {};
     // A Preset can replace or clear a Role's model. Keep the Role's Provider as a candidate.
-    addSignIns(target, model, start.connectedServices, typeof start.profileId === 'string' && roleId
+    const resolvedTarget = addSignIns(target, model, start.connectedServices, typeof start.profileId === 'string' && roleId
       ? preset?.preferredModelSelection ?? null : model === undefined ? preferredModelSelection : undefined);
     // The receiver resolves Preset accounts against the Agent's purposes.
     if (start.connectedServices === undefined) for (const { purpose, choice } of preset?.connectedAccounts ?? []) {
@@ -401,6 +404,7 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
       const selection = projectAgentConnectedAccountPurposeDefaultsToSessionBindings([{ purpose, service, target, teamResource: null }]);
       if (selection) connectedServices.push(selection);
     }
+    return resolvedTarget;
   };
 
   const addParticipant = (definition: WorkflowDefinitionV1 | undefined, participant: NonNullable<ReturnType<typeof normalizeAuthoredExecutableParticipantSelectionV1>>) => {
@@ -423,7 +427,11 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
         selected = resolveWorkflowStepSelectionV1(authored);
       }
       const selectedRoleId = selected.role?.roleId;
-      if (choice.kind === 'step') return addStart(definition, { ...selected.selection, roleId }, selectedRoleId);
+      if (choice.kind === 'step') {
+        const target = addStart(definition, { ...selected.selection, roleId }, selectedRoleId);
+        if (target?.definitionId) stepAgentDefinitionIds.add(target.definitionId);
+        return;
+      }
       const resolved = resolveWorkflowActionStart(choice, selected.selection);
       for (const request of resolved.ok ? resolved.requests : resolved.knownRequests ?? []) {
         if (request.kind !== 'spawn_new' && request.kind !== 'execution_run') continue;

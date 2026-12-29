@@ -122,7 +122,7 @@ it('brings the person\'s own Provider with the key as it is when the Run is due,
   expect(new Set(asked)).toEqual(new Set(['mine-key']));
   // On a friend's computer it must be turned on by itself. A key somebody else shared goes there only if the friend may have it.
   catalog = { ...catalog, machineGrants: [{ ...catalog.accountGrants[0]!, machineId: 'computer-of-friend', endpointSetFingerprint: 'address' }] };
-  const keptByFriend = async () => (await readKeptWorkflowSignIns({ ...lender, custodianAccountId: 'friend' }, startWith({ modelSelection }), 'computer-of-friend')).signIns?.providerKeys;
+  const keptByFriend = async () => (await readKeptWorkflowSignIns({ ...lender, custodianAccountId: 'friend' }, startWith({ modelSelection }), 'computer-of-friend', false)).signIns?.providerKeys;
   const ref = formatSharedSavedSecretRefV1('mine-key');
   expect(await keptByFriend()).toEqual([{ ref, content: { value: 'fixture-new-key' } }]);
   keyOwner = 'third-person';

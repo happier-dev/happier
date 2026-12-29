@@ -350,11 +350,13 @@ export async function prepareRunOwnAgentsV1(agentTargets: Iterable<AgentExecutio
 }
 
 /**
- * The own Agents a schedule on another person's computer keeps, and which version of each that is. One the person deleted, or
- * whose saved key they deleted, stays out; its step then says so. One that is there but can't be read fails instead, so
- * the copy that computer already has stays.
+ * The own Agents a schedule on another person's computer keeps, and which version of each that is.
+ * An explicit save requires the definitions it can resolve for fixed Agent steps. During renewal or for a deferred start,
+ * a deleted Agent stays out, so its step can say so.
+ * A deleted saved key stays out. A key that's still there but can't be read fails instead, preserving the existing copy.
  */
 export async function prepareKeptOwnAgentsV1(agentTargets: Iterable<AgentExecutionTargetV1>, input: Readonly<{
+  requiredDefinitionIds?: ReadonlySet<string>;
   readOwnAgentVersionSource(definitionIds: readonly string[]): Promise<OwnAgentVersionSourceV1>;
   readSavedSecretValues: Parameters<typeof readStartAgentSecretsV1>[1];
 }>): Promise<Readonly<{ ok: true; ownAgents: RunOwnAgentV1[]; versions: KeptOwnAgentVersionV1[] }> | ActionExecuteFailure> {
@@ -363,6 +365,8 @@ export async function prepareKeptOwnAgentsV1(agentTargets: Iterable<AgentExecuti
   // The versions are read first: what changes in between is only saved once more.
   const source = await input.readOwnAgentVersionSource([...own.keys()]);
   const versions = [...own.keys()].map(definitionId => readKeptOwnAgentVersionV1(definitionId, source));
+  const missing = versions.find(({ definitionId, updatedAt }) => updatedAt === null && input.requiredDefinitionIds?.has(definitionId));
+  if (missing) return refuse('target_unavailable', 'target_unavailable', { code: 'target_unavailable', reason: 'engine_unavailable' });
   const there = versions.filter(({ updatedAt, secrets }) => updatedAt !== null && secrets.every(({ revision }) => revision !== null));
   const prepared = await prepareRunOwnAgentsV1(there.map(({ definitionId }) => own.get(definitionId)!), { required: true,
     readAgentDefinition: async definitionId => source.definitions.find(({ id }) => id === definitionId) ?? null,

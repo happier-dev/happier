@@ -172,11 +172,11 @@ export async function readDueStartSignIns(lender: RunLender,
 /** The same for a start another person's computer keeps, and which version of each that is. */
 export async function readKeptWorkflowSignIns(lender: RunLender,
   start: Parameters<typeof readArmedWorkflowSignInNeedsV1>[0] & Parameters<typeof readKeptWorkflowStartContentProbesV1>[0], machineId: string,
-  home?: Readonly<{ serverId: string; serverIdentityId: string }>, keepStartContent = false): ReturnType<ReadKeptWorkflowSignInsV1> {
+  renewal: boolean, home?: Readonly<{ serverId: string; serverIdentityId: string }>, keepStartContent = false): ReturnType<ReadKeptWorkflowSignInsV1> {
   const needs = readArmedWorkflowSignInNeedsV1(start);
   const { signIns, accounts } = await readSignIns(lender, needs, { kind: 'machine', machineId });
   const reads = createRequesterAgentReads(lender);
-  const own = await prepareKeptOwnAgentsV1(needs.startAgentTargets.values(), reads);
+  const own = await prepareKeptOwnAgentsV1(needs.startAgentTargets.values(), { ...reads, requiredDefinitionIds: renewal ? undefined : needs.stepAgentDefinitionIds });
   if (!own.ok) throw createActionExecuteFailureError(own);
   const startContent = home && await prepareCliKeptWorkflowStartContent({ ...lender, ...home, machineId }, reads,
     readKeptWorkflowStartContentProbesV1(start, needs.startAgentTargets.values()), keepStartContent);
