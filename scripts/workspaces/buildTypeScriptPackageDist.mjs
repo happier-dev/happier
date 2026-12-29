@@ -212,7 +212,7 @@ async function runChecked(command, args, options, runCommandImpl) {
 
 /** Without type checks only the text of a declaration can fail, and the compiler has written all JavaScript by then.
  * Returns what it said of such declarations. A syntax error or a compiler that did not finish still fails the build. */
-async function runUncheckedCompiler(command, args, { stdio, ...options }) {
+export async function runUncheckedCompiler(command, args, { stdio, ...options }) {
   const { exitCode, signal, out, err } = await runCaptureResult(command, args, { ...options, ownedProcessGroup: true });
   if (stdio === 'inherit') { process.stdout.write(out); process.stderr.write(err); }
   const diagnostics = !signal && exitCode ? summarizeTypeScriptDiagnostics(`${out}\n${err}`) : null;
@@ -221,7 +221,8 @@ async function runUncheckedCompiler(command, args, { stdio, ...options }) {
 }
 
 /** The compiler leaves out a declaration it could not write. The one published before serves until the source is repaired. */
-async function fillMissingDeclarations({ outputDir, publishedDir }) {
+export async function fillMissingDeclarations({ outputDir, publishedDir, packageName, diagnostics }) {
+  if (!diagnostics) return;
   for (const path of await readdir(outputDir, { recursive: true })) {
     if (!path.endsWith('.js')) continue;
     const declaration = path.replace(/\.js$/u, '.d.ts');
@@ -229,6 +230,7 @@ async function fillMissingDeclarations({ outputDir, publishedDir }) {
     const published = join(publishedDir, declaration);
     await writeFile(join(outputDir, declaration), existsSync(published) ? await readFile(published) : 'export {};\n');
   }
+  process.stderr.write(`[workspace-build] ${packageName}: undeclared; the JavaScript is new, ${diagnostics.errorCount} declarations could not be written: ${diagnostics.files.join(', ')}\n`);
 }
 
 export function assertTypeScriptBuildCommandSucceeded(result, label = 'TypeScript package build') {
@@ -789,10 +791,10 @@ export async function buildTypeScriptPackageDist({
         finalOutputDir: distDir,
         packageDir: resolvedPackageDir,
       });
-      if (undeclared) {
-        await fillMissingDeclarations({ outputDir: stagedDistDir, publishedDir: join(sourcePackage ?? resolvedPackageDir, 'dist') });
-        process.stderr.write(`[workspace-build] ${packageJson.name}: undeclared; the JavaScript is new, ${undeclared.errorCount} declarations could not be written: ${undeclared.files.join(', ')}\n`);
-      }
+      await fillMissingDeclarations({
+        outputDir: stagedDistDir, publishedDir: join(sourcePackage ?? resolvedPackageDir, 'dist'),
+        packageName: packageJson.name, diagnostics: undeclared,
+      });
 
       await runStagedOutputScripts({
         packageDir: resolvedPackageDir,

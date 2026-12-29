@@ -1774,18 +1774,6 @@ async function cmdInfo({ rootDir, argv }) {
   console.log(`- runtime: ${out.runtimeStatePath}`);
   console.log(`- server: ${out.serverComponent}`);
   for (const line of formatSharedDatabaseCoWriterLines(out.sharedDatabase)) console.log(line);
-  for (const [component, packages] of Object.entries(out.runtime?.sourceWorkspaceStalePackages ?? {})) {
-    for (const stale of packages ?? []) {
-      console.log(`- source-dev last-green (${component}): ${stale.packageName} built ${stale.lastGreenBuiltAt}\n${stale.diagnosticSummary}`);
-    }
-  }
-  for (const [component, entry] of Object.entries(out.runtime?.snapshotComponents ?? {})) {
-    for (const stale of entry.stalePackages ?? []) {
-      console.log(stale.reason === 'typecheck'
-        ? `- QA typecheck (${component}): ${stale.packageName}: ${stale.errorCount} errors in ${stale.files.join(', ')}`
-        : `- QA last-green (${component}): ${stale.packageName} built ${stale.lastGreenBuiltAt}`);
-    }
-  }
   const runningPid = Number(out.runtime?.runningPid);
   const ownerPid = Number(out.runtime?.ownerPid);
   const runningPidSuffix = Number.isFinite(runningPid) && runningPid > 1

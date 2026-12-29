@@ -28,7 +28,6 @@ import { createListenerOwnershipObservationScope, STACK_LISTENER_OBSERVATION_TIM
 import { getProcessGroupId, isPidOwnedByStack } from '../utils/proc/ownership.mjs';
 import { resolveRuntimeRemoteServiceObservation } from '../utils/tui/runtime_placement_summary.mjs';
 import { buildBorrowedExpoUiUrl, isBorrowedExpoConsumer, resolveBorrowedExpoRuntime, resolveSourceQaUiMode } from '../runtime/shared/borrowed_expo.mjs';
-import { inspectWorkspaceQaStalePackagesForComponent } from '../../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs';
 import { readJsonIfExists } from '../utils/fs/json.mjs';
 import { readPendingSourcePreparation } from '../runtime/shared/pending_source_start.mjs';
 import { observeRemoteSourceRuntime as readRemoteSourceRuntime } from './remote_source_runtime.mjs';
@@ -470,7 +469,6 @@ export async function readStackInfoSnapshot({
     runtimeLifecycleLive,
     sourceReload,
     sourcePreparation,
-    sourceWorkspaceStalePackages,
     managedCli,
     irohRelay,
   ] = await Promise.all([
@@ -490,17 +488,6 @@ export async function readStackInfoSnapshot({
     ),
     readJsonIfExists(join(baseDir, 'source-runtime/reload.json')),
     sourceSnapshot ? readPendingSourcePreparation({ stackBaseDir: baseDir }) : Promise.resolve(null),
-    // These are observations of the source workspace outputs, not snapshot
-    // manifests. A remote/borrowed service has a different workspace authority.
-    runtimeBackedStart
-      ? Promise.resolve(null)
-      : Promise.all([
-          ['server', serverDir, runtimePlacement?.server],
-          ['cli', cliDir, remoteDaemon.target],
-          ['ui', uiDir, borrowedExpo ? 'borrowed' : remoteExpo.target],
-        ].map(async ([component, dir, target]) => [component,
-          target && target !== 'local' ? null : await inspectWorkspaceQaStalePackagesForComponent(dir),
-        ])).then(Object.fromEntries),
     remoteDaemon.target
       ? Promise.resolve(remoteTargets[remoteDaemon.target]?.managedCli ?? null)
       : readManagedCliIdentity(componentEnv),
@@ -687,7 +674,6 @@ export async function readStackInfoSnapshot({
       sourceRuntimeIdentities,
       sourceUi,
       sourceUiLaunch,
-      sourceWorkspaceStalePackages,
     },
     urls: {
       host,

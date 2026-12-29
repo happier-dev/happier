@@ -26,7 +26,7 @@ describe('cli-common atomic build contract', () => {
       const packageJson = { name: '@fixture/cli-common', type: 'module', exports: { '.': './dist/index.js' } };
       writeFileSync(join(packageDir, 'package.json'), JSON.stringify(packageJson));
       writeFileSync(join(packageDir, 'tsconfig.json'), JSON.stringify({
-        compilerOptions: { target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext', rootDir: 'src', strict: true, noEmitOnError: true },
+        compilerOptions: { target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext', rootDir: 'src', declaration: true, strict: true },
         include: ['src/**/*.ts'],
       }));
       writeFileSync(join(packageDir, 'src/index.ts'), 'export const value: string = 42;\n');
@@ -47,6 +47,10 @@ describe('cli-common atomic build contract', () => {
         },
       })).rejects.toMatchObject({ signal: 'SIGKILL' });
       expect(readFileSync(join(packageDir, 'dist/index.js'), 'utf8')).toBe(prior);
+
+      writeFileSync(join(packageDir, 'src/index.ts'), 'export const value = class { private next = 7; };\n');
+      await build({ packageDir, packageJson, env });
+      expect(readFileSync(join(packageDir, 'dist/index.js'), 'utf8')).toContain('next = 7');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

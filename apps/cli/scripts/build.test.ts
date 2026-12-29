@@ -117,7 +117,6 @@ describe('buildCliDist', () => {
       expect(existsSync(checked)).toBe(false);
       expect(readFileSync(join(packageRoot, 'dist', 'index.mjs'), 'utf8')).toContain('runtime = 42');
       expect(existsSync(join(packageRoot, 'dist', 'index.d.cts'))).toBe(false);
-      expect(JSON.parse(readFileSync(join(packageRoot, 'dist', '.build-manifest.json'), 'utf8')).stalePackages).toBeUndefined();
     } finally { rmSync(packageRoot, { recursive: true, force: true }); }
   });
   it.each(['strict', 'release'] as const)('rejects semantic errors in strict publication (%s)', async (mode) => {

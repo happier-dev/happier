@@ -1324,10 +1324,10 @@ to use authored workspace exports independently of finite preparation.
 Remaining workspace dist consumers share build-mode selection and compiler
 arguments through `packages/cli-common/workspaceChildBuildEnv.mjs`, including the
 generic package emitter and cli-common's atomic compiler. `source-dev` and
-`qa-runtime` use incremental unchecked emission; ordinary builds default to
-strict, and public packing/publishing forces semantic checks before replacing
-last-green output. This policy concerns package outputs, not native source
-construction or the public no-emit typecheck.
+`qa-runtime` use incremental unchecked emission and publish fresh JavaScript
+when only declaration emission fails. A required compiler failure stops workspace
+preparation. Ordinary builds default to strict, and public packing/publishing
+forces semantic checks before replacing the published output.
 
 In current 0.3 development, admitted package builds retain the shared foreground
 process custody until cancellation settles. Cancelling a running build reaps its

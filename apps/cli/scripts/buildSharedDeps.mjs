@@ -8,7 +8,6 @@ import {
   BUILD_INPUT_RECORD,
   collectWorkspacePackageFingerprintDependencyNames,
   ensureWorkspacePackagesBuiltByName,
-  inspectWorkspaceQaStalePackages,
   isWorkspacePackageOutputCurrent,
   isWorkspacePackageOutputValid,
   readWorkspaceBuildFileDigest,
@@ -1863,12 +1862,6 @@ export async function syncSharedDepsForSourceDev(opts = {}) {
     exists,
     readFile,
   });
-  const withStalePackages = async (result) => {
-    const stalePackages = await inspectWorkspaceQaStalePackages(
-      repoRoot, workspaceNames.map((name) => `@happier-dev/${name}`),
-    );
-    return stalePackages.length > 0 ? { ...result, stalePackages } : result;
-  };
   const reportProgress = createSourceDevSharedDepsProgressReporter(opts);
   const workspaceBuildTimeoutMs = resolveSourceDevWorkspaceBuildTimeoutMs(opts.workspaceBuildTimeoutMs);
   const stampPath = opts.stampPath ?? resolveSourceDevSharedDepsStampPath(repoRoot);
@@ -1948,7 +1941,7 @@ export async function syncSharedDepsForSourceDev(opts = {}) {
       event: 'done',
       reason: 'current',
     });
-    return await withStalePackages({ synced: false, reason: 'current' });
+    return { synced: false, reason: 'current' };
   }
 
   const withLock = opts.withBuildSharedDepsLockImpl ?? withBuildSharedDepsLock;
@@ -2377,7 +2370,7 @@ export async function syncSharedDepsForSourceDev(opts = {}) {
     });
     return { synced: true, stamped: true };
   }, resolvedLockOptions);
-  return await withStalePackages(result);
+  return result;
 }
 
 /**

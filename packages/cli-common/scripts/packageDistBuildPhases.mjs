@@ -1,6 +1,5 @@
 import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
-import { spawnSync } from 'node:child_process';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
 import { verifyPackageExportTargets } from './verifyExports.mjs';
@@ -92,26 +91,10 @@ export async function prepareTypeScriptBuildInvocation({ packageDir, stagingDist
     });
 }
 
-async function runTscBuild(params) {
-    const { packageDir, env } = params;
-    const invocation = await prepareTypeScriptBuildInvocation(params);
-    const result = spawnSync(invocation.command, invocation.args, {
-        cwd: packageDir,
-        env: { ...env, ...invocation.compilerThreadEnv },
-        stdio: 'inherit',
-    });
-    if (result.error) {
-        throw result.error;
-    }
-    if (result.status !== 0) {
-        throw new Error(`[cli-common] tsc build failed with exit code ${result.status ?? 1}`);
-    }
-}
-
 export async function stagePackageDistBuild({
     buildPlan,
     packageJson,
-    buildIntoDistDir = runTscBuild,
+    buildIntoDistDir,
     env = process.env,
     mkdtempImpl = mkdtemp,
     removeDirImpl = removeDir,

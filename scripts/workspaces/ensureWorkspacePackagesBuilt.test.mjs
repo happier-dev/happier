@@ -35,7 +35,6 @@ import {
   readWorkspacePackageInputFingerprint,
   isWorkspacePackageOutputValid,
   isWorkspacePackageOutputCurrent,
-  inspectWorkspaceQaStalePackages,
 } from './ensureWorkspacePackagesBuilt.mjs';
 import {
   resolveWorkspaceBundleLockPath,
@@ -49,10 +48,8 @@ import { isTerminalBuildFailure } from './buildInputConvergence.mjs';
 import { resolveTypeScriptCliInvocation } from './resolveTypeScriptCliInvocation.mjs';
 import { buildTypeScriptPackageDist } from './buildTypeScriptPackageDist.mjs';
 import { run } from '../../apps/stack/scripts/utils/proc/proc.mjs';
-import { resolveRuntimeBuildRequestIdentity } from '../../apps/stack/scripts/build/runtime_build_request_identity.mjs';
 import { ensureSourceServerWorkspacePackagesBuilt } from '../../apps/stack/scripts/utils/server/source_server_workspace_deps.mjs';
 import { ensureUiWorkspacePackagesBuilt } from '../../apps/ui/scripts/ensureWorkspacePackagesBuilt.mjs';
-import { readStackInfoSnapshot } from '../../apps/stack/scripts/stack/stack_info_snapshot.mjs';
 import { withPatchedProcessEnv } from '../../apps/stack/scripts/testkit/core/env_scope.mjs';
 import { bundleWorkspacePackageWithRuntimeDependencies } from '@happier-dev/cli-common/workspaces';
 import { buildRunEnv, fullComputerEnv } from '../../apps/stack/scripts/testkit/core/build_lock_fixture.mjs';
@@ -752,9 +749,7 @@ if (process.env.HAPPIER_TEST_SOURCE_DRIFT) writeFileSync(${JSON.stringify(join(d
     const retained = readFileSync(join(dir, 'dist/.happier-build-inputs.json'), 'utf8');
     writeFileSync(join(dir, 'src/index.ts'), 'export const value = "moving";\n');
     env.HAPPIER_TEST_SOURCE_DRIFT = '1';
-    const drifting = await admit();
-    const admission = surface === 'server' ? drifting.result : drifting;
-    assert.equal(admission.stalePackages?.length ?? 0, 0);
+    await admit();
     assert.equal(isWorkspacePackageOutputCurrent(dir), false);
     assert.notEqual(JSON.parse(readFileSync(join(dir, 'dist/.happier-build-inputs.json'), 'utf8')).fingerprint,
       JSON.parse(retained).fingerprint, 'captured input replaces the prior receipt despite later producer edits');
@@ -774,8 +769,7 @@ if (process.env.HAPPIER_TEST_SOURCE_DRIFT) writeFileSync(${JSON.stringify(join(d
   });
 });
 
-for (const failure of ['compiler diagnostics', 'input drift']) {
-test(`source-dev cold admission recovers through server, CLI and UI owners after ${failure}`, async (t) => {
+test('source-dev cold admission recovers through server, CLI and UI owners after input drift', async (t) => {
   for (const surface of ['server', 'cli', 'ui']) {
     await t.test(surface, async (t) => {
       const root = mkdtempSync(join(tmpdir(), 'happier-source-dev-last-green-'));
@@ -842,82 +836,44 @@ finally { server.closeAllConnections(); await new Promise((resolve) => server.cl
       await admit();
       await probeService('green');
       t.diagnostic(`cold ${surface} clean admission + HTTP service: ${(performance.now() - cleanStarted).toFixed(1)} ms`);
-      const introduceFailure = () => {
-        writeFileSync(source, failure === 'input drift'
-          ? 'export const value: string = "moving";\n' : 'export const value: string = 1;\n');
-        if (failure === 'input drift') writeFileSync(driftControl, JSON.stringify({ revision: 0 }));
+      const introduceDrift = () => {
+        writeFileSync(source, 'export const value: string = "moving";\n');
+        writeFileSync(driftControl, JSON.stringify({ revision: 0 }));
       };
-      introduceFailure();
-      const started = performance.now();
-      const result = await admit();
-      if (failure === 'input drift') assert.equal(isWorkspacePackageOutputValid(dir, { monorepoRoot: root }), true,
-        'the canonical package owner certifies the captured output before a source-dev consumer publishes it');
-      await probeService(failure === 'input drift' ? 'moving' : 'green');
-      t.diagnostic(`cold ${surface} QA admission + HTTP service: ${(performance.now() - started).toFixed(1)} ms`);
-      const admission = surface === 'server' ? result.result : result;
-      assert.equal(admission.stalePackages?.length ?? 0, failure === 'input drift' ? 0 : 1);
-      if (failure === 'compiler diagnostics') assert.match(admission.stalePackages[0].diagnosticSummary, /TS2322/);
-      if (failure === 'input drift') assert.equal(JSON.parse(readFileSync(driftControl, 'utf8')).revision, 1,
+      introduceDrift();
+      await admit();
+      assert.equal(isWorkspacePackageOutputValid(dir, { monorepoRoot: root }), true);
+      await probeService('moving');
+      assert.equal(JSON.parse(readFileSync(driftControl, 'utf8')).revision, 1,
         'post-capture edits do not hold the package lock through another compiler pass');
       assert.equal(isWorkspacePackageOutputCurrent(dir), false);
-      assert.match(readFileSync(join(dir, 'dist/index.js'), 'utf8'), failure === 'input drift' ? /moving/ : /green/);
-      const storageDir = join(root, 'stack-storage');
-      const stackName = `last-green-${surface}`;
-      mkdirSync(join(storageDir, stackName), { recursive: true });
-      writeFileSync(join(storageDir, stackName, 'env'), `HAPPIER_STACK_REPO_DIR=${root}\nHAPPIER_STACK_RUNTIME_MODE=source-dev\n`);
-      const restoreEnv = withPatchedProcessEnv(t, { HAPPIER_STACK_STORAGE_DIR: storageDir });
-      t.after(restoreEnv);
-      const info = () => readStackInfoSnapshot({ rootDir: join(root, 'apps/stack'), stackName });
-      assert.deepEqual((await info()).runtime.sourceWorkspaceStalePackages[surface], admission.stalePackages ?? []);
       if (surface === 'cli') {
-        assert.match(readFileSync(join(root, 'apps/cli/node_modules/@happier-dev/example/dist/index.js'), 'utf8'), failure === 'input drift' ? /moving/ : /green/);
+        assert.match(readFileSync(join(root, 'apps/cli/node_modules/@happier-dev/example/dist/index.js'), 'utf8'), /moving/);
       }
-      const reused = await admit();
-      assert.deepEqual((surface === 'server' ? reused.result : reused).stalePackages ?? [], admission.stalePackages ?? [],
-        'an unchanged last-green publication must still report its diagnostics');
-      if (failure === 'input drift') await probeService('moving1');
-      const expectedFailure = { code: 'EEXIT' };
-      const strictStarted = performance.now();
-      if (failure === 'input drift') {
-        await admit({ HAPPIER_WORKSPACE_BUILD_MODE: 'strict' });
-        await admit({ npm_lifecycle_event: 'prepack' });
-        if (surface === 'ui') await admit({ HAPPIER_WORKSPACE_BUILD_MODE: 'qa-runtime' }, 'artifact');
-        assert.equal(isWorkspacePackageOutputCurrent(dir), false, 'strict and artifact outputs retain their capture identity');
-      } else {
-        await assert.rejects(admit({ HAPPIER_WORKSPACE_BUILD_MODE: 'strict' }), expectedFailure);
-        t.diagnostic(`cold ${surface} without fallback: rejected in ${(performance.now() - strictStarted).toFixed(1)} ms; no service started`);
-        await assert.rejects(admit({ npm_lifecycle_event: 'prepack' }), expectedFailure);
-        if (surface === 'ui') await assert.rejects(admit({ HAPPIER_WORKSPACE_BUILD_MODE: 'qa-runtime' }, 'artifact'), expectedFailure);
-      }
-      if (failure === 'input drift') rmSync(driftControl);
+      await admit();
+      await probeService('moving1');
+      await admit({ HAPPIER_WORKSPACE_BUILD_MODE: 'strict' });
+      await admit({ npm_lifecycle_event: 'prepack' });
+      if (surface === 'ui') await admit({ HAPPIER_WORKSPACE_BUILD_MODE: 'qa-runtime' }, 'artifact');
+      assert.equal(isWorkspacePackageOutputCurrent(dir), false, 'strict and artifact outputs retain their capture identity');
+      rmSync(driftControl);
       writeFileSync(source, 'export const value: string = "fixed";\n');
-      const fixed = await admit();
-      assert.equal((surface === 'server' ? fixed.result : fixed).stalePackages?.length ?? 0, 0);
+      await admit();
       assert.match(readFileSync(join(dir, 'dist/index.js'), 'utf8'), /fixed/);
       await probeService('fixed');
-      assert.deepEqual((await info()).runtime.sourceWorkspaceStalePackages[surface], []);
       assert.equal(isWorkspacePackageOutputCurrent(dir), true);
-      if (failure === 'input drift') {
-        writeFileSync(join(dir, 'dist/index.js'), 'damaged retained output');
-        introduceFailure();
-        await admit();
-        await probeService('moving');
-        assert.equal(isWorkspacePackageOutputValid(dir, { monorepoRoot: root }), true,
-          'captured compilation repairs damaged output without admitting it as last-green');
-      }
+      writeFileSync(join(dir, 'dist/index.js'), 'damaged retained output');
+      introduceDrift();
+      await admit();
+      await probeService('moving');
+      assert.equal(isWorkspacePackageOutputValid(dir, { monorepoRoot: root }), true);
       rmSync(join(dir, 'dist'), { recursive: true, force: true });
-      introduceFailure();
-      if (failure === 'input drift') {
-        await admit();
-        await probeService('moving');
-      } else {
-        await assert.rejects(admit(), expectedFailure);
-        assert.equal(existsSync(join(dir, 'dist/index.js')), false, 'failed initial output is never adopted');
-      }
+      introduceDrift();
+      await admit();
+      await probeService('moving');
     });
   }
 });
-}
 
 test('workspace input identity includes extended config and shipped resource modes', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'workspace-extended-inputs-'));
@@ -1247,128 +1203,49 @@ test('component startup admits intact last-green before a failed refresh, but bl
   }
 });
 
-test('QA runtime builds use coherent last-green package outputs only for compiler diagnostics', async (t) => {
-  for (const scenario of ['last-green', 'forced-last-green', 'no-output', 'strict', 'release', 'damaged', 'process-failure', 'drift', 'syntax-error']) {
-    await t.test(scenario, async (t) => {
-      const root = mkdtempSync(join(tmpdir(), 'happier-qa-last-green-'));
-      t.after(() => rmSync(root, { recursive: true, force: true }));
-      writePnpmWorkspaceFixture(root, { workspaces: ['apps/*', 'packages/*'] });
-      for (const name of ['cli', 'ui', 'server']) {
-        mkdirSync(join(root, 'apps', name), { recursive: true });
-        writeFileSync(join(root, 'apps', name, 'package.json'), JSON.stringify({ name: `@fixture/${name}` }));
-      }
-      const dir = join(root, 'packages', 'example');
-      mkdirSync(join(dir, 'src'), { recursive: true });
-      const source = join(dir, 'src', 'index.ts');
-      writeFileSync(source, `${scenario === 'forced-last-green' ? 'const unused = 1;\n' : ''}export const value: string = "green";\n`);
-      writeFileSync(join(dir, 'package.json'), JSON.stringify({
-        name: '@happier-dev/example', type: 'module', main: './dist/index.js', types: './dist/index.d.ts', scripts: { build: 'fixture-compiler' },
-      }));
-      writeFileSync(join(dir, 'tsconfig.json'), JSON.stringify({ compilerOptions: {
-        target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler', rootDir: 'src', declaration: true, strict: true, types: [],
-      }, include: ['src/**/*.ts'] }));
-      // This test already injects the compiler-process boundary. Execute the
-      // selected real TS7 binary in this in-process publisher fixture.
-      const compiler = resolveTypeScriptCliInvocation({});
-      const consumer = join(root, 'packages', 'consumer');
-      if (scenario === 'last-green') {
-        mkdirSync(join(consumer, 'src'), { recursive: true });
-        writeFileSync(join(consumer, 'package.json'), JSON.stringify({ name: '@happier-dev/consumer', type: 'module', main: './dist/index.js', types: './dist/index.d.ts',
-          dependencies: { '@happier-dev/example': 'workspace:*' }, scripts: { build: 'fixture-compiler' } }));
-        writeFileSync(join(consumer, 'src', 'index.ts'), 'export { value } from "@happier-dev/example";\n');
-        writeFileSync(join(consumer, 'tsconfig.json'), JSON.stringify({ compilerOptions: {
-          target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler', rootDir: 'src', declaration: true, strict: true, types: [],
-          paths: { '@happier-dev/example': ['../example/dist/index.d.ts'] },
-        }, include: ['src/**/*.ts'] }));
-      }
-      let attempts = 0;
-      let changeDuringCompile = false;
-      let failForcedCompile = false;
-      const workspaceBuildBoundary = {
-        prepareEnv: async (_dir, env) => ({ ...env }),
-        async runPackageBuild(packageDir, { env }) {
-          attempts++;
-          if (scenario === 'process-failure' && attempts > 1) throw Object.assign(new Error('tool could not start'), { code: 'ENOENT' });
-          await run(process.execPath, [compiler.compilerPath, '-p', join(packageDir, 'tsconfig.json'), '--outDir', env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR,
-            ...(failForcedCompile ? ['--noUnusedLocals'] : [])], {
-            cwd: packageDir, env, captureFailureDiagnostic: true,
-          });
-          if (changeDuringCompile) {
-            changeDuringCompile = false;
-            writeFileSync(source, 'export const value: string = "settled";\n');
-          }
-        },
-      };
-      const names = [scenario === 'last-green' ? '@happier-dev/consumer' : '@happier-dev/example'];
-      const build = (buildMode = 'qa-runtime', force = false) => ensureWorkspacePackagesBuiltByName(root, names, {
-        quiet: true, workspaceBuildBoundary, buildMode,
-        force,
-        env: { ...process.env, ...(scenario === 'release' ? { npm_lifecycle_event: 'prepack' } : {}) },
-      });
-      if (scenario !== 'no-output') await build('strict');
-      const recordPath = join(dir, 'dist', '.happier-build-inputs.json');
-      const greenRecord = scenario !== 'no-output' ? JSON.parse(readFileSync(recordPath, 'utf8')) : null;
-      if (scenario === 'forced-last-green') {
-        failForcedCompile = true;
-        const result = await build('qa-runtime', true);
-        assert.equal(result.stalePackages.length, 1);
-        assert.equal(isWorkspacePackageOutputCurrent(dir), false, 'failed QA output must never be certified current');
-        failForcedCompile = false;
-        assert.deepEqual((await build()).built, ['@happier-dev/example']);
-        assert.equal(isWorkspacePackageOutputCurrent(dir), true);
-        return;
-      }
-      if (scenario === 'damaged') writeFileSync(join(dir, 'dist', 'index.js'), 'damaged');
-      writeFileSync(source, scenario === 'syntax-error' ? 'export const = ;\n'
-        : scenario === 'drift' ? 'export const value: string = "moving";\n' : 'export const value: string = 1;\n');
-      changeDuringCompile = scenario === 'drift';
-      if (scenario === 'last-green') {
-        writeFileSync(join(consumer, 'src', 'index.ts'), 'export { value } from "@happier-dev/example";\nexport const next = true;\n');
-        const result = await build();
-        assert.deepEqual(result.built, ['@happier-dev/consumer']);
-        assert.equal(result.stalePackages.length, 1);
-        assert.equal(result.stalePackages[0].packageName, '@happier-dev/example');
-        assert.equal(result.stalePackages[0].lastGreenBuildRecord.fingerprint, greenRecord.fingerprint);
-        assert.ok(result.stalePackages[0].lastGreenBuiltAt);
-        assert.match(result.stalePackages[0].diagnosticSummary, /TS2322/);
-        assert.match(readFileSync(join(dir, 'dist', 'index.js'), 'utf8'), /green/);
-        assert.equal(isWorkspacePackageOutputValid(dir, { monorepoRoot: root }), true);
-        assert.deepEqual(await inspectWorkspaceQaStalePackages(root, names), result.stalePackages);
-        writeFileSync(join(root, 'apps', 'ui', 'package.json'), JSON.stringify({
-          name: '@fixture/ui', dependencies: { '@happier-dev/consumer': 'workspace:*' },
-        }));
-        const runtimeRequest = (buildMode) => resolveRuntimeBuildRequestIdentity({
-          rootDir: join(root, 'apps', 'stack'), producerStackBaseDir: join(root, 'runtime'),
-          selection: { components: { web: true, server: false, daemon: false }, activateRuntime: true },
-          sourceMetadata: { repoDir: root, serverComponent: 'happier-server-light', dbProvider: 'sqlite' },
-          env: { HAPPIER_WORKSPACE_BUILD_MODE: buildMode },
-        });
-        const qaRequest = await runtimeRequest('qa-runtime');
-        const strictRequest = await runtimeRequest('strict');
-        // Request identity describes the same consumed source/toolchain inputs;
-        // coherent last-green admission is already proved against the package
-        // record and retained bytes above, not a removed request result field.
-        assert.equal(qaRequest.artifactFingerprints.web, strictRequest.artifactFingerprints.web);
-        assert.equal(qaRequest.snapshotId, strictRequest.snapshotId);
-        writeFileSync(source, 'export const value: string = "fixed";\n');
-        const fixed = await build();
-        assert.deepEqual(fixed.built, ['@happier-dev/example']);
-        assert.equal(fixed.stalePackages?.length ?? 0, 0);
-        assert.equal(JSON.parse(readFileSync(recordPath, 'utf8')).qaFailure, undefined);
-        const repairedRequest = await runtimeRequest('qa-runtime');
-        assert.notEqual(repairedRequest.componentSourceFingerprints.web, qaRequest.componentSourceFingerprints.web);
-        assert.notEqual(repairedRequest.artifactFingerprints.web, qaRequest.artifactFingerprints.web);
-      } else if (scenario === 'drift') {
-        const result = await build();
-        assert.deepEqual(result.built, ['@happier-dev/example']);
-        assert.equal(result.stalePackages?.length ?? 0, 0);
-        assert.match(readFileSync(join(dir, 'dist', 'index.js'), 'utf8'), /moving/);
-        assert.equal(attempts, 2, 'post-capture edits demand the next build, not a compiler retry');
-      } else {
-        await assert.rejects(build(scenario === 'strict' ? 'strict' : 'qa-runtime'), scenario === 'process-failure' ? /tool could not start/ : scenario === 'syntax-error' ? /TS1\d{3}/ : /TS2322/);
-      }
-    });
+test('a failed runtime compiler fails the build and its dependents, and a package that does not need it is still built', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'happier-qa-compiler-failure-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writePnpmWorkspaceFixture(root, { workspaces: ['apps/*', 'packages/*'] });
+  for (const name of ['cli', 'ui', 'server']) {
+    mkdirSync(join(root, 'apps', name), { recursive: true });
+    writeFileSync(join(root, 'apps', name, 'package.json'), JSON.stringify({ name: `@fixture/${name}` }));
   }
+  for (const name of ['example', 'consumer', 'independent']) {
+    const dir = join(root, 'packages', name);
+    mkdirSync(join(dir, 'src'), { recursive: true });
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({
+      name: `@happier-dev/${name}`, type: 'module', main: './dist/index.js', scripts: { build: 'fixture-compiler' },
+      ...(name === 'consumer' ? { dependencies: { '@happier-dev/example': 'workspace:*' } } : {}),
+    }));
+    writeFileSync(join(dir, 'src/index.ts'), 'export const value = "green";\n');
+  }
+  const input = join(root, 'packages/example/src/index.ts');
+  const output = join(root, 'packages/consumer/dist/index.js');
+  const independentInput = join(root, 'packages/independent/src/index.ts');
+  const independentOutput = join(root, 'packages/independent/dist/index.js');
+  const workspaceBuildBoundary = {
+    prepareEnv: async (_dir, env) => ({ ...env }),
+    async runPackageBuild(packageDir, { env }) {
+      const source = readFileSync(join(packageDir, 'src/index.ts'), 'utf8');
+      if (source.includes('broken')) {
+        await run(process.execPath, ['-e', 'console.error("index.ts(1,1): error TS4094: broken compiler output"); process.exitCode = 1'], {
+          cwd: packageDir, env, captureFailureDiagnostic: true,
+        });
+      }
+      writeFileSync(join(env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR, 'index.js'), source);
+    },
+  };
+  const build = () => ensureWorkspacePackagesBuiltByName(root, ['@happier-dev/consumer', '@happier-dev/independent'], {
+    quiet: true, maxConcurrentBuilds: 1, workspaceBuildBoundary, buildMode: 'qa-runtime',
+  });
+  await build();
+  writeFileSync(input, 'export const value = "broken";\n');
+  writeFileSync(join(root, 'packages/consumer/src/index.ts'), 'export const value = "would run";\n');
+  writeFileSync(independentInput, 'export const value = "would run";\n');
+  await assert.rejects(build(), /TS4094/);
+  assert.match(readFileSync(output, 'utf8'), /green/);
+  assert.match(readFileSync(independentOutput, 'utf8'), /would run/);
 });
 
 // Exercise the SDK-owned bundler dependency at its real system boundary.
