@@ -49,6 +49,7 @@ import type { createActionExecutor, ActionExecuteResult, ActionExecutorContext, 
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createReviewEngineAdmissionReadsV1 } from '@happier-dev/protocol/actions/executor/review/engineAdmission';
 import { ActionIdSchema, isWorkflowReviewSessionScopeAction, REVIEW_START_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { deriveWorkflowSessionInputAskRequestIdV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { workflowActionApprovalIdV1, type WorkflowActionApprovalFactsV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { readWorkflowInvocationActionApprovalV1, WORKFLOW_CODE_RUNTIME_PROBE_PHASE_V1, WORKFLOW_SESSION_QUOTA_WAIT_REASON } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -3750,7 +3751,7 @@ async function executeActionBlock(
   const reportedUsage = () => completed?.usage ? { usage: completed.usage } : {};
   const fail = async (code: string, state: 'failed' | 'outcome_uncertain' = 'failed', collectable = false,
     result?: WorkflowJsonValue, failureCause?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['failureCause'], message?: string,
-    refusalBeforeEffect?: WorkflowJsonValue) => {
+    refusalBeforeEffect?: WorkflowJsonValue, runtimeIssueV1?: WorkflowCoordinatorInvocation['runtimeIssueV1']) => {
     if (!persisted) await ensurePersisted();
     if (actionId === REVIEW_START_ACTION_ID_V1 && code === EMPTY_REVIEW_REASON && scope.length === 0
       && !leaf.onFailure && !context.definition.onRunFailure?.length && !frame.readsPriorOutcomes
@@ -3767,6 +3768,7 @@ async function executeActionBlock(
         ? { execution: { ...row!.execution, output: refusalBeforeEffect } } : {}),
       ...retainPaidWorkUsage(), ...reportedUsage(),
       ...(result === undefined ? {} : { result }), ...(failureCause === undefined ? {} : { failureCause }),
+      ...(runtimeIssueV1 === undefined ? {} : { runtimeIssueV1 }),
       ...(message === undefined ? {} : { reasonMessage: message }) });
     if (paidSourceUsage.length) await settleRetainedActionObservation(context, row);
     // An admitted Action keeps its failed/uncertain leaf for exact invocation recovery,
@@ -4384,9 +4386,13 @@ async function executeActionBlock(
         && (completionState.awaitedOperations !== undefined || completionState.awaitedWorkflows !== undefined
           || (declaration?.awaits === 'execution_runs' ? declaration : declaration?.awaits === 'workflow_runs' ? declaration.executionRuns : undefined)
             ?.launched(completionState.output).failed.length === 0)));
+    const value = completed.kind === 'failed' ? completed.value : undefined;
+    const reviewFailure = actionId === REVIEW_SETTLE_ROUND_ACTION_ID_V1 && isWorkflowJsonObject(value) ? value : undefined;
+    const runtimeIssue = reviewFailure && SessionRuntimeIssueV1Schema.safeParse(reviewFailure.runtimeIssueV1);
     return await fail(completed.errorCode, collectable ? 'failed' : 'outcome_uncertain', collectable,
-      completed.kind === 'failed' ? completed.value : undefined, completed.kind === 'failed' ? completed.failureCause : undefined,
-      completed.kind === 'failed' ? completed.error : undefined, refusalBeforeEffect);
+      runtimeIssue?.success ? reviewFailure?.details : value, completed.kind === 'failed' ? completed.failureCause : undefined,
+      completed.kind === 'failed' ? completed.error : undefined, refusalBeforeEffect,
+      runtimeIssue?.success ? runtimeIssue.data : undefined);
   }
   const outputSchema = readWorkflowActionOutputSchemaV1(frozen.actionContract);
   if (!isWorkflowJsonObject(outputSchema)) return await fail('schema_mismatch');

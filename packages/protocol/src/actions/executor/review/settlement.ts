@@ -1,7 +1,7 @@
 import { createStoredReadSchema } from '../../../json/storedReadSchema.js';
 import { readRecord } from '../../../inputs/inputRecords.js';
 import { ReviewSettleRoundInputV1Schema } from '../../../reviews/reviewRoundActionsV1.js';
-import type { ReviewRoundBindingV1 } from '../../../reviews/reviewArtifactV1.js';
+import { selectReviewReviewerFailureReceiptV1, type ReviewRoundBindingV1 } from '../../../reviews/reviewArtifactV1.js';
 import type { ReviewReviewerOutcomeV1 } from '../../../reviews/reviewPublicationEvidence.js';
 import { ReviewStartTerminalValueV1Schema } from '../../specs/executionRunCompletion.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
@@ -49,9 +49,16 @@ export async function dispatchReviewSettlementAction(input: Readonly<{
   // The settled round owns coverage. Zero usable results must stop the Workflow even
   // when a native Run was acknowledged, or when the reviewer provided no typed cause.
   if (round.state === 'failed') {
-    const reason = round.reviewerOutcomes?.find(outcome => outcome.reason?.errorCode)?.reason;
+    const reviewer = round.reviewerOutcomes?.find(outcome => outcome.reason?.errorCode);
+    const reason = reviewer?.reason;
     const errorCode = reason?.errorCode ?? 'review_output_unavailable';
-    return parseActionExecuteFailure({ ...reason, ok: false, errorCode, error: reason?.error ?? errorCode })!;
+    const receipt = reason?.runtimeIssue && selectReviewReviewerFailureReceiptV1(
+      reviewerOutcomes.filter(outcome => outcome.key === reviewer?.reviewerId));
+    const runtimeIssueV1 = receipt && receipt.errorCode === errorCode
+      && receipt.runtimeIssueV1?.source === reason?.runtimeIssue?.source
+      && receipt.runtimeIssueV1?.code === reason?.runtimeIssue?.code ? receipt.runtimeIssueV1 : undefined;
+    return parseActionExecuteFailure({ ...reason, ok: false, errorCode, error: reason?.error ?? errorCode,
+      ...(runtimeIssueV1 ? { details: { runtimeIssueV1, ...(reason?.details === undefined ? {} : { details: reason.details }) } } : {}) })!;
   }
   const reviewRunIds = [...new Set(reviewerOutcomes.flatMap(outcome => outcome.runId ? [outcome.runId] : []))];
   return { ok: true, result: { ...parsed.reviewRound, ...(reviewRunIds.length > 0 ? { reviewRunIds } : {}) } };

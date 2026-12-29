@@ -1,10 +1,14 @@
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { describe, expect, it, vi } from 'vitest';
+import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { REVIEW_SETTLE_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { createInMemoryReviewRecordPortV1 } from '../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { projectWorkflowRetainedRuntimeSelectionV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import {  workflowInvocationKey, WORKFLOW_CANCEL_REQUESTED_ABORT_REASON } from './coordinator';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
 import { createWorkflowDetachedExecutionRunStepExecutor } from './executionRunStepExecutor';
 import { createProductionWorkflowConversationOwner, createWorkflowSessionStepExecutor } from './sessionStepExecutor';
+import { buildWorkflowActionContext } from './workflowActionContext';
 
 
 const authorization = { admittedPermissionCeiling: 'default', principal: { kind: 'host' } } as const;
@@ -21,6 +25,36 @@ function deferred<T>() {
 }
 
 describe('workflow review pipeline', () => {
+  it('keeps the unsigned Agent diagnosis when a tester refusal settles the Review', async () => {
+    const records = createInMemoryReviewRecordPortV1();
+    const { reviewRound } = await records.start({ reviewId: 'ledger-review', title: 'Ledger', subjectKind: 'repository',
+      sourceKind: 'workflow', reviewerIds: ['tester'], startedAt: 1 });
+    const runtimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', source: 'auth_error', agentId: 'codex',
+      code: 'provider_endpoint_auth_required', occurredAt: 2,
+      failureCause: { phase: 'authentication', failureReason: 'authentication_required', retryable: false } } as const;
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const coordinator = createWorkflowCoordinator({
+      store,
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      executeStep: async () => { throw new Error('Review settlement must not launch an Agent'); },
+      action: {
+        executor: createActionExecutor({ reviewRecords: () => records }),
+        buildContext: async execution => buildWorkflowActionContext(execution),
+        observeRun: async () => { throw new Error('Review settlement must not launch a child Run'); },
+      },
+    });
+    const authored = definition([{ kind: 'action', id: 'settle', actionId: REVIEW_SETTLE_ROUND_ACTION_ID_V1,
+      input: { reviewRound: { kind: 'literal', value: reviewRound }, reviewerResults: { kind: 'literal', value: [{
+        reviewRound, reviewedFingerprint: null, commentIds: [], perEngineOutcome: [{
+          key: 'tester', outcome: 'launch_failed', errorCode: runtimeIssueV1.code, runtimeIssueV1,
+        }],
+      }] } } }]);
+    await expect(coordinator.run({ runId: 'ledger-run', definition: authored, inputs: {}, executionTarget, authorization }))
+      .resolves.toMatchObject({ state: 'failed', reason: runtimeIssueV1.code });
+    expect(store.list().find(row => row.blockId === 'settle')).toMatchObject({
+      lifecycle: 'failed', reason: runtimeIssueV1.code, runtimeIssueV1,
+    });
+  });
   it('CC2 retains runtime evidence when a generation attention result enters review', async () => {
     const runtimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit', occurredAt: 1, failureCause: { phase: 'client_start', failureReason: 'usage_limit', retryable: false } } as const;
     const store = createInMemoryWorkflowCoordinatorStore();

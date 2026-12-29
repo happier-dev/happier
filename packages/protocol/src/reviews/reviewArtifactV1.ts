@@ -295,14 +295,18 @@ function reviewRoundStartMetadata(input: Omit<ReviewRoundStartV1, 'title'>, ordi
         ...(input.workflowRunId ? { workflowRunId: input.workflowRunId } : {}),
         ...(sourceSessionId ? { sourceSessionId } : {}) };
 }
+export function selectReviewReviewerFailureReceiptV1(own: readonly ReviewReviewerOutcomeV1[]): ReviewReviewerOutcomeV1 | undefined {
+  return own.find(item => item.outcome !== 'completed'
+    || item.reviewOutcome !== 'complete' || item.materialization?.kind !== 'complete') ?? own[0];
+}
+
 export function projectReviewRoundReviewerOutcomeV1(reviewerId: string, round: ReviewArtifactV1['rounds'][number],
   input: Pick<ReviewRoundSettlementV1, 'outcome' | 'reviewerOutcomes'>): ReviewRoundReviewerOutcomeV1 {
   const own = (input.reviewerOutcomes ?? []).filter(item => item.key === reviewerId);
   const cancelled = own.length === 0 ? input.outcome === 'cancelled' : own.every(item => item.outcome === 'cancelled');
   const runId = own.find(item => item.runId)?.runId;
   const outcome = cancelled ? 'cancelled' : projectReviewReviewerOutcomeV1(own);
-  const receipt = outcome === 'completed' ? undefined : own.find(item => item.outcome !== 'completed'
-    || item.reviewOutcome !== 'complete' || item.materialization?.kind !== 'complete') ?? own[0];
+  const receipt = outcome === 'completed' ? undefined : selectReviewReviewerFailureReceiptV1(own);
   const starts = own.flatMap(item => item.startedAt === undefined ? [] : [item.startedAt]);
   const finishes = own.flatMap(item => item.finishedAt === undefined ? [] : [item.finishedAt]);
   const displayName = round.reviewerDisplayNames?.[reviewerId];
