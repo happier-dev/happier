@@ -5232,6 +5232,7 @@ const ca: BoardsTranslations = {
         testSent: "Resum de prova enviat",
         testSentIncomplete: "Resum de prova enviat, però no s’han pogut llegir tots els ginys",
         testFailed: "No s'ha pogut enviar la prova",
+        testSettingsWithheld: "Aquest ordinador no pot obrir la teva configuració de notificacions, així que tria un dels teus ordinadors per enviar el resum.",
         saveFailed: "No s'ha pogut desar el resum",
         attachPdf: "Adjunta un PDF",
         downloadPdf: "Baixa el PDF",

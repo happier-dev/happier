@@ -4,7 +4,7 @@ import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
 import { readRoleLeftOutV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
-import { describeAccountRoleSettingsStartRefusalV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
+import { describeAccountRoleSettingsStartRefusalV1, REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { REASONING_EFFORT_NOT_ALLOWED } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import { describeMachineRestartBlockedFailure } from '@/sync/domains/machines/restartBlockedCopy';
@@ -176,6 +176,7 @@ export function readRuntimeActionDisabledReason(value: unknown): Readonly<{ fami
 export type FailurePresentationOptions = Readonly<{ safeToRetry?: boolean; notAppliedMessage?: string; closedCodesOnly?: boolean;
     outcomeUnknownMessage?: string;
     reviewStart?: boolean;
+    boardDigestTest?: boolean;
     retryIntent?: 'send-question-answer';
     /** The caller knows where a fetch without a typed refusal was sent. */
     transportTarget?: 'home';
@@ -315,6 +316,10 @@ function readFailureMessage(value: unknown, options?: FailurePresentationOptions
     if (code === PLUGIN_WEBHOOK_HEARTBEAT_DISABLED_V1.error
         && readActionFailureCauseV1(record.failureCause).phase === PLUGIN_WEBHOOK_HEARTBEAT_ENROLL_FAILURE_PHASE_V1) {
         return t('errors.heartbeatPluginWebhooksDisabled');
+    }
+    if (options?.boardDigestTest && code === 'requester_account_material_unavailable'
+        && asRecord(record.failureCause)?.nativeErrorReason === REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1) {
+        return t('boards.digest.testSettingsWithheld');
     }
     const settings = describeActionAccountSettingsRefusal({
         errorCode: code,

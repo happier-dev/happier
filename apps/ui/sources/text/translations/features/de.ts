@@ -5244,6 +5244,7 @@ const de: BoardsTranslations = {
         testSent: "Test-Zusammenfassung gesendet",
         testSentIncomplete: "Test-Zusammenfassung gesendet, aber nicht alle Widgets konnten gelesen werden",
         testFailed: "Der Test konnte nicht gesendet werden",
+        testSettingsWithheld: "Wähle zum Senden der Zusammenfassung einen eigenen Computer, da dieser Computer deine Benachrichtigungseinstellungen nicht öffnen kann.",
         saveFailed: "Die Zusammenfassung konnte nicht gespeichert werden",
         attachPdf: "Als PDF anhängen",
         downloadPdf: "PDF herunterladen",

@@ -5256,6 +5256,7 @@ const pl: BoardsTranslations = {
         testSent: "Wysłano testowe podsumowanie",
         testSentIncomplete: "Wysłano testowe podsumowanie, ale nie udało się odczytać wszystkich widżetów",
         testFailed: "Nie udało się wysłać testu",
+        testSettingsWithheld: "Ten komputer nie może odczytać twoich ustawień powiadomień, więc wybierz jeden ze swoich komputerów, aby wysłać podsumowanie.",
         saveFailed: "Nie udało się zapisać podsumowania",
         attachPdf: "Dołącz PDF",
         downloadPdf: "Pobierz PDF",

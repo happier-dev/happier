@@ -30,6 +30,7 @@ import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterA
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { useSettingsSelector } from '@/sync/domains/state/storage';
@@ -260,7 +261,10 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
             const message = failure?.rawCode === 'notification_delivery_unavailable' || !(error instanceof Error)
                 ? t('boards.digest.testFailed')
                 : error.message;
-            setStatus(withMissedRecipients(message, delivery?.data?.notReached));
+            const recovery = failure?.rawCode === 'requester_account_material_unavailable'
+                ? resolveActionExecutionFailureMessage(failure.actionFailure, message, { boardDigestTest: true })
+                : null;
+            setStatus(withMissedRecipients(recovery ?? message, delivery?.data?.notReached));
         } finally {
             setPending(null);
         }

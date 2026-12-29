@@ -5127,6 +5127,7 @@ const es: BoardsTranslations = {
         testSent: "Resumen de prueba enviado",
         testSentIncomplete: "Resumen de prueba enviado, pero no se pudieron leer todos los widgets",
         testFailed: "No se pudo enviar la prueba",
+        testSettingsWithheld: "Este ordenador no puede abrir tus ajustes de notificaciones, así que elige uno de tus propios ordenadores para enviar el resumen.",
         saveFailed: "No se pudo guardar el resumen",
         attachPdf: "Adjuntar un PDF",
         downloadPdf: "Descargar PDF",

@@ -5131,6 +5131,7 @@ const zhHans: BoardsTranslations = {
         testSent: "测试摘要已发送",
         testSentIncomplete: "测试摘要已发送，但部分小组件无法读取",
         testFailed: "无法发送测试",
+        testSettingsWithheld: "这台电脑无法读取你的通知设置，请选择你自己的电脑来发送摘要。",
         saveFailed: "无法保存摘要",
         attachPdf: "附上 PDF",
         downloadPdf: "下载 PDF",

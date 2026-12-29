@@ -6,6 +6,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { readRetainedVerifiedExternalActionRequester, retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
+import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import type { RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { isScopedDetachedRunBindingV1, isScopedReviewStartBindingV1, type ExternalActionExecutionAuthorizationV1, type ExternalActionRequesterAccountProjectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -288,9 +289,13 @@ export function resolveRequesterSavedSecretActionCustody(input: Readonly<{
   credentials: StoredCredentials;
   operationContext?: SavedSecretOperationContextV1;
   ownAccountSessionBind?: true;
+  settingsRequirement?: 'requester_account_settings';
 }>): Readonly<{ credentials: StoredCredentials; operation: SavedSecretOperationContextV1 | undefined }> {
   const requester = readRequesterAccountActionContext(input.authorization);
-  if (requester && !requester.accountSettingsContext) throw createRequesterSettingsUnavailableError('saved_secret');
+  if (requester && !requester.accountSettingsContext) {
+    throw createRequesterSettingsUnavailableError(input.settingsRequirement ?? 'saved_secret',
+      input.settingsRequirement ? REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 : undefined);
+  }
   const binding = input.authorization?.binding;
   const ownCustody = input.ownAccountSessionBind === true;
   const operation = requester?.savedSecretOperationContext

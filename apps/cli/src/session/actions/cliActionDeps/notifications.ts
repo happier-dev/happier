@@ -8,6 +8,7 @@ import type { NotificationsNotifyMeResultV1 } from '@happier-dev/protocol/accoun
 import type { NotificationAttachment } from '@happier-dev/plugin-sdk/notifications';
 import { resolvePluginInvocationSecretCustody, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
 import { isActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { configuration } from '@/configuration';
@@ -118,9 +119,11 @@ export function createCliNotificationActionDeps(
       || context.machineAdmission?.actorAccountId === readAccountIdFromToken(credentials.token)
       ? {} : resolvePluginInvocationSecretCustody(context);
     const custody = resolveRequesterSavedSecretActionCustody({ credentials,
-      authorization: context.externalActionExecutionAuthorization, operationContext: asker.requesterAccount ?? params.savedSecretOperationContext });
+      authorization: context.externalActionExecutionAuthorization,
+      operationContext: asker.requesterAccount ?? params.savedSecretOperationContext,
+      settingsRequirement: 'requester_account_settings' });
     if (asker.requesterSavedSecretCustodyWithheld || custody.operation?.settingsWithheld) {
-      throw createRequesterSettingsUnavailableError('requester_account_settings');
+      throw createRequesterSettingsUnavailableError('requester_account_settings', REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1);
     }
     return createCliNotificationActionDepsForHost({ ...params, credentials: custody.credentials,
       savedSecretOperationContext: custody.operation,

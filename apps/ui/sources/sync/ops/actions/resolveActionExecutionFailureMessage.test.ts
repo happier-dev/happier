@@ -29,6 +29,20 @@ import { presentActionExecutionFailure, presentPluginSettingSaveFailure, resolve
 import { resolveSessionSpawnErrorDetailFailureMessage, resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
 
 describe('Action failure presentation', () => {
+    it('explains how to send a Board digest when its test cannot open the requester’s settings', () => {
+        const errorCode = 'requester_account_material_unavailable';
+        const failure = { ok: false, errorCode, error: errorCode, effectAttempted: false,
+            details: { requirement: 'requester_account_settings' },
+            failureCause: { phase: 'requester.settings', errorClass: 'Error', errorCode, httpStatus: null,
+                nativeErrorReason: REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } };
+        const options = { boardDigestTest: true };
+        expect(resolveActionExecutionFailureMessage(failure, 'Fallback', options))
+            .toMatch(/open your notification settings.*one of your own computers/i);
+        expect(resolveActionExecutionFailureMessage({
+            ...failure, failureCause: { ...failure.failureCause, nativeErrorReason: 'requester_account_settings' },
+        }, 'Fallback', options)).toBe(resolveActionExecutionFailureMessage(failure, 'Fallback'));
+    });
+
     it('names the missing Saved Secret in Resume and Action alerts for the requester', () => {
         const name = 'RELEASE_TOKEN';
         const providerError = createSavedSecretProviderErrorV1('reference_forbidden', { sourceProfileId: 'original-preset' });
