@@ -19,13 +19,14 @@ vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock({ translate: (key, params) => {
         if (key === 'errors.scmSshHostUnknownCommand') return String(params?.command);
+        if (key === 'files.indexLockRecovery.failed') return String(params?.error);
         return key;
     } });
 });
 
 const { executeScmRemoteOperation } = await import('./executeScmRemoteOperation');
 
-function run(failureFeedback: 'alert' | 'outcomeLine', behavior?: Readonly<{ execute?: (kind: 'fetch' | 'pull' | 'push', target: unknown, call: Readonly<{ confirmedByPerson: boolean; onDispatched: () => void }>) => Promise<ScmRemoteResponse>; refresh?: () => Promise<void>; policy?: ScmRemotePolicy; leaseSupported?: boolean; dirty?: boolean; pushRejectPolicy?: 'prompt_fetch' | 'auto_fetch'; kind?: 'fetch' | 'pull' | 'push'; pushAfterPull?: boolean; shouldContinue?: () => boolean; refreshedBranch?: string | null }>) {
+function run(failureFeedback: 'alert' | 'outcomeLine', behavior?: Readonly<{ execute?: (kind: 'fetch' | 'pull' | 'push', target: unknown, call: Readonly<{ confirmedByPerson: boolean; onDispatched: () => void }>) => Promise<ScmRemoteResponse>; refresh?: () => Promise<void>; policy?: ScmRemotePolicy; leaseSupported?: boolean; dirty?: boolean; pushRejectPolicy?: 'prompt_fetch' | 'auto_fetch'; kind?: 'fetch' | 'pull' | 'push'; pushAfterPull?: boolean; shouldContinue?: () => boolean; refreshedBranch?: string | null; removeIndexLock?: Parameters<typeof executeScmRemoteOperation>[0]['removeIndexLock'] }>) {
     const reportOperation = vi.fn<Parameters<typeof executeScmRemoteOperation>[0]['reportOperation']>((report) => reportSessionScmOperation({
         ...report, sessionId: 'remote-session', surface: 'update', state: {
             appendSessionProjectScmOperation: (sessionId, entry) => { projectManager.appendSessionProjectScmOperation(sessionId, entry); },
@@ -79,6 +80,7 @@ function run(failureFeedback: 'alert' | 'outcomeLine', behavior?: Readonly<{ exe
             },
         }),
         executeRemoteOperation: behavior?.execute ?? executeRemoteOperation,
+        removeIndexLock: behavior?.removeIndexLock,
         reportOperation,
         refreshAfterSuccess: async () => {
             await behavior?.refresh?.();
@@ -91,6 +93,25 @@ function run(failureFeedback: 'alert' | 'outcomeLine', behavior?: Readonly<{ exe
 }
 
 describe('executeScmRemoteOperation failure feedback', () => {
+    it('reports the denied lock removal after confirming recovery for Fetch', async () => {
+        const removalError = 'Permission denied removing the stale index lock';
+        const execute = vi.fn(async () => ({
+            success: false as const, errorCode: SCM_OPERATION_ERROR_CODES.INDEX_LOCKED, error: 'index.lock exists',
+            outcome: { v: 1 as const, kind: 'failed' as const, errorCode: SCM_OPERATION_ERROR_CODES.INDEX_LOCKED,
+                message: 'index.lock exists', nextActions: [] },
+        }));
+        const { done, reportOperation } = run('outcomeLine', {
+            kind: 'fetch', execute,
+            removeIndexLock: async () => ({ success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, error: removalError }),
+        });
+        await done;
+        expect(reportOperation).toHaveBeenCalledWith(expect.objectContaining({
+            status: 'failed', detail: removalError,
+            outcome: expect.objectContaining({ kind: 'failed', errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, message: removalError }),
+        }));
+        expect(execute).toHaveBeenCalledTimes(1);
+    });
+
     it.each(['returned', 'thrown'] as const)('retains a %s remote Action refusal for the outcome disclosure', async (mode) => {
         const refusal: ActionExecuteFailure = { ok: false, errorCode: 'credential_scope_denied', error: 'Refused', requestId: 'remote-refusal', effectAttempted: false,
             failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode: 'machine_manage_required', httpStatus: 403 } };

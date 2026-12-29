@@ -52,12 +52,14 @@ export async function runScmOperationWithGitIndexLockRecovery<
     // misleading the user with the original lock-contention error when the actual
     // failure was permissions/IO/symlink-rejection from the backend.
     if (!removeResponse.success) {
-        const removeError = (removeResponse as { error?: string; errorCode?: string }).error
-            ?? (removeResponse as { errorCode?: string }).errorCode
-            ?? 'unknown';
+        const error = t('files.indexLockRecovery.failed', { error: removeResponse.error });
         return {
             ...input.failedResponse,
-            error: t('files.indexLockRecovery.failed', { error: removeError }),
+            ...removeResponse,
+            error,
+            errorCode: removeResponse.errorCode,
+            stderr: removeResponse.stderr,
+            outcome: normalizeScmOperationOutcome({ ...removeResponse, error }),
         };
     }
 
