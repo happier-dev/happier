@@ -1013,6 +1013,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/browser/control/index': () => import('../../browser/control/index.js'),
     '@happier-dev/protocol/browser/control/v1': () => import('../../browser/control/v1.js'),
     '@happier-dev/protocol/browser/diagnostics/egress/classifier': () => import('../../browser/diagnostics/egress/classifier.js'),
+    '@happier-dev/protocol/browser/diagnostics/egress/har': () => import('../../browser/diagnostics/egress/har.js'),
     '@happier-dev/protocol/browser/diagnostics/egress/headers': () => import('../../browser/diagnostics/egress/headers.js'),
     '@happier-dev/protocol/browser/diagnostics/egress/index': () => import('../../browser/diagnostics/egress/index.js'),
     '@happier-dev/protocol/browser/diagnostics/egress/keyRejection': () => import('../../browser/diagnostics/egress/keyRejection.js'),

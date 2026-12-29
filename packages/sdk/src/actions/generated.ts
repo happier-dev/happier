@@ -153,6 +153,9 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "browser.extensions.update",
   "browser.goBack",
   "browser.goForward",
+  "browser.har.record.save",
+  "browser.har.record.start",
+  "browser.har.record.stop",
   "browser.navigate",
   "browser.profile.create",
   "browser.profile.delete",
@@ -1641,6 +1644,13 @@ export type GeneratedActions = Readonly<{
     }> ;
     readonly goBack: (input: PublicActionInputById["browser.goBack"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.goBack">>;
     readonly goForward: (input: PublicActionInputById["browser.goForward"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.goForward">>;
+    readonly har: Readonly<{
+      readonly record: Readonly<{
+        readonly save: (input: PublicActionInputById["browser.har.record.save"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.har.record.save">>;
+        readonly start: (input: PublicActionInputById["browser.har.record.start"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.har.record.start">>;
+        readonly stop: (input: PublicActionInputById["browser.har.record.stop"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.har.record.stop">>;
+      }> ;
+    }> ;
     readonly navigate: (input: PublicActionInputById["browser.navigate"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.navigate">>;
     readonly profile: Readonly<{
       readonly create: (input: PublicActionInputById["browser.profile.create"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.profile.create">>;
@@ -5313,6 +5323,13 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         },
         goBack: (input: PublicActionInputById["browser.goBack"], options?: ActionExecutionOptions) => execute("browser.goBack", input, options),
         goForward: (input: PublicActionInputById["browser.goForward"], options?: ActionExecutionOptions) => execute("browser.goForward", input, options),
+        har: {
+          record: {
+            save: (input: PublicActionInputById["browser.har.record.save"], options?: ActionExecutionOptions) => execute("browser.har.record.save", input, options),
+            start: (input: PublicActionInputById["browser.har.record.start"], options?: ActionExecutionOptions) => execute("browser.har.record.start", input, options),
+            stop: (input: PublicActionInputById["browser.har.record.stop"], options?: ActionExecutionOptions) => execute("browser.har.record.stop", input, options),
+          },
+        },
         navigate: (input: PublicActionInputById["browser.navigate"], options?: ActionExecutionOptions) => execute("browser.navigate", input, options),
         profile: {
           create: (input: PublicActionInputById["browser.profile.create"], options?: ActionExecutionOptions) => execute("browser.profile.create", input, options),

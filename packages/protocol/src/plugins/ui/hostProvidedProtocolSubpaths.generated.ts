@@ -1011,6 +1011,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/browser/control/index',
     '@happier-dev/protocol/browser/control/v1',
     '@happier-dev/protocol/browser/diagnostics/egress/classifier',
+    '@happier-dev/protocol/browser/diagnostics/egress/har',
     '@happier-dev/protocol/browser/diagnostics/egress/headers',
     '@happier-dev/protocol/browser/diagnostics/egress/index',
     '@happier-dev/protocol/browser/diagnostics/egress/keyRejection',
