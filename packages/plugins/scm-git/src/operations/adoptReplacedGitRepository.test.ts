@@ -4,9 +4,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 
+import { runWithBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { runWithRealGitScmRuntime } from '../testkit/scmRuntime.test-support.js';
+import { createRealGitScmBackendRuntimeServices, runWithRealGitScmRuntime } from '../testkit/scmRuntime.test-support.js';
 import { adoptReplacedGitRepository } from './adoptReplacedGitRepository.js';
 
 const execFile = promisify(execFileCallback);
@@ -50,7 +51,8 @@ async function replaceTargetWithCopy(options: Readonly<{ withRepository?: boolea
     await git(target, 'reset', '-q', '--mixed');
 }
 
-const adopt = () => runWithRealGitScmRuntime(() => adoptReplacedGitRepository({ targetPath: target, previousTargetPath: setAside }));
+const adoptReplacedCheckout = () => adoptReplacedGitRepository({ targetPath: target, previousTargetPath: setAside });
+const adopt = () => runWithRealGitScmRuntime(adoptReplacedCheckout);
 
 describe('adoptReplacedGitRepository', { timeout: 30_000 }, () => {
     beforeEach(async () => {
@@ -234,6 +236,51 @@ describe('adoptReplacedGitRepository', { timeout: 30_000 }, () => {
         expect(await git(repository, 'rev-parse', 'feature')).toBe(before);
         expect(await git(repository, 'status', '--porcelain')).toBe('');
         expect(await git(repository, 'worktree', 'list', '--porcelain')).toContain(`worktree ${target}\n`);
+    });
+
+    it('retries a linked checkout takeover without exposing its Git pointer to a short write', async () => {
+        const repository = join(root, 'repository');
+        await git(root, 'clone', '-q', source, repository);
+        await git(repository, 'worktree', 'add', '-q', '-b', 'other', target);
+        const oldHead = await commit(target, 'previous checkout', { 'only-here.txt': 'committed\n' });
+        await write(target, { 'README.md': 'staged version\n' });
+        await git(target, 'add', 'README.md');
+        await write(target, { 'README.md': 'edited afterwards\n' });
+        const adminPath = await git(target, 'rev-parse', '--absolute-git-dir');
+        const copiedHead = await commit(source, 'newer', { 'README.md': 'copied\n' });
+        await replaceTargetWithCopy();
+
+        // Git cannot reset the index after updating the ref, as with a lock left by a dead Git process.
+        const indexLock = join(adminPath, 'index.lock');
+        await writeFile(indexLock, '');
+        await expect(adopt()).rejects.toThrow('index.lock');
+        expect(await git(target, 'rev-parse', 'HEAD')).toBe(copiedHead);
+        expect(await readFile(join(setAside, 'README.md'), 'utf8')).toBe('edited afterwards\n');
+        await rm(indexLock);
+
+        const runtime = createRealGitScmBackendRuntimeServices();
+        const files = runtime.repositoryFileSystem!;
+        // A filesystem can truncate a file and fail partway through writing it.
+        await runWithBackendRuntimeServices({
+            ...runtime,
+            repositoryFileSystem: {
+                ...files,
+                async writeFile(path, contents) {
+                    if (path !== join(target, '.git')) return files.writeFile(path, contents);
+                    await files.writeFile(path, Buffer.from('gitdir: '));
+                    throw Object.assign(new Error('No space left on device'), { code: 'ENOSPC' });
+                },
+            },
+        }, adoptReplacedCheckout);
+        await adopt();
+
+        expect(await git(target, 'rev-parse', '--git-common-dir')).toBe(join(repository, '.git'));
+        expect(await git(target, 'rev-parse', 'HEAD')).toBe(copiedHead);
+        expect(await git(target, 'show', `${oldHead}:only-here.txt`)).toBe('committed');
+        const kept = (await git(target, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/before-copy-*')).split('\n');
+        const stagedVersions = await Promise.all(kept.map(ref => git(target, 'show', `${ref}:README.md`)));
+        expect(stagedVersions).toContain('staged version');
+        expect(await readFile(join(setAside, 'README.md'), 'utf8')).toBe('edited afterwards\n');
     });
 
     it('leaves both folders usable and removes nothing when the replaced repository is locked', async () => {

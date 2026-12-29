@@ -182,8 +182,8 @@ export async function adoptReplacedGitRepository(input: Readonly<{ targetPath: s
         await files.rm(targetGitPath, { recursive: true, force: true });
         await files.rename(previousGitPath, targetGitPath);
         if (isGitLinkedWorktreeIdentity(previousIdentity)) {
-            // Git may have noted the set-aside folder as this checkout's place while it was asked there.
-            await repairGitWorktreeAdminReference({ identity: { ...previousIdentity, registeredWorktreePath: '' }, targetPath: input.targetPath });
+            // The kept link normally still names its original destination.
+            await repairGitWorktreeAdminReference({ identity: previousIdentity, targetPath: input.targetPath });
         }
     }
     await removeUnchangedTrackedFiles(input.previousTargetPath, unchangedPaths);
