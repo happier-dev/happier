@@ -342,7 +342,7 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
         const groups = new Map<string, ReviewCommentV1[]>();
         for (const id of input.commentIds) {
             const comment = commentsById.current[id];
-            if (!comment) continue;
+            if (!comment || comment.state === input.toState) continue;
             const key = JSON.stringify([comment.reviewId, comment.projectId, comment.workspace, comment.state]);
             const group = groups.get(key) ?? [];
             group.push(comment);
