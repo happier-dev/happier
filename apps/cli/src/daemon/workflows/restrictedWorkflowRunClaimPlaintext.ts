@@ -5,11 +5,9 @@ import type { ArmedWorkflowRunFrozenInputsV1 } from '@happier-dev/protocol/autom
 
 import { bindHeldWorkflowRun, preserveStoredCredentialsHostContext, type StoredCredentials } from '@/persistence';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { openManagedControllerActionCodecV1, type RestrictedWorkflowBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import type { openManagedControllerActionCodecV1, RestrictedWorkflowBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-
-import { withInstallationXWingSeed } from '../externalActions/openInstalledControllerCodec';
 
 import type { WorkflowRunSavedSourceV1 } from '@happier-dev/protocol/workflows/workflowRunSourcesV1';
 import type { WorkflowRunProviderSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
@@ -32,6 +30,10 @@ export function readPressedWorkflowMaterial(authorization: ExternalActionExecuti
 
 export async function openClaimedRestrictedWorkflowBirth(input: Omit<Parameters<typeof openManagedControllerActionCodecV1>[0], 'installationXWing'>
   & Readonly<{ loadInstallationXWingSeed: () => Promise<Uint8Array> }>): Promise<RestrictedWorkflowBirthV1 | null> {
+  const [{ openManagedControllerActionCodecV1 }, { withInstallationXWingSeed }] = await Promise.all([
+    import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1'),
+    import('../externalActions/openInstalledControllerCodec'),
+  ]);
   const { loadInstallationXWingSeed, ...opening } = input;
   return await withInstallationXWingSeed(loadInstallationXWingSeed, installationXWing => {
     const opened = openManagedControllerActionCodecV1({ ...opening, includeInvocation: true, installationXWing });
