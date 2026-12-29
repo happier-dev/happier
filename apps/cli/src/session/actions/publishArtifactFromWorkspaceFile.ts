@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import { assembleArtifactHtmlBundleV1, isArtifactHtmlBundleEntrypointV1, prepareArtifactWorkspaceFileV1 } from '@happier-dev/protocol/artifacts/artifactWorkspaceFileV1';
 import type { ArtifactSavedByV1 } from '@happier-dev/protocol';
-import type { ArtifactReturnPublicationV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+import { ARTIFACT_RETURNED_BODY_VERSION_V1, type ArtifactReturnPublicationV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { UiSurfaceCapabilityRequestV1 } from '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlCapabilitiesV1';
 import { configuration } from '@/configuration';
@@ -235,7 +235,7 @@ export async function publishArtifactFromWorkspaceFile(params: Readonly<{
   const artifactId = returnPublication && await store.allocateLibraryArtifactId(JSON.stringify(
     ['returned', returnPublication.returned.by.kind, returnPublication.returned.by.id, returnPublication.eventId, params.input.path]), options);
   const kept = artifactId && await store.read(artifactId, { signal: params.signal, prepareRecipients: false, includeSharedAudience: false });
-  if (kept) return { artifactId, revision: { headerVersion: 1, bodyVersion: 1 },
+  if (kept) return { artifactId, revision: { headerVersion: 1, bodyVersion: ARTIFACT_RETURNED_BODY_VERSION_V1 },
     ...(typeof kept.header.mime === 'string' ? { mime: kept.header.mime } : {}) };
   const file = await readArtifactWorkspaceFile({ caller: params.caller, ...params.input,
     ...(returnPublication ? { folderEntrypoint: 'index.html' } : {}), signal: params.signal });

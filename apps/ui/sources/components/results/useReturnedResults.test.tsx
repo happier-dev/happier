@@ -61,7 +61,7 @@ describe('Returned results from the Artifact browser inventory', () => {
         try {
             await fixture.settleInventory();
             expect(hook.getCurrent().rows.map(row => row.artifact.id)).toEqual([artifactId(10), artifactId(56), artifactId(51)]);
-            expect(hook.getCurrent().rows[2]).toMatchObject({ serverId, returned: returnedBySession, bodyVersion: 3 });
+            expect(hook.getCurrent().rows[2]).toMatchObject({ serverId, returned: returnedBySession, returnedVersion: 1, latestVersion: 3 });
             const session = await hook.rerender({ kind: 'session' });
             expect(session.rows.map(row => row.artifact.id)).toEqual([artifactId(52), artifactId(55), artifactId(10), artifactId(51)]);
             expect(fixture.bodyReads).toEqual([]);
@@ -147,7 +147,7 @@ describe('Returned results from the Artifact browser inventory', () => {
             });
             const current = hook.getCurrent().rows;
             expect(current).not.toBe(initial);
-            expect(current[0]?.bodyVersion).toBe(2);
+            expect(current[0]).toMatchObject({ returnedVersion: 1, latestVersion: 2 });
             expect(current[1]).toBe(initial[1]);
         } finally { await hook.unmount(); }
     });

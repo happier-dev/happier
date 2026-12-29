@@ -21,6 +21,9 @@ export const ArtifactReturnedV1Schema = lazyZodSchema(() => z.object({
 }));
 export type ArtifactReturnedV1 = z.infer<typeof ArtifactReturnedV1Schema>;
 
+/** The version that was returned: every return creates its own entry, so it is always that entry's first one. */
+export const ARTIFACT_RETURNED_BODY_VERSION_V1 = 1;
+
 /** What the host that commits a report hands the publisher beside the file. Never part of an Action's input. */
 export type ArtifactReturnPublicationV1 = Readonly<{
   returned: ArtifactReturnedV1;

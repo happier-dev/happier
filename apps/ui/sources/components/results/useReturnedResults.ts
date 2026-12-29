@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { readArtifactReturnedV1, type ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+import { ARTIFACT_RETURNED_BODY_VERSION_V1, readArtifactReturnedV1, type ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 
 import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInventoryRead';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -17,8 +17,10 @@ export type ReturnedResultRow = Readonly<{
     serverId: string;
     artifact: DecryptedArtifact;
     returned: ArtifactReturnedV1;
-    /** The currently listed body revision. The return's deliverable records the revision that was kept. */
-    bodyVersion: number | undefined;
+    /** What the agent gave back. Opening a result opens this version, whatever was saved since. */
+    returnedVersion: number;
+    /** The newest saved version; higher than the returned one once somebody has edited the entry. */
+    latestVersion: number | undefined;
 }>;
 
 const NO_ARTIFACT_KINDS: readonly string[] = Object.freeze([]);
@@ -78,7 +80,8 @@ export function useReturnedResults(scope: ReturnedResultsScope, { enabled }: Rea
                 if (sessionId !== returned.forSessionId && sessionId !== returningSessionId) continue;
                 if (!areServerProfileIdentifiersEquivalent(artifactServerId, serverId)) continue;
             }
-            matching.push({ key: artifact.id, serverId: artifactServerId, artifact, returned, bodyVersion: artifact.bodyVersion });
+            matching.push({ key: artifact.id, serverId: artifactServerId, artifact, returned,
+                returnedVersion: ARTIFACT_RETURNED_BODY_VERSION_V1, latestVersion: artifact.bodyVersion });
         }
         matching.sort((left, right) => right.returned.at - left.returned.at);
         previousRows.current = retainKeyedRows(previousRows.current, matching, row => row.key);
