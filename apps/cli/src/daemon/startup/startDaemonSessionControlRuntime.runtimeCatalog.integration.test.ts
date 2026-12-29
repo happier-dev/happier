@@ -21700,10 +21700,10 @@ describe('startDaemonSessionControlRuntime', () => {
                 if (readClaudeVendorAccount) vendor(await readClaudeVendorAccount(), 'alder');
                 await sendCodexInput?.('alder');
             }
-            let piVendor: Awaited<ReturnType<typeof import('../../../../../packages/plugins/pi/src/agent/auth/services/requestAuth/poolMoveVendor.testkit')['startPiPoolMoveVendor']>> | undefined;
+            let piVendor: Awaited<ReturnType<typeof import('./piPoolMoveVendor.test-support')['startPiPoolMoveVendor']>> | undefined;
             if (piRequestTime) {
                 const { startPiPoolMoveVendor } = await import(
-                    '../../../../../packages/plugins/pi/src/agent/auth/services/requestAuth/poolMoveVendor.testkit'
+                    './piPoolMoveVendor.test-support'
                 );
                 const providerId = oauthCredential ? 'openai-codex' : 'anthropic';
                 piVendor = await startPiPoolMoveVendor({
@@ -21870,7 +21870,7 @@ describe('startDaemonSessionControlRuntime', () => {
             if (piRequestTime) {
                 const { resolveConnectedServiceGenerationApplicationScope } = await import('../connectedServices/catalogHooks');
                 if (!piVendor) throw new Error('Missing native Pi runner');
-                const { piPoolVendorToken } = await import('../../../../../packages/plugins/pi/src/agent/auth/services/requestAuth/poolMoveVendor.testkit');
+                const { piPoolVendorToken } = await import('./piPoolMoveVendor.test-support');
                 const providerId = oauthCredential ? 'openai-codex' : 'anthropic';
                 expect(await resolveConnectedServiceGenerationApplicationScope(serviceId, agent)).toMatchObject({
                     status: 'supported', scope: 'request_time_auth',

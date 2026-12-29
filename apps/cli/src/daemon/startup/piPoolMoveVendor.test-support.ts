@@ -8,14 +8,15 @@ import {
   createConnectedAccountRequestAuthService,
   type ConnectedAccountRequestAuthResolvedBinding,
   type ConnectedAccountRequestAuthSubject,
-} from '../../../../../../../../apps/cli/src/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthService.js';
-import { claudeSubscriptionConnectedAccountRuntime } from '../../../../../../claude/src/connectedAccounts/claudeSubscriptionRuntime.js';
-import { openAiCodexConnectedAccountRuntime } from '../../../../../../codex/src/connectedAccounts/openAiCodexRuntime.js';
-import { preparePiQualifiedConnectedAccounts } from '../../../runtime/qualifiedConnectedAccounts.js';
-import { PI_REQUEST_AUTH_CAPABILITY_PATH_ENV, resolvePiRequestAuthExtensionPath } from './index.js';
-import { PI_REQUEST_AUTH_DECLARED_PURPOSES, PI_REQUEST_AUTH_PROVIDER_MATERIALIZATIONS } from './purposes.js';
-import { buildPiRequestAuthExtensionSource } from './source.js';
-import { createPiRequestAuthTestWorkspace } from './workspace.testkit.js';
+} from '../connectedServices/requestAuth/ConnectedAccountRequestAuthService.js';
+import { claudeSubscriptionConnectedAccountRuntime } from '../../../../../packages/plugins/claude/src/connectedAccounts/claudeSubscriptionRuntime.js';
+import { openAiCodexConnectedAccountRuntime } from '../../../../../packages/plugins/codex/src/connectedAccounts/openAiCodexRuntime.js';
+import { preparePiQualifiedConnectedAccounts } from '../../../../../packages/plugins/pi/src/agent/runtime/qualifiedConnectedAccounts.js';
+import { PI_REQUEST_AUTH_CAPABILITY_PATH_ENV, resolvePiRequestAuthExtensionPath } from '../../../../../packages/plugins/pi/src/agent/auth/services/requestAuth/index.js';
+import { PI_REQUEST_AUTH_DECLARED_PURPOSES, PI_REQUEST_AUTH_PROVIDER_MATERIALIZATIONS } from '../../../../../packages/plugins/pi/src/agent/auth/services/requestAuth/purposes.js';
+import { buildPiRequestAuthExtensionSource } from '../../../../../packages/plugins/pi/src/agent/auth/services/requestAuth/source.js';
+import { loadPiPoolMoveVendorModules } from '../../../../../packages/plugins/pi/src/agent/auth/services/requestAuth/poolMoveVendorModules.test-support.js';
+import { createPiRequestAuthTestWorkspace } from '../../../../../packages/plugins/pi/src/agent/auth/services/requestAuth/workspace.testkit.js';
 
 type ProviderId = 'anthropic' | 'openai-codex';
 
@@ -132,10 +133,7 @@ export async function startPiPoolMoveVendor(input: Readonly<{
   readSelection(): ConnectedAccountRequestAuthResolvedBinding | null;
 }>) {
   const { providerId, service, groupId, readSelection } = input;
-  const [pi, providers] = await Promise.all([
-    import('pi-coding-agent-0821'),
-    import('pi-ai-0821/providers/all'),
-  ]);
+  const [pi, providers] = await loadPiPoolMoveVendorModules();
   const root = await createPiRequestAuthTestWorkspace('composed-');
   const agentDir = join(root, 'agent');
   const purpose = PI_REQUEST_AUTH_DECLARED_PURPOSES[providerId];
