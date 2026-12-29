@@ -39,8 +39,8 @@ const featureState = vi.hoisted(() => ({
     companionEnabled: true,
     syncEnabled: false,
 }));
-const tauriDesktopState = vi.hoisted(() => ({
-    current: true,
+const desktopHostState = vi.hoisted(() => ({
+    kind: 'tauri' as 'tauri' | 'electron' | null,
 }));
 const localSettingsState = vi.hoisted(() => ({
     petsDetectCodexPets: true,
@@ -309,8 +309,8 @@ vi.mock('@/utils/platform/desktopHost', async (importOriginal) => {
     return createDesktopHostModuleMock({
         importOriginal,
         overrides: {
-            desktopHostKind: () => tauriDesktopState.current ? 'tauri' : null,
-            isDesktopHost: () => tauriDesktopState.current,
+            desktopHostKind: () => desktopHostState.kind,
+            isDesktopHost: () => desktopHostState.kind !== null,
             getDesktopHostWindowLabel: () => null,
             listenDesktopHostEvent: async () => () => {},
         },
@@ -525,7 +525,7 @@ describe('PetsSettingsScreen', () => {
         standardCleanup();
         featureState.companionEnabled = true;
         featureState.syncEnabled = false;
-        tauriDesktopState.current = true;
+        desktopHostState.kind = 'tauri';
         localSettingsState.petsDetectCodexPets = true;
         localSettingsState.petsCompanionSizeScale = 1;
         localSettingsState.petsSelectedPetOverride = { kind: 'inherit' };
@@ -676,14 +676,24 @@ describe('PetsSettingsScreen', () => {
         }
     });
 
-    it('hides desktop overlay controls outside the Tauri desktop shell', async () => {
-        tauriDesktopState.current = false;
+    it('hides desktop overlay controls in the browser', async () => {
+        desktopHostState.kind = null;
 
         const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
         const screen = await renderScreen(<PetsSettingsScreen />);
 
         expect(screen.findByTestId('settings-pets-desktop-overlay-enabled')).toBeNull();
         expect(screen.findByTestId('settings-pets-desktop-overlay-device-override')).toBeNull();
+        expect(screen.findByTestId('settings-pets-desktop-overlay-reset-position')).toBeNull();
+    });
+
+    it('keeps desktop overlay controls but hides position reset on Electron', async () => {
+        desktopHostState.kind = 'electron';
+        const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
+        const screen = await renderScreen(<PetsSettingsScreen />);
+
+        expect(screen.findByTestId('settings-pets-desktop-overlay-enabled')).not.toBeNull();
+        expect(screen.findByTestId('settings-pets-desktop-overlay-device-override')).not.toBeNull();
         expect(screen.findByTestId('settings-pets-desktop-overlay-reset-position')).toBeNull();
     });
 
@@ -802,7 +812,7 @@ describe('PetsSettingsScreen', () => {
     });
 
     it('cancels unanswered discovery through real scoped transport and retries after target replacement', async () => {
-        tauriDesktopState.current = false;
+        desktopHostState.kind = null;
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
         const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');

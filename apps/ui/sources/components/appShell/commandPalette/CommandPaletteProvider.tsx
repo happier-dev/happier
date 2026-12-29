@@ -42,6 +42,7 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { readDocumentFocusReturnTarget } from '@/keyboard/focusReturn';
 import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId';
+import { settingRendersOnHost } from '@/components/settings/catalog/settingDeclarations';
 import { PETS_SETTINGS } from '@/components/settings/pets/petsSettings';
 import { requestCodexPetRefresh } from '@/components/settings/pets/petSettingsCommandEvents';
 import {
@@ -345,7 +346,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
                     }
                     : { petsEnabledOverride: 'disabled' });
             },
-            resetPosition: desktop
+            resetPosition: settingRendersOnHost(PETS_SETTINGS.settings.desktopOverlayResetPosition)
                 ? () => {
                     const operation = actionExecutor.execute('settings.invoke', { anchor: PETS_SETTINGS.settings.desktopOverlayResetPosition.anchor }, { surface: 'ui' }).then(() => {});
                     fireAndForget(operation, {

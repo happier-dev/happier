@@ -8,6 +8,7 @@ import type { KeyboardShortcutHandlers } from '@/keyboard';
 import type { Settings } from '@/sync/domains/settings/settings';
 import { CommandPaletteProvider } from './CommandPaletteProvider';
 
+const desktopHostState = vi.hoisted(() => ({ kind: 'tauri' as 'tauri' | 'electron' }));
 const applySettingsMock = vi.hoisted(() => vi.fn());
 const applyLocalSettingsMock = vi.hoisted(() => vi.fn());
 const captured = vi.hoisted(() => ({
@@ -52,6 +53,7 @@ vi.mock('@/hooks/server/useFeatureEnabled', () => ({
 // The same server feature seam, as the canonical decision the Workflows entry reads.
 vi.mock('@/hooks/server/useFeatureDecision', () => ({
     useFeatureDecision: () => null,
+    useDeploymentNewWorkEnabled: () => false,
 }));
 
 vi.mock('@/sync/store/settingsWriters', async (importOriginal) => ({
@@ -63,6 +65,7 @@ vi.mock('@/sync/store/settingsWriters', async (importOriginal) => ({
 
 vi.mock('@/utils/platform/desktopHost', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/utils/platform/desktopHost')>(),
+    desktopHostKind: () => desktopHostState.kind,
     isDesktopHost: () => true,
 }));
 
@@ -123,6 +126,7 @@ await import('@/components/appShell/search/UniversalSearchModal');
 describe('CommandPaletteProvider pet commands', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        desktopHostState.kind = 'tauri';
         applySettingsMock.mockClear();
         applyLocalSettingsMock.mockClear();
         captured.petControls = null;
@@ -152,6 +156,15 @@ describe('CommandPaletteProvider pet commands', () => {
             desktopPetOverlayEnabledOverride: 'disabled',
             desktopOverlayEnabled: false,
         });
+    });
+
+    it.each(['tauri', 'electron'] as const)('offers position reset only on Tauri (%s)', async (kind) => {
+        desktopHostState.kind = kind;
+        await renderScreen(<CommandPaletteProvider><React.Fragment /></CommandPaletteProvider>);
+        await act(async () => { await captured.keyboardHandlers?.['commandPalette.open']?.(); });
+
+        expect(captured.petControls?.surface).toBe('desktopOverlay');
+        expect(typeof captured.petControls?.resetPosition === 'function').toBe(kind === 'tauri');
     });
 
     it('computes command-palette row shortcut labels from active command handlers', async () => {

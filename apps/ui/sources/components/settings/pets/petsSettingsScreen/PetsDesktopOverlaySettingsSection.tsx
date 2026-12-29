@@ -5,6 +5,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SegmentedChoiceItem, type SegmentedChoiceOption } from '@/components/ui/lists/SegmentedChoiceItem';
 import { t } from '@/text';
 import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRow';
+import { settingRendersOnHost } from '@/components/settings/catalog/settingDeclarations';
 import { PETS_SETTINGS } from '@/components/settings/pets/petsSettings';
 
 import type {
@@ -45,12 +46,14 @@ export function PetsDesktopOverlaySettingsSection(props: PetsDesktopOverlaySetti
                     onChange={props.onDesktopOverlayOverrideChange}
                 />
             </SettingAnchor>
-            <SettingRow
-                testID="settings-pets-desktop-overlay-reset-position"
-                setting={PETS_SETTINGS.settings.desktopOverlayResetPosition}
-                onPress={props.onResetPosition}
-                showChevron={false}
-            />
+            {settingRendersOnHost(PETS_SETTINGS.settings.desktopOverlayResetPosition) ? (
+                <SettingRow
+                    testID="settings-pets-desktop-overlay-reset-position"
+                    setting={PETS_SETTINGS.settings.desktopOverlayResetPosition}
+                    onPress={props.onResetPosition}
+                    showChevron={false}
+                />
+            ) : null}
         </ItemGroup>
     );
 }
