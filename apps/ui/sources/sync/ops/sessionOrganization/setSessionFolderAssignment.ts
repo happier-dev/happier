@@ -1,6 +1,8 @@
 import { SetSessionFolderAssignmentResponseSchema } from '@happier-dev/protocol/sessions/organization/mutations';
 import type { SessionOrganizationBatchResponseV1 } from '@happier-dev/protocol/sessions/organization/batch';
 
+import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
+
 import { sessionOrganizationStoreFor } from './sessionOrganizationAccountStore';
 import { writeSessionOrganizationBatch, type SessionOrganizationBatchTransport } from './sessionOrganizationBatch';
 
@@ -14,10 +16,11 @@ export async function setSessionFolderAssignments(params: SessionOrganizationBat
         op: { kind: 'folder', request: { folderId: params.folderId } },
         writeOptimistic: (sessionId) => sessionOrganizationStoreFor(params)
             .setSessionOrganizationFolderAssignmentOptimistic(params.serverId, sessionId, params.folderId),
-        confirm: (recordId, entry) => {
-            const store = sessionOrganizationStoreFor(params);
-            store.commitSessionOrganizationOptimistic(recordId);
-            store.applySessionFolderAssignments(params.serverId, [SetSessionFolderAssignmentResponseSchema.parse(entry.result)]);
-        },
+        confirm: (recordId, entry) => sessionOrganizationStoreFor(params).confirmSessionOrganizationOptimistic(
+            recordId,
+            'sessionOrganizationFolderAssignmentsBySessionKey',
+            buildSessionOrganizationSessionKey(params.serverId, entry.sessionId),
+            SetSessionFolderAssignmentResponseSchema.parse(entry.result),
+        ),
     });
 }
