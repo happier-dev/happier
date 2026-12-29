@@ -463,7 +463,7 @@ describe('browser extension tab groups', () => {
     } finally { ext.dispose(); }
   });
 
-  it('keeps two pages a Session opens at the same moment in one group, both within reach', async () => {
+  it('keeps the name of a group while a concurrent unnamed page joins it', async () => {
     const ext = await connectExtension();
     try {
       const { group } = ext.mock.chrome.tabs;
@@ -471,13 +471,13 @@ describe('browser extension tab groups', () => {
       let finishFirst!: () => void;
       const first = new Promise<void>(resolve => { finishFirst = resolve; });
       group.mockImplementationOnce(async input => { const groupId = await groupTab(input); await first; return groupId; });
-      const opening = [ext.open(), ext.open('https://example.test/other')];
-      await vi.waitFor(() => expect(group.mock.calls.length).toBeGreaterThan(1));
-      finishFirst();
-      await Promise.all(opening);
+      const openingUnnamedPage = ext.open('https://example.test/unnamed', '');
+      await vi.waitFor(() => expect(group).toHaveBeenCalledTimes(1));
+      await ext.open('https://example.test/named').finally(finishFirst);
+      await openingUnnamedPage;
       expect(new Set([...ext.mock.tabs.values()].map(tab => tab.groupId)).size).toBe(1);
       expect(ext.controller.getAttachedTabs().size).toBe(2);
-      expect(await ext.daemonGroups()).toMatchObject([{ tabCount: 2 }]);
+      expect(await ext.daemonGroups()).toMatchObject([{ title: expect.stringContaining('Auth refactor'), tabCount: 2 }]);
     } finally { ext.dispose(); }
   });
 

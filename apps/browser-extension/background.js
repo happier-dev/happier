@@ -591,8 +591,6 @@ export function createExtensionController(chromeApi) {
   async function ensureSessionTabGroup(tabId, ownerSessionId, sessionLabel, captureSessionId, groups) {
     assertSessionTabGroupLifecycle(groups);
     const existing = groups.get(ownerSessionId);
-    // A later page may open without a name or a Session; the group keeps the ones it has.
-    const label = (typeof sessionLabel === 'string' && sessionLabel.trim()) || existing?.sessionLabel || 'session';
     const existingGroupId = existing?.groupId;
     let groupId;
     if (typeof existingGroupId === 'number') {
@@ -611,6 +609,8 @@ export function createExtensionController(chromeApi) {
     assertSessionTabGroupLifecycle(groups);
     const current = groups.get(ownerSessionId);
     if (groupId === existingGroupId && current?.groupId !== existingGroupId) throw new EndedTabAttachment('user_revoked');
+    // A page without a name keeps the name of the group it actually joined.
+    const label = (typeof sessionLabel === 'string' && sessionLabel.trim()) || current?.sessionLabel || 'session';
     const group = {
       skippedTabs: new Map(), lastStepTabId: undefined, ...current, groupId, sessionLabel: label,
       captureSessionId: captureSessionId || current?.captureSessionId,
