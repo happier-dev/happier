@@ -105,7 +105,7 @@ export const ScmComparisonSchema: {
 } = canonicalScmComparisonSchema;
 
 export const buildWorktreeRelativePath: (branchName: string) => string = canonicalBuildWorktreeRelativePath;
-export const hasForbiddenGitRefName: (value: string) => boolean = canonicalHasForbiddenGitRefName;
+export const hasForbiddenGitRefName: (value: string, branchMode?: 'new' | 'existing') => boolean = canonicalHasForbiddenGitRefName;
 export const normalizeWorktreeDisplayName: (value: string) => string = canonicalNormalizeWorktreeDisplayName;
 import type {
     ScmHostingProviderKind,
