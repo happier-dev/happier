@@ -433,8 +433,10 @@ async function runExecutableHomeAuthentication(
                             });
                         } catch (error) {
                             // Only a refusal is an answer: a cut body or a gateway's error says nothing about the Account.
-                            // A person who left doesn't want one.
-                            if (!sent || options.signal?.aborted || (error instanceof HappyError && error.kind === 'auth')) throw error;
+                            // A proof works once: refused as used, it can mean the browser sent this request twice and the
+                            // first one made the Account. A person who left doesn't want one.
+                            const refused = error instanceof HappyError && error.kind === 'auth' && error.code !== 'invalid-signature';
+                            if (!sent || options.signal?.aborted || refused) throw error;
                             unanswered = true;
                             credentials = await signInWithSentKey(secret);
                             if (!credentials) throw error;

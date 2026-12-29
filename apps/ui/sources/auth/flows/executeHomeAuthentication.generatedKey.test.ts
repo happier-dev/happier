@@ -573,6 +573,9 @@ describe('generated-key provisioning on a Plain Home', () => {
     { lost: 'no answer', afterwards: 'answers', member: true, wait: false },
     { lost: 'a cut answer', afterwards: 'answers', member: true, wait: false },
     { lost: 'a gateway error', afterwards: 'answers', member: true, wait: false },
+    { lost: 'its proof counted as used', afterwards: 'answers', member: true, wait: false },
+    { lost: 'its proof counted as used', afterwards: 'answers', member: false, wait: false },
+    { lost: 'its proof counted as used', afterwards: 'stays silent', member: true, wait: false },
     { lost: 'no answer', afterwards: 'answers', member: true, wait: true },
     { lost: 'no answer', afterwards: 'stays silent', member: true, wait: false },
     { lost: 'no answer', afterwards: 'answers', member: false, wait: false },
@@ -595,6 +598,8 @@ describe('generated-key provisioning on a Plain Home', () => {
         if (member) await working(input, init);
         if (lost === 'a cut answer') return new Response('{"token":', { status: 200 });
         if (lost === 'a gateway error') return json({ error: 'bad gateway' }, 502);
+        // The browser sent the same request again by itself after the connection closed; the App sees only this answer.
+        if (lost === 'its proof counted as used') return json({ error: 'Invalid signature' }, 401);
         throw new TypeError('Failed to fetch');
       });
       const { Modal } = await import('@/modal');

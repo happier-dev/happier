@@ -520,7 +520,9 @@ key binding at creation for E2EE. Existing provider links keep their stored mode
 
 If encrypted Directory sign-up stops after the Home confirms creation, the
 App uses the recovery-key backup dialog. When ordinary Home or Directory OAuth
-sign-up loses its reply, the App checks for the Account with the generated key.
+sign-up loses its reply, or the Home answers that the one-time proof was already
+used, the App checks for the Account with the generated key. (A browser can send
+the same request again by itself when the connection closes before the reply.)
 A match resumes sign-up. An explicit Account-not-found answer lets the App discard
 the key. If the Home's answer remains unknown, the App shows the key so the person
 can save it and return to sign in to the same Account. The key stays out of the
