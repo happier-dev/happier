@@ -1491,7 +1491,7 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         // "Back to <time>": the one place the reader was before this jump. The return jump
         // itself records nothing, so it never ping-pongs.
         const returnTarget = request.source === 'return'
-            ? null
+            ? transcriptNavigationReturnStore.get(sessionId)
             : recordTranscriptNavigationReturnTarget(sessionId, entry, transcriptNavigationEntriesRef.current);
         const result = jumpToTranscriptTarget(plan.target, {
             align: plan.align,
@@ -1499,10 +1499,22 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         });
         if (returnTarget) {
             void result.then((outcome) => {
-                if (outcome.status === 'not-found' || outcome.status === 'aborted') {
+                const returned = request.source === 'return';
+                if (
+                    (returned && (
+                        outcome.status === 'scrolled'
+                        || outcome.status === 'window-rendered'
+                        || outcome.status === 'resolved-only'
+                    ))
+                    || (!returned && (outcome.status === 'not-found' || outcome.status === 'aborted'))
+                ) {
                     transcriptNavigationReturnStore.clear(sessionId, returnTarget);
                 }
-            }, () => transcriptNavigationReturnStore.clear(sessionId, returnTarget));
+            }, () => {
+                if (request.source !== 'return') {
+                    transcriptNavigationReturnStore.clear(sessionId, returnTarget);
+                }
+            });
         }
         fireAndForget(result, { tag: 'ChatList.transcriptNavigationRailJump' });
         return result;
