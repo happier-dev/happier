@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { readPendingSteerCustody, selectPendingProviderInvocation } from './selectPendingProviderInvocation';
+import { isUnavailablePendingProviderPredecessor, readPendingSteerCustody, selectPendingProviderInvocation } from './selectPendingProviderInvocation';
 
 const row = (localId: string, kind: 'enqueue' | 'steer_if_active' | 'steer_now' | 'send_now', position: number) => ({
     localId,
@@ -9,6 +9,34 @@ const row = (localId: string, kind: 'enqueue' | 'steer_if_active' | 'steer_now' 
 });
 
 describe('selectPendingProviderInvocation', () => {
+    it.each([
+        ['provider_rejected_before_acceptance', 'input_stopped_before_read'],
+        ['delivery_outcome_uncertain', 'input_stopped_delivery_uncertain'],
+        ['delivery_outcome_uncertain', 'input_delivery_unconfirmed'],
+    ])('selects later input according to the predecessor outcome (%s, %s)', (reason, code) => {
+        const stopped = {
+            ...row('earlier', 'steer_if_active', 1),
+            deliveryState: 'blocked',
+            deliveryBlockedReason: reason,
+            deliveryFailure: { code },
+            providerAction: 'steer',
+            inputAdmissionReceipt: null,
+            autonomousExchangeCause: null,
+        };
+        const next = row('later', 'enqueue', 2);
+        const select = (runId: string | null) => selectPendingProviderInvocation({
+            rows: isUnavailablePendingProviderPredecessor(runId, stopped) ? [next] : [stopped, next],
+            foregroundState: 'ready',
+            deliveryTiming: 'after_foreground_ready',
+            readRuntimeActivity: () => 'idle',
+        });
+        const expected = code === 'input_delivery_unconfirmed'
+            ? { deferredReason: 'waiting_for_predecessor' }
+            : { localId: 'later', providerAction: 'send' };
+        expect(select(null)).toEqual(expected);
+        expect(select('run-1')).toEqual(expected);
+    });
+
     it('steers only a compatible waiting head after earlier steering settles', () => {
         const held = { ...row('held', 'enqueue', 1), deliveryState: 'delivering', providerAction: 'steer' };
         const first = row('first', 'enqueue', 2);

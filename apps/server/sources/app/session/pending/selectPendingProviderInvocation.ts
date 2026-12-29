@@ -84,15 +84,15 @@ export function isUnavailablePendingProviderPredecessor(targetExecutionRunId: st
     autonomousExchangeCause: string | null;
     deliveryFailure: unknown;
 }>): boolean {
-    if (targetExecutionRunId !== null) return isUnclaimedUnavailableExecutionRunInput(targetExecutionRunId, row)
-        || isRunInputRefusedBeforeDispatch(row);
     if (row.deliveryState !== 'blocked') return false;
-    if (row.deliveryBlockedReason === 'author_must_resend') return true;
-    if (row.deliveryBlockedReason === 'autonomous_check_in') return false;
     const failure = row.deliveryFailure;
     if (typeof failure === 'object' && failure !== null && 'code' in failure
         && ((row.deliveryBlockedReason === PROVIDER_REJECTED_BEFORE_ACCEPTANCE && failure.code === INPUT_STOPPED_BEFORE_READ)
             || (row.deliveryBlockedReason === 'delivery_outcome_uncertain' && failure.code === INPUT_STOPPED_DELIVERY_UNCERTAIN))) return true;
+    if (targetExecutionRunId !== null) return isUnclaimedUnavailableExecutionRunInput(targetExecutionRunId, row)
+        || isRunInputRefusedBeforeDispatch(row);
+    if (row.deliveryBlockedReason === 'author_must_resend') return true;
+    if (row.deliveryBlockedReason === 'autonomous_check_in') return false;
     return row.autonomousExchangeCause !== null
         || readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt)?.followDeliveryV1 !== undefined;
 }

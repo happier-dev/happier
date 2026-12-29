@@ -11,9 +11,10 @@ Stop and Session archive do not discard retained Pending inputs. Stop withdraws
 runtime execution; archive withdraws Session activation eligibility. Pending keeps
 its queued or blocked custody until its ordinary acceptance, discard, or recovery
 transition; unarchiving alone does not prove delivery.
-When a foreground Stop settles a message as `input_stopped_before_read`, the
-main Session queue retains that blocked message for manual recovery and lets
-later input proceed. For a stopped Codex steer, an exact user-message client ID
+In 0.3 development, when a Stop settles a message as `input_stopped_before_read`
+or `input_stopped_delivery_uncertain`, Session and Run queues keep the message
+available for manual recovery and let later input proceed. For a stopped Codex
+steer, an exact user-message client ID
 from an item receipt or the retained turn proves delivery. Full retained history
 can prove the steer never reached the Agent. If the receipt stays uncertain after
 the person presses Stop, Pending keeps the uncertainty and releases later input
