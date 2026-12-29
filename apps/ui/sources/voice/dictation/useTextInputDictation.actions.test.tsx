@@ -4,7 +4,7 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createMachineFixture, createPlainMachineRowFixture, createRootLayoutFeaturesResponse, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, createPlainMachineRowFixture, createRootLayoutFeaturesResponse, pressTestInstanceAsync, renderHook, standardCleanup } from '@/dev/testkit';
 import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
@@ -180,14 +180,12 @@ describe('mounted field Dictation Actions', () => {
             return null;
         }
         const wrapper = ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={credentials}>
-            <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider><ActionPort />
+            <MainAppTabStateProvider><AppPaneProvider><ModalProvider><CurrentUiContextProvider><ActionPort />
                 <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
                     <PageContext />{children}
                 </PluginSurfaceFocusEligibilityProvider>
-            </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+            </CurrentUiContextProvider></ModalProvider></AppPaneProvider></MainAppTabStateProvider>
         </InjectedAuthProvider>;
-        // The AppShell modal host outlives the individual field registration.
-        const modalScreen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
         let words = 'draft';
         const field = await renderHook(() => {
             const [enabled, setEnabled] = React.useState(true);
@@ -200,6 +198,7 @@ describe('mounted field Dictation Actions', () => {
                     state: { text: words, selection: { start: words.length, end: words.length } }, text }).text;
             } }), other, setEnabled, setPresented };
         }, { wrapper });
+        const findByTestId = (testID: string, tree = field.tree) => tree.root.findAllByProps({ testID })[0] ?? null;
         let focused: Promise<boolean> | undefined;
         await act(async () => { focused = field.getCurrent().onFocus(); });
         expect(await focused).toBe(true);
@@ -248,7 +247,7 @@ describe('mounted field Dictation Actions', () => {
         await act(async () => { await field.getCurrent().onPress(); });
         expect(field.getCurrent().notice).toMatchObject({ kind: 'microphone' });
         expect(field.getCurrent().notice?.action).toBeTruthy();
-        expect(modalScreen.findByTestId('web-modal-button-0')).toBeNull();
+        expect(findByTestId('web-modal-button-0')).toBeNull();
         await act(async () => { field.getCurrent().onDismissNotice(); });
         expect(field.getCurrent().notice).toBeNull();
         microphoneRefused = false;
@@ -264,21 +263,25 @@ describe('mounted field Dictation Actions', () => {
         const receive = createUiClientActionReverseHandler({ serverId, accountId: 'alice', isCurrent: () => true });
         const cliContext = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } };
         const reviewCliStart = async (decision: 'reject' | 'approve') => {
+            const liveContext = await execute('ui.current_context.read', {}, ui);
+            if (!liveContext.ok) throw new Error('Mounted page context unavailable before review');
+            const commandId = CurrentUiContextSnapshotV1Schema.parse(liveContext.result).commands[0]?.id;
+            expect(commandId).toBeDefined();
             const cliReview = new AbortController();
             let earlyStartResult: Awaited<ReturnType<typeof receive>> | undefined;
             const cliStart = receive({ v: 1, actionId: 'ui.voice_global.dictation.start',
-                input: { commandId: start }, context: cliContext }, { signal: cliReview.signal })
+                input: { commandId }, context: cliContext }, { signal: cliReview.signal })
                 .then(result => (earlyStartResult = result));
             try {
                 const decisionButton = `actions.confirmation-review.decision-${decision}`;
                 await waitForHomeGovernance(() => {
                     expect(earlyStartResult, JSON.stringify(earlyStartResult)).toBeUndefined();
-                    expect(modalScreen.findByTestId(decisionButton)).not.toBeNull();
+                    expect(findByTestId(decisionButton)).not.toBeNull();
                 });
                 expect(recording.starts).toBe(0);
-                await modalScreen.pressByTestIdAsync(decisionButton);
+                await pressTestInstanceAsync(findByTestId(decisionButton), decisionButton);
                 await waitForHomeGovernance(() => {
-                    expect(earlyStartResult, modalScreen.getTextContent()).toBeDefined();
+                    expect(earlyStartResult, JSON.stringify(field.tree.toJSON())).toBeDefined();
                 });
                 return await cliStart;
             } finally {
@@ -289,7 +292,7 @@ describe('mounted field Dictation Actions', () => {
         expect(await reviewCliStart('reject')).toMatchObject({ execution: { ok: false, errorCode: 'approval_canceled' } });
         expect(recording.starts).toBe(0);
         await waitForHomeGovernance(() => {
-            expect(modalScreen.findByTestId('actions.confirmation-review.decision-approve')).toBeNull();
+            expect(findByTestId('actions.confirmation-review.decision-approve')).toBeNull();
         });
         expect(await reviewCliStart('approve')).toMatchObject({ execution: { ok: true,
             result: { status: 'completed', dictationStatus: 'listening', inserted: false } } });
@@ -335,7 +338,7 @@ describe('mounted field Dictation Actions', () => {
         expect(await execute('ui.voice_global.dictation.finish', { commandId: finish }, ui)).toMatchObject({ ok: false });
         await act(async () => { await field.getCurrent().onPress(); });
         expect(voiceDictationController.getSnapshot().status).toBe('listening');
-        await modalScreen.pressByTestIdAsync('web-modal-button-0');
+        await pressTestInstanceAsync(findByTestId('web-modal-button-0'));
         await act(async () => { storage.getState().applySettingsLocal({ actionsSettingsV1: enabledActions }); });
         expect(await execute('ui.voice_global.dictation.retry', { commandId: retry }, agent))
             .toMatchObject({ ok: true, result: { status: 'unavailable', code: 'dictation_cancelled' } });
@@ -416,7 +419,7 @@ describe('mounted field Dictation Actions', () => {
         await act(async () => { await accountField.getCurrent().onPress(); });
         expect(voiceDictationController.getSnapshot()).toMatchObject({ failure: { sessionId: 'account-retirement-field', canRetry: true } });
         // The kept recording's line is the one recovery: no second dialog for the same failure.
-        expect(modalScreen.findByTestId('web-modal-button-0')).toBeNull();
+        expect(findByTestId('web-modal-button-0', accountField.tree)).toBeNull();
         expect(accountField.getCurrent().notice).toBeNull();
         // Hiding the field keeps the recording for its Retry; the Account's end still deletes it.
         await act(async () => { accountField.getCurrent().setPresented(false); });

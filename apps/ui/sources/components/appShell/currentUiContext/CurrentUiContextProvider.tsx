@@ -302,11 +302,11 @@ function createMountRecord(input: Readonly<{
                             && sameStrictJsonValue(candidate.foreground, entry.foreground)
                             && candidate.workspaceHosted === entry.workspaceHosted
                             && sameStrictJsonValue(candidate.actionInputKeys, entry.actionInputKeys)
-                            // Host-local declarations own their semantic lifetime and resolve the latest handler,
-                            // so the same declaration keeps its address across entity updates and record owners
-                            // (a focused field's publication taking or releasing the record). Each address is a
-                            // reverse-RPC room per reachable Machine; re-minting it is pure transport churn.
-                            && ((candidate.command === entry.command && (sameEntity || entry.command.kind === 'hostLocal'))
+                            // A host control or focused Dictation field owns its command lifetime.
+                            // The same declaration keeps its address while the foreground record changes,
+                            // including when a review covers the field. The projection still withholds it.
+                            && ((candidate.command === entry.command && (sameEntity || entry.command.kind === 'hostLocal'
+                                || entry.command.kind === 'voiceDictation'))
                                 || (sameEntity && (entry.command.kind === 'openSurface' || entry.command.kind === 'executeAction')
                                     && sameStrictJsonValue(candidate.command, entry.command)))
                         ) {
