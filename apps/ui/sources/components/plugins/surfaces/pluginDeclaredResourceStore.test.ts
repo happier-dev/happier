@@ -106,7 +106,7 @@ it('reads an Account Resource without a computer although the plugin also declar
     const declaration = fixture.projection.resourcesById[`${pluginId}/site-list`]!;
     const accountExecutionOrigin = readPluginUiAccountExecutableOrigin(declaration)!;
     const controller = createBoundPluginSurfaceController({ facts: {
-        pluginId, contributionId: 'environment-search', surfaceId: 'environment-search', placement: 'appPage', platform: 'web',
+        pluginId, contributionId: 'environment-search', surfaceId: 'environment-search', placement: 'deploymentEnvironmentSurface', platform: 'web',
         channel: 'internal', machineId: null, serverId: accountLifetime.scope.serverId, accountLifetime,
         occurrenceId: declaration.occurrenceId, accountExecutionOrigin, pluginUiProjection: fixture.projection,
         interactionEnabled: true, daemonInteractionEnabled: false,
