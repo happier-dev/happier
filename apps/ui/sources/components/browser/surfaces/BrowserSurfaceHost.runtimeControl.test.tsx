@@ -34,7 +34,7 @@ import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/act
 import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
-import { BrowserAutomationActionRequestV1Schema } from '@happier-dev/protocol/browser/automation/v1';
+import { BrowserAutomationActionRequestV1Schema, BrowserAutomationTimelineV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import { buildBrowserAdapterCapabilities } from '@/sync/domains/browser/adapters/capabilities';
 import {
     applyBrowserControlEvent,
@@ -561,6 +561,68 @@ describe('BrowserSurfaceHost runtime control registration', () => {
         expect(systemOpen).toHaveBeenCalledWith(target.url, '_blank', 'noopener,noreferrer');
         expect(screen.findByType(BrowserShell).props.state).toEqual(initialBrowserState);
         await screen.unmount();
+    });
+
+    it('keeps typed text and result details out of the Automation list', async () => {
+        const browserSessionId = 'browser_timeline';
+        const viewId = 'view_timeline';
+        const machineId = 'machine_timeline';
+        const page = { kind: 'externalUrl', targetId: 'timeline-page',
+            url: 'https://preview.example.test/search?q=draft+plan' } satisfies BrowserViewTargetV1;
+        const initialBrowserState = stateFromEvents([
+            { kind: 'sessionCreated', eventId: 'timeline-session', browserSessionId, profileId: 'profile_1', occurredAt: 1_000 },
+            { kind: 'viewOpened', eventId: 'timeline-view', browserSessionId, viewId, target: page, platform: 'web',
+                currentUrl: page.url, adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface',
+                adapterCapabilities: buildBrowserAdapterCapabilities({ adapterKind: 'chromiumSidecar',
+                    supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['streamedSurface'] }), occurredAt: 1_001 },
+            { kind: 'viewFocused', eventId: 'timeline-focus', browserSessionId, viewId, occurredAt: 1_002 },
+        ]);
+        const timeline = BrowserAutomationTimelineV1Schema.parse({
+            v: 1,
+            browserSessionId,
+            viewId,
+            entries: [{
+                v: 1,
+                timelineEntryId: 'entry_type',
+                automationRequestId: 'request_type',
+                browserSessionId,
+                viewId,
+                actionKind: 'type',
+                requesterKind: 'agent',
+                status: 'succeeded',
+                adapterKind: 'chromiumSidecar',
+                fidelity: 'cdp',
+                trustedInput: true,
+                queuedAtMs: 1_003,
+                navigationGenerationBefore: 0,
+                navigationGenerationAfter: 0,
+                controlEpochBefore: 0,
+                controlEpochAfter: 0,
+                targetSummary: { text: 'draft plan' },
+                resultSummary: { valueChanged: true, url: page.url },
+            }],
+        });
+        const boundary = await createExternalActionAccountHttpBoundary({
+            serverUrl: 'https://browser-control-home.example.test',
+            serverIdentityId: 'srv_browser_fresh',
+            accountId: 'account-a',
+            machineId,
+            actionId: 'browser.automation.timeline.get',
+            tokenEpoch: 1,
+            requesterInvocation: 'none',
+            execute: () => timeline,
+        });
+        actionRequest = (input, init) => boundary.handle(new URL(String(input)), init);
+        const screen = await renderScreen(<BrowserSurfaceHost browserSessionId={browserSessionId} platform="web"
+            initialBrowserState={initialBrowserState} pluginBrowserActionContext={{ machineId, sessionId: 'session_1' }}
+            policy={{ browserEnabled: true, viewTargetsEnabled: true, diagnosticsEnabled: true,
+                contextEnabled: false, automationEnabled: true, recordingEnabled: false }} />);
+        const read = screen.findByType(BrowserShell).props.readAutomationTimeline as
+            NonNullable<React.ComponentProps<typeof BrowserShell>['readAutomationTimeline']>;
+        await expect(read({ browserSessionId, viewId })).resolves.toStrictEqual({
+            ok: true,
+            entries: [{ timelineEntryId: 'entry_type', actionKind: 'type', status: 'succeeded', queuedAtMs: 1_003 }],
+        });
     });
 
     it('observes the current daemon page through the captured Account Action transport and waits for authoritative recovery', async () => {
