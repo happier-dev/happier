@@ -1,6 +1,7 @@
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import type { SelectionListSectionDescriptor } from '@/components/ui/selectionList';
 import * as React from 'react';
+import { t } from '@/text';
 import { readFile } from 'node:fs/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDeploymentReadControllerV1, selectDeploymentRuntimeTargetLinkV1, type DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
@@ -1930,15 +1931,16 @@ describe('Environment → Database → Move', () => {
 
   /** A reviewed Move whose source runtime Link has Guests; the wait settles when `settle` is called. */
   async function openGuestMove(input: Readonly<{
-    source: readonly Readonly<{ accountId: string; accessLevel: 'view' | 'edit' }>[];
+    source: readonly Readonly<{ accountId: string; accessLevel: 'view' | 'edit' | 'admin' }>[];
     present?: readonly string[];
+    presentAccess?: 'view' | 'edit' | 'admin';
     runState?: 'succeeded' | 'failed';
     refuse?: ReadonlySet<string>;
   }>) {
     // A saved share hands its receipts over through the running App's sync.
     await (await import('@/dev/testkit/harness/syncSingletonLoader')).loadSyncSingletonForTests();
     const view = await renderDatabase({ moveDestination: true, storedDefinition: true });
-    const row = (accountId: string, accessLevel: 'view' | 'edit') => ({ principal: { kind: 'account', accountId },
+    const row = (accountId: string, accessLevel: 'view' | 'edit' | 'admin') => ({ principal: { kind: 'account', accountId },
       display: { name: accountId }, accessLevel, createdByAccountId: view.accountId, createdAt: 1 });
     const settled = createDeferred<void>();
     const storageRoute = '/v3/automations/runs/workflow-storage';
@@ -1953,7 +1955,7 @@ describe('Environment → Database → Move', () => {
     });
     homes.answer(view.clientServerId, `GET ${grantsRoute}`, {
       body: { artifactId: destinationArtifactId, ownerAccountId: view.accountId, access: 'owner',
-        grants: (input.present ?? []).map(accountId => row(accountId, 'view')) },
+        grants: (input.present ?? []).map(accountId => row(accountId, input.presentAccess ?? 'view')) },
     });
     homes.answer(view.clientServerId, `PUT ${grantsRoute}`, { select: raw => {
       const principal = raw && typeof raw === 'object' && 'principal' in raw ? raw.principal as { accountId?: string } : null;
@@ -1994,7 +1996,7 @@ describe('Environment → Database → Move', () => {
 
   it('reads the Guests before the review opens and re-shares each chosen Guest at their own role', async () => {
     const move = await openGuestMove({ source: [{ accountId: 'guest-a', accessLevel: 'view' },
-      { accountId: 'guest-b', accessLevel: 'edit' }, { accountId: 'guest-c', accessLevel: 'view' }], present: ['guest-d'] });
+      { accountId: 'guest-b', accessLevel: 'edit' }, { accountId: 'guest-c', accessLevel: 'view' }], present: ['guest-d'], presentAccess: 'admin' });
     const { view, guestId } = move;
     try {
       // The roster is part of the review's first paint: every dropped Guest, editors too, unticked.
@@ -2004,6 +2006,11 @@ describe('Environment → Database → Move', () => {
       // The destination's own Guests read as already included and cannot be ticked.
       expect(view.screen.findByTestId('project-deployments.move.guests.present.account:guest-d')).not.toBeNull();
       expect(view.screen.findByTestId(guestId('guest-d'))).toBeNull();
+      for (const id of [guestId('guest-b'), 'project-deployments.move.guests.present.account:guest-d']) {
+        const labels = view.screen.findByTestId(id)?.findAll(node =>
+          typeof node.type === 'string' && node.props.children === t('shareSheet.documents.levels.canUse'));
+        expect(labels?.length, id).toBeGreaterThan(0);
+      }
       await view.screen.pressByTestIdAsync(guestId('guest-a'));
       await view.screen.pressByTestIdAsync(guestId('guest-b'));
       expect(view.screen.findByTestId(guestId('guest-a'))?.props.accessibilityState.checked).toBe(true);
