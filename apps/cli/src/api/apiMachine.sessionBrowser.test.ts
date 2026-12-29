@@ -27,6 +27,11 @@ import { resolveSessionRpcContent } from '@/session/transport/rpc/sessionRpc';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { SessionMetadataOwnerPatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { configuration } from '@/configuration';
 import { encodeStoredCredentials, type StoredCredentials } from '@/persistence';
 import { createMachineContentCodec } from './machine/machineStoredContent';
@@ -34,7 +39,7 @@ import { encodeBase64, libsodiumEncryptForPublicKey, libsodiumPublicKeyFromSecre
 import { resolveServerHttpBaseUrl } from './client/serverHttpBaseUrl';
 import { ApiMachineClient } from './apiMachine';
 import type { RpcHandlerManager } from './rpc/RpcHandlerManager';
-import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessRequestFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createRequesterSessionControlRuntimeFixture } from '@/daemon/testkit/requesterSessionControlRuntimeFixture';
 import { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runtimeRegistry/registry';
@@ -376,6 +381,9 @@ it.each([
     { title: 'executes a direct encrypted Session Ask once', proposal: false, accountMode: 'e2ee', running: false, evidence: 'matching' },
     { title: 'executes an encrypted Session proposal once while stopped', proposal: true, accountMode: 'e2ee', running: false, evidence: 'matching' },
     { title: 'executes an encrypted Session proposal once while running', proposal: true, accountMode: 'e2ee', running: true, evidence: 'matching' },
+    { title: 'changes the title of a running encrypted Session once', proposal: true, accountMode: 'e2ee', running: true, evidence: 'matching', input: 'title' },
+    { title: 'changes the title of a stopped encrypted Session once', proposal: true, accountMode: 'e2ee', running: false, evidence: 'matching', input: 'title' },
+    { title: 'refuses a title proposal without Home approval admission', proposal: true, accountMode: 'e2ee', running: false, evidence: 'matching', input: 'title', unadmitted: true },
     { title: 'refuses a stopped encrypted Session proposal without key evidence', proposal: true, accountMode: 'e2ee', running: false, evidence: 'missing' },
     { title: 'refuses a running encrypted Session proposal without key evidence and permits Reject', proposal: true, accountMode: 'e2ee', running: true, evidence: 'missing' },
     { title: 'executes a proposal with schema defaults once', proposal: true, accountMode: 'e2ee', running: false, evidence: 'matching', input: 'defaults' },
@@ -400,13 +408,42 @@ it.each([
     const sessionId = 'c' + '8'.repeat(24), machineId = 'machine', artifactId = 'requester-ask';
     const encryption = { mode: 'e2ee' as const, ctx: { encryptionKey: secret, encryptionVariant: 'legacy' as const } };
     const codec = createMachineContentCodec(encryption.ctx);
+    const title = 'Reviewed title';
+    let titleSession = inputCase === 'title' ? createSessionRecordFixture({
+        id: sessionId, active: running, encryptionMode: 'e2ee', dataEncryptionKey: null, metadataLayoutVersion: 1, share: null,
+        metadata: codec.encodeStored({ v: 1, summary: { text: 'Original title', updatedAt: 1 } }),
+        agentState: codec.encodeStored({}), agentStateVersion: 1,
+        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+            material: { type: 'legacy', secret }, ownerMetadata: { v: 1 },
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            randomBytes: tweetnacl.randomBytes,
+        }),
+        effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
+            capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) },
+    }) : undefined;
+    const readTitleOwnerCurrentness = titleSession ? createAccountEncryptionCurrentnessRequestFixture(credentials) : undefined;
+    const titleWriteTokens: unknown[] = [];
+    vi.spyOn(axios, 'patch').mockImplementation(async (url, body, config) => {
+        if (!titleSession || new URL(String(url)).pathname !== `/v2/sessions/${sessionId}`) {
+            throw new Error(`Unexpected Home patch ${url}`);
+        }
+        const patch = SessionMetadataOwnerPatchV1Schema.parse(body);
+        expect(config?.headers?.[AUTHORITY_CEILING_HEADER_V1]).toBe('account_automation');
+        expect(patch.sharedMetadata.expectedVersion).toBe(titleSession.metadataVersion);
+        expect(patch.expectedOwnerMetadata).toEqual(titleSession.ownerMetadata);
+        titleWriteTokens.push(config?.headers?.Authorization);
+        titleSession = { ...titleSession, metadata: patch.sharedMetadata.ciphertext,
+            metadataVersion: titleSession.metadataVersion + 1, ownerMetadata: patch.ownerMetadata };
+        return { status: 200, data: { success: true, metadataLayoutVersion: 1,
+            sharedMetadata: { version: titleSession.metadataVersion }, agentState: { version: 2 } } };
+    });
     vi.spyOn(axios, 'get').mockImplementation(async url => {
         const path = new URL(String(url)).pathname;
-        if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: createSessionRecordFixture({
+        if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: titleSession ?? createSessionRecordFixture({
             id: sessionId, active: running, encryptionMode: 'e2ee', metadata: codec.encodeStored({ machineId, path: '/repo' }),
             dataEncryptionKey: null,
         }) } };
-        if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+        if (path === '/v1/account/encryption/currentness') return readTitleOwnerCurrentness?.() ?? { status: 200, data: {
             mode: accountMode, version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
         } };
         if (path === '/v1/account/encryption') return { status: 200, data: { mode: accountMode, updatedAt: 1 } };
@@ -429,12 +466,13 @@ it.each([
     }, undefined, { readLiveSessionRpcEncryption: async ({ sessionId: id }) => running && id === sessionId ? encryption : 'not_local' });
     onTestFinished(() => client.shutdown());
     const manager = Reflect.get(client, 'rpcHandlerManager') as RpcHandlerManager;
-    const actionId = inputCase === 'defaults' ? 'subagents.plan.start' : inputCase === 'self' ? 'session.message.reply' : 'session.message.send';
+    const actionId = inputCase === 'title' ? 'session.title.set'
+        : inputCase === 'defaults' ? 'subagents.plan.start' : inputCase === 'self' ? 'session.message.reply' : 'session.message.send';
     const requestId = 'ask-original', serverId = configuration.activeServerId, serverIdentityId = 'srv_browser_home';
     const message = 'Ask preview';
     const reply = { requestLocalId: 'original-question', reply: { kind: 'answer', message } };
     const actionArgs = inputCase === 'defaults' ? { sessionId, instructions: 'Draft a plan', backendTargetKeys: ['agent:codex'] }
-        : inputCase === 'self' ? { sessionId: 'self', ...reply } : { sessionId, message };
+        : inputCase === 'self' ? { sessionId: 'self', ...reply } : inputCase === 'title' ? { sessionId, title } : { sessionId, message };
     const caller = { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 };
     const target = { kind: 'session' as const, sessionId };
     const causalPermissionAuthority = { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const };
@@ -482,6 +520,12 @@ it.each([
     const writes: string[] = [];
     const serverHttpBaseUrl = resolveServerHttpBaseUrl();
     const resolveCurrentMachineExecutionOriginContext = async () => ({ machineId, serverIdentityId });
+    const titleDeps = titleSession ? createCliActionDeps({
+        token: credentials.token, credentials, sessionId, ...encryption, serverId, serverIdentityId, serverHttpBaseUrl,
+        actionsSettingsProvider: createActionSettingsProvider({
+            accountSettings: accountSettingsParse({ codingPromptBehaviorV1: { sessionTitleUpdates: 'ongoing' } }),
+        }),
+    }) : undefined;
     const prepareApprovalExecutionAuthorization = createDaemonApprovalExecutionAuthorizationPreparer({
         machineId, serverId, serverBaseUrl: resolveServerHttpBaseUrl(), installedAccountId: 'custodian',
         receivingCustody: createInstalledAccountActionCustody(credentials, 'custodian'),
@@ -502,6 +546,7 @@ it.each([
         daemonWorkSignal: new AbortController().signal,
     });
     const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+        ...(titleDeps ? { sessionStateFieldSet: titleDeps.sessionStateFieldSet } : {}),
         prepareApprovalExecutionAuthorization,
         actionAutomations: createActionAutomationPortV1({ accountId: 'custodian', seed: async () => ({ v: 1, rows: [] }),
             settle: async () => undefined }),
@@ -596,12 +641,23 @@ it.each([
         const content = resolveSessionRpcContent(encryption);
         const params = await socketRpcCodec.encodeParams(content, { artifactId, decision, sessionId }, { method, callId });
         const response = await manager.handleRequest({ method, params, callerAuthority: 'present_user',
-            authorization: { kind: 'session.permission.respond', sessionId, authentication: { tokenEpoch: 1 },
-                actor: { kind: 'accountUser', accountId: 'asker', relationship: 'sharedApprover' } },
+            ...('unadmitted' in row ? {} : { authorization: {
+                kind: 'session.permission.respond', sessionId, authentication: { tokenEpoch: 1 },
+                actor: { kind: 'accountUser', accountId: 'asker', relationship: 'sharedApprover' },
+            } }),
         }, undefined, 'authenticated_home_socket');
+        if ('unadmitted' in row) return response;
         return await socketRpcCodec.decodeResult(content, projectSocketRpcTargetAcknowledgementV1(response), callId);
     };
     const result = await decide('75'.repeat(16));
+    if ('unadmitted' in row) {
+        expect(result).toMatchObject({ errorCode: 'RPC_FORBIDDEN', effectAttempted: false });
+        expect(readStored().status).toBe('open');
+        expect(writes).toEqual([]);
+        expect(titleWriteTokens).toEqual([]);
+        expect(receipts).toEqual([]);
+        return;
+    }
     if (proposal && accountMode === 'e2ee' && (evidence !== 'matching' || inputCase === 'altered')) {
         expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'approval_stale', effectAttempted: false,
             details: { reason: inputCase === 'altered' ? 'credential_changed' : 'proposal_key_evidence_unavailable' } });
@@ -620,7 +676,11 @@ it.each([
     expect(readStored()).toMatchObject({ status: 'executed', decision: { kind: 'approve', decidingAccountId: 'asker' } });
     expect(readStored().executionOriginV1.proposalKeyEvidence).toBeUndefined();
     await decide('76'.repeat(16));
-    expect(messages).toEqual(inputCase === 'defaults' || inputCase === 'self' ? [] : [message]);
+    if (titleSession) {
+        expect(titleWriteTokens).toEqual([`Bearer ${credentials.token}`]);
+        expect(codec.decodeStored(titleSession.metadata)).toMatchObject({ summary: { text: title } });
+    }
+    expect(messages).toEqual(inputCase === undefined ? [message] : []);
     expect(plans).toHaveLength(inputCase === 'defaults' ? 1 : 0);
     expect(replies).toEqual(inputCase === 'self' ? [{ sessionId, ...reply }] : []);
     expect(receipts).toEqual(proposal ? [`${APPROVAL_RESULT_LOCAL_ID_PREFIX}${artifactId}`] : []);

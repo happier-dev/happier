@@ -4238,7 +4238,6 @@ export function resolveApprovedProposalAccount(input: Readonly<{ context: Action
   const requester = readRequesterAccountActionContext(authorization);
   if (!requester || !approval || !replay || !namesRoot && !approvedStep && approval.actionId !== input.effectActionId
     || approval.artifactId !== replay.artifactId || approval.requestId !== binding.requestId
-    || approval.decidingAccountId !== binding.accountId
     || binding.workflowActionOrigin
     || (binding.authentication.kind !== 'account' && binding.authentication.kind !== 'terminal')) {
     return refuseExternalActionHeaders('approval_replay_mismatch', binding.requestId);
