@@ -256,11 +256,12 @@ export function classifySelectedConnectedServiceRuntimeFailure(
       || declared.connectedServiceRecovery === 'unavailable'))) return declared;
 
   const details = diagnostic.details;
-  if (!declared && options?.allowScopedSignInRefusal && agentServiceIds.length === 1
-    && readSessionRuntimeFailureCause(diagnostic)?.httpStatus === 401) {
-    // A native Agent can report a structured HTTP refusal without naming its
-    // account. Only a single selected model service can identify that account.
-    const [selection, ambiguous] = Array.from(selections).filter(entry => entry.serviceId === agentServiceIds[0]);
+  const cause = options?.allowScopedSignInRefusal ? readSessionRuntimeFailureCause(diagnostic) : null;
+  if (!declared && cause?.httpStatus === 401
+    && (cause.phase === 'authentication' || agentServiceIds.length === 1)) {
+    // The catalog can offer several sign-in methods. Only this Session's one
+    // selected model service can identify which connected account was refused.
+    const [selection, ambiguous] = Array.from(selections).filter(entry => agentServiceIds.includes(entry.serviceId));
     if (selection?.kind === 'profile' && !ambiguous) {
       return sanitizeConnectedServiceRuntimeFailureClassification({
         kind: 'auth_expired',
@@ -270,6 +271,8 @@ export function classifySelectedConnectedServiceRuntimeFailure(
         groupId: null,
         expectedCredentialRevision: selection.credentialRevision,
         source: 'structured_provider_error',
+        ...(cause.phase === 'authentication' && cause.failureReason === 'authentication_required'
+          ? { providerAccessWithdrawn: true } : {}),
       });
     }
     return null;

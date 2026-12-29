@@ -103,6 +103,7 @@ it.each([
   { turn: 'idle', encryptionMode: 'e2ee', scoped: true, restartedOn: 'full', renewal: 'wake' },
   { turn: 'running', encryptionMode: 'e2ee', scoped: true, restartedOn: 'full', renewal: 'wake' },
   { turn: 'running', encryptionMode: 'e2ee', scoped: true, restartedOn: 'full', renewal: 'auth_failure' },
+  { turn: 'running', encryptionMode: 'e2ee', scoped: true, restartedOn: 'full', renewal: 'auth_failure', guestStop: 'pressed' },
   ...(process.platform !== 'win32' ? [
     { turn: 'idle', encryptionMode: 'plain', scoped: true, restartedOn: 'full', renewal: 'wake', stallsOnStop: true },
   ] as const : []),
@@ -163,6 +164,8 @@ it.each([
           });
         };
         let grantReads = 0;
+        const nextMessageId = renewal === 'auth_failure' ? 'guest-sends-again' : 'before-the-stop';
+        let hasNextMessage = renewal !== 'auth_failure';
         if (renewal) {
           await updateMachineRegistration(current => ({ ...current, accountId: 'owner', machineId: 'machine', confirmedByServer: true }));
           await publishGrant(1);
@@ -184,7 +187,8 @@ it.each([
           const path = new URL(String(url)).pathname;
           if (renewal && path === `/v2/sessions/${sessionId}/pending`) return { status: 200, data: { pending: [
             { localId: 'earlier-answer', status: 'discarded', createdAt: 4, requestedAction: { v: 1, kind: 'send_now' } },
-            { localId: 'before-the-stop', status: 'queued', createdAt: 5, requestedAction: { v: 1, kind: 'enqueue' } },
+            ...(hasNextMessage ? [{ localId: nextMessageId, status: 'queued', createdAt: 5,
+              requestedAction: { v: 1, kind: renewal === 'auth_failure' ? 'send_now' : 'enqueue' } }] : []),
           ] } };
           // Beside the start the Home signed for the guest, it shows this Machine their Session.
           if ((ownerPresses || guestStop || renewal) && restartedOn && request?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] && path === `/v2/sessions/${sessionId}`) return { status: 200, data: {
@@ -195,6 +199,9 @@ it.each([
             accessKey: { machineEnvelope: machineEnvelope ? Buffer.from(machineEnvelope).toString('base64') : null },
             restrictedRuntimeAdmission: { v: 1 } } };
           // Home never gives a guest's Session to the owner of the computer.
+          if (renewal && path === `/v2/sessions/${sessionId}`) {
+            return { status: 404, data: { error: 'Session not found' } };
+          }
           if (path.includes('/v2/sessions/') && (ownerPresses || guestStop || renewal))
             throw Object.assign(new Error('Not found'), { isAxiosError: true, response: { status: 404, data: { error: 'Session not found' } } });
           if (path.includes('/v2/sessions/') && raw)
@@ -446,45 +453,65 @@ it.each([
               started.push(options.scopedSessionReopen!.waitingMessageId); return { type: 'success', sessionId }; } });
           if (renewal) {
             const tokens: (string | undefined)[] = [];
+            const checkedWaitingInput = Promise.withResolvers<void>();
             recoverWaitingSessionStart = (session, startedFor) => reopenEndedScopedSession({ ...sessionHome,
               spawnSession: async options => {
                 expect(options.resume).toBe('same-vendor-conversation');
                 const reopen = options.scopedSessionReopen!;
+                expect(reopen.sessionId).toBe(sessionId);
+                expect(reopen.requester.attribution.accountId).toBe('guest');
                 const read = await readScopedSessionGrants(sessionHome, session, reopen.requester, { connectedSelection: selection });
                 if (!read || !('grants' in read)) throw new Error('The renewed Session grant did not open');
                 tokens.push(read.grants.connectedServices.get(selection[0]!.serviceId)?.content.payload.values.token);
                 started.push(reopen.waitingMessageId);
                 return { type: 'success', sessionId };
               },
-            }, session, startedFor);
+            }, session, startedFor).then(checkedWaitingInput.resolve, checkedWaitingInput.reject);
             expect(tracked.lentConnectedAccounts!.get(selection[0]!.serviceId)?.content.payload.values.token).toBe('vendor-1');
-            await publishGrant(2);
-            if (renewal === 'wake') {
-              await runtime.onScopedSessionGrantPublished(sessionId);
-            } else {
+            if (renewal === 'auth_failure') {
               const response = await fetch(`http://127.0.0.1:${runtime.controlPort}/connected-service-runtime-auth/failure`, {
                 method: 'POST',
                 headers: { 'content-type': 'application/json', 'x-happier-daemon-token': runtime.controlToken },
                 body: JSON.stringify({ sessionId, classification: {
                   kind: 'auth_expired', groupId: null, profileId: 'work', serviceId: selection[0]!.serviceId,
+                  expectedCredentialRevision: 'csr_' + '1'.repeat(22), providerAccessWithdrawn: true,
                   resetsAtMs: null, planType: null, rateLimits: null, source: 'structured_provider_error',
                 } }),
               });
-              expect(await response.json()).toMatchObject({ ok: true, result: { status: 'not_classified' } });
+              expect(await response.json()).toMatchObject({ ok: true, result: {
+                status: 'scoped_access_ended', transcriptEvent: {
+                  type: 'connected-service-runtime-auth-recovery', status: 'cancelled', terminal: true,
+                  serviceId: selection[0]!.serviceId, profileId: 'work', reason: 'provider_access_withdrawn',
+                },
+              } });
+              expect(child.exitCode === null && child.signalCode === null).toBe(true);
+              expect(started).toEqual([]);
+              if (guestStop) {
+                expect(await runtime.stopSession(sessionId, { stopIntent: 'explicit_stop' })).toMatchObject({ status: 'stopped' });
+                await exited;
+                await publishGrant(2);
+                await runtime.onScopedSessionGrantPublished(sessionId);
+                await connect();
+                expect((await readKeptScopedSession(sessionId))?.personStoppedAt).toEqual(expect.any(Number));
+                expect(started).toEqual([]);
+                return;
+              }
             }
+            // Home receives the guest's replacement on Send, then queues the distinct new input.
+            await publishGrant(2);
+            await runtime.onScopedSessionGrantPublished(sessionId);
+            hasNextMessage = true;
             expect(grantReads).toBeGreaterThanOrEqual(2);
             if (turn === 'running') {
               expect(child.exitCode === null && child.signalCode === null).toBe(true);
               expect(started).toEqual([]);
               await push(waitingInput);
             }
-            if (stallsOnStop) await vi.waitFor(() => expect(gracefulStopSeen).toBe(true));
-            await vi.waitFor(() => expect(child.exitCode !== null || child.signalCode !== null).toBe(true));
             const [, exitSignal] = await exited;
-            if (stallsOnStop) expect(exitSignal).toBe('SIGKILL');
+            if (stallsOnStop) expect({ gracefulStopSeen, exitSignal }).toEqual({ gracefulStopSeen: true, exitSignal: 'SIGKILL' });
+            await checkedWaitingInput.promise;
             expect((await readKeptScopedSession(sessionId))?.personStoppedAt).toBeUndefined();
-            await vi.waitFor(() => expect({ started, tokens }).toEqual({ started: ['before-the-stop'], tokens: ['vendor-2'] }));
-            expect(grantReads).toBe(3);
+            expect({ started, tokens }).toEqual({ started: [nextMessageId], tokens: ['vendor-2'] });
             return;
           }
           if (guestStop) {

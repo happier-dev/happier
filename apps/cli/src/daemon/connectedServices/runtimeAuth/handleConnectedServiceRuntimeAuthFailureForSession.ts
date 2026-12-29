@@ -257,18 +257,20 @@ function settleScopedRuntimeAuthFailure(
   classification: ConnectedServiceRuntimeFailureClassification | null,
   nowMs: () => number,
 ): ScopedRuntimeAuthFailure {
-  if (!classification || classification.groupId !== null
+  if (tracked.stopRequestedAtMs !== undefined || !classification || classification.groupId !== null
     || (classification.kind !== 'auth_expired' && classification.kind !== 'refresh_failed')) {
     return { status: 'not_classified' };
   }
   const { serviceId, profileId, expectedCredentialRevision } = classification;
+  const lent = tracked.lentConnectedAccounts?.get(serviceId);
   const access = tracked.sessionGrantConnectedAccountAccess?.get(serviceId);
-  if (!access || profileId !== access.profileId
-    || (expectedCredentialRevision != null && expectedCredentialRevision !== access.credentialRevision)) {
-    return { status: 'not_classified' };
-  }
-  const reason = classification.providerAccessWithdrawn === true ? 'provider_access_withdrawn'
-    : access.expiresAtMs <= nowMs() ? 'access_only_expired' : null;
+  const matchesLent = lent && profileId === lent.account.accountId
+    && expectedCredentialRevision === lent.content.credentialRevision;
+  const matchesAccess = access && profileId === access.profileId
+    && (expectedCredentialRevision == null || expectedCredentialRevision === access.credentialRevision);
+  const reason = classification.providerAccessWithdrawn === true && (lent ? matchesLent : matchesAccess)
+    ? 'provider_access_withdrawn'
+    : matchesAccess && (!lent || matchesLent) && access.expiresAtMs <= nowMs() ? 'access_only_expired' : null;
   if (!reason) return { status: 'not_classified' };
 
   const diagnostic = buildConnectedServiceUxDiagnostic({

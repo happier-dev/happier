@@ -4480,27 +4480,38 @@ describe('Codex app-server temporary recoverable turn failures', () => {
       expectedCredentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
     } },
     { what: 'could not be renewed for now', reason: 'connected_service_credential_refresh_unavailable', classification: null },
-  ])('names the account whose sign-in $what when Codex reports only a failed request', async ({ reason, classification }) => {
+    { what: 'was refused by the provider', reason: 'connected_service_session_refresh_forbidden', classification: {
+      kind: 'auth_expired', profileId: 'target', groupId: null, providerAccessWithdrawn: true,
+      connectedServiceRecovery: 'unavailable', expectedCredentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+    } },
+    { what: 'cannot be refreshed for an unknown reason', reason: 'connected_service_session_refresh_forbidden', classification: null },
+  ])('names the account whose sign-in $what when Codex reports only a failed request', async ({ what, reason, classification }) => {
     const codexHome = await mkdtemp(join(tmpdir(), 'happier-codex-refused-renewal-'));
     try {
       await writeFile(join(codexHome, 'auth.json'), JSON.stringify({
         auth_mode: 'chatgptAuthTokens', tokens: { access_token: buildJwt({ exp: 4_102_444_800 }), account_id: 'acct_target' },
       }), 'utf8');
+      const forbidden = reason === 'connected_service_session_refresh_forbidden';
       const runtime = createRuntime({
         initialModelId: 'gpt-5.4',
         processEnv: { CODEX_HOME: codexHome, HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{
-          kind: 'group', serviceId: 'happier.agent.codex/openai-codex', groupId: 'team', activeProfileId: 'target',
-          fallbackProfileId: 'backup', generation: 12, credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+          serviceId: 'happier.agent.codex/openai-codex', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+          ...(forbidden ? { kind: 'profile', profileId: 'target' }
+            : { kind: 'group', groupId: 'team', activeProfileId: 'target', fallbackProfileId: 'backup', generation: 12 }),
         }]) },
-        ctx: { auth: { services: { refreshRuntimeAuth: async () => ({ status: 'failed', reason }) } } },
+        ctx: { auth: { services: { refreshRuntimeAuth: async () => ({
+          status: forbidden ? 'unavailable' : 'failed', reason,
+        }) } } },
       });
       await runtime.send({ v: 1, text: 'refused turn' }, { turnId: 'refused-turn' });
-      await expect(clientState.invokeRequestHandler('account/chatgptAuthTokens/refresh', {})).rejects.toThrow();
+      await expect(clientState.invokeRequestHandler('account/chatgptAuthTokens/refresh',
+        what === 'was refused by the provider' ? { reason: 'unauthorized' } : {})).rejects.toThrow();
       emitNotification('error', { threadId: 'thread-1', turnId: 'turn-1', willRetry: true, error: {
         message: 'Reconnecting... 1/5', codexErrorInfo: 'other',
       } });
       emitNotification('turn/completed', { threadId: 'thread-1', turn: { id: 'turn-1', status: 'failed', error: {
-        message: 'auth refresh request failed: code=-32603', codexErrorInfo: 'other',
+        message: forbidden ? 'auth refresh request failed: code=-32000' : 'auth refresh request failed: code=-32603',
+        codexErrorInfo: 'other',
       } } });
       await expect(waitForCodexAppServerRuntimeTurnCompletion(runtime)).rejects.toMatchObject({
         runtimeAuthClassification: classification === null ? null : expect.objectContaining(classification),

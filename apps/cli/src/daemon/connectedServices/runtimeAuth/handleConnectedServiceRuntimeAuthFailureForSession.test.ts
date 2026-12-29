@@ -18,6 +18,7 @@ import { buildConnectedServiceAuthGroupCommittedGenerationFact } from '../sessio
 import { settleSupersedingRuntimeAuthGenerationForSource } from './supersedingGeneration';
 import { RuntimeAuthRecoveryScheduler } from './RuntimeAuthRecoveryScheduler';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { classifySelectedConnectedServiceRuntimeFailure } from './sanitizeConnectedServiceRuntimeFailureClassification';
 import { createConnectedServiceSessionAuthSwitchCore } from './connectedServiceSessionAuthSwitchCore';
 import { commitConnectedServiceAccountSwitchSessionEvent } from './commitConnectedServiceAccountSwitchSessionEvent';
 
@@ -115,6 +116,42 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
             expect(result).toMatchObject({ status: 'not_classified' });
         }
         expect(refreshOwnedCredential).not.toHaveBeenCalled();
+    });
+
+    it.each(['current', 'stale', 'stopped'] as const)('settles an authenticated key refusal against the %s scoped grant', async current => {
+        const sessionId = 'running-scoped-claude-session';
+        const serviceId = 'happier.agent.claude/anthropic';
+        const credentialRevision = 'csr_abcdefghijklmnopqrstuv';
+        const tracked = {
+            trackingKey: legacyPidSessionTrackingKey(114), pid: 114, startedBy: 'daemon', happySessionId: sessionId,
+            scopedSessionRequester: {
+                attribution: { accountId: 'requester', serverId: 'home', machineId: 'machine', installationId: 'installation' },
+                homeServerIdentityId: 'home',
+            },
+            ...(current === 'stopped' ? { stopRequestedAtMs: 1 } : {}),
+            lentConnectedAccounts: new Map([[serviceId, {
+                account: { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'guest' },
+                content: { kind: 'connectedService' as const, authenticationModeId: 'apiKey',
+                    credentialRevision, payload: { v: 1 as const, values: { api_key: 'stand-in' } } },
+            }]]),
+        };
+        const classification = classifySelectedConnectedServiceRuntimeFailure({
+            details: { failureCause: { phase: 'authentication', failureReason: 'authentication_required', httpStatus: 401 } },
+        }, [{
+            serviceId, kind: 'profile', profileId: 'guest',
+            credentialRevision: current === 'stale' ? 'csr_ABCDEFGHIJKLMNOPQRSTUV' : credentialRevision,
+        }], [serviceId, 'happier.agent.claude/claude-subscription'], { allowScopedSignInRefusal: true });
+        const result = await authorizeConnectedServiceRuntimeAuthFailureSource({
+            getChildren: () => [tracked], sessionId, classification,
+            withOrdinarySourceResolvers: async () => { throw new Error('The installed Account was selected'); },
+        });
+        expect(result).toMatchObject(current === 'current' ? {
+            status: 'scoped_access_ended',
+            transcriptEvent: {
+                type: 'connected-service-runtime-auth-recovery', serviceId, profileId: 'guest',
+                terminal: true, reason: 'provider_access_withdrawn',
+            },
+        } : { status: 'not_classified' });
     });
 
     it('rotates through the same provider before dispatching its settled exhaustion to the next provider', async () => {

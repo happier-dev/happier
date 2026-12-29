@@ -87,11 +87,11 @@ import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecu
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 
-const testPackagedPlugins = vi.hoisted(() => ({ declaration: undefined as unknown }));
+const testPackagedPlugins = vi.hoisted(() => ({ declarations: undefined as readonly unknown[] | undefined }));
 vi.mock('@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts', async importOriginal => {
   const built = await importOriginal<typeof import('@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts')>();
   return { ...built, get BUNDLED_PLUGIN_UI_APP_DECLARATIONS() {
-    return testPackagedPlugins.declaration ? [testPackagedPlugins.declaration] : built.BUNDLED_PLUGIN_UI_APP_DECLARATIONS;
+    return testPackagedPlugins.declarations ?? built.BUNDLED_PLUGIN_UI_APP_DECLARATIONS;
   } };
 });
 
@@ -1139,10 +1139,15 @@ describe('default Action executor mode and catalog contracts', () => {
     } });
   });
 
-  it.each(['message', 'message into a running Session', 'running with expired sign-in (plain)', 'running with expired sign-in (encrypted)', 'running with a later answer', 'running with a withdrawn sign-in', 'resume after withdrawal', 'message without a start', 'resume', 'resume after program exit', 'agent resume', 'Home that can\'t say', 'message while offline', 'queue only while offline', 'previous start without a computer key'] as const)('looks up lent sign-ins before requesting a Session start on another person\'s Machine (%s)', async kind => {
+  it.each(['message', 'message into a running Session', 'running with expired sign-in (plain)', 'running with expired sign-in (encrypted)', 'running with a Codex refusal diagnostic', 'running with a Claude refusal diagnostic', 'running with a later answer', 'running with a withdrawn sign-in', 'resume after withdrawal', 'message without a start', 'resume', 'resume after program exit', 'agent resume', 'Home that can\'t say', 'message while offline', 'queue only while offline', 'previous start without a computer key'] as const)('looks up lent sign-ins before requesting a Session start on another person\'s Machine (%s)', async kind => {
     const sessionId = 'encrypted-session-elsewhere-' + kind.replaceAll(/[^a-z]+/g, '-');
     const offline = kind === 'message while offline' || kind === 'queue only while offline';
-    const recoveryWithNewCredential = kind.startsWith('running with expired sign-in (');
+    const diagnostic = kind === 'running with a Codex refusal diagnostic' || kind === 'running with a Claude refusal diagnostic';
+    const claudeKey = kind === 'running with a Claude refusal diagnostic';
+    const serviceId = claudeKey ? 'happier.agent.claude/anthropic' : 'happier.agent.codex/openai-codex';
+    const service = claudeKey ? { pluginId: 'happier.agent.claude', localId: 'anthropic' }
+      : { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+    const recoveryWithNewCredential = diagnostic || kind.startsWith('running with expired sign-in (');
     const plain = kind === 'running with expired sign-in (plain)';
     const self = recoveryWithNewCredential && !plain
       ? { recoverySecret: new Uint8Array(32).fill(37), dataKey: new Uint8Array(32).fill(9) } : undefined;
@@ -1153,7 +1158,7 @@ describe('default Action executor mode and catalog contracts', () => {
     const keys = nacl.box.keyPair.fromSecretKey(self
       ? deriveAccountMachineKeyFromRecoverySecret(self.recoverySecret) : new Uint8Array(32).fill(37));
     const metadata = { path: '/repo', host: 'bob.local', machineId: 'machine-a', flavor: 'claude' } as const;
-    const connectedServices = { v: 2 as const, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
+    const connectedServices = { v: 2 as const, bindingsByServiceId: { [serviceId]: {
       source: 'connected' as const, selection: 'profile' as const, profileId: 'own-account' } } };
     const active = runningSend || kind === 'resume after program exit' || kind === 'resume after withdrawal';
     const start = {
@@ -1213,17 +1218,33 @@ describe('default Action executor mode and catalog contracts', () => {
       storage.getState().applyMessages(sessionId, [{
         id: 'expired', seq: 1, localId: null, createdAt: 1, isSidechain: false, role: 'event',
         content: { type: 'connected-service-runtime-auth-recovery', status: 'cancelled', terminal: true,
-          reason: kind === 'running with a withdrawn sign-in' || kind === 'resume after withdrawal'
+          reason: diagnostic || kind === 'running with a withdrawn sign-in' || kind === 'resume after withdrawal'
             ? 'provider_access_withdrawn' : 'access_only_expired',
-          serviceId: 'happier.agent.codex/openai-codex', profileId: 'own-account' },
+          serviceId, profileId: 'own-account' },
       }]);
+      if (diagnostic) {
+        const { normalizeRawMessage } = await import('@happier-dev/session-core/raw');
+        const text = claudeKey ? 'Claude refused the API key for your connected Anthropic account.'
+          : 'Codex turn failed: auth refresh request failed: code=-32000';
+        const message = normalizeRawMessage('refused', 'refused', 2, {
+          role: 'agent', content: { type: 'acp', agentId: claudeKey ? 'claude' : 'codex', data: { type: 'message', message: text } },
+          meta: { source: 'runtime', runtimeIssueCode: 'agent_session_error', runtimeIssueV1: {
+            v: 1, scope: 'primary_session', status: 'failed', code: 'agent_session_error', source: 'agent_session_error', occurredAt: 2,
+          } },
+        }, { seq: 2 });
+        if (!message) throw new Error('Expected the normalized runtime diagnostic');
+        storage.getState().applyMessages(sessionId, [message]);
+        const transcript = storage.getState().sessionMessages[sessionId];
+        expect(transcript.messageIdsOldestFirst.slice(-2).map(id => transcript.messagesById[id])).toMatchObject([
+          { kind: 'agent-event', event: { type: 'connected-service-runtime-auth-recovery' } }, { kind: 'agent-text', text },
+        ]);
+      }
       if (kind === 'running with a later answer') storage.getState().applyMessages(sessionId, [{
         id: 'answer', seq: 2, localId: null, createdAt: 2, isSidechain: false, role: 'agent',
         content: [{ type: 'text', text: 'Answered after reconnecting' }],
       }]);
     }
     const calls: string[] = [];
-    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
     const ref = { service, accountId: 'own-account' };
     const machineId = 'machine-a';
     const installationId = 'installation-a';
@@ -1232,9 +1253,13 @@ describe('default Action executor mode and catalog contracts', () => {
     const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
     const connectedAccountPath = '/v4/connect/qualified/credential';
     const expiresAtMs = String(Date.now() + 3_600_000);
+    const authenticationModeId = claudeKey ? 'api-key' : 'oauth';
+    const lentValues = claudeKey ? { token: 'replacement-key' } : { accessToken: 'replacement-access', expiresAtMs };
     let accountHomeId: string | null = null;
     if (recoveryWithNewCredential) {
-      const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/codex/src/manifest');
+      const [{ PLUGIN_MANIFEST: codexManifest }, { PLUGIN_MANIFEST: claudeManifest }] = await Promise.all([
+        import('../../../../../../packages/plugins/codex/src/manifest'), import('../../../../../../packages/plugins/claude/src/manifest'),
+      ]);
       const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
       const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui');
       const { projectBundledPluginUiFirstPaintDeclaration } = await import('../../../../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs');
@@ -1242,23 +1267,30 @@ describe('default Action executor mode and catalog contracts', () => {
         await import('@/sync/domains/plugins/availability/projection');
       const { captureLazyActionAccountContext } = await import('./actionAccountContext');
       const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
-      const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
-      const declaration = { pluginId: manifest.id, pluginVersion: manifest.version, displayName: 'Codex',
-        packageName: '@happier-dev/plugins-codex', normalizedManifest: manifest, entriesById: projectPluginPortableUiDeclarationsV1(manifest),
-        artifactGraphs: [], collectionContracts: [], declaredExecution: { daemonActions: false, contributionPoints: false } };
-      testPackagedPlugins.declaration = { ...await projectBundledPluginUiFirstPaintDeclaration(declaration), loadDeclaration: async () => declaration };
-      onTestFinished(() => { testPackagedPlugins.declaration = undefined; });
+      testPackagedPlugins.declarations = await Promise.all([
+        { raw: codexManifest, displayName: 'Codex', packageName: '@happier-dev/plugins-codex' },
+        { raw: claudeManifest, displayName: 'Claude', packageName: '@happier-dev/plugins-claude' },
+      ].map(async ({ raw, displayName, packageName }) => {
+        const manifest = PluginPortableReleaseManifestV1Schema.parse(raw);
+        const declaration = { pluginId: manifest.id, pluginVersion: manifest.version, displayName, packageName,
+          normalizedManifest: manifest, entriesById: projectPluginPortableUiDeclarationsV1(manifest),
+          artifactGraphs: [], collectionContracts: [], declaredExecution: { daemonActions: false, contributionPoints: false } };
+        return { ...await projectBundledPluginUiFirstPaintDeclaration(declaration), loadDeclaration: async () => declaration };
+      }));
+      onTestFinished(() => { testPackagedPlugins.declarations = undefined; });
       await ensureBundledPluginUiDeclarationsLoaded();
       const account = await captureLazyActionAccountContext(serverId);
       try {
         accountHomeId = account.serverIdentityId;
         replacePluginAccountAvailabilityProjection({ scope: account.accountLifetime.scope,
           snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+        // The guest replaces the refused sign-in after the diagnostic arrives and before Send.
         const content = await createUiConnectedAccountContent(account).seal('credential', plain ? 'plain' : 'e2ee', {
-          v: 1, values: { accessToken: 'replacement-access', refreshToken: 'local-refresh', expiresAtMs },
+          v: 1, values: claudeKey ? { token: 'replacement-key' }
+            : { accessToken: 'replacement-access', refreshToken: 'local-refresh', expiresAtMs },
         });
-        homes.answer(serverId, `GET ${connectedAccountPath}`, { body: { ref, authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
-          credentialRevision, configurationRevision: null, metadata: { kind: 'oauth', scopes: [] }, content } });
+        homes.answer(serverId, `GET ${connectedAccountPath}`, { body: { ref, authenticationModeId, revisionSemantics: 'revisioned',
+          credentialRevision, configurationRevision: null, metadata: claudeKey ? { kind: 'token' } : { kind: 'oauth', scopes: [] }, content } });
       } finally {
         account.dispose();
       }
@@ -1323,8 +1355,8 @@ describe('default Action executor mode and catalog contracts', () => {
       const opened = await openMachineSessionSecretGrantV1({ sessionCipher: self ? createSessionDataKeyCipher(self.dataKey) : null,
         issuer: { homeId: accountHomeId, accountId: 'alice' }, grant: acceptedGrant, machineId, installationId, sessionId,
         installationXWingSeed: new Uint8Array(32).fill(74) });
-      expect(opened).toEqual({ kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision,
-        payload: { v: 1, values: { accessToken: 'replacement-access', expiresAtMs } } });
+      expect(opened).toEqual({ kind: 'connectedService', authenticationModeId, credentialRevision,
+        payload: { v: 1, values: lentValues } });
     }
   });
   it.each([

@@ -73,16 +73,24 @@ const personalCredentialRefusal = {
 } as const;
 
 /** A rejected Provider credential or personal credential cannot recover through Claude's backoff. */
-export function readClaudeAgentSdkRetryAuthFailure(message: SDKMessage, credential: 'bound_provider' | keyof typeof personalCredentialRefusal | null) {
+export function readClaudeAgentSdkRetryAuthFailure(
+    message: SDKMessage, credential: 'bound_provider' | 'connected_anthropic' | keyof typeof personalCredentialRefusal | null,
+) {
     if (!credential || message.type !== 'system' || message.subtype !== 'api_retry'
         || !isClaudePrimaryNativeActivity(message)) return undefined;
     const failure = readClaudeSignInFailure(message, true);
     if (failure?.failureCause.httpStatus !== 401) return undefined;
     if (credential === 'bound_provider') return failure;
-    const messageText = personalCredentialRefusal[credential];
+    const messageText = credential === 'connected_anthropic'
+        ? 'Claude refused the API key for your connected Anthropic account.'
+        : personalCredentialRefusal[credential];
     return {
         ...failure, source: 'agent_session_error' as const, sanitizedPreview: messageText,
-        failureCause: { ...failure.failureCause, phase: 'turn' as const, providerErrorMessage: messageText },
+        failureCause: {
+            ...failure.failureCause,
+            ...(credential === 'connected_anthropic' ? {} : { phase: 'turn' as const }),
+            providerErrorMessage: messageText,
+        },
     };
 }
 

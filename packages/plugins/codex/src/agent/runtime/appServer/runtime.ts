@@ -1711,8 +1711,22 @@ export function createCodexAppServerRuntime(
     const refreshed = readCodexChatGptAuthTokensRefreshResult(refreshServiceResult);
     if (pendingTurn && refreshed) pendingTurn.refusedRenewal = undefined;
     if (!refreshed) {
-      const refusal = refreshServiceResult.status === 'failed'
-        ? createErrorFromAppServerNotification({ error: { code: refreshServiceResult.reason } }, refusedAccount) : null;
+      // Codex requests refresh after the provider refuses its token. A host that
+      // cannot renew this profile must preserve that native evidence on turn/completed.
+      const nativeRefusedProfile = refreshServiceResult.status === 'unavailable'
+        && refreshServiceResult.reason === 'connected_service_session_refresh_forbidden'
+        && readRecord(requestParams)?.reason === 'unauthorized' && refusedAccount?.groupId === null;
+      const refusal = nativeRefusedProfile
+        ? createErrorFromAppServerNotification({
+          error: { codexErrorInfo: 'unauthorized' },
+          runtimeAuthClassification: {
+            kind: 'auth_expired', limitCategory: 'auth_invalid', source: 'structured_provider_error',
+            serviceId: refusedAccount.serviceId, profileId: refusedAccount.profileId, groupId: null,
+            expectedCredentialRevision, providerAccessWithdrawn: true, connectedServiceRecovery: 'unavailable',
+          },
+        }, refusedAccount)
+        : refreshServiceResult.status === 'failed'
+          ? createErrorFromAppServerNotification({ error: { code: refreshServiceResult.reason } }, refusedAccount) : null;
       if (pendingTurn && refusal && readCodexAppServerRuntimeIssueSource(refusal) === 'auth_error') pendingTurn.refusedRenewal = refusal;
       params.host.logger.warn('Codex sign-in could not be renewed', refreshServiceResult.status === 'refreshed'
         ? { status: 'invalid_result' } : { status: refreshServiceResult.status, reason: 'reason' in refreshServiceResult ? refreshServiceResult.reason : null });

@@ -1,6 +1,6 @@
 import { isClaudeProgressUpdate } from '../../../transcripts/thinkingDisplay.js';
 import { createClaudeRuntimeAuthIdentity } from '../../../auth/services/runtime/requestIdentity.js';
-import { resolveClaudeRuntimeAuthEnvDiagnostic } from '../../../auth/services/runtime/env.js';
+import { readClaudeLaunchAuth, resolveClaudeRuntimeAuthEnvDiagnostic } from '../../../auth/services/runtime/env.js';
 
 import {
     AgentRuntimeJsonValueSchema,
@@ -2323,6 +2323,8 @@ export function createClaudeAgentSdkTurnOperations(
         : null;
 
     const launchAuth = resolveClaudeRuntimeAuthEnvDiagnostic(params.launchEnv);
+    const connectedAuth = readClaudeLaunchAuth(params.launchEnv);
+    const usesConnectedAnthropicKey = connectedAuth.serviceId === 'happier.agent.claude/anthropic' && connectedAuth.materialized;
     const canUsePersonalApiKey = !claudeSubscriptionRuntimeAuthSelection
         && !launchAuth.hasClaudeCodeOauthToken && !launchAuth.hasAnthropicOauthToken && !launchAuth.hasClaudeCodeSetupToken;
 
@@ -2594,7 +2596,8 @@ export function createClaudeAgentSdkTurnOperations(
                     const hasPersonalAuthToken = canUsePersonalApiKey && (credentialSource === 'ANTHROPIC_AUTH_TOKEN'
                         || (launchAuth.hasAnthropicAuthToken && (credentialSource === 'none' || credentialSource === null)));
                     const retryCredential = currentProviderModel ? 'bound_provider'
-                        : hasPersonalApiKey ? (launchAuth.hasAnthropicApiKey ? 'personal_environment' : 'personal_settings')
+                        : hasPersonalApiKey ? (usesConnectedAnthropicKey ? 'connected_anthropic'
+                            : launchAuth.hasAnthropicApiKey ? 'personal_environment' : 'personal_settings')
                         : hasPersonalAuthToken ? (launchAuth.hasAnthropicAuthToken ? 'personal_environment_token' : 'personal_settings_token')
                         : canUsePersonalApiKey && credentialSource === 'apiKeyHelper' ? 'personal_settings_helper' : null;
                     providerRetryAuthFailure = readClaudeAgentSdkRetryAuthFailure(message, retryCredential);

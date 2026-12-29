@@ -16,6 +16,7 @@ import { readRestrictedSpawnConnectedServiceSelectionV1, verifyRestrictedSpawnSe
 import { sessionKeyAgreesWithOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 
 import { readOwnSignInId } from '@/auth/storage/resolveAuthCredentialsScopeKey';
+import { isRuntimeIssueMessageMeta } from '@/components/sessions/transcript/events/runtimeIssueMessage';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { createSavedSecretComputerInContext, readSelectedSavedSecretContentsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { readStartProjectOnDevice } from '@/sync/api/projects/projectRequestDevice';
@@ -178,7 +179,8 @@ export async function renewLentConnectedAccountsInContext(account: LazyActionAcc
 
 /**
  * The computer's latest report is enough to try again when the person next uses the App.
- * A later answer supersedes it. A healthy send never asks Home about grants.
+ * A later answer supersedes it. Diagnostics can follow the report for the same failed turn.
+ * A healthy send never asks Home about grants.
  */
 export function renewReportedLentConnectedAccountInContext(
     account: LazyActionAccountContext,
@@ -198,7 +200,8 @@ export function renewReportedLentConnectedAccountInContext(
     if (!transcript) return;
     for (let i = transcript.messageIdsOldestFirst.length - 1; i >= 0; i--) {
         const message = transcript.messagesById[transcript.messageIdsOldestFirst[i]];
-        if (message?.kind === 'agent-text' && !message.isThinking && !message.peer && message.text.trim()) return;
+        if (message?.kind === 'agent-text' && !message.isThinking && !message.peer && message.text.trim()
+            && !isRuntimeIssueMessageMeta(message.meta)) return;
         if (message?.kind !== 'agent-event' || message.event.type !== 'connected-service-runtime-auth-recovery') continue;
         const { status, terminal, reason, serviceId, profileId } = message.event;
         if (status !== 'cancelled' || !terminal || (reason !== 'access_only_expired' && reason !== 'provider_access_withdrawn')) return;

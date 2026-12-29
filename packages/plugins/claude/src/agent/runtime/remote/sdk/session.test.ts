@@ -7182,14 +7182,22 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     } finally { subscription.dispose(); await session.dispose(); }
   });
 
-  it.each(['environment', 'Claude settings', 'apiKeyHelper', 'settings bearer', 'subscription'] as const)('handles the first Claude HTTP 401 retry with %s credentials', async credential => {
+  it.each(['connected Anthropic account', 'environment', 'Claude settings', 'apiKeyHelper', 'settings bearer', 'subscription'] as const)('handles the first Claude HTTP 401 retry with %s credentials', async credential => {
     const initializeAccount = credential === 'settings bearer' ? { tokenSource: 'ANTHROPIC_AUTH_TOKEN' }
       : credential === 'apiKeyHelper' ? { tokenSource: 'apiKeyHelper', apiKeySource: 'apiKeyHelper' } : undefined;
     const exec = createSdkExecFixture({ providerExitOwnership: 'direct', initializeAccount });
     const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
     const launchEnv: Record<string, string> = credential === 'subscription'
       ? { CLAUDE_CODE_OAUTH_TOKEN: 'test-token' }
-      : credential === 'environment' ? { ANTHROPIC_API_KEY: 'test-key' } : {};
+      : credential === 'environment' ? { ANTHROPIC_API_KEY: 'test-key' }
+        : credential === 'connected Anthropic account' ? {
+          ANTHROPIC_API_KEY: 'test-key',
+          HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON: JSON.stringify(['ANTHROPIC_API_KEY']),
+          HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([{
+            kind: 'profile', serviceId: 'happier.agent.claude/anthropic', profileId: 'guest',
+            credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+          }]),
+        } : {};
     const operations = createClaudeAgentSdkProviderOperations({ ctx, directory: '/tmp/claude-project', launchEnv,
       happierSessionId: 'sdk-auth-retry', permissionMode: 'default' });
     const context = { session: { services: {
@@ -7216,12 +7224,14 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
           return failed?.diagnostic;
         });
         expect(classifyPrimarySessionRuntimeIssue({ error: diagnostic, cause: 'session_error', provider: 'claude', occurredAt: 1 }))
-          .toMatchObject({ sanitizedPreview: expect.stringMatching(credential === 'environment'
-              ? /refused your API key.*in your environment/
+          .toMatchObject({ sanitizedPreview: expect.stringMatching(credential === 'connected Anthropic account'
+              ? /refused the API key for your connected Anthropic account/
+              : credential === 'environment' ? /refused your API key.*in your environment/
               : credential === 'apiKeyHelper' ? /refused.*apiKeyHelper.*in Claude settings/
                 : credential === 'settings bearer' ? /refused.*ANTHROPIC_AUTH_TOKEN.*in Claude settings/
                 : /refused your API key.*in Claude settings/),
-            failureCause: { phase: 'turn', failureReason: 'authentication_required', httpStatus: 401 } });
+            failureCause: { phase: credential === 'connected Anthropic account' ? 'authentication' : 'turn',
+              failureReason: 'authentication_required', httpStatus: 401 } });
         expect(events.filter(event => event.kind === 'turn-progress' && event.retry)).toEqual([]);
       } else {
         await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
