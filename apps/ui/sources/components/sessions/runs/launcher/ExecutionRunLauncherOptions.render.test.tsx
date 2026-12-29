@@ -26,6 +26,7 @@ const { ExecutionRunLauncherOptions } = await import('./ExecutionRunLauncherOpti
 async function renderOptions(selectedPermissionMode = 'read_only') {
     const onPatch = vi.fn();
     const screen = await renderScreen(React.createElement(ExecutionRunLauncherOptions, {
+        actionId: 'subagents.delegate.start',
         profileChoices: [],
         selectedProfileId: '',
         selectedPermissionMode,

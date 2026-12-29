@@ -7,7 +7,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ExpandableItem, type ExpandableItemProps } from '@/components/ui/lists/ExpandableItem';
 
-import type { ActionId } from '@happier-dev/protocol/actions/actionSpecs';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { useInputFieldOptions } from '@/components/sessions/actions/useInputFieldOptions';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { ActionInputFields } from '@/components/sessions/actions/ActionInputFields';
