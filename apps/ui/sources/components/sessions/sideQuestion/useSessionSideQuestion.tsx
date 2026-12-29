@@ -15,7 +15,7 @@ import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
 import { useExecutionRunHeaders } from '@/hooks/session/useExecutionRunHeaders';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import type { ExecutionRunHeaderReference } from '@/sync/runtime/executionRuns/executionRunHeaderReads';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useStorage } from '@/sync/domains/state/storage';
 import { hasSessionSideQuestionPromotion } from '@/sync/domains/session/subagents/sideQuestions/deriveLastSessionSideQuestion';
 import {
@@ -197,11 +197,14 @@ export function useSessionSideQuestion(
 
   // A new answer that lands while the chip is collapsed stays marked until it is opened.
   const phase = status.phase;
-  const previousPhase = React.useRef(phase);
+  const observedRun = readRun?.runId === runId;
+  const previousObservation = React.useRef<{ source: typeof source; scope: typeof scope; phase: typeof phase } | null>(null);
   React.useEffect(() => {
-    const settledNow =
-      previousPhase.current === 'running' && phase === 'answered';
-    previousPhase.current = phase;
+    const previous = previousObservation.current;
+    const settledNow = observedRun && previous !== null && previous.source === source
+      && areServerAccountScopesEqual(previous.scope, scope)
+      && previous.phase === 'running' && phase === 'answered';
+    previousObservation.current = observedRun ? { source, scope, phase } : null;
     const current = target();
     if (
       settledNow &&
@@ -211,7 +214,7 @@ export function useSessionSideQuestion(
     ) {
       markSessionSideQuestionUnread(current, runId);
     }
-  }, [phase, runId, target]);
+  }, [observedRun, phase, runId, scope, source, target]);
 
   // A reopen (collapsed → open, same question) rises from the chip; a question just asked rises from the field.
   const questionKey = refusal ? `refusal:${refusal.question}` : (run?.runId ?? null);
