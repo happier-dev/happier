@@ -4078,6 +4078,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.historicalVersion'
     | 'plugins.design.ui.history'
     | 'plugins.design.ui.historyCouldNotBeOpened'
+    | 'plugins.design.ui.historySavedByAgent'
+    | 'plugins.design.ui.historySavedByAgentFor'
     | 'plugins.design.ui.historySavedByMember'
     | 'plugins.design.ui.historySavedByUser'
     | 'plugins.design.ui.historySavedByYou'
@@ -9229,7 +9231,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.onATeamItComes'
     | 'plugins.seo.ui.oneKeywordPerLine'
     | 'plugins.seo.ui.oneLibraryOfTheWords'
+    | 'plugins.seo.ui.onePageView'
     | 'plugins.seo.ui.oneQuestionPerLine'
+    | 'plugins.seo.ui.oneRequest'
     | 'plugins.seo.ui.oneRunPerPageAnd'
     | 'plugins.seo.ui.open'
     | 'plugins.seo.ui.open2'
@@ -16067,6 +16071,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.historicalVersion",
   "plugins.design.ui.history",
   "plugins.design.ui.historyCouldNotBeOpened",
+  "plugins.design.ui.historySavedByAgent",
+  "plugins.design.ui.historySavedByAgentFor",
   "plugins.design.ui.historySavedByMember",
   "plugins.design.ui.historySavedByUser",
   "plugins.design.ui.historySavedByYou",
@@ -21218,7 +21224,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.onATeamItComes",
   "plugins.seo.ui.oneKeywordPerLine",
   "plugins.seo.ui.oneLibraryOfTheWords",
+  "plugins.seo.ui.onePageView",
   "plugins.seo.ui.oneQuestionPerLine",
+  "plugins.seo.ui.oneRequest",
   "plugins.seo.ui.oneRunPerPageAnd",
   "plugins.seo.ui.open",
   "plugins.seo.ui.open2",
