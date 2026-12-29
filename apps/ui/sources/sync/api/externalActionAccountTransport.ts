@@ -123,6 +123,7 @@ import { waitForAccountEncryptionObservation } from '@happier-dev/sync-client';
 import { listRestrictedStartProviderSessionGrantsV1, prepareRestrictedRunStartContentV1, prepareRestrictedSessionStartV1, type RestrictedStartLaunchProfileV1, type RestrictedSessionStartValuesV1, type PreparedRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { deriveScopedStartSessionIdV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { readUiStartProjectKey, readUiStartSkillRules } from '@/sync/ops/actions/readUiStartSkillRules';
+import { mergeSessionBirthMemoryV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { createUiStartPromptPorts } from '@/sync/ops/actions/readUiStartPrompts';
 import { readAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
 import { readSelectedProfileCatalogProfileInContext } from '@/sync/api/account/apiProfileCatalog';
@@ -881,6 +882,7 @@ type OriginalAccountActionTransportParams = DeploymentReviewTransport & ScopedSe
     /** The secret this person's Agent asked for, beside their signed approval; never part of the input. */
     secretAnswer?: RequestedSecretAnswerV1;
     requesterContext?: ActionExecutorContext;
+    readCrewLeadMemory?: ActionExecutorContext['readCrewLeadMemory'];
     reviewedChild?: ReviewedActionChildHttpProofV1;
     /** The requester disclosure the person confirmed for this foreign Workflow start; sent on the mint, never recomputed. */
     workflowRequesterDisclosure?: NonNullable<ExternalActionExecutionAuthorizationRequestV1['workflowRequesterConfirmation']>['requesterDisclosure'];
@@ -1573,13 +1575,18 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         ? admitSessionSpawnNewTargetedAuthoringInputV2(admitted?.spawnInput ?? projectSessionSpawnHome(SessionSpawnNewMachineActionInputV2Schema.parse(input),
             { serverId: binding.serverIdentityId, machineId: binding.target.machineId })) : null;
     let restrictedStartValues: RestrictedSessionStartValuesV1 | undefined;
+    let crewBirthMemory: ReturnType<typeof mergeSessionBirthMemoryV1> | undefined;
     let startSecrets: Readonly<Record<string, string>> | undefined;
     let startSkills: PreparedRestrictedSessionStartV1['startSkills'];
     let startProject: PreparedRestrictedSessionStartV1['startProject'];
     if (foreignSessionSpawn && spawnInput && binding.target.kind === 'machine') {
         const spawnMachineId = binding.target.machineId;
         const computer = createSavedSecretComputerInContext(account, custody.custodian.accountId, params.signal);
-        const prepared = await prepareRestrictedSessionStartV1({ spawnInput,
+        if (foreignGuest && params.readCrewLeadMemory) {
+            const inherited = await params.readCrewLeadMemory(params.signal);
+            crewBirthMemory = mergeSessionBirthMemoryV1(inherited, spawnInput);
+        }
+        const prepared = await prepareRestrictedSessionStartV1({ spawnInput: { ...spawnInput, ...crewBirthMemory },
             admittedPreset: params.invocation?.admittedPresetSecretBindingsV1,
             // The Session gets the person's sign-in there, and with it their tool servers can start.
             toolServers: createUiStartToolServerReader(account, spawnMachineId,
@@ -1615,7 +1622,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         params.signal?.throwIfAborted();
         if (!prepared.ok) return prepared;
         const recap = encryptedRestrictedSpawn ? (params.movesSession ?? params.copiesSession)?.recap : undefined;
-        restrictedStartValues = recap ? { ...prepared.startValues, recap } : prepared.startValues;
+        restrictedStartValues = recap || crewBirthMemory ? { ...prepared.startValues,
+            ...(recap ? { recap } : {}), ...(crewBirthMemory ? { crewLeadMemoryEnabled: crewBirthMemory.memoryEnabled } : {}),
+        } : prepared.startValues;
         if (encryptedRestrictedSpawn && params.restrictedStartWorkDepth !== undefined) {
             restrictedStartValues = { ...restrictedStartValues, agentStartWorkDepth: params.restrictedStartWorkDepth };
         }
@@ -1628,9 +1637,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         }
         // The Session's key and grants are published on the Machine's accepted receipt, so this start always asks for it.
         const memorySetting = spawnInput.identity?.bot?.kind === 'bot' ? 'memoryUseInNewBots' : 'memoryUseInNewSessions';
-        const plainMemoryDefault = !encryptedRestrictedSpawn && spawnInput.memoryEnabled === undefined
+        const plainMemoryDefault = !encryptedRestrictedSpawn && !crewBirthMemory && spawnInput.memoryEnabled === undefined
             ? (await account.readSettings())[memorySetting] : undefined;
         const published = { observeSessionCommit: true as const,
+            ...(!encryptedRestrictedSpawn && crewBirthMemory?.promptStack !== undefined ? { promptStack: crewBirthMemory.promptStack } : {}),
             ...(plainMemoryDefault === undefined ? {} : { memoryEnabled: plainMemoryDefault }),
             ...(prepared.secretReferenceOverlay ? { secretReferenceOverlay: prepared.secretReferenceOverlay } : {}),
             ...(prepared.connectedServices ? { connectedServices: prepared.connectedServices } : {}) };
@@ -2367,7 +2377,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         requesterSettings ??= await account.readSettings();
                     }
                     const projection = createSessionOwnerMetadataV1({ metadata: { ...buildScopedSessionBirthMetadata(root.machineId, {
-                        ...spawnInput, directory: spawnInput.directory, initialSessionRolesV1: params.invocation?.admittedSessionRolesV1,
+                        ...spawnInput, ...crewBirthMemory, directory: spawnInput.directory, initialSessionRolesV1: params.invocation?.admittedSessionRolesV1,
                         ...(requesterSettings ? { accountSettings: requesterSettings } : {}),
                     }),
                         // Every pool is one account by now. The person's own devices read here which accounts to lend again.
@@ -2939,6 +2949,7 @@ type OriginalAccountMachineActionParams = DeploymentReviewTransport & ScopedSess
     timeoutMs?: number;
     invocation?: ExternalActionRequesterInvocationV1;
     requesterContext?: ActionExecutorContext;
+    readCrewLeadMemory?: ActionExecutorContext['readCrewLeadMemory'];
     reviewedChild?: ReviewedActionChildHttpProofV1;
     resourceContinuation?: Parameters<typeof sealExternalActionRequestV2>[0]['resourceContinuation'];
     managedContinuation?: ExternalActionExecutionAuthorizationRequestV1['managedContinuation'];
@@ -3291,6 +3302,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         ...(foreignInput?.approvedAction ? { approvedAction: foreignInput.approvedAction } : {}),
         ...(foreignInput?.secretAnswer ? { secretAnswer: foreignInput.secretAnswer } : {}),
         ...(params.requesterContext ? { requesterContext: params.requesterContext } : {}),
+        ...(params.readCrewLeadMemory ? { readCrewLeadMemory: params.readCrewLeadMemory } : {}),
         ...(params.reviewedChild ? { reviewedChild: params.reviewedChild } : {}),
         ...(params.workflowRequesterDisclosure ? { workflowRequesterDisclosure: params.workflowRequesterDisclosure } : {}),
         ...(params.agreedWorkflowFiles ? { agreedWorkflowFiles: params.agreedWorkflowFiles } : {}),

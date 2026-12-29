@@ -1264,6 +1264,8 @@ export type ActionExecutorContext = Readonly<{
 
   /** Existing birth metadata after the requester admits the Crew and its start row. */
   admittedSessionRolesV1?: SessionRolesV1;
+  /** A person's local lead-memory reader for their scoped Crew start. */
+  readCrewLeadMemory?: (signal?: AbortSignal) => Promise<import('../../sessions/context/sessionContextV1.js').SessionBirthMemoryV1>;
 
   /** One creation-owner context load, retained within this invocation only. */
   sessionCreationDefaults?: Readonly<{
@@ -2688,6 +2690,7 @@ export type ActionExecutorDeps = Readonly<{
   readPersonSessionCrewStart?: (sessionId: string, context: ActionExecutorContext) => Promise<Readonly<{
     roles: import('../../prompts/roles/sessionRolesSnapshot.js').SessionRolesV1;
     parent?: import('../../sessions/creation/projectSessionSpawnStartV1.js').SessionStartDocumentsV1['parent'];
+    readCrewLeadMemory?: ActionExecutorContext['readCrewLeadMemory'];
   }> | ActionExecuteFailure | undefined>;
   /** Read private Setup choices for an opened Crew under the original Action requester. */
   readCrewRecipientChoices?: (crewId: string, context: ActionExecutorContext) =>

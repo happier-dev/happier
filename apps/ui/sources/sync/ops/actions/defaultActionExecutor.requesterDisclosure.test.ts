@@ -31,7 +31,9 @@ import { buildApprovalOriginFailure, type ApprovalStaleReason } from '@happier-d
 import { openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readSpawnSessionRpcTimeoutMsFromEnv } from '@/sync/domains/session/spawn/spawnSessionRpcTimeout';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewInputV2Schema, SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { MemoryDocBodyV1Schema } from '@happier-dev/protocol/prompts/library/memoryDocV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createExistingSessionDirectoryPreflightResult, createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -53,6 +55,8 @@ import { PROJECT_TRUST_ROUTE_V1, ProjectWorkflowTrustMutationRequestV1Schema } f
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import { snapshotSessionRolesAtSpawnV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
 
 const harness = createHomeGovernanceHarness();
@@ -1718,10 +1722,13 @@ describe('requester credential disclosure at the human Action front door', () =>
 
     // Without encryption nothing is sealed either, and that Machine reads neither this person's rules nor their Action
     // settings. Both are applied here before the Home is asked to sign.
-    it.each(['allowed', 'switched-off'] as const)('applies the person\'s own rules and Action settings to a start without encryption and without a sign-in (%s)', async scenario => {
+    it.each(['allowed', 'switched-off', 'crew-member', 'crew-member-with-memory'] as const)('applies the person\'s own rules and Action settings to a start without encryption and without a sign-in (%s)', async scenario => {
         await loadSyncSingletonForTests();
+        const crew = scenario === 'crew-member' || scenario === 'crew-member-with-memory';
+        const includesMemory = scenario === 'crew-member-with-memory';
         const homeId = `srv_plain_scoped_${scenario}`;
-        const serverId = await harness.addHome({ name: 'Team Home', serverUrl: `https://plain-scoped-${scenario}.test`,
+        const serverUrl = `https://plain-scoped-${scenario}.test`;
+        const serverId = await harness.addHome({ name: 'Team Home', serverUrl,
             serverIdentityId: homeId, accountId: 'bob', currentAccount: true });
         const features = createRootLayoutFeaturesResponse({
             features: { machines: { enabled: true, accessClassRead: { enabled: true } } },
@@ -1735,6 +1742,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         answerNoDefaultAccounts(serverId);
         harness.answer(serverId, '/v1/home/governance/get', { body: { homeDefaults: null } });
         harness.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {
+            memoryUseInNewSessions: !includesMemory,
             actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'session.spawn_new': ['ui'] },
                 ...(scenario === 'switched-off' ? { actions: { 'session.spawn_new': { enabled: false } } } : {}) },
         } }, version: 1 } });
@@ -1757,21 +1765,100 @@ describe('requester credential disclosure at the human Action front door', () =>
             ownAccessSources: [{ principal: { kind: 'team', teamId: 'team' }, displayName: 'Shared with Bob', accessClass: 'restricted', selfRestricted: false }],
         } });
         answerAccountKvRows(serverId);
-        const minted: unknown[] = [];
+        const leadId = 'crew-lead';
+        const attachment = { id: 'crew-memory', ref: { kind: 'doc', artifactId: 'crew-memory', serverId },
+            enabled: true, placement: 'system_append' } as const;
+        const memoryFact = 'Keep coverage for the parser.';
+        if (includesMemory) {
+            await harness.artifacts(serverId).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({
+                id: attachment.ref.artifactId,
+                header: encodePlainArtifactStoredContent({ v: 1, kind: 'memory_doc.v1', title: 'Crew memory' }),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify(MemoryDocBodyV1Schema.parse({
+                    v: 1, index: [{ id: 'fact', text: memoryFact, createdAtMs: 1, sourceSessionRef: null }], topics: [],
+                })) }),
+                dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            }) });
+        }
+        if (crew) {
+            const metadata = { host: 'fixture', homeDir: '/home/user', path: '/lead', machineId: 'lead-machine', flavor: 'codex',
+                work: { memoryEnabled: includesMemory, ...(includesMemory ? { promptStack: [attachment] } : {}),
+                    sessionRolesV1: snapshotSessionRolesAtSpawnV1({ roles: {}, crew: {
+                    source: { kind: 'account' }, rows: [{
+                        rowId: 'worker', as: 'session', label: 'Worker', job: 'Read the diff',
+                        setup: { kind: 'custom', setup: { placement: { fixed: { serverId, machineId: machine.id }, directory: '/workspace/project' } } },
+                    }],
+                } }) } };
+            const session = createPlainSessionCurrentProjectionRecordFixture({ id: leadId, active: true, metadata });
+            harness.answer(serverId, `GET /v2/sessions/${leadId}`, { body: { session } });
+        }
+        const minted: ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>['envelope'][] = [];
         harness.answer(serverId, '/v1/actions/session.spawn_new/execution-authorization', { select: body => {
-            minted.push(ExternalActionExecutionAuthorizationRequestV1Schema.parse(body).envelope.v);
+            minted.push(ExternalActionExecutionAuthorizationRequestV1Schema.parse(body).envelope);
             return { status: 403, body: { error: 'credential_scope_denied' } };
         } });
         const { t } = await import('@/text');
         choiceAnswer.text = t('machines.sharing.accessClass.scopedStartContinue');
-        const result = await createFrontDoorActionExecute(createDefaultActionExecutor())('session.spawn_new', SessionSpawnNewInputV2Schema.parse({
+        const executor = createDefaultActionExecutor();
+        const creationKey = SessionCreationKeyV1Schema.parse('plain-scoped-' + scenario);
+        const context = { surface: 'ui' as const, serverId, expectedAccountId: 'bob', actionRequestId: creationKey };
+        const { executeSessionSpawnNewAction } = await import('./sessionSpawnNewAction');
+        const result = crew
+            ? await executeSessionSpawnNewAction({ creationKey, crewRowId: 'worker', manager: { sessionId: leadId } }, context, executor)
+            : await createFrontDoorActionExecute(executor)('session.spawn_new', SessionSpawnNewInputV2Schema.parse({
             executionTarget: { serverId: homeId, machineId: 'alice-machine' },
             directory: { kind: 'path', path: '/workspace/project' },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-        }), { surface: 'ui', serverId, actionRequestId: `plain-scoped-${scenario}` });
-        expect(minted, JSON.stringify(result)).toEqual(scenario === 'allowed' ? [1] : []);
-        expect(result).toMatchObject({ ok: false, errorCode: scenario === 'allowed' ? 'credential_scope_denied' : 'action_disabled' });
-        expect(ownRuleReads).toBe(scenario === 'allowed' ? 1 : 0);
+        }), context);
+        expect(minted.map(envelope => envelope.v), JSON.stringify(result)).toEqual(scenario === 'switched-off' ? [] : [1]);
+        expect(result).toMatchObject({ ok: false, errorCode: scenario === 'switched-off' ? 'action_disabled' : 'credential_scope_denied' });
+        expect(ownRuleReads).toBe(scenario === 'switched-off' ? 0 : 1);
+        if (crew) {
+            // The saved row takes the lead's Memory preference over the Account default.
+            expect(minted[0]).toMatchObject({ target: { machineId: machine.id },
+                startValues: { crewLeadMemoryEnabled: includesMemory } });
+        }
+        if (includesMemory) {
+            const envelope = minted[0]!;
+            expect(envelope.startValues?.prompts?.sessionBlocks).toEqual(expect.arrayContaining([expect.stringContaining(memoryFact)]));
+            const input = SessionSpawnNewMachineActionInputV2Schema.parse(envelope.input);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-spawn', binding: {
+                actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+                accountId: 'bob', custodianAccountId: custodian.accountId, serverIdentityId: homeId,
+                machineId: machine.id, installationId: machine.installationId, requestId: envelope.requestId,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                target: envelope.target, restrictedTarget: true,
+            } });
+            const requesterHttpProjection = { accountId: 'bob', serverId: homeId, serverIdentityId: homeId,
+                serverHttpBaseUrl: serverUrl, accountEncryptionMode: 'plain' as const,
+                isCurrent: async () => true, createRequestHeaders: async () => ({ 'x-test-action-proof': 'installed' }),
+            };
+            const { commitDaemonLaunchSession } = await import('../../../../../cli/src/daemon/spawn/commitDaemonLaunchSession');
+            const { default: axios } = await import('axios');
+            const post = vi.spyOn(axios, 'post').mockResolvedValue({
+                status: 200, data: { created: true, session: { id: 'crew-child', encryptionMode: 'plain' } },
+            });
+            const committed = new Error('Stop after the child is committed, before the launch reads its grants');
+            const onCommitted = vi.fn(() => { throw committed; });
+            try {
+                await expect(commitDaemonLaunchSession({
+                    api: { getOrCreateSession: async () => { throw new Error('The receiving computer must use the signed Home POST'); } },
+                    credentials: { token: createAccountTokenForTests(custodian.accountId), encryption: null },
+                    directory: '/workspace/project', onCommitted,
+                    options: { directory: '/workspace/project', promptStack: input.promptStack,
+                        memoryEnabled: envelope.startValues?.crewLeadMemoryEnabled,
+                        spawnActionContext: { externalActionExecutionAuthorization: { ...authorization, requesterHttpProjection } },
+                    },
+                })).rejects.toBe(committed);
+                expect(onCommitted).toHaveBeenCalledWith({ sessionId: 'crew-child', created: true });
+                expect(post).toHaveBeenCalledWith(`${serverUrl}/v1/sessions`, expect.objectContaining({
+                    encryptionMode: 'plain', ownerMetadata: { t: 'plain', v: expect.objectContaining({
+                        work: expect.objectContaining({ memoryEnabled: true, promptStack: [attachment] }),
+                    }) },
+                }), expect.anything());
+            } finally {
+                post.mockRestore();
+            }
+        }
     });
 
     // P03 R11 ruling: the rare review→confirm path re-dispatches as a fresh invocation and may re-read

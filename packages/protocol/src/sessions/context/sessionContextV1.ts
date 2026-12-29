@@ -1,8 +1,8 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
-import { applyPromptStackIntentV1, PromptStackEntryV1Schema, PromptStackEntryAuthoringV1Schema, PromptStackSetEnabledIntentV1Schema, readLibraryItemOwnMarkV1 } from '../../prompts/library/promptStacksV1.js';
-import { PromptDocArtifactRefV1Schema, PromptArtifactRefV1Schema } from '../../prompts/library/promptArtifactRefsV1.js';
+import { applyPromptStackIntentV1, PromptStackEntryV1Schema, PromptStackEntryAuthoringV1Schema, PromptStackSetEnabledIntentV1Schema, readLibraryItemOwnMarkV1, type PromptStackEntryV1 } from '../../prompts/library/promptStacksV1.js';
+import { PromptDocArtifactRefV1Schema, PromptArtifactRefV1Schema, type PromptArtifactRefV1 } from '../../prompts/library/promptArtifactRefsV1.js';
 import { readSessionBotV1 } from '../identity/sessionBotV1.js';
 import { assertPromptStackArtifactHeaderV1, PromptStackPreparationError } from '../../prompts/library/promptStackArtifactHeaderV1.js';
 import type { PromptStackSystemAppendInputV1 } from '../../prompts/library/resolvePromptStackSystemAppendBlocksV1.js';
@@ -86,6 +86,50 @@ export function readSessionMemoryEnabledV1(metadata: unknown): boolean {
   const work: unknown = Reflect.get(metadata, 'work');
   if (work && typeof work === 'object' && 'memoryEnabled' in work) return work.memoryEnabled === true;
   return readSessionBotV1(Reflect.get(metadata, 'bot') ?? (work && typeof work === 'object' ? Reflect.get(work, 'bot') : undefined)) !== null;
+}
+
+export type SessionBirthMemoryV1 = Readonly<{ memoryEnabled: boolean; promptStack: PromptStackEntryV1[] }>;
+
+/** Capture only the lead's memory choice and Memory Doc attachments at birth. */
+export async function prepareSessionBirthMemoryV1(input: Readonly<{
+  metadata: Readonly<Record<string, unknown>> | null;
+  readHeaders(refs: readonly PromptArtifactRefV1[]): Promise<readonly Readonly<{
+    ref: PromptArtifactRefV1;
+    artifact: Readonly<{ header: Readonly<Record<string, unknown>> | null }> | null;
+  }>[]>;
+  signal?: AbortSignal;
+}>): Promise<SessionBirthMemoryV1> {
+  input.signal?.throwIfAborted();
+  const memoryEnabled = readSessionMemoryEnabledV1(input.metadata);
+  const work = migrateRetainedSessionWorkContextV1(input.metadata?.work);
+  const entries = (Array.isArray(work.promptStack) && work.promptStack.length > 0
+    ? SessionPromptStackV1StoredSchema.parse(work.promptStack)
+    : []).filter(entry => entry.ref.kind === 'doc' && entry.id !== 'session.instructions');
+  if (entries.length === 0) return { memoryEnabled, promptStack: [] };
+  const headers = await input.readHeaders(entries.map(entry => entry.ref));
+  const promptStack: PromptStackEntryV1[] = [];
+  for (const [index, entry] of entries.entries()) {
+    const { ref, artifact } = headers[index] ?? { ref: entry.ref, artifact: null };
+    if (!artifact) throw new PromptStackPreparationError('unavailable', ref);
+    assertPromptStackArtifactHeaderV1(ref, artifact.header, { layer: 'session', entryId: entry.id, memoryEnabled });
+    if (artifact.header?.kind === 'memory_doc.v1') promptStack.push({ ...entry, ref });
+  }
+  input.signal?.throwIfAborted();
+  return { memoryEnabled, promptStack };
+}
+
+export function mergeSessionBirthMemoryV1(inherited: SessionBirthMemoryV1, child: Readonly<{
+  memoryEnabled?: boolean;
+  promptStack?: readonly PromptStackEntryV1[];
+}>): { memoryEnabled: boolean; promptStack?: PromptStackEntryV1[] } {
+  const { promptStack } = child;
+  return {
+    memoryEnabled: child.memoryEnabled ?? inherited.memoryEnabled,
+    ...(inherited.promptStack.length > 0 || promptStack !== undefined ? {
+      promptStack: [...inherited.promptStack.filter(entry => !promptStack?.some(own => own.id === entry.id)),
+        ...(promptStack ?? [])],
+    } : {}),
+  };
 }
 
 export function writeSessionContextIntentV1ToMetadata<T extends Record<string, unknown>>(metadata: T, input: AdmittedSessionContextIntentV1): T {

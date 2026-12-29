@@ -608,7 +608,8 @@ export async function openPersonAgentStartV1(input: Parameters<typeof openSessio
                 roles: role ? { ...roles, [role.roleId]: role } : roles, crew: roster, startedCrewRow });
             return { ok: true as const, documents: { preset, role, row, crewId,
                 parent: source?.parent && { ...source.parent, modelSelection: crew.takesSessionAgent && source.parent.modelSelection } },
-                context: { ...secret.context, admittedSessionRolesV1 } };
+                context: { ...secret.context, admittedSessionRolesV1,
+                    ...(source?.readCrewLeadMemory ? { readCrewLeadMemory: source.readCrewLeadMemory } : {}) } };
         }
         if (input.crewRowId || input.keepRunningAsBot) {
             return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters' };

@@ -623,6 +623,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       const inPlaceWorkspace = inPlaceSelection?.workspace;
       const sessionCreationTag = birthContext?.sessionCreationTag ?? requestedSessionCreationTag;
       const startAuthorization = context?.externalActionExecutionAuthorization;
+      const startsForAnotherAccount = startAuthorization !== undefined
+        && startAuthorization.binding.accountId !== startAuthorization.binding.custodianAccountId;
       const authorizedFirstInputTag = startAuthorization?.binding.verifiedPresentSessionSpawnCreationTag;
       const initialInputAuthorization = authorizedFirstInputTag && authorizedFirstInputTag === sessionCreationTag
         && startAuthorization?.binding.machineId === executionTarget.machineId ? startAuthorization : undefined;
@@ -776,7 +778,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         && installedRestrictedScope?.managedEnrollment
         && restrictedSpawnAuthorization?.binding.accountEncryptionMode === 'e2ee'
         && !restrictedSpawnAuthorization.binding.enrolledWorkflowRunStep
-        && restrictedSpawnAuthorization.binding.accountId === restrictedSpawnAuthorization.binding.custodianAccountId) {
+        && !startsForAnotherAccount) {
         // This guest holds its exact enrolled computer and the signed Start. Home checks the live row at Session birth.
         if (managedCreation.homeId !== installedRestrictedScope.homeId
           || managedCreation.managedId !== installedRestrictedScope.managedEnrollment.managedId) {
@@ -1250,7 +1252,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         const carrier = startAuthorization && readRestrictedSessionBirthCarrier(startAuthorization);
         // Another person's start without Roles never takes this computer's Account's in their place.
         const brought: RequesterRolesV1 | undefined = (startAuthorization && readStartRoles(startAuthorization))
-          ?? (restrictedSpawnAuthorization && restrictedSpawnAuthorization.binding.accountId !== restrictedSpawnAuthorization.binding.custodianAccountId
+          ?? (restrictedSpawnAuthorization && startsForAnotherAccount
             ? { changes: { status: 'ready', overrides: {} }, own: { status: 'ready', entries: [] }, leftOut: [] } : undefined);
         // Without that person's sign-in it brings only the Role it starts with.
         if (brought && !carrier?.birth.credentials && listRequesterRoleIdsV1(brought).some(id => id !== roleId)) {
@@ -1694,6 +1696,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         // The owner allowed this start. This computer makes the Session with its own sign-in. The call itself has no Account
         // keys: what it names was read without them above, or refused.
         const startCredentials = limitedToken && params.installedCredentials ? params.installedCredentials : requesterCredentials;
+        const crewLeadMemoryEnabled = manager && startsForAnotherAccount
+          ? readAdmittedSessionStartValues(startAuthorization)?.crewLeadMemoryEnabled : undefined;
         const created = await createSpawnedSession({
           ...(context?.operationAcceptance?.actionId === 'session.spawn_new'
             && context.operationAcceptance.previousSessionCreationFailure
@@ -1703,6 +1707,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           credentials: startCredentials,
           ...(admittedRequester ? { admittedAccount: admittedRequester } : {}),
           ...(launchOperationId ? { launchOperationId } : {}),
+          ...(crewLeadMemoryEnabled !== undefined ? { admittedCrewLeadMemoryEnabled: crewLeadMemoryEnabled } : {}),
           ...(requesterHttpAuthorization ? { authorizeRequest: requesterHttpAuthorization } : {}),
           ...(accountEncryptionCurrentness !== undefined ? { accountEncryptionCurrentness } : {}),
           serverId: executionTarget.serverId,
@@ -1716,7 +1721,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           ...(managedDirectorySeed ? { managedDirectorySeed } : {}),
           ...(initialAccess !== undefined ? { initialAccess } : {}),
           ...(prepareInitialTriggers ? { prepareInitialTriggers } : {}),
-          ...((promptStack?.length ?? 0) > 0 ? { preparePromptStack: async () => {
+          // The requester's device already prepared the attachments for a cross-Account start.
+          ...(!startsForAnotherAccount && (promptStack?.length ?? 0) > 0 ? { preparePromptStack: async () => {
             const { resolveCliPromptStackSystemAppendBlocks } = await import("@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks");
             await resolveCliPromptStackSystemAppendBlocks({ surface: 'coding', sessionEntries: promptStack,
               credentials: params.credentials, serverId: executionTarget.serverId, ...(memoryEnabled !== undefined ? { memoryEnabled } : {}),

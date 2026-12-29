@@ -91,6 +91,7 @@ import { createUiSessionWaitIdleActionDep } from './sessionWaitIdleActionDeps';
 import { createUiSessionCatalogActionDeps } from './sessionCatalogActionDeps';
 import { readSessionInputResultForAction } from '@/sync/api/session/sessionInputResultActions';
 import { readSessionTranscriptForAction } from '@/sync/api/session/sessionTranscriptActions';
+import { readUiCrewLeadMemory } from './readUiStartPrompts';
 import { readUiMemoryInheritedContext, readUiMemoryScopeContext } from './readUiMemoryInheritedContext';
 import { admitProjectWorkspaceCensusForSubject } from '@/sync/domains/workspaces/projectWorkspaceCensusAdmission';
 import { createWidgetRefreshActionDepsV1 } from './widgetRefreshActionDeps';
@@ -1475,6 +1476,7 @@ function deferActionPort<T>(create: () => T): () => T {
           ...(sealApprovedAgentStart && context.agentStartWorkDepth !== undefined
             ? { restrictedStartWorkDepth: context.agentStartWorkDepth } : {}),
           ...from,
+          ...(confirmedContext.readCrewLeadMemory ? { readCrewLeadMemory: confirmedContext.readCrewLeadMemory } : {}),
           ...(invocation ? { invocation } : {}),
           ...(managedContinuation ? { managedContinuation } : {}),
           actionCaller: _actionCaller, authority: confirmedContext?.authority, ...(signal ? { signal } : {}) });
@@ -3613,7 +3615,8 @@ function deferActionPort<T>(create: () => T): () => T {
       const agentTarget = resolveSessionActionDefaultTarget(resolveSessionActionDefaultBackend({ session })) ?? undefined;
       const modelSelection = agentTarget
         && readSessionModelSelectionFromMetadata(metadata, buildBackendTargetKeyV2(agentTarget)) || undefined;
-      return { roles, parent: { agentTarget, modelSelection, ...(target ? {
+      return { roles, readCrewLeadMemory: signal => readUiCrewLeadMemory(accountContext, metadata, signal),
+        parent: { agentTarget, modelSelection, ...(target ? {
         executionTarget: { serverId: accountContext.serverId, machineId: target.machineId },
         directory: { kind: 'path', path: target.basePath },
       } : {}) } };

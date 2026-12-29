@@ -8,7 +8,7 @@ import { SessionCreationCorrespondenceV1ReadSchema, sessionCreationCorrespondenc
 import { isResolvedSessionProjectFilesV1, type SessionProjectFilesV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import { withSessionNativeSandbox } from '@/session/shared/sessionCreationCorrespondence';
 import { commitPreparedSessionBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionPreparedBirthV1';
-import { migrateRetainedSessionWorkContextV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
+import { mergeSessionBirthMemoryV1, migrateRetainedSessionWorkContextV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { prepareSessionMemoryInheritance } from '@/agent/prompting/coding/sessionPromptStack';
@@ -203,6 +203,8 @@ export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol'
   /** Host-admitted birth facts, deliberately absent from raw Machine spawn RPC. */
   attestedContext?: import('@happier-dev/protocol').SessionAttestedContextV1;
   memoryEnabled?: boolean;
+  /** Selected at the owner's device for a scoped Crew birth. */
+  admittedCrewLeadMemoryEnabled?: boolean;
   approvalProfileId?: string | null;
   /** Creation resolver provenance; never accepted from ordinary Action authoring. */
   approvalProfileTeamOrGroupDerived?: boolean;
@@ -1532,7 +1534,7 @@ async function createSpawnedSessionInTransportScope(
   const leadSessionId = readSessionManagerSessionIdV1(params)
     ?? params.initialSessionRolesV1?.inheritedFrom
     ?? (params.originKind === 'run_step' ? params.originSessionId : undefined);
-  if (params.resumeOnly !== true && leadSessionId) {
+  if (params.resumeOnly !== true && leadSessionId && params.admittedCrewLeadMemoryEnabled === undefined) {
     const lead = await fetchSessionById({ reason: 'session-control', token: params.credentials.token, sessionId: leadSessionId,
       ...(params.authorizeRequest ? { resolveAuthorizationHeaders: params.authorizeRequest } : {}),
       ...(params.signal ? { signal: params.signal } : {}) });
@@ -1560,13 +1562,9 @@ async function createSpawnedSessionInTransportScope(
         ...(params.signal ? { signal: params.signal } : {}) });
     }
   }
-  const birthContext = inheritedMemory ? {
-    memoryEnabled: params.memoryEnabled ?? inheritedMemory.memoryEnabled,
-    ...((inheritedMemory.promptStack.length > 0 || params.promptStack !== undefined) ? {
-      promptStack: [...inheritedMemory.promptStack.filter(entry => !params.promptStack?.some(child => child.id === entry.id)),
-        ...(params.promptStack ?? [])],
-    } : {}),
-  } : {};
+  const birthContext = inheritedMemory ? mergeSessionBirthMemoryV1(inheritedMemory, params)
+    : params.admittedCrewLeadMemoryEnabled === undefined ? {}
+    : { memoryEnabled: params.admittedCrewLeadMemoryEnabled };
   const hasSessionToolPolicy = params.allowedTools !== undefined || params.unlistedTools !== undefined
     || params.workspaceWrites !== undefined;
   const prefetchedCapabilities = params.resumeOnly !== true

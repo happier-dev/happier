@@ -207,6 +207,8 @@ export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strict
   skillsIncomplete: z.optional(z.literal(true)),
   /** The person's own prompts. Absent when they have none. */
   prompts: z.optional(RestrictedStartPromptsV1Schema),
+  /** The lead's owner captured the Crew's birth memory. Its usable text is part of prompts. */
+  crewLeadMemoryEnabled: z.optional(z.boolean()),
   /** The person's own name for commits. A name set in the repository still wins. */
   gitIdentity: z.optional(ScmGitIdentitySchema),
   /** The Session's `startProject` grant brings the person's own Project in its folder. */
