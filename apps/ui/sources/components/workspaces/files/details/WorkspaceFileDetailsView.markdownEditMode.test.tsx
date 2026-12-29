@@ -711,8 +711,8 @@ describe('WorkspaceFileDetailsView (markdown edit mode)', () => {
         }
     });
 
-    it('renders the RichMarkdownEditorPanel when mode is rich and the file is eligible', async () => {
-        const tree = await mountView();
+    it.each(['README.md', 'README.mdown'])('offers rich editing for %s', async (filePath) => {
+        const tree = await mountView(filePath);
         expect(tree.findAllByType(MarkdownCodeEditorField).length).toBe(1);
         expect(tree.findAllByType(RichMarkdownEditorPanel).length).toBe(1);
         expect(tree.findAllByType('FileEditorPanel' as any).length).toBe(0);

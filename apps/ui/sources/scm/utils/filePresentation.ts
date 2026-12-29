@@ -4,6 +4,7 @@
  * public-share viewer have distinct trust/transport contracts and keep theirs.
  */
 import { isHappierAlphaCapableImageMimeType } from '@happier-dev/plugin-ui/presentation';
+import { MARKDOWN_FILE_EXTENSIONS } from '@happier-dev/protocol/machines/fileLanguage';
 
 export type FileViewerKind = 'code' | 'markdown' | 'html' | 'image' | 'svg' | 'pdf' | 'video' | 'audio' | 'binary';
 export type FileViewerClass = Readonly<{
@@ -24,7 +25,7 @@ const FILE_KINDS: readonly FileKindRow[] = [
     { extensions: ['ico'], mimeType: 'image/x-icon', kind: 'image', labelKey: 'files.kind.ico' },
     { extensions: ['avif'], mimeType: 'image/avif', kind: 'image', labelKey: 'files.kind.avif' },
     { extensions: ['svg'], mimeType: 'image/svg+xml', kind: 'svg' },
-    { extensions: ['md', 'markdown', 'mdx'], mimeType: 'text/markdown', kind: 'markdown' },
+    { extensions: MARKDOWN_FILE_EXTENSIONS, mimeType: 'text/markdown', kind: 'markdown' },
     { extensions: ['html', 'htm'], mimeType: 'text/html', kind: 'html' },
     { extensions: ['pdf'], mimeType: 'application/pdf', kind: 'pdf' },
     { extensions: ['mp4'], mimeType: 'video/mp4', kind: 'video', labelKey: 'files.kind.mp4' },

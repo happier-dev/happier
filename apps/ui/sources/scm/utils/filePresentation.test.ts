@@ -61,6 +61,7 @@ describe('resolveFileViewerKind', () => {
             ['logo.png', 'image', 'image/png', true],
             ['icon.svg', 'svg', 'image/svg+xml', true],
             ['README.md', 'markdown', 'text/markdown', false],
+            ['README.mdown', 'markdown', 'text/markdown', false],
             ['report.html', 'html', 'text/html', false],
             ['legacy.HTM', 'html', 'text/html', false],
             ['app.ts', 'code', 'text/plain', false],
