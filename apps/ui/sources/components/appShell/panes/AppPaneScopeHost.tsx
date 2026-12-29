@@ -50,6 +50,7 @@ import {
     usePluginDetailsDestinationNavigationOwners,
 } from './details/surfaces/pluginDetailsDestination';
 import { useAppPaneScope } from './hooks/useAppPaneScope';
+import { useActivePaneScope } from './hooks/useActivePaneScope';
 import { useAppPaneActionRailVisible } from './hooks/useAppPaneActionRailVisible';
 import { useOptionalAppPaneScopeLayout } from './hooks/useAppPaneScopeLayout';
 import { PluginSideColumnPluginContext } from '@/components/plugins/surfaces/pluginSurfaceMachineChip';
@@ -307,16 +308,7 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
     // A qualified scope has one owner. A shared scope still reconciles from the active page.
     const recovery = instanceKey !== null && readPaneScopeInstanceKey(props.scopeId) === instanceKey
         ? presentation : screenFocus;
-    // Activation reads the current creation input; resizing or changing preferences
-    // must not activate the scope again. The reducer ignores it for retained scopes.
-
-    // The page on screen owns the active scope; a page left behind (still mounted under the one on
-    // screen) releases it, so "the current page's right sidebar" always names the page the user sees.
-    React.useEffect(() => followSignal(screenFocus, (screenFocused) => {
-        if (!screenFocused) return;
-        dispatch({ type: 'activateScope', scopeId: props.scopeId });
-        return () => dispatch({ type: 'releaseScope', scopeId: props.scopeId });
-    }), [dispatch, props.scopeId, screenFocus]);
+    useActivePaneScope(props.scopeId);
 
     const rightOpen = isSelectedPaneSlotVisible(right, 'right', props.selectedPaneTabKey);
     const bottomOpen = isSelectedPaneSlotVisible(bottom, 'bottom', props.selectedPaneTabKey);

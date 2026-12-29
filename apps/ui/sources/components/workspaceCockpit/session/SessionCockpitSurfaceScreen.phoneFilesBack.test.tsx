@@ -95,7 +95,7 @@ function isPresented(nodes: readonly ReactTestInstance[]): boolean {
     });
 }
 
-it.each(['clean', 'file', 'retained', 'stash', 'chat-file', 'chat-reopen', 'split-files', 'board-retained-files', 'board-explicit-files'] as const)('preserves the opened Session surface and its Back destination (%s)', async (entry) => {
+it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-file', 'chat-reopen', 'split-files', 'board-retained-files', 'board-explicit-files'] as const)('preserves the opened Session surface and its Back destination (%s)', async (entry) => {
     const { Platform } = await import('react-native');
     const platform = Platform.OS;
     Object.assign(Platform, { OS: 'web' });
@@ -207,6 +207,21 @@ it.each(['clean', 'file', 'retained', 'stash', 'chat-file', 'chat-reopen', 'spli
     const { replacePersistentUiStateForTest } = await import('@/dev/testkit/harness/persistentUiState');
     const previousSurfaces = sessionLastMobileSurfaceState.readAll();
     if (fromBoard) onTestFinished(() => replacePersistentUiStateForTest(sessionLastMobileSurfaceState, previousSurfaces));
+    if (entry === 'retained-pane-pressure') {
+        const { paneUiState } = await import('@/sync/domains/state/filePaneUiState');
+        const { appPaneReduce, createAppPaneState } = await import('@/components/appShell/panes/model/appPaneReducer');
+        const { serializePersistedPaneScope } = await import('@/components/appShell/panes/model/paneScopePersistence');
+        const { createSessionPaneScopeId } = await import('@/components/sessions/panes/sessionPaneScopeId');
+        const previousPanes = paneUiState.readAll();
+        onTestFinished(() => replacePersistentUiStateForTest(paneUiState, previousPanes));
+        for (let index = 0; index < 12; index++) {
+            const scopeId = createSessionPaneScopeId(`other-session-${index}`, fixture.home.id);
+            const saved = appPaneReduce(createAppPaneState({ maxScopesInMemory: 12 }), {
+                type: 'setMainHidden', scopeId, hidden: true,
+            });
+            paneUiState.set(scopeId, serializePersistedPaneScope(saved.scopes[scopeId], { preserveDesktopVisibility: false }));
+        }
+    }
     const { resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
     const { SessionCockpitChromeRegistryProvider } = await import('./SessionCockpitChromeRegistry');
     const { MobileBottomChromeHost } = await import('@/components/navigation/mobile/chrome/MobileBottomChromeHost');

@@ -5,6 +5,7 @@ import { useDestinationParams, useDestinationRouter, useDestinationFocus, useDes
 import type { DetailsTab } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
 
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import { useActivePaneScope } from '@/components/appShell/panes/hooks/useActivePaneScope';
 import { buildDetailsWorkspaceStateView } from '@/components/appShell/panes/details/workspace/detailsWorkspaceSelectors';
 import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
 import { SessionInvalidLinkFallback } from '@/components/sessions/shell/SessionInvalidLinkFallback';
@@ -89,6 +90,7 @@ export function SessionDetailsDestinationBody() {
         leaf: 'details', sessionId, params, cockpitEnabled, terminalTabAvailable,
     });
     const scopeId = createSessionPaneScopeId(sessionId, serverId, instanceKey);
+    useActivePaneScope(scopeId, Boolean(sessionId && cockpitEnabled && sessionHydrated && !redirectingToCockpit));
     const pane = useAppPaneScope(scopeId, selectSessionDetailsPaneSlice);
     const detailsState = React.useMemo(
         () => (pane.scopeState ? buildDetailsWorkspaceStateView(pane.scopeState) : null),
