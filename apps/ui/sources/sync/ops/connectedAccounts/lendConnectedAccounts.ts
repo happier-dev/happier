@@ -17,7 +17,7 @@ import { prepareKeptOwnAgentsV1, prepareRunOwnAgentsV1 } from '@happier-dev/prot
 import { assertRunProviderPlacementV1, lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
 import { readArmedWorkflowSignInNeedsV1, type readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readWorkflowRunPoolAccountsV1, withRunOwnAgentsV1, type WorkflowRunSignInsV1, type WorkflowSignInNeeds } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
-import { readDetachedStartProviderConnectionIdsV1, readInitialDetachedReviewEngineRunSelectionV1, readReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
+import { readDetachedStartProviderConnectionIdsV1, readInitialReviewEngineRunSelectionV1, readReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
 import type { ReviewEngineReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 
 import { readConnectedAccountCatalogForMutationInContext } from '@/sync/api/account/apiConnectedAccountCatalog';
@@ -255,12 +255,15 @@ export async function readBackgroundRunSignInsInContext(account: LazyActionAccou
     return await withOwnAgentsInContext(account, signIns, listBackgroundRunOwnAgentTargetsV1(input), true, computer, signal);
 }
 
-/** Lend the choices of the direct runner the person chose for a new detached Review. */
 export async function readInitialReviewRunSignInsInContext(account: LazyActionAccountContext, input: unknown,
-    computer: OtherComputer, signal?: AbortSignal): Promise<{ reviewer: ReviewEngineReviewerSelectionV1; signIns: WorkflowRunSignInsV1;
-      selection: NonNullable<ReturnType<typeof readInitialDetachedReviewEngineRunSelectionV1>>['selection'] } | undefined> {
-    const choice = readInitialDetachedReviewEngineRunSelectionV1(input);
-    return choice ? { reviewer: choice.reviewer, selection: choice.selection, signIns: await readReviewRunSignIns(account, choice.selection, computer, signal) } : undefined;
+    computer: OtherComputer, signal?: AbortSignal, allowAttached = false): Promise<{ reviewer: ReviewEngineReviewerSelectionV1; signIns: WorkflowRunSignInsV1;
+      selection: NonNullable<ReturnType<typeof readInitialReviewEngineRunSelectionV1>>['selection'] } | undefined> {
+    const choice = readInitialReviewEngineRunSelectionV1(input, { allowAttached });
+    if (!choice) return undefined;
+    const signIns = allowAttached
+        ? await readBackgroundRunSignInsInContext(account, choice.selection, computer, signal) ?? { defaultsByAgentTargetKey: {}, accounts: [] }
+        : await readReviewRunSignIns(account, choice.selection, computer, signal);
+    return { reviewer: choice.reviewer, selection: choice.selection, signIns };
 }
 
 export async function readReviewRunnerSignInsInContext(account: LazyActionAccountContext, reviewer: ReviewEngineReviewerSelectionV1,

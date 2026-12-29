@@ -2,7 +2,7 @@ import type { PermissionIntent } from '@happier-dev/agents';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { SessionRunnerStartingModeV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
 import { retireGoneLocalSessionRpcHost } from '@/session/transport/rpc/localSessionRpcChannel';
-import { retirePendingRunProvidersForHost } from './connectedServices/runs/pendingRunTeamAccount';
+import { retirePendingRunHandoversForHost } from './connectedServices/runs/pendingRunTeamAccount';
 import { configuration } from '@/configuration';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import type { SessionHeldAgentV1 } from '@/subprocess/supervision/sessionHolder';
@@ -1429,7 +1429,7 @@ async function removeSessionMarkerUnlocked(
       } finally {
         // A replacement command can already own the endpoint in the same warm host.
         if (marker?.happySessionId && marker.pid !== ownership?.replacementHostPid) {
-          retirePendingRunProvidersForHost(marker.happySessionId, marker.pid);
+          retirePendingRunHandoversForHost(marker.happySessionId, marker.pid);
           await retireGoneLocalSessionRpcHost({ sessionId: marker.happySessionId, pid: marker.pid });
         }
       }

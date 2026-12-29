@@ -55,7 +55,7 @@ import { createSessionDataKeyCipher } from '@/sync/encryption/sessionDataKeyCiph
 import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isDelegatedPresetStartV1, readRestrictedRequesterAccountRefusalV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
-import { getActionSpec, isActionAboutSessionV1, bringsPersonSignInToFullMachineV1, projectExternalActionMachineRuntimeDemandV1, projectSessionSpawnNewApiRequest } from '@happier-dev/protocol/actions/actionSpecs';
+import { getActionSpec, isActionAboutSessionV1, bringsPersonSignInToFullMachineV1, requestsRestrictedAttachedReviewStartV1, projectExternalActionMachineRuntimeDemandV1, projectSessionSpawnNewApiRequest } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1';
@@ -2281,7 +2281,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     if (!root.sessionActionOrigin && !root.sessionActionSource && !root.workflowActionOrigin) {
                         const { readInitialReviewRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
                         const reviewSignIns = await readInitialReviewRunSignInsInContext(account, params.input,
-                            { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal);
+                            { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal, root.restrictedTarget === true);
                         if (reviewSignIns) {
                             const { content, omissions } = await prepareRestrictedRunStartContentV1(reviewSignIns.selection, root.machineId,
                                 createUiRunStartContentPorts(account, root, params.signal, readRequesterGitIdentity));
@@ -3416,8 +3416,14 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         }
         target = requestedShellTarget;
     }
+    const requestedRestrictedAttachedReview = actsOnSession && foreignCustody && custody.sessionStart === 'scoped'
+        && custody.accessClass === 'restricted' && params.actionId === REVIEW_START_ACTION_ID_V1
+        && target.kind === 'machine' && !pluginInvocation && !params.invocation?.reviewedParent
+        && requestsRestrictedAttachedReviewStartV1({ actionId: params.actionId, input: params.input, accessClass: custody.accessClass,
+            accountEncryptionMode: (workflowMode ??= await account.resolveAccountMode(params.signal)),
+            credential: account.credentialAuthorityKind, authority: params.authority ?? params.invocation?.authority, caller, surface });
     // This Action would carry the person's sign-in, and that Machine runs their Sessions without it.
-    if (actsOnSession && !reviewCountSession && foreignCustody && custody.sessionStart === 'scoped'
+    if (actsOnSession && !reviewCountSession && !requestedRestrictedAttachedReview && foreignCustody && custody.sessionStart === 'scoped'
         && !(target.kind === 'session' && isRetainedSessionTranscriptActionIdV1(params.actionId))
         && !(custody.accessClass === 'restricted' && isSessionShellTargetV1(params.actionId, target))
         && !bringsPersonSignInToFullMachineV1({ actionId: params.actionId, input: params.input, accessClass: custody.accessClass,
@@ -3429,7 +3435,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     const restrictedSpawn = params.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
         && (custody?.sessionStart === 'scoped' || params.startsWithoutSignIn === true);
     const restrictedWorkflow = pressedWorkflow && custody?.accessClass === 'restricted' && custody.sessionStart === 'scoped';
-    const restrictedRunOrReview = detachedRunOrReview && custody?.sessionStart === 'scoped'
+    const restrictedRunOrReview = requestedRestrictedAttachedReview || detachedRunOrReview && custody?.sessionStart === 'scoped'
         && (!foreignCustody || custody.accessClass !== 'full' || params.startsWithoutSignIn === true);
     // Another person's Machine receives a Session only through the handoff Home signed, also from one of this person's own.
     const handoffTargetId = foreignCustody ? undefined : params.handoffAdmission?.targetMachineId;

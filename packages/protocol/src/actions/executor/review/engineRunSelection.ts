@@ -36,11 +36,15 @@ export function readReviewEngineRunSelectionV1(engineId: string, input: EngineRu
   };
 }
 
-/** Resolve the direct runner's choices once for a detached Review's first Run. */
 export function readInitialDetachedReviewEngineRunSelectionV1(input: unknown) {
+  return readInitialReviewEngineRunSelectionV1(input);
+}
+
+/** Resolve the first direct runner's choices. A scoped attached Review names its Session. */
+export function readInitialReviewEngineRunSelectionV1(input: unknown, { allowAttached = false } = {}) {
   const review = ReviewStartInputSchema.safeParse(input);
-  if (!review.success || review.data.target?.kind !== 'detached' || review.data.reviewRound
-    || requiresReviewWorkflowCompositionV1(review.data)) return undefined;
+  if (!review.success || review.data.reviewRound || requiresReviewWorkflowCompositionV1(review.data)) return undefined;
+  if (review.data.target?.kind !== 'detached' && (!allowAttached || !review.data.sessionId)) return undefined;
   const reviewer = review.data.reviewers[0];
   if (reviewer?.kind !== 'engine') return undefined;
   const selection = readReviewEngineRunSelectionV1(reviewer.engineId, { ...review.data, ...reviewer });

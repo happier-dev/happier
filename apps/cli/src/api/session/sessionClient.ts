@@ -2345,7 +2345,8 @@ export class ApiSessionClient extends EventEmitter {
             sessionId: this.sessionId,
             credentialToken: options.runtimePrincipalCredentials?.token ?? this.token,
             ...(this.metadataAuthorityKind === 'owner' ? {} : { rpcCalls: false as const }),
-            ...(options.runtimePrincipalCredentials ? { admittedStarts: true as const } : {}),
+            ...(options.runtimePrincipalCredentials ? { admittedStarts: true as const }
+                : this.runtimePrincipalAccountId ? { admittedStarts: { reviewAccountId: this.runtimePrincipalAccountId } } : {}),
             handleRequest: async (request, localActionContext) => this.closed
                 ? buildSessionRunnerUnavailableRefusal()
                 : await runWithServerHttpBaseUrl(this.transport.serverUrl, () => this.rpcHandlerManager.handleRequest(request, undefined, 'local_session_channel', localActionContext)),

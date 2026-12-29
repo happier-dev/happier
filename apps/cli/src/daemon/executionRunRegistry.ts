@@ -39,6 +39,7 @@ import {
   RetainedExecutionRunRecordSchema, projectRetainedExecutionRunState, projectExecutionRunHostLoss,
   type RetainedExecutionRunRecord,
 } from '@/agent/runtime/bridges/executionRun/retainedState';
+import { retirePendingRunReviewSignIns } from './connectedServices/runs/pendingRunTeamAccount';
 import { hasPersistedExecutionRunRecoveryWait } from './connectedServices/runtimeAuth/temporaryThrottleRetryScheduler';
 import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import { isExecutionRunInRequesterAccountScope } from '@/agent/runtime/bridges/executionRun/requesterScope';
@@ -465,6 +466,7 @@ async function removeRetainedRunStateFiles(runId: string): Promise<void> {
     try { await removeProtectedLocalStateFile(path); }
     catch (error) { if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error; }
   }
+  retirePendingRunReviewSignIns(runId);
 }
 
 export async function readRetainedExecutionRunRecord(runId: string): Promise<RetainedExecutionRunRecord | null> {

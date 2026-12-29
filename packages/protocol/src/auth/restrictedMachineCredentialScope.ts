@@ -129,10 +129,8 @@ export function isPlainSharedReviewStartBindingV1(binding: ExternalActionExecuti
     && !binding.restrictedTarget && isBoundMachineTargetV1(binding) && isDirectRunRequesterV1(binding);
 }
 
-/** Restricted Sessions have no requester sign-in for local admitted Review starts. */
-export function isFullMachineAttachedReviewStartBindingV1(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
-  return !binding.restrictedTarget
-    && (isScopedReviewStartBindingV1(binding) || isPlainSharedReviewStartBindingV1(binding));
+export function isAdmittedReviewStartBindingV1(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
+  return isScopedReviewStartBindingV1(binding) || isPlainSharedReviewStartBindingV1(binding);
 }
 
 /** Signed scoped codecs carry only installation-specific Action material. */

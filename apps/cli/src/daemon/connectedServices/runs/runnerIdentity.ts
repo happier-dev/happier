@@ -10,7 +10,7 @@ import { keepsAccountContentClosed, readSessionAccountId } from '@/daemon/sessio
 import { normalizeOptionalString } from '../sessionAuthSwitch/targets';
 import { createRunLentConnectedAccountsReader, createSessionLentConnectedAccountsReader, readConnectedAccountsInOthersSession } from '../sessionGrants/lentConnectedAccounts';
 import type { CreateExecutionRunConnectedServicesBridgeDeps } from './executionRunMaterialization';
-import { takePendingRunTeamAccount } from './pendingRunTeamAccount';
+import { readPendingRunReviewSignIns, takePendingRunTeamAccount } from './pendingRunTeamAccount';
 import { trackedSessionOnProcess, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 import { logger } from '@/ui/logger';
 import type { ConnectedServiceRunRestoreWaitHandler } from './materializeContract';
@@ -115,17 +115,24 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
       .some(accountId => accountId !== undefined && accountId === runRequester?.requester.accountId);
     const sessionAccountId = readSessionAccountId(tracked);
     const requesterAccountId = runRequester?.requester.accountId ?? record?.requesterWorkAttributionV1?.accountId;
+    const reviewRun = record?.state.intent === 'review' && runId && requesterAccountId && requesterAccountId === sessionAccountId;
+    const reviewSignIns = reviewRun && readPendingRunReviewSignIns({
+      sessionId: parentSessionId, runId, requesterAccountId, hostPid: runnerPid,
+    });
+    const restrictedReview = reviewRun && tracked.scopedSessionRequester?.start?.binding.restrictedTarget === true;
     const runTeamAccount = selectedDirectTeamAccount && record?.state.status === 'running'
       && requesterAccountId && requesterAccountId !== params.externalActionAccountId && runId
       ? takePendingRunTeamAccount({ sessionId: parentSessionId, runId, requesterAccountId })
       : undefined;
     return Object.freeze({ identity: tracked, parentSessionId,
       ...(!othersRun ? { teamCredentialBindings: tracked.spawnOptions?.teamCredentialBindings } : {}),
-      lentAccountsOwnMachine: params.externalActionAccountId === undefined
+      lentAccountsOwnMachine: reviewSignIns || restrictedReview ? false : params.externalActionAccountId === undefined
         ? undefined
         : (requesterAccountId ?? sessionAccountId) === params.externalActionAccountId,
       ...(!othersRun && sessionAccountId && tracked.lentRunOwnAgents ? { broughtAgents: { accountId: sessionAccountId, agents: [...tracked.lentRunOwnAgents] } } : {}),
-      ...(runTeamAccount ? { lentConnectedAccounts: createRunLentConnectedAccountsReader({
+      ...(reviewSignIns || restrictedReview
+        ? { lentConnectedAccounts: createRunLentConnectedAccountsReader(reviewSignIns ? reviewSignIns.signIns : undefined) }
+        : runTeamAccount ? { lentConnectedAccounts: createRunLentConnectedAccountsReader({
         defaultsByAgentTargetKey: {}, accounts: [], teamConnectedAccount: runTeamAccount,
       }) } : othersRun ? { lentConnectedAccounts: readConnectedAccountsInOthersSession } : keepsAccountContentClosed(tracked, params.externalActionAccountId)
         ? { lentConnectedAccounts: createSessionLentConnectedAccountsReader(tracked) } : {}),

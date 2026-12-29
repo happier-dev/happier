@@ -9,8 +9,8 @@ import type { ExecutionRunRequestedBy, ExecutionRunReviewRoundCustody, Execution
 import { projectExecutionRunGetResponse } from '@/agent/runtime/bridges/executionRun/publicState';
 import { resolveExecutionRunLaunchAuthority } from '@/agent/runtime/bridges/executionRun/requesterScope';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
-import { isScopedReviewStartBindingV1, startsEncryptedForeignRunV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { isFullMachineAttachedReviewStartBindingV1, isPlainSharedReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { startsEncryptedForeignRunV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { isAdmittedReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { readReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
 import { ReviewNativeNewRoundInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { isSealedLimitedTokenReviewIdV1, type ReviewEngineReviewerSelectionV1, type ReviewStartInput } from '@happier-dev/protocol/reviews/reviewStart';
@@ -802,10 +802,10 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       });
       const runRequester = readRequesterAccountActionContext(runAuthorization);
       const callerAuthorization = sessionId === null ? caller?.callerInputAuthorization
-        : attachedRequesterAuthorization && isFullMachineAttachedReviewStartBindingV1(attachedRequesterAuthorization.binding)
+        : attachedRequesterAuthorization && isAdmittedReviewStartBindingV1(attachedRequesterAuthorization.binding)
           ? attachedRequesterAuthorization : undefined;
       const plainScopedReview = callerAuthorization && callerAuthorization.binding.accountEncryptionMode === 'plain'
-        && (isScopedReviewStartBindingV1(callerAuthorization.binding) || isPlainSharedReviewStartBindingV1(callerAuthorization.binding));
+        && isAdmittedReviewStartBindingV1(callerAuthorization.binding);
       const reviewAuthorization = parsed.data.intent === 'review'
         && (plainScopedReview || readRequesterReviewKey(callerAuthorization)?.runSignIns) ? callerAuthorization : undefined;
       const detachedRequesterAuthorization = runRequester?.authorization ?? reviewAuthorization;
@@ -957,6 +957,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const sealedReviewReplay = sessionId === null && parsed.data.intent === 'review'
         && isRecord(reviewRound) && reviewRound.roundOrdinal === 1 && typeof reviewRound.reviewId === 'string'
         && isSealedLimitedTokenReviewIdV1(reviewRound.reviewId) && actionOptions?.actionRequestId === reviewRound.reviewId;
+      const restrictedAttachedReview = sessionId !== null && reviewAuthorization?.binding.restrictedTarget === true;
       const started = await params.manager.start({
         ...runStartRequest,
         ...(requesterReviewPorts ? { requesterReviewPorts } : {}),
@@ -1012,7 +1013,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           instructions: runStartRequest.instructions?.trim() ? runStartRequest.instructions : normalizedReviewIntentInput.instructions,
         } : {}),
         ...readRunRequestAuthority(requestedBy, caller, actionOptions?.causalPermissionAuthority),
-        ...(actionOptions?.actionRequestId && (workflowStep || hasStartEnvironmentReceipt || invocation?.admittedGuestStart || sealedReviewReplay)
+        ...(actionOptions?.actionRequestId && (workflowStep || hasStartEnvironmentReceipt || invocation?.admittedGuestStart || sealedReviewReplay || restrictedAttachedReview)
           ? { actionRequestId: actionOptions.actionRequestId,
               ...(workflowStep && typeof fanoutIndex === 'number' ? { fanoutIndex } : {}) }
           : {}),

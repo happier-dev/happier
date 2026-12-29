@@ -58,7 +58,7 @@ import { deriveExecutionRunIdFromActionRequestId, isAttachedExecutionRunStartV1,
 import { openRunStartChoicesReceiptV1, readReviewRoundStartSelectionV1, sealReviewRunnerChoiceV1, sealRunStartChoicesReceiptV1, type RunStartChoiceV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
 import { deriveEd25519KeyPair, ED25519_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/ed25519';
 import { isDelegatedPresetStartV1, readRestrictedRequesterAccountRefusalV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
-import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, isActionAboutSessionV1, bringsPersonSignInToFullMachineV1, isFullEncryptedGuestAttachedRunStartV1, projectExternalActionMachineRuntimeDemandV1, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
+import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, isActionAboutSessionV1, bringsPersonSignInToFullMachineV1, isFullEncryptedGuestAttachedRunStartV1, requestsRestrictedAttachedReviewStartV1, projectExternalActionMachineRuntimeDemandV1, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { isAgentInitiatedApprovalRequiredByDefault } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -2887,7 +2887,12 @@ async function prepareOriginalAccountAction(
     // This root would carry the requester's sign-in, and this Machine runs their Sessions without it.
     const caller = workflow?.context.actionCaller ?? input.invocation?.caller;
     const surface = workflow?.context.surface ?? input.invocation?.surface ?? 'cli';
-    if (startsWithoutKey && !scopedDetachedMachineAction && (!controllerMaterial || encryptedReview)
+    const requestedRestrictedAttachedReview = foreign && !workflow && !scopedController && input.target.kind === 'machine'
+      && input.credentials.credentialProvenance !== 'api_token' && !input.invocation?.reviewedParent
+      && requestsRestrictedAttachedReviewStartV1({ actionId: input.actionId, input: input.input,
+        accessClass: installedPublication?.accessClass, accountEncryptionMode: mode.mode, credential: kind,
+        authority: automationCeiling ? 'account_automation' : input.authority ?? input.invocation?.authority, caller, surface });
+    if (startsWithoutKey && !scopedDetachedMachineAction && !requestedRestrictedAttachedReview && (!controllerMaterial || encryptedReview)
       && installedPublication?.access?.sessionStart === 'scoped'
       && isActionAboutSessionV1({ actionId: input.actionId, input: input.input, target: input.target, caller, surface })
       && !fullAttachedRun && (workflow || !bringsPersonSignInToFullMachineV1({ actionId: input.actionId, input: input.input,
@@ -3105,9 +3110,11 @@ async function prepareOriginalAccountAction(
         restrictedReviewBirth = await createRestrictedReviewBirth({ contentRoot: account.material.contentRoot,
           dataKey: restrictedSessionDataKey, accountId: root.accountId, homeId: root.serverIdentityId,
           token: input.credentials.token, serverBaseUrl: homeUrl, signal: input.signal });
-        if (fullGuestReview || scopedReview) {
-          const { readInitialDetachedReviewEngineRunSelectionV1 } = await import('@happier-dev/protocol/actions/executor/review/engineRunSelection');
-          const choice = readInitialDetachedReviewEngineRunSelectionV1(input.input);
+        const admittedRestrictedAttachedReview = requestedRestrictedAttachedReview && root.restrictedTarget === true
+          && isScopedReviewStartBindingV1(root);
+        if (fullGuestReview || scopedReview || admittedRestrictedAttachedReview) {
+          const { readInitialReviewEngineRunSelectionV1 } = await import('@happier-dev/protocol/actions/executor/review/engineRunSelection');
+          const choice = readInitialReviewEngineRunSelectionV1(input.input, { allowAttached: admittedRestrictedAttachedReview });
           if (choice) {
             if (fullGuestReview && !choice.selection.runnerAgentTarget) return {
               ...fail('requester_agent_credential_isolation_unavailable'), error: 'Choose your own Agent sign-in to start this Review.',

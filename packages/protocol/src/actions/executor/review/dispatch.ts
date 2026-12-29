@@ -50,7 +50,7 @@ import { readReviewEngineRunSelectionV1 } from './engineRunSelection.js';
 import { takeReviewSessionSetupV1 } from './sessionSetup.js';
 import { readReviewStartEngineInventoryV1, selectReviewEngineItemV1, type ReviewEngineAdmissionV1 } from './engineAdmission.js';
 
-import { isFullMachineAttachedReviewStartBindingV1 } from '../../../auth/restrictedMachineCredentialScope.js';
+import { isAdmittedReviewStartBindingV1 } from '../../../auth/restrictedMachineCredentialScope.js';
 
 export { reviewScopeForInput } from '../../../reviews/reviewEngines.js';
 
@@ -447,10 +447,10 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         const detached = importInput !== null || readRecord(data.target).kind === 'detached'
           || ctx.actionCaller?.kind === 'workflowRun';
         const signedStart = ctx.externalActionExecutionAuthorization?.binding;
-        // Use the Review ID Home admits for detached, API token, and Full guest starts.
+        // Use the Review ID Home admits for detached, API token, and shared computer starts.
         const signedReviewId = signedStart?.actionId === REVIEW_START_ACTION_ID_V1
           && (detached || 'credentialId' in signedStart
-            || isFullMachineAttachedReviewStartBindingV1(signedStart))
+            || isAdmittedReviewStartBindingV1(signedStart))
           ? deriveAdmittedDetachedReviewIdV1(signedStart) : undefined;
         const sessionId = detached ? null : resolveSessionIdFromInput(parsed.data, ctx);
         if (!detached && !sessionId) return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' };

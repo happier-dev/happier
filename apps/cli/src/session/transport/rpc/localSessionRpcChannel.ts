@@ -4,7 +4,7 @@ import { ProtectedSessionLiveSettingsSchema, type SessionHostRequesterSettings }
 import type { FeaturesResponse } from '@happier-dev/protocol';
 import { SessionGuardNoticeRequestV1Schema, type SessionGuardNoticeRequestV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
 import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { isFullMachineAttachedReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { isAdmittedReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { isReviewNewRoundRunActionV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
@@ -110,7 +110,15 @@ function isAdmittedReviewCall(method: string, request: unknown, sessionId: strin
   const starter = context?.admittedSessionRunStarter;
   if (!binding || starter?.sessionId !== sessionId || starter.accountId !== accountId || binding.accountId !== accountId) return false;
   return method === SESSION_RPC_METHODS.EXECUTION_RUN_START && readRecord(request).intent === 'review'
-    && isFullMachineAttachedReviewStartBindingV1(binding);
+    && isAdmittedReviewStartBindingV1(binding);
+}
+
+function allowsAdmittedStart(registration: Pick<LocalSessionRpcDescriptorV1, 'admittedStarts' | 'accountId'>,
+  method: string, request: unknown, sessionId: string, context: LocalSessionRpcActionContext | undefined,
+  admittedRunLaunchOrWait: boolean): boolean {
+  return registration.admittedStarts === 'review'
+    ? isAdmittedReviewCall(method, request, sessionId, registration.accountId, context)
+    : registration.admittedStarts === true && admittedRunLaunchOrWait;
 }
 
 async function restoreAdmittedReview(
@@ -155,7 +163,7 @@ type LocalSessionRpcDescriptorV1 = Readonly<{
   /** Published only for transcript registration: Session RPC keeps the server path. */
   rpcCalls?: false;
   /** Beside `rpcCalls: false`: a Run start the daemon admitted for `accountId` is still served here. */
-  admittedStarts?: true;
+  admittedStarts?: true | 'review';
 }>;
 
 export type LocalSessionRpcTarget = Readonly<{
@@ -191,10 +199,10 @@ export type LocalSessionRpcTarget = Readonly<{
    */
   rpcCalls?: false;
   /**
-   * With `rpcCalls: false`: this process runs for the person of `credentialToken` on somebody else's
-   * computer, and only that computer's daemon can bring it the Run start it admitted for them.
+   * With `rpcCalls: false`, the daemon can bring a Run start already admitted for this Session.
+   * A host running for a principal without that principal's sign-in accepts Review starts alone.
    */
-  admittedStarts?: true;
+  admittedStarts?: true | Readonly<{ reviewAccountId: string }>;
 }>;
 
 type RegisteredTarget = Readonly<{
@@ -202,7 +210,7 @@ type RegisteredTarget = Readonly<{
   /** Whether this target serves Session RPC locally; otherwise it only takes transcript registration. */
   rpcCalls: boolean;
   /** Whether it serves an admitted Run start, and nothing else, without `rpcCalls`. */
-  admittedStarts: boolean;
+  admittedStarts: LocalSessionRpcDescriptorV1['admittedStarts'];
   accountId: string;
   authority: LocalCallerAuthority;
   descriptorPath: string;
@@ -384,7 +392,8 @@ function admitLocalPacket(current: Ingress, body: unknown): Readonly<{
   const admittedRunLaunch = isAdmittedRunLaunch(unscopedMethod, fields.params, localActionContext);
   const admittedRunStartWait = registered !== undefined
     && isAdmittedRunStartWait(unscopedMethod, sessionId, registered.accountId, localActionContext);
-  if (!registered || !registered.rpcCalls && !(registered.admittedStarts && (admittedRunLaunch || admittedRunStartWait))) {
+  if (!registered || !registered.rpcCalls && !allowsAdmittedStart(registered, unscopedMethod, fields.params, sessionId,
+    localActionContext, admittedRunLaunch || admittedRunStartWait)) {
     return { status: 404, error: 'Session is not hosted on this local channel', errorCode: 'local_session_unavailable' };
   }
   const authorization = isAdmittedAutomationPermissionLocalContext(unscopedMethod, localActionContext)
@@ -673,16 +682,16 @@ async function writeDescriptor(path: string, descriptor: LocalSessionRpcDescript
  * retirement that removes the descriptor and, after the last Session, closes the endpoint.
  */
 export async function registerLocalSessionRpcTarget(target: LocalSessionRpcTarget): Promise<() => Promise<void>> {
-  // Only a host holding a full Account/terminal credential of the Session owner serves Session RPC
-  // locally; a restricted host (ephemeral runner, API token) or another person's runtime keeps every
-  // call on the server's admission. Any runtime that writes the transcript still takes the daemon's
-  // transcript registration here (register-then-serve).
+  // Full Session RPC requires the owner's Account/terminal credential. A host without the
+  // principal's sign-in can accept Review starts already admitted by its daemon.
+  // Transcript registration still comes from the daemon before serving.
   const hostKind = readCredentialKind(target.credentialToken);
   const localKind = hostKind !== null && LOCAL_ROUTE_CREDENTIAL_KINDS.has(hostKind);
-  const rpcCalls = target.rpcCalls !== false && localKind;
-  const admittedStarts = !rpcCalls && target.admittedStarts === true && localKind;
+  const reviewAccountId = typeof target.admittedStarts === 'object' ? target.admittedStarts.reviewAccountId : undefined;
+  const rpcCalls = target.rpcCalls !== false && reviewAccountId === undefined && localKind;
+  const admittedStarts = reviewAccountId !== undefined ? 'review' : !rpcCalls && target.admittedStarts === true && localKind ? true : undefined;
   if (!rpcCalls && !admittedStarts && !target.registerTranscriptSecrets) return async () => {};
-  const accountId = readAccountIdFromToken(target.credentialToken);
+  const accountId = reviewAccountId ?? readAccountIdFromToken(target.credentialToken);
   if ((rpcCalls || admittedStarts) && !accountId) throw new Error('Local Session RPC requires the Session Account credential');
   ingress ??= startIngress().catch(error => { ingress = null; throw error; });
   const current = await ingress;
@@ -699,7 +708,7 @@ export async function registerLocalSessionRpcTarget(target: LocalSessionRpcTarge
       admittedStartContextVersion: 1,
       admittedRunTurnContextVersion: 1,
       ...(rpcCalls ? {} : { rpcCalls: false as const }),
-      ...(admittedStarts ? { admittedStarts: true as const } : {}),
+      ...(admittedStarts ? { admittedStarts } : {}),
       endpoint: { kind: current.endpoint.kind, path: current.endpoint.endpointPath }, pid: process.pid,
     });
   } catch (error) {
@@ -1039,17 +1048,19 @@ export function resolveLocalSessionRpcRoute(input: Readonly<{
   const admittedRunLaunch = isAdmittedRunLaunch(input.method, input.request, input.localActionContext);
   if (!admittedAutomationPermission && !resolveSocketRpcSameAccountSessionAuthorizationV1(input.method, input.sessionId,
     { admittedAgentStart: input.method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE ? admittedRunLaunch : Boolean(input.localActionContext) })) return null;
-  // Only credentials whose server admission is exactly "Account + Session access" go local. Restricted
-  // kinds (ephemeral Session runners, API tokens) keep the server's extra principal checks.
   const credentialKind = readCredentialKind(input.token);
-  if (!credentialKind || !LOCAL_ROUTE_CREDENTIAL_KINDS.has(credentialKind)) return null;
+  if (!credentialKind || (!LOCAL_ROUTE_CREDENTIAL_KINDS.has(credentialKind) && credentialKind !== 'restricted_machine')) return null;
   const descriptor = readDescriptor(input.sessionId);
   if (!descriptor) return null;
   const admittedReview = descriptor.accountId && isAdmittedReviewCall(input.method, input.request, input.sessionId,
     descriptor.accountId, input.localActionContext);
+  if (credentialKind === 'restricted_machine'
+    && !(descriptor.admittedStarts === 'review' && admittedReview
+      && input.localActionContext?.admittedReview?.authorization.binding.restrictedTarget === true)) return null;
   if (!admittedReview && descriptor.accountId !== readAccountIdFromToken(input.token)) return null;
   const admittedRunStartWait = isAdmittedRunStartWait(input.method, input.sessionId, descriptor.accountId, input.localActionContext);
-  if (descriptor.rpcCalls === false && !(descriptor.admittedStarts && (admittedRunLaunch || admittedRunStartWait))) return null;
+  if (descriptor.rpcCalls === false && !allowsAdmittedStart(descriptor, input.method, input.request, input.sessionId,
+    input.localActionContext, admittedRunLaunch || admittedRunStartWait)) return null;
   if (input.localActionContext && (descriptor.admittedStartContextVersion !== 1
     || (input.method !== SESSION_RPC_METHODS.EXECUTION_RUN_START && !admittedAutomationPermission && !admittedRunStartWait
       && !(descriptor.admittedRunTurnContextVersion === 1 && isExecutionRunTurnSessionRpc(input.method))))) return null;
