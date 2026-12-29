@@ -5,14 +5,13 @@ import {
   BUNDLED_AGENT_CONTRIBUTION_IDENTITIES,
   isBundledAgentId,
 } from '@happier-dev/agents/agent-ids';
-import {
-  getAgentCliBinaryNamesForRuntime,
-  resolveAgentCliOverrideEnvKey,
-  type AgentCliRuntimeSpec,
-  type AgentCliInstallPlatform,
-  type AgentCliManagedInstallSpec,
-  type AgentCliSourcePreference,
+import type {
+  AgentCliRuntimeSpec,
+  AgentCliInstallPlatform,
+  AgentCliManagedInstallSpec,
+  AgentCliSourcePreference,
 } from '@happier-dev/agents/cli/runtime';
+import { getAgentCliBinaryNamesForRuntime, resolveAgentCliOverrideEnvKey } from '@happier-dev/protocol/agents/cliProgram';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
 
 import { absolutePathFromWorkingDirectory } from '../path/absolutePathFromWorkingDirectory.js';
@@ -24,7 +23,7 @@ import { resolveManagedPackageBin } from './managedPackageBin.js';
 import { readChosenAgentProgram, type AgentProgramPathSetting } from './chosenAgentProgram.js';
 
 export * from './chosenAgentProgram.js';
-export { resolveAgentCliOverrideEnvKey } from '@happier-dev/agents/cli/runtime';
+export { resolveAgentCliOverrideEnvKey };
 
 export type AgentCliResolutionSource = 'override' | 'system' | 'managed';
 

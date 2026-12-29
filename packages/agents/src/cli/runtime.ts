@@ -4,18 +4,11 @@ import {
   type BundledAgentId,
 } from '../types.js';
 import { mergeAuthoredWithGeneratedAgentFacts, readBundledAgentFact } from '../definitions/generatedFacts.js';
+import { getAgentCliBinaryNamesForRuntime, resolveAgentCliOverrideEnvKey } from '@happier-dev/protocol/agents/cliProgram';
 import type { PluginAgentCliInstallMetadata } from '@happier-dev/protocol/plugins/contributions/agentCliMetadata';
 import type { AgentDefinitionCliMetadata } from '../definitions/agentDefinition.js';
 
-function readBooleanEnvWithDefault(value: string | undefined, defaultValue: boolean): boolean {
-  if (typeof value !== 'string') return defaultValue;
-  const normalized = value.trim().toLowerCase();
-  if (['1', 'true', 'yes', 'on'].includes(normalized)) return true;
-  if (['0', 'false', 'no', 'off'].includes(normalized)) return false;
-  return defaultValue;
-}
-
-export { resolveAgentCliOverrideEnvKey } from '@happier-dev/protocol/plugins/contributions/agentCliMetadata';
+export { getAgentCliBinaryNamesForRuntime, resolveAgentCliOverrideEnvKey };
 
 export type AgentCliSourcePreference = 'system-first' | 'managed-first';
 export type AgentCliManualInstallKind = 'command' | 'vendor_recipe' | 'none';
@@ -174,19 +167,6 @@ export function getAgentCliBinaryNames(
 ): ReadonlyArray<string> {
   const runtimeSpec = getAgentCliRuntimeSpec(id);
   return runtimeSpec === null ? [] : getAgentCliBinaryNamesForRuntime(runtimeSpec, processEnv);
-}
-
-export function getAgentCliBinaryNamesForRuntime(
-  runtimeSpec: Pick<AgentCliRuntimeSpec, 'binaryName' | 'alternativeBinaryNames' | 'alternativeBinaryFallbackEnabledEnvVar'>,
-  processEnv: Readonly<Record<string, string | undefined>>,
-): ReadonlyArray<string> {
-  const fallbackEnabled = runtimeSpec.alternativeBinaryFallbackEnabledEnvVar
-    ? readBooleanEnvWithDefault(processEnv[runtimeSpec.alternativeBinaryFallbackEnabledEnvVar], true)
-    : true;
-  return [
-    runtimeSpec.binaryName,
-    ...(fallbackEnabled ? (runtimeSpec.alternativeBinaryNames ?? []) : []),
-  ];
 }
 
 const AGENT_CLI_SETUP_SUPPORTED_IDS: ReadonlyArray<BundledAgentId> = AGENT_IDS.filter(id => AGENT_CLI_RUNTIME_SPECS[id] !== null);
