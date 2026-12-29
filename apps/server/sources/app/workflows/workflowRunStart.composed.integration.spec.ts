@@ -74,7 +74,7 @@ import type { AvailableAutomationAccountEncryptionV1 } from '@happier-dev/protoc
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { decryptWithDataKey, encryptWithDataKey } from '../../../../cli/src/api/encryption';
 import { ArtifactBodyEnvelopeV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
-import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
+import { preparePlainAccountApiTokenLabel, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { computeActionInputApprovalDigestV1 } from "@happier-dev/protocol/actions/decisionAuthority";
 import { AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER, AutomationV3WorkerClaimResponseSchema } from "@happier-dev/protocol/automations/automationApiV3";
 import { registerAutomationV3Routes } from "@/app/api/routes/automations/registerAutomationV3Routes";
@@ -82,7 +82,8 @@ import { AUTOMATION_WORKER_CLAIM_HTTP_PATH } from "@/app/api/routes/automations/
 import { setEligibleMachineAccessGrantInTx } from "@/testkit/machineAccessGrant.testkit";
 import { inTx } from "@/storage/inTx";
 import { projectAccountEncryptionCurrentnessFromRow } from '@/app/encryption/accountEncryptionCurrentness';
-import { commitMachineRecipientKeyEnvelopesInTx, readMachineRecipientCensusInTx, removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
+import { resolveMachinePool } from '@/app/machines/pools/machinePoolService';
+import { commitMachineRecipientKeyEnvelopesInTx, readActiveMachineAdmissionInTx, resolveMachineAccessInTx, readMachineRecipientCensusInTx, removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { sealResourceRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -109,8 +110,10 @@ async function shareEncryptedMachine({ machineId, machineDataKey, homeId, custod
 
 describe("composed saved Workflow start admission", () => {
     let harness: LightSqliteHarness;
+    let statementAttempts = 0;
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: "happier-workflow-start-", initAuth: true, initEncrypt: true,
+            onSqliteStatementAttempt: () => { statementAttempts += 1; },
             env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" } });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
@@ -242,13 +245,20 @@ describe("composed saved Workflow start admission", () => {
         { mode: 'e2ee', miswired: false, omitCleanup: false, otherTaskRequester: true },
         { mode: 'plain', miswired: false, omitCleanup: true },
         { mode: 'plain', miswired: false, omitCleanup: false, pressed: true },
+        { mode: 'plain', miswired: false, omitCleanup: false, pressed: true, accessAfterAdmission: 'withdraw' },
+        { mode: 'plain', miswired: false, omitCleanup: false, pressed: true, accessAfterAdmission: 'lower' },
+        { mode: 'plain', miswired: false, omitCleanup: false, pressed: true, accessAfterAdmission: 'begun' },
+        { mode: 'plain', miswired: false, omitCleanup: false, pressed: true, teamPlacement: 'team-grant' },
+        { mode: 'plain', miswired: false, omitCleanup: false, pressed: true, teamPlacement: 'team-pool' },
         { mode: 'plain', miswired: false, omitCleanup: false, pressed: true, fullWorker: 'owner-due-first' },
         { mode: 'plain', miswired: false, omitCleanup: false, pressed: true, fullWorker: 'owner-skips-first' },
         { mode: 'plain', miswired: false, omitCleanup: false, pressed: true, fullWorker: 'skip-undeliverable' },
         { mode: 'e2ee', miswired: false, omitCleanup: false, pressed: true },
-    ] as const)("starts through materialization, signed Action storage and exact Get ($mode, publisher mis-bound: $miswired, legacy admission: $omitCleanup, pressed: $pressed, other Task requester: $otherTaskRequester, Full worker: $fullWorker)", async fixture => {
+    ] as const)("starts through materialization, signed Action storage and exact Get ($mode, publisher mis-bound: $miswired, legacy admission: $omitCleanup, pressed: $pressed, other Task requester: $otherTaskRequester, Full worker: $fullWorker, access: $accessAfterAdmission, placement: $teamPlacement)", async fixture => {
         const { mode, miswired, omitCleanup } = fixture;
         const pressed = 'pressed' in fixture;
+        const accessAfterAdmission = 'accessAfterAdmission' in fixture ? fixture.accessAfterAdmission : undefined;
+        const teamPlacement = 'teamPlacement' in fixture ? fixture.teamPlacement : undefined;
         const fullWorker = 'fullWorker' in fixture ? fixture.fullWorker : undefined;
         const encryptedPressed = pressed && mode === 'e2ee';
         const custodianSecret = encryptedPressed ? tweetnacl.randomBytes(32) : undefined;
@@ -312,11 +322,19 @@ describe("composed saved Workflow start admission", () => {
         app.setSerializerCompiler(serializerCompiler);
         enableAuthentication(app);
         registerWorkflowRunStorageRoutes(app);
+        const machineTeam = teamPlacement && custodian ? await db.team.create({ data: { name: 'Workflow computer Team' } }) : undefined;
         if (custodian) {
+            if (machineTeam) {
+                await db.teamMembership.createMany({ data: [
+                    { teamId: machineTeam.id, accountId: custodian.id, role: 'admin' },
+                    { teamId: machineTeam.id, accountId: account.id, role: 'member' },
+                ] });
+            }
             registerAutomationV3Routes(app);
             registerPressedWorkflowStepSessionPlacementRoutes(app);
             expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId,
-                principal: { kind: 'account', accountId: account.id }, level: 'view',
+                principal: machineTeam ? { kind: 'team', teamId: machineTeam.id } : { kind: 'account', accountId: account.id },
+                level: accessAfterAdmission === 'lower' ? 'admin' : 'view',
                 ...(fullWorker ? { accessClass: 'restricted' } : {}) }))).toMatchObject({ kind: 'saved' });
         }
         const share = custodian && (async () => {
@@ -324,6 +342,13 @@ describe("composed saved Workflow start admission", () => {
                 machineId, machineDataKey, homeId: serverId, custodianAccountId: custodian.id, requesterAccountId: account.id,
             });
         });
+        if (encryptedPressed && custodian) {
+            const actor = { actorAccountId: account.id, machineId };
+            expect(await inTx(tx => resolveMachineAccessInTx(tx, actor)))
+                .toMatchObject({ role: 'use', accessState: 'key_pending', reason: 'recipient_key_pending' });
+            expect(await inTx(tx => readActiveMachineAdmissionInTx(tx, actor)))
+                .toMatchObject({ custodianAccountId: custodian.id, installationId, role: 'use', encryptionMode: 'e2ee' });
+        }
         await share?.();
         registerAccountEncryptionRoutes(app);
         registerExternalActionRoutes(app);
@@ -449,7 +474,22 @@ describe("composed saved Workflow start admission", () => {
         const readRunEncryption = async (heldRun = startCredentials?.heldWorkflowRun) =>
             heldRun && encryption.witness.mode === 'e2ee'
                 ? { kind: 'available' as const, witness: encryption.witness, heldRun } : encryption;
-        const externalTarget = { kind: 'machine' as const, machineId, project: { machineId, directory: projectDirectory } };
+        let selectedMachineId = machineId;
+        if (teamPlacement === 'team-pool' && machineTeam && custodian) {
+            const pool = await db.machinePool.create({ data: {
+                id: randomUUID(), accountId: custodian.id, teamId: machineTeam.id, name: storedPlainPrivateLabel('Workflow Team Pool'),
+            } });
+            await db.machinePoolMember.create({ data: { poolId: pool.id, machineId, priorityTier: 0 } });
+            const placement = await resolveMachinePool({
+                accountId: account.id,
+                input: { poolId: pool.id, requestKey: runId, purpose: 'workflow' },
+                readMachinePresence: async () => ({ state: 'known', machineIds: new Set([machineId]) }),
+            });
+            if (!placement.ok || placement.value.kind !== 'resolved') throw new Error('Expected the Team Pool computer');
+            selectedMachineId = placement.value.machineId;
+        }
+        const externalTarget = { kind: 'machine' as const, machineId: selectedMachineId,
+            project: { machineId: selectedMachineId, directory: projectDirectory } };
         const runs = createWorkflowAccountRunActionOwner({ definitions,
             resolveAccountId: async () => account.id,
             resolveEncryption: () => readRunEncryption(),
@@ -652,9 +692,18 @@ describe("composed saved Workflow start admission", () => {
                                 }),
                             } });
                     };
-                    await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId,
-                        principal: { kind: 'account', accountId: account.id } }));
-                    expect(await db.machineGrant.findFirst({ where: { machineId, accountId: account.id } })).toBeNull();
+                    const principal = { kind: 'account' as const, accountId: account.id };
+                    const removeAccess = () => inTx(tx => removeMachineAccessGrantInTx(tx, {
+                        actorAccountId: custodian.id, machineId, principal,
+                    }));
+                    if (accessAfterAdmission === 'withdraw') {
+                        await removeAccess();
+                        expect(await db.machineGrant.findFirst({ where: { machineId, accountId: account.id } })).toBeNull();
+                    } else if (accessAfterAdmission === 'lower') {
+                        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+                            actorAccountId: custodian.id, machineId, principal, level: 'view',
+                        }))).toMatchObject({ kind: 'saved' });
+                    }
                     const other = { machineId: randomUUID(), installationId: randomUUID(), keyPair: tweetnacl.sign.keyPair() };
                     await createTrustedMachineInstallation({ accountId: custodian.id, ...other });
                     const otherBearer = await install({ machineId: other.machineId, installationId: other.installationId });
@@ -695,7 +744,9 @@ describe("composed saved Workflow start admission", () => {
                             } });
                         }
                         if (ownDueFirst) {
+                            const beforeOwnerClaim = statementAttempts;
                             const ownerClaim = await claim({ machineId, installationId, keyPair }, workerBearer);
+                            console.info('Workflow claim statements', fullWorker, 'owner', statementAttempts - beforeOwnerClaim);
                             expect(ownerClaim.statusCode, ownerClaim.payload).toBe(200);
                             expect(ownerClaim.json()).toMatchObject({ run: { id: olderRun.id }, accountCurrentness: { mode: 'plain' } });
                             expect(ownerClaim.json()).not.toHaveProperty('pressedWorkflowStart');
@@ -703,9 +754,20 @@ describe("composed saved Workflow start admission", () => {
                     }
                     const claimNonce = randomUUID();
                     const claimIssuedAt = Date.now();
+                    const beforeGuestClaim = statementAttempts;
                     const claimed = await claim({ machineId, installationId, keyPair }, workerBearer, claimNonce, claimIssuedAt);
+                    console.info('Workflow claim statements', accessAfterAdmission ?? teamPlacement ?? fullWorker ?? mode, 'guest', statementAttempts - beforeGuestClaim);
                     expect(claimed.statusCode, claimed.payload).toBe(200);
                     const claimedRun = AutomationV3WorkerClaimResponseSchema.parse(claimed.json());
+                    if (accessAfterAdmission === 'withdraw') {
+                        expect(claimedRun.run).toBeNull();
+                        expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({
+                            state: 'failed', errorCode: 'target_unavailable', workflowCustodyState: 'settled', workflowCheckpointEnvelope: null,
+                        });
+                        expect(await execute({ actionId: 'workflow.run.get', input: { runId }, context }))
+                            .toMatchObject({ run: { id: runId, state: 'failed', errorCode: 'target_unavailable' } });
+                        return;
+                    }
                     expect(claimedRun.run?.id).toBe(runId);
                     expect(claimedRun).toMatchObject({
                         automation: null, run: { id: runId, machineAdmission: {
@@ -757,6 +819,8 @@ describe("composed saved Workflow start admission", () => {
                             return await executeStep(args);
                         },
                     });
+                    let begunReclaim: Awaited<ReturnType<typeof claim>> | undefined;
+                    const previousWorkerLostLease = new Error('The previous worker lost its lease');
                     const result = await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
                         const coordinate = createProductionWorkflowRunCoordinator({
                             accountId: account.id, machineId, token: workerBearer,
@@ -785,6 +849,16 @@ describe("composed saved Workflow start admission", () => {
                                 },
                                 sessionStartup: async ({ creationKey, actionAdmission, isAcceptedStep, request }) => {
                                     if (!actionAdmission || !isAcceptedStep) throw new Error('Expected the admitted Session step');
+                                    if (accessAfterAdmission === 'begun') {
+                                        const begun = await db.automationRun.findUniqueOrThrow({ where: { id: runId } });
+                                        expect(begun.workflowCheckpointEnvelope).not.toBeNull();
+                                        await removeAccess();
+                                        await db.automationRun.update({ where: { id: runId }, data: { leaseExpiresAt: new Date(0) } });
+                                        const beforeReclaim = statementAttempts;
+                                        begunReclaim = await claim({ machineId, installationId, keyPair }, workerBearer);
+                                        console.info('Workflow claim statements', 'begun', 'reclaim', statementAttempts - beforeReclaim);
+                                        throw previousWorkerLostLease;
+                                    }
                                     if (guestTeam) expect(request).toMatchObject({
                                         initialAccess: { grants: [{ subject: { kind: 'team', teamId: guestTeam.id }, accessLevel: 'view' }] },
                                         primaryTeamId: guestTeam.id,
@@ -819,7 +893,16 @@ describe("composed saved Workflow start admission", () => {
                             acceptedEnvelope: claimedWorkflow.workflowAcceptedSnapshotEnvelope,
                             ...(workflowSnapshot ? { workflowSnapshot } : {}),
                         });
+                    }).catch(error => {
+                        if (error !== previousWorkerLostLease) throw error;
                     });
+                    if (accessAfterAdmission === 'begun') {
+                        if (!begunReclaim) throw new Error('Expected the claim after the worker lease expired');
+                        expect(begunReclaim.statusCode, begunReclaim.payload).toBe(200);
+                        expect(begunReclaim.json()).toMatchObject({ run: { id: runId, attempt: claimedWorkflow.attempt + 1 } });
+                        expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({ state: 'claimed', errorCode: null });
+                        return;
+                    }
                     expect(result, JSON.stringify({ result, stepMintResponses })).toMatchObject({ state: 'succeeded' });
                     expect(stepMintResponses).toEqual([
                         { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, lifecycle: 'pending', status: 200 },

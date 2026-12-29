@@ -12,6 +12,7 @@ import { resolveEffectiveAccountEncryptionModeFromAccountRow, type EffectiveAcco
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
 import { projectWorkflowRunKeysFromOwnerInTx } from "@/app/workflows/workflowRunAccess";
 import { projectWorkflowRunSummary } from "@/app/workflows/workflowRunService";
+import { readPressedWorkflowPickupRefusalInTx } from "@/app/workflows/workflowRunHeldByMachine";
 import type { WorkflowRunSummaryV1 } from "@happier-dev/protocol/workflows/workflowProgressV1";
 import type { WorkflowRunRecipientCensusResponseV1 } from "@happier-dev/protocol/workflows/workflowRunKeyV1";
 import { AutomationV3WorkerClaimReceiptRunSchema, AutomationV3WorkerClaimedAutomationSchema, AutomationV3WorkerClaimedRunSchema, type AutomationV3WorkerClaimResponse, type AutomationV3WorkerClaimedAutomation, type AutomationV3WorkerClaimReceiptRun, type AutomationV3WorkerClaimedRun } from '@happier-dev/protocol/automations/automationApiV3';
@@ -21,6 +22,7 @@ import { type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protoco
 import { MachineAccessRoleV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 
 import { emitAutomationRunTransition, emitAutomationRunUpdatedToMachineOnly, markRunPickupChangedTx } from "./automationChangePublisher";
+import { failAutomationRunWithoutContentInTx } from "./automationRunSucceeded";
 import { lockScopedAutomationTriggersInTx } from "./automationScopedTrigger";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { AUTOMATION_RUN_RELEASED_STATES } from "./automationTypes";
@@ -1497,6 +1499,25 @@ export async function claimAutomationRun(params: {
                         executionInputEnvelope: candidate.executionInputEnvelope,
                         workflowCustodyState: candidate.workflowCustodyState,
                         errorCode: arm.status, accountCurrentness: preclaimCurrentness, now,
+                    });
+                    continue;
+                }
+            }
+
+            if (pressedDelivery && pressedClaim && machineInstallationId) {
+                const refusal = await readPressedWorkflowPickupRefusalInTx(tx, {
+                    accountId: candidate.accountId, custodianAccountId: pressedClaim.custodianAccountId,
+                    machineId: params.machineId, installationId: machineInstallationId,
+                    checkpointEnvelope: candidate.workflowCheckpointEnvelope,
+                });
+                if (refusal) {
+                    const ended = await failAutomationRunWithoutContentInTx({
+                        tx, accountId: candidate.accountId, runId: candidate.id, previousState: candidateState,
+                        where: { revision: candidate.revision, workflowCheckpointEnvelope: null, workflowCustodyState: 'pending' },
+                        errorCode: refusal, settleWorkflowCustody: true, now,
+                    });
+                    if (ended.changed) await markRunPickupChangedTx(tx, {
+                        accountId: candidate.accountId, automationId: null, runId: candidate.id,
                     });
                     continue;
                 }
