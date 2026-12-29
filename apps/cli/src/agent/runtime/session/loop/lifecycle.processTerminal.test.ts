@@ -229,6 +229,11 @@ describe('host process-terminal metadata publication', () => {
             emit({ kind: 'transcript-message-committed', turnId: 'first', role: 'assistant', messageId: 'first-answer', text: 'First answer.' });
             emit({ kind: 'turn-complete', turnId: 'first' });
             emit({ kind: 'turn-start', turnId: 'second' });
+            emit({ kind: 'message-delta', turnId: 'second', channel: 'assistant', messageId: 'retry-answer', text: 'Failed attempt.' });
+            emit({ kind: 'transcript-message-committed', turnId: 'second', role: 'assistant', messageId: 'retry-answer', text: 'Failed attempt.' });
+            expect(terminalAnswers()).toEqual(['First answer.', 'Failed attempt.']);
+            emit({ kind: 'transcript-message-retracted', turnId: 'second', messageIds: ['retry-answer'] });
+            expect(terminalAnswers()).toEqual(['First answer.']);
             emit({ kind: 'transcript-message-committed', turnId: 'second', role: 'assistant', messageId: 'second-answer', text: 'Second answer.' });
             emit({ kind: 'turn-complete', turnId: 'second' });
           },

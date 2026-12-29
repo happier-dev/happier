@@ -466,7 +466,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       ? 'remote' : terminalRemoteModeLoop?.startingMode,
   });
   let resolvedStartingMode = readStartingMode();
-  let terminalAnswerStream: Readonly<{ turnId: string; messageId: string | null }> | undefined;
+  let terminalAnswerStream: Readonly<{ turnId: string; messageId: string | null; rowId: string }> | undefined;
   const terminalTurnStateMachine = createTerminalTurnStateMachine();
   /** Each unfinished transcript write with the number of the event it belongs to; an ending turn's own write has 0. */
   const pendingRuntimeTranscriptProjections = new Map<Promise<void>, number>();
@@ -476,7 +476,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   const runtimeTranscriptStateByTurnId = new Map<string, {
     failure?: RuntimeTranscriptRequiredAdmissionError;
     userLocalIds: Set<string>;
-    assistantTextMessageIds: Set<string | null>;
+    assistantTextRows: Map<string | null, string | undefined>;
     assistantMessageSeqs: Set<number>;
     changedFiles?: boolean | null;
     failureMessageSeq?: number;
@@ -523,7 +523,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   const readTurnTranscriptState = (turnId: string) => {
     let state = runtimeTranscriptStateByTurnId.get(turnId);
     if (!state) {
-      state = { userLocalIds: new Set(), assistantTextMessageIds: new Set(), assistantMessageSeqs: new Set() };
+      state = { userLocalIds: new Set(), assistantTextRows: new Map(), assistantMessageSeqs: new Set() };
       runtimeTranscriptStateByTurnId.set(turnId, state);
     }
     return state;
@@ -1102,15 +1102,23 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         : activeRuntimeTranscriptTurnId;
     if (projectionTurnId && message.kind === 'transcript-message-retracted') {
       // Update the observed text before any replacement delta arrives, even if its row writes are still queued.
-      const observed = readTurnTranscriptState(projectionTurnId).assistantTextMessageIds;
+      const observed = readTurnTranscriptState(projectionTurnId).assistantTextRows;
       observed.delete(null);
-      for (const messageId of message.messageIds) observed.delete(messageId);
+      for (const messageId of message.messageIds) {
+        const rowId = observed.get(messageId);
+        if (rowId !== undefined) params.messageBuffer.removeMessage(rowId);
+        observed.delete(messageId);
+        if (terminalAnswerStream?.turnId === projectionTurnId && terminalAnswerStream.messageId === messageId) {
+          terminalAnswerStream = undefined;
+        }
+      }
     } else if (projectionTurnId
       && isForegroundTurnRuntimeTranscriptEvent(message)
       && ((message.kind === 'message-delta' && message.channel === 'assistant')
         || (message.kind === 'transcript-message-committed' && message.role === 'assistant'))) {
-      const observed = readTurnTranscriptState(projectionTurnId).assistantTextMessageIds;
+      const observed = readTurnTranscriptState(projectionTurnId).assistantTextRows;
       const messageId = message.messageId ?? null;
+      let rowId = observed.get(messageId);
       const hasText = message.text.trim().length > 0;
       if (terminalDisplayRequested && resolvedStartingMode.kind === 'remote-only') {
         const stream = terminalAnswerStream?.turnId === projectionTurnId ? terminalAnswerStream : undefined;
@@ -1119,19 +1127,20 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
             params.messageBuffer.updateLastMessage(message.text, 'assistant');
           } else if (hasText) {
             params.messageBuffer.removeLastMessage('system');
-            params.messageBuffer.addMessage(message.text, 'assistant');
-            terminalAnswerStream = { turnId: projectionTurnId, messageId };
+            rowId = params.messageBuffer.addMessage(message.text, 'assistant');
+            terminalAnswerStream = { turnId: projectionTurnId, messageId, rowId };
           }
         } else if (stream && (stream.messageId === messageId || stream.messageId === null)) {
           // A native commit can give the preceding unnamed stream its identity.
+          rowId = stream.rowId;
           terminalAnswerStream = undefined;
         } else if (hasText && !observed.has(messageId)) {
           params.messageBuffer.removeLastMessage('system');
-          params.messageBuffer.addMessage(message.text, 'assistant');
+          rowId = params.messageBuffer.addMessage(message.text, 'assistant');
           terminalAnswerStream = undefined;
         }
       }
-      if (hasText) observed.add(messageId);
+      if (hasText || rowId !== undefined) observed.set(messageId, rowId);
     }
     if (params.config.publishHostRuntimeEvent) {
       try {
@@ -1216,7 +1225,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           || message.kind === 'turn-cancelled')
       ) {
         const state = readTurnTranscriptState(projectionTurnId);
-        if (message.kind === 'turn-complete' && state.assistantTextMessageIds.size > 0
+        if (message.kind === 'turn-complete' && state.assistantTextRows.size > 0
           && state.assistantMessageSeqs.size === 0 && !homeRefused && !params.session.isTranscriptKeptOutsideHome?.()) {
           transcriptProjectionError ??= new RuntimeTranscriptRequiredAdmissionError('delivery_not_confirmed', message.kind);
         }

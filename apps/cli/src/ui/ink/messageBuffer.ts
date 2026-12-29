@@ -12,7 +12,7 @@ export class MessageBuffer {
     private listeners: Array<(messages: BufferedMessage[]) => void> = []
     private nextId = 1
 
-    addMessage(content: string, type: BufferedMessage['type'] = 'assistant'): void {
+    addMessage(content: string, type: BufferedMessage['type'] = 'assistant'): string {
         const message: BufferedMessage = {
             id: `msg-${this.nextId++}`,
             timestamp: new Date(),
@@ -21,6 +21,14 @@ export class MessageBuffer {
         }
         this.messages.push(message)
         this.trimToMaxMessages()
+        this.notifyListeners()
+        return message.id
+    }
+
+    removeMessage(id: string): void {
+        const index = this.messages.findIndex(message => message.id === id)
+        if (index < 0) return
+        this.messages.splice(index, 1)
         this.notifyListeners()
     }
 
