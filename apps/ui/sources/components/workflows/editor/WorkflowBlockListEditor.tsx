@@ -302,15 +302,32 @@ type WorkflowEndListKind = (typeof WORKFLOW_END_LISTS)[number];
 const isTopLevelList = (list: WorkflowBlockListRef) =>
   list.kind === 'root' || list.kind === 'onRunFailure' || list.kind === 'alwaysAtEnd';
 
+const WorkflowDocumentOrdinals = React.createContext<ReadonlyMap<string, string>>(new Map());
+
 export function WorkflowBlockListEditor(
   props: WorkflowBlockListEditorProps,
 ): React.ReactElement {
+  const { draft } = props;
+  // One numbering for the whole document (lab E1): leaves 1…n in execution order, containers none.
+  // The steps that run after the run are numbered after it, as the map numbers them.
+  const visibleOrdinals = React.useMemo(
+    () => listWorkflowBlockOrdinalsV1(workflowDefinitionInvocationBlocksV1({
+      blocks: draft.blocks,
+      ...(draft.onRunFailure === undefined ? {} : { onRunFailure: draft.onRunFailure }),
+      ...(draft.alwaysAtEnd === undefined ? {} : { alwaysAtEnd: draft.alwaysAtEnd }),
+    })),
+    [draft.blocks, draft.onRunFailure, draft.alwaysAtEnd],
+  );
   // The Sentence view's one card may be a step that runs after the run (C27): it is shown from its own list.
   const only = props.list.kind === 'root' ? props.onlyBlockId : undefined;
   const endList: WorkflowEndListKind | undefined = only === undefined || props.blocks.some((block) => block.id === only)
     ? undefined : WORKFLOW_END_LISTS.find((kind) => props.draft[kind]?.some((block) => block.id === only));
-  return endList === undefined ? <WorkflowBlockList {...props} />
-    : <WorkflowBlockList {...props} list={{ kind: endList }} blocks={props.draft[endList] ?? []} />;
+  return (
+    <WorkflowDocumentOrdinals.Provider value={visibleOrdinals}>
+      {endList === undefined ? <WorkflowBlockList {...props} />
+        : <WorkflowBlockList {...props} list={{ kind: endList }} blocks={props.draft[endList] ?? []} />}
+    </WorkflowDocumentOrdinals.Provider>
+  );
 }
 
 function WorkflowBlockList(
@@ -341,16 +358,7 @@ function WorkflowBlockList(
   const composerScope = retainShallow(previousComposerScope.current, props.composerScope);
   previousComposerScope.current = composerScope;
 
-  // One numbering for the whole document (lab E1): leaves 1…n in execution order, containers none.
-  // The steps that run after the run are numbered after it, as the map numbers them.
-  const visibleOrdinals = React.useMemo(
-    () => listWorkflowBlockOrdinalsV1(workflowDefinitionInvocationBlocksV1({
-      blocks: draft.blocks,
-      ...(draft.onRunFailure === undefined ? {} : { onRunFailure: draft.onRunFailure }),
-      ...(draft.alwaysAtEnd === undefined ? {} : { alwaysAtEnd: draft.alwaysAtEnd }),
-    })),
-    [draft.blocks, draft.onRunFailure, draft.alwaysAtEnd],
-  );
+  const visibleOrdinals = React.useContext(WorkflowDocumentOrdinals);
   const [actionPresentations] = React.useState(() => ({ current: new Map<string, WorkflowActionRowPresentation>() }));
   const nextActionPresentations = new Map<string, WorkflowActionRowPresentation>();
   const [stepPresentations] = React.useState(() => ({ current: new Map<string, WorkflowStepRowPresentation>() }));
@@ -663,7 +671,7 @@ function WorkflowEndLists(params: Readonly<{
         return (
           <WorkflowEndListFrame key={kind} tone={presentation.tone} icon={presentation.icon}
             title={t(presentation.title)} note={t(presentation.note)} testID={`${testIDPrefix}-${kind}`}>
-            <WorkflowBlockListEditor {...props} list={{ kind }} blocks={endBlocks} depth={1} scopeLabel={t(presentation.title)} />
+            <WorkflowBlockList {...props} list={{ kind }} blocks={endBlocks} depth={1} scopeLabel={t(presentation.title)} />
           </WorkflowEndListFrame>
         );
       })}
@@ -1284,7 +1292,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
                   }
                 : {})}
               renderBranch={(branch, branchIndex) => (
-                <WorkflowBlockListEditor
+                <WorkflowBlockList
                   {...props}
                   list={{
                     kind: 'parallelBranch',
@@ -1327,7 +1335,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
               />
               <WorkflowContainerBody>
                 <WorkflowContainerLane label={t('workflows.tabs.steps')} labelTestID={`${testIDPrefix}-group-${block.id}-body-label`}>
-                  <WorkflowBlockListEditor
+                  <WorkflowBlockList
                     {...props}
                     list={{ kind: 'groupBody', groupId: block.id }}
                     blocks={block.body}
@@ -1337,7 +1345,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
                 </WorkflowContainerLane>
                 {editable || (block.always?.length ?? 0) > 0 ? (
                   <WorkflowContainerLane label={t('workflows.runWhen.always')} labelTestID={`${testIDPrefix}-group-${block.id}-always-label`}>
-                    <WorkflowBlockListEditor
+                    <WorkflowBlockList
                       {...props}
                       list={{ kind: 'groupAlways', groupId: block.id }}
                       blocks={block.always ?? []}
@@ -1370,7 +1378,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
                   }
                 : {})}
               renderBody={() => (
-                <WorkflowBlockListEditor
+                <WorkflowBlockList
                   {...props}
                   list={{ kind: 'loopBody', loopId: block.id }}
                   blocks={block.body}
@@ -1729,7 +1737,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
                     : {})}
                   labelTestID={`${testIDPrefix}-if-${block.id}-then-label`}
                 >
-                  <WorkflowBlockListEditor
+                  <WorkflowBlockList
                     {...props}
                     list={{ kind: 'ifThen', ifId: block.id }}
                     blocks={block.then}
@@ -1743,7 +1751,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
                       label={t('workflows.editor.otherwise')}
                     labelTestID={`${testIDPrefix}-if-${block.id}-otherwise-label`}
                   >
-                    <WorkflowBlockListEditor
+                    <WorkflowBlockList
                       {...props}
                       list={{ kind: 'ifOtherwise', ifId: block.id }}
                       blocks={block.otherwise}
@@ -1772,7 +1780,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
                 labelTestID={`${testIDPrefix}-${block.id}-on-failure-label`}
                 tone="failure"
               >
-                <WorkflowBlockListEditor
+                <WorkflowBlockList
                   {...props}
                   list={{ kind: 'stepFailure', stepId: block.id }}
                   blocks={failureSteps}

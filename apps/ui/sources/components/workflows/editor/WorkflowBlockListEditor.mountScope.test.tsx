@@ -148,8 +148,8 @@ const wait = (id: string) => ({
   result: { kind: 'text' as const },
 });
 
-function buildDraft() {
-  const blocks: unknown[] = Array.from({ length: 497 }, (_unused, index) =>
+function buildDraft(leafCount = 497) {
+  const blocks: unknown[] = Array.from({ length: leafCount }, (_unused, index) =>
     index % 4 === 3 ? wait(`b${index}`) : step(`b${index}`),
   );
   blocks.splice(10, 0, {
@@ -193,8 +193,7 @@ const CONTAINER_NAME_FIELDS = 5;
 // constant per row and still without a mounted menu, inserter or layout observer.
 const INACTIVE_ROW_HOST_NODES = 48;
 
-async function renderLongDocument(initialBlockId: string | null = null) {
-    const initialDraft = buildDraft();
+async function renderLongDocument(initialBlockId: string | null = null, initialDraft = buildDraft()) {
     const composerCustody =
       createWorkflowAuthoringComposerCustody('draft-mount');
     const focusRequests: string[] = [];
@@ -246,6 +245,27 @@ async function renderLongDocument(initialBlockId: string | null = null) {
     });
     return { initialDraft, composerCustody, focusRequests, control, screen };
 }
+
+it('numbers the whole document once when typing within a nested List', async () => {
+    const labels = await import('@happier-dev/protocol/workflows/workflowStepLabel');
+    const { WorkflowBlockHeading } = await import('./WorkflowBlockHeading');
+    const traversals = vi.spyOn(labels, 'listWorkflowBlockOrdinalsV1');
+    const { screen } = await renderLongDocument('lane-a-1', buildDraft(16));
+    try {
+        traversals.mockClear();
+        const composer = screen.findAllByType(AgentInput).find(node => node.props.composerRef?.blockId === 'lane-a-1')!;
+        await act(async () => composer.props.onChangeText('Edited branch prompt'));
+        const visitedLeaves = traversals.mock.results.reduce((total, result) =>
+            total + (result.type === 'return' && result.value.has('lane-a-1') ? result.value.size : 0), 0);
+        const headingOrdinal = (id: string) => screen.findAllByType(WorkflowBlockHeading)
+            .find(node => node.props.testID?.endsWith(`-${id}-label`))?.props.visibleOrdinal;
+        expect(['b9', 'lane-a-1', 'lane-b-1', 'b10'].map(headingOrdinal)).toEqual(['10', '11', '12', '13']);
+        expect(visitedLeaves).toBe(20);
+    } finally {
+        traversals.mockRestore();
+        await screen.unmount();
+    }
+});
 
 /** Host elements (the DOM nodes a browser would mount) in one rendered subtree. */
 function countHostNodes(node: { type: unknown; children: readonly unknown[] }): number {
