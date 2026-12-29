@@ -1177,7 +1177,8 @@ it.each(['succeeded', 'refused'] as const)('continues settled Reinstall into ord
       });
       effects.push('seal');
       answerHomeRead(detail.environment.revision + 2, true);
-      return { ok: true, environmentId, revision: detail.environment.revision + 2 };
+      return { ok: true, environmentId, revision: detail.environment.revision + 2,
+        ...(settlement === 'refused' ? { secretRecipients: [{ machineId: 'ada-machine', owner: { accountId: 'ada-account', displayName: 'Ada' } }] } : {}) };
     },
   });
   await answerExternalActionAccountForHome(homes, scope.serverId, { ...placement, actionId: 'deployments.deploy',
@@ -1233,6 +1234,8 @@ it.each(['succeeded', 'refused'] as const)('continues settled Reinstall into ord
       await waitForHomeGovernance(() => expect(screen!.findByTestId(remedy)).not.toBeNull());
       await screen.pressByTestIdAsync(remedy);
       expect(openRecovery).toHaveBeenCalledWith('variables', undefined);
+      expect(screen!.findByTestId('project-deployments.reinstall.confirm')).toBeNull();
+      expect(screen!.getTextContent()).toContain('Secrets were sent to a computer of Ada.');
     }
   } finally { await screen?.unmount(); controller.retire(); account.dispose(); }
 });
@@ -4537,6 +4540,7 @@ describe('Project deployments page', () => {
   it.each(['repository', 'stored'] as const)('links a Machine from where Deploy says it needs one, in a sheet that makes the link (%s Compose file)', async (kind) => {
     const base = environmentDetailForHome();
     const detail = { ...base, targetLinks: [], ...(kind === 'stored' ? { content: { ...base.content,
+      bindings: [{ purpose: 'variable' as const, phase: 'runtime' as const, name: 'PORT', source: { kind: 'value' as const, value: '8000' } }],
       definition: { kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}`, document: 'services:\n  app:\n    image: nginx\n', profiles: [], services: ['app'] } } } : {}) };
     const { controller } = controllerFor({ detail });
     const { ModalProvider } = await import('@/modal');
@@ -4549,7 +4553,9 @@ describe('Project deployments page', () => {
       onRetire: () => ({ dispose: () => {} }) };
     const link = vi.fn(async () => ({ ok: true as const, environmentId: detail.environment.id, revision: 2,
       targetLinkId: 'new-link', targetLinkRevision: 1 }));
-    const disposition = { deleteEnvironment: vi.fn(), unlink: vi.fn(), teardown: vi.fn(), link };
+    const setBindings = vi.fn(async (_input: unknown) => ({ ok: true as const, environmentId: detail.environment.id, revision: 3,
+      secretRecipients: [{ machineId: 'ada-machine', owner: { accountId: 'ada-account', displayName: 'Ada' } }] }));
+    const disposition = { deleteEnvironment: vi.fn(), unlink: vi.fn(), teardown: vi.fn(), link, setBindings };
     const screen = await renderScreen(
       <ModalProvider>
         <DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id} demand={shown}
@@ -4567,6 +4573,13 @@ describe('Project deployments page', () => {
         machines: [{ machineId: 'machine-b', installationId: 'installation-b' }],
       }), expect.objectContaining({ confirmed: true }));
       expect(screen.findByTestId('project-deployments.link')).toBeNull();
+      if (kind === 'stored') {
+        expect(setBindings.mock.calls[0]?.[0]).toMatchObject({ environmentId: detail.environment.id, expectedRevision: 2 });
+        expect(screen.getTextContent()).toContain('Secrets were sent to a computer of Ada.');
+      } else {
+        expect(setBindings).not.toHaveBeenCalled();
+        expect(screen.getTextContent()).not.toContain('Secrets were sent to a computer of Ada.');
+      }
     } finally { await act(async () => { controller.retire(); }); }
   });
 

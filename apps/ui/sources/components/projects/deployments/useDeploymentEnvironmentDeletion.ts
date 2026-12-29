@@ -9,7 +9,7 @@ import type { createDeploymentActions } from './deploymentActions';
 import { readDeploymentActionError, readDeploymentActionResult, type DeploymentActionOutcome } from './deploymentActionOutcome';
 import { useReceiptRead } from './useDeploymentReads';
 import { deploymentManagedRetention, type DeploymentRetentionChoiceValue } from './DeploymentRetentionChoice';
-import type { DeploymentTeardownVolumesV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import type { DeploymentSecretRecipientV1, DeploymentTeardownVolumesV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentNativeCleanupWarningV1 } from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';
 import type { DeploymentRuntimeReinstallV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import type { DeploymentBrokerGrantCloseV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
@@ -28,8 +28,8 @@ export type DeploymentTargetUnlinkChoice = Readonly<{ kind: 'detachKeepRunning' 
 export type DeploymentEnvironmentDeletionOutcome = DeploymentActionOutcome
     | (Readonly<{ kind: 'deleted'; detached: boolean; nativeCleanupWarnings?: readonly DeploymentNativeCleanupWarningV1[] }> & PendingGrantCloses)
     | (Readonly<{ kind: 'unlinked'; targetLinkId: string; detached: boolean }> & PendingGrantCloses)
-    | Readonly<{ kind: 'linked'; targetLinkId: string }>
-    | Readonly<{ kind: 'reinstalled'; targetLinkId: string; replacedTargetLinkId: string }>;
+    | Readonly<{ kind: 'linked'; targetLinkId: string; secretRecipients?: readonly DeploymentSecretRecipientV1[] }>
+    | Readonly<{ kind: 'reinstalled'; targetLinkId: string; replacedTargetLinkId: string; secretRecipients?: readonly DeploymentSecretRecipientV1[] }>;
 /** The Machine a runtime link names, with the installation the target link records, and the retention choice made for it. */
 export type DeploymentLinkMachine = Readonly<{ machineId: string; installationId: string; retention?: DeploymentRetentionChoiceValue }>;
 export type DeploymentEnvironmentDeletionOptions = Readonly<{
@@ -140,13 +140,15 @@ export function useDeploymentEnvironmentDeletion(options: DeploymentEnvironmentD
                 ...deploymentManagedRetention(machine.retention ?? 'alwaysOn'),
                 requestKey: operation?.actionRequestId ?? randomUUID() }, invoked);
             if (!linked.ok) return readDeploymentActionResult(linked);
+            const outcome = { kind: 'linked' as const, targetLinkId: linked.targetLinkId };
             const hasBindings = (value.content?.bindings.length ?? 0) > 0 || (value.savedSecretRevisions?.length ?? 0) > 0;
             if (hasBindings && value.environment.capabilities.manageBindings) {
                 const sealed = await actions.setBindings({ environmentId: value.environment.id, expectedRevision: linked.revision,
                     set: [], remove: [] }, invoked);
                 if (!sealed.ok) return readDeploymentActionResult(sealed, 'refused');
+                if (sealed.secretRecipients) return { ...outcome, secretRecipients: sealed.secretRecipients };
             }
-            return { kind: 'linked', targetLinkId: linked.targetLinkId };
+            return outcome;
         }, operation, 'manageTargets');
     }
     /**
@@ -169,7 +171,8 @@ export function useDeploymentEnvironmentDeletion(options: DeploymentEnvironmentD
             if (!linked.ok) return readDeploymentActionResult(linked);
             const sealed = await actions.setBindings({ environmentId: value.environment.id, expectedRevision: linked.revision,
                 set: [], remove: [] }, invoked);
-            return sealed.ok ? { kind: 'reinstalled', targetLinkId: linked.targetLinkId, replacedTargetLinkId: previous.id }
+            return sealed.ok ? { kind: 'reinstalled', targetLinkId: linked.targetLinkId, replacedTargetLinkId: previous.id,
+                ...(sealed.secretRecipients ? { secretRecipients: sealed.secretRecipients } : {}) }
                 : readDeploymentActionResult(sealed, 'refused');
         }, operation, 'manageTargets');
     }

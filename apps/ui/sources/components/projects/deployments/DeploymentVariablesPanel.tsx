@@ -64,7 +64,7 @@ import { buildCredentialsSecretRoute } from '@/components/settings/connectedServ
 import { openAccountSettingsRoute } from '@/components/settings/shell/openAccountSettingsRoute';
 import type { DeploymentSecretControlTarget } from './DeploymentWithdrawnSecretControl';
 import { DeploymentSecretBindingsNotice } from './DeploymentSecretBindingsNotice';
-import { describeSecretsSent } from './deploymentSecretRecipients';
+import { DeploymentSecretRecipientsNotice } from './DeploymentSecretRecipientsNotice';
 import { DeploymentEnvironmentDomainSelect } from './DeploymentEnvironmentDomainSelect';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { privateServiceExportReachLabel } from './DeploymentPrivateServiceExports';
@@ -1559,10 +1559,8 @@ function SaveOutcome(
   }>,
 ) {
   const { outcome } = props;
-  const recipients = outcome.kind === 'saved' ? outcome.secretRecipients : [];
-  const recipientNames = useMachineDisplayNamesById(recipients.map(recipient => recipient.machineId), { serverId: props.serverId });
-  const secretsSent = describeSecretsSent(recipients, recipientNames);
-  if (secretsSent) return <SurfaceStateCard testID="project-deployments.environment.variables.sent" size="line" kind="empty" iconName="lock" title={secretsSent} />;
+  if (outcome.kind === 'saved') return <DeploymentSecretRecipientsNotice recipients={outcome.secretRecipients}
+    serverId={props.serverId} testID="project-deployments.environment.variables.sent" />;
   if (outcome.kind === 'approval') {
     if (!props.pending) return null;
     return (

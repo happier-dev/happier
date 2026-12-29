@@ -666,6 +666,86 @@ describe('Environment draft Machine Home', () => {
     } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
   });
 
+  it('shows who received the bindings sealed for a cross-Machine copy restore', async () => {
+    const { DeploymentCopyRestoreContinuation } = await import('./DeploymentCopyRestoreContinuation');
+    const { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
+    const { ACTION_OPERATION_RPC_METHODS_V2 } = await import('@happier-dev/protocol/actions');
+    const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    const { createAccountEncryptionCurrentnessFixtureForCredentials } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+    const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+    const rpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
+    const credentials = { token: createAccountTokenForTests('alice', { currentAccount: true }),
+      secret: encodeBase64(new Uint8Array(32).fill(17), 'base64url') };
+    const homeId = `srv_${'7'.repeat(32)}`;
+    const serverId = await homes.addHome({ name: 'Encrypted copy', serverUrl: 'https://encrypted-copy.test',
+      accountId: 'alice', serverIdentityId: homeId, currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
+    homes.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    const base = createDeploymentEnvironmentDetailV1();
+    const sourceEnvironment = { ...base.environment, serverId: account.accountLifetime.scope.serverId, id: 'original',
+      projectSourceId: 'source-app', controllerMachineId: 'source-machine', runtimeTargetLinkId: 'original-target' };
+    const originalLink = createDeploymentTargetLinkHeaderV1({ id: 'original-target', environmentId: 'original',
+      machines: ['source-machine'], members: [{ machineId: 'source-machine', installationId: 'source-installation', state: 'active' }] });
+    const source = createDeploymentEnvironmentDetailV1({ environment: sourceEnvironment,
+      targetLinks: [{ ...base.targetLinks[0]!, targetLink: originalLink }] });
+    const snapshotId = 'a'.repeat(64);
+    const pick = { service: 'db', deploymentId: 'original-release', source: { kind: 'repository' as const, snapshotId,
+      backupOperationId: 'original-backup', origin: { environmentId: sourceEnvironment.id, targetLinkId: originalLink.id } } };
+    const copyLink = createDeploymentTargetLinkHeaderV1({ id: 'copy-target', environmentId: 'copy', state: 'deployed',
+      activeDeploymentId: 'copy-release', machines: ['copy-machine'],
+      members: [{ machineId: 'copy-machine', installationId: 'copy-installation', state: 'active' }] });
+    const copy = { ...base, environment: { ...sourceEnvironment, id: 'copy', controllerMachineId: 'copy-machine', runtimeTargetLinkId: copyLink.id },
+      content: { ...base.content, pendingCopyRestores: [pick] }, runtimeTargetLink: copyLink,
+      targetLinks: [{ ...base.targetLinks[0]!, targetLink: copyLink }] };
+    const controller = createDeploymentReadControllerV1({
+      scope: { ...account.accountLifetime.scope, projectSourceId: 'source-app' },
+      transport: {
+        listEnvironments: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+        readEnvironment: async () => ({ ok: true, value: copy }),
+        readReceipt: async () => ({ ok: false, failure: { code: 'not_found', retryable: false } }),
+        listHistory: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+      },
+    });
+    const manifest = { schemaVersion: 1, environmentId: sourceEnvironment.id, sourceId: 'db', kind: 'dump', configRevision: 1,
+      repositoryId: 'b'.repeat(64), producerChecksumSha256: 'c'.repeat(64), totalBytesProcessed: 42, totalFilesProcessed: 1,
+      snapshot: { snapshotId, treeId: 'd'.repeat(64), hostname: 'source', time: '2026-11-09T10:00:00Z', paths: ['dump'], tags: [] } };
+    const capture = { source: manifest, sourceFormat: 'postgresCustom', target: { service: 'db', adapter: 'postgres-v1', database: 'orders' },
+      configuration: { configRevision: 1, destinationRef: { pluginId: 'happier.backup-local', localId: 'local' },
+        occurrenceId: 'local', config: { path: '/backups' }, credentialBindings: [],
+        sources: [{ kind: 'dump', sourceId: 'db', service: 'db', consistency: 'logical' }],
+        ownership: { environmentId: sourceEnvironment.id, prefix: 'source' }, retention: { kind: 'keepEverything' } },
+      repository: { repository: '/backups' } };
+    const boundary = vi.spyOn(rpc, 'machineRpcWithServerScope')
+      .mockImplementation(async <R, A>(params: Parameters<typeof rpc.machineRpcWithServerScope<R, A>>[0]): Promise<R> => {
+        if (params.method === ACTION_OPERATION_RPC_METHODS_V2.list) return { items: [], nextCursor: null } as R;
+        expect(params.method).toBe(ACTION_OPERATION_RPC_METHODS_V2.get);
+        expect(params.machineId).toBe('source-machine');
+        expect(params.payload).toMatchObject({ operationId: pick.source.backupOperationId });
+        return { kind: 'found', operation: { version: 1, revision: 1, state: 'succeeded', actionId: 'deployments.backups.run',
+          operationId: pick.source.backupOperationId, scope: { accountId: 'alice', machineId: 'source-machine' },
+          title: 'Back up database', createdAt: 1, startedAt: 2, settledAt: 3, cancellation: 'supported',
+          result: { kind: 'verified', operationId: pick.source.backupOperationId, manifests: [manifest], restoreCaptures: [capture] } } } as R;
+      });
+    const save = vi.fn((_input: unknown) => ({ ok: true, environmentId: sourceEnvironment.id, revision: sourceEnvironment.revision + 1,
+      secretRecipients: [{ machineId: 'ada-machine', owner: { accountId: 'ada-account', displayName: 'Ada' } }] }));
+    try {
+      homes.answer(serverId, 'GET /v1/deployments/environments/original', { body: {
+        ok: true, environment: sourceEnvironment, targetLinks: [originalLink], secretScope: source.secretScope,
+      } });
+      await answerExternalActionAccountForHome(homes, serverId, { machineId: 'source-machine', installationId: 'source-installation',
+        actionId: 'deployments.bindings.set', tokenEpoch: 0, deploymentSource: { id: 'source-app', revision: 1 }, execute: save });
+      const screen = await renderScreen(<DeploymentCopyRestoreContinuation lifetime={account.accountLifetime} controller={controller}
+        source={source} name="Copy" environmentId="copy" projectSourceId="source-app" onApprovalRequested={() => {}} onOpen={() => {}} />);
+      try {
+        await waitForHomeGovernance(() => expect(save.mock.calls[0]?.[0]).toMatchObject({
+          environmentId: 'original', copyRestoreSeal: { machineId: 'copy-machine', installationId: 'copy-installation' },
+        }));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Secrets were sent to a computer of Ada.'));
+      } finally { await screen.unmount(); }
+    } finally { boundary.mockRestore(); controller.retire(); account.dispose(); storage.setState(previous); }
+  });
+
   it('joins a pending copy restore after reopening before clearing its snapshot', async () => {
     const { DeploymentCopyRestoreContinuation } = await import('./DeploymentCopyRestoreContinuation');
     const { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');

@@ -3,6 +3,7 @@ import { observeHostedAnalyticsChanges } from '@/sync/api/deployments/observeHos
 import { router } from 'expo-router';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import type { DeploymentSecretRecipientV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DatabaseCaptureFindingDetailV1 } from '@happier-dev/plugin-sdk/database';
 import type {
@@ -78,6 +79,7 @@ import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRun
 import { createDeploymentActions } from './deploymentActions';
 import { deploymentEnvironmentRoute } from './deploymentNavigation';
 import { showDeploymentTelemetrySheet } from './DeploymentTelemetrySheet';
+import { DeploymentSecretRecipientsNotice } from './DeploymentSecretRecipientsNotice';
 import {
   TelemetryCaptureTransportContext,
   createHostedAnalyticsReads,
@@ -133,6 +135,9 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
 ) {
   const { detail, lifetime } = props;
   const environment = detail.environment;
+  const [bindingReceipt, setBindingReceipt] = React.useState<Readonly<{
+    lifetime: ServerAccountScopeLifetime; environmentId: string; secretRecipients: readonly DeploymentSecretRecipientV1[];
+  }> | null>(null);
   const collectorId = environment.telemetryMachineId ?? null;
   const canManage = environment.capabilities.manageBindings;
   const appCollectorLabel = props.appCollectorServices?.length
@@ -155,7 +160,12 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
       ),
       onRevisionChanged: props.onChanged,
       setBindings: input => createDeploymentActions(lifetime, environment.projectSourceId).setBindings(input),
-      onSaved: props.onChanged,
+      onSaved: result => {
+        setBindingReceipt('secretRecipients' in result && result.secretRecipients
+          ? { lifetime, environmentId: environment.id, secretRecipients: result.secretRecipients }
+          : null);
+        props.onChanged();
+      },
       onApproval: props.onApproval,
     });
   }, [detail, environment, eventsEndpoint, lifetime, props.appAuthoredSampling, props.environmentName, props.onChanged, props.onApproval]);
@@ -164,9 +174,13 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
   React.useEffect(() => {
     if (setupRequested) openSetupOnRoute();
   }, [setupRequested, openSetupOnRoute]);
+  const notice = bindingReceipt && bindingReceipt.lifetime === lifetime && bindingReceipt.environmentId === environment.id
+    ? <DeploymentSecretRecipientsNotice recipients={bindingReceipt.secretRecipients}
+        serverId={bindingReceipt.lifetime.scope.serverId} testID="project-deployments.telemetry.secrets-sent" /> : null;
   if (!collectorId) {
     if (environment.telemetryPlacement === 'hosted' && lifetime) {
-      return (
+      return (<>
+        {notice}
         <HostedProductAnalyticsPanel
           key={JSON.stringify([lifetime.scope, environment.serverId, environment.id])}
           detail={detail}
@@ -178,9 +192,10 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
           servingDeploymentId={props.servingDeploymentId}
           eventsEndpoint={eventsEndpoint}
         />
-      );
+      </>);
     }
-    return (
+    return (<>
+      {notice}
       <EmptyState
         testID="project-deployments.telemetry.off"
         layout="page"
@@ -201,9 +216,10 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
               actionUnavailableReason: t('deploymentTelemetry.sheet.noAccess'),
             })}
       />
-    );
+    </>);
   }
-  return (
+  return (<>
+    {notice}
     <DeploymentTelemetryTabs
       environment={environment}
       detail={detail}
@@ -222,7 +238,7 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
       eventsEndpoint={eventsEndpoint}
       onOpenSettings={canManage && lifetime ? open : null}
     />
-  );
+  </>);
 });
 
 type WindowId = 'hour' | 'day' | 'week' | 'month';

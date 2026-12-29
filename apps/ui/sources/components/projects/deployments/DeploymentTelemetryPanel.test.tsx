@@ -2230,6 +2230,42 @@ describe('Environment Telemetry capability views', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('shows the binding recipients on Telemetry after Settings closes', async () => {
+    const homes = createHomeGovernanceHarness();
+    installHomeGovernanceBoundaries(homes);
+    const homeId = `srv_${'7'.repeat(32)}`;
+    const serverId = await homes.addHome({ name: 'Telemetry save', serverUrl: 'https://telemetry-save.test',
+      serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const base = setUpDetail();
+    const environment = { ...base.environment, serverId: account.accountLifetime.scope.serverId };
+    const detail = { ...base, environment };
+    const save = vi.fn(() => ({ ok: true, environmentId: environment.id, revision: environment.revision + 1,
+      secretRecipients: [{ machineId: 'ada-machine', owner: { accountId: 'ada-account', displayName: 'Ada' } }] }));
+    homes.answer(serverId, `GET /v1/deployments/environments/${environment.id}`, { body: {
+      ok: true, environment, targetLinks: detail.targetLinks.map(row => row.targetLink),
+    } });
+    await answerExternalActionAccountForHome(homes, serverId, { machineId: environment.controllerMachineId,
+      actionId: 'deployments.bindings.set', tokenEpoch: 0, deploymentSource: { id: environment.projectSourceId, revision: 1 },
+      execute: save });
+    const { invoke } = collector(capabilityAnswers({ metrics: null, appLlmCost: now, exceptions: null }));
+    vi.mocked(modal.module.Modal.prompt).mockResolvedValueOnce('25');
+    const screen = await renderScreen(panel(invoke, detail, { lifetime: account.accountLifetime }));
+    try {
+      await screen.pressByTestIdAsync('project-deployments.telemetry.menu');
+      await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.telemetry.menu.settings')).not.toBeNull());
+      await screen.pressByTestIdAsync('project-deployments.telemetry.menu.settings');
+      await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.telemetry.sampling')).not.toBeNull());
+      await screen.pressByTestIdAsync('project-deployments.telemetry.sampling');
+      await waitForHomeGovernance(() => {
+        expect(save).toHaveBeenCalled();
+        expect(screen.findByTestId('project-deployments.telemetry.sampling')).toBeNull();
+      });
+      expect(screen.getTextContent()).toContain('Secrets were sent to a computer of Ada.');
+    } finally { await screen.unmount(); account.dispose(); await homes.reset(); }
+  });
+
   it('refreshes Product on an events status push and follows the live stream only while open', async () => {
     const collectorMachine = createMachineFixture({ id: 'collector', presenceProtocolVersion: 1, activeAt: Date.now() });
     await publishMachineInventoryForTest(lifetime.scope, [collectorMachine]);

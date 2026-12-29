@@ -27,7 +27,7 @@ import type {
   DeploymentReadDemandV1,
 } from '@happier-dev/deployments';
 import type { DeploymentReceiptHeaderV1, DeploymentSecretRecipientV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { describeSecretsSent } from './deploymentSecretRecipients';
+import { DeploymentSecretRecipientsNotice } from './DeploymentSecretRecipientsNotice';
 import { DEPLOYMENT_SKIPPED_STATE_V1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
 import type { PluginUiHostReadReferenceV1 } from '@happier-dev/protocol/plugins/ui/client';
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
@@ -359,6 +359,9 @@ export const DeploymentEnvironmentDetail = React.memo(
     const detail = environment.snapshot.value;
     const pendingCopyRestores = detail?.content?.pendingCopyRestores;
     const [continuingCopyRestore, setContinuingCopyRestore] = React.useState(false);
+    const [copyRestoreRecipients, setCopyRestoreRecipients] = React.useState<Readonly<{
+      lifetime: typeof props.lifetime; environmentId: string; secretRecipients: readonly DeploymentSecretRecipientV1[];
+    }> | null>(null);
     const detailStoredDefinition = detail?.content?.definition.kind === 'stored';
     const reviewWithDefinition = React.useMemo(() => {
       if (!detailStoredDefinition || !props.review.openRecovery) return props.review;
@@ -1775,7 +1778,10 @@ export const DeploymentEnvironmentDetail = React.memo(
       return <DeploymentCopyRestoreContinuation controller={props.controller} lifetime={props.lifetime}
         name={detail.content?.name ?? t('projects.deployments.newEnvironment')}
         environmentId={props.environmentId} projectSourceId={detail.environment.projectSourceId}
-        onApprovalRequested={props.review.request} onOpen={() => setContinuingCopyRestore(false)}
+        onApprovalRequested={props.review.request} onOpen={secretRecipients => {
+          if (secretRecipients) setCopyRestoreRecipients({ lifetime: props.lifetime, environmentId: props.environmentId, secretRecipients });
+          setContinuingCopyRestore(false);
+        }}
         resume={{
           machineName,
           requiresReview: content => deploymentServiceNames(content).some(service =>
@@ -1842,6 +1848,12 @@ export const DeploymentEnvironmentDetail = React.memo(
           {copyRestoreChange.outcome ? <DeployOutcomeBanner controller={copyRestoreChange.banner} machine={machineLabel} copy="setting" /> : null}
           {/* One attention slot under the tabs (R3): only the highest-precedence notice; lower ones stay in their rows. */}
           {attentionNotice}
+          {(disposition.outcome?.kind === 'linked' || disposition.outcome?.kind === 'reinstalled') && disposition.outcome.secretRecipients
+            ? <DeploymentSecretRecipientsNotice recipients={disposition.outcome.secretRecipients}
+                serverId={props.serverId} testID="project-deployments.environment.link.secrets-sent" /> : null}
+          {copyRestoreRecipients && copyRestoreRecipients.lifetime === props.lifetime && copyRestoreRecipients.environmentId === props.environmentId
+            ? <DeploymentSecretRecipientsNotice recipients={copyRestoreRecipients.secretRecipients}
+                serverId={props.serverId} testID="project-deployments.environment.copyRestore.secrets-sent" /> : null}
           {maintenanceChange.outcome ? <DeployOutcomeBanner controller={maintenanceChange.banner} machine={machineLabel} copy="setting" /> : null}
           {props.proposedServiceEdit ? (
             <DeploymentProposedServiceEditReview
@@ -2422,7 +2434,6 @@ function RailpackOverrideRecovery(props: Readonly<{
   </>;
 }
 
-const NO_SECRET_RECIPIENTS: readonly DeploymentSecretRecipientV1[] = Object.freeze([]);
 
 /**
  * What the last Deploy, Roll back or Cancel press led to, in one banner: a review still open, accepted work, or a
@@ -2442,10 +2453,8 @@ export function DeployOutcomeBanner(
 ) {
   const { placement, controller } = props;
   const { outcome } = controller;
-  const recipients = outcome?.kind === 'saved' ? outcome.secretRecipients : NO_SECRET_RECIPIENTS;
-  const recipientNames = useMachineDisplayNamesById(recipients.map(recipient => recipient.machineId));
-  const secretsSent = describeSecretsSent(recipients, recipientNames);
-  if (secretsSent) return <SurfaceStateCard testID="project-deployments.outcome.secrets-sent" size="line" kind="empty" iconName="lock" title={secretsSent} />;
+  if (outcome?.kind === 'saved') return <DeploymentSecretRecipientsNotice recipients={outcome.secretRecipients}
+    testID="project-deployments.outcome.secrets-sent" />;
   if (!outcome || !hasDeploymentPressAttention(controller, props.copy)) return null;
   const rollback = props.copy === 'rollback';
   const cancel = props.copy === 'cancel';

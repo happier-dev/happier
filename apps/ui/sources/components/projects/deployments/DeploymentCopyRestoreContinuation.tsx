@@ -4,7 +4,7 @@ import { readDeploymentBackupReceiptV1, type DeploymentContentV1, type Deploymen
 import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { readDeploymentActionOperationRequestIdV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { readDeploymentActionOperationRequestIdV1, type DeploymentSecretRecipientV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentBackupRestorePrepareInputV1Schema, DeploymentBackupRestoreResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
 import { deploymentInProgressStates } from '@happier-dev/protocol/deployments/deploymentStateV1';
 import type { DeploymentEnvironmentCopyRestoreV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentCopyV1';
@@ -25,6 +25,7 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { createDeploymentActions } from './deploymentActions';
+import { DeploymentSecretRecipientsNotice } from './DeploymentSecretRecipientsNotice';
 import { readDeploymentActionError, readDeploymentActionResult } from './deploymentActionOutcome';
 import { readDeploymentRestorePreparation, type DeploymentRestoreOperands, type DeploymentRestorePreparation } from './deploymentRestore';
 import { useDeploymentAccountController } from './useDeploymentProject';
@@ -117,7 +118,7 @@ export function DeploymentCopyRestoreContinuation(props: Readonly<{
   environmentId: string;
   projectSourceId: string;
   onApprovalRequested(id: string): void;
-  onOpen(): void;
+  onOpen(secretRecipients?: readonly DeploymentSecretRecipientV1[]): void;
   onOpenSource?(): void;
   resume?: Readonly<{
     machineName(machineId: string): string;
@@ -144,7 +145,9 @@ export function DeploymentCopyRestoreContinuation(props: Readonly<{
   const [reattachedRevision, setReattachedRevision] = React.useState<number>();
   const [deploymentId, setDeploymentId] = React.useState<string | null>(null);
   const [retriedAttempt, setRetriedAttempt] = React.useState<string | null>(null);
-  const [sealedInstallation, setSealedInstallation] = React.useState<string | null>(null);
+  const [bindingSeal, setBindingSeal] = React.useState<Readonly<{
+    installationId: string; secretRecipients?: readonly DeploymentSecretRecipientV1[];
+  }> | null>(null);
   const [restoring, setRestoring] = React.useState<Readonly<{ name: string; time: string }> | null>(null);
   const [restored, setRestored] = React.useState<readonly string[]>([]);
   const [busy, setBusy] = React.useState(false);
@@ -229,7 +232,7 @@ export function DeploymentCopyRestoreContinuation(props: Readonly<{
     if (retained?.kind === 'blocked') { refuse(retained.code); return; }
     if (retained?.kind === 'prepared') {
       const { mode: _mode, ...operands } = retained.input;
-      await finishRestore(pick, environment, operands, retained.preparation.takenAtMs, retained.preparation);
+      await finishRestore(pick, environment, operands, retained.preparation.takenAtMs, retained.preparation, bindingSeal?.secretRecipients);
       return;
     }
     if (!source || !original) { refuse('backup_required'); return; }
@@ -249,7 +252,9 @@ export function DeploymentCopyRestoreContinuation(props: Readonly<{
       return;
     }
     const sameInstallation = isDeploymentDataMoveOnSourceMachineV1({ backupTarget: from, restoreTarget: to });
-    if (!sameInstallation && sealedInstallation !== to.installationId) {
+    let secretRecipients = bindingSeal?.secretRecipients;
+    if (!sameInstallation && bindingSeal?.installationId !== to.installationId) {
+      secretRecipients = undefined;
       const account = await captureLazyActionAccountContext(lifetime.scope.serverId, undefined, undefined, lifetime.scope);
       try {
         if (await account.resolveAccountMode() === 'e2ee') {
@@ -258,8 +263,9 @@ export function DeploymentCopyRestoreContinuation(props: Readonly<{
             copyRestoreSeal: { machineId: to.machineId, installationId: to.installationId },
           });
           if (!sealed.ok) { refuse(sealed.error); return; }
+          secretRecipients = sealed.secretRecipients;
         }
-        setSealedInstallation(to.installationId);
+        setBindingSeal({ installationId: to.installationId, secretRecipients });
       } finally { account.dispose(); }
     }
     if (!lifetime.isCurrent() || !mounted.current) return;
@@ -269,11 +275,12 @@ export function DeploymentCopyRestoreContinuation(props: Readonly<{
     const operands = { ...to, deploymentId: pick.deploymentId, source: { ...pick.source,
       ...(sameInstallation ? {} : { backup: normalizeStrictJsonValue({ ...backup, manifests: [manifest], restoreCaptures: [capture] }) }) },
       destination: { kind: 'database' as const, service, database } };
-    await finishRestore(pick, environment, operands, takenAtMs);
+    await finishRestore(pick, environment, operands, takenAtMs, undefined, secretRecipients);
   }
 
   async function finishRestore(pick: Restore, environment: DeploymentEnvironmentDetailV1['environment'],
-    operands: DeploymentRestoreOperands, takenAtMs: number | null, retained?: DeploymentRestorePreparation) {
+    operands: DeploymentRestoreOperands, takenAtMs: number | null, retained?: DeploymentRestorePreparation,
+    secretRecipients?: readonly DeploymentSecretRecipientV1[]) {
     if (!lifetime.isCurrent() || !mounted.current) return;
     const review = needsReview();
     if (review === null) return;
@@ -286,7 +293,7 @@ export function DeploymentCopyRestoreContinuation(props: Readonly<{
       const { showDeploymentRestoreSheet } = await import('./DeploymentRestoreSheet');
       if (!lifetime.isCurrent() || !mounted.current) return;
       const resume = props.resume;
-      props.onOpen();
+      props.onOpen(secretRecipients);
       showDeploymentRestoreSheet({
         serverId: lifetime.scope.serverId, name: props.name, machine: resume.machineName(operands.machineId),
         backup: { deploymentId: pick.deploymentId, restoreBackupId: pick.source.snapshotId, takenAtMs,
@@ -337,8 +344,10 @@ export function DeploymentCopyRestoreContinuation(props: Readonly<{
   return <ItemList testID="project-deployments.draft">
     <PageHeader title={props.name} alwaysShowTitle leading={<PageHeaderMarkIcon name="copy" />}
       description={t(!detail || selected ? 'projects.deployments.copy.restoreStarted' : 'projects.deployments.copy.restoreDone')}
-      primaryAction={{ title: t('projects.deployments.openEnvironment'), testID: `${TEST_ID}.open`, onPress: props.onOpen }} />
+      primaryAction={{ title: t('projects.deployments.openEnvironment'), testID: `${TEST_ID}.open`, onPress: () => props.onOpen(bindingSeal?.secretRecipients) }} />
     <ItemGroup title={t('projects.deployments.copy.dataTitle')} testID={TEST_ID}>
+    {bindingSeal?.secretRecipients ? <DeploymentSecretRecipientsNotice recipients={bindingSeal.secretRecipients}
+      serverId={lifetime.scope.serverId} testID={`${TEST_ID}.secrets-sent`} /> : null}
     {restored.map(name => <SurfaceStateCard key={name} size="line" kind="success" testID={`${TEST_ID}.restored:${name}`}
       title={t('projects.deployments.restoreRestored', { name })} />)}
     {failure ? <SurfaceStateCard size="line" kind="error" testID={`${TEST_ID}.failed`} title={t('projects.deployments.restoreRefused')}

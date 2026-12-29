@@ -247,7 +247,8 @@ it.each([false, true])('defaults the saved organization, retains recovery and re
     environment: detail.environment, targetLinks: detail.targetLinks.map(row => row.targetLink) } });
   await answerExternalActionAccountForHome(homes, serverId, { machineId: detail.environment.controllerMachineId,
     actionId: 'deployments.bindings.set', tokenEpoch: 0, deploymentSource: { id: detail.environment.projectSourceId, revision: 1 },
-    execute: input => { bindings.push(input); return { ok: true, environmentId: detail.environment.id, revision: detail.environment.revision + 1 }; } });
+    execute: input => { bindings.push(input); return { ok: true, environmentId: detail.environment.id, revision: detail.environment.revision + 1,
+      ...(existing ? { secretRecipients: [{ machineId: 'ada-machine', owner: { accountId: 'ada-account', displayName: 'Ada' } }] } : {}) }; } });
   await answerExternalActionAccountForHome(homes, serverId, { machineId: detail.environment.controllerMachineId,
     actionId: 'action.invoke', tokenEpoch: 0, requesterInvocation: 'required', execute: raw => {
       const invocation = getActionSpec('action.invoke').inputSchema.parse(raw);
@@ -294,6 +295,8 @@ it.each([false, true])('defaults the saved organization, retains recovery and re
       cards: screen.findAllByType(SurfaceStateCard).map(node => ({ title: node.props.title, code: node.props.diagnosticCode })),
       requests: homes.requests.map(request => `${request.method} ${request.path.split('?')[0]}`),
     })).toHaveLength(1); });
+    if (existing) await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Secrets were sent to a computer of Ada.'));
+    else expect(screen.getTextContent()).not.toContain('Secrets were sent to a computer of Ada.');
     expect(bindings[0]).toMatchObject({ environmentId: detail.environment.id, set: [
       { purpose: 'variable', phase: 'runtime', name: 'DATABASE_URL', source: { kind: 'secret', ref: pooledRef, resourceRevision: 3 } },
       { purpose: 'variable', phase: 'runtime', name: 'DIRECT_URL', source: { kind: 'secret', ref: directRef, resourceRevision: 4 } },
