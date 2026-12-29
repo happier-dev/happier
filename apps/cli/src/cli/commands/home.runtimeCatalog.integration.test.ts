@@ -2418,7 +2418,9 @@ describe('handleHomeCommand', () => {
     const genericStatus = success('status', { installed: true, purpose: { kind: 'generic' } });
     const { deps, start } = createDeps([genericStatus]);
 
-    await expect(handleHomeCommand(['status'], deps)).rejects.toThrow(/not a Personal Home/i);
+    await expect(handleHomeCommand(['status'], deps)).rejects.toMatchObject({
+      code: 'purpose_not_personal_home', message: expect.stringContaining('self-host-runtime#upgrading-a-02-managed-home-to-03'),
+    });
     expect(start).toHaveBeenCalledOnce();
   });
 

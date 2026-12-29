@@ -505,12 +505,20 @@ type PersonalHomePurposeReadParams = Readonly<{
 
 async function readPersonalHomePurpose(params: PersonalHomePurposeReadParams): Promise<PersonalHomePurpose> {
   const purpose = await readPersonalHomePurposeIfInstalled(params);
-  if (!purpose) throw purposeNotPersonalHome();
+  if (!purpose) throw noHomeOnThisComputer();
   return purpose;
 }
 
 function purposeNotPersonalHome(): Error {
-  return Object.assign(new Error('The installed managed runtime is not a Personal Home.'), { code: 'purpose_not_personal_home' });
+  const cli = readCliToolName();
+  return Object.assign(new Error([
+    `The Home on this computer was set up with \`${cli} relay host install\`. This command works only for a Home made with \`${cli} home create\`.`,
+    'To back it up or move it, stop it and copy its configuration and data: https://docs.happier.dev/self-hosting/self-host-runtime#upgrading-a-02-managed-home-to-03',
+  ].join('\n')), { code: 'purpose_not_personal_home' });
+}
+
+function noHomeOnThisComputer(): Error {
+  return Object.assign(new Error(`There is no Home on this computer. Create one with \`${readCliToolName()} home create\`.`), { code: 'purpose_not_personal_home' });
 }
 
 /** Null when this computer has no Home runtime at all. */
@@ -1842,7 +1850,7 @@ export async function handleHomeCommand(
     });
     return;
   }
-  if (!purpose) throw purposeNotPersonalHome();
+  if (!purpose) throw noHomeOnThisComputer();
 
   if (subcommand === 'status') {
     if (args.length > 0) throw new Error(`Unknown home status arguments: ${args.join(' ')}`);
