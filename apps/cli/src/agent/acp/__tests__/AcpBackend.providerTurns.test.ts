@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createAcpBackend } from '../createAcpBackend';
-import { createAcpTestTransportHandler } from '../testkit/subprocessHarness';
+import { createAcpTestTransportHandler, withAcpTestTargetWorkspace } from '../testkit/subprocessHarness';
 import { writeProviderTurnAgent } from '../testkit/providerTurnAgent';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { currentWorkspaceSource, runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import type { AgentMessage } from '@/agent/core';
 import { createDeferred } from '@/testkit/async/deferred';
 import { isPidAlive } from '@/testkit/process/spawn';
@@ -136,7 +137,7 @@ it('leaves an open provider continuation to its source when a steer prompt answe
   });
 }, 20_000);
 
-it.each(['realpath', 'mkdir'] as const)('withdraws an old filesystem write held at %s before a successor can lend authority', async boundary => {
+it.each(['hashFile', 'mkdir'] as const)('withdraws an old filesystem write held at %s before a successor can lend authority', async boundary => {
   await withTempDir('provider-fs-lifetime-', async directory => {
     const { promises: fs } = await import('node:fs');
     const { join } = await import('node:path');
@@ -150,15 +151,9 @@ it.each(['realpath', 'mkdir'] as const)('withdraws an old filesystem write held 
     const gate = new Promise<void>(resolve => { release = resolve; });
     let held = false;
     // The workspace source is the disk boundary every ACP file write goes through.
-    const { runWithWorkspaceSource } = await import('@/workspaces/source/workspaceSource');
-    const { localWorkspaceSource } = await import('@/workspaces/source/localWorkspaceSource');
     const hold = async (operation: typeof boundary, target: string): Promise<void> => {
-      if (held || operation !== boundary || target !== (boundary === 'realpath' ? path : directory)) return;
+      if (held || operation !== boundary || target !== (boundary === 'hashFile' ? path : directory)) return;
       held = true; entered(); await gate;
-    };
-    const disk = { ...localWorkspaceSource,
-      realpath: async (target: string) => { await hold('realpath', target); return await localWorkspaceSource.realpath(target); },
-      mkdir: async (...args: Parameters<typeof localWorkspaceSource.mkdir>) => { await hold('mkdir', args[0]); await localWorkspaceSource.mkdir(...args); },
     };
     const permissions = vi.fn(async () => ({ decision: 'approved' as const }));
     const backend = createAcpBackend({ agentName: 'fixture', cwd: directory, command: process.execPath,
@@ -168,7 +163,22 @@ it.each(['realpath', 'mkdir'] as const)('withdraws an old filesystem write held 
         releaseToolCalls() {}, dispose() {} },
     });
     try {
-      await runWithWorkspaceSource(disk, () => backend.startSession());
+      await withAcpTestTargetWorkspace(directory, () => {
+        const source = currentWorkspaceSource();
+        const hashFile = source.hashFile;
+        if (!hashFile) throw new Error('Target workspace fixture must implement hashFile');
+        return runWithWorkspaceSource({
+          ...source,
+          hashFile: async target => {
+            await hold('hashFile', target);
+            return await hashFile(target);
+          },
+          mkdir: async (...args) => {
+            await hold('mkdir', args[0]);
+            await source.mkdir(...args);
+          },
+        }, () => backend.startSession());
+      });
       await backend.sendPrompt('owned', 'parent');
       await backend.waitForResponseComplete();
       expect(host!.beginContinuation({ id: 'task', turnId: '1' })).not.toBeNull();
@@ -239,7 +249,7 @@ it('does not admit an old filesystem request when its journal catch-up spans sou
         releaseToolCalls() {}, dispose() {} },
     });
     try {
-      await backend.startSession();
+      await withAcpTestTargetWorkspace(directory, () => backend.startSession());
       expect(host!.beginContinuation({ id: 'task', turnId: '1' })).not.toBeNull();
       hold = true;
       const writing = backend.requestExtension('test/write', { path });

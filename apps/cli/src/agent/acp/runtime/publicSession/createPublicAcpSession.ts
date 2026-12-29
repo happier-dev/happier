@@ -2150,8 +2150,6 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   const childObservationCodec = executionRunRequest ? undefined : options.definition?.sessionUpdates?.projectToolChildObservations;
   const backendOptions: CreateAcpBackendOptions = {
     executionRun: executionRunRequest !== null,
-    ...(launch.kind === 'stdio' && !launch.stdinPreamble && dependencies.nativeLaunch?.separateNativeIdentity !== true
-      && options.definition?.permissions?.scope !== 'session' ? { canReadAsSessionOsUser: followsSessionPolicy } : {}),
     ...(options.definition?.history?.projectAssistantMessageProviderCheckpoint ? { observeAssistantHistory: true } : {}),
     ...(childObservationCodec ? {
       projectToolChildObservations: (update, tool) => projectAcpToolChildObservations(childObservationCodec, update, tool),

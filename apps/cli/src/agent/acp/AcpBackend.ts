@@ -403,8 +403,6 @@ export interface AcpBackendOptions {
 
   /** Optional per-backend ACP fs capability override */
   fsEnabled?: boolean;
-  /** Whether the admitted foreground turn may use the Session OS identity for reads. */
-  canReadAsSessionOsUser?: () => boolean;
 
   /** Transport handler for agent-specific behavior (timeouts, filtering, etc.) */
   transportHandler?: TransportHandler;
@@ -1518,33 +1516,20 @@ export class AcpBackend implements CatalogAcpBackend {
 
     const workspaceSource = currentWorkspaceSource();
     const fsEnabled = workspaceSource.kind === 'target' && (this.options.fsEnabled ?? isAcpFsEnabled());
-    const beforeWorkspaceRequest = async (sessionId: string, considerOsUserRead = false) => {
+    const beforeWorkspaceRequest = async (sessionId: string) => {
       if (sessionId !== this.acpSessionId) throw new Error('ACP workspace session mismatch');
-      const requestGeneration = this.turnGeneration;
-      const isOwnerRead = () => this.options.canReadAsSessionOsUser?.() === true
-        && this.dispatchedPromptTurnGeneration === requestGeneration
-        && this.isTurnGenerationAwaitingAnswer(requestGeneration) && !this.sessionCancellation
-        && this.providerTurns?.hasUnattributedWork() !== true;
-      // Journal catch-up may settle the requesting turn before this read is admitted.
-      const requestedByOwner = considerOsUserRead && isOwnerRead();
+      if (!this.options.providerTurnSource) return undefined;
       await this.providerTurns?.catchUp();
-      const assertOsUserRead = requestedByOwner && isOwnerRead() ? () => {
-        if (sessionId !== this.acpSessionId || !isOwnerRead()) {
-          throw new Error('ACP workspace request has no active provider turn');
-        }
-      } : undefined;
-      if (!this.options.providerTurnSource && !assertOsUserRead) return undefined;
       const generation = this.turnGeneration;
       const assertCurrent = () => {
-        if (this.options.providerTurnSource && (sessionId !== this.acpSessionId || this.sessionCancellation
-          || !this.isTurnGenerationAwaitingAnswer(generation))) {
+        if (sessionId !== this.acpSessionId || this.sessionCancellation
+          || !this.isTurnGenerationAwaitingAnswer(generation)) {
           throw new Error('ACP workspace request has no active provider turn');
         }
       };
       assertCurrent();
       return {
         assertCurrent,
-        assertOsUserRead,
         ...(this.requiresExplicitApprovalForUnattributedWork() ? { requireExplicitApproval: true as const } : {}),
       };
     };
