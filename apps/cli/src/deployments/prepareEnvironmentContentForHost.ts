@@ -26,6 +26,8 @@ import { admitPreviewEnvironmentForHost, prepareProposedPreviewForkEligibilityFo
 import type { DeploymentEnvironmentListInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readDeploymentEnvironmentContentForHost, readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { createDeploymentArtifactForHost } from './createArtifactForHost';
+import { assertIrohServiceNetworkMode } from './targets/ownServer/privateServicePublication';
+import { projectNativeComposeReview } from '@/workspaces/projectSetup/nativeComposeReview';
 import { projectDeploymentException, projectDeploymentFailure, readHomeStorageRefusal } from './deploymentFailure';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { createDeploymentEnvironmentContentArtifactIdV1,
@@ -69,7 +71,7 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
     const artifacts = host.accountArtifacts ?? createCredentialedAccountArtifactStore(host.credentials);
     return async (request: DeploymentEnvironmentContentPreparation): Promise<DeploymentEnvironmentContentPreparationResult> => {
         try {
-            const { admitStoredComposeDefinition, normalizeStoredComposeDefinitionInput } = await import('@/workspaces/projectSetup/nativeComposeSource');
+            const { admitStoredComposeDefinition, normalizeStoredComposeDefinitionInput, parseNativeComposeSource } = await import('@/workspaces/projectSetup/nativeComposeSource');
             request.context.signal?.throwIfAborted();
             const open = (id: string, expectedOwner?: ArtifactOwnerV1) => runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read(id, {
                 signal: request.context.signal, prepareRecipients: false, includeSharedAudience: false, ...(expectedOwner ? { expectedOwner } : {}),
@@ -295,6 +297,17 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                         if (!currentReference) return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };
                         candidate = { ...candidate, content: { ...candidate.content, ownServer: desiredOwnServer } };
                         preparedContent = { input: request.input, environment: loaded.environment };
+                    }
+                }
+                if (candidate.content.definition.kind === 'stored' && ownServerPatch?.serviceExports) {
+                    const authoredIroh = ownServerPatch.serviceExports.filter(exported => exported.transport?.kind === 'iroh'
+                        && !previous.content.ownServer?.serviceExports?.some(existing => isDeepStrictEqual(existing, exported)));
+                    if (authoredIroh.length) {
+                        // Literal host networking is known at Save. Docker still
+                        // owns the effective ports and interpolated configuration.
+                        const source = await parseNativeComposeSource(candidate.content.definition.document);
+                        const { risks } = projectNativeComposeReview(source, '.', value => value);
+                        for (const exported of authoredIroh) assertIrohServiceNetworkMode(exported, risks);
                     }
                 }
                 const retainedDeployments = request.input.patch?.retainPreviousDeployments;

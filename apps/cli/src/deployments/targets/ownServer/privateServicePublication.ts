@@ -15,31 +15,46 @@ const unavailable = (): never => {
 
 type ServicePublications = Pick<Parameters<typeof privateServicePublicationBindings>[0], 'exports' | 'services'>;
 
-function readServicePublication(input: ServicePublications, exported: ServicePublications['exports'][number], loopback = false) {
-    const service = input.services.find(value => value.name === exported.service);
-    const ports = (service?.ports ?? []).filter(port =>
-        port.protocol === 'tcp' && Number(port.target) === exported.containerPort);
+function readServicePublication(
+    ports: NativeComposeRuntimeReview['services'][number]['ports'],
+    exported: ServicePublications['exports'][number],
+    loopback = false,
+) {
+    const matching = ports.filter(port => port.protocol === 'tcp' && Number(port.target) === exported.containerPort);
     const dual = exported.exposure === 'privateNetwork' && exported.transport?.kind === 'iroh';
-    const selected = dual ? ports.filter(port => Boolean(port.bindAddress && isLiteralLoopbackHostname(port.bindAddress)) === loopback) : ports;
-    if (ports.length !== (dual ? 2 : 1) || selected.length !== 1) return unavailable();
+    const selected = dual ? matching.filter(port => Boolean(port.bindAddress && isLiteralLoopbackHostname(port.bindAddress)) === loopback) : matching;
+    if (matching.length !== (dual ? 2 : 1) || selected.length !== 1) return unavailable();
     const port = selected[0]!;
     const hostPort = Number(port.published);
     return { port, hostPort };
 }
 
+export function assertIrohServiceNetworkMode(exported: ServicePublications['exports'][number],
+    risks: NativeComposeRuntimeReview['risks']): void {
+    if (exported.transport?.kind === 'iroh'
+        && risks.some(risk => risk.kind === 'host_network' && risk.service === exported.service)) unavailable();
+}
+
 /** Iroh reaches an actual loopback publication and never installs a network permit. */
-export function assertIrohServicePublications(input: ServicePublications
-    & Pick<NativeComposeRuntimeReview, 'risks'>): void {
-    for (const exported of input.exports) {
-        if (exported.transport?.kind !== 'iroh') continue;
-        if (input.risks.some(risk => risk.kind === 'host_network' && risk.service === exported.service)) return unavailable();
-        const { port, hostPort } = readServicePublication(input, exported, true);
+export function selectAppliedServicePublications(input: ServicePublications & Pick<NativeComposeRuntimeReview, 'inspection' | 'risks'>
+    & Readonly<{ allowAbsentLoopback?: boolean }>): ServicePublications['exports'] {
+    return input.exports.filter(exported => {
+        if (exported.transport?.kind !== 'iroh') return true;
+        assertIrohServiceNetworkMode(exported, input.risks);
+        const ports = input.services.find(service => service.name === exported.service)?.ports ?? [];
+        // A selected release can predate an Iroh share. Skip it only when the
+        // rendered configuration proves there is no corresponding bind.
+        if (input.allowAbsentLoopback && exported.exposure === 'loopback' && input.inspection === 'complete'
+            && ports.every(port => Number.isInteger(Number(port.target)) && port.target !== null && port.protocol !== null
+                && (port.protocol !== 'tcp' || Number(port.target) !== exported.containerPort))) return false;
+        const { port, hostPort } = readServicePublication(ports, exported, true);
         // Omitted or zero asks Docker for an ephemeral port; inspection supplies
         // the positive assigned port before any connection can resolve.
         if (port.published !== null && port.published !== 0 && port.published !== '0'
             && !DeploymentServiceExportV1Schema.shape.containerPort.safeParse(hostPort).success) return unavailable();
         if (!port.bindAddress || !isLiteralLoopbackHostname(port.bindAddress)) return unavailable();
-    }
+        return true;
+    });
 }
 
 type PrivateBinding = NonNullable<MachineFirewallTransitionIntentV1['privateWorkloadBindings']>['bindings'][number];
@@ -87,7 +102,8 @@ export function privateServicePublicationBindings(input: Readonly<{
         if (exported.exposure !== 'privateNetwork') continue;
         // An additional wildcard or public bind would expose the same exported
         // service outside the reviewed private Network.
-        const { port, hostPort } = readServicePublication(input, exported);
+        const ports = input.services.find(service => service.name === exported.service)?.ports ?? [];
+        const { port, hostPort } = readServicePublication(ports, exported);
         if (!DeploymentServiceExportV1Schema.shape.containerPort.safeParse(hostPort).success) return unavailable();
         const matched = input.privateNetworks.flatMap(network => {
             if (!exported.privateNetwork || network.networkIdentity !== exported.privateNetwork) return [];

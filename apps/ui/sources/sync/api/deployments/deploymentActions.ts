@@ -230,6 +230,8 @@ export async function recoverUiDeploymentActionResult(params: Readonly<{
         const operation = await withActionAccountRequestSignal(account, context.signal, signal => observeActionOperationByRequestId({
             serverId: account.serverId, accountId: account.accountId, machineId, signal,
             requestIdentity: { actionId, requestId: readDeploymentActionOperationRequestIdV1(actionId, input) ?? requestId },
+            // A Team rollback can run on a Machine the requester cannot reach through direct RPC.
+            ...(actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 ? { requesterScopedLookup: true } : {}),
             // The reply can be lost before an operation is published. An empty lookup leaves recovery with the caller.
             waitForPublication: false,
         }));

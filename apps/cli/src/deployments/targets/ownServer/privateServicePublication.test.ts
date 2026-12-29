@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { projectNativeComposeReview } from '@/workspaces/projectSetup/nativeComposeReview';
 import type { MachinePrivateNetworkObservationV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
-import { assertIrohServicePublications, privateServicePublicationBindings } from './privateServicePublication';
+import { selectAppliedServicePublications, privateServicePublicationBindings } from './privateServicePublication';
 
 const network: MachinePrivateNetworkObservationV1 = { provider: { kind: 'builtin', id: 'tailscale' },
     networkIdentity: 'shop-net', displayName: 'Shop', dnsName: null, addresses: ['100.81.1.12'],
@@ -37,14 +37,14 @@ const irohExport = { key: exported.key, service: exported.service, containerPort
     scheme: exported.scheme, exposure: 'loopback' as const, transport: { kind: 'iroh' as const } };
 
 it.each(['127.0.0.1', '127.0.0.2', '::1'])('admits an Iroh export published on literal loopback %s without private network observations', host => {
-    expect(() => assertIrohServicePublications({ exports: [irohExport], ...review(host) })).not.toThrow();
+    expect(() => selectAppliedServicePublications({ exports: [irohExport], ...review(host) })).not.toThrow();
 });
 
 it.each([undefined, 0])('admits an ephemeral Iroh loopback publication with published=%s before Docker assigns its port', published => {
     const nativeReview = projectNativeComposeReview({ services: { db: { ports: [
         { target: 5432, ...(published === undefined ? {} : { published }), host_ip: '127.0.0.1', protocol: 'tcp' },
     ] } } }, '/release', value => value);
-    expect(() => assertIrohServicePublications({ exports: [irohExport], ...nativeReview })).not.toThrow();
+    expect(() => selectAppliedServicePublications({ exports: [irohExport], ...nativeReview })).not.toThrow();
 });
 
 it.each([undefined, 0])('refuses an ephemeral private Network publication with published=%s without a concrete firewall port', published => {
@@ -60,12 +60,12 @@ it.each([-1, 65536, 'invalid'])('refuses a malformed Iroh publication with publi
     const nativeReview = projectNativeComposeReview({ services: { db: { ports: [
         { target: 5432, published, host_ip: '127.0.0.1', protocol: 'tcp' },
     ] } } }, '/release', value => value);
-    expect(() => assertIrohServicePublications({ exports: [irohExport], ...nativeReview }))
+    expect(() => selectAppliedServicePublications({ exports: [irohExport], ...nativeReview }))
         .toThrow(expect.objectContaining({ code: 'private_scope_unenforceable' }));
 });
 
 it.each(['0.0.0.0', '::', '100.81.1.12', 'remote.example'])('refuses an Iroh export published outside loopback on %s', host => {
-    expect(() => assertIrohServicePublications({ exports: [irohExport], ...review(host) }))
+    expect(() => selectAppliedServicePublications({ exports: [irohExport], ...review(host) }))
         .toThrow(expect.objectContaining({ code: 'private_scope_unenforceable' }));
 });
 
@@ -73,7 +73,7 @@ it('refuses missing, UDP-only and ambiguous Iroh publications, including a secon
     const services = review('127.0.0.1').services;
     for (const ports of [[], [{ ...services[0]!.ports[0]!, protocol: 'udp' }],
         [...services[0]!.ports, { target: 5432, published: '25432', bindAddress: '0.0.0.0', protocol: 'tcp' }]]) {
-        expect(() => assertIrohServicePublications({ exports: [irohExport],
+        expect(() => selectAppliedServicePublications({ exports: [irohExport],
             ...review('127.0.0.1'), services: [{ ...services[0]!, ports }] }))
             .toThrow(expect.objectContaining({ code: 'private_scope_unenforceable' }));
     }
@@ -84,16 +84,16 @@ it.each(['db', 'other'])('checks host networking on the exported service rather 
         { target: 5432, published: '15432', host_ip: '127.0.0.1', protocol: 'tcp' },
     ] }, other: { ...(hostService === 'other' ? { network_mode: 'host' } : {}) } } }, '/release', value => value);
     const input = { exports: [irohExport], ...nativeReview };
-    if (hostService === 'db') expect(() => assertIrohServicePublications(input))
+    if (hostService === 'db') expect(() => selectAppliedServicePublications(input))
         .toThrow(expect.objectContaining({ code: 'private_scope_unenforceable' }));
-    else expect(() => assertIrohServicePublications(input)).not.toThrow();
+    else expect(() => selectAppliedServicePublications(input)).not.toThrow();
 });
 
 it('admits exact network plus loopback for one dual export, but refuses an additional wildcard', () => {
     const dual = { ...exported, transport: { kind: 'iroh' as const } };
     const services = review('100.81.1.12').services;
     services[0]!.ports.push({ target: 5432, published: '25432', bindAddress: '127.0.0.1', protocol: 'tcp' });
-    expect(() => assertIrohServicePublications({ exports: [dual], ...review('100.81.1.12'), services })).not.toThrow();
+    expect(() => selectAppliedServicePublications({ exports: [dual], ...review('100.81.1.12'), services })).not.toThrow();
     expect(privateServicePublicationBindings({ environmentId: 'environment-db', exports: [dual], services, privateNetworks: [network] })
         .bindings[0]!.exposure.hostAddress).toBe('100.81.1.12');
     services[0]!.ports.push({ target: 5432, published: '35432', bindAddress: '0.0.0.0', protocol: 'tcp' });

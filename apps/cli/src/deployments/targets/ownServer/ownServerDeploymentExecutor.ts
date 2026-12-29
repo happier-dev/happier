@@ -54,7 +54,7 @@ import { isProjectNativeProcessUncertain } from '@/plugins/runtime/lifecycle/con
 import { createDeploymentSourceMaterializationPort, matchesDeploymentSourceIntentForHost, readDeploymentSourceCommitSubjectForHost } from './exactCommitRelease';
 import { readOwnServerAdoptedComposeIdentity, resolveOwnServerDeploymentIdentityForHost } from './paths';
 import { createOwnServerNativeImageAcquisition, reviewOwnServerReceivingImageStagingDisk } from './nativeImageAcquisition';
-import { assertIrohServicePublications } from './privateServicePublication';
+import { selectAppliedServicePublications } from './privateServicePublication';
 import { admitOwnServerDeploymentSource, admitOwnServerDeploymentTargetLink, admitOwnServerDeploymentTargetSource,
     selectOwnServerRetainedServingSource } from './ownServerTargetAdmission';
 import { ownServerDeployRequiresConfirmation, projectOwnServerDeploymentReview } from './ownServerDeploymentReview';
@@ -1857,11 +1857,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     purpose: 'serviceCommand', service: migration.service }) : undefined;
                 if (migration && !firstRuntime && !receipt.content.steps.some(step => step.id === MIGRATION_STEP
                     && (step.state === 'succeeded' || step.state === 'skipped'))) refuse('outcome_unknown');
-                if (input.phase !== 'observe') assertIrohServicePublications({
-                    exports: appliedServiceExports ?? [],
-                    services: activationRender.review.services,
-                    risks: activationRender.review.risks,
-                });
+                const activeServiceExports = input.phase !== 'observe' && appliedServiceExports
+                    ? selectAppliedServicePublications({ ...activationRender.review, exports: appliedServiceExports, allowAbsentLoopback: true })
+                    : appliedServiceExports;
                 const settlePrivatePublications = input.phase !== 'observe'
                     && (privatePublicationSettlement ?? await needsPrivatePublicationSettlement());
                 const nativeEffectAdmission = { operation: { operationId: receipt.deployment.actionOperationId,
@@ -2279,7 +2277,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                             serverId: prepared.homeServerIdentityId, release: prepared.source, specIdentity: selected.deployment.id,
                             copyFacts: { environmentRoot: join(prepared.runtime.source.deploymentRoot, prepared.source.environmentInstanceId),
                                 receipt: receipt.deployment.id },
-                            appliedServiceExports,
+                            appliedServiceExports: activeServiceExports,
                             signal: snapshot.signal, isCurrent: () => project.isCurrent(),
                             nativeEffects: { keys: activationRender.keys, settleNative: prepared.project.settleNative }, io: prepared.runtime.nativeIo, project });
                         prepared.runtime.retainServiceReferences?.(handles, activationRender.keys);

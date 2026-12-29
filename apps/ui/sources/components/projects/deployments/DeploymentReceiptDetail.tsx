@@ -489,6 +489,8 @@ export const DeploymentReceiptDetail = React.memo(
       && content.sourceIntent.kind !== 'repositoryRef'
       ? content.sourceIntent : null;
     const releasePruned = facts.releasePruned === true;
+    const prunedStoredDefinitionChanged = releasePruned && againSourceIntent?.kind === 'stored'
+      && environmentValue?.content !== undefined && !sameStrictJsonValue(againSourceIntent, environmentValue.content.definition);
     // After a failure, changed files or a changed Compose file are the repair to deploy; the failed copy would only conflict.
     const againSavedDefinition = deployment.state === 'failed' && againSourceIntent !== null
       && (againSourceIntent.kind === 'folder' || !sameStrictJsonValue(againSourceIntent, environmentValue?.content?.definition));
@@ -521,7 +523,12 @@ export const DeploymentReceiptDetail = React.memo(
         const reviewed = readHostedDeploymentTarget(environmentValue, againTarget, { operation: 'vercel.deploy', ...hostedSource }, { source: props.projectSource });
         void againPress.press(() => deploy({ environmentId, ...(reviewed ?? hosted), ...hostedSource, requestKey }), options);
       } else if (deploy && !hosted) {
-        const current = { environmentId, targetLinkId: againTarget, requestKey,
+        const placement = { environmentId, targetLinkId: againTarget, requestKey };
+        if (prunedStoredDefinitionChanged) {
+          void againPress.press(() => deploy(placement), options);
+          return;
+        }
+        const current = { ...placement,
           ...(content.sourceMethod ? { sourceMethod: content.sourceMethod } : {}),
           ...('onFailure' in content ? { onFailure: content.onFailure } : {}),
           ...('services' in content && content.services ? { services: content.services } : {}) };
@@ -830,9 +837,10 @@ export const DeploymentReceiptDetail = React.memo(
                 testID="project-deployments.receipt.pruned"
                 tone="neutral"
                 title={t('projects.deployments.receipt.prunedTitle')}
-                description={t('projects.deployments.receipt.prunedBody', { sha: sourceLabel })}
+                description={prunedStoredDefinitionChanged ? undefined : t('projects.deployments.receipt.prunedBody', { sha: sourceLabel })}
                 action={{
-                  label: t('projects.deployments.receipt.deployShaAgain', { sha: sourceLabel }),
+                  label: prunedStoredDefinitionChanged ? t('projects.deployments.deploy')
+                    : t('projects.deployments.receipt.deployShaAgain', { sha: sourceLabel }),
                   icon: 'arrow-clockwise',
                   testID: 'project-deployments.receipt.pruned.deployAgain',
                   loading: againPress.running,

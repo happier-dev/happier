@@ -392,7 +392,7 @@ describe('own-server target at the Action host boundary', () => {
         expect(effects().runtimeAcquisitions).toBe(1);
     });
     for (const { scenario, sourceKind } of [
-        ...(['iroh_publication_refused', 'iroh_publication_loopback', 'iroh_publication_host_network', 'private_publication_matching_restore', 'private_publication_refused', 'private_publication_withdrawal_refused', 'private_publication_failed_attempt', 'private_publication_forward_withdrawal', 'private_network_cross_host'] as const)
+        ...(['iroh_publication_refused', 'iroh_publication_loopback', 'iroh_publication_host_network', 'iroh_publication_missing', 'private_publication_matching_restore', 'private_publication_refused', 'private_publication_withdrawal_refused', 'private_publication_failed_attempt', 'private_publication_forward_withdrawal', 'private_network_cross_host'] as const)
             .map(scenario => ({ scenario, sourceKind: 'stored' as const })),
         ...(['promote_repository_production', 'promote_repository_production_rebuild', 'promote_archive_custody', 'promote_cleanup_refused', 'promote_build_refused', 'promote_source_demoted', 'promote_destination_demoted', 'admitted_placement_changed', 'adopted_origin', 'adopted_origin_changed', 'adopted_generation_changed', 'adopted_generation_admission_changed', 'adopted_installation_changed', 'adopted_other_environment', 'routing_review', 'review_receipt_scope', 'runtime_reads', 'runtime_failed_logs', 'runtime_health', 'runtime_stage', 'cleanup_without_candidate', 'cleanup_source_failure', 'cleanup_native_candidate', 'transition_provenance_reason', 'transition_log_reason', 'retained_health', 'retained_health_first_deploy', 'retained_health_remote', 'retained_health_denied', 'member_cost', 'member_child_cost', 'member_health', 'member_health_changed', 'member_source_environment', 'joining_current', 'joining_current_successor', 'candidate_first_deploy', 'candidate_start_first', 'candidate_start_first_unknown', 'candidate_start_first_restore', 'candidate_start_first_restore_unknown', 'candidate_start_first_restore_refused', 'candidate_start_first_restore_candidate', 'candidate_start_first_restore_unhealthy', 'candidate_start_first_restore_join_recovery', 'candidate_pending_check_zero', 'candidate_direct_url', 'candidate_backup_impossible', 'candidate_backup_configured', 'candidate_backup_configured_failure', 'candidate_backup_configured_native_failure', 'candidate_check_nonzero', 'canonical_home_prepare', 'canonical_home_build', 'public_restore', 'standalone_public_restore', 'standalone_public_restore_mongo', 'standalone_public_restore_postgres_after_edit', 'standalone_public_restore_postgres_username_after_edit', 'standalone_public_restore_postgres_disappeared_after_edit', 'standalone_public_restore_upload', 'standalone_public_restore_volume_upload', 'standalone_public_restore_volume', 'standalone_public_restore_snapshot_confirmed', 'standalone_public_restore_stale_input', 'public_copy', 'public_restore_drill', 'public_preview_copy', 'public_preview_copy_review', 'public_preview_copy_review_changed_policy', 'public_preview_copy_review_changed_permission', 'public_preview_copy_review_link', 'public_preview_copy_failure', 'public_preview_configure_failure', 'public_preview_create_rollback', 'public_preview_create_unknown', 'public_preview_companion_copy', 'public_preview_companion_create_failure', 'public_preview_companion_main_deleted', 'public_preview_companion_connect_failure', 'native_preview_cleanup', 'native_preview_cleanup_failure', 'native_preview_cleanup_crash_failure', 'native_preview_cleanup_companion', 'native_preview_cleanup_companion_failure', 'public_backup', 'public_backup_run_after_edit', 'public_backup_restore', 'public_backup_restore_unverified', 'public_backup_restore_local', 'public_backup_restore_sftp', 'public_backup_retention', 'public_backup_recorded_health', 'public_backup_probe', 'public_backup_inventory_concurrency', 'required_project_secret'] as const).map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         ...(['telemetry_delivery', 'telemetry_own_collector', 'telemetry_no_header'] as const)
@@ -507,7 +507,8 @@ describe('own-server target at the Action host boundary', () => {
                 resources: { limits: { cpus: '1.0', memory: '128M' } } },
             ...(startFirst || replacesStartFirst || scenario.startsWith('joining_current') ? { healthcheck: { test: ['CMD', 'true'] }, stop_grace_period: '17s' } : scenario === 'routing_review' || previewCopy ? {} : {
                 volumes: [{ type: 'volume', source: 'shared', target: '/data' }],
-                ports: nativePostgresql ? [{ target: 5432, published: String(nativePostgresql.port), protocol: 'tcp', host_ip: '127.0.0.1' }]
+                ports: scenario === 'iroh_publication_missing' ? []
+                    : nativePostgresql ? [{ target: 5432, published: String(nativePostgresql.port), protocol: 'tcp', host_ip: '127.0.0.1' }]
                     : [{ target: 3000, published: '3000', protocol: 'tcp', host_ip: scenario === 'iroh_publication_loopback' || scenario === 'iroh_publication_host_network' ? '127.0.0.1' : scenario === 'private_publication_refused' || scenario === 'private_publication_failed_attempt' || scenario === 'private_publication_matching_restore' || scenario === 'private_publication_forward_withdrawal' || scenario === 'runtime_stage' ? '100.81.1.12' : '0.0.0.0' }],
             }),
             ...(firstStateful || reviewStateful ? { volumes: [{ type: 'bind', source: root, target: '/data' }] } : {}),
@@ -5559,7 +5560,7 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                 return;
             }
             if (scenario === 'iroh_publication_loopback' || scenario === 'iroh_publication_refused'
-                || scenario === 'iroh_publication_host_network'
+                || scenario === 'iroh_publication_host_network' || scenario === 'iroh_publication_missing'
                 || scenario === 'private_publication_refused' || scenario === 'private_publication_withdrawal_refused') {
                 if (scenario === 'private_publication_withdrawal_refused') serving.content.ownServer = {
                     approvedInputBasis: { ...review.inputBasis, ownServer: { ...review.inputBasis.ownServer!,
@@ -5570,7 +5571,14 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                 receipt.content.ownServer = { approvedInputBasis: review.inputBasis };
                 const result = await target.executeMember({ request, machineId: 'machine-a', installationId: 'installation-a',
                     phase: 'activate', selectedDeploymentId: receipt.deployment.id });
-                if (scenario === 'iroh_publication_loopback') expect(result).toMatchObject({ ok: true });
+                if (scenario === 'iroh_publication_missing') {
+                    expect(result).toMatchObject({ ok: true });
+                    expect((await docker.readInvocations()).some(call => call.args.includes('up'))).toBe(true);
+                    const service = mounted.registry.projectManagedServices.listProjectServices()
+                        .find(handle => handle.kind === 'environment' && !incumbentServices.has(handle));
+                    expect(service).toBeDefined();
+                    expect(service?.appliedServiceExports).toEqual([]);
+                } else if (scenario === 'iroh_publication_loopback') expect(result).toMatchObject({ ok: true });
                 else {
                     expect(result).toMatchObject({ ok: false, errorCode: 'private_scope_unenforceable' });
                     expect((await docker.readInvocations()).some(call => call.args.includes('up'))).toBe(false);

@@ -6270,6 +6270,55 @@ describe('captured Account Action response decoding', () => {
         expect(JSON.stringify(result)).not.toContain('Failed to fetch');
     });
 
+    it('recovers a Team rollback refusal from the requester operation when its response is lost', async () => {
+        if (!account) throw new Error('Expected captured Account');
+        const captured = account;
+        const { recoverUiDeploymentActionResult } = await import('./deployments/deploymentActions');
+        const { readDeploymentActionOperationRequestIdV1 } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
+        const { DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } = await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
+        const { ACTION_OPERATION_LIST_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/operations/actionIdsV1');
+        const actionId = DEPLOYMENT_ROLLBACK_ACTION_ID_V1;
+        const machineId = 'team-controller';
+        const requestId = 'team-rollback-press';
+        const operationId = 'admitted-team-rollback';
+        const route = `/v1/actions/${actionId}`;
+        const rollback = { ...binding, actionId, requestId, target: { kind: 'machine', machineId } } as const;
+        const input = { serverId: rollback.serverIdentityId, environmentId: 'env', deploymentId: 'old', requestKey: 'native-request' };
+        const requestIdentity = { actionId, requestId: readDeploymentActionOperationRequestIdV1(actionId, input) ?? requestId };
+        const failure = { errorCode: 'private_scope_unenforceable', error: 'private_scope_unenforceable' };
+        const scope = { accountId: captured.accountId, machineId };
+        const terminal = { version: 1, revision: 2, operationId, ...requestIdentity, scope, state: 'failed',
+            title: 'Roll back', createdAt: 1, startedAt: 2, settledAt: 3, cancellation: 'unsupported', error: failure };
+        const list = vi.fn((request: unknown) => {
+            expect(request).toMatchObject({ machineId, requestIdentity });
+            return { items: [terminal], nextCursor: null };
+        });
+        await answerExternalActionAccountForHome(homes, serverId, { actionId: ACTION_OPERATION_LIST_ACTION_ID_V1,
+            machineId, tokenEpoch: 0, requesterInvocation: 'none', execute: list });
+        await answerExternalActionAccountForHome(homes, serverId, { actionId: ACTION_OPERATION_GET_ACTION_ID_V1,
+            machineId, tokenEpoch: 0, requesterInvocation: 'none', execute: () => ({ kind: 'found', operation: terminal }) });
+        homes.answer(serverId, route, { dispatchThenFail: true });
+        const execution = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'plain', binding: rollback, input });
+        expect(execution).toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+        const socketBoundary = installDisconnectedServerSocketBoundary(socket => {
+            configureConnectedServerSocketBoundary(socket);
+            vi.spyOn(socket, 'timeout').mockReturnValue(socket);
+            vi.spyOn(socket, 'emitWithAck').mockImplementation(async (event: string) => event === SOCKET_RPC_EVENTS.CALL
+                ? { ok: false, error: 'Forbidden', errorCode: 'Forbidden' } : { ok: true });
+        }, { serverUrl: captured.endpointUrl, token: captured.credentials.token });
+        const controller = new AbortController();
+        onTestFinished(() => controller.abort());
+        try {
+            const result = await recoverUiDeploymentActionResult({ account: captured, actionId, input, machineId, requestId,
+                context: { signal: controller.signal }, execution });
+            expect(result).toMatchObject({ ok: false, ...failure });
+            expect(list).toHaveBeenCalledTimes(1);
+            expect(homes.requestsFor(route)).toHaveLength(1);
+        } finally {
+            socketBoundary.dispose();
+        }
+    });
+
     it('rejoins the same signed rollback request after losing the first response', async () => {
         if (!account) throw new Error('Expected captured Account');
         const rollback = { ...binding, actionId: 'deployments.rollback', requestId: 'rollback-press' } as const;

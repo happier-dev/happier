@@ -78,6 +78,8 @@ describe('opened Environment content preparation', () => {
     it.each([
         ['plain', 'release settings'],
         ['plain', 'release settings with a carried fork policy'],
+        ['plain', 'host-network Iroh share'],
+        ['e2ee', 'host-network Iroh share'],
         ['e2ee', 'release settings'],
         ['e2ee', 'a saved watcher pin'],
         ['plain', 'completed copy restores'],
@@ -90,7 +92,10 @@ describe('opened Environment content preparation', () => {
                 runtimeTargetLinkId: detail.targetLinks[0]!.targetLink.id };
         }
         const originalDefinitionInput = { from: 'compose' as const,
-            document: 'services: {app: {image: "example/app:1"}}', profiles: [], services: ['app'] };
+            document: change === 'host-network Iroh share'
+                ? 'services: {app: {image: "example/app:1", network_mode: host}}'
+                : 'services: {app: {image: "example/app:1"}}',
+            profiles: [], services: ['app'] };
         detail.content.definition = { ...await normalizeStoredComposeDefinitionInput(originalDefinitionInput), contentRevision: 4 };
         detail.content.ownServer = { rollout: 'recreate', autoRestorePreviousRelease: true,
             migration: { service: 'app', argv: ['migrate'], pendingCheck: { argv: ['pending'] } },
@@ -145,6 +150,18 @@ describe('opened Environment content preparation', () => {
         const input = { serverId: 'home', environmentId: detail.environment.id, expectedRevision: detail.environment.revision,
             contentArtifactId: detail.environment.contentArtifactId, contentHeaderVersion: detail.environment.contentHeaderVersion,
             contentBodyVersion: detail.environment.contentBodyVersion, patch };
+        if (change === 'host-network Iroh share') {
+            const result = await deps.deploymentAction!('deployments.environments.update', { ...input, patch: {
+                definition: { ...originalDefinitionInput,
+                    document: 'services: {app: {image: "example/app:1", network_mode: host, ports: [{target: 5432, host_ip: "127.0.0.1", protocol: tcp}]}}' },
+                ownServer: { serviceExports: [{ key: 'database', service: 'app', containerPort: 5432, scheme: 'postgres',
+                    exposure: 'loopback', transport: { kind: 'iroh' } }] },
+            } }, {});
+            expect(result).toMatchObject({ ok: false, errorCode: 'private_scope_unenforceable' });
+            expect(created.size).toBe(0);
+            expect(updates).toEqual([]);
+            return;
+        }
         if (change === 'completed copy restores') {
             const picks = ['db', 'reporting'].map((service, index) => ({
                 service, deploymentId: 'original-deploy', source: { kind: 'repository' as const,

@@ -2897,7 +2897,12 @@ Servers & build. The editor reviews the selected service, container port, route,
 and host port before calling that same update Action. Happier network publishes
 TCP on `127.0.0.1` and declares the Iroh export. When the host port is unset, Docker
 assigns it at deployment and Machine Services reports the bound endpoint to the
-Iroh service resolver. A joined network requires a current network observation,
+Iroh service resolver. Save refuses a new or changed Iroh share for a service
+declared with host networking, using the same refusal as native activation.
+If an older release has no corresponding TCP publication, deployment or
+rollback can activate it without an applied loopback share. An ambiguous,
+non-loopback, or host-network publication still refuses activation. A joined
+network requires a current network observation,
 an address on that network, and a host port. When Happier's firewall is on, its
 permit for that port is installed before the service starts; a share never turns
 the firewall on.

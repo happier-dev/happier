@@ -419,14 +419,22 @@ describe('Receipt → failed', () => {
 });
 
 describe('Receipt → release cleaned up', () => {
-  it.each([{ retention: 0, pruned: true }, { retention: 1, pruned: false }])(
-    'offers to deploy a same-version receipt again only after pruning (retention $retention)', async ({ retention, pruned }) => {
+  it.each([
+    { retention: 0, storedChanged: false },
+    { retention: 1, storedChanged: false },
+    { retention: 0, storedChanged: true },
+  ])('offers a deploy from the pruned receipt (retention $retention, stored definition changed $storedChanged)',
+    async ({ retention, storedChanged }) => {
     const base = createDeploymentEnvironmentDetailV1();
-    const detail = { ...base, content: { ...base.content, retainPreviousDeployments: retention },
+    const receiptContent = createDeploymentReceiptDetailV1().content;
+    const stored = { kind: 'stored' as const, document: 'services: {app: {image: "example/app:1"}}',
+      contentRevision: 1, composeDigest: digest('a'), profiles: [], services: ['app'] };
+    const currentDefinition = storedChanged ? { ...stored, document: 'services: {app: {image: "example/app:2"}}',
+      contentRevision: 2, composeDigest: digest('b') } : base.content.definition;
+    const detail = { ...base, content: { ...base.content, definition: currentDefinition, retainPreviousDeployments: retention },
       targetLinks: base.targetLinks.map(link => ({ ...link, targetLink: { ...link.targetLink, activeDeploymentId: 'serving' } })) };
     const old = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'old', state: 'succeeded' }),
-      content: { ...createDeploymentReceiptDetailV1().content, sourceMethod: 'upload' } });
-    if (old.content.sourceIntent.kind !== 'repository') throw new Error('Expected repository fixture');
+      content: { ...receiptContent, sourceIntent: storedChanged ? stored : receiptContent.sourceIntent, sourceMethod: 'upload' } });
     const serving = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'serving', state: 'succeeded',
       requestedAtMs: 2000, startedAtMs: 2001, settledAtMs: 2002 }),
       content: old.content });
@@ -456,13 +464,21 @@ describe('Receipt → release cleaned up', () => {
       });
       expect(screen.findByTestId('project-deployments.receipt.facts.previous')).not.toBeNull();
       expect(screen.findByTestId('project-deployments.receipt.rollback')).toBeNull();
-      if (!pruned) {
+      if (retention > 0) {
         expect(screen.findByTestId('project-deployments.receipt.pruned')).toBeNull();
         expect(deploy).not.toHaveBeenCalled();
         return;
       }
       await screen.pressByTestIdAsync('project-deployments.receipt.pruned.deployAgain');
-      expect(deploy).toHaveBeenCalledWith(expect.objectContaining({ sha: old.content.sourceIntent.sha, sourceMethod: 'upload' }));
+      if (storedChanged) {
+        expect(deploy).toHaveBeenCalledExactlyOnceWith({ environmentId: detail.environment.id,
+          targetLinkId: detail.targetLinks[0]!.targetLink.id, requestKey: expect.any(String) });
+        expect(screen.getTextContent()).toContain('Deploy');
+      } else {
+        const original = old.content.sourceIntent;
+        if (original.kind !== 'repository') throw new Error('Expected repository fixture');
+        expect(deploy).toHaveBeenCalledWith(expect.objectContaining({ sha: original.sha, sourceMethod: 'upload' }));
+      }
     } finally { await screen.unmount(); controller.retire(); }
   });
 });
