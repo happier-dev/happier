@@ -15,6 +15,7 @@ export type MediaPictureProps = Readonly<{
   size: MediaPictureSize | null;
   /** Tiny images scaled to an integer factor stay crisp. */
   pixelated?: boolean;
+  pixelatedScale?: number;
   fullResolution?: boolean;
   /** Choose how a picture fits its box. The default draws at `size`. */
   fit?: 'fill' | 'cover' | 'contain';
@@ -117,6 +118,7 @@ export function MediaPicture(props: MediaPictureProps) {
       onLoad={props.onIntrinsicSize}
       onError={props.onError}
       pixelated={props.pixelated}
+      pixelatedScale={props.pixelatedScale}
       fullResolution={props.fullResolution}
       style={[props.size ?? HIDDEN_PROBE, props.style]}
     />

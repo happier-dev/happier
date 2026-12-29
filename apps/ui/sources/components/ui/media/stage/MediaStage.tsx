@@ -212,7 +212,7 @@ const StageViewer = React.forwardRef<ViewerHandle, StageViewerProps>(
     });
     const [size, setSize] = React.useState<MediaPictureSize | null>(null);
     const [failed, setFailed] = React.useState<string | null>(null);
-    const [fullResolution, setFullResolution] = React.useState(false);
+    const [settledZoomScale, setSettledZoomScale] = React.useState<number | null>(null);
     const retry = React.useCallback(() => { setFailed(null); nextAttempt(); }, []);
     // The image body's reason and copy (one owner): a load that did not finish offers Retry; a fact about the file
     // (too large, unsupported, missing) stays a quiet line, with Open file where the caller can hand it off.
@@ -277,13 +277,10 @@ const StageViewer = React.forwardRef<ViewerHandle, StageViewerProps>(
       onTap: annotating ? () => {} : onTap,
       onePointerPan: !fingerTaken,
       onZoomSettled: (aboveFit: boolean) => {
-        setFullResolution(aboveFit);
+        const scale = aboveFit ? zoom.scale.value : null;
+        setSettledZoomScale(scale);
         // 100% is one image pixel per device pixel: what the "1" key and a desktop click choose.
-        onZoomChange(
-          size && aboveFit
-            ? Math.round(zoom.scale.value * PixelRatio.get() * 100)
-            : null,
-        );
+        onZoomChange(size && scale !== null ? Math.round(scale * PixelRatio.get() * 100) : null);
       },
       onZoomBoundary: () => {
         void hapticsLight();
@@ -471,10 +468,11 @@ const StageViewer = React.forwardRef<ViewerHandle, StageViewerProps>(
                           size={pictureSize}
                           onIntrinsicSize={handleIntrinsicSize}
                           onError={setFailed}
-                          fullResolution={fullResolution}
+                          fullResolution={settledZoomScale !== null}
                           // Pictures already fitting at 1× enlarge their pixels, not a downsampled photograph.
-                          pixelated={item.kind === 'image' && fullResolution && size !== null
+                          pixelated={item.kind === 'image' && settledZoomScale !== null && size !== null
                             && resolveZoomBounds(size, viewportSize, PixelRatio.get()).min === 1}
+                          pixelatedScale={settledZoomScale ?? undefined}
                           testID="media-stage-image"
                         />
                         {props.annotator ? <AnnotatorCanvas annotator={props.annotator} /> : null}

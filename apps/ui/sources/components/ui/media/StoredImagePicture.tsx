@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Platform, type ImageStyle, type StyleProp } from 'react-native';
 import type { HappierStoredImageHost } from '@happier-dev/plugin-ui/presentation';
 
+import { PixelatedPicture } from './PixelatedPicture';
 import { SafeExpoImage, type SafeExpoImageContentFit } from './SafeExpoImage';
 
 type Dimensions = Readonly<{ width: number; height: number }>;
@@ -22,6 +23,8 @@ export function StoredImagePicture(props: Readonly<{
     onError?: (message: string) => void;
     contentFit?: SafeExpoImageContentFit;
     pixelated?: boolean;
+    /** Settled scale applied by the parent to this picture's box. */
+    pixelatedScale?: number;
     /** Preserve full raster resolution once a zoom settles above fit. */
     fullResolution?: boolean;
     style?: StyleProp<ImageStyle>;
@@ -39,11 +42,18 @@ export function StoredImagePicture(props: Readonly<{
         if (error) onError?.(error);
     }, [onError]);
     const style = props.style ?? fill;
-    return <SafeExpoImage source={source} contentFit={props.contentFit ?? 'contain'}
+    const contentFit = props.contentFit ?? 'contain';
+    const fallback = <SafeExpoImage source={source} contentFit={contentFit}
         allowDownscaling={!props.fullResolution}
         onLoad={handleLoad} onError={handleError}
         accessibilityRole="image" accessibilityLabel={props.accessibilityLabel} testID={props.testID}
         style={props.pixelated && pixelatedStyle ? [style, pixelatedStyle] : style} />;
+    if (Platform.OS === 'ios' || Platform.OS === 'android') {
+        return <PixelatedPicture enabled={props.pixelated === true} uri={props.uri}
+            fit={contentFit} scale={props.pixelatedScale} onLoad={size => handleLoad({ source: size })}
+            accessibilityLabel={props.accessibilityLabel} testID={props.testID} style={style} fallback={fallback} />;
+    }
+    return fallback;
 }
 
 export const STORED_IMAGE_HOST: HappierStoredImageHost = Object.freeze({
