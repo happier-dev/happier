@@ -1,3 +1,4 @@
+import { readWorkspaceWriteRefusalReasonV1 } from '@happier-dev/protocol/sessions/permissions/v1';
 import { z } from 'zod/mini';
 import { resolveCatalogAgentRequestCoverageOptions } from '@/agent/catalog/registry';
 import { NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, type NativePermissionChoiceAnswerV1, type NativePermissionChoicesV1, type NativePermissionChoiceAvailabilityV1, NativePermissionChoiceAvailabilityV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
@@ -2010,21 +2011,29 @@ export class AgentStateRequestStore {
         const session = this.session;
         if (!session?.enqueueAgentMessageCommitted) return;
         const { source, nativeChoices, turnId, sidechainId, toolCallId, createdAt, tool } = request;
-        if (!nativeChoices || typeof createdAt !== 'number') return;
-
         const completed = 'status' in request ? request : undefined;
+        const reason = completed?.status === 'denied' ? readWorkspaceWriteRefusalReasonV1(completed.reason) : undefined;
+        if ((!nativeChoices && !reason) || typeof createdAt !== 'number') return;
         // A shared Run transcript can show why its visible call did not execute.
-        const scopedRefusal = sidechainId && toolCallId && completed?.status === 'denied' && completed.decision === 'denied';
+        const scopedRefusal = sidechainId && completed?.status === 'denied'
+            && (reason || (toolCallId && completed.decision === 'denied'));
         if (!scopedRefusal && (sidechainId || readRunScopedExecutionPermissionRequestIdentity(requestId))) return;
         const link = toolCallId && (turnId || scopedRefusal) ? { toolCallId, ...(turnId ? { turnId } : {}) } : {};
         const localId = `permission-request:${requestId}:${createdAt}:${completed ? 'settled' : 'pending'}`;
+        const permission = completed ? {
+            id: requestId, status: completed.status, ...link,
+            ...(completed.decision ? { decision: completed.decision } : {}),
+            ...(reason ? { reason } : {}),
+        } : nativeChoices ? {
+            id: requestId, status: 'pending' as const, ...(source ? { source } : {}),
+            ...(turnId ? { turnId } : {}), ...link, nativeChoices,
+        } : null;
+        if (!permission) return;
         const body: ACPMessageData = {
             type: 'tool-call', callId: requestId, id: localId, name: tool,
             ...(scopedRefusal ? { sidechainId } : {}),
             input: completed ? {} : readOfferedToolInput(tool, request.arguments),
-            permission: completed
-                ? { id: requestId, status: completed.status, ...link, ...(completed.decision ? { decision: completed.decision } : {}) }
-                : { id: requestId, status: 'pending', ...(source ? { source } : {}), ...(turnId ? { turnId } : {}), ...link, nativeChoices },
+            permission,
         };
         // Transcript readers get the offered operands, never a copy of the private request entry.
         void session.enqueueAgentMessageCommitted('happier', body, {

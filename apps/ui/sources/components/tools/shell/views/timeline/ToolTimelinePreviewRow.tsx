@@ -114,6 +114,7 @@ export const ToolTimelinePreviewRow = React.memo(function ToolTimelinePreviewRow
             : statusKind === 'permission_blocked'
                 ? (
                     resolveToolPermissionTerminalErrorMessage({
+                        compact: true,
                         tool: model.toolForRendering,
                         metadata: props.metadata,
                         historicalAgentId,

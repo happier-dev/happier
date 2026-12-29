@@ -184,6 +184,8 @@ export interface PermissionResult {
     personRefused?: true;
     nativeChoice?: NativePermissionChoiceAnswerV1;
     rationale?: string;
+    /** Stable cause to carry to the terminal request record. */
+    storedRefusalReason?: import('@happier-dev/protocol/sessions/permissions/v1').WorkspaceWriteRefusalReasonV1;
     /** A host policy code suitable for native Agent replies. */
     reasonCode?: string;
     mode?: SessionPermissionRespondRpcParamsV1['mode'];
@@ -1663,6 +1665,7 @@ export abstract class BasePermissionHandler {
         return {
             status: response.approved ? 'approved' : 'denied',
             decision: result.decision,
+            ...(result.storedRefusalReason ? { reason: result.storedRefusalReason } : {}),
             ...(response.mode !== undefined ? { mode: response.mode } : {}),
             ...(typeof derivedAllowTools !== 'undefined' ? { allowedTools: derivedAllowTools } : {}),
             ...(typeof updatedPermissions !== 'undefined' ? { updatedPermissions } : {}),
@@ -4162,6 +4165,9 @@ export abstract class BasePermissionHandler {
             this.buildPermissionResult(effectiveResponse, context),
             currentDecisionBlocksApproval ? undefined : permissionDecisionActorV1,
         );
+        if (currentDecisionBlocksApproval && currentDecision.storedRefusalReason) {
+            result.storedRefusalReason = currentDecision.storedRefusalReason;
+        }
         if (!this.applyPermissionResponseAnswers(effectiveResponse, result)) {
             throw new Error('Invalid structured question answers');
         }
@@ -4286,7 +4292,7 @@ export abstract class BasePermissionHandler {
     }
 
     private readPermissionToolCallLink(context: AcpPermissionCallContext | undefined) {
-        if (!context?.toolCallId) return {};
+        if (!context?.toolCallId) return context?.sidechainId ? { sidechainId: context.sidechainId } : {};
         const { toolCallId, sidechainId } = context;
         const turnId = resolvePermissionRequestTurnId(context);
         return {
@@ -4357,6 +4363,7 @@ export abstract class BasePermissionHandler {
             while (true) {
 
                 let candidateIsCurrent = true;
+                const reason = candidate.storedRefusalReason ?? candidate.rationale;
                 const recorded = await this.recordAutoDecision(
                     params.toolCallId,
                     params.toolName,
@@ -4366,7 +4373,7 @@ export abstract class BasePermissionHandler {
                         ...(params.options?.owner ? { owner: params.options.owner } : {}),
                         ...(params.options?.source ? { source: params.options.source } : {}),
                         causalPermissionContext: params.options?.causalPermissionContext,
-                        ...(candidate.rationale !== undefined ? { reason: candidate.rationale } : {}),
+                        ...(reason !== undefined ? { reason } : {}),
                         isCurrent: () => {
                             const current = params.resolve();
                             candidateIsCurrent = current !== null && isDeepStrictEqual(current, candidate);
@@ -4725,6 +4732,7 @@ export abstract class BasePermissionHandler {
                         ? 'denied'
                         : 'approved',
                     decision: currentResult.decision,
+                    ...(currentResult.storedRefusalReason ? { reason: currentResult.storedRefusalReason } : {}),
                     isCurrent: () => !this.requestStore.hasPermissionResponseClaim(requestId),
                 };
             await this.completePendingPermissionRequest(

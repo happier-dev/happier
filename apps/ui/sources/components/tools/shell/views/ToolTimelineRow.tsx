@@ -364,6 +364,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
                     // Linked decisions use the request's vocabulary, like its card and detail page.
                     (!toolForRendering.permission && declinedApproval ? formatApprovalStatusLabel(declinedApproval) : null)
                     ?? resolveToolPermissionTerminalErrorMessage({
+                        compact: true,
                         tool: toolForRendering,
                         metadata: props.metadata,
                         permissionDisabledReason: interaction.permissionDisabledReason,

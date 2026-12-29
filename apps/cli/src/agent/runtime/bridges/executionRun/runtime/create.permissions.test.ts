@@ -93,7 +93,10 @@ describe('execution run permission handler', () => {
 
       await expect(handler.handleToolCall('tool-auto-narrower', 'bash', {
         command: 'bash -lc "touch note.txt"',
-      })).resolves.toEqual({ decision: 'denied' });
+      })).resolves.toEqual({
+        decision: 'denied',
+        storedRefusalReason: admittedPermissionCeiling === 'plan' ? 'plan_write_refused' : 'read_only_write_refused',
+      });
     },
   );
 
@@ -206,7 +209,10 @@ describe('execution run permission handler', () => {
 
     await expect(handler.handleToolCall('tool-auto-ceiling', 'bash', {
       command: 'bash -lc "touch note.txt"',
-    })).resolves.toEqual({ decision: 'denied' });
+    })).resolves.toEqual({
+      decision: 'denied',
+      storedRefusalReason: 'read_only_write_refused',
+    });
   });
 
   it('blocks write-like ACP tools for default execution runs until a response is provided', async () => {
@@ -365,6 +371,7 @@ describe('execution run permission handler', () => {
 
     await expect(handler.handleToolCall('tool-2', 'bash', { command: 'bash -lc "touch note.txt"' })).resolves.toEqual({
       decision: 'denied',
+      storedRefusalReason: 'read_only_write_refused',
     });
   });
 
@@ -381,7 +388,10 @@ describe('execution run permission handler', () => {
       'tool-buffered-read-only',
       'bash',
       { command: 'bash -lc "touch note.txt"' },
-    )).resolves.toEqual({ decision: 'denied' });
+    )).resolves.toEqual({
+      decision: 'denied',
+      storedRefusalReason: 'read_only_write_refused',
+    });
   });
 
   it('does not let an unsolicited approval authorize malformed causal authority', async () => {
@@ -440,12 +450,15 @@ describe('execution run permission handler', () => {
 
     await expect(handler.handleToolCall('tool-db', 'mcp__db__drop_table', {})).resolves.toEqual({
       decision: 'denied',
+      storedRefusalReason: 'read_only_write_refused',
     });
     await expect(handler.handleToolCall('tool-k8s', 'mcp__k8s__apply_manifest', {})).resolves.toEqual({
       decision: 'denied',
+      storedRefusalReason: 'read_only_write_refused',
     });
     await expect(handler.handleToolCall('tool-punctuation', 'r-e-a-d', {})).resolves.toEqual({
       decision: 'denied',
+      storedRefusalReason: 'read_only_write_refused',
     });
   });
 
@@ -460,12 +473,14 @@ describe('execution run permission handler', () => {
     });
     await expect(handler.handleToolCall('git-env', 'bash', { command: 'PATH=/tmp/evil git status' })).resolves.toEqual({
       decision: 'denied',
+      storedRefusalReason: 'read_only_write_refused',
     });
     await expect(handler.handleToolCall('git-args', 'bash', { command: 'git status --porcelain' })).resolves.toEqual({
       decision: 'approved',
     });
     await expect(handler.handleToolCall('git-compound', 'bash', { command: 'git status && id' })).resolves.toEqual({
       decision: 'denied',
+      storedRefusalReason: 'read_only_write_refused',
     });
   });
 

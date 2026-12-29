@@ -168,6 +168,7 @@ export function resolveNativePermissionImmediateDecision<T extends PermissionRes
         return {
             ...selected.result,
             ...(decision.reasonCode ? { reasonCode: decision.reasonCode } : {}),
+            ...(decision.storedRefusalReason ? { storedRefusalReason: decision.storedRefusalReason } : {}),
             ...(decision.rationale !== undefined ? {
                 rationale: decision.rationale,
                 ...(selected.choice.allowsFeedback === true

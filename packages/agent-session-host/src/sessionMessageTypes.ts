@@ -1,3 +1,4 @@
+import type { WorkspaceWriteRefusalReasonV1 } from '@happier-dev/protocol/sessions/permissions/v1';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/protocol/runtime';
 import type { TranscriptPeerSenderV1, TranscriptRawAgentEventV1 } from '@happier-dev/protocol';
 import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
@@ -58,7 +59,7 @@ export type ACPMessageData = AcpSidechainMeta & (
   | { type: 'tool-call'; callId: string; name: string; input: unknown; id: string;
       permission?:
         | { id: string; status: 'pending'; toolCallId?: string; turnId?: string; source?: string; nativeChoices: NativePermissionChoicesV1 }
-        | { id: string; status: 'approved' | 'denied' | 'canceled'; toolCallId?: string; turnId?: string; decision?: string } }
+        | { id: string; status: 'approved' | 'denied' | 'canceled'; toolCallId?: string; turnId?: string; decision?: string; reason?: WorkspaceWriteRefusalReasonV1 } }
   | { type: 'tool-result'; callId: string; output: unknown; id: string; isError?: boolean;
       permissions?: { date: number; result: 'approved' | 'denied' | 'canceled'; decision?: string } }
   | { type: 'file-edit'; description: string; filePath: string; diff?: string; oldContent?: string; newContent?: string; id: string }

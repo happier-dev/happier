@@ -7,7 +7,7 @@ import { MCP_APP_ORIGIN_UNAVAILABLE_CODE_V1 } from '@happier-dev/protocol/mcp/ap
 import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import type { AgentSessionConfigurationSnapshotV1 } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
-import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
+import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE, PLAN_WRITE_REFUSED_REASON_V1, READ_ONLY_WRITE_REFUSED_REASON_V1 } from '@happier-dev/protocol/sessions/permissions/v1';
 
 import type { AcpPermissionCallContext, AcpPermissionCausalAuthority } from '@/agent/acp/permissions/acpPermissionHandler';
 import type { ExecutionRunPermissionInteractionMode, ExecutionRunPermissionInteractionRequestKind } from '@/agent/executionRuns/policy/executionRunPermissionInteractionPolicy';
@@ -126,8 +126,12 @@ function isPlanExitInReadOnly(toolName: string, mode: PermissionMode, chosenMode
     && context?.nativeChoices?.choices.some(choice => choice.decision === 'denied' && choice.allowsFeedback === true) === true;
 }
 
-export function deniesHostMediatedFsWrites(mode: PermissionMode): boolean {
+export function deniesHostMediatedFsWrites(mode: PermissionMode): mode is 'read-only' | 'plan' {
   return mode === 'read-only' || mode === 'plan';
+}
+
+function workspaceWriteRefusalReason(mode: 'read-only' | 'plan') {
+  return mode === 'read-only' ? READ_ONLY_WRITE_REFUSED_REASON_V1 : PLAN_WRITE_REFUSED_REASON_V1;
 }
 
 /**
@@ -215,7 +219,7 @@ export function resolveImmediateToolPermission(input: Readonly<{
   }
   if (session?.isTitleDenied()) return native(deny('session_title_updates_disabled'));
   if (hostWorkspaceEffect && deniesHostMediatedFsWrites(mode)) {
-    return native(deny('permission_exceeds_ceiling'));
+    return native({ ...deny('permission_exceeds_ceiling'), storedRefusalReason: workspaceWriteRefusalReason(mode) });
   }
 
   const action = resolveProviderPermissionForHappierAction({
@@ -276,13 +280,16 @@ export function resolveImmediateToolPermission(input: Readonly<{
       return native({ decision: 'approved' }, 'workspace_read');
     }
     if (!lower || isPermissionGuardToolName(lower) || isSharedPermissionWriteLikeToolName(lower)) {
-      return native(session && !run ? {
+      return native({
         decision: 'denied',
-        reasonCode: 'permission_exceeds_ceiling',
-        rationale: mode === 'read-only'
-          ? 'Read only refused this write. Change Permissions to a mode that allows writes.'
-          : 'Plan refused this write. Exit Plan in the Mode picker to allow writes.',
-      } : { decision: 'denied' });
+        storedRefusalReason: workspaceWriteRefusalReason(mode),
+        ...(session && !run ? {
+          reasonCode: 'permission_exceeds_ceiling',
+          rationale: mode === 'read-only'
+            ? 'Read only refused this write. Change Permissions to a mode that allows writes.'
+            : 'Plan refused this write. Exit Plan in the Mode picker to allow writes.',
+        } : {}),
+      });
     }
     return native({ decision: 'approved' });
   }

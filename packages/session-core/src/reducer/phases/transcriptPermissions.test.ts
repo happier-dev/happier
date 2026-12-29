@@ -122,6 +122,15 @@ describe('permission rows in the transcript', () => {
         }
     });
 
+    it.each([undefined, 'native-turn'])('shows a stored write refusal even without a tool call (%s)', turnId => {
+        const refusal = row(1, { type: 'tool-call', callId: 'write', name: 'Write', input: { file_path: 'a.txt' },
+            permission: { id: 'write', status: 'denied', decision: 'denied', reason: 'plan_write_refused',
+                ...(turnId ? { turnId, toolCallId: 'write' } : {}) } });
+        expect(apply([[refusal]])).toMatchObject([
+            { tool: { name: 'Write', state: 'error', permission: { status: 'denied', reason: 'plan_write_refused' } } },
+        ]);
+    });
+
     it('finish an approved request that belongs to no call', () => {
         expect(apply([[pending(1)], [settled(2)]])).toMatchObject([{ tool: { id: 'write', state: 'completed', permission: { status: 'approved' } } }]);
     });

@@ -411,4 +411,15 @@ export const SessionPermissionRemoteGrantRevokeOutputV1Schema = lazyZodSchema(()
   }),
 ]));
 export type SessionPermissionRemoteGrantRevokeOutputV1 = z.infer<typeof SessionPermissionRemoteGrantRevokeOutputV1Schema>;
+/** Stable causes stored in the existing terminal permission reason. */
+export const PLAN_WRITE_REFUSED_REASON_V1 = 'plan_write_refused';
+export const READ_ONLY_WRITE_REFUSED_REASON_V1 = 'read_only_write_refused';
+export type WorkspaceWriteRefusalReasonV1 =
+  | typeof PLAN_WRITE_REFUSED_REASON_V1
+  | typeof READ_ONLY_WRITE_REFUSED_REASON_V1;
+
+export function readWorkspaceWriteRefusalReasonV1(value: unknown): WorkspaceWriteRefusalReasonV1 | undefined {
+  return value === PLAN_WRITE_REFUSED_REASON_V1 || value === READ_ONLY_WRITE_REFUSED_REASON_V1 ? value : undefined;
+}
+
 export * from './questionV1.js';

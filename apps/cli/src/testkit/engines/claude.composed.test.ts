@@ -8,8 +8,8 @@ import { deriveAgentTeamSubagents } from '../../../../ui/sources/sync/domains/se
 import { resolveClaudeProjectId } from '../../../../../packages/plugins/claude/src/agent/surfaces/sessions/handoff/path';
 import { CLAUDE_UI_DESCRIPTOR } from '../../../../../packages/plugins/claude/src/ui/descriptor';
 import { CLAUDE_CODE_STATIC_MODELS } from '../../../../../packages/plugins/claude/src/provider/catalog';
-import { createReducer, reducer } from '@happier-dev/session-core/reducer';
-import { openSession, startRun, withRuntimeObserver } from './host';
+import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
+import { createRunParentSession, openSession, startRun, withRuntimeObserver } from './host';
 import { withClaudeEngine, writeClaudeOversizedResumeHistory } from './claude';
 import recording from './recordings/claude.json';
 import { describeEngine } from './engineContract';
@@ -108,6 +108,15 @@ it.each(['read-only', 'plan'] as const)('decides Claude SDK workspace requests i
       behavior: 'deny',
       message: mode === 'read-only' ? expect.stringMatching(/^Read only refused this write.*Change Permissions/)
         : expect.stringMatching(/^Plan refused this write.*Exit Plan/),
+    });
+    await vi.waitFor(() => {
+      const { rows, agentState } = conversation.readAppTranscriptSources();
+      for (const historyState of [agentState, null]) {
+        const { messages } = reducer(createReducer(), rows, historyState, [], { mainHistoryStartLoaded: true });
+        expect(messages.find(row => row.kind === 'tool-call' && row.tool.name === 'Edit')).toMatchObject({
+          tool: { permission: { status: 'denied', reason: mode === 'plan' ? 'plan_write_refused' : 'read_only_write_refused' } },
+        });
+      }
     });
     expect(conversation.asked).toBe(0);
   } finally { await conversation.dispose(); }
@@ -548,6 +557,38 @@ it('keeps the Session permission mode when the person stops from a Claude permis
     expect(conversation.readMetadata()).toMatchObject({ permissionMode: 'default', permissionModeUpdatedAt: 1 });
   } finally { await conversation.dispose(); }
 }));
+
+it.each(['kept', 'one-time'] as const)(
+  'publishes a read-only refusal in the $0 Session-backed Claude Run transcript',
+  scope => withClaudeEngine(async engine => {
+    const { vendor } = engine;
+    const run = await startRun(engine, 'Revise the draft', {
+      permissionMode: 'read_only',
+      attached: createRunParentSession(engine),
+      ...(scope === 'one-time' ? { bounded: true } : {}),
+    });
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      expect(await vendor.readToolApproval('Edit', {
+        file_path: 'draft.txt', old_string: 'Draft', new_string: 'Revised',
+      })).toMatchObject({ behavior: 'deny' });
+      const expectStoredRefusal = () => {
+        const { rows, sidechainId } = run.readRunTranscriptSources();
+        const state = createReducer();
+        reducer(state, rows, null, []);
+        expect(projectSidechainMessages(state, sidechainId!)).toContainEqual(expect.objectContaining({
+          kind: 'tool-call',
+          tool: expect.objectContaining({ name: 'Edit', permission: expect.objectContaining({ reason: 'read_only_write_refused' }) }),
+        }));
+      };
+      await vi.waitFor(expectStoredRefusal);
+      await vendor.say('The draft is unchanged.');
+      await vendor.finishTurn();
+      expect((await run.outcome()).status).toBe('completed');
+      expectStoredRefusal();
+    } finally { await run.dispose(); }
+  }),
+);
 
 it('offers a Claude plan approval in a kept Run without requiring a Session mode change', () => withClaudeEngine(async engine => {
   const { vendor } = engine;

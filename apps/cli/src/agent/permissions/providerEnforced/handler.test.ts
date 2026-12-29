@@ -505,7 +505,11 @@ describe('native Agent tool approval policy', () => {
     } } as const;
     try {
       await expect(handler.handleToolCall('listed-write-readonly', 'Write', { file_path: '/tmp/example', content: 'not authorized' }, context))
-        .resolves.toEqual({ decision: 'denied', reasonCode: 'permission_exceeds_ceiling', rationale: 'Read only refused this write. Change Permissions to a mode that allows writes.' });
+        .resolves.toEqual({
+          decision: 'denied', reasonCode: 'permission_exceeds_ceiling',
+          rationale: 'Read only refused this write. Change Permissions to a mode that allows writes.',
+          storedRefusalReason: 'read_only_write_refused',
+        });
       await expect(handler.handleToolCall('listed-mcp-readonly', 'mcp__wilson-intake__intake_lead', {}, context))
         .resolves.toEqual({ decision: 'approved' });
       expect(session.agentState.requests).toEqual({});
@@ -804,7 +808,10 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
     handler.setPermissionMode('read-only');
     session.releaseNextUpdate();
 
-    await expect(result).resolves.toEqual({ decision: 'denied', reasonCode: 'permission_exceeds_ceiling', rationale: 'permission_exceeds_ceiling' });
+    await expect(result).resolves.toEqual({
+      decision: 'denied', reasonCode: 'permission_exceeds_ceiling', rationale: 'permission_exceeds_ceiling',
+      storedRefusalReason: 'read_only_write_refused',
+    });
     expect(session.agentState.requests['direct-provider-auto-mode-currentness']).toBeUndefined();
     expect(session.agentState.completedRequests['direct-provider-auto-mode-currentness']).toEqual(expect.objectContaining({
       status: 'denied',
@@ -1089,7 +1096,10 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
         const toolCallId = `custom-safe-write-${permissionMode}-${index}`;
         await expect(
           handler.handleToolCall(toolCallId, toolName, {}, { origin: 'host_acp_fs_write' }),
-        ).resolves.toEqual({ decision: 'denied', reasonCode: 'permission_exceeds_ceiling', rationale: 'permission_exceeds_ceiling' });
+        ).resolves.toEqual({
+          decision: 'denied', reasonCode: 'permission_exceeds_ceiling', rationale: 'permission_exceeds_ceiling',
+          storedRefusalReason: permissionMode === 'plan' ? 'plan_write_refused' : 'read_only_write_refused',
+        });
         expect(session.agentState.requests[toolCallId]).toBeFalsy();
       }
     }

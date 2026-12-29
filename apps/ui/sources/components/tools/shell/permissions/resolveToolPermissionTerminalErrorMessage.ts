@@ -1,3 +1,4 @@
+import { PLAN_WRITE_REFUSED_REASON_V1, READ_ONLY_WRITE_REFUSED_REASON_V1 } from '@happier-dev/protocol/sessions/permissions/v1';
 import { getAgentSessionModeDescriptor } from '@happier-dev/agents/sessionModes';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import type { ToolCall } from "@happier-dev/session-core/messages";
@@ -10,6 +11,7 @@ import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/derive
 export function resolveToolPermissionTerminalErrorMessage(params: Readonly<{
     tool: ToolCall;
     metadata: Metadata | null;
+    compact?: boolean;
     permissionDisabledReason?: TranscriptPermissionDisabledReason;
     /**
      * The Agent that produced this row, when the transcript has divider
@@ -24,6 +26,12 @@ export function resolveToolPermissionTerminalErrorMessage(params: Readonly<{
     const decision = formatToolPermissionDecisionLabel(permission);
     if (decision) return decision;
     if (permission?.status !== 'denied') return null;
+    switch (permission.reason) {
+        case PLAN_WRITE_REFUSED_REASON_V1:
+            return params.compact ? t('errors.planWriteRefused') : t('errors.planWriteRefusedDetails');
+        case READ_ONLY_WRITE_REFUSED_REASON_V1:
+            return params.compact ? t('errors.readOnlyWriteRefused') : t('errors.readOnlyWriteRefusedDetails');
+    }
     const canBlameReadOnlyMode = (() => {
         if (params.metadata?.permissionMode !== 'read-only') return false;
         const agentId = params.historicalAgentId ?? resolveAgentIdFromSessionMetadata(params.metadata);

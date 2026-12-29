@@ -1,3 +1,4 @@
+import { readWorkspaceWriteRefusalReasonV1 } from '@happier-dev/protocol/sessions/permissions/v1';
 import { readClaudeAssistantModelId } from '@happier-dev/protocol/agents/claude';
 import { readReleasedOutputNonTranscriptRecordTypes } from '@happier-dev/agents/definitions/released-output-transcript-record-reader';
 import { createEmptyCanonicalTurnDiffSuppressionState, rememberSuppressedEmptyCanonicalTurnDiffCallId, shouldSuppressEmptyCanonicalTurnDiffToolResult } from '@happier-dev/protocol/sessions/messages/emptyCanonicalTurnDiffSuppression';
@@ -49,7 +50,7 @@ type NormalizedAgentContent =
         /** Original native correlation id, when this is an inherited source projection. */
         sourceToolId?: string;
         /** Present on a permission row: it annotates the call with this id and is no call itself. */
-        permission?: Pick<NonNullable<ToolCall['permission']>, 'status' | 'decision' | 'toolCallId' | 'turnId' | 'source' | 'nativeChoices' | 'nativeChoiceAvailability'>;
+        permission?: Pick<NonNullable<ToolCall['permission']>, 'status' | 'decision' | 'reason' | 'toolCallId' | 'turnId' | 'source' | 'nativeChoices' | 'nativeChoiceAvailability'>;
         name: string;
         input: any;
         description: string | null;
@@ -1046,7 +1047,10 @@ function normalizeRawMessageFromRaw(
                 const link = typeof ownPermission?.toolCallId === 'string' && ownPermission.toolCallId
                     && (turnId || structuredSidechain.sidechainId)
                     ? { toolCallId: ownPermission.toolCallId, ...(turnId ? { turnId } : {}) } : {};
-                const permission = outcome ? { status: outcome, ...(decision ? { decision } : {}), ...link } : pending && choices?.success ? {
+                const reason = outcome === 'denied' ? readWorkspaceWriteRefusalReasonV1(ownPermission?.reason) : undefined;
+                const permission = outcome ? {
+                    status: outcome, ...(decision ? { decision } : {}), ...(reason ? { reason } : {}), ...link,
+                } : pending && choices?.success ? {
                     status: 'pending' as const,
                     ...(typeof pending.turnId === 'string' ? { turnId: pending.turnId } : {}),
                     ...(typeof pending.source === 'string' ? { source: pending.source } : {}),

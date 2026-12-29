@@ -565,6 +565,34 @@ describe('ToolTimelineRow (permission pending)', () => {
         expect(outcome?.props.tone).toBe('quiet');
     });
 
+    it.each([
+        ['plan_write_refused', 'errors.planWriteRefused'],
+        ['read_only_write_refused', 'errors.readOnlyWriteRefused'],
+    ])('renders the stored %s refusal in the activity feed', async (reason, label) => {
+        const { AgentStateSchema } = await import('@happier-dev/session-core/state');
+        const { createReducer, reducer } = await import('@happier-dev/session-core/reducer');
+        const agentState = AgentStateSchema.parse({
+            completedRequests: {
+                'refused-write': {
+                    tool: 'Write', arguments: { file_path: 'draft.txt', content: 'Draft' },
+                    createdAt: 1, completedAt: 2, status: 'denied', decision: 'denied', reason,
+                },
+            },
+        });
+        const row = reducer(createReducer(), [], agentState, [], { mainHistoryStartLoaded: true })
+            .messages.find(message => message.kind === 'tool-call');
+        if (row?.kind !== 'tool-call') throw new Error('Expected the stored tool refusal');
+
+        const screen = await renderWithSessionTranscriptSource(
+            <ToolTimelineRow tool={row.tool} metadata={null} sessionId="s1" messageId={row.id}
+                interaction={{ canSendMessages: true, canApprovePermissions: true }} />,
+            createTestSessionTranscriptSource(),
+        );
+
+        expect(screen.getTextContent()).toContain(label);
+        expect(screen.findByTestId('tool-timeline-row-permission-blocked')?.props.accessibilityLabel).toBe(label);
+    });
+
     it('renders a visible and accessible denied status in an activity-feed row', async () => {
         const tool: any = {
             id: 'tool-denied',

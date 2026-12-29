@@ -84,7 +84,7 @@ export function createRunScopedExecutionPermissionHandler(params: Readonly<{
         : context?.mcpToolPolicy);
     return {
       ...context,
-      ...(context?.toolCallId && params.sidechainId ? { sidechainId: params.sidechainId } : {}),
+      ...(params.sidechainId ? { sidechainId: params.sidechainId } : {}),
       ...(toolPolicy ? { runToolPolicy: toolPolicy } : {}),
       ...(mcpToolPolicy ? { mcpToolPolicy } : {}),
       ...(ownTurn ? {

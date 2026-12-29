@@ -3,7 +3,7 @@ import { join } from 'node:path';
 
 import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { EXECUTION_RUN_TOOL_REFUSED } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { createReducer, reducer } from '@happier-dev/session-core/reducer';
+import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
 import { expect, it, vi } from 'vitest';
 
 import { withAcpTestTargetWorkspace } from '@/agent/acp/testkit/subprocessHarness';
@@ -123,6 +123,19 @@ it.each(scopes.flatMap(scope => modes.flatMap(mode =>
           data: { path, reasonCode: 'permission_exceeds_ceiling' },
         });
         await expect(readFile(path, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+        if (scope === 'attached Run') {
+          await vi.waitFor(() => {
+            const { rows, sidechainId } = conversation.readAppTranscriptSources();
+            const state = createReducer();
+            reducer(state, rows, null, []);
+            expect(projectSidechainMessages(state, sidechainId!)).toContainEqual(expect.objectContaining({
+              kind: 'tool-call',
+              tool: expect.objectContaining({ name: 'writeTextFile', permission: expect.objectContaining({
+                reason: 'read_only_write_refused',
+              }) }),
+            }));
+          });
+        }
       } else {
         await withPersonAnswer(conversation, write);
         expect(await readFile(path, 'utf8')).toBe(content);
@@ -132,7 +145,7 @@ it.each(scopes.flatMap(scope => modes.flatMap(mode =>
       if (mode === 'read_only') {
         if (scope === 'Session') {
           expect(Object.values(conversation.readAppTranscriptSources().agentState.completedRequests ?? {}))
-            .toContainEqual(expect.objectContaining({ tool: 'writeTextFile', reason: 'permission_exceeds_ceiling' }));
+            .toContainEqual(expect.objectContaining({ tool: 'writeTextFile', reason: 'read_only_write_refused' }));
         } else {
           await engine.vendor.finishTurn();
           await expect(conversation.outcome()).resolves.toMatchObject({

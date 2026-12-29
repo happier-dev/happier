@@ -1,3 +1,4 @@
+import { readWorkspaceWriteRefusalReasonV1 } from '@happier-dev/protocol/sessions/permissions/v1';
 import { namespaceSidechainCallId } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ToolCall } from '../../messages/messageTypes.js';
@@ -188,14 +189,17 @@ export function applySidechainTranscriptPermission(
     allocateId: () => string,
 ): boolean {
     const permission = content.permission;
-    if (!permission?.toolCallId || permission.status !== 'denied') return false;
+    if (permission?.status !== 'denied') return false;
+    const toolCallId = permission.toolCallId ?? (readWorkspaceWriteRefusalReasonV1(permission.reason) ? content.id : undefined);
+    if (!toolCallId) return false;
     if (applyLinkedPermission(state, {
         sidechainId,
-        toolCallId: permission.toolCallId,
+        toolCallId,
         permission: { id: content.id, ...permission },
         name: content.name,
         input: content.input,
         createdAt: msg.createdAt,
+        seq: msg.seq,
         completedFallback: () => ({ createdAt: msg.createdAt, result: undefined }),
     }, changed, allocateId, false)) {
         markSidechainParentsChanged(state, sidechainId, changed);
@@ -219,9 +223,11 @@ function applyPermissionAnnotation(
     allocateId: () => string,
 ): boolean {
     const { permission: { id: requestId, ...permission }, createdAt, input } = annotation;
+    const storedWriteRefusal = permission.status === 'denied' && readWorkspaceWriteRefusalReasonV1(permission.reason);
     if (permission.toolCallId && permission.turnId) {
         return applyLinkedPermission(state, {
             ...annotation, toolCallId: permission.toolCallId,
+            ...(storedWriteRefusal ? { completedFallback: () => ({ createdAt, result: undefined }) } : {}),
         }, changed, allocateId, false);
     }
 
@@ -241,7 +247,7 @@ function applyPermissionAnnotation(
         changed.add(messageId);
         if (messageId === child?.messageId) markSidechainParentsChanged(state, child.sidechainId, changed);
     }
-    if (rootId || child || permission.status !== 'pending') return matched;
+    if (rootId || child || (permission.status !== 'pending' && !storedWriteRefusal)) return matched;
 
     const messageId = allocateId();
     state.messages.set(messageId, {
@@ -256,11 +262,11 @@ function applyPermissionAnnotation(
         tool: {
             id: requestId,
             name: annotation.name,
-            state: 'running',
+            state: storedWriteRefusal ? 'error' : 'running',
             input,
             createdAt,
             startedAt: null,
-            completedAt: null,
+            completedAt: storedWriteRefusal ? createdAt : null,
             description: annotation.description,
             result: undefined,
             permission: annotation.permission,
