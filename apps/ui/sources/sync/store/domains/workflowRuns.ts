@@ -781,6 +781,11 @@ function selectCurrentSummaryProjection(
             summary = { ...summary, [key]: progressSource[key] };
         }
     }
+    const { observedAgentTurns } = progressSource;
+    if (summary.observedAgentTurns !== observedAgentTurns) {
+        const { observedAgentTurns: _previousTurns, ...withoutTurns } = summary;
+        summary = observedAgentTurns === undefined ? withoutTurns : { ...withoutTurns, observedAgentTurns };
+    }
     // Opening private content can recover without advancing the server-owned
     // Run revision. At the same accepted revision an available projection is
     // strictly more informative than unavailable, regardless of read order.

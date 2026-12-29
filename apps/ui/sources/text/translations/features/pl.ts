@@ -25066,7 +25066,7 @@ const pl: WorkflowTriggersCopy = {
         sessionStarts: 'Tylko przy tworzeniu sesji.',
         schedule: 'Kontynuuje tę sesję według harmonogramu.',
         prComment: 'Tylko osoby z dostępem do zapisu. Krok, który czyta aktualizację, dostaje komentarz jako cytat.',
-        contextNearLimit: 'Gdy użycie kontekstu przekroczy ustawiony próg procentowy.',
+        contextNearLimit: 'Uruchamia się, gdy użycie kontekstu osiągnie ustawiony próg i wszystkie pozostałe warunki zostaną spełnione w tej samej turze.',
         usageLimitOrAuthFailed: 'Gdy sesja zatrzymuje się z powodu limitu użycia dostawcy lub błędu uwierzytelniania.',
         sessionIdle: 'Raz, gdy komputer przestaje odpowiadać w trakcie tury.',
         costThresholdReached: 'Gdy łączny koszt sesji przekroczy ustawiony próg w USD.',

@@ -1003,6 +1003,7 @@ export function createCliActionInventoryDeps(params: Readonly<{
       // and a bounded answer says so rather than looking like a complete one.
       return projectProfilesListForActions(profileSnapshot.visibleProfiles, {
         agentId: normalizeStringValue((args as { agentId?: unknown }).agentId),
+        ...(args.backendTargetKey === undefined ? {} : { backendTargetKey: args.backendTargetKey }),
         limit: (args as { limit?: unknown }).limit,
         unreadableCount: profileSnapshot.opaqueProfiles.length,
         available: accountSettings !== null,

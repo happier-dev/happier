@@ -24978,7 +24978,7 @@ const es: WorkflowTriggersCopy = {
         schedule: 'Continúa esta sesión según un horario.',
         prComment: 'Solo personas con acceso de escritura. Un paso que lee la actualización recibe el comentario como texto citado.',
         pullRequestUnavailable: 'Todavía no se pueden añadir aquí disparadores de pull requests.',
-        contextNearLimit: 'Cuando el uso del contexto supera el porcentaje que configuraste.',
+        contextNearLimit: 'Se activa cuando el uso del contexto alcanza el umbral que configuraste y se cumplen todas las demás condiciones en ese mismo turno.',
         usageLimitOrAuthFailed: 'Cuando una sesión se detiene por un límite de uso del proveedor o un error de autenticación.',
         sessionIdle: 'Una vez, cuando el equipo deja de responder en mitad de un turno.',
         costThresholdReached: 'Cuando el coste acumulado de la sesión supera el umbral en USD que configuraste.',

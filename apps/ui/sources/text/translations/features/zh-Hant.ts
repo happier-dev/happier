@@ -24936,7 +24936,7 @@ const zhHant: WorkflowTriggersCopy = {
         schedule: '依排程繼續此工作階段。',
         prComment: '僅限有寫入權限的人。讀取更新的步驟會以引用文字收到評論。',
         pullRequestUnavailable: '暫時還不能在這裡新增拉取請求觸發器。',
-        contextNearLimit: '當上下文用量超過你設定的百分比門檻時。',
+        contextNearLimit: '當上下文用量達到設定的門檻，且同一輪中符合所有其他條件時觸發。',
         usageLimitOrAuthFailed: '當工作階段因供應商用量上限或驗證錯誤而停止時。',
         sessionIdle: '當電腦在一輪進行中停止回應時，觸發一次。',
         costThresholdReached: '當工作階段累計費用超過你設定的美元門檻時。',

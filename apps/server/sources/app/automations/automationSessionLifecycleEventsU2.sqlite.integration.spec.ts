@@ -369,7 +369,7 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         expect(await readFiredTurnIds(trigger.id)).toEqual(["turn-1", "turn-7"]);
     });
 
-    it("keeps a reached context level while the changed-files condition alternates", async () => {
+    it("requires the changed-files condition in the threshold-crossing turn", async () => {
         const current = await createSourceSession();
         const trigger = await createLifecycleTrigger({
             ...current, events: ["contextNearLimit"],
@@ -379,6 +379,10 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
             ] },
         });
         await finishTurn(current, current.turnId, { contextUsagePercent: 70, changedFiles: true });
+        await finishTurn(current, "missed-crossing", { contextUsagePercent: 85, changedFiles: false });
+        await finishTurn(current, "late-match", { contextUsagePercent: 88, changedFiles: true });
+        expect(await readFiredTurnIds(trigger.id)).toEqual([]);
+        await finishTurn(current, "reset-after-miss", { contextUsagePercent: 70, changedFiles: true });
         await finishTurn(current, "first-crossing", { contextUsagePercent: 85, changedFiles: true });
         for (const [index, changedFiles] of [false, true, false, true].entries()) {
             await finishTurn(current, `steady-${index}`, { contextUsagePercent: 85, changedFiles });

@@ -2,7 +2,7 @@ import {
   getRequiredConfigEnvVarNames,
   getRequiredSecretEnvVarNames,
 } from './profileRequirements.js';
-import { isProfileCompatibleWithAgent } from './profileCompatibility.js';
+import { isProfileCompatibleWithAgent, isProfileCompatibleWithBackendTarget } from './profileCompatibility.js';
 import { isBuiltInAiLaunchProfileV1, isLaunchProfileV2, type AiLaunchProfile } from './read.js';
 import { AIBackendProfileSchema } from './backendProfileSchema.js';
 import { LaunchProfileV2Schema } from './v2/schema.js';
@@ -123,15 +123,18 @@ export function projectLaunchProfileListV1(
   params: Readonly<{
     agentIds: readonly string[];
     agentId?: string;
+    backendTargetKey?: string;
     limit?: unknown;
     unreadableCount?: number;
     available?: boolean;
   }>,
 ): LaunchProfileListProjectionV1 {
   const agentId = typeof params.agentId === 'string' ? params.agentId.trim() : '';
+  const { backendTargetKey } = params;
   const matched = profiles
+    .filter((profile) => backendTargetKey === undefined || isProfileCompatibleWithBackendTarget(profile, backendTargetKey))
     .map((profile) => mapAiLaunchProfileToListItemV1(profile, { agentIds: params.agentIds }))
-    .filter((profile) => agentId.length === 0 || profile.supportedAgentIds.includes(agentId))
+    .filter((profile) => backendTargetKey !== undefined || agentId.length === 0 || profile.supportedAgentIds.includes(agentId))
     .map((profile) => ({ ...profile, value: profile.id, label: profile.name }))
     .sort((left, right) => left.label.localeCompare(right.label));
   const limit = typeof params.limit === 'number' && Number.isFinite(params.limit) && params.limit > 0

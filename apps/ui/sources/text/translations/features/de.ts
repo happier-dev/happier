@@ -24545,7 +24545,7 @@ const de: WorkflowTriggersCopy = {
         needsYou: 'Immer wenn diese Session auf dich wartet, auch während ein Workflow oder Weitermachen sie steuert.',
         sessionArchived: 'Läuft einmal, wenn du diese Session archivierst.',
         sessionStarts: 'Nur beim Erstellen einer Session.',
-        contextNearLimit: 'Wenn die Kontextnutzung deinen eingestellten Prozentschwellenwert überschreitet.',
+        contextNearLimit: 'Löst aus, wenn die Kontextnutzung deinen Schwellenwert erreicht und im selben Zug alle anderen Bedingungen erfüllt sind.',
         usageLimitOrAuthFailed: 'Wenn eine Session wegen eines Nutzungslimits des Anbieters oder eines Authentifizierungsfehlers stoppt.',
         sessionIdle: 'Einmal, wenn sich der Computer mitten in einem Zug nicht mehr meldet.',
         costThresholdReached: 'Wenn die aufgelaufenen Session-Kosten deine eingestellte USD-Schwelle überschreiten.',

@@ -632,6 +632,18 @@ describe('workflow run body store', () => {
             usageSummary: { ...usageSummary } })])).toBe(controlled);
     });
 
+    it.each([0, 3])('retains the opened skipped Run turn count (%i) across activity and History reads', count => {
+        const run = createWorkflowRunSummaryFixture({ id: 'skipped-run', state: 'skipped', revision: 4 });
+        const activity = mergeWorkflowRunBodies({}, [workflowRunRowFromSummary(run)]);
+        expect(activity[run.id]?.summary).not.toHaveProperty('observedAgentTurns');
+        const stepProgressCurrentness = { recordId: 'root', attempt: '0', contentRevision: '4' };
+        const opened = workflowRunRowFromSummary({ ...run, stepProgress: null, stepProgressCurrentness, observedAgentTurns: count });
+        const history = mergeWorkflowRunBodies(activity, [opened]);
+        expect(history[run.id]?.summary?.observedAgentTurns).toBe(count);
+        const refreshed = mergeWorkflowRunBodies(history, [workflowRunRowFromSummary({ ...run, revision: 5 })]);
+        expect(refreshed[run.id]?.summary?.observedAgentTurns).toBe(count);
+    });
+
     it('orders authored progress by the existing root observation even when parent revision and time do not move', () => {
         const run = summary({ id: 'run-1', revision: 4 });
         const progress = (contentRevision: string, completed: number) => workflowRunRowFromSummary({

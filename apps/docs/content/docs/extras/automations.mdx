@@ -1531,9 +1531,10 @@ offline does not move matching into a client-side watcher.
   visible `git commit` or used Happier’s commit Action successfully. The event
   carries the Session and turn identity, with no commit SHA, message or path. If the Agent opens and merges a pull
   request in one turn, triggers for either action can run. Use a GitHub event
-  trigger to watch pull requests across a repository. A context trigger starts once
-  when usage crosses your amount. If its other conditions don't match at that
-  moment, it starts at the next crossing, after usage has dropped. **When the session stops responding**
+  trigger to watch pull requests across a repository. A context usage trigger
+  can start once per crossing. Every condition must be met in the turn that
+  reaches your threshold. The trigger can fire again after usage drops below
+  the threshold and a later turn reaches it with all conditions met. **When the session stops responding**
   reacts to the computer going silent during a turn. A Session waiting for
   your answer uses **Needs you**.
 

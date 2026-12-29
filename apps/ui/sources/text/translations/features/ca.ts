@@ -25053,7 +25053,7 @@ const ca: WorkflowTriggersCopy = {
         needsYou: "Sempre que aquesta sessió t'espera, també mentre la guia un flux o Continua fins acabar.",
         sessionArchived: "S'executa un cop, quan arxives aquesta sessió.",
         sessionStarts: 'Només en crear una sessió.',
-        contextNearLimit: 'Quan l’ús del context supera el percentatge llindar que has configurat.',
+        contextNearLimit: 'S’activa quan l’ús del context arriba al llindar que has configurat i es compleixen totes les altres condicions en el mateix torn.',
         usageLimitOrAuthFailed: 'Quan una sessió s’atura per un límit d’ús del proveïdor o per un error d’autenticació.',
         sessionIdle: 'Una vegada, quan l’ordinador deixa de respondre enmig d’un torn.',
         costThresholdReached: 'Quan el cost acumulat de la sessió supera el llindar en USD que has configurat.',

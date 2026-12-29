@@ -24972,7 +24972,7 @@ const ja: WorkflowTriggersCopy = {
         needsYou: 'このセッションがあなたを待つたび。ワークフローや「完了まで続ける」が動かしている間も含みます。',
         sessionArchived: 'このセッションをアーカイブしたときに一度だけ実行されます。',
         sessionStarts: 'セッション作成時のみ。',
-        contextNearLimit: 'コンテキスト使用量が設定したパーセンテージのしきい値を超えたとき。',
+        contextNearLimit: 'コンテキスト使用量が設定したしきい値に達し、同じターンで他の条件もすべて満たされた場合に起動します。',
         usageLimitOrAuthFailed: 'プロバイダーの使用上限または認証エラーでセッションが停止したとき。',
         sessionIdle: 'ターンの途中でコンピューターから応答がなくなったときに一度だけ。',
         costThresholdReached: 'セッションの累計コストが設定した USD のしきい値を超えたとき。',

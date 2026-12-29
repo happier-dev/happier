@@ -25113,7 +25113,7 @@ const fr: WorkflowTriggersCopy = {
         needsYou: 'Chaque fois que cette session t’attend, y compris quand un workflow ou Continuer la pilote.',
         sessionArchived: "S'exécute une fois, quand tu archives cette session.",
         sessionStarts: "Seulement à la création d'une session.",
-        contextNearLimit: 'Quand l’utilisation du contexte dépasse le seuil en pourcentage que vous avez configuré.',
+        contextNearLimit: 'Se déclenche quand l’utilisation du contexte atteint le seuil choisi et que toutes les autres conditions sont remplies pendant ce même tour.',
         usageLimitOrAuthFailed: 'Quand une session s’arrête à cause d’une limite d’utilisation du fournisseur ou d’une erreur d’authentification.',
         sessionIdle: 'Une fois, quand l’ordinateur cesse de répondre au milieu d’un tour.',
         costThresholdReached: 'Quand le coût cumulé de la session dépasse le seuil en USD que vous avez configuré.',

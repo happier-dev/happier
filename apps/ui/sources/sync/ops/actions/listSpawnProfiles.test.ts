@@ -32,6 +32,18 @@ describe('listSpawnProfilesForActions', () => {
                 expect.objectContaining({ id: 'entity', supportedAgentIds: expect.arrayContaining(['claude']) }),
             ]) });
     });
+    it('filters a configured ACP target before counting and applying the requested limit', () => {
+        const backendTargetKey = 'agent:happier.agent.custom-acp/custom-acp:definition:review';
+        const profiles = [false, true].map(compatible => LaunchProfileV2Schema.parse({
+            v: SESSION_PRESET_BODY_VERSION, id: compatible ? 'compatible' : 'incompatible',
+            name: compatible ? 'B compatible' : 'A incompatible',
+            compatibilityByTargetKey: { [backendTargetKey]: compatible },
+            createdAt: 1, updatedAt: 1,
+        }));
+        expect(listSpawnProfilesForActions({ backendTargetKey, limit: 1 }, {
+            profiles, unreadableCount: 0, available: true,
+        })).toMatchObject({ items: [{ id: 'compatible' }], totalCount: 1, truncated: false, coverage: 'complete' });
+    });
     it('keeps readable rows while marking an incomplete entity inventory unavailable', () => {
         publish('partial');
         expect(listSpawnProfilesForActions({})).toMatchObject({ coverage: 'unavailable', items: [{ id: 'entity' }] });

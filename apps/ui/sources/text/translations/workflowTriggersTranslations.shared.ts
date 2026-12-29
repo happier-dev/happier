@@ -526,7 +526,7 @@ export const en = {
         needsYou: 'Whenever this session waits for you, including while a workflow or Keep going drives it.',
         sessionArchived: 'Runs once, when you archive this session.',
         sessionStarts: 'Only when a session is created.',
-        contextNearLimit: 'When context usage crosses your configured percentage threshold.',
+        contextNearLimit: 'Starts when context usage reaches your threshold and all other conditions are met in that same turn.',
         usageLimitOrAuthFailed: 'When a session stops due to a provider usage limit or authentication error.',
         sessionIdle: 'Once, when the computer stops responding in the middle of a turn.',
         costThresholdReached: 'When cumulative session cost crosses your configured USD threshold.',

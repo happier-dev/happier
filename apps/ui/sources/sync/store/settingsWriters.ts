@@ -124,6 +124,12 @@ export function useApplySettings(): (change: SettingsWrite) => Promise<void> {
   }, [apply]);
 }
 
+function showSettingWriteFailure(failure: unknown): void {
+  fireAndForget(import('@/components/settings/shell/writeFailure').then(({ presentSettingWriteFailure }) => {
+    presentSettingWriteFailure(failure);
+  }), { tag: 'settings.write.feedback' });
+}
+
 const pendingMachineFavoriteWrites = new Map<string, Promise<void>>();
 
 export function useMachineFavorites(newFavoritePosition: 'first' | 'last' = 'last') {
@@ -145,11 +151,7 @@ export function useMachineFavorites(newFavoritePosition: 'first' | 'last' = 'las
     const previous = pendingMachineFavoriteWrites.get(key);
     // The declared setting takes a whole value. Wait for its write to publish before
     // reading the next value, including when the presses come from different pickers.
-    const settled = (previous ? previous.then(write) : write()).then(() => {}, (failure: unknown) => {
-      fireAndForget(import('@/components/settings/shell/writeFailure').then(({ presentSettingWriteFailure }) => {
-        presentSettingWriteFailure(failure);
-      }), { tag: 'settings.favoriteMachines.feedback' });
-    });
+    const settled = (previous ? previous.then(write) : write()).then(() => {}, showSettingWriteFailure);
     pendingMachineFavoriteWrites.set(key, settled);
     void settled.then(() => {
       if (pendingMachineFavoriteWrites.get(key) === settled) pendingMachineFavoriteWrites.delete(key);
@@ -358,11 +360,9 @@ export function useApplyLocalSettings(): (delta: Partial<LocalSettings>) => void
       const parsed = SettingsDeclarationValueV1Schema.safeParse(value);
       return parsed.success ? [{ declaration, value: parsed.data }] : [];
     });
-    for (const { declaration, value } of declaredWrites) await writeSetting(declaration, value);
+    for (const { declaration, value } of declaredWrites) {
+      requireActionSuccess(await writeSetting(declaration, value));
+    }
   }, [writeSetting]);
-  return React.useCallback((delta: Partial<LocalSettings>) => {
-    const operation = apply(delta);
-    fireAndForget(operation, { tag: 'settings.local.apply' });
-    return operation;
-  }, [apply]);
+  return React.useCallback((delta: Partial<LocalSettings>) => apply(delta).catch(showSettingWriteFailure), [apply]);
 }

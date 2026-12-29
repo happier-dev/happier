@@ -25021,7 +25021,7 @@ const pt: WorkflowTriggersCopy = {
         needsYou: 'Sempre que esta sessão espera por você, inclusive enquanto um fluxo ou Continuar até terminar a conduz.',
         sessionArchived: 'Executa uma vez, quando você arquiva esta sessão.',
         sessionStarts: 'Apenas ao criar uma sessão.',
-        contextNearLimit: 'Quando o uso do contexto ultrapassa o percentual limite configurado.',
+        contextNearLimit: 'É acionado quando o uso do contexto atinge o limite configurado e todas as outras condições são atendidas no mesmo turno.',
         usageLimitOrAuthFailed: 'Quando uma sessão para por causa de um limite de uso do provedor ou de um erro de autenticação.',
         sessionIdle: 'Uma vez, quando o computador para de responder no meio de um turno.',
         costThresholdReached: 'Quando o custo acumulado da sessão ultrapassa o limite em USD configurado.',

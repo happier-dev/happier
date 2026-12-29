@@ -37,14 +37,16 @@ const { Modal } = await import('@/modal');
 const { t } = await import('@/text');
 const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
 
-async function openAppearance() {
+async function openAppearance(disableSettingsWrites = false) {
     await homes.reset();
     const serverUrl = 'https://appearance-full-storage.test';
     const accountId = 'alice';
     const serverId = await homes.addHome({ name: 'Home', serverUrl, accountId });
     let saved: Record<string, unknown> = {
         wrapChatCodeBlocks: true, showChatCodeBlockWrapControls: true,
-        actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
+        actionsSettingsV1: disableSettingsWrites
+            ? { v: 1, actions: { 'settings.set': { disabledSurfaces: ['ui'] } } }
+            : { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
     };
     let version = 1;
     let unreachable = false;
@@ -96,11 +98,23 @@ async function openAppearance() {
         });
         onTestFinished(() => boundary.mockRestore());
     }
-    return { alert, find, set, writes, fillStorage, restore, version: () => version, homeReads: () => homeReads,
+    return { alert, find, set, screen, writes, fillStorage, restore, version: () => version, homeReads: () => homeReads,
         refusedWrites: () => refusedWrites, setUnreachable: (value: boolean) => { unreachable = value; } };
 }
 
 describe('Appearance preferences through Actions with full browser storage', () => {
+    it('shows one refusal when a device Appearance preference is turned off by Action policy', async () => {
+        const view = await openAppearance(true);
+        const before = storage.getState().localSettings.titleStripThemeToggleVisible;
+        const toggle = () => view.screen.findAllByTestId('settings-appearance-theme-toggle-visible.switch')
+            .find(node => typeof node.props.onValueChange === 'function')!;
+        await act(async () => { toggle().props.onValueChange(!before); });
+        expect(storage.getState().localSettings.titleStripThemeToggleVisible).toBe(before);
+        expect(toggle().props.value).toBe(before);
+        await vi.waitFor(() => expect(view.alert).toHaveBeenCalledTimes(1));
+        expect(view.alert.mock.calls[0]?.[1]).toBe(t('actionConfirmations.turnedOffMessage'));
+    });
+
     it('saves through the Home with space available', async () => {
         const view = await openAppearance();
         await view.set();

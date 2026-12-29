@@ -24912,7 +24912,7 @@ const zhHans: WorkflowTriggersCopy = {
         needsYou: '每当此会话等待你时，包括由工作流或“持续到完成”驱动时。',
         sessionArchived: '在你归档此会话时运行一次。',
         sessionStarts: '仅在创建会话时。',
-        contextNearLimit: '当上下文用量超过你设置的百分比阈值时。',
+        contextNearLimit: '当上下文用量达到设定的阈值，且同一轮中满足所有其他条件时触发。',
         usageLimitOrAuthFailed: '当会话因提供商用量上限或认证错误而停止时。',
         sessionIdle: '当电脑在一轮进行中停止响应时，触发一次。',
         costThresholdReached: '当会话累计费用超过你设置的美元阈值时。',
