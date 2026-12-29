@@ -4,7 +4,6 @@ import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 import type { SshAuth } from '@/capabilities/systemTasks/ssh/sshTransport';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { getReleaseRingCatalogEntry } from '@happier-dev/release-runtime/releaseRings';
-import { quoteRemotePathWithHomeExpansion } from '@happier-dev/cli-common/ssh/shellQuote';
 import type { LocalRelayAccessConfig, RelayAccessConfig, RelayAccessExecutionContext, RelayAccessProviderId } from "@happier-dev/cli-common/relayAccess";
 import type * as systemTasks from '@happier-dev/cli-common/systemTasks';
 import type { FeatureId, SystemTaskJsonObject } from '@happier-dev/protocol';
@@ -348,9 +347,10 @@ async function createRelayAccessSshRunner(params: Readonly<{
     auth: SshAuth;
     assumeYes: boolean;
 }>): Promise<RelayAccessSshRunner> {
-    const [{ systemTasks: systemTasksMod }, sshRuntime] = await Promise.all([
+    const [{ systemTasks: systemTasksMod }, sshRuntime, { quoteRemotePathWithHomeExpansion }] = await Promise.all([
         loadRelayAccessRuntime(),
         loadRelayAccessSshRuntime(),
+        import('@happier-dev/cli-common/ssh/shellQuote'),
     ]);
     const interactive = sshRuntime.promptInput.isInteractiveTerminal();
     const ssh = params.ssh;
