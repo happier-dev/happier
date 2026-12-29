@@ -416,6 +416,12 @@ export function classifyProviderLimitEvidence(
       : classification;
   }
 
+  // OpenAI's insufficient_quota refusal can lose its code when an Agent forwards only the error message.
+  const openAIQuotaRefusal = /^(?:Internal error: )?You exceeded your current quota, please check your plan and billing details\.(?: For more information on this error, read the docs: https:\/\/platform\.openai\.com\/docs\/guides\/error-codes\/api-errors\.?)?$/iu;
+  if ((status === null || status === 429) && evidence.text.some(part => openAIQuotaRefusal.test(part.trim()))) {
+    return { category: 'usage_limit', confidence: 'high', quotaScope: 'account', provenance: { kind: 'stableProviderMessage' }, resetsNever: true };
+  }
+
   // xAI flattens the subscription allowance code into ACP error detail.
   const xaiFreeUsage = /^(?:api error \(status 429[^)]*\):\s*)?subscription:free-usage-exhausted(?=[:\s]|$)/iu;
   if ((status === null || status === 429) && evidence.text.some(part => xaiFreeUsage.test(part.trim()))) {

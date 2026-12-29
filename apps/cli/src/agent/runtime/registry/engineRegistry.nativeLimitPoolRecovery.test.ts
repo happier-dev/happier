@@ -1,5 +1,6 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
 import type { ConnectedAccountMaterialization } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { afterAll, expect, it, vi } from 'vitest';
@@ -12,14 +13,17 @@ import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePr
 import { runSessionLoopLifecycle } from '@/agent/runtime/session/loop/lifecycle';
 import { createLifecycleParams, createMetadata } from '@/agent/runtime/session/loop/lifecycle.testkit';
 import { isHostSessionRuntimePlan } from '@/agent/runtime/session/loop/plan';
+import { createDaemonControlApp } from '@/daemon/controlServer';
+import { createConnectedServiceContinuationMessageDispatcher } from '@/daemon/connectedServices/continuation/createConnectedServiceContinuationMessageDispatcher';
+import { resolveConnectedServiceContinuationOriginId } from '@/daemon/connectedServices/continuation/switchRecovery';
 import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '@/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry, type ConnectedServiceAuthGroupSwitchState } from '@/daemon/connectedServices/accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 import { classifyConnectedServiceRuntimeFailureForTarget } from '@/daemon/connectedServices/catalogHooks';
-import { recoverConnectedServiceRuntimeFailure } from '@/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailure';
+import { readConnectedServiceRuntimeAuthFailureSourceBinding, recoverConnectedServiceRuntimeFailure } from '@/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailure';
 import { ConnectedServiceTemporaryThrottleRetryScheduler } from '@/daemon/connectedServices/runtimeAuth/temporaryThrottleRetryScheduler';
 import { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runtimeRegistry/registry';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, serializeConnectedServiceChildSelectionValues } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
-import { handleConnectedServiceRuntimeAuthFailureForSession } from '@/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
+import { authorizeConnectedServiceRuntimeAuthFailureSource, handleConnectedServiceRuntimeAuthFailureForSession } from '@/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -51,8 +55,10 @@ type Ending = Readonly<{ error: Readonly<Record<string, unknown>> }> | Readonly<
  * nothing about the account. Kiro: engine bundle of kiro-cli 3.14.0. Kilo 7.11.3 and fx 0.0.21: observed against a
  * loopback vendor. Cursor: program 2026.12.15.
  */
+const openAIQuotaMessage = 'You exceeded your current quota, please check your plan and billing details.';
+
 const agents: readonly Readonly<{
-  name: string; agentId: string; serviceId: string; model?: string; purpose?: string; hasUsageReader?: true;
+  name: string; agentId: string; serviceId: string; model?: string; purpose?: string; hasUsageReader?: true; openAIKey?: true;
   environment?(account: string, cwd: string): Record<string, string>;
 } & ({ other: Ending; spent: Ending } | { nativeServer: 'opencode'; model: string; purpose: string })>[] = [{
   name: 'a failed request with the program\'s own type (Kiro)',
@@ -69,6 +75,14 @@ const agents: readonly Readonly<{
   spent: { error: { code: -32603, message: 'Internal error: Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.',
     data: { service: 'session', errorName: 'APIError' } } },
 }, {
+  name: 'the flattened OpenAI API key refusal (Kilo)',
+  agentId: 'kilo', serviceId: 'happier.voice.openai/openai', model: 'gpt-5.6', purpose: 'openai-api-key', openAIKey: true,
+  environment: account => ({ HAPPIER_CONNECTED_OPENAI_API_KEY: account, FIXTURE_CREDENTIAL_KEY: 'HAPPIER_KILO_PROVIDER_API_KEY' }),
+  other: { error: { code: -32603, message: 'Internal error: Rate limit reached for requests.',
+    data: { service: 'session', errorName: 'APIError' } } },
+  spent: { error: { code: -32603, message: `Internal error: ${openAIQuotaMessage}`,
+    data: { service: 'session', errorName: 'APIError' } } },
+}, {
   name: 'a refused answer with the vendor\'s code (fx)',
   agentId: 'fx', serviceId: 'happier.voice.openai/openai', model: 'gpt-5.6',
   environment: account => ({ HAPPIER_CONNECTED_OPENAI_API_KEY: account }),
@@ -82,7 +96,7 @@ const agents: readonly Readonly<{
 }, {
   name: 'a native response with an exhausted OpenAI plan (OpenCode)',
   agentId: 'opencode', serviceId: 'happier.voice.openai/openai', model: 'openai/gpt-5.6', purpose: 'openai-api-key',
-  nativeServer: 'opencode',
+  nativeServer: 'opencode', openAIKey: true,
 }, {
   name: 'the membership allowance (Kimi)',
   agentId: 'kimi', serviceId: 'happier.agent.kimi/kimi-code', hasUsageReader: true, purpose: 'primary',
@@ -156,10 +170,12 @@ afterAll(() => pluginReloadController.shutdown());
 
 const cases = agents.flatMap(agent => [
   ...(agent.agentId === 'kimi' ? [] : [{ scope: 'Session', agent, name: agent.name }]),
-  ...('nativeServer' in agent ? [] : [{ scope: 'Run', agent, name: agent.name }]),
-]);
+  ...('nativeServer' in agent || agent.openAIKey ? [] : [{ scope: 'Run', agent, name: agent.name }]),
+]).map(testCase => ({ ...testCase, allKeysExhausted: false }));
+const runCases = [...cases, ...cases.filter(({ agent }) => agent.openAIKey)
+  .map(testCase => ({ ...testCase, allKeysExhausted: true }))];
 
-it.each(cases)('moves the $scope pool on after $name, and only then', async ({ scope, agent }) => withTempDir('native-limit-pool-', async cwd => {
+it.each(runCases)('moves the $scope pool on after $name when another key is available (all exhausted: $allKeysExhausted)', async ({ scope, agent, allKeysExhausted }) => withTempDir('native-limit-pool-', async cwd => {
   const { agentId, serviceId } = agent;
   const pluginId = `happier.agent.${agentId}`;
   const sessionId = 'pool-session';
@@ -171,7 +187,9 @@ it.each(cases)('moves the $scope pool on after $name, and only then', async ({ s
     serviceId, groupId, activeProfileId: 'primary', generation: 1,
     policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority', autoSwitch: true },
     members: ['primary', 'backup'].map((profileId, priority) => ({ profileId, priority, enabled: true, createdAtMs: 1 })),
-    memberStatesByProfileId: new Map(),
+    memberStatesByProfileId: new Map(allKeysExhausted ? [['backup', { quotaSnapshot: {
+      capturedAtMs: nowMs(), staleAfterMs: 60_000, effectiveRemainingPercent: 0, exhausted: true,
+    } }]] : []),
   };
   const selection = () => ({ kind: 'group', serviceId, groupId, activeProfileId: pool.activeProfileId!,
     generation: pool.generation, fallbackProfileId: 'backup', policy: null, credentialRevision: revision } as const);
@@ -183,7 +201,7 @@ it.each(cases)('moves the $scope pool on after $name, and only then', async ({ s
       keepConversations: true, nativeReply: { modelId: agent.model, text: 'Ready.' },
       rateLimitedModelId: agent.model, rateLimitedPrompt: 'Other',
       accountLimit: { exhaustedPrompt: 'Spend',
-        responseBody: { error: { code: 'insufficient_quota' } } },
+        message: openAIQuotaMessage },
     });
   } else {
     await writeFile(script, vendorScript);
@@ -230,13 +248,60 @@ it.each(cases)('moves the $scope pool on after $name, and only then', async ({ s
     },
     applyGeneration: async () => ({ ok: true, mode: 'restart_resume' }),
   });
-  notify.mockImplementation(async ({ sessionId: id, classification }) => ({ ok: true,
-    result: await handleConnectedServiceRuntimeAuthFailureForSession({
-      getChildren: () => [{ trackingKey: legacyPidSessionTrackingKey(116), pid: 116, startedBy: 'daemon' as const, happySessionId: sessionId }],
-      sessionId: id, nowMs, switchCoordinator: coordinator, classification,
-      resolveRegisteredRuntimeAuthFailureSource: async () => ({ serviceId, groupId, profileId: 'primary', generation: 1, credentialRevision: revision }),
+  const registry = new ConnectedServiceRuntimeRegistry();
+  const tracked = { trackingKey: legacyPidSessionTrackingKey(116), pid: 116, startedBy: 'daemon' as const, happySessionId: sessionId };
+  const getChildren = () => [tracked];
+  const register = () => registry.registerTarget({ pid: tracked.pid, sessionId, agentId,
+    connectedServicesBindingsRaw: { v: 2, bindingsByServiceId: { [serviceId]: { source: 'connected', selection: 'group', groupId } } },
+    connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: serializeConnectedServiceChildSelectionValues([selection()])! } });
+  register();
+  const resolveSource = async () => {
+    const target = registry.getBySessionId(sessionId);
+    return target ? readConnectedServiceRuntimeAuthFailureSourceBinding(target, serviceId) : null;
+  };
+  const reportResult = createDeferred<unknown>();
+  const continuation = createDeferred<(text: string, localId: string) => Promise<void>>();
+  const app = createDaemonControlApp({
+    getChildren, machineId: 'machine', controlToken: 'token',
+    stopSession: async () => ({ status: 'not_found' }),
+    spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'unused' }),
+    requestShutdown: () => {}, onHappySessionWebhook: () => {},
+    authorizeConnectedServiceRuntimeAuthFailure: input => authorizeConnectedServiceRuntimeAuthFailureSource({
+      ...input, getChildren, resolveRegisteredRuntimeAuthFailureSource: resolveSource,
     }),
-  }));
+    handleConnectedServiceRuntimeAuthFailure: input => handleConnectedServiceRuntimeAuthFailureForSession({
+      ...input, getChildren, nowMs, switchCoordinator: coordinator, resolveRegisteredRuntimeAuthFailureSource: resolveSource,
+      ...(agent.openAIKey ? { continueAfterRuntimeAuthSwitch: async ({ attemptId }) => {
+        const interruptedOriginId = resolveConnectedServiceContinuationOriginId({
+          source: 'daemon_report', activeTurnId: null, reportId: input.interruptedOriginId,
+        });
+        if (!interruptedOriginId) throw new Error('Missing continuation origin');
+        const send = await continuation.promise;
+        const dispatcher = createConnectedServiceContinuationMessageDispatcher({
+          credentials: createLifecycleParams({ sessionId }).opts.credentials,
+          // Pending delivery and process replacement are the system boundaries here.
+          sendMessage: async ({ message, localId }) => {
+            if (!localId) throw new Error('Missing Pending identity');
+            await send(message, localId);
+            return { ok: true, sessionId, localId, waited: false };
+          },
+        });
+        await dispatcher.enqueueInterruptedOriginContinuation({
+          sessionId, attemptId, interruptedOriginId, interruption: 'provider_failed_turn',
+          resumePromptMode: input.resumePromptMode ?? 'standard',
+        });
+      } } : {}),
+    }),
+  });
+  notify.mockImplementation(async payload => {
+    const response = await app.inject({
+      method: 'POST', url: '/connected-service-runtime-auth/failure',
+      headers: { 'x-happier-daemon-token': 'token' }, payload,
+    });
+    const body = response.json();
+    if (spent) reportResult.resolve(body);
+    return body;
+  });
   const fixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [pluginId] } });
   const restoreHttp = installEmptyProjectAccountRowsHttpBoundary();
   outbox.path = cwd;
@@ -318,6 +383,7 @@ it.each(cases)('moves the $scope pool on after $name, and only then', async ({ s
       });
       const metadata = { ...createMetadata(), path: cwd, happyHomeDir: cwd };
       const ready = createDeferred<() => void>();
+      register();
       const launch = environment();
       const running = runInHostedSessionScope({ environment: launch }, async () => {
         const plan = await engine.createSessionRuntime({ credentials: base.opts.credentials,
@@ -359,10 +425,10 @@ it.each(cases)('moves the $scope pool on after $name, and only then', async ({ s
       const stop = await ready.promise;
       close = async () => { close = undefined; stop(); await running; };
       let seq = 0;
-      return { transcript, async send(text: string) {
+      return { transcript, async send(text: string, localId?: string) {
         const settlement = nextSettlement.promise;
         seq += 1;
-        base.permissionModeState.messageQueue.push({ text, localId: `pool-input-${resume ?? 'first'}-${seq}`, userMessageSeq: seq }, { permissionMode: 'default' });
+        base.permissionModeState.messageQueue.push({ text, localId: localId ?? `pool-input-${resume ?? 'first'}-${seq}`, userMessageSeq: seq }, { permissionMode: 'default' });
         return await Promise.race([settlement, running.then(() => {
           throw new Error('Session stopped before publishing a turn settlement');
         })]);
@@ -374,23 +440,46 @@ it.each(cases)('moves the $scope pool on after $name, and only then', async ({ s
     expect(pool.activeProfileId).toBe('primary');
 
     spent = true;
-    expect(await primary.send('Spend')).toMatchObject({ action: 'fail', issue: { source: 'usage_limit' } });
-    await expect.poll(() => pool.activeProfileId).toBe('backup');
-    await close?.();
+    const failure = await primary.send('Spend');
+    expect(failure).toMatchObject({ action: 'fail', issue: { source: 'usage_limit' } });
+    if (agent.openAIKey) {
+      expect(failure).toMatchObject({ issue: { failureCause: { providerErrorMessage: expect.stringContaining(openAIQuotaMessage) } } });
+    }
     const readWire = async () => (await readFile(join(cwd, nativeServer ? 'native-opencode-account-wire.log' : 'wire'), 'utf8'))
       .trim().split('\n').map(line => JSON.parse(line) as { account: string; text: string; sessionId?: string });
+    if (allKeysExhausted) {
+      continuation.resolve(async () => { throw new Error('An exhausted pool cannot continue'); });
+      expect(await reportResult.promise).toMatchObject({ ok: true, result: { status: 'switch_attempted',
+        result: { status: 'no_eligible_member', groupExhausted: true } } });
+      expect(pool).toMatchObject({ activeProfileId: 'primary', generation: 1 });
+      expect((await readWire()).map(({ account, text }) => ({ account, text }))).toEqual([
+        { account: 'primary', text: 'Other' }, { account: 'primary', text: 'Still here' }, { account: 'primary', text: 'Spend' },
+      ]);
+      return;
+    }
     const resumeId = nativeServer ? (await readWire()).at(-1)?.sessionId : nativeSession;
     expect(resumeId).toBeTruthy();
-    const backup = await open(resumeId);
-    expect(await backup.send('Next')).toMatchObject({ action: 'complete' });
+    continuation.resolve(async (text, localId) => {
+      await close?.();
+      const backup = await open(resumeId);
+      expect(await backup.send(text, localId)).toMatchObject({ action: 'complete' });
+    });
+    expect(await reportResult.promise).toMatchObject({ ok: true, result: { status: 'switch_attempted', result: { status: 'switched' } } });
+    expect(pool.activeProfileId).toBe('backup');
+    if (!agent.openAIKey) {
+      await close?.();
+      const backup = await open(resumeId);
+      expect(await backup.send('Next')).toMatchObject({ action: 'complete' });
+    }
     const wire = await readWire();
     if (nativeServer) expect(wire.map(entry => entry.sessionId)).toEqual(Array(4).fill(resumeId));
     expect(wire.map(({ account, text }) => ({ account, text: text.trim().split('\n').at(-1) }))).toEqual([
       { account: 'primary', text: 'Other' }, { account: 'primary', text: 'Still here' },
-      { account: 'primary', text: 'Spend' }, { account: 'backup', text: 'Next' },
+      { account: 'primary', text: 'Spend' }, { account: 'backup', text: agent.openAIKey ? 'Continue where you left off' : 'Next' },
     ]);
   } finally {
     await close?.();
+    await app.close();
     notify.mockReset();
     outbox.path = '';
     restoreHttp();

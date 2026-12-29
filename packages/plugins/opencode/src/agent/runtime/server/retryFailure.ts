@@ -37,6 +37,9 @@ export async function maybeFailOnOpenCodeRetryStatus(params: Readonly<{
     timing.resetAtMs === null ? { resetAtMs: null, retryAfterMs } : timing,
   );
   const usageLimit = limit.usageLimit;
+  // The terminal assistant identifies the Provider for permanent quota refusals
+  // when OpenCode's retry status only carries the vendor's message.
+  if (!retryError.providerId && usageLimit?.recoveryDecision === 'manual_intervention') return false;
   const isUsageLimitRetry = usageLimit?.limitCategory === 'usage_limit'
     || (actionlessLongRetry && usageLimit?.limitCategory === 'rate_limit');
   if (!endpointUnreachable && !isUsageLimitRetry && !isLongRetry) {

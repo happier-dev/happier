@@ -214,7 +214,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
       classification: { kind, serviceId: 'happier.agent.codex/openai-codex', profileId: 'primary',
         groupId: 'pool', quotaScope: 'model', providerLimitId: 'gpt-6.1-sol',
         resetsAtMs: null, planType: null, rateLimits: null, source: 'structured_provider_error' },
-    })).toEqual({ status: 'not_classified' });
+    })).toEqual({ status: 'not_classified', reason: 'model_recovery_required' });
   });
     it.each([null, 'csr_aaaaaaaaaaaaaaaaaaaaaa'] as const)('preserves the issued credential tuple after current registration advances: %s', (expectedCredentialRevision) => {
         const failure: ConnectedServiceRuntimeFailureClassification = {

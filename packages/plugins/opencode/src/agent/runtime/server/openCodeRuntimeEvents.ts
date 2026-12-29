@@ -66,7 +66,7 @@ export function projectOpenCodeLimitEvidence(
   input: unknown,
   timing: ReturnType<typeof parseProviderResetAt>,
 ): Pick<OpenCodeRuntimeIssue, 'usageLimit' | 'usageLimitEvidence'> {
-  const { category, quotaScope, provenance, resetsNever } = classifyProviderLimitEvidence(input);
+  const { category, confidence, quotaScope, provenance, resetsNever } = classifyProviderLimitEvidence(input);
   if (category !== 'usage_limit' && category !== 'rate_limit') return {};
   return {
     usageLimit: {
@@ -76,7 +76,7 @@ export function projectOpenCodeLimitEvidence(
       recoverability: resetsNever ? 'manual' : 'wait',
       limitCategory: category,
     },
-    ...(provenance.kind === 'stableProviderMessage' ? { usageLimitEvidence: 'terminal_text' } : {}),
+    ...(provenance.kind === 'stableProviderMessage' && confidence !== 'high' ? { usageLimitEvidence: 'terminal_text' } : {}),
   };
 }
 

@@ -72,7 +72,7 @@ import { LEND_TERMINAL_PATH, LENT_TERMINAL_READY_PATH } from './controlTokenHead
 import { getDaemonAgentInstallJobOwner } from '@/capabilities/installJobs/agentInstallJobOwner';
 import { DaemonAgentInstallStartRequestSchema, DaemonAgentInstallStartResponseSchema, DaemonAgentInstallReadRequestSchema, DaemonAgentInstallReadResponseSchema, DaemonAgentInstallCancelRequestSchema, DaemonAgentInstallCancelResponseSchema, DaemonAgentInstallListRequestSchema, DaemonAgentInstallListResponseSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import { isUnattestedPublicV1RunnerRolloutMutation } from './plannedRunnerRestart/restartSessionRunnerOnCurrentRuntime';
-import { isConnectedServiceAccountRecoveryApplicable } from './connectedServices/runtimeAuth/ConnectedServiceRecoveryPolicy';
+import { readConnectedServiceAccountRecoveryRefusal } from './connectedServices/runtimeAuth/ConnectedServiceRecoveryPolicy';
 import { SESSION_RUNNER_RESTART_ADMISSION_CURRENT_PATH, SessionRunnerRestartAdmissionReadSchema,
   SessionRunnerRestartAdmissionCurrentSchema } from './plannedRunnerRestart/sessionRunnerRestartAdmission';
 import { Metadata, type SessionCreationOutcome } from '@/api/types';
@@ -2598,8 +2598,9 @@ export function createDaemonControlApp({
         errorCode: 'connected_service_runtime_auth_invalid_classification' as const,
       };
     }
-    if (!isConnectedServiceAccountRecoveryApplicable(classification)) {
-      return { ok: true as const, result: { status: 'not_classified' as const } };
+    const accountRecoveryRefusal = readConnectedServiceAccountRecoveryRefusal(classification);
+    if (accountRecoveryRefusal) {
+      return { ok: true as const, result: { status: 'not_classified' as const, reason: accountRecoveryRefusal } };
     }
     if (admissionDrain.isPublicationQuiescing()) {
       return {

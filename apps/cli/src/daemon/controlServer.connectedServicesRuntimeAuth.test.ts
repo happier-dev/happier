@@ -79,7 +79,7 @@ describe('registered runtime-auth failure recovery', () => {
             quotaScope: 'model', providerLimitId: 'gpt-6.1-sol', resetsAtMs: null, planType: null, rateLimits: null,
             source: 'structured_provider_error' } } });
       expect(response.statusCode).toBe(200);
-      expect(response.json()).toMatchObject({ ok: true, result: { status: 'not_classified' } });
+      expect(response.json()).toMatchObject({ ok: true, result: { status: 'not_classified', reason: 'model_recovery_required' } });
       expect(response.json().recoveryReceipt).toBeUndefined();
       expect(scheduler.readForSession('model-refusal')).toEqual([]);
     } finally { scheduler.dispose(); await app.close(); }

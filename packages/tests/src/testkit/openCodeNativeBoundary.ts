@@ -10,7 +10,7 @@ export async function writeOpenCodeResponsesBoundary(directory: string, options?
   nativeReply?: { modelId: string; text: string };
   rateLimitedModelId?: string;
   rateLimitedPrompt?: string;
-  accountLimit?: { exhaustedPrompt: string; responseBody: unknown };
+  accountLimit?: { exhaustedPrompt: string; message: string };
   /** Answers every message with its own words, streams them, and keeps the conversations in a file across restarts. */
   echo?: boolean;
   /** With `echo`: a message containing `words` is answered after `ms`. */
@@ -31,7 +31,7 @@ import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } f
 import { createServer } from 'node:http';
 
 if (process.argv.includes('--version')) {
-  console.log('1.2.27');
+  console.log('${options?.accountLimit ? '1.19.6' : '1.2.27'}');
   process.exit(0);
 }
 const portAt = process.argv.indexOf('--port');
@@ -169,7 +169,7 @@ createServer(async (request, response) => {
     }
     return reply(true);
   }
-  if (path === '/global/health') return reply({ healthy: true, version: '1.2.27' });
+  if (path === '/global/health') return reply({ healthy: true, version: '${options?.accountLimit ? '1.19.6' : '1.2.27'}' });
   if (path === '/event' || path === '/global/event') {
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     response.write('data: {"type":"server.connected","properties":{}}\n\n');
@@ -324,9 +324,17 @@ createServer(async (request, response) => {
     }
     const { info } = opened ?? begin(answer.providerId, answer.model);
     const { id: messageId, parentID: userId } = info;
+    if (exhausted) {
+      save();
+      publish('message.updated', { info: active.messages.find(message => message.info.id === userId).info });
+      // OpenCode 1.19.6 emits the vendor text alone while retrying. The terminal assistant supplies providerID.
+      publish('session.status', { sessionID: sessionId,
+        status: { type: 'retry', attempt: 1, next: Date.now() + 2000, message: accountLimit.message } });
+      await new Promise(resolve => setTimeout(resolve, 2000));
+    }
     const now = Date.now();
     const error = { name: 'APIError', data: { statusCode: 429, isRetryable: true,
-      ...(exhausted ? { responseBody: JSON.stringify(accountLimit.responseBody) } : {}) } };
+      ...(exhausted ? { message: accountLimit.message } : {}) } };
     const assistant = { info: { id: messageId, sessionID: sessionId, parentID: userId, role: 'assistant',
       time: { created: info.time.created, completed: now }, modelID: answer.model, providerID: answer.providerId,
       mode: 'build', path: { cwd: process.cwd(), root: process.cwd() }, cost: 0,

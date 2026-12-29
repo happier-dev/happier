@@ -13,7 +13,7 @@ import {
 } from '../accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 import { handleConnectedServiceRuntimeAuthFailure, applyConnectedServiceRuntimeAuthFailureSourceBinding, prepareConnectedServiceRuntimeCredentialRecovery } from './handleConnectedServiceRuntimeAuthFailure';
 import type { ConnectedServiceRuntimeFailureClassification } from './types';
-import { decideConnectedServiceRecovery, isConnectedServiceAccountRecoveryApplicable, isCredentialOwnedLimitScope } from './ConnectedServiceRecoveryPolicy';
+import { decideConnectedServiceRecovery, isCredentialOwnedLimitScope, readConnectedServiceAccountRecoveryRefusal } from './ConnectedServiceRecoveryPolicy';
 import type {
   ConnectedServiceCredentialRefreshResult,
   ConnectedServiceRuntimeAuthCredentialRefreshResult,
@@ -145,7 +145,7 @@ export type RuntimeAuthRecoverySuperseded = Readonly<{
 }>;
 
 type ScopedRuntimeAuthFailure =
-  | Readonly<{ status: 'not_classified' }>
+  | Readonly<{ status: 'not_classified'; reason?: NonNullable<ReturnType<typeof readConnectedServiceAccountRecoveryRefusal>> }>
   | Readonly<{
       status: 'scoped_access_ended';
       transcriptEvent: ConnectedServiceRuntimeAuthRecoveryTranscriptEventV1;
@@ -1083,9 +1083,8 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
   | MultiProviderPoolRuntimeRecoveryResult
   | Readonly<{ status: 'not_applicable'; reason: 'no_connected_service_binding' }>
 > {
-  if (input.classification && !isConnectedServiceAccountRecoveryApplicable(input.classification)) {
-    return { status: 'not_classified' };
-  }
+  const accountRecoveryRefusal = input.classification && readConnectedServiceAccountRecoveryRefusal(input.classification);
+  if (accountRecoveryRefusal) return { status: 'not_classified', reason: accountRecoveryRefusal };
   const sourceAuthorization = input.sourceAuthorization ?? await authorizeConnectedServiceRuntimeAuthFailureSource({
     ...input,
     resolveRuntimeAuthFailurePoolCoordinator: async () => input.switchCoordinator,
