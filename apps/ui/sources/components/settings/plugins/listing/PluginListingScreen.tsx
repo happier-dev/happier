@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { View } from 'react-native';
 import { HappierBreadcrumb } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -58,9 +57,8 @@ import type { InstalledPluginSettledSetupKind } from '../model/installedPluginSe
  * reload or a deep link shows current truth, and Install acts under the same authority as a card.
  */
 export const PluginListingScreen = React.memo(function PluginListingScreen(props: PluginListingRouteParams) {
-    const isFocused = useIsFocused();
     const routeMachine = usePluginsRouteMachine();
-    const state = usePluginSettingsScreenState({ focused: isFocused, listing: props, routeMachine });
+    const state = usePluginSettingsScreenState({ listing: props, routeMachine });
     return <PluginListingView {...props} state={state} presentation="page" listingRequested />;
 });
 

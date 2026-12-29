@@ -1,6 +1,5 @@
 import * as React from 'react';
 import type { MarketplaceCatalogReferenceV1 } from '@happier-dev/protocol/marketplace';
-import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { usePluginSettingsScreenState, type PluginSettingsScreenState } from '@/components/settings/plugins/model/usePluginSettingsScreenState';
 import type { PluginListingRouteParams } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 
@@ -17,8 +16,7 @@ export function StorePluginListing(props: Readonly<{
     reference: Extract<MarketplaceCatalogReferenceV1, { type: 'registryItem' }>;
     children: (state: StorePluginListingState) => React.ReactNode;
 }>): React.ReactNode {
-    const focused = useIsFocused();
-    const state = usePluginSettingsScreenState({ listing: props.reference, focused });
+    const state = usePluginSettingsScreenState({ listing: props.reference });
     const item = state.selectedItem;
     const listing = item?.payload.kind === 'plugin' ? {
         sourceId: item.summary.sourceId, itemId: item.summary.itemId,

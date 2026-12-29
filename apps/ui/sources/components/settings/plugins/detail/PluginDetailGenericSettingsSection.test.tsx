@@ -941,7 +941,7 @@ describe('PluginDetailGenericSettingsSection', () => {
             install: { mode: 'managed', manifestVersion: '2' }, compatibility: { status: 'ready', diagnostics: [] }, diagnostics: [],
         };
         function Listing() {
-            const state = usePluginSettingsScreenState({ focused: false });
+            const state = usePluginSettingsScreenState({ enabled: false });
             return <PluginListingView sourceId="marketplace:curated" pluginId={PLUGIN_ID} presentation="pane" state={{
                 ...state,
                 accountServerIdentityId: 'srv_settings', selectedServerIdentityId: 'srv_settings',
@@ -974,7 +974,7 @@ describe('PluginDetailGenericSettingsSection', () => {
             compatibility: { status: 'ready', diagnostics: [] }, diagnostics: [],
         } satisfies import('../model/pluginMarketplaceModel').InstalledPluginEntry;
         function Detail() {
-            const state = usePluginSettingsScreenState({ focused: false });
+            const state = usePluginSettingsScreenState({ enabled: false });
             return <PluginDetailView pluginId={PLUGIN_ID} presentation="page" machineQualified state={{
                 ...state,
                 executionMachineId: 'desk', daemonAdministrationAvailable: true, pluginTruthSettled: true,
@@ -997,7 +997,7 @@ describe('PluginDetailGenericSettingsSection', () => {
             install: { mode: 'managed', manifestVersion: '2' }, compatibility: { status: 'ready', diagnostics: [] }, diagnostics: [],
         } satisfies import('../model/pluginMarketplaceModel').InstalledPluginEntry;
         function Detail() {
-            const state = usePluginSettingsScreenState({ focused: false });
+            const state = usePluginSettingsScreenState({ enabled: false });
             return <PluginDetailView pluginId={PLUGIN_ID} presentation="pane" state={{
                 ...state,
                 accountServerIdentityId: 'srv_settings', selectedServerIdentityId: 'srv_settings',
@@ -1067,7 +1067,7 @@ describe('PluginDetailGenericSettingsSection', () => {
             install: { mode: 'managed', manifestVersion: '2' }, compatibility: { status: 'ready', diagnostics: [] }, diagnostics: [],
         } satisfies import('../model/pluginMarketplaceModel').InstalledPluginEntry;
         function Detail() {
-            const state = usePluginSettingsScreenState({ focused: false });
+            const state = usePluginSettingsScreenState({ enabled: false });
             return <PluginDetailView pluginId={PLUGIN_ID} presentation="pane" state={{
                 ...state,
                 accountServerIdentityId: 'srv_settings', selectedServerIdentityId: 'srv_settings',

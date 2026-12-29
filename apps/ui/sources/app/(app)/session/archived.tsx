@@ -2,10 +2,9 @@ import { WorkspaceRouteEntry } from '@/components/appShell/workspace/createWorks
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 
 import { SessionsList } from '@/components/sessions/shell/SessionsList';
-import { resolveFocusedSessionListSurfaceOwnership } from '@/components/sessions/shell/surface/sessionListSurfaceOwnership';
+import { useRouteSessionListSurfaceOwnership } from '@/components/sessions/shell/surface/sessionListSurfaceOwnership';
 import { useDestinationPageTitle } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { t } from '@/text';
 
@@ -22,13 +21,12 @@ const ARCHIVED_SESSIONS_PATHNAME = '/session/archived';
  *
  * Rows, search, pagination, coverage/empty/error states, archive and unarchive
  * actions and navigation all belong to the canonical Sessions list; this route only
- * selects the archived corpus and binds the surface to its own focus. It owns no
+ * selects the archived corpus and binds the surface to its own visibility and focus. It owns no
  * cursor, request lifecycle, grouping or row presentation of its own.
  */
 export function ArchivedSessionsScreen() {
     useDestinationPageTitle(t('sessionInfo.archivedSessions'));
-    const isFocused = useIsFocused();
-    const surfaceOwnership = resolveFocusedSessionListSurfaceOwnership(isFocused);
+    const surfaceOwnership = useRouteSessionListSurfaceOwnership();
     const styles = stylesheet;
 
     return (

@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { useGlobalSearchParams } from '@/components/appShell/workspace/destinationRoute';
-import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 
 import { SettingsCollectionLayout } from '@/components/settings/shell/SettingsCollectionLayout';
 
@@ -66,15 +65,13 @@ export function ProviderCollectionPane(props: Readonly<{
     );
 }
 
-/** The rail beside a provider's detail; it reads while the Providers navigator is focused. */
+/** The rail beside a provider's detail; it reads while the Providers navigator is shown. */
 const ProviderCollectionRail = React.memo(function ProviderCollectionRail() {
-    const focused = useIsFocused();
     const params = useGlobalSearchParams<{ connectionId?: string | string[] }>();
     const connectionId = Array.isArray(params.connectionId) ? params.connectionId[0] : params.connectionId;
     return (
         <ProviderConnectionsSettingsScreen
             variant="rail"
-            active={focused}
             selectedConnectionId={connectionId ?? null}
         />
     );

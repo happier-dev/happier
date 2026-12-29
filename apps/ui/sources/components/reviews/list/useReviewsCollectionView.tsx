@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useDestinationPresentation } from '@/components/appShell/workspace/destinationInstanceContext';
 import { reviewStateLabel } from './reviewStateLabel';
 import type { CollectionConditionBindings, HappierCollectionConditionValuePicker } from '@happier-dev/plugin-ui/components';
 import { useHappierSearchDisclosure } from '@happier-dev/plugin-ui/presentation';
@@ -109,6 +110,7 @@ export function useReviewsCollectionView(
   commandOwner = true,
   { openLatest = false, homePreview = false }: Readonly<{ openLatest?: boolean; homePreview?: boolean }> = {},
 ) {
+  const presented = useDestinationPresentation();
   const lifetime = useActiveServerAccountScopeLifetime();
   const binding = useCollectionSpaceFilter('review', {
     lifetime,
@@ -133,7 +135,7 @@ export function useReviewsCollectionView(
     [activeSpace, binding.filters],
   );
   // The default query stands until a saved space binds; a bound non-default space then asks once for its own rows.
-  const list = useReviewList(request, { enabled: focused });
+  const list = useReviewList(request, { enabled: presented });
   // Only a complete unqueried default response is first run. A saved view, a continuation, a local query, or a list
   // still loading keeps its recovery controls available even when that view has no rows.
   const isFirstRun = list.status === 'ready' && list.items?.length === 0 && list.cursor === null
@@ -155,7 +157,7 @@ export function useReviewsCollectionView(
     const relevant = homePreview && !needle ? candidates.slice(0, HOME_REVIEWS_PREVIEW_ROWS) : candidates;
     return relevant.map(item => item.reviewId);
   }, [candidates, homePreview, needle]);
-  const openedTitles = useArtifactTitleProjections(list.scope, artifactIds, focused, openLatest ? artifactIds[0] : undefined);
+  const openedTitles = useArtifactTitleProjections(list.scope, artifactIds, presented, openLatest ? artifactIds[0] : undefined);
   const openedSubjects = useOpenedArtifactHeaderProjections(list.scope, artifactIds, artifact => {
     const subject = ReviewArtifactHeaderV1Schema.shape.comparisonSubjectKind.safeParse(artifact.rawHeader?.comparisonSubjectKind);
     return subject.success ? subject.data : undefined;
@@ -189,6 +191,7 @@ export function useReviewsCollectionView(
   const matchingCount = filtered?.length ?? 0;
   return React.useMemo(() => ({
     focused,
+    presented,
     list,
     items,
     matchingCount,
@@ -207,7 +210,7 @@ export function useReviewsCollectionView(
     spacesReady: binding.spacesReady,
     spaceSettingsScope: binding.spaceSettingsScope,
     setMembership,
-  }), [focused, list, items, matchingCount, titles, comparisonSubjects, searchQuery, setSearchQuery, binding.filters, isFirstRun, binding.setFilters,
+  }), [focused, presented, list, items, matchingCount, titles, comparisonSubjects, searchQuery, setSearchQuery, binding.filters, isFirstRun, binding.setFilters,
     binding.spaces, binding.selectedSpaceId, binding.selectedSpace, activeSpace, binding.spacesEnabled,
     binding.spacesReady, binding.spaceSettingsScope, setMembership]);
 }
@@ -313,7 +316,7 @@ export function useReviewsSpaceHeader(
   const focusEligible = usePluginSurfaceFocusEligibility();
   const spaceDrop = useReviewSpaceDrop(view);
   const lifetime = useActiveServerAccountScopeLifetime();
-  const selectedProject = useProjectSourceName(lifetime, view.focused && focusEligible ? view.filters.projectSourceId ?? null : null);
+  const selectedProject = useProjectSourceName(lifetime, view.presented ? view.filters.projectSourceId ?? null : null);
   const bindings = React.useMemo(
     (): CollectionConditionBindings => ({
       fields: {

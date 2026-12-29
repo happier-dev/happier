@@ -3,7 +3,7 @@ import { storeColumnAdapter, storeRowFacts } from '@/components/store/catalog/st
 import { storeKinds } from '@/components/store/catalog/storeKinds';
 import { useStoreFilterFieldsForSources } from '@/components/store/catalog/useStoreFilterFields';
 import { StoreProjectScopeChip } from '@/components/store/StoreProjectScopeChip';
-import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
+import { useIsFocused, useIsPresented } from '@/components/appShell/workspace/destinationRoute';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -29,7 +29,6 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useLocalSettingMutable } from '@/sync/store/hooks';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { t } from '@/text';
 import { MachineAdministrationTargetSelector } from '@/components/settings/machines/MachineAdministrationTargetSelector';
 import { MACHINES_ADD_ROUTE } from '@/components/settings/machines/collection/machineCollectionModel';
@@ -123,7 +122,7 @@ const PLUGINS_PAGE_MIN_WIDTH_PX = PLUGIN_CARD_MIN_WIDTH_PX * 2 + 16 * 2 + 12;
  */
 export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeScreen() {
     const isFocused = useIsFocused();
-    const layoutPresented = useLayoutPresentationActive();
+    const presented = useIsPresented();
     const router = useRouter();
     // Settings or the app page: a listing or a plugin's page opens within the host this page is shown in.
     const host = usePluginsSurfaceHost();
@@ -139,7 +138,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
     const addressedItem = readPluginsOpenItem(routeParams);
     const activeDetailItem = openItem ?? addressedItem;
     const routeMachine = usePluginsRouteMachine();
-    const state = usePluginSettingsScreenState({ focused: isFocused && !legacyDiscoveryHandoff, routeMachine,
+    const state = usePluginSettingsScreenState({ enabled: !legacyDiscoveryHandoff, routeMachine,
         ...(legacyDiscoveryHandoff ? { management: false } : activeDetailItem ? { management: true }
             : requestedView === 'browse' ? { management: false } : {}),
         ...(requestedView === 'browse' ? { initialView: 'discover' } : {}),
@@ -246,7 +245,7 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
             ...('scope' in account ? { gitAccount: account } : {}) });
     };
     // Where each plugin runs across the Account, from the one plugin/machine matrix owner.
-    const installedPresented = isFocused && layoutPresented && !legacyDiscoveryHandoff && activeView === 'installed';
+    const installedPresented = presented && !legacyDiscoveryHandoff && activeView === 'installed';
     const machineMatrix = usePluginMachineMatrix({ enabled: installedPresented });
     const machineCoverageByPluginId = React.useMemo(
         () => resolvePluginMachineCoverageLabels(machineMatrix),

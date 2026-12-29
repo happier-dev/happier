@@ -36,7 +36,7 @@ import { buildPluginCatalogInstallInput } from './buildPluginCatalogInstallInput
 import type { PluginGitSourceV1 } from '@happier-dev/protocol/plugins/source-spec';
 import { PluginGitPreviewActionOutputSchema } from '@happier-dev/protocol/actions/specs/pluginDevelopment';
 import type { z } from 'zod/mini';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useDestinationPresentation } from '@/components/appShell/workspace/destinationInstanceContext';
 import type { PluginListingRouteParams } from './pluginsSurfaceRoutes';
 import { type PluginProjectionV2} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { type PluginScaffoldUiMode } from '@happier-dev/protocol/actions';
@@ -302,7 +302,7 @@ export type PluginListingPaneState = Pick<PluginSettingsScreenState, 'discoverEn
 }>;
 
 export function usePluginSettingsScreenState(params: Readonly<{
-    focused?: boolean;
+    enabled?: boolean;
     management?: boolean;
     initialView?: PluginSettingsViewId;
     listing?: PluginCatalogSelection;
@@ -311,8 +311,8 @@ export function usePluginSettingsScreenState(params: Readonly<{
     projectionSections?: DaemonProjectionSectionDemand;
     routeMachine?: PluginsRouteMachine;
 }> = {}): PluginSettingsScreenState & Pick<PluginCatalogState, 'selectedItem'> & { listingPane: PluginListingPaneState | null } {
-    const layoutPresented = useLayoutPresentationActive();
-    const presented = params.focused !== false && layoutPresented;
+    const routePresented = useDestinationPresentation();
+    const presented = params.enabled !== false && routePresented;
     const [activeView, setActiveView] = React.useState<PluginSettingsViewId>(params.initialView ?? 'installed');
     const catalog = usePluginCatalog({ enabled: presented && (activeView === 'discover' || params.listing !== undefined || params.paneListing !== undefined),
         browse: activeView === 'discover', selection: params.listing, paneSelection: params.paneListing, initialSourceId: params.initialCatalogSourceId });

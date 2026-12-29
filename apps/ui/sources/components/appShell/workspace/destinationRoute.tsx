@@ -16,6 +16,8 @@ import {
     useDestinationRouter,
     useDestinationScreenOptions,
 } from './DestinationInstanceHost';
+/** Use presentation for visible content and reads, and focus for commands and navigation. */
+export { useDestinationPresentation as useIsPresented } from './destinationInstanceContext';
 export { useDestinationRouteNavigation as useNavigation } from './destinationInstanceContext';
 export { useOpenAppSection } from './DestinationInstanceHost';
 

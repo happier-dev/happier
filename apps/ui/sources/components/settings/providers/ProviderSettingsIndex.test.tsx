@@ -238,7 +238,7 @@ describe('ProviderSettingsIndex', () => {
         expect(providerRpc.state.requests).toHaveLength(0);
     });
 
-    it('shows Account configuration while a selected machine becomes ready, then shows its Provider projection', async () => {
+    it('shows the Account and Machine Provider projections in a visible unfocused pane', async () => {
         route.params = { setting: 'providers.custom' };
         const machine = createMachineFixture({ id: 'machine-a', kind: 'persistent', activeAt: Date.now() });
         await account.publishMachines(account.serverId, [machine]);
@@ -265,7 +265,22 @@ describe('ProviderSettingsIndex', () => {
             await pending.promise;
             return machineProjection;
         });
-        const screen = await renderScreenWithHappierUi(<ProviderSettingsIndex />, 'split');
+        const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
+        let setVisible: React.Dispatch<React.SetStateAction<boolean>> = () => { throw new Error('Providers pane is not mounted'); };
+        function ProvidersPane() {
+            const [visible, setPaneVisible] = React.useState(false);
+            setVisible = setPaneVisible;
+            return <DestinationInstanceContext.Provider value={{
+                tabId: 'providers', ref: { kind: 'settings', params: { setting: 'providers.custom' } },
+                pathname: '/settings/providers', stackOwned: true, visible, focused: false, isFocused: () => false,
+            }}><ProviderSettingsIndex /></DestinationInstanceContext.Provider>;
+        }
+        const priorReads = account.home.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1).length;
+        const screen = await renderScreenWithHappierUi(<ProvidersPane />, 'split');
+        expect(account.home.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1)).toHaveLength(priorReads);
+        expect(providerRpc.state.requests).toHaveLength(0);
+        expect(screen.getTextContent()).not.toContain('Saved provider');
+        await act(async () => setVisible(true));
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Saved provider'));
         expect(screen.getTextContent()).not.toContain('Machine provider');
         await act(async () => { pending.resolve(); });

@@ -446,7 +446,7 @@ async function renderRemovalOwner(
     const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
     clearDaemonMergedProjectionCacheForTests();
     const { usePluginSettingsScreenState } = await import('./usePluginSettingsScreenState');
-    const hook = await renderHook(({ focused }: { focused: boolean }) => usePluginSettingsScreenState({ focused,
+    const hook = await renderHook(({ focused }: { focused: boolean }) => usePluginSettingsScreenState({ enabled: focused,
         ...(options.browse ? { initialView: 'discover', management: options.management ?? true } : {}) }),
         { initialProps: { focused: options.focused ?? true } });
     if (options.focused !== false && !options.noTarget && options.management !== false) await vi.waitFor(() => expect(hook.getCurrent().daemonOperationsAvailable).toBe(true));

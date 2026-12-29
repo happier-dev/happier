@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { Stack, useLocalSearchParams, useNavigation, useRouter, useIsFocused, type Href } from '@/components/appShell/workspace/destinationRoute';
+import { Stack, useLocalSearchParams, useNavigation, useRouter, useIsFocused, useIsPresented, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { normalizeSessionMobileSurface } from '@/components/workspaceCockpit/session/sessionCockpitState';
@@ -91,9 +91,8 @@ export function DiscussionRouteScreen(props: Readonly<{
     const anchorParam = readParam(params.anchor);
     const anchor = React.useMemo(() => readDiscussionRouteAnchor({ serverId,
         anchor: anchorParam, anchorSessionId, anchorMessageId }), [anchorMessageId, anchorParam, anchorSessionId, serverId]);
-    // A pushed Run or another route keeps this screen mounted underneath; only the
-    // focused route is the visible Discussion surface for read and presence.
     const routeFocused = useIsFocused();
+    const presented = useIsPresented();
     const sourceSurface = normalizeSessionMobileSurface(readParam(params.sourceSurface)) ?? 'discussions';
     // Opened from a passage in a Doc: Back returns to that Doc (lab K1-Ap).
     const returnArtifactId = readParam(params.returnArtifactId);
@@ -152,7 +151,7 @@ export function DiscussionRouteScreen(props: Readonly<{
                         target={kind === 'new'
                             ? { kind: 'new', address, ...(draftId ? { draftId } : {}), ...(anchor ? { anchor } : {}) }
                             : { kind: 'discussion', address, discussionId: discussionId!, ...(messageId ? { messageId } : {}) }}
-                        active={routeFocused} standaloneSurface onClose={onBack}
+                        active={presented} standaloneSurface onClose={onBack}
                         onCreated={(discussion, passageRoot) => router.replace(buildDiscussionRouteHref({
                             target: { kind: 'discussion', address, discussionId: discussion.id,
                                 ...(passageRoot ? { messageId: passageRoot.messageId } : {}) },

@@ -23,6 +23,7 @@ import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccou
 import { deriveArtifactStoredKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { getReviewListSnapshot, retireReviewList, reviewListKey } from '@/sync/store/domains/reviews/list';
 import { refreshReviewList } from '@/sync/engine/reviews/list';
+import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { createNearViewportTracker } from '@/components/widgets/nearViewport';
 import { PAGE_ROW_TOUCH_MIN_HEIGHT_PX } from '@/components/ui/lists/pageRowMetrics';
@@ -677,12 +678,21 @@ describe('/reviews live host', () => {
         } });
         const connection = await restoreServerAccountForTest({ serverUrl, accountId: 'alice', request: homes.request });
         await sync.awaitBootstrapForegroundAcquisition();
-        const page = (active: boolean) => <PluginSurfaceFocusEligibilityProvider active={active} presentationActive={active}>
-            <WorkspaceRouteBody />
-        </PluginSurfaceFocusEligibilityProvider>;
+        const navigation = { push: routerPush, replace: vi.fn(), back: vi.fn() };
+        const page = (visible: boolean, focused = false) => <DestinationInstanceContext.Provider value={{
+            tabId: 'reviews', ref: { kind: 'reviews', params: {} }, pathname: '/reviews',
+            focused, visible, isFocused: () => focused, navigation,
+        }}>
+            <PluginSurfaceFocusEligibilityProvider active={focused} presentationActive={visible}>
+                <WorkspaceRouteBody />
+            </PluginSurfaceFocusEligibilityProvider>
+        </DestinationInstanceContext.Provider>;
         const restorePopoverGlobals = withPopoverWebGlobals();
-        const screen = await renderScreen(page(true));
+        const screen = await renderScreen(page(false));
         try {
+            await act(async () => {});
+            expect(reads).toBe(0);
+            await screen.update(page(true));
             await waitForHomeGovernance(() => expect(screen.findByTestId('reviews:list')).not.toBeNull());
             await waitForHomeGovernance(() => expect(reads).toBe(1));
             const key = reviewListKey({ serverId, accountId: 'alice' }, { limit: 50 });
@@ -732,6 +742,7 @@ describe('/reviews live host', () => {
                 .toBe(`${t('detailsSurface.review.title')} · ${pendingLabel} · ${byline} · ${formatShortRelativeTimeAt(changedAt, Date.now())}`);
             // A loaded page with more behind it is never stated as the count: the phone sheet's way back is a plain Done.
             expect(readMountedCollectionFilter(screen.root, 'reviews-space-filter-open').doneLabel).toBe(t('sessionsList.filtersDone'));
+            await screen.update(page(true, true));
             await screen.pressByTestIdAsync('reviews:row:review-live');
             expect(routerPush).toHaveBeenCalledWith(reviewViewRoute('review-live'));
             await act(async () => { screen.update(page(false)); });

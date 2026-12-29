@@ -118,10 +118,10 @@ export const FilteredBoardScreen = React.memo(function FilteredBoardScreen(props
     const phone = useDeviceType() === 'phone';
     const board = React.useMemo(() => ({ ...createWorkBoardV1({ id: 'filtered-view', name: t('boards.title') }),
         mode: 'by_status' as const, source: { picked: [], filter: props.filter } }), [props.filter]);
-    const { cards, membership } = useBoardLiveCards(board, { enabled: routeFocused });
+    const { cards, membership, presented } = useBoardLiveCards(board);
     const opener = useOpenBoardCard();
     const onOpen = opener.open;
-    useLoadPickedRuns(cards);
+    useLoadPickedRuns(cards, presented);
     // A Board of everything under one Session (a coordinator's "Open as Board") is about that Session: it opens
     // with its name, and says what the Board holds; any other filter keeps the generic title.
     const { underSessionId, homeServerIds } = props.filter;
@@ -131,7 +131,7 @@ export const FilteredBoardScreen = React.memo(function FilteredBoardScreen(props
     return <BoardCardDetailsHost opener={opener}><BoardTaskRefreshContext.Provider value={membership.refreshTaskItems}><View style={styles.root} testID="board-filter-view">
         <PageHeader title={underTitle ?? board.name} alwaysShowTitle columnWidth="pane"
             description={underSessionId ? t('sessionCoordinator.menu.openAsBoardSubtitle') : undefined} />
-        {routeFocused ? <View style={styles.lines}>
+        {presented ? <View style={styles.lines}>
             <BoardUndeterminedLine undetermined={membership.undetermined} runRead={membership.filterRunRead} />
         </View> : null}
         <BoardByStatus cards={cards} onOpen={onOpen} onAction={onOpen} stacked={phone} active={routeFocused} />
@@ -254,12 +254,12 @@ const BoardCardDetailsHost = React.memo(function BoardCardDetailsHost(props: Rea
 });
 
 /** Picked runs that no window has loaded are read once each, by the exact-run owner. */
-function useLoadPickedRuns(cards: readonly BoardCard[]): void {
+function useLoadPickedRuns(cards: readonly BoardCard[], presented: boolean): void {
     const requested = React.useRef(new Set<string>());
-    const missing = cards
+    const missing = presented ? cards
         .filter((card) => card.ref.kind === 'workflow_run' && card.picked && card.availability === 'not_loaded')
         .map((card) => card.ref.qualifiedId.id)
-        .join('\n');
+        .join('\n') : '';
     React.useEffect(() => {
         for (const runId of missing ? missing.split('\n') : []) {
             if (requested.current.has(runId)) continue;
@@ -275,7 +275,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
     const router = useRouter();
     const { theme } = useUnistyles();
     const routeFocused = useIsFocused();
-    const { homes, membership, cards, widgets } = useBoardLiveCards(board, { enabled: routeFocused });
+    const { homes, membership, cards, widgets, presented } = useBoardLiveCards(board);
     // The Board is an Artifact: what this person may do with it is the Artifact owner's answer, not the Board's.
     const boardArtifactScope = React.useMemo(() => ({ artifacts: [board.id] as const }), [board.id]);
     const boardArtifact = useStorage(state => state.artifacts[board.id] ?? null, boardArtifactScope);
@@ -309,7 +309,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
     const clearPlacing = React.useCallback(() => setPlacingKey(null), []);
     const opener = useOpenBoardCard();
     const onOpen = opener.open;
-    useLoadPickedRuns(cards);
+    useLoadPickedRuns(cards, presented);
 
     const onBoardKeys = React.useMemo(() => new Set(membership.members.map((member) => member.key)), [membership.members]);
     const pickedCards = React.useMemo(() => cards.filter((card) => card.picked), [cards]);
@@ -457,14 +457,14 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
             dispatch={dispatchIntent}
             grip={state.grip}
             // Send a digest and Download PDF, both in the Board's ⋯, read every widget: while it is open none waits to be scrolled to.
-            active={routeFocused && (state.active || settingsOpen)}
+            active={presented && (state.active || settingsOpen)}
             fresh={arrivals.arrived.has(widget.placement.instance.id)}
             snapshotSlot={captureSlotFor(widget.placement.ref.instanceId)}
             onDownloadPdf={downloadPdf}
             pdfNote={pdfNote}
             testID={`board-widget:${widget.placement.instance.id}`}
         />
-    ), [admittedViewer, arrivals.arrived, board.id, board.context, boardOthersCanWrite, canEdit, captureSlotFor, dispatchIntent, downloadPdf, routeFocused, widgetAudience, widgetDescriptors, widgetSurface, widgets, pdfNote, settingsOpen]);
+    ), [admittedViewer, arrivals.arrived, board.id, board.context, boardOthersCanWrite, canEdit, captureSlotFor, dispatchIntent, downloadPdf, widgetAudience, widgetDescriptors, widgetSurface, widgets, pdfNote, presented, settingsOpen]);
 
     const onRemoveItem = React.useCallback((ref: BoardItemRefV1) => {
         dispatch({

@@ -33,7 +33,6 @@ import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime } from
 import { ReviewDetailHost } from '@/components/reviews/detail/ReviewDetailHost';
 import { ReviewReadFailure } from '@/components/reviews/ReviewReadFailure';
 import { useProjectSourceNames } from '@/components/projects/sources/useProjectSources';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
@@ -85,7 +84,6 @@ export function ReviewsListHost({ surface = 'home', hubMenu }: ReviewsListHostPr
     const focused = useIsFocused();
     const { theme } = useUnistyles();
     const glyphColor = theme.colors.text.secondary;
-    const presented = useLayoutPresentationActive();
     const { columnVisible } = useAppShellColumn();
     // Beside the Reviews column the column is the list and carries its saved views, filter, search and "+"; the page
     // opens the latest Review in place (the Boards index pattern, owner 2026-11-28), or with none to open says so or
@@ -99,7 +97,7 @@ export function ReviewsListHost({ surface = 'home', hubMenu }: ReviewsListHostPr
         homePreview: overview,
         openLatest: besideColumn || columnOwnsCommands,
     });
-    const { list } = view;
+    const { list, presented } = view;
     const router = useRouter();
     const scope = useActiveServerAccountScope();
     // Every "Start a review" opens the one Review start sheet with no Session (the palette's command opens the same).
@@ -144,7 +142,7 @@ export function ReviewsListHost({ surface = 'home', hubMenu }: ReviewsListHostPr
         return filtered.length === 0 ? EMPTY_STRINGS : filtered;
     }, [projectIds]);
     const lifetime = useActiveServerAccountScopeLifetime();
-    const names = useProjectSourceNames(lifetime, sourceIds, !besideColumn && !overview && projectIds.length > 1 && focused && presented);
+    const names = useProjectSourceNames(lifetime, sourceIds, !besideColumn && !overview && projectIds.length > 1 && presented);
     const sourceNames = React.useMemo(() => new Map(sourceIds.map((id, index) => [id, names[index]])), [names, sourceIds]);
     // Home's section is one short list under its own title; the page's overview bands it by what the person does next.
     const groups = React.useMemo((): HappierCollectionGrouping<ReviewRow> | undefined => surface === 'hub' ? undefined : overview ? {

@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 
 import {
     normalizeSessionListSurfaceOwnership,
-    resolveFocusedSessionListSurfaceOwnership,
 } from './sessionListSurfaceOwnership';
 import * as sessionListSurfaceOwnership from './sessionListSurfaceOwnership';
 
@@ -97,21 +96,6 @@ describe('sessionListSurfaceOwnership', () => {
             visible: true,
             interactive: false,
             dataActive: true,
-        });
-    });
-
-    it('treats focused ownership as a visible default owner only while focused', () => {
-        expect(resolveFocusedSessionListSurfaceOwnership(true)).toEqual({
-            ownerKey: 'default',
-            visible: true,
-            interactive: true,
-            dataActive: true,
-        });
-        expect(resolveFocusedSessionListSurfaceOwnership(false)).toEqual({
-            ownerKey: 'default',
-            visible: false,
-            interactive: false,
-            dataActive: false,
         });
     });
 

@@ -1,6 +1,5 @@
 import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import * as React from 'react';
-import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { useRouteLaunchCurtainHold } from '@/components/appShell/workspace/useRouteLaunchCurtainHold';
 import { Redirect } from '@/components/appShell/workspace/destinationRoute';
 import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
@@ -329,12 +328,10 @@ export type PluginDetailPresentation = 'page' | 'pane';
 export const PluginDetailScreen = React.memo(function PluginDetailScreen(props: Readonly<{
     pluginId: string | null;
 }>) {
-    const isFocused = useIsFocused();
     // Settings or the app page: a missing plugin falls back to the Plugins home of the same host.
     const host = usePluginsSurfaceHost();
     const routeMachine = usePluginsRouteMachine();
     const state = usePluginSettingsScreenState({
-        focused: isFocused,
         routeMachine,
         projectionSections: props.pluginId ? pluginDetailSections(props.pluginId) : DAEMON_AGENT_CATALOG_SECTIONS,
     });

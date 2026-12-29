@@ -3,7 +3,7 @@ import * as React from 'react';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { PROVIDER_DETAIL_SETTINGS } from './providersSettings';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
-import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
+import { useIsFocused, useIsPresented } from '@/components/appShell/workspace/destinationRoute';
 import { areProviderContributionKeysEqualV1, parseProviderContributionIdentityV1 } from '@happier-dev/protocol/providers/contribution-identity';
 import type { PluginLocalizedStringV2 } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
@@ -90,7 +90,6 @@ import { t } from '@/text';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { CredentialShareButton, useCredentialShareAction } from '@/components/sharing/credentials/CredentialShareSheet';
 import { useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { SharedWithTeamsForSource } from '@/components/settings/teams/credentials/SharedWithTeamsSourceAdministration';
 import { useUnsavedChangesBeforeRemoveGuard } from '@/utils/navigation/useUnsavedChangesBeforeRemoveGuard';
 import { promptUnsavedChangesAlert } from '@/utils/ui/promptUnsavedChangesAlert';
@@ -231,7 +230,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         connectedAccountGroupsV4: profile.connectedAccountGroupsV4,
     }), ['connectedAccountsV4', 'connectedAccountGroupsV4']);
     const { present } = useConnectedAccountIdentityPrivacy();
-    const layoutPresented = useLayoutPresentationActive();
+    const presented = useIsPresented();
     const connectedServicesRegistry = useProjectedConnectedServicesRegistry();
     const localizePluginText = useProjectedPluginLocalizedTextResolver();
     const connectedAccountUiNegotiation = resolveConnectedAccountUiNegotiation(
@@ -261,7 +260,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     const selectedMachine = connectionRouteTarget.machine;
     const selectedMachineId = selectedMachine?.machineId ?? null;
     const focused = useIsFocused();
-    const query = useProviderConnections({ enabled: enabled && accountAddressAvailable, active: focused, machineId, serverId, connectionId: props.connectionId });
+    const query = useProviderConnections({ enabled: enabled && accountAddressAvailable, active: presented, machineId, serverId, connectionId: props.connectionId });
     const connection = query.data?.connections.find((item) => item.connectionId === props.connectionId) ?? null;
     const refreshConnectionQuery = React.useCallback(async (scope?: ProviderConnectionRefreshScope): Promise<void> => {
         await query.refresh(scope);
@@ -304,7 +303,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     const models = useProviderConnectionModels({
         connectionId: props.connectionId,
         enabled: enabled && accountAddressAvailable,
-        active: focused,
+        active: presented,
         open: connection !== null && (helperModelsOpen
             || (connection.deployment.kind === 'external' && connection.probeCapability === 'catalog' && connection.authorized)),
         machineId,
@@ -312,7 +311,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     });
     const catalogCount = useProviderConnectionCatalogCount({
         scope: addressedScope, declarationContext: query.declarationContext, connectionId: props.connectionId,
-        enabled: enabled && accountAddressAvailable && focused && connection !== null,
+        enabled: enabled && accountAddressAvailable && presented && connection !== null,
         models: models.models, retainedModelCount: connection?.runtime?.modelCount,
     });
     const helperModels = React.useMemo(() => models.snapshot === null || models.catalogUnobserved ? null
@@ -807,7 +806,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     );
     const machineViews = useProviderConnectionMachineViews({
         enabled,
-        active: focused, open: advancedShown && machineSectionVisible,
+        active: presented, open: advancedShown && machineSectionVisible,
         connectionId: props.connectionId,
         targets: readableMachineRows,
         selectedTarget: selectedMachine ?? null,
@@ -828,7 +827,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         );
     const hasConnectedEntities = profile.connectedAccountsV4.length > 0 || profile.connectedAccountGroupsV4.length > 0;
     const labelsByKey = useConnectedMetadataCatalog(undefined, selectConnectedMetadataLabels, {
-        enabled: layoutPresented && connectedAccountScopeMatchesTarget && showsSelectedPurpose && hasConnectedEntities,
+        enabled: presented && connectedAccountScopeMatchesTarget && showsSelectedPurpose && hasConnectedEntities,
     });
     const gatewayConfiguration = useProviderGatewayConfiguration({ connection: gatewaySaved, machineId, mutation });
     // The page shows the Account's saved row, so a write is followed by reading that row again.
@@ -884,7 +883,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     const gatewayHubQuery = useProviderConnections({
         enabled: enabled && selectedTargetServerMatchesActiveAccount && gateway !== null
             && gatewayHubOnline && gatewayHubMachineId !== machineId,
-        active: focused,
+        active: presented,
         machineId: gatewayHubMachineId,
         serverId,
         connectionId: props.connectionId,
@@ -1260,7 +1259,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         <>
             {query.machineError && query.machineError !== displayError
                 ? <ProviderErrorItems error={query.machineError} layout="inline" retry={refreshConnectionQuery} /> : null}
-            {focused && serverId && addressedScope && usageDeclaration?.definition.batch ? (
+            {presented && serverId && addressedScope && usageDeclaration?.definition.batch ? (
                 <ProviderConnectionBatchRows key={JSON.stringify([serverId, addressedScope.accountId, machineId, connection.connectionId])}
                     connectionId={connection.connectionId} machineId={machineId} serverId={serverId} runBatch={runProviderBatch} />
             ) : null}
@@ -1692,7 +1691,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                     serverId={serverId}
                     scope={addressedScope}
                     sources={usageSources}
-                    active={focused}
+                    active={presented}
                     onChooseBillingKey={apiKeyActionsDisabled ? null : chooseBillingKey}
                     keyUrl={keyUrl}
                     onChooseApiKey={apiKeyActionsDisabled || !connection.credential ? null : chooseApiKey}

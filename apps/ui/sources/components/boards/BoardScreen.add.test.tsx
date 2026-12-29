@@ -114,7 +114,7 @@ async function mountBoard(source?: WorkBoardV1['source'], prepare?: (serverId: s
         ? alongsideFiltered(home.home.id)
         : normalizeSessionListFilterV1({ show: ['sessions'], scope: 'all_accessible', includeInactive: false, homeServerIds: [home.home.id] });
     const authority = commandContext && captureActiveServerAccountScopeLifetime();
-    const setFocus = (target: 'saved' | 'filtered') => act(async () => {
+    const setFocus = (target: 'saved' | 'filtered', filteredVisible = true) => act(async () => {
         const boardPanes = (
             <AppPaneProvider>
                 <DestinationInstanceHost tabId="board" ref={{ kind: 'boards', params: { id: board.id } }}
@@ -124,7 +124,7 @@ async function mountBoard(source?: WorkBoardV1['source'], prepare?: (serverId: s
                     {observer}
                 </DestinationInstanceHost>
                 {alongsideFiltered ? <DestinationInstanceHost tabId="board-filtered" ref={{ kind: 'boards', params: {} }}
-                    pathname="/boards" focused={target === 'filtered'} visible phone={!desktop} navigation={navigation}>
+                    pathname="/boards" focused={target === 'filtered'} visible={filteredVisible} phone={!desktop} navigation={navigation}>
                     <FilteredBoardScreen filter={filter} />
                 </DestinationInstanceHost> : null}
             </AppPaneProvider>
@@ -135,7 +135,7 @@ async function mountBoard(source?: WorkBoardV1['source'], prepare?: (serverId: s
             </CurrentUiContextCommandsProvider> : boardPanes}
         </InjectedAuthProvider>);
     });
-    await setFocus('saved');
+    await setFocus('saved', false);
     // jsdom has no layout engine: deliver the measured widths RNW would, so the real pane policy decides.
     const measure = async () => { for (const node of Array.from(container.querySelectorAll<HTMLElement>('*'))) {
         const handler = (node as HTMLElement & { __reactLayoutHandler?: (event: { nativeEvent: { layout: { x: number; y: number; width: number; height: number } } }) => void }).__reactLayoutHandler;
@@ -249,7 +249,7 @@ it.each(['edit', 'view'] as const)('uses the owner widget key when a person with
     } finally { await screen.dispose(); }
 });
 
-it('moves live demand, drag eligibility and card focus between visible Board panes', async () => {
+it('reads a shown Board before focus while drag and card focus follow the active pane', async () => {
     const session = createSessionFixture({ id: 'filtered-card', active: true, activeAt: Date.now() });
     let requests = 0;
     let key = '';
@@ -276,7 +276,7 @@ it('moves live demand, drag eligibility and card focus between visible Board pan
         const filtered = screen.find('board-filter-view')!;
         expect(filtered).toBeTruthy();
         expect(requests).toBe(0);
-        await screen.setFocus('filtered');
+        await screen.setFocus('saved');
         await waitForHomeGovernance(() => expect(requests).toBeGreaterThan(0));
         const findCard = () => filtered.querySelector<HTMLElement>('[data-testid^="board-status-card:"]');
         await waitForHomeGovernance(async () => { await act(async () => {}); expect(findCard()).not.toBeNull(); });
@@ -292,6 +292,7 @@ it('moves live demand, drag eligibility and card focus between visible Board pan
             const body = decodePlainArtifactStoredContent(storedBody) as { body: string };
             return (JSON.parse(body.body) as WorkBoardV1).positionsByItemRef[key];
         };
+        await screen.setFocus('filtered');
         await moveGrip();
         expect(position()).toEqual({ x: 48, y: 24 });
         const card = findCard()!;

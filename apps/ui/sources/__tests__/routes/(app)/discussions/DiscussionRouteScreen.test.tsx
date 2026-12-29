@@ -40,8 +40,8 @@ installSessionRouteCommonModuleMocks({
     },
     nativeNavigation: async () => {
         const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
-        navigationBoundary = createReactNavigationNativeMock();
-        return { ...navigationBoundary, useIsFocused: () => routeFocused };
+        navigationBoundary = createReactNavigationNativeMock({ navigation: { isFocused: () => routeFocused } });
+        return navigationBoundary;
     },
 });
 
@@ -78,14 +78,24 @@ beforeEach(() => {
 });
 afterEach(async () => { await homes.reset(); });
 
-async function discussionRoute(kind: 'list' | 'discussion' | 'new' = 'discussion', columnVisible = false) {
+async function discussionRoute(kind: 'list' | 'discussion' | 'new' = 'discussion', columnVisible = false, presented?: boolean) {
     // The SDK context establishes a standalone screen. Its focus measurement is
     // the native boundary; Home qualification and the view are real.
     const { DiscussionRouteScreen } = await import('@/components/discussions/DiscussionRouteScreen');
+    const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
+    const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+    const route = <DiscussionRouteScreen kind={kind} />;
     return <runtime.Wrapper>
         <navigationBoundary.NavigationContext.Provider value={navigationBoundary.useNavigation()}>
             <AppShellColumnContext.Provider value={{ present: columnVisible, columnVisible }}>
-                <DiscussionRouteScreen kind={kind} />
+                {presented === undefined ? route : <DestinationInstanceContext.Provider value={{
+                    tabId: 'discussion', ref: { kind: 'discussions', params: routeParams }, pathname: '/discussions/discussion-1', stackOwned: true,
+                    focused: false, visible: presented, isFocused: () => false,
+                }}>
+                    <PluginSurfaceFocusEligibilityProvider active={false} presentationActive={presented}>
+                        {route}
+                    </PluginSurfaceFocusEligibilityProvider>
+                </DestinationInstanceContext.Provider>}
             </AppShellColumnContext.Provider>
         </navigationBoundary.NavigationContext.Provider>
     </runtime.Wrapper>;
@@ -102,7 +112,7 @@ function hostText(node: ReactTestInstance | string | null): string {
 }
 
 describe('DiscussionRouteScreen', () => {
-    it.each([true, false])('loads the full desktop thread with column visibility %s and stable external snapshots', async (columnVisible) => {
+    it.each([true, false])('loads the shown unfocused thread with column visibility %s and stable external snapshots', async (columnVisible) => {
         Object.assign(viewport, { width: 1440, height: 940 });
         const serverId = await homes.addHome({ name: 'Discussion Home', serverUrl: 'https://session-pane.test',
             serverIdentityId: runtime.serverIdentityId, accountId: runtime.accountScope!.accountId,
@@ -118,8 +128,12 @@ describe('DiscussionRouteScreen', () => {
         onTestFailed(() => console.error('Discussion snapshot phase:', phase,
             'requests:', homes.requests.map(request => request.path)));
         const errors = vi.spyOn(console, 'error');
-        const screen = await renderDiscussionRoute('discussion', columnVisible);
+        const before = homes.requests.length;
+        const screen = await renderDiscussionRoute('discussion', columnVisible, false);
         try {
+            await act(async () => { await flushHookEffects(); });
+            expect(homes.requests.slice(before).filter(request => request.path.startsWith('/v1/discussions/'))).toEqual([]);
+            await screen.update(await discussionRoute('discussion', columnVisible, true));
             expect(screen.findByType(SurfaceStateSizeProvider).props.size).toBe('page');
             phase = 'waiting for loaded detail';
             await waitForHomeGovernance(() => expect(screen.findByTestId('session-discussion-details')).not.toBeNull());
