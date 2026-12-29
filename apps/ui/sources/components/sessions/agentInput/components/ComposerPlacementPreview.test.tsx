@@ -6,6 +6,7 @@ import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 
 import type { AgentInputPlacementDescriptor } from '../controls/agentInputControlTypes';
+import { buildAgentInputPlacementCatalog } from '../controls/buildAgentInputPlacementDescriptors';
 import { ComposerPlacementPreview } from './ComposerPlacementPreview';
 
 const windowSize = vi.hoisted(() => ({ width: 390, height: 844 }));
@@ -76,6 +77,17 @@ describe('composer placement preview', () => {
         const oneRail = await renderScreen(<ComposerPlacementPreview descriptors={controls} preferences={{ orderedIds: [], placements: {} }} singleRow />);
         expect(lineOf(oneRail, 'secondary')).toBeFalsy();
         expect(lineOf(oneRail, 'primary')!.findAll((node) => node.props?.testID === 'composer-placement-preview.chip:machine').length).toBeGreaterThan(0);
+    });
+
+    it('shows the fixed Discussion recipient before the field', async () => {
+        const descriptors = buildAgentInputPlacementCatalog({ context: 'discussion' }).filter(control => control.id === 'recipient');
+        const screen = await renderScreen(<ComposerPlacementPreview descriptors={descriptors} preferences={{ orderedIds: [], placements: {} }} />);
+        const recipientId = 'composer-placement-preview.chip:recipient';
+        const fieldId = 'composer-placement-preview.field';
+        const recipient = screen.findHostByTestId(recipientId);
+        const field = screen.findHostByTestId(fieldId);
+        const nodes = screen.root.findAll(node => node === recipient || node === field);
+        expect(nodes.map(node => node.props.testID)).toEqual([recipientId, fieldId]);
     });
 
     it('leaves out a chip its composer does not draw now, however it is placed', async () => {

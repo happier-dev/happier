@@ -115,7 +115,7 @@ export function createRecipientMultiSelectActionChip(params: Readonly<{
         controlId: 'recipient',
         onIntent: params.onIntent,
         // Every multi-recipient composer seats its To chip on the line above the input (owner 2026-11-17).
-        placement: { ...getRecipientActionChipPlacement('discussion'), line: 'header', pending: model.selectedIds.length > 0 },
+        placement: { ...getRecipientActionChipPlacement('discussion'), pending: model.selectedIds.length > 0 },
         stabilityKey: JSON.stringify([model.selectedIds,
             model.targets.map(target => [target.id, target.label, target.subtitle ?? null]),
             model.skipped?.map(skipped => [skipped.id, skipped.label, skipped.reason]) ?? [],
