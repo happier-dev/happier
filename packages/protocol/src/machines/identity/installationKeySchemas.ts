@@ -5,7 +5,7 @@ import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../../crypto/encryptedDataKeyEnv
 import { decodeCanonicalBase64UrlFixedLength } from '../peer/mediation/strictBase64Url.js';
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
 import { ED25519_PUBLIC_KEY_BYTES, ED25519_SECRET_KEY_BYTES, ED25519_SIGNATURE_BYTES, isValidEd25519PublicKey, verifyEd25519Signature } from '../../crypto/ed25519.js';
-import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../../crypto/accountMlDsa65.js';
+import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../../crypto/accountMlDsa65WireSizes.js';
 import { SERVER_IDENTITY_ID_PATTERN } from '../../features/payload/capabilities/serverIdentityCapabilities.js';
 
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/u;

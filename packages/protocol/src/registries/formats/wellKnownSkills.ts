@@ -10,7 +10,7 @@ import { readTarGzipEntriesV1 } from '../../archives/tarEntriesV1.js';
 import { computeGitBlobShaV1, type RegistrySkillFileBytesV1 } from '../registryGitTreeV1.js';
 import { RegistryFetchErrorV1 } from '../registryListV1.js';
 import { WellKnownSkillRefV1Schema, type RegistryProvenanceV1, type RegistrySkillItemV1, type WellKnownSkillRefV1 } from '../registryItemsV1.js';
-import { isCatalogWebUrlV1 } from '../../marketplace/marketplaceSourceRegistryV1.js';
+import { isCatalogWebUrlV1 } from '../../marketplace/catalogWebUrlV1.js';
 import { deriveRegistrySourceIdV1 } from '../registrySourcesV1.js';
 import type { RegistryFetchContextV1, RegistryLatestRefV1 } from './registryFormatAdapterV1.js';
 

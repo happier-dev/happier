@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { WorkflowRunIdV1Schema } from './workflowIdsV1.js';
-import { WorkflowInvocationPathV1Schema } from './workflowProgressV1.js';
+import { WorkflowInvocationPathV1Schema } from './workflowInvocationPathV1.js';
 import { WorkflowBlockIdSchema } from './workflowReferenceV1.js';
 
 export const WorkflowSelectedTestV1Schema = lazyZodSchema(() => z.strictObject({

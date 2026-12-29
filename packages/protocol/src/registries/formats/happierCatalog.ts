@@ -2,7 +2,8 @@ import { readRegistryPackageCatalogValueV1 } from '../registryPackageContentV1.j
 import { registryThemeCatalogSummaryV1, readHappierThemeCatalogItemV1 } from './happierThemeCatalog.js';
 import { parseMarketplaceIndexSourceSnapshotV1, type HappierPickV1, type MarketplaceIndexEntryV1, type MarketplaceCatalogDiscoveryV1 } from '../../marketplace/marketplaceIndexV1.js';
 import { readMarketplaceSourceListingsV1 } from '../../marketplace/marketplaceSourceListingsV1.js';
-import { deriveMarketplaceSourceId, normalizeMarketplaceSourceUrlV1 } from '../../marketplace/marketplaceSourceRegistryV1.js';
+import { deriveMarketplaceSourceId } from '../../marketplace/catalogSourceIdentityV1.js';
+import { normalizeMarketplaceSourceUrlV1 } from '../../marketplace/catalogWebUrlV1.js';
 import { RegistryFetchErrorV1 } from '../registryListV1.js';
 import type { RegistryFetchContextV1, RegistryFormatAdapterV1, RegistryLatestRefV1 } from './registryFormatAdapterV1.js';
 import { BUILT_IN_REGISTRY_SOURCES_V1, REGISTRY_FORMAT_KINDS_V1, deriveRegistrySourceIdV1, type RegistrySourceV1, type RegistryKindV1, type RegistrySourceDescriptorV1 } from '../registrySourcesV1.js';

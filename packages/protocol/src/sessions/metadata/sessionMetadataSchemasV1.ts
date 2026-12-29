@@ -55,7 +55,7 @@ import {
 export { parseSessionModelCatalogV1, readSessionModelCatalogV1, type SessionOwnerModelCatalogV1 } from './sessionModelCatalogV1.js';
 import { AgentNativeResumeIdentityV1Schema } from '../../agents/nativeResumeIdentityV1.js';
 import { buildConfiguredAcpAgentSelectionV1 } from '../../agents/executionTargetV1.js';
-import { readBuiltInAcpRegistryDefinitionIdV1 } from '../../registries/registrySourcesV1.js';
+import { readBuiltInAcpRegistryDefinitionIdV1 } from '../../registries/registrySourceIdentityV1.js';
 import { readLegacyConfiguredAcpBackendId } from '../../backends/targets/compat/customAcp.js';
 import { readAcpConfiguredBackendV1FromMetadata } from './acpConfiguredBackendV1.js';
 import {

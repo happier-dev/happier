@@ -1,7 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 
 import { PluginCompatibilityProjectionV1Schema } from '../plugins/availability/compatibilityProjectionV1.js';
-export { PUBLIC_NPM_REGISTRY_ORIGIN_V1 } from './marketplaceSourceRegistryV1.js';
+export { PUBLIC_NPM_REGISTRY_ORIGIN_V1 } from './catalogSourceIdentityV1.js';
 import {
   createMarketplaceNpmDiscoveryProjectionV1,
   deriveMarketplaceNpmCompatibilityPlatformsV1,

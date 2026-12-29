@@ -11,10 +11,7 @@ import type {
   SessionRequesterHandoffWorkspaceCaptureRpcRequestV1Schema,
 } from './sessionRequesterBootstrapV1.js';
 
-export const INSTALLATION_KEY_REFUSAL_CODES_V1 = ['installation_key_unbound', 'installation_key_mismatch'] as const;
-export function isInstallationKeyRefusalV1(code: string): code is typeof INSTALLATION_KEY_REFUSAL_CODES_V1[number] {
-  return INSTALLATION_KEY_REFUSAL_CODES_V1.some(refusal => refusal === code);
-}
+export { INSTALLATION_KEY_REFUSAL_CODES_V1, isInstallationKeyRefusalV1 } from './installationKeyRefusalCodesV1.js';
 export const installationKeyRefusedMessage = (machine: string) => `If the computer was just updated, wait a minute and try again. Otherwise, update or restart Happier on ${machine}, then try again. If it still fails, open Happier on a device where you signed in with your recovery key, or pair the computer again. Nothing was sent to it.`;
 
 export const PQ_ACCOUNT_FOREIGN_MACHINE = 'pq_account_foreign_machine' as const;

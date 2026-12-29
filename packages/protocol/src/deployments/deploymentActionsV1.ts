@@ -2,7 +2,7 @@ import { AccountEncryptionCurrentnessResponseSchema } from '../account/encryptio
 import { SavedSecretResourceMaterialV1Schema } from '../account/settings/savedSecretCatalogV1.js';
 import { BrokerEntrySuccessV1Schema, BrokerJobSuccessV1Schema, BrokerJobV1Schema } from '../broker/brokerJobV1.js';
 import { isLiveDeploymentContentRowV1 } from './deploymentArtifactContentReferenceV1.js';
-import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../crypto/accountMlDsa65.js';
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../crypto/accountMlDsa65WireSizes.js';
 import { InputOptionSchema } from '../inputs/inputFields.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { DeploymentRailpackReviewV1Schema } from './deploymentReviewV1.js';

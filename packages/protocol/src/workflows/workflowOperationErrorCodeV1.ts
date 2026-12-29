@@ -1,4 +1,4 @@
-import { INSTALLATION_KEY_REFUSAL_CODES_V1 } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
+import { INSTALLATION_KEY_REFUSAL_CODES_V1 } from '../sessions/creation/installationKeyRefusalCodesV1.js';
 import { AGENT_START_REFUSAL_CODES_V1 } from '../account/settings/agentStartRefusalCodesV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';

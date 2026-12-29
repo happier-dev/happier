@@ -30,6 +30,8 @@ import { MissingPresetSecretV1Schema } from '../providers/errors.js';
 import { AgentStartRefusalV1Schema } from '../account/settings/admitAgentStartV1.js';
 import { PQ_ACCOUNT_FOREIGN_MACHINE, PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
 import { AGENT_START_REFUSAL_CODES_V1 } from '../account/settings/agentStartRefusalCodesV1.js';
+import { WorkflowInvocationPathV1Schema } from './workflowInvocationPathV1.js';
+export { WorkflowInvocationPathV1Schema, type WorkflowInvocationPathV1 } from './workflowInvocationPathV1.js';
 import { WorkflowDecimalV1Schema, type WorkflowDecimalV1 } from './workflowDecimalV1.js';
 import type { FeatureDecision } from '../features/decision.js';
 import { isWorkflowNotSetUpCodeV1, PROJECT_FILES_CLONE_SOURCE_UNAVAILABLE, WORKFLOW_PR_HEAD_UNAVAILABLE_V1, WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1, WORKFLOW_TESTS_FAILED, WorkflowOperationErrorCodeV1Schema, type WorkflowOperationErrorCodeV1 } from './workflowOperationErrorCodeV1.js';
@@ -410,16 +412,6 @@ export const WorkflowInvocationFactResultV1Schema = lazyZodSchema(() => (<T exte
   })),
   rootProgressCommitted: z.optional(WorkflowRunInvocationIndexV1Schema),
 })));
-
-export const WorkflowInvocationPathV1Schema = lazyZodSchema(() => z.strictObject({
-  blockId: z.union([WorkflowBlockIdSchema, z.literal('$root')]),
-  scope: z.array(z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('branch'), blockId: WorkflowBlockIdSchema, branchId: WorkflowBlockIdSchema }),
-    z.strictObject({ kind: z.literal('iteration'), blockId: WorkflowBlockIdSchema, index: z.number().check(z.int(), z.nonnegative(), z.int()) }),
-    z.strictObject({ kind: z.literal('workflow'), blockId: WorkflowBlockIdSchema }),
-  ])),
-}));
-export type WorkflowInvocationPathV1 = z.infer<typeof WorkflowInvocationPathV1Schema>;
 
 const WorkflowExecutionCorrespondenceBaseV1Schema = lazyZodSchema(() => z.object({
   localInputId: preservedBoundedNfcString(191, 'Execution input local ids'),

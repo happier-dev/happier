@@ -12,11 +12,12 @@ import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import type { WorkflowMaterializedLeafV1 } from './workflowDefinitionV1.js';
 import { normalizeAuthoredExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
-import type { WorkflowAcceptedStepExecutionSelectionV1, WorkflowStepExecutionSelection, WorkflowStepSelectionV1, WorkflowLeafExecutionTargetV1 } from './workflowV1.js';
+import type { WorkflowAcceptedStepExecutionSelectionV1, WorkflowStepExecutionSelection, WorkflowStepSelectionV1 } from './workflowV1.js';
+import type { WorkflowLeafExecutionTargetV1 } from './workflowExecutionTargetV1.js';
 import type { ConnectedServiceBindingsV2 } from '../connect/connectedServiceBindings.js';
 import { readAuthoredSessionModelSelection, replaceProviderModelCredentialBinding } from '../teams/credentials/sessionBindingIntentV1.js';
-export { WorkflowLeafExecutionTargetV1Schema, WorkflowStepSelectionV1Schema,
-  type WorkflowLeafExecutionTargetV1, type WorkflowStepSelectionV1 } from './workflowV1.js';
+export { WorkflowLeafExecutionTargetV1Schema, type WorkflowLeafExecutionTargetV1 } from './workflowExecutionTargetV1.js';
+export { WorkflowStepSelectionV1Schema, type WorkflowStepSelectionV1 } from './workflowV1.js';
 
 export type WorkflowResolvedStepSelectionV1 = Omit<WorkflowStepSelectionV1, 'roleId' | 'engine' | 'participant' | 'executionTarget' | 'connectedServices'>
   & Readonly<{ connectedServices?: ConnectedServiceBindingsV2 | null }>

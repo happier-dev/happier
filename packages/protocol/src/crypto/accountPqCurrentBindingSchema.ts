@@ -1,4 +1,4 @@
-import { AccountRecoveryRotationBindingV1Schema } from '../auth/accountRecoveryRotation.js';
+import { AccountRecoveryRotationBindingV1Schema } from '../auth/accountRecoveryRotationBindingSchemaV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { AccountPqEnrollmentV1Schema } from './accountPqEnrollmentSchemasV1.js';

@@ -22,7 +22,8 @@ import { HappierAppCatalogV1Schema, listHappierAppCatalogV1, readHappierAppCatal
 import { isHappierCatalogV1Envelope, listHappierCatalogV1, parseHappierCatalogV1, readInlineHappierCatalogItemV1 } from './happierCatalogV1.js';
 import { RegistryFetchErrorV1, RegistrySkillMachineFallbackV1, type RegistryListPageV1, type RegistrySourceStatusV1 } from './registryListV1.js';
 import { admitRegistryAdapterItemV1,isReadyRegistryThemeItemV1,type RegistryItemPointerV1,type RegistrySkillSourceV1,type RegistryItemV1,type RegistrySkillItemV1,type RegistrySkillContentRefV1 } from './registryItemsV1.js';
-import { deriveMarketplaceSourceId, normalizeMarketplaceSourceUrlV1 } from '../marketplace/marketplaceSourceRegistryV1.js';
+import { deriveMarketplaceSourceId } from '../marketplace/catalogSourceIdentityV1.js';
+import { normalizeMarketplaceSourceUrlV1 } from '../marketplace/catalogWebUrlV1.js';
 import { isUserGitHubRegistrySourceV1, resolveRegistryFetchPlanV1 } from './registryFetchPlanV1.js';
 import { fetchRegistrySkillFilesV1,type RegistrySkillFileBytesV1 } from './registryGitTreeV1.js';
 import { RegistryFetchRequestV1Schema,RegistryFetchResponseV1Schema,type RegistryFetchRequestV1,type RegistryFetchResponseV1 } from './registryRpcV1.js';

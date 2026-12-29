@@ -1,4 +1,4 @@
-import { isCatalogWebUrlV1 } from '../../marketplace/marketplaceSourceRegistryV1.js';
+import { isCatalogWebUrlV1 } from '../../marketplace/catalogWebUrlV1.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { computeGitTreeShaV1, computeGitTreeShaFromEntriesV1 } from '../registryGitTreeV1.js';

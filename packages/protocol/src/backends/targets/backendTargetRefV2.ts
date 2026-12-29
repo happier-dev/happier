@@ -1,7 +1,7 @@
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { projectZodProtocolSchema } from '../../plugins/actions/internalProtocolZodAdapter.js';
-import { readBuiltInAcpRegistryDefinitionIdV1 } from '../../registries/registrySourcesV1.js';
+import { readBuiltInAcpRegistryDefinitionIdV1 } from '../../registries/registrySourceIdentityV1.js';
 
 import {
   BackendTargetKeySchema,

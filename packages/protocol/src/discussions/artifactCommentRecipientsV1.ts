@@ -1,6 +1,6 @@
 import type { DiscussionMessageV1, DiscussionSummaryV1 } from './models.js';
 import { DiscussionMessageContentV1Schema, isDiscussionArtifactEditProposalContentV1 } from './content.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import type { DiscussionAnchorV1, DiscussionReplyTargetV1 } from './replyTargets.js';
 
 type DiscussionCreationTargetV1 = Readonly<{
