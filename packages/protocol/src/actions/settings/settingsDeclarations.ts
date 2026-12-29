@@ -169,7 +169,7 @@ export function readAccountEncryptionConversionApprovalCopyV1(input: unknown) {
   return {
     titleKey: 'settingsAccount.turnOffEncryption',
     summaryKey: 'settingsAccount.turnOffEncryptionSummary',
-    summary: 'Without end-to-end encryption, this Home can read your Account content and the items you own. That includes comments and reviews other people wrote on them, even people who no longer have access. Your encrypted sessions stay encrypted and become read-only. You can continue them in a new session. Workflow triggers for these sessions stop until you save them again. Connected-service usage history is deleted.',
+    summary: 'Without end-to-end encryption, this Home can read your Account content and the items you own. That includes comments and reviews other people wrote on them, even people who no longer have access. Your encrypted sessions stay encrypted and become read-only. Work already running in those sessions can’t continue in the App, and requests waiting there can’t be answered. You can still stop it. You can continue them in a new session. Workflow triggers for these sessions stop until you save them again. Connected-service usage history is deleted.',
   } as const;
 }
 
