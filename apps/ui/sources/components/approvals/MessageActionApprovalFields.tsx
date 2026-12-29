@@ -15,14 +15,15 @@ import { useApprovalSessionReading } from './useApprovalSessionReading';
 
 const readTranscriptScope = (state: { sessionLocalStateScope: Parameters<typeof areServerAccountScopesEqual>[0] }) => state.sessionLocalStateScope;
 
-export function MessageActionApprovalFields({ presentation, reference, serverId, children }: Readonly<{
+export function MessageActionApprovalFields({ presentation, reference, serverId, homeUnavailable, children }: Readonly<{
     presentation: ApprovalFieldsPresentation;
     reference: MessageActionReferenceV1;
     serverId: string | null;
+    homeUnavailable?: boolean;
     children: (presentation: ApprovalFieldsPresentation) => ReactNode;
 }>) {
     const { resolution, binding } = useServerCredentialAccountScopeBinding(serverId);
-    const { name, session } = useApprovalSessionReading(serverId, reference.sessionId, resolution);
+    const { name, session } = useApprovalSessionReading(serverId, reference.sessionId, resolution, { exactRead: true, homeUnavailable });
     const isRecordingVisible = useSessionRecordingVisibility();
     const isReadable = binding !== null && binding.isCurrent()
         && isRecordingVisible({ serverId, sessionId: reference.sessionId })

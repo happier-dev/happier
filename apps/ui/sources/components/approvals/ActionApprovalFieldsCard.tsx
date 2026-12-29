@@ -138,6 +138,7 @@ export const ActionApprovalFieldsCard = React.memo(function ActionApprovalFields
     /** The database a retained plugin request changes; a reviewed invocation supplies its own through `request`. */
     databaseTarget?: DatabaseTargetV1 | null;
     messageActionReference?: MessageActionReferenceV1;
+    homeUnavailable?: boolean;
     anatomy?: 'card' | 'page';
     /** The approval's Home: a value that is one of its sessions (or a Home) reads by its name. */
     serverId?: string | null;
@@ -181,7 +182,8 @@ export const ActionApprovalFieldsCard = React.memo(function ActionApprovalFields
     const databaseTarget = React.useMemo(() => props.databaseTarget ?? (props.request ? readDatabaseChangeApprovalTarget(props.request) : null),
         [props.databaseTarget, props.request]);
     if (props.messageActionReference) return (
-        <MessageActionApprovalFields presentation={presentation} reference={props.messageActionReference} serverId={props.serverId ?? null}>
+        <MessageActionApprovalFields presentation={presentation} reference={props.messageActionReference} serverId={props.serverId ?? null}
+            homeUnavailable={props.homeUnavailable}>
             {presentation => databaseTarget
                 ? <DatabaseChangeApprovalFields {...reading} presentation={presentation} target={databaseTarget} />
                 : <ApprovalFieldsReading {...reading} presentation={presentation} />}

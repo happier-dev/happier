@@ -1,11 +1,13 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { normalizeRawMessage } from '@happier-dev/session-core/raw';
 import { applyTranscriptObservationMetadata } from '@happier-dev/session-core/messages';
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
-import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createConcurrentCacheNetworkHarness } from '@/dev/testkit/harness/concurrentCacheNetworkHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { expandDisclosureAsync, renderScreen } from '@/dev/testkit/render/renderScreen';
 import { storage } from '@/sync/domains/state/storage';
@@ -37,6 +39,9 @@ import { presentApprovalFailureOutcome } from '@/components/tools/shell/approval
 import { DiscussionReplyDestinationResultV1Schema } from '@happier-dev/channels-protocol/v1';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { presentActionApproval, readActionApprovalSubject, readApprovalPreviewSummary } from './actionApprovalPresentation';
+import { useApprovalSessionReading } from './useApprovalSessionReading';
+
+await loadSyncSingletonForTests();
 
 it('shows the title on a document creation approval without reading its future document', async () => {
     const actionId = 'artifact.create';
@@ -1858,3 +1863,102 @@ it.each(['loaded', 'unloaded', 'changed', 'deleted', 'no access'] as const)(
         }
     },
 );
+
+describe('Message approval link with a cold Session', () => {
+    let harness: Awaited<ReturnType<typeof createConcurrentCacheNetworkHarness>>;
+
+    beforeAll(async () => {
+        harness = await createConcurrentCacheNetworkHarness('message-approval-link');
+    });
+    afterAll(async () => {
+        await harness?.dispose();
+    });
+
+    it.each([
+        { status: 'open', scenario: 'distinct' },
+        { status: 'executed', scenario: 'distinct' },
+        { status: 'open', scenario: 'same' },
+        { status: 'executed', scenario: 'home unavailable' },
+        { status: 'open', scenario: 'transcript denied' },
+    ] as const)('reads only the subject of the $status Message approval link ($scenario)', async ({ status, scenario }) => {
+        await harness.reset();
+        const home = harness.homeA;
+        await harness.select([home.id]);
+        const subjectId = 'approval-link-subject-session';
+        const askingId = scenario === 'same' ? subjectId : 'approval-link-asking-session';
+        const homeUnavailable = scenario === 'home unavailable';
+        const canReadTranscript = scenario !== 'transcript denied';
+        const subjectName = 'Investigate the import failure';
+        const excerpt = 'Start with the input separator';
+        const messageId = 'approval-link-message';
+        const reference = { v: 1 as const, sessionId: subjectId, messageId, observedRevision: 'asked-revision' };
+        const subjectSession = createSessionFixture({ id: subjectId, serverId: home.id,
+            access: { ...createSessionAccessFixture('owner', { readTranscript: canReadTranscript }), sources: [{ kind: 'owner' }] },
+            metadata: { ...createSessionFixture().metadata!, name: subjectName },
+        });
+        if (askingId !== subjectId) {
+            harness.setSessions(home, [harness.session({ id: askingId, metadata: { path: '/repo', host: 'dev', name: 'Asking Session' } })]);
+        }
+        const messagePath = `/v1/sessions/${subjectId}/messages`;
+        const transcriptReads: Array<string | null> = [];
+        harness.setResponder(async (input) => {
+            const url = new URL(String(input));
+            if (url.pathname === `/v2/sessions/${subjectId}`) {
+                return Response.json(createPlainSessionByIdResponseFixture(subjectSession));
+            }
+            if (url.pathname === messagePath) {
+                transcriptReads.push(url.searchParams.get('messageId'));
+                return Response.json({ messages: [{
+                    id: messageId, seq: 2, localId: null, createdAt: 2, messageRole: 'user', messageActionReference: reference,
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: excerpt } } },
+                }] });
+            }
+            return null;
+        });
+        try {
+            await harness.startFocused();
+            expect(storage.getState().sessions[subjectId]).toBeUndefined();
+            const firstRequest = harness.httpRequests.length;
+            const request = TargetActionApprovalRequestV1Schema.parse({
+                v: 1, kind: 'plugin_target_action', status, createdAtMs: 1, updatedAtMs: status === 'open' ? 1 : 2,
+                createdBy: { surface: 'cli' }, requestedSurface: 'agent', qualifiedActionId: 'publisher.plugin/actions/check-message',
+                input: status === 'open' ? {} : null, approvalInputCustody: 'live_only', secretInputPaths: [],
+                sourceCustody: { kind: 'development', registeredRootId: 'message-action-root' },
+                policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), summary: 'Check the selected message',
+                answeringApp: { id: 'answering-app', deviceLabel: 'Studio' }, messageActionReference: reference,
+                ...(status === 'executed' ? { decision: { kind: 'approve', decidedAtMs: 2 },
+                    execution: { ok: true, executedAtMs: 2, result: null } } : {}),
+            });
+            function LinkedApprovalFields() {
+                const { resolution } = useServerCredentialAccountScopeBinding(home.id);
+                const requester = useApprovalSessionReading(home.id, askingId, resolution, { exactRead: true, homeUnavailable });
+                return <View testID={`asking-session-${requester.status}`}>
+                    <ActionApprovalFieldsCard presentation={describeApprovalRequestFields(request)}
+                        messageActionReference={request.messageActionReference} serverId={home.id} anatomy="page"
+                        homeUnavailable={homeUnavailable} />
+                </View>;
+            }
+            const screen = await renderScreen(<LinkedApprovalFields />);
+            try {
+                await vi.waitFor(() => {
+                    expect(screen.findAllByTestId('asking-session-ready')).not.toHaveLength(0);
+                    const text = screen.getTextContent();
+                    if (!homeUnavailable) expect(text).toContain(subjectName);
+                    expect(text).toContain(`${t('common.message')} ${homeUnavailable || !canReadTranscript ? t('common.unavailable') : excerpt}`);
+                });
+                if (homeUnavailable || !canReadTranscript) expect(screen.getTextContent()).not.toContain(excerpt);
+                const exactSessionReads = harness.httpRequests.slice(firstRequest)
+                    .filter(({ url }) => url.pathname === '/v2/sessions/read-batch')
+                    .map(({ init }) => JSON.parse(String(init?.body)));
+                expect(exactSessionReads).toEqual(homeUnavailable ? [] : [
+                    expect.objectContaining({ sessionIds: [subjectId], includeMessages: false }),
+                ]);
+                expect(transcriptReads).toEqual(homeUnavailable || !canReadTranscript ? [] : [messageId]);
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            await harness.cleanup();
+        }
+    });
+});
