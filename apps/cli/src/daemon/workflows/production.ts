@@ -8,7 +8,7 @@ import { WorkflowPaidWorkMonthV1Schema } from '@happier-dev/protocol/workflows/w
 import { AnalyticsViewReadInputV1Schema, AnalyticsViewSeriesInputV1Schema, AnalyticsViewSourceEstimateV1Schema, DatabaseStatementReadSavedQueryInputV1Schema,
   type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
 import {
-  ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, isSessionMessageApprovalActionV1,
+  ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, isSessionMessageApprovalActionV1, REVIEW_START_ACTION_ID_V1,
   SESSION_INPUT_HANDOFF_ACTION_ID_V1, SESSION_PENDING_SEND_NOW_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1,
 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_AGENT_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
@@ -1092,7 +1092,8 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
           || key === 'lifecycle' || key === 'alertConditionStates')));
     if (preservesRootLifecycle) fact = { ...fact, lifecycle: current.lifecycle };
     const updatesInteraction = fact.interaction !== undefined;
-    const observesDetachedExecution = fact.lifecycle === 'running' && fact.execution?.kind === 'detached_run';
+    const observesDetachedExecution = fact.lifecycle === 'running' && (fact.execution?.kind === 'detached_run'
+      || (fact.execution?.kind === 'action' && fact.execution.actionId === REVIEW_START_ACTION_ID_V1 && fact.execution.awaitedRuns?.length));
     if ((updatesInteraction || observesDetachedExecution)
       && (current.lifecycle === 'admitting' || current.lifecycle === 'running' || current.lifecycle === 'waiting_for_approval')) {
       // A detached execution can report acceptance or usage while its tool request is still open.
@@ -4157,15 +4158,12 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         return {
           ...context,
           ...(role ? { agentStartWorkspaceWrites: context.agentStartWorkspaceWrites === 'deny' ? 'deny' : role.workspaceWrites } : {}),
-          executionRunPermissionRequestStore: new AgentStateRequestStore({
-            target: durableStore.createInteractionPersistenceTarget(workflowInvocationKey({
-              runId: executionParams.runId,
-              blockId: executionParams.invocation.invocationPath.blockId,
-              scope: executionParams.invocation.invocationPath.scope,
-              attempt: Number(executionParams.invocation.attempt),
-            })),
-            logPrefix: `[WORKFLOW ${executionParams.runId}]`,
-          }),
+          executionRunPermissionRequestStore: createPermissionRequestStore(workflowInvocationKey({
+            runId: executionParams.runId,
+            blockId: executionParams.invocation.invocationPath.blockId,
+            scope: executionParams.invocation.invocationPath.scope,
+            attempt: Number(executionParams.invocation.attempt),
+          })),
         };
       },
       resolveSharedRunConversation: async ({ conversationBinding }) => {
@@ -4327,6 +4325,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         signal?.throwIfAborted();
         if (waitsForCapacity()) await durableStore.commitFact({ key: rootInvocation.key, lifecycle: 'running' });
       } : undefined;
+    const createPermissionRequestStore = (key: string) => new AgentStateRequestStore({
+      target: durableStore.createInteractionPersistenceTarget(key),
+      logPrefix: `[WORKFLOW ${claim.runId}]`,
+    });
     const coordinator = createWorkflowCoordinator({
       serverId: params.execution.serverId,
       browserAccountId: initial.keyCensus.ownerAccountId,
@@ -4347,7 +4349,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       store: durableStore,
       ...(params.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: params.requesterWorkAttributionV1 } : {}),
       ...(params.waitForNewWorkAdmission ? { waitForNewWorkAdmission: params.waitForNewWorkAdmission } : {}),
-      ...(action ? { action } : {}),
+      ...(action ? { action, createReviewPermissionRequestStore: createPermissionRequestStore } : {}),
       ...(workflowActionUsesStepAdmissionWitness(currentRun, accepted) ? {
         resolveActionStepWitness: ({ recordId, context: actionContext }) => {
           if (runCancelCleanup) return undefined;

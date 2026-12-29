@@ -307,6 +307,7 @@ type Fixtures = {
   paidEngine?: ReviewEngineListItem;
   savedDefinition?: Parameters<typeof createWorkflowAccountRunActionOwner>[0]['definitions']['get'];
   requesterWorkAttributionV1?: ActionExecutorContext['requesterWorkAttributionV1'];
+  createReviewPermissionRequestStore?: (invocationKey: string) => unknown;
   observeNativeStart?: (
     ...args: [...Parameters<NonNullable<ActionExecutorDeps['executionRunStart']>>, runId: string]
   ) => Promise<void>;
@@ -819,6 +820,7 @@ function harness(fixtures: Fixtures = {}) {
   const { readRunControl } = fixtures;
   const coordinator = () => createWorkflowCoordinator({
     serverId: fixtures.serverId ?? 'home',
+    ...(fixtures.createReviewPermissionRequestStore ? { createReviewPermissionRequestStore: fixtures.createReviewPermissionRequestStore } : {}),
     store: fixtures.onInvocationCommitted ? {
       ...store,
       commitFact: async (params) => {
@@ -2310,6 +2312,34 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(h.launches[0]?.request.instructions).toContain('"reviewId":"review"');
     expect(h.aggregateReads).toEqual([]);
     expect(h.commentReads).toEqual([]);
+  });
+  it('binds each Review question target to its own detached reviewer and settles both reviewers', async () => {
+    const requestStores = new Map<string, object>();
+    const h = harness({ createReviewPermissionRequestStore: key => {
+      const target = {};
+      requestStores.set(key, target);
+      return target;
+    } });
+    const reviewInput = ReviewStartInputSchema.parse({ target: { kind: 'detached' }, instructions: 'Review once',
+      reviewers: [engine, otherEngine].map(engineId => ({ kind: 'engine', engineId })) });
+    const binding = await h.admitReview(reviewInput);
+    const composed = reviewComposition.buildReviewStepsWorkflowV1(reviewInput, binding);
+    await expect(h.run(composed.definition, composed.inputs, false)).resolves.toMatchObject({ state: 'succeeded', finalOutput: binding });
+
+    const reviewerIds = ['step-1-reviewer-1', 'step-1-reviewer-2'];
+    const questionTargets = reviewerIds.map(reviewerId => {
+      const invocation = h.store.list().find(row => row.blockId === reviewerId && row.execution?.kind === 'action');
+      if (!invocation || invocation.execution?.kind !== 'action') throw new Error(`Missing reviewer invocation ${reviewerId}`);
+      const { sessionId, request, options } = h.launches.find(({ request }) =>
+        (request.intentInput as { reviewReviewerId?: string } | undefined)?.reviewReviewerId === reviewerId)!;
+      expect(sessionId).toBeNull();
+      expect(request.localInputId).toBe(invocation.execution.localInputId);
+      expect(options?.permissionRequestStore).toBe(requestStores.get(invocation.key));
+      return options?.permissionRequestStore;
+    });
+    expect(new Set(questionTargets).size).toBe(2);
+    expect((await h.readReview(binding.reviewId))?.rounds[0]?.reviewerOutcomes).toMatchObject(
+      reviewerIds.map(reviewerId => ({ reviewerId, outcome: 'completed' })));
   });
   it.each([[engine], [engine, otherEngine], [engine, otherEngine, engine]].map(engineIds => ({ engineIds })))(
     'shares passive Machine reads across generated Review leaves ($engineIds)',

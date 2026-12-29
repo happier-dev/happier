@@ -69,7 +69,7 @@ import { resolveExecutionRunAgentMarkId } from '@/components/sessions/runs/resol
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { projectReviewRoundReviewers, REVIEW_CREW_WORDS, reviewCommentEngineName, reviewCrewWorkLabel, reviewRoundCrew, reviewRoundScorerCount, reviewRoundReviewerIdentity, reviewRoundReviewerOutcomeLabel, reviewRoundReviewerStateLabel, reviewRoundReviewerWaitingLabel,
-  reviewRosterOf, projectRoundReviewerSteps, reviewRoundReviewerRowCount, reviewRoundFailureReason, reviewRoundUnfinishedReviewers, reviewerProgressFacts, reviewerSignInRoute, type ReviewerProgress, type ReviewRoundReviewer, type ReviewRoundReviewerRead, type ReviewRoundReviewerStep } from '../reviewRoundReviewers';
+  reviewRosterOf, projectRoundReviewerSteps, reviewRoundReviewerRowCount, reviewRoundFailureReason, reviewRoundUnfinishedReviewers, reviewerProgressFacts, reviewerSignInRoute, type ReviewRoundReviewer, type ReviewRoundReviewerRead, type ReviewRoundReviewerStep } from '../reviewRoundReviewers';
 import { useReviewRoundSignInRoutes } from '../useReviewRoundSignInRoutes';
 import type { ReviewRetriedReviewer } from './useReviewNewRound';
 import { joinList } from '@/utils/text/joinList';
@@ -122,7 +122,7 @@ import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { useWorkflowRun } from '@/sync/store/hooks';
-import { readRunningReviewerRuns, useRunningReviewerRuns } from '../runningReviewerProgress';
+import { readRunningReviewerRuns, type RunningReviewerRun } from '../runningReviewerProgress';
 import { refreshWorkflowRunsByIds } from '@/sync/engine/workflows/refreshWorkflowRun';
 import { useWorkflowInlineRunControls, useWorkflowInlineRunInvocations } from '@/components/workflows/run/useWorkflowInlineRunControls';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
@@ -662,10 +662,21 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const directRun = canEdit && storedRound?.state === 'running' && !runningWorkflowRunId
     ? storedRound.runs.find(run => run.kind === 'execution') : undefined;
   const canRecoverFromDirectRun = !runningWorkflowRunId && readRunningDirectReviewRun(storedRound) !== undefined;
-  // The selected round's scoped read serves Stop, Findings and terminal failure recovery.
-  const questionRuns = useReviewQuestionRuns({ runs: storedRound?.runs, round: storedRound, roster, accountLifetime: binding,
+  const [reviewerRuns, setReviewerRuns] = React.useState<WorkflowReviewerRuns>();
+  const liveReviewerRuns = reviewerRuns?.runId === runningWorkflowRunId && reviewerRuns?.lifetime === binding ? reviewerRuns.runs : undefined;
+  const reviewerReferences = React.useMemo(() => {
+    if (!liveReviewerRuns?.length) return storedRound?.runs;
+    const storedRunIds = new Set(storedRound?.runs.map(ref => ref.runId));
+    return [...storedRound?.runs ?? [], ...liveReviewerRuns.flatMap(({ source }) => storedRunIds.has(source.runId) ? [] : [{
+      kind: 'execution' as const, runId: source.runId,
+      ...('machineId' in source && source.machineId !== undefined ? { machineId: source.machineId } : { sessionId: source.sessionId }),
+    }])];
+  }, [liveReviewerRuns, storedRound?.runs]);
+  // One scoped native Run read serves progress, questions, Stop and terminal recovery.
+  const questionRuns = useReviewQuestionRuns({ runs: reviewerReferences, round: storedRound, roster, accountLifetime: binding,
     canFollowUp: canEdit,
     enabled: presented && (activeTab === 'findings' || canRecoverFromDirectRun
+      || runningWorkflowRunId !== null
       || (storedRound?.state === 'running' && (activeTab !== 'changes' || directRun !== undefined))),
     includeStructured: activeTab !== 'changes' });
   const questionRunsLoading = questionRuns.state.kind === 'loading' && questionRuns.members.length === 0;
@@ -770,7 +781,10 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const reviewOverview = !embedded && overviewMembers.length > 0;
   // Which of a running round's reviewers ended or wait for approval, from the same Workflow run Stop acts on.
   const [reviewerSteps, setReviewerSteps] = React.useState<ReviewerSteps>();
-  const [reviewerProgress, setReviewerProgress] = React.useState<ReviewersProgress>();
+  const reviewerProgress = React.useMemo(() => new Map(liveReviewerRuns?.flatMap(({ reviewerId, source }) => {
+    const run = questionRuns.runs.get(source.runId)?.run;
+    return run?.status === 'running' && run.reviewProgress ? [[reviewerId, run.reviewProgress] as const] : [];
+  })), [liveReviewerRuns, questionRuns.runs]);
   const selectedRoundProjection = React.useMemo(() => {
     if (!round) return undefined;
     const reviewers = projectReviewRoundReviewers(round, questionRuns.runs, roster, reviewerSteps, reviewerProgress);
@@ -1511,7 +1525,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     {implementationComposer}
     {presented && binding && record && round && runningWorkflowRunId && round.reviewerIds.length > 0
       ? <ReviewRunReviewerSteps key={runningWorkflowRunId} runId={runningWorkflowRunId} reviewId={record.reviewId} round={round}
-        lifetime={binding} onSteps={setReviewerSteps} onProgress={setReviewerProgress} /> : null}
+        lifetime={binding} onSteps={setReviewerSteps} onRuns={setReviewerRuns} /> : null}
     </View>
     ); }}</ReviewArtifactPageContent>
   );
@@ -1836,7 +1850,7 @@ function ReviewExecutionRunStop(props: Readonly<{
 function noStart(): void {}
 
 type ReviewerSteps = ReturnType<typeof projectRoundReviewerSteps> | undefined;
-type ReviewersProgress = ReadonlyMap<string, ReviewerProgress> | undefined;
+type WorkflowReviewerRuns = Readonly<{ runId: string; lifetime: ServerAccountScopeLifetime; runs: readonly RunningReviewerRun[] }>;
 
 /**
  * A running round's reviewers that ended or wait for approval, read from its Workflow run (pushed, never polled) and
@@ -1845,13 +1859,13 @@ type ReviewersProgress = ReadonlyMap<string, ReviewerProgress> | undefined;
  */
 function ReviewRunReviewerSteps(props: Readonly<{ runId: string; reviewId: string; round: ReviewRecordRound;
   lifetime: ServerAccountScopeLifetime; onSteps: React.Dispatch<React.SetStateAction<ReviewerSteps>>;
-  onProgress: React.Dispatch<React.SetStateAction<ReviewersProgress>> }>) {
-  const { onProgress, onSteps, reviewId, round, runId } = props;
+  onRuns: React.Dispatch<React.SetStateAction<WorkflowReviewerRuns | undefined>> }>) {
+  const { lifetime, onRuns, onSteps, reviewId, round, runId } = props;
   const { byRunId } = useWorkflowInlineRunInvocations({ runIds: [runId], accountLifetime: props.lifetime, enabled: true });
   const invocations = byRunId.get(runId);
   const machineId = useWorkflowRun(runId, { scope: props.lifetime.scope })?.summary?.machineId;
-  const reviewerRuns = useRunningReviewerRuns(props.lifetime, React.useMemo(() => readRunningReviewerRuns(
-    invocations?.map(({ index, progress }) => ({ lifecycle: index.lifecycle, progress })) ?? [], machineId), [invocations, machineId]));
+  const reviewerRuns = React.useMemo(() => readRunningReviewerRuns(
+    invocations?.map(({ index, progress }) => ({ lifecycle: index.lifecycle, progress })) ?? [], machineId), [invocations, machineId]);
   React.useEffect(() => {
     const steps = invocations && projectRoundReviewerSteps(reviewId, round, invocations);
     const stands = (step: ReviewRoundReviewerStep | undefined) => typeof step === 'object' ? step.outcome : step;
@@ -1859,13 +1873,13 @@ function ReviewRunReviewerSteps(props: Readonly<{ runId: string; reviewId: strin
       stands(previous?.get(id)) === stands(step)) ? previous : steps);
   }, [invocations, onSteps, reviewId, round]);
   React.useEffect(() => {
-    const next = new Map([...reviewerRuns].flatMap(([id, run]) => run.reviewProgress ? [[id, run.reviewProgress] as const] : []));
-    onProgress(previous => (previous?.size ?? 0) === next.size && [...next].every(([id, progress]) => {
-      const known = previous?.get(id);
-      return known?.index === progress.index && known.total === progress.total;
-    }) ? previous : next);
-  }, [onProgress, reviewerRuns]);
-  React.useEffect(() => () => { onSteps(undefined); onProgress(undefined); }, [onProgress, onSteps]);
+    onRuns(previous => {
+      const runs = retainKeyedRows(previous?.runs ?? [], reviewerRuns, ({ reviewerId }) => reviewerId);
+      return previous?.runId === runId && previous.lifetime === lifetime && previous.runs === runs
+        ? previous : { runId, lifetime, runs };
+    });
+  }, [lifetime, onRuns, reviewerRuns, runId]);
+  React.useEffect(() => () => { onSteps(undefined); onRuns(undefined); }, [onRuns, onSteps]);
   return null;
 }
 

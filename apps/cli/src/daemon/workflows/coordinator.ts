@@ -1316,6 +1316,7 @@ type WorkflowCoordinatorDependencies = Readonly<{
   executeStep: WorkflowStepExecutor;
   prepareStep?: WorkflowStepPreparer;
   action?: WorkflowActionExecutor;
+  createReviewPermissionRequestStore?: (invocationKey: string) => ActionExecutorContext['executionRunPermissionRequestStore'];
   settleActionObservation?: (execution: Extract<NonNullable<WorkflowCoordinatorInvocation['execution']>, { kind: 'action' }>,
     result: WorkflowJsonValue) => Promise<void>;
   /** Usage can rejoin from the same retained Action fact after claim recovery. */
@@ -4294,6 +4295,12 @@ async function executeActionBlock(
     const nativeActionId = builtinActionId.success ? builtinActionId.data : undefined;
     const approvalAwareContext: WorkflowActionApprovalContext = nativeActionId === undefined ? builtActionContext : {
       ...builtActionContext,
+      ...(nativeActionId === REVIEW_START_ACTION_ID_V1 && context.deps.createReviewPermissionRequestStore
+        ? {
+            executionRunInitialLocalInputId: localInputId,
+            executionRunPermissionRequestStore: context.deps.createReviewPermissionRequestStore(row.key),
+          }
+        : {}),
       operationOwnerUpdate: {
         update(update) {
           builtActionContext.operationOwnerUpdate?.update(update);

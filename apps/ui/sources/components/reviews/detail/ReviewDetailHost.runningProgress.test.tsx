@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { freezeActionCompletionContractV1, prepareActionCompletionV1, readActionCompletionRunObservationV1, resumeActionCompletionV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import { reviewStartCompletion } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ExecutionRunGetRequestSchema, ExecutionRunPublicStateSchema, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetRequestSchema, ExecutionRunGetResponseSchema, ExecutionRunPublicStateSchema, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ReviewStartInputSchema, reviewReviewerIdsForStartV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { buildReviewStepsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
@@ -85,13 +85,25 @@ async function reviewerStep(reviewer: number, step: ReviewerStep, revision: stri
 type StoredSteps = readonly Awaited<ReturnType<typeof reviewerStep>>[];
 
 /** `null` steps: the run's steps can't be read. */
-async function openRunningReview(initial: StoredSteps | null, readRun?: (runId: string) => ExecutionRunPublicState) {
+async function openRunningReview(initial: StoredSteps | null, readRun?: (runId: string) => ExecutionRunPublicState,
+  answerQuestion?: () => void, questionOfferByRun = new Map<string, NonNullable<ReturnType<typeof ExecutionRunGetResponseSchema.parse>['questionOffers']>[number]>()) {
   let steps = initial;
   const operations: (string | undefined)[] = [];
-  fixture = await createSessionFilesViewFixture({ serverUrl: 'https://running-review-progress.test', rpc: request => {
+  fixture = await createSessionFilesViewFixture({ serverUrl: 'https://running-review-progress.test',
+    ...(answerQuestion ? { settings: { actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'execution.run.permission.respond': ['ui'] } } } } : {}),
+    rpc: request => {
     if (request.method === RPC_METHODS.CAPABILITIES_DESCRIBE) return EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE;
+    if (answerQuestion && request.method === RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND) {
+      answerQuestion();
+      return { ok: true };
+    }
     return readRun && request.method === SESSION_RPC_METHODS.EXECUTION_RUN_GET
-      ? { run: readRun(ExecutionRunGetRequestSchema.parse(request.payload).runId) } : undefined;
+      ? (() => {
+        const input = ExecutionRunGetRequestSchema.parse(request.payload);
+        const run = readRun(input.runId);
+        return { run, ...(input.includeStructured && questionOfferByRun.has(input.runId)
+          ? { questionOffers: [questionOfferByRun.get(input.runId)] } : {}) };
+      })() : undefined;
   }, request: async (url, init) => {
     const path = new URL(String(url)).pathname;
     if (path === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
@@ -138,6 +150,31 @@ async function openRunningReview(initial: StoredSteps | null, readRun?: (runId: 
     },
   };
 }
+
+it('answers a waiting reviewer from a round that stores only its Workflow run', async () => {
+  const nativeRunId = 'native-question';
+  const nativeRun = ExecutionRunPublicStateSchema.parse({ runId: nativeRunId, callId: 'call', sidechainId: 'side', intent: 'review',
+    backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'default', retentionPolicy: 'resumable',
+    runClass: 'bounded', ioMode: 'streaming', status: 'running', startedAtMs: 1 });
+  const reply = ExecutionRunGetResponseSchema.parse({ run: nativeRun,
+    questionOffers: [{ requestId: 'native-request', questions: [{ id: 'path', prompt: 'Which path should the worker take?',
+      type: 'singleChoice', required: true, allowCustom: false,
+      choices: [{ id: 'direct', label: 'Direct' }, { id: 'scenic', label: 'Scenic' }] }] }] });
+  const offers = new Map([[nativeRunId, reply.questionOffers![0]!]]);
+  const { screen, wakeRun } = await openRunningReview([
+    await reviewerStep(0, { lifecycle: 'waiting_for_approval', awaits: nativeRunId }, '1'),
+    await reviewerStep(1, published, '1'),
+  ], () => nativeRun, () => { offers.delete(nativeRunId); }, offers);
+  try {
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Which path should the worker take?'));
+    await screen.pressByTestIdAsync('ask-user-question.option:0:1');
+    await screen.pressByTestIdAsync('ask-user-question.submit');
+    await vi.waitFor(() => expect(fixture!.requests.filter(request => request.method === RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND))
+      .toMatchObject([{ targetId: 'm1', payload: { runId: nativeRunId, requestId: 'native-request', answers: { path: ['scenic'] } } }]));
+    await wakeRun(nativeRunId);
+    await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('Which path should the worker take?'));
+  } finally { await screen.unmount(); }
+});
 
 const progress = (done: number) => ['reviewWalkthrough.detail.glanceRunningProgress', { done, total: 2 }] as const;
 

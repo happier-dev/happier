@@ -1348,6 +1348,8 @@ export type ActionExecutorContext = Readonly<{
    * the owning host validates the concrete store interface before use.
    */
   executionRunPermissionRequestStore?: unknown;
+  /** Initial input that owns this Workflow Action's detached Run interaction. */
+  executionRunInitialLocalInputId?: string;
 
   /**
    * Opaque host-private exact Workflow observation sink for an in-process

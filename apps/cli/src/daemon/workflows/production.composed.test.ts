@@ -1,3 +1,4 @@
+import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { serializeUsageCostUsd, usageMoneyFromNumber } from '@happier-dev/protocol/usage/usageMoney';
 import { buildAutomationConversationOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { ApprovalProfileV1Schema, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
@@ -6210,6 +6211,37 @@ describe('production workflow coordinator', () => {
       'permission-1': expect.objectContaining({ tool: 'Bash', arguments: { command: 'echo first' } }),
       ...(committed ? { 'permission-2': expect.objectContaining({ tool: 'Bash', arguments: { command: 'echo second' } }) } : {}),
     });
+  });
+
+  it('keeps waiting when a Review Action records the native run that already asked a question', async () => {
+    const rootId = 'root-review-question';
+    const encryption: WorkflowRunEncryptionV1 = { witness: { mode: 'plain', version: 1, contentKeyFingerprint: null }, runCrypto: { mode: 'plain' } };
+    const checkpoint = { kind: 'happier.workflow-checkpoint.v1' as const, rootRecordId: rootId,
+      nextSequence: '1', frontier: { nextBlockOrdinal: 0, paused: false } };
+    const boundary = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope: 'accepted' });
+    await boundary.execute({ operation: 'initialize', runId, expectedRevision: 0, checkpointEnvelope: 'checkpoint', rootInvocation: {
+      id: rootId, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+        binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: rootId, sequence: '0',
+          parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+        progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: '$root', scope: [] },
+          blockKind: 'root', attempt: '0', logicalInvocationRecordId: rootId } })),
+    } });
+    const store = await DurableWorkflowCoordinatorStore.load({ accountId, runId, parentAttempt: 0, rootRecordId: rootId,
+      checkpoint, revision: boundary.run().revision, encryption, storage: boundary });
+    const path = { blockId: 'reviewer', scope: [] };
+    const key = workflowInvocationKey({ runId, ...path, attempt: 0 });
+    const execution = { kind: 'action' as const, actionId: REVIEW_START_ACTION_ID_V1, actionRequestId: 'request',
+      localInputId: 'input', input: {} };
+    await store.ensureIntent({ key, recordId: 'reviewer-leaf', runId, blockId: path.blockId, blockKind: 'action', path,
+      memberOrdinal: '0', attempt: 0, acceptedAtMs: 1, lifecycle: 'admitting', execution });
+    const requestStore = new AgentStateRequestStore({ target: store.createInteractionPersistenceTarget(key), logPrefix: '[WORKFLOW TEST]' });
+    await requestStore.publishRequestAndWait({
+      requestId: 'question', toolName: 'AskUserQuestion', toolInput: { questions: [] }, createdAt: 1,
+    });
+    const recorded = await store.commitFact({ key, lifecycle: 'running', execution: {
+      ...execution, awaitedRuns: [{ key: 'reviewer', runId: 'reviewer-native' }],
+    } });
+    expect(recorded).toMatchObject({ lifecycle: 'waiting_for_approval', execution: { awaitedRuns: [{ runId: 'reviewer-native' }] } });
   });
 
   it.each([false, true])('acknowledges a competing terminal fact only when its reply custody matches (matching=%s)', async matching => {

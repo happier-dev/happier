@@ -991,6 +991,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
               sessionId,
               {
                 ...readFanoutPlace(ctx, index),
+                ...(ctx.executionRunInitialLocalInputId === undefined ? {} : { localInputId: ctx.executionRunInitialLocalInputId }),
                 intent,
                 ...runSelection,
                 ...(engineInput.roleId ? { roleId: engineInput.roleId } : {}),
