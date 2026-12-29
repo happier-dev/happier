@@ -791,7 +791,7 @@ async function configureProviderBoundExistingSessionSpawn(input: Readonly<{
           extraEnvForChild: {},
         };
       }
-      const late = await input.materializeProviderBindingAfterHooks?.();
+      const late = await input.materializeProviderBindingAfterHooks?.(undefined);
       if (!late?.ok) throw new Error('Expected successful late Provider materialization');
       return {
         ok: true,
@@ -2068,7 +2068,7 @@ describe('executeSpawnSessionRequest', () => {
       }
       expect(input.providerBindingContext?.agentTargetKey).toBe('agent:happier.agent.codex/codex');
       events.push('generic-hooks');
-      const late = await input.materializeProviderBindingAfterHooks?.();
+      const late = await input.materializeProviderBindingAfterHooks?.(undefined);
       if (!late) throw new Error('Expected late provider materialization');
       if (!late.ok) throw new Error(late.errorMessage);
       return {

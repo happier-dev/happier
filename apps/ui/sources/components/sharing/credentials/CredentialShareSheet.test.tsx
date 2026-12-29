@@ -381,7 +381,8 @@ describe('Credential Share sheet', () => {
         harness.answer(serverId, CREATE_PATH, { select: input => {
             if (fail) return { status: 400, body: { error: 'invalid_resource_input' } };
             const created = TeamCredentialResourceCreateInputV1Schema.parse(input);
-            return { body: teamCredentialResourceFixture({
+            return { body: TeamCredentialResourceSummaryV1Schema.parse({
+                ...teamCredentialResourceFixture(),
                 id: created.resourceId, teamId: null, revision: 1, custodianAccountId: HOME_A.accountId,
                 source: created.source, displayName: projectPrivateLabelForRecipientV1({ stored: created.displayName, recipientAccountId: HOME_A.accountId }),
                 deliveryPolicy: created.deliveryPolicy,

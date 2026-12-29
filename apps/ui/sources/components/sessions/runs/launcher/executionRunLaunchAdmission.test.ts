@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { AIBackendProfileSchema, SavedSecretSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { FeatureGatesSchema } from '@happier-dev/protocol/features/payload/featureGatesSchema';
+import { SessionCapabilitiesSchema } from '@happier-dev/protocol/features/payload/capabilities/sessionCapabilities';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialProviderModelSelectionV1Schema, TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceDiscoverInputV1Schema } from '@happier-dev/protocol/teams';
 import { RPC_METHODS, SESSION_RPC_METHODS, DaemonProviderModelProjectionRequestV1Schema } from '@happier-dev/protocol/rpc';
@@ -195,7 +196,9 @@ function installLaunchHomeHttpBoundary(request?: RuntimeFetch, recipient = false
         if (path === '/v1/features' || path === '/v1/features/authenticated') {
             return Response.json(createRootLayoutFeaturesResponse({
                 capabilities: { serverIdentity: { serverIdentityId: 'srv_launch_admission' },
-                    ...(recipient ? { session: { pendingInput: { protocolVersion: 3 } } } : {}) },
+                    ...(recipient ? { session: SessionCapabilitiesSchema.parse({
+                        pendingInput: { protocolVersion: 3 },
+                    }) } : {}) },
             }));
         }
         const machine = reviewInventoryBoundary?.machine ?? createPlainMachineRowFixture({ id: 'launch-machine', accountId: boundary.accountId });
