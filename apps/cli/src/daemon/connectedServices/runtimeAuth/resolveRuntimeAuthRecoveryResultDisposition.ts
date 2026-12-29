@@ -7,6 +7,7 @@ import {
     isLocallyCompleteWithoutProof,
     isProvenRuntimeAuthRecoverySuccess,
 } from './resolveRuntimeAuthRecoveryOutcome';
+import { resolvePostResetQuotaCheckAtMs } from './runtimeAuthRecoveryBackoff';
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
     return typeof value === 'object' && value !== null;
@@ -107,6 +108,7 @@ export function resolveRuntimeAuthRecoveryResultDisposition(input: ClassifiedPro
     result: unknown;
     classificationProfileId?: string | null;
     classificationFailureKind?: string | null;
+    singleAccountUsageLimit?: boolean;
     additionalWaitCandidatesMs?: ReadonlyArray<number | null>;
     preservePoolWait?: boolean;
     unknownNoEligibleMemberBackoffMs?: number | null;
@@ -181,9 +183,13 @@ export function resolveRuntimeAuthRecoveryResultDisposition(input: ClassifiedPro
         };
     }
     const providerRetryAtMs = resolveEarliestFutureWaitCandidateMs([resolveRuntimeAuthRecoveryProviderFloorMs(input)], input.nowMs);
+    const accountResetAtMs = input.singleAccountUsageLimit ? readNonNegativeNumber(input.classificationResetsAtMs) : null;
+    const accountRetryAtMs = accountResetAtMs !== null && accountResetAtMs <= input.nowMs
+        ? Math.max(providerRetryAtMs ?? 0, resolvePostResetQuotaCheckAtMs(accountResetAtMs, input.nowMs))
+        : providerRetryAtMs;
     const actionRequiredCandidate = resolveActionRequiredWaitCandidateMs({
         switchResult,
-        providerRetryAtMs,
+        providerRetryAtMs: accountRetryAtMs,
         nowMs: input.nowMs,
     });
     if (actionRequiredCandidate !== null) {
@@ -198,7 +204,7 @@ export function resolveRuntimeAuthRecoveryResultDisposition(input: ClassifiedPro
         && input.classificationFailureKind
         && WAITABLE_FAILURE_REASONS.has(input.classificationFailureKind)
     ) {
-        const nextRetryAtMs = providerRetryAtMs ?? (input.classificationFailureKind === 'usage_limit'
+        const nextRetryAtMs = accountRetryAtMs ?? (input.classificationFailureKind === 'usage_limit'
             ? input.nowMs + DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS : null);
         if (nextRetryAtMs !== null) {
             return {

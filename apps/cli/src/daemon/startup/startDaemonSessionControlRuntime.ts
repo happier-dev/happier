@@ -11053,6 +11053,16 @@ export async function startDaemonSessionControlRuntime(
             await executionRunAccountAccess.assertCurrent(parentSessionId, context);
             if (!isCurrent()) return { status: 'failed' as const, reason: 'runtime_recovery_stale' };
             const result = await recoverConnectedServiceRuntimeFailure({ scope, selection, classification, signal, isCurrent, continuation, temporaryThrottleScheduler, refreshCredential, onRecoveryWaiting, nowMs: () => Date.now(),
+              checkAccountLimit: selection.kind === 'profile' ? async () => {
+                if (!isCurrent() || signal.aborted) return 'unavailable';
+                await executionRunAccountAccess.assertCurrent(parentSessionId, context);
+                const quotaCoordinator = context
+                  ? context.connectedServiceQuotasCoordinator : params.getConnectedServiceQuotasCoordinator('account_limit_check');
+                return await quotaCoordinator?.checkAccountLimit({
+                  account: { service, accountId: selection.profileId },
+                  providerLimitId: classification.providerLimitId ?? null,
+                }) ?? 'unavailable';
+              } : undefined,
               switchCoordinator: {
                 confirmMemberQuotaExhausted: async (input) => {
                   if (!coordinator || !isCurrent()) return 'unavailable';

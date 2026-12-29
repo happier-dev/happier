@@ -425,6 +425,92 @@ describe('continueSessionAfterUsageLimitReset', () => {
     } finally { scheduler.dispose(); }
   });
 
+  it.each([
+    { lateByMs: 3_000, firstAnswer: 'cannot_check', resultStatus: 'not_group_selection' },
+    { lateByMs: 20_000, firstAnswer: 'unavailable', resultStatus: 'recovery_action_required' },
+  ] as const)('releases the same refused input once when the account frees late ($lateByMs ms)', async ({
+    lateByMs, firstAnswer, resultStatus,
+  }) => {
+    const resetAtMs = 100_000;
+    const localId = 'refused-input';
+    const { rawSession, metadata } = fixture({ latestTurnId: null, latestTurnStatus: null, lastRuntimeIssue: null });
+    let nowMs = resetAtMs - 2_000;
+    const providerAttempts: number[] = [];
+    const quotaChecks: number[] = [];
+    const providerReadyAtMs = resetAtMs + 4 * lateByMs;
+    const scheduler: RuntimeAuthRecoveryScheduler = new RuntimeAuthRecoveryScheduler({
+      nowMs: () => nowMs,
+      recover: async () => ({ status: 'not_group_selection' }),
+      continueAfterUsageLimitReset: (intent, context) => continueSingleAccountUsageLimitReset({
+        intent, ...context, credentials, machineId: 'this-machine', scheduler, nowMs: () => nowMs,
+        readAccount: async () => ({ providerAccountId: 'quota-subject', credentialRevision: null }),
+        readActiveBinding: () => undefined,
+        checkAccount: async () => {
+          quotaChecks.push(nowMs);
+          if (quotaChecks.length === 1) return firstAnswer;
+          return nowMs < providerReadyAtMs ? 'waiting' : 'ready';
+        },
+      }),
+    });
+    const reportRefusal = async (occurredAt: number) => {
+      const classification: ConnectedServiceRuntimeFailureClassification = {
+        kind: 'usage_limit', limitCategory: 'usage_limit', serviceId, profileId: 'account-1', groupId: null,
+        resetsAtMs: resetAtMs, retryAfterMs: null, quotaScope: 'account', providerLimitId: 'five_hour',
+        action: null, planType: null, rateLimits: null, source: 'structured_provider_error',
+        sourceProviderAccountId: 'quota-subject', rejectedInput: { localId, occurredAt },
+      };
+      const attempt = await scheduler.beginClassifiedFailure({ sessionId, classification, inputLocalId: localId,
+        reportId: `${localId}:${occurredAt}`, usageLimitContinuation: false });
+      expect(attempt.status).toBe('scheduled');
+      const waiting = await scheduler.settleResultByKey({ sessionId, serviceId, profileId: classification.profileId, groupId: null,
+        expectedAttemptId: attempt.attemptId, classificationFailureKind: 'usage_limit', classificationResetsAtMs: resetAtMs,
+        result: resultStatus === 'not_group_selection' ? { status: resultStatus }
+          : { status: resultStatus, action: { kind: 'profile_action_required', reason: 'usage_limit' } },
+      });
+      if (!waiting) throw new Error('Expected the new refusal to schedule a quota wait');
+      rawSession.metadata = JSON.stringify({ ...metadata,
+        sessionUsageLimitRecoveryV1: buildRuntimeAuthUsageLimitRecoveryProjection(waiting),
+      });
+    };
+    http.patch.mockImplementation(async () => {
+      providerAttempts.push(nowMs);
+      return { status: 200, data: { ok: true, didUpdate: true, requestedAction: { v: 1, kind: 'enqueue' } } };
+    });
+    try {
+      await reportRefusal(nowMs);
+      expect(scheduler.readForSession(sessionId)[0]?.nextRetryAtMs).toBe(resetAtMs);
+      nowMs = resetAtMs;
+      await scheduler.wake({ sessionId, reason: 'timer' });
+      expect(providerAttempts).toEqual([resetAtMs]);
+
+      nowMs = resetAtMs + lateByMs;
+      await reportRefusal(nowMs);
+      const nextLookAtMs = resetAtMs + 2 * lateByMs;
+      expect(scheduler.readForSession(sessionId)[0]?.nextRetryAtMs).toBe(nextLookAtMs);
+      const readInputContinuation = () => scheduler.readInputContinuation({
+        sessionId, inputLocalId: localId, failureOccurredAt: resetAtMs + lateByMs, signal: AbortSignal.timeout(1_000),
+      });
+      await expect(readInputContinuation()).resolves.toEqual({ kind: 'waiting' });
+
+      nowMs = nextLookAtMs;
+      await scheduler.wake({ sessionId, reason: 'timer' });
+      expect(providerAttempts).toEqual([resetAtMs]);
+      expect(scheduler.readForSession(sessionId)[0]?.nextRetryAtMs).toBe(providerReadyAtMs);
+
+      nowMs = providerReadyAtMs;
+      await scheduler.wake({ sessionId, reason: 'timer' });
+      await scheduler.wake({ sessionId, reason: 'timer' });
+      await expect(readInputContinuation()).resolves.toEqual({ kind: 'continued', localId });
+      expect(quotaChecks).toEqual([resetAtMs, nextLookAtMs, providerReadyAtMs]);
+      expect(providerAttempts).toEqual([resetAtMs, providerReadyAtMs]);
+      expect(http.patch).toHaveBeenLastCalledWith(
+        expect.stringContaining(`/v2/sessions/${sessionId}/pending/${localId}/action`),
+        { expectedQuotaRefusalAtMs: resetAtMs + lateByMs, requestedAction: { v: 1, kind: 'enqueue' } }, expect.anything(),
+      );
+      expect(http.post).not.toHaveBeenCalled();
+    } finally { scheduler.dispose(); }
+  });
+
   it.each([true, false])('admits an ordinary send-now continuation with active projection=%s', async (active) => {
     const input = fixture({ active });
     expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'continued' });

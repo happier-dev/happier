@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   mapClaudeRateLimitEventToUsageDetails,
@@ -121,6 +121,34 @@ describe('mapClaudeRateLimitEventToUsageDetails', () => {
     })).toMatchObject({
       limitCategory: 'usage_limit', quotaScope: 'account', providerLimitId: 'five_hour', resetAtMs: 1_793_444_400_000,
     });
+  });
+  it.each([-60_000, -10_000, 10_000, 60_000])('uses the structured reset for a midnight refusal with %i ms clock skew', (skewMs) => {
+    const resetsAtMs = Date.parse('2026-12-29T08:00:00Z');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(resetsAtMs + skewMs);
+    try {
+      const error = {
+        type: 'assistant', error: 'rate_limit', is_api_error_message: true,
+        api_error_status: 429, api_error_type: 'rate_limit_error', api_error: 'usage_limit_reached',
+        api_error_params: { rate_limit_info: { status: 'rejected', rateLimitType: 'five_hour', resetsAtMs } },
+        message: { content: [{ type: 'text', text: "You've hit your 5-hour limit · resets 12am (America/Los_Angeles)" }] },
+      };
+      expect(classifyClaudeConnectedServiceRuntimeAuthFailure({
+        serviceId: 'claude-subscription', profileId: 'account-a', groupId: null, error,
+      })).toMatchObject({ kind: 'usage_limit', resetsAtMs, retryAfterMs: Math.max(0, -skewMs) });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('keeps tomorrow for a text-only reset whose local time passed hours ago', () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-29T17:00:00Z'));
+    try {
+      expect(mapClaudeProviderFailureToUsageDetails({
+        status: 429, message: "You've hit your 5-hour limit · resets 12am (America/Los_Angeles)",
+      })).toMatchObject({ resetAtMs: Date.parse('2026-12-30T08:00:00Z') });
+    } finally {
+      clock.mockRestore();
+    }
   });
   it('recognizes a named allowance in a synthetic provider rejection', () => {
     expect(mapClaudeProviderFailureToUsageDetails({ status: 429, error: 'rate_limit_error', providerLimitId: 'five_hour', utilization: 95 }))

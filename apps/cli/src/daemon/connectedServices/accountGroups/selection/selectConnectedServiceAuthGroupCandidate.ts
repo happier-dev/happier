@@ -5,8 +5,7 @@ import { isConnectedServiceQuotaMeterApplicableToModel } from '@happier-dev/prot
 import { resolveConnectedAccountUsageModelFamily } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import type { ConnectedServiceAuthGroupPolicyV2, ConnectedServiceCredentialHealthStatusV1, ConnectedServiceLimitCategoryV1, ConnectedServiceQuotaMeterV1, PluginConnectedAccountDescriptorContributionV2, ProviderAccountSubscriptionV1 } from '@happier-dev/protocol';
 
-import { DEFAULT_CONNECTED_SERVICE_QUOTA_PROBE_INTERVAL_MS } from '../../quotas/resolveConnectedServiceQuotasDaemonOptions';
-import { DEFAULT_RUNTIME_AUTH_RECOVERY_BASE_BACKOFF_MS } from '../../runtimeAuth/runtimeAuthRecoveryBackoff';
+import { resolvePostResetQuotaCheckAtMs } from '../../runtimeAuth/runtimeAuthRecoveryBackoff';
 import {
   reconcileMemberRuntimeStateWithFreshQuotaEvidence,
 } from '../state/memberRuntimeState';
@@ -457,12 +456,10 @@ export function resolveQuotaSnapshotExhaustionRetryAtMs(
     ? numberOrNull(state.providerResetsAtMs) : null;
   const knownReset = latestReset === null ? reportedReset
     : reportedReset === null ? latestReset : Math.max(latestReset, reportedReset);
-  // Anchor the retry to the observation so every waiter sharing it also shares its next look.
   const capturedAtMs = snapshot.capturedAtMs;
   const postResetLook = usageExhausted && !rateExhausted && knownReset !== null
     && capturedAtMs >= knownReset && capturedAtMs <= nowMs
-    ? { atMs: capturedAtMs + Math.min(DEFAULT_CONNECTED_SERVICE_QUOTA_PROBE_INTERVAL_MS,
-      Math.max(DEFAULT_RUNTIME_AUTH_RECOVERY_BASE_BACKOFF_MS, capturedAtMs - knownReset)), resetAtMs: knownReset }
+    ? { atMs: resolvePostResetQuotaCheckAtMs(knownReset, capturedAtMs), resetAtMs: knownReset }
     : null;
   return { retryAtMs, hasFutureReset, postResetLook };
 }

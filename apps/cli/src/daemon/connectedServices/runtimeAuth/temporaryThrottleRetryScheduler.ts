@@ -13,6 +13,8 @@ import {
   type DurableBackoffRecoveryStore,
 } from '../recoveryScheduler/DurableBackoffRecoveryScheduler';
 import { createRecoveryIntentFileStore } from '../recoveryScheduler/recoveryIntentFileStore';
+import type { ConnectedServiceAccountLimitAnswer } from '../quotas/ConnectedServiceQuotasCoordinator';
+import { resolvePostResetQuotaCheckAtMs } from './runtimeAuthRecoveryBackoff';
 import { connectedServiceRecoveryScopeKey, type ConnectedServiceRecoveryScope } from '../runtimeRegistry/target';
 import {
   ConnectedServiceRuntimeAuthFailureKindSchema,
@@ -225,12 +227,21 @@ function mergeTemporaryThrottleIntent(
   };
 }
 
+type RunWaitResult =
+  | Readonly<{ status: 'resumed' | 'unavailable' }>
+  | Readonly<{ status: 'cancelled'; reason?: 'reconnect_required' }>;
+type RunRecoveryWaiter = Readonly<{
+  settle(result: RunWaitResult): void;
+  onWaiting(intent: ConnectedServiceTemporaryThrottleRetryIntent): void;
+  checkAccountLimit?: () => Promise<ConnectedServiceAccountLimitAnswer>;
+}>;
+
 export class ConnectedServiceTemporaryThrottleRetryScheduler {
   readonly #nowMs: () => number;
   readonly #baseBackoffMs: number;
   readonly #hasDurableStore: boolean;
   readonly #scheduler: DurableBackoffRecoveryScheduler<ConnectedServiceTemporaryThrottleRetryIntent>;
-  readonly #runWaiters = new Map<string, (result: Readonly<{ status: 'resumed' | 'cancelled' | 'unavailable' }>) => void>();
+  readonly #runWaiters = new Map<string, RunRecoveryWaiter>();
 
   constructor(private readonly deps: ConnectedServiceTemporaryThrottleRetrySchedulerDeps) {
     this.#nowMs = deps.nowMs;
@@ -239,9 +250,15 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
       ? createDefaultTemporaryThrottleRetryStore()
       : deps.store;
     const settleRunWaiter = (key: string, intent: ConnectedServiceTemporaryThrottleRetryIntent | null) => {
-      if (intent?.scope?.kind !== 'run') return;
-      if (intent.status === 'awaiting_outcome') this.#runWaiters.get(key)?.({ status: 'resumed' });
-      else if (intent.status === 'cancelled' || intent.status === 'exhausted') this.#runWaiters.get(key)?.({ status: 'cancelled' });
+      const waiter = this.#runWaiters.get(key);
+      if (!waiter || intent?.scope?.kind !== 'run') return;
+      if (intent.status === 'waiting') waiter.onWaiting(intent);
+      else if (intent.status === 'awaiting_outcome') waiter.settle({ status: 'resumed' });
+      else if (intent.status === 'cancelled' || intent.status === 'exhausted') {
+        waiter.settle(intent.lastError === 'reconnect_required'
+          ? { status: 'cancelled', reason: intent.lastError }
+          : { status: 'cancelled' });
+      }
     };
     const store: DurableBackoffRecoveryStore<ConnectedServiceTemporaryThrottleRetryIntent> | null = sourceStore ? {
       ...sourceStore,
@@ -255,7 +272,7 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
         const previous = normalizeIntent(sourceStore.readAuthoritative?.(sessionId) ?? sourceStore.read(sessionId));
         await sourceStore.remove!(sessionId);
         await deps.onStateChange?.(sessionId, null, previous);
-        if (previous?.scope?.kind === 'run') this.#runWaiters.get(sessionId)?.({ status: 'cancelled' });
+        if (previous?.scope?.kind === 'run') this.#runWaiters.get(sessionId)?.settle({ status: 'cancelled' });
       } } : {}),
       ...(sourceStore.transact ? { transact: async <TResult>(sessionId: string, transaction: Parameters<NonNullable<typeof sourceStore.transact>>[1]): Promise<TResult> => {
         let previous: ConnectedServiceTemporaryThrottleRetryIntent | null = null;
@@ -313,6 +330,16 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
       recover: async (intent, context) => {
         const runWaiter = intent.scope?.kind === 'run' ? this.#runWaiters.get(context.sessionId) : null;
         if (intent.scope?.kind === 'run' && !runWaiter) return { status: 'superseded', reason: 'run_waiter_unavailable' };
+        if (runWaiter?.checkAccountLimit) {
+          const answer = await runWaiter.checkAccountLimit();
+          if (answer === 'reconnect_required') {
+            return { status: 'terminal', lastError: answer, intent: { ...intent, status: 'cancelled', lastError: answer } };
+          }
+          if (answer === 'waiting') {
+            const nowMs = this.#nowMs();
+            return { status: 'wait', nextRetryAtMs: resolvePostResetQuotaCheckAtMs(intent.resetAtMs ?? nowMs, nowMs) };
+          }
+        }
         if (!runWaiter && intent.continuation?.recoveryKind === 'usage_limit' && deps.readUsageLimitReadiness) {
           const readiness = await deps.readUsageLimitReadiness(intent);
           if (readiness.status === 'superseded') return { status: 'superseded', reason: 'session_not_here' };
@@ -472,19 +499,29 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
 
   async finishRun(runId: string): Promise<void> {
     const sessionId = connectedServiceRecoveryScopeKey({ kind: 'run', runId });
-    this.#runWaiters.get(sessionId)?.({ status: 'cancelled' });
+    this.#runWaiters.get(sessionId)?.settle({ status: 'cancelled' });
     await this.#scheduler.transact({ sessionId, transaction: () => ({ intent: null, result: undefined }) });
   }
 
   async waitForRecovery(input: Omit<EnableTemporaryThrottleRetryInput, 'sessionId' | 'scope'> & Readonly<{
     scope: Extract<ConnectedServiceRecoveryScope, { kind: 'run' }>;
-  }>, signal: AbortSignal, onRecoveryWaiting?: (recovery: SessionUsageLimitRecoveryV1) => void): Promise<Readonly<{ status: 'resumed' | 'cancelled' | 'unavailable' }>> {
+    checkAccountLimit?: RunRecoveryWaiter['checkAccountLimit'];
+  }>, signal: AbortSignal, onRecoveryWaiting?: (recovery: SessionUsageLimitRecoveryV1) => void): Promise<RunWaitResult> {
     if (signal.aborted) return { status: 'cancelled' };
     const sessionId = connectedServiceRecoveryScopeKey(input.scope);
     if (this.#runWaiters.has(sessionId)) return { status: 'unavailable' };
-    let settle!: (result: Readonly<{ status: 'resumed' | 'cancelled' | 'unavailable' }>) => void;
-    const completed = new Promise<Readonly<{ status: 'resumed' | 'cancelled' | 'unavailable' }>>((resolve) => { settle = resolve; });
-    this.#runWaiters.set(sessionId, settle);
+    const { promise: completed, resolve: settle } = Promise.withResolvers<RunWaitResult>();
+    const waiter: RunRecoveryWaiter = {
+      settle,
+      checkAccountLimit: input.checkAccountLimit,
+      onWaiting: (intent) => {
+        if (!onRecoveryWaiting || signal.aborted || intent.nextRetryAtMs === null) return;
+        const metadata = projectTemporaryThrottleRecoveryMetadata({}, intent, null);
+        const recovery = metadata[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY] as SessionUsageLimitRecoveryV1 | undefined;
+        if (recovery) onRecoveryWaiting(recovery);
+      },
+    };
+    this.#runWaiters.set(sessionId, waiter);
     let armed: ConnectedServiceTemporaryThrottleRetryIntent | null = null;
     const cancel = () => {
       settle({ status: 'cancelled' });
@@ -496,16 +533,10 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
       armed = this.read(sessionId);
       if (signal.aborted) cancel();
       if (enabled.status === 'unsupported' || enabled.status === 'cancelled' || enabled.status === 'exhausted') settle({ status: 'unavailable' });
-      if (onRecoveryWaiting && !signal.aborted && armed?.status === 'waiting' && armed.nextRetryAtMs !== null) {
-        const metadata = projectTemporaryThrottleRecoveryMetadata({}, armed, null);
-        // The canonical projector validates its produced recovery value.
-        const recovery = metadata[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY] as SessionUsageLimitRecoveryV1 | undefined;
-        if (recovery) onRecoveryWaiting(recovery);
-      }
       return await completed;
     } finally {
       signal.removeEventListener('abort', cancel);
-      if (this.#runWaiters.get(sessionId) === settle) this.#runWaiters.delete(sessionId);
+      if (this.#runWaiters.get(sessionId) === waiter) this.#runWaiters.delete(sessionId);
     }
   }
 
@@ -593,7 +624,7 @@ export class ConnectedServiceTemporaryThrottleRetryScheduler {
   }
 
   dispose(): void {
-    for (const waiter of this.#runWaiters.values()) waiter({ status: 'cancelled' });
+    for (const waiter of this.#runWaiters.values()) waiter.settle({ status: 'cancelled' });
     this.#runWaiters.clear();
     this.#scheduler.dispose();
   }

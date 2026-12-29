@@ -121,13 +121,12 @@ import {
 import {
     buildClaudeSessionRuntimeIssue,
     projectClaudeRuntimeIssueQuotaWindows,
-    mapClaudeProviderFailureToUsageDetails,
     type ClaudeSessionRuntimeIssue,
     type ClaudeSessionRuntimeIssueSource,
     type ClaudeSessionRuntimeUsageLimitDetails,
 } from '../../issues/runtimeIssues.js';
 import { readClaudeUsageCreditsFailure, unwrapClaudeProviderErrorMessage } from '../../../auth/services/runtime/failure.js';
-import { mapClaudeProviderFailureToUsageDetails as classifyClaudeProviderFailure } from '../../../auth/services/runtime/usage.js';
+import { mapClaudeProviderFailureToUsageDetails as classifyClaudeProviderFailure, type NormalizedClaudeUsageLimitDetails } from '../../../auth/services/runtime/usage.js';
 import {
     createClaudeUnifiedWorkflowRuntime,
 } from '../../../workflowRecords/index.js';
@@ -486,18 +485,6 @@ function readMessageId(message: unknown, fallback: string): string {
         ?? fallback;
 }
 
-function readSdkFailureUsageLimit(
-    message: SDKMessage,
-    rejectedAllowance: ClaudeSessionRuntimeUsageLimitDetails | null,
-): (ClaudeSessionRuntimeUsageLimitDetails & { providerErrorCode?: string }) | null {
-    const terminal = classifyClaudeProviderFailure(message);
-    if (!rejectedAllowance || !terminal || terminal.providerLimitId || terminal.recoverability === 'switch_account'
-        || (terminal.limitCategory !== 'rate_limit' && terminal.limitCategory !== 'usage_limit')
-        || (terminal.quotaScope !== 'unknown' && terminal.quotaScope !== 'account')
-        || !isClaudePrimaryNativeActivity(message)) return terminal;
-    return { ...rejectedAllowance, retryAfterMs: terminal.retryAfterMs ?? rejectedAllowance.retryAfterMs };
-}
-
 /** Claude may put a typed provider refusal inside its generic authentication wrapper. */
 function readStructuredProviderRefusal(
     message: SDKMessage,
@@ -594,7 +581,7 @@ function readSdkProviderRefusal(
 
 function readProviderFailureEvidence(
     message: SDKMessage,
-    rejectedAllowance: ClaudeSessionRuntimeUsageLimitDetails | null,
+    rejectedAllowance: NormalizedClaudeUsageLimitDetails | null,
     usesConfiguredProvider: boolean,
 ): ClaudeProviderFailureEvidence | null {
     if (!isSdkAssistantMessage(message)) return null;
@@ -602,7 +589,7 @@ function readProviderFailureEvidence(
     const providerErrorCode = readString(record.error);
     if (!providerErrorCode && !isClaudeNativeAssistantApiError(record) && !record.api_error_type && !record.apiErrorType) return null;
     if (!shouldSurfaceClaudeAgentSdkRuntimeFailure(message)) return null;
-    const usageLimit = readSdkFailureUsageLimit(message, rejectedAllowance);
+    const usageLimit = classifyClaudeProviderFailure(message, isClaudePrimaryNativeActivity(message) ? rejectedAllowance : null);
     const failure = readSdkProviderRefusal(message, usageLimit, usesConfiguredProvider);
     if (failure) return failure;
     const preview = readProviderErrorFirstLine(readAssistantText(message));
@@ -624,10 +611,10 @@ function readProviderFailureEvidence(
 
 function buildResultFailureEvidence(
     message: SDKResultMessage,
-    rejectedAllowance: ClaudeSessionRuntimeUsageLimitDetails | null,
+    rejectedAllowance: NormalizedClaudeUsageLimitDetails | null,
     usesConfiguredProvider: boolean,
 ): ClaudeProviderFailureEvidence {
-    const usageLimit = readSdkFailureUsageLimit(message, rejectedAllowance);
+    const usageLimit = classifyClaudeProviderFailure(message, isClaudePrimaryNativeActivity(message) ? rejectedAllowance : null);
     const failure = readSdkProviderRefusal(message, usageLimit, usesConfiguredProvider);
     if (failure) return failure;
     const preview = readProviderErrorFirstLine(readClaudeAgentSdkResultFailure(message) ?? message.result);
@@ -2405,7 +2392,7 @@ export function createClaudeAgentSdkTurnOperations(
         let retainQueryForNextTurn = false;
         let messageSequence = 0;
         let publishedTranscriptText = false;
-        let rejectedAllowance: ClaudeSessionRuntimeUsageLimitDetails | null = null;
+        let rejectedAllowance: NormalizedClaudeUsageLimitDetails | null = null;
         const usesConfiguredProvider = currentProviderModel !== undefined;
         let foregroundCompleted = false;
         const projectRetryProgress = createClaudeAgentSdkRetryProgress();
@@ -2689,7 +2676,7 @@ export function createClaudeAgentSdkTurnOperations(
                     if (!nativeSessionId || !providerSessionId || nativeSessionId === providerSessionId) {
                         // The quota event describes availability. Only the same turn's failed
                         // assistant or result can turn it into a Session issue.
-                        const allowance = mapClaudeProviderFailureToUsageDetails(message);
+                        const allowance = classifyClaudeProviderFailure(message);
                         rejectedAllowance = allowance?.limitCategory === 'usage_limit'
                             && allowance.overage?.status !== 'allowed' && allowance.overage?.status !== 'allowed_warning'
                             ? allowance : null;

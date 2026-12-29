@@ -371,7 +371,10 @@ describe('Claude SDK turn failure diagnostics', () => {
         }
     });
 
-    it.each(['assistant', 'result'] as const)('carries the recorded Claude SDK allowance into a terminal %s failure', async terminal => {
+    it.each([
+        { terminal: 'assistant', skewMs: -10_000 }, { terminal: 'assistant', skewMs: 20_000 },
+        { terminal: 'result', skewMs: -60_000 }, { terminal: 'result', skewMs: 60_000 },
+    ])('carries the recorded Claude SDK allowance into a terminal $terminal failure at $skewMs ms', async ({ terminal, skewMs }) => {
         const exec = createSdkExecFixture();
         const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
         const operations = createClaudeAgentSdkTurnOperations({
@@ -379,7 +382,10 @@ describe('Claude SDK turn failure diagnostics', () => {
         });
         const issues: unknown[] = [];
         operations.subscribeProviderEvents(event => { if (event.kind === 'turn-failed') issues.push(event.issue); });
-        const resetsAt = Math.ceil(Date.now() / 1000) + 60;
+        const resetAtMs = Date.parse('2026-12-29T08:13:00Z');
+        const resetsAt = resetAtMs / 1000;
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(resetAtMs + skewMs);
+        const refusal = "You've hit your 5-hour limit · resets 9:13am (Europe/Amsterdam)";
         try {
             operations.beginProviderTurn('allowance-turn');
             await operations.sendProviderTurnPrompt('prompt');
@@ -391,16 +397,19 @@ describe('Claude SDK turn failure diagnostics', () => {
             } });
             if (terminal === 'assistant') {
                 await exec.emit({ type: 'assistant', error: 'rate_limit', isApiErrorMessage: true, apiErrorStatus: 429,
-                    message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: "You've hit your 5-hour limit" }] } });
+                    message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: refusal }] } });
             }
             await exec.emit({ type: 'result', subtype: 'success', is_error: true, api_error_status: 429,
-                result: "You've hit your session limit", session_id: 'native-allowance' });
+                result: refusal, session_id: 'native-allowance' });
             await completion;
             expect(issues).toEqual([expect.objectContaining({ usageLimit: expect.objectContaining({
                 limitCategory: 'usage_limit', quotaScope: 'account', providerLimitId: 'five_hour',
-                resetAtMs: resetsAt * 1000,
+                resetAtMs, retryAfterMs: Math.max(0, -skewMs),
             }) })]);
-        } finally { await operations.disposeProviderSession(); }
+        } finally {
+            clock.mockRestore();
+            await operations.disposeProviderSession();
+        }
     });
 
     it.each([false, true])('keeps a plain SDK 429 out of account quota (configured Provider: %s)', async configuredProvider => {

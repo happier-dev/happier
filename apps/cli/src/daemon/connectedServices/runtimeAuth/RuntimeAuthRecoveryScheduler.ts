@@ -35,7 +35,7 @@ import {
   resolveRuntimeAuthRecoveryProviderFloorMs,
   resolveRuntimeAuthRecoveryResultDisposition,
 } from './resolveRuntimeAuthRecoveryResultDisposition';
-import { DEFAULT_RUNTIME_AUTH_RECOVERY_BASE_BACKOFF_MS } from './runtimeAuthRecoveryBackoff';
+import { DEFAULT_RUNTIME_AUTH_RECOVERY_BASE_BACKOFF_MS, resolvePostResetQuotaCheckAtMs } from './runtimeAuthRecoveryBackoff';
 import { sanitizeConnectedServiceDiagnosticString } from './sanitizeConnectedServiceDiagnosticString';
 import { sanitizeConnectedServiceRuntimeFailureClassification } from './sanitizeConnectedServiceRuntimeFailureClassification';
 import { readRuntimeAuthFailureReportSourceIdentity } from './runtimeAuthFailureReportIdentity';
@@ -433,6 +433,10 @@ function readSwitchAttemptResultStatus(result: unknown): string | null {
   return readString(inner?.status) ?? readString(outer?.status);
 }
 
+function isSingleAccountUsageLimit(classification: ConnectedServiceRuntimeFailureClassification): boolean {
+  return classification.kind === 'usage_limit' && classification.groupId === null && classification.quotaScope === 'account';
+}
+
 function resolveRuntimeAuthRecoveryDisposition(input: Readonly<{
   result: unknown;
   intent: RuntimeAuthRecoveryIntent;
@@ -441,6 +445,7 @@ function resolveRuntimeAuthRecoveryDisposition(input: Readonly<{
   return resolveRuntimeAuthRecoveryResultDisposition({
     result: input.result,
     classificationFailureKind: input.intent.classification.kind,
+    singleAccountUsageLimit: isSingleAccountUsageLimit(input.intent.classification),
     classificationProfileId: input.intent.classification.profileId,
     ...readRuntimeAuthRecoveryTiming(input.intent),
     additionalWaitCandidatesMs: [input.intent.nextRetryAtMs],
@@ -883,12 +888,13 @@ function readRuntimeAuthRecoveryTiming(
   intent: RuntimeAuthRecoveryIntent,
   resetsAtMs = intent.classification.resetsAtMs ?? null,
 ) {
-  const { kind, runtimeIssueFingerprint, retryAfterMs } = intent.classification;
+  const { kind, rejectedInput, runtimeIssueFingerprint, retryAfterMs } = intent.classification;
   return {
     classificationResetsAtMs: resetsAtMs,
     classificationRetryAfterMs: retryAfterMs,
-    classificationObservedAtMs: (kind === 'usage_limit' ? readRuntimeAuthUsageLimitFailureAtMs(runtimeIssueFingerprint) : undefined)
-      ?? intent.armedAtMs,
+    classificationObservedAtMs: (kind === 'usage_limit'
+      ? rejectedInput?.occurredAt ?? readRuntimeAuthUsageLimitFailureAtMs(runtimeIssueFingerprint)
+      : undefined) ?? intent.armedAtMs,
   };
 }
 
@@ -1032,6 +1038,8 @@ function mergeRuntimeAuthRecoveryIntent(
     readRuntimeAuthFailureReportSourceIdentity({ ...previous.classification, runtimeIssueFingerprint: undefined }),
     readRuntimeAuthFailureReportSourceIdentity({ ...next.classification, runtimeIssueFingerprint: undefined }),
   )) return next;
+  // A released input can be refused again without ever having a provider turn fingerprint.
+  if (next.classification.rejectedInput && !isDeepStrictEqual(previous.classification.rejectedInput, next.classification.rejectedInput)) return next;
   if (next.classification.runtimeIssueFingerprint
     && (!previous.classification.runtimeIssueFingerprint || !sameUsageLimitIssueFingerprint(
       previous.classification.runtimeIssueFingerprint, next.classification.runtimeIssueFingerprint,
@@ -1254,20 +1262,18 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
         });
         // One account's wait asks that account whenever it is checked. The failure's own handler
         // compares the exact credential revision, which every token refresh changes.
-        const continueAfterReset = intent.classification.kind === 'usage_limit'
-          && intent.classification.groupId === null
-          && intent.classification.quotaScope === 'account' ? deps.continueAfterUsageLimitReset : undefined;
+        const continueAfterReset = isSingleAccountUsageLimit(intent.classification) ? deps.continueAfterUsageLimitReset : undefined;
         const timing = readRuntimeAuthRecoveryTiming(intent);
         const providerFloorMs = resolveRuntimeAuthRecoveryProviderFloorMs(timing);
-        const probeRequired = Boolean(continueAfterReset) && (timing.classificationResetsAtMs === null
-          || (providerFloorMs !== null && providerFloorMs > this.#nowMs()));
+        const probeRequired = Boolean(continueAfterReset);
         const keepAccountWait = () => {
           const nowMs = this.#nowMs();
           return {
             status: 'wait' as const, lastError: intent.lastError,
             nextRetryAtMs: resolveEarliestFutureWaitCandidateMs([providerFloorMs], nowMs)
               ?? resolveEarliestFutureWaitCandidateMs([intent.nextRetryAtMs], nowMs)
-              ?? nowMs + DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS,
+              ?? (timing.classificationResetsAtMs === null ? nowMs + DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS
+                : resolvePostResetQuotaCheckAtMs(timing.classificationResetsAtMs, nowMs)),
             intent: { ...intent, status: 'waiting' as const, attemptCount: Math.max(0, intent.attemptCount - 1) },
           };
         };
@@ -2460,6 +2466,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
         const disposition = resolveRuntimeAuthRecoveryResultDisposition({
           result: input.result,
           classificationFailureKind: input.classificationFailureKind,
+          singleAccountUsageLimit: isSingleAccountUsageLimit(current.classification),
           classificationProfileId: current.classification.profileId,
           ...readRuntimeAuthRecoveryTiming(current, input.classificationResetsAtMs),
           preservePoolWait: input.preservePoolWait,

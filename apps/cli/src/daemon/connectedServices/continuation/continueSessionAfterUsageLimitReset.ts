@@ -189,14 +189,19 @@ async function readResetReadiness(input: Readonly<{
   nowMs: number;
 }>): Promise<UsageLimitContinuationResult | undefined> {
   const { recovery } = input;
-  const dueAtMs = recovery.runtimeAuthRecoveryAttemptId ? recovery.resetAtMs : recovery.nextCheckAtMs ?? recovery.resetAtMs
-    ?? (recovery.status === 'paused' ? input.nowMs : null);
+  const owned = recovery.runtimeAuthRecoveryAttemptId !== undefined;
+  const dueAtMs = owned && recovery.resetAtMs === null ? null
+    : recovery.nextCheckAtMs ?? recovery.resetAtMs ?? (!owned && recovery.status === 'paused' ? input.nowMs : null);
+  const due = dueAtMs !== null && input.nowMs >= dueAtMs;
   if (input.checkAccount) {
     const answer = await input.checkAccount();
     if (answer === 'reconnect_required') return { status: answer };
     if (answer === 'cannot_check' && dueAtMs === null) return { status: 'suppressed' };
-    if (answer !== 'ready') return { status: 'not_ready' };
-  } else if (input.readiness !== 'provider_ready' && (dueAtMs === null || input.nowMs < dueAtMs)) {
+    // When usage is unreadable, the scheduled attempt lets the provider answer.
+    if (answer === 'waiting' || (answer !== 'ready' && (!due || recovery.resetAtMs === null))) {
+      return { status: 'not_ready' };
+    }
+  } else if (input.readiness !== 'provider_ready' && !due) {
     return { status: 'not_ready' };
   }
   return undefined;
