@@ -26,6 +26,7 @@ export function presentShareSheet<C extends CustomModalComponentType<any>>(param
     testID: string;
     anchor?: ShareSheetAnchor;
     fit?: 'content';
+    onDismissRequest?: CustomModalShowConfig<C>['onDismissRequest'];
 }>): string {
     const chrome = createAnchoredSheetChrome(params);
     return Modal.show({
@@ -35,6 +36,7 @@ export function presentShareSheet<C extends CustomModalComponentType<any>>(param
         chrome: { ...chrome, dimensions: { ...chrome.dimensions, width: HAPPIER_PAGE_METRICS.dialogWidthPx.default },
             scrollHost: params.fit === 'content' ? 'bounded' : 'body-unless-anchored' },
         closeOnBackdrop: true,
+        onDismissRequest: params.onDismissRequest,
     } as CustomModalShowConfig<C>);
 }
 

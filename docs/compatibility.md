@@ -21157,6 +21157,14 @@ Names cover people the caller can already see: everybody for who may inspect the
 item's audience, otherwise people of folders the caller can open. The same request
 adds `losesAccess`, which is also true when nobody is named. Older strict 0.3
 readers reject that field, so upgrade the Home and Protocol readers together.
+
+An item's placement read and move replies can carry `inheritedAudience`, the
+people of each folder the caller can open, with their role through that folder.
+It is absent when there is nobody to name, and current clients accept its
+omission. An older strict 0.3 reader rejects the whole reply: its Share sheet
+shows a load error, and after a move that the Home has already made it reports a
+failure before preparing keys. Upgrade the Home and Protocol readers together.
+
 ## Native Agent rollback scope (unreleased 0.3)
 
 The existing `session.rollback` Action and v1 Session RPC accept an optional

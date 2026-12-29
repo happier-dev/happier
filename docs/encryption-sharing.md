@@ -722,6 +722,10 @@ not hostile isolation boundaries. See [Provider delivery](providers.md#vendor-na
   placement or any direct grant. The existing header-version-fenced kind repair
   restores eligible inheritance through the Artifact grant and recipient owners.
   Recipients use existing Artifact key envelopes and the later-member repair path.
+  Placement replies can project live inherited grants and active owners from each
+  folder the caller
+  can open through its existing grants read. This projection carries no Team
+  membership list, and a caller without folder access still gets `folder: null`.
 - Widget inventories request only their specific coarse kind, before opening
   any keys or headers. These families originate in the one-way 0.3 cut, so
   unrelated null-kind predecessor rows do not trigger a widget-wide fallback

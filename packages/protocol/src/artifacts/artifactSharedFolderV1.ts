@@ -79,10 +79,15 @@ const gainedResult = lazyZodSchema(() => z.object({ accessGained }));
 export const readGainedAccessV1 = (result: unknown): string[] =>
   gainedResult.safeParse(result).data?.accessGained?.map(person => person.accountId) ?? [];
 
-/** Placement stays invisible to Artifact-only readers. */
+/** Placement and its audience follow the existing folder grants reader scope. */
 export const ArtifactSharedFolderPlacementV1Schema = lazyZodSchema(() => z.strictObject({
   folder: z.nullable(ArtifactSharedFolderV1Schema),
+  inheritedAudience: z.optional(z.array(z.strictObject({
+    folderId: id, folderName: name,
+    grants: z.array(z.pick(grant, { principal: true, display: true, groupName: true, accessLevel: true })),
+  }))),
 }));
+export type ArtifactSharedFolderPlacementV1 = z.infer<typeof ArtifactSharedFolderPlacementV1Schema>;
 export const ArtifactSharedFolderPlaceArtifactResponseV1Schema = lazyZodSchema(() => z.extend(ArtifactSharedFolderPlacementV1Schema, {
   prepare: preparation, accessGained, insideOthersFolder,
 }));

@@ -226,9 +226,9 @@ type Load = Readonly<
  * seals changed-pair keys for the items the server named. The server decides who may manage the folder.
  */
 export function useSharedFolderShareController(
-  input: Readonly<{ scope: ServerAccountScope; folderId: string }>,
+  input: Readonly<{ scope: ServerAccountScope; folderId: string; onFolderChanged?: () => void }>,
 ) {
-  const { scope, folderId } = input;
+  const { scope, folderId, onFolderChanged } = input;
   const viewerProfile = useShareViewerProfile(scope);
   const [load, setLoad] = React.useState<Load>({ phase: 'loading' });
   const [reloads, setReloads] = React.useState(0);
@@ -306,6 +306,7 @@ export function useSharedFolderShareController(
         : await removeArtifactSharedFolderGrant(scope, folderId, {
             principal: intent.principal,
           });
+      if (result.ok) onFolderChanged?.();
       if (!mounted.current) return;
       clearKeyProgress(key);
       if (!result.ok) {
@@ -332,7 +333,7 @@ export function useSharedFolderShareController(
         if (mounted.current) clearKeyProgress(key);
       });
     },
-    [clearKeyProgress, folderId, scope, showKeyPreparation],
+    [clearKeyProgress, folderId, onFolderChanged, scope, showKeyPreparation],
   );
 
   const grants = React.useMemo<readonly ShareGrantRowModel[]>(() => {

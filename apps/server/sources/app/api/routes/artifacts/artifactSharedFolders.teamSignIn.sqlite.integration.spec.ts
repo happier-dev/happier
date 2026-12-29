@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { ArtifactSharedFolderPlacementV1Schema, ArtifactSharedFolderPlaceArtifactResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
@@ -15,6 +17,7 @@ describe('shared folders of a Team with its own sign-in (SQLite)', () => {
     async function fixture() {
         const [owner, member, colleague] = await Promise.all([1, 2, 3].map(() =>
             db.account.create({ data: { encryptionMode: 'plain', publicKey: randomUUID() } })));
+        await db.account.update({ where: { id: owner!.id }, data: { name: 'Handbooks owner' } });
         const team = await db.team.create({ data: { name: 'Signed in', authenticationPolicy: {
             v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'key_challenge' }] } } });
         await db.teamMembership.createMany({ data: [member!, colleague!].map(({ id }) => ({ teamId: team.id, accountId: id, role: 'member' as const })) });
@@ -65,17 +68,45 @@ describe('shared folders of a Team with its own sign-in (SQLite)', () => {
     });
 
     it("moves an own item into a Team's folder only with the Team's sign-in", async () => {
-        const { member, folder, plain, signedIn } = await fixture();
+        const { owner, member, folder, plain, signedIn } = await fixture();
+        const ancestorOwner = await db.account.create({ data: { encryptionMode: 'plain', name: 'Library owner' } });
+        const ancestor = await db.artifactSharedFolder.create({ data: { accountId: ancestorOwner.id, name: 'Library' } });
+        await db.artifactSharedFolder.update({ where: { id: folder.id }, data: { parentId: ancestor.id } });
         const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: member.id, header: Uint8Array.from([1]), body: Uint8Array.from([1]),
-            headerVersion: 1, bodyVersion: 1, dataEncryptionKey: Uint8Array.from([1]) } });
+            kind: deriveArtifactStoredKindV1({ kind: 'markdown' }), headerVersion: 1, bodyVersion: 1, dataEncryptionKey: Uint8Array.from([1]) } });
         await withAuthenticatedTestApp(registerArtifactSharedFolderRoutes, async app => {
-            const place = async (token: string) => (await app.inject({ method: 'PUT', url: `/v1/artifacts/${artifact.id}/folder`,
-                headers: { authorization: `Bearer ${token}` }, payload: { folderId: folder.id } })).statusCode;
-            const placed = async (token: string) => (await app.inject({ method: 'GET', url: `/v1/artifacts/${artifact.id}/folder`,
-                headers: { authorization: `Bearer ${token}` } })).json().folder?.id ?? null;
-            expect(await place(plain)).toBe(404);
-            expect(await place(signedIn)).toBe(200);
-            expect([await placed(plain), await placed(signedIn)]).toEqual([null, folder.id]);
+            const url = `/v1/artifacts/${artifact.id}/folder`;
+            const place = (token: string) => app.inject({ method: 'PUT', url,
+                headers: { authorization: `Bearer ${token}` }, payload: { folderId: folder.id } });
+            const placed = (token: string) => app.inject({ url, headers: { authorization: `Bearer ${token}` } });
+            expect((await place(plain)).statusCode).toBe(404);
+            const moved = await place(signedIn);
+            expect(moved.statusCode, moved.body).toBe(200);
+            expect((await placed(plain)).json()).toEqual({ folder: null });
+            const accepted = await placed(signedIn);
+            expect(accepted.statusCode, accepted.body).toBe(200);
+            const audience = ArtifactSharedFolderPlaceArtifactResponseV1Schema.parse(moved.json()).inheritedAudience;
+            expect(audience).toEqual(ArtifactSharedFolderPlacementV1Schema.parse(accepted.json()).inheritedAudience);
+            expect(audience).toEqual([{ folderId: folder.id, folderName: 'Handbooks', grants: expect.arrayContaining([
+                expect.objectContaining({ principal: { kind: 'account', accountId: owner.id },
+                    display: expect.objectContaining({ name: 'Handbooks owner' }), accessLevel: 'edit' }),
+                expect.objectContaining({ principal: expect.objectContaining({ kind: 'team' }), accessLevel: 'edit' }),
+            ]) }]);
+
+            const asAncestorOwner = async () => {
+                const token = await auth.createToken(ancestorOwner.id, undefined,
+                    { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+                return ArtifactSharedFolderPlacementV1Schema.parse((await placed(token)).json());
+            };
+            expect((await asAncestorOwner()).inheritedAudience).toEqual(expect.arrayContaining([
+                { folderId: ancestor.id, folderName: 'Library', grants: [
+                    expect.objectContaining({ principal: { kind: 'account', accountId: ancestorOwner.id },
+                        display: expect.objectContaining({ name: 'Library owner' }), accessLevel: 'edit' }),
+                ] },
+            ]));
+            await db.account.update({ where: { id: owner.id }, data: { status: 'suspended' } });
+            expect(ArtifactSharedFolderPlacementV1Schema.parse((await placed(signedIn)).json()).inheritedAudience
+                ?.flatMap(source => source.grants.map(grant => grant.principal))).not.toContainEqual({ kind: 'account', accountId: owner.id });
         }, { authentication: 'real' });
     });
 });

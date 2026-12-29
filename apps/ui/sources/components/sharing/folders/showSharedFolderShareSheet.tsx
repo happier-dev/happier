@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { ArtifactSharedFolderV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
+import type { ResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { ShareSheet, type SelectionListOption, type SelectionListSectionDescriptor } from '@happier-dev/plugin-ui/components';
 
 import { retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
@@ -37,6 +38,14 @@ export function sharedFolderKeyPreparationOption(notice: ShareUiReason, id: stri
   };
 }
 
+export function sharedFolderGrantLevelLabel(level: ResourceAccessLevelV1): string {
+  switch (level) {
+    case 'view': return t('shareSheet.levels.canView');
+    case 'edit': return t('shareSheet.folders.levels.canEdit');
+    case 'admin': return t('shareSheet.folders.levels.admin');
+  }
+}
+
 function createSharedFolderShareAdapter(): ShareSheetAdapter {
   return {
     namespace: 'shared-folder-share',
@@ -45,15 +54,15 @@ function createSharedFolderShareAdapter(): ShareSheetAdapter {
     summary: [{ icon: 'info', text: t('shareSheet.folders.description') }],
     levels: {
       view: {
-        label: t('shareSheet.levels.canView'),
+        label: sharedFolderGrantLevelLabel('view'),
         help: t('shareSheet.folders.help.view'),
       },
       edit: {
-        label: t('shareSheet.folders.levels.canEdit'),
+        label: sharedFolderGrantLevelLabel('edit'),
         help: t('shareSheet.folders.help.edit'),
       },
       admin: {
-        label: t('shareSheet.folders.levels.admin'),
+        label: sharedFolderGrantLevelLabel('admin'),
         help: t('shareSheet.folders.help.admin'),
       },
     },
@@ -187,24 +196,25 @@ export type SharedFolderShareSheetProps = Readonly<{
   scope: ServerAccountScope;
   folderId: string;
   onRequestClose?: () => void;
-  onFolderChanged?: (folder: ArtifactSharedFolderV1) => void;
+  onFolderChanged?: () => void;
 }>;
 
 /** The one share sheet for a shared folder: its audience reaches everything in it, now and later. */
 export function SharedFolderShareSheet(
   props: SharedFolderShareSheetProps,
 ): React.ReactElement {
+  const { onFolderChanged } = props;
   const share = useSharedFolderShareController({
     scope: props.scope,
     folderId: props.folderId,
+    onFolderChanged,
   });
   const [baseAdapter] = React.useState(createSharedFolderShareAdapter);
   const { replaceFolder } = share;
-  const onFolderChanged = props.onFolderChanged;
   const moved = React.useCallback(
     (folder: ArtifactSharedFolderV1) => {
       replaceFolder(folder);
-      onFolderChanged?.(folder);
+      onFolderChanged?.();
     },
     [onFolderChanged, replaceFolder],
   );
@@ -272,7 +282,8 @@ export function showSharedFolderShareSheet(
     scope: ServerAccountScope;
     folder: Pick<ArtifactSharedFolderV1, 'id' | 'name'>;
     anchor?: ShareSheetAnchor;
-    onFolderChanged?: (folder: ArtifactSharedFolderV1) => void;
+    onFolderChanged?: () => void;
+    onClosed?: () => void;
   }>,
 ): string {
   return presentShareSheet({
@@ -287,6 +298,7 @@ export function showSharedFolderShareSheet(
     title: t('shareSheet.documents.shareTitle', { name: params.folder.name }),
     subtitle: t('shareSheet.folders.section'),
     testID: 'shared-folder-share-modal',
+    onDismissRequest: params.onClosed,
     ...(params.anchor ? { anchor: params.anchor } : {}),
   });
 }
