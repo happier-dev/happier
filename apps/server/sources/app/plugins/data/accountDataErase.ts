@@ -27,7 +27,7 @@ import { releaseErasedAccountCloudGrowthUsageInTx } from '@/app/automations/auto
 import { readAccountAssignmentResidencyChangesInTx } from '@/app/automations/automationAssignmentService';
 import { eraseMachineRecoveryNoticeRequestsForAccountInTx } from '@/app/activity/remoteAlerts/submitMachineRemoteAlerts';
 import { eraseManagedComputerNoticeEpisodesForAccountInTx } from '@/app/activity/managedComputerNoticeEpisodes';
-import { clearBillingReconcileEpochInTx } from '@/app/billing/reconcileBilling';
+import { clearAccountBillingReconciliationInTx } from '@/app/billing/reconcileBilling';
 import { clearAccountPlanAddOnsInTx } from '@/app/plans/accountPlanAddOns';
 import { clearProviderPlanCandidatesInTx } from '@/app/billing/providerPlanCandidates';
 import { forgetSubscriberInTx } from '@/app/billing/subscriberPeriods';
@@ -1378,7 +1378,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
             });
             await clearAccountPlanAddOnsInTx(publicationTx, deletedAccountId);
             await clearProviderPlanCandidatesInTx(publicationTx, deletedAccountId);
-            await clearBillingReconcileEpochInTx(publicationTx, deletedAccountId);
+            await clearAccountBillingReconciliationInTx(publicationTx, deletedAccountId);
             await eraseMachineRecoveryNoticeRequestsForAccountInTx(publicationTx, deletedAccountId);
             await eraseManagedComputerNoticeEpisodesForAccountInTx(publicationTx, deletedAccountId);
             await releaseErasedAccountCloudGrowthUsageInTx(publicationTx, deletedAccountId);

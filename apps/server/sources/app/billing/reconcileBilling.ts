@@ -37,7 +37,8 @@ import {
 import { combineBillingFacts, deriveRevenueCatFacts, readSandboxSupporterRefs, isMonthlyRevenueCatPlanProduct, readStoreCoverageEnd, isStoreRenewalUnresolved, isPolarSubscriptionPastDue, readPolarPlanSubscriptionState, LIVE_SUBSCRIPTION_STATUSES, pickAccountBillingPlan, pickBillingPlan, pickPaidSubscription, qualifiesForSupporterPack, type DerivedPaidPlans, type PaidPlan } from "./billingFacts";
 import { isOccupyingPolarSubscription, type SubscriberTerm } from "./subscriberIntake";
 import { latestDate, settleTransferredSubscriberPeriodInTx } from "./subscriberPeriods";
-import { acceptBillingReconcileEpochInTx, issueBillingReconcileEpochInTx, supersedeBillingReconcileEpochInTx } from "./reconcileEpoch";
+import { acceptBillingReconcileEpochInTx, clearBillingReconcileEpochInTx, issueBillingReconcileEpochInTx, supersedeBillingReconcileEpochInTx } from "./reconcileEpoch";
+import { clearRevenueCatSupporterRefundsInTx, readRevenueCatSupporterRefundsInTx, rememberRevenueCatSupporterRefundInTx } from "./revenueCatSupporterRefunds";
 import { providerPlanProjectionSelect, readProviderPlanCandidatesInTx, readTeamGraceInTx, rememberTeamGraceInTx, writeProviderPlanCandidatesInTx,
     type QueueProviderFacts, type QueueProviderHealth } from "./providerPlanCandidates";
 
@@ -59,7 +60,10 @@ const PAID_ORDER_STATUSES = new Set(["paid", "partially_refunded"]);
 const SUPPORTER_PRODUCT_KIND = "supporter";
 const pendingByRef = new Map<string, Promise<Readonly<{ changed: boolean }>>>();
 
-export { clearBillingReconcileEpochInTx } from "./reconcileEpoch";
+export async function clearAccountBillingReconciliationInTx(tx: Tx, accountId: string): Promise<void> {
+    await clearBillingReconcileEpochInTx(tx, accountId);
+    await clearRevenueCatSupporterRefundsInTx(tx, accountId);
+}
 
 /** Apply a provider-confirmed resize and supersede any older provider snapshot. */
 export async function applyConfirmedPolarAddOnResizeInTx(tx: Tx, input: Readonly<{
@@ -402,6 +406,8 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
     const knownPackOrders = deps.polar
         ? await readKnownVoicePackOrderIdsByAccount(refs.filter(isAccountIdForStorageKey))
         : new Map<string, readonly string[]>();
+    const sandboxSupporterRefs = readSandboxSupporterRefs(deps.env);
+    const plans = table.config?.plans ?? [];
     const read = async (id: string) => {
         const addOnConfig = isAccountIdForStorageKey(id) ? table.config?.alwaysOn : undefined;
         const [polarRead, storeRead] = await Promise.all([
@@ -414,12 +420,6 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         ]);
         const { subscriptions = [], orders = [] } = polarRead ?? {};
         const subscriber = storeRead?.subscriber ?? null;
-        const plans = table.config?.plans ?? [];
-        const polar = deriveBillingFacts({ subscriptions, orders, plans });
-        const revenueCat = deriveRevenueCatFacts(subscriber, plans, now, {
-            sandboxEarnsSupporter: readSandboxSupporterRefs(deps.env).has(id),
-            supporterRefund: id === refs[0] ? deps.supporterRefund : undefined,
-        });
         const paidCheckout = deps.paidCheckout && id === refs[0] ? deps.paidCheckout : null;
         const checkoutOrder = paidCheckout ? findAccountPolarCheckoutOrder(paidCheckout, id, orders) : undefined;
         const knownOrderIds = knownPackOrders.get(id) ?? [];
@@ -432,24 +432,22 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         } : null;
         const backupVault = isAccountIdForStorageKey(id) && backupVaultConfig && deps.polar
             ? readPolarBackupVaultSubscription(subscriptions, backupVaultConfig) : undefined;
-        const providerPlans = [...polar.planCandidates, ...revenueCat.planCandidates];
         const queue = deriveQueueProviderFacts({ subscriptions, subscriber, plans, now,
             polarVerifiedAt: polarRead?.verifiedAt ?? null, revenueCatVerifiedAt: storeRead?.verifiedAt ?? null });
-        const subscriberFacts = {
-            terms: [...polar.subscriberTerms, ...revenueCat.subscriberTerms],
-            paid: pickPaidSubscription([polar.paid, revenueCat.paid], table.planOrder),
-            now,
-        };
-        return { id, revenueCat, polarSupporter: polar.supporter, subscriberFacts, facts: combineBillingFacts([polar, revenueCat], table.planOrder), providerPlans, queue,
+        return { id, polar: deriveBillingFacts({ subscriptions, orders, plans }), queue,
             addOns, backupVault, voicePackOrders, orders, subscriptions, subscriber, checkoutOrder, customer };
     };
     const [first, ...rest] = refs;
+    const notice = deps.supporterRefund;
     const capacityOwners = table.config?.alwaysOn && deps.polar ? refs.filter(isAccountIdForStorageKey) : [];
     // Allocate a DB-monotonic integer epoch per ref BEFORE calling Polar (immune to same-ms reads & replica clock skew).
     const { issuedEpochByRef, observedChanges } = await inTx(async (tx) => {
         const epochs = new Map<string, number>();
         for (const id of [...refs].sort()) {
             epochs.set(id, await issueBillingReconcileEpochInTx(tx, id));
+        }
+        if (notice && (!notice.sandbox || sandboxSupporterRefs.has(first))) {
+            await rememberRevenueCatSupporterRefundInTx(tx, first, notice);
         }
         const observedChanges = new Map<string, string[]>();
         if (capacityOwners.length > 0) {
@@ -466,7 +464,26 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         return { issuedEpochByRef: epochs, observedChanges };
     }, { isolationLevel: "Serializable" });
     // Never call Polar while holding the Always-On capacity DB lock.
-    const [destination, ...sources] = await Promise.all([read(first), ...rest.map(read)] as const);
+    const snapshots = await Promise.all([read(first), ...rest.map(read)]);
+    const derive = async (tx: Tx, snapshot: Awaited<ReturnType<typeof read>>) => {
+        const { id, polar, subscriber } = snapshot;
+        const supporterProduct = subscriber?.entitlements.supporter?.product_identifier;
+        const supporterRefunds = (id === first && notice) || (supporterProduct && subscriber?.non_subscriptions[supporterProduct]?.length)
+            ? await readRevenueCatSupporterRefundsInTx(tx, id) : undefined;
+        const revenueCat = deriveRevenueCatFacts(subscriber, plans, now, {
+            sandboxEarnsSupporter: sandboxSupporterRefs.has(id),
+            supporterRefunds,
+        });
+        return { ...snapshot, revenueCat, polarSupporter: polar.supporter,
+            subscriberFacts: {
+                terms: [...polar.subscriberTerms, ...revenueCat.subscriberTerms],
+                paid: pickPaidSubscription([polar.paid, revenueCat.paid], table.planOrder),
+                now,
+            },
+            facts: combineBillingFacts([polar, revenueCat], table.planOrder),
+            providerPlans: [...polar.planCandidates, ...revenueCat.planCandidates],
+        };
+    };
 
     const apply = async () => {
         const lapsedAddOnChanges: ObservedAlwaysOnAddOnChanges[] = [];
@@ -479,27 +496,24 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             await lockAlwaysOnCapacityInTx(tx, capacityOwners);
             // Cross-replica freshness guard BEFORE any mutation (including Supporter transfer):
             // reject any provider snapshot whose DB-allocated epoch is <= the already-applied epoch.
-            const entries = [destination, ...sources];
-            const freshEntries: typeof entries = [];
-            const freshIds = new Set<string>();
-            for (const entry of entries) {
-                const epoch = issuedEpochByRef.get(entry.id) ?? 0;
-                if (!await acceptBillingReconcileEpochInTx(tx, entry.id, epoch)) continue;
-                freshEntries.push(entry);
-                freshIds.add(entry.id);
+            const freshEntries: Awaited<ReturnType<typeof derive>>[] = [];
+            for (const snapshot of snapshots) {
+                const epoch = issuedEpochByRef.get(snapshot.id) ?? 0;
+                if (!await acceptBillingReconcileEpochInTx(tx, snapshot.id, epoch)) continue;
+                freshEntries.push(await derive(tx, snapshot));
             }
             const recovery: ObservedAlwaysOnAddOnChanges[] = [];
             if (freshEntries.length === 0) return { changed: false, recovery };
 
             let movedFrom: string | null = null;
             let periodTransfer: { from: string; at: Date } | null = null;
-            if (freshIds.has(destination.id) && sources.length > 0) {
+            const [destination, ...verifiedSources] = freshEntries;
+            if (destination?.id === first && verifiedSources.length > 0) {
                 const { revenueCat, subscriberFacts } = destination;
                 const current = subscriberFacts.paid.plan;
                 const [refunded, otherRefund] = revenueCat.refundedPaidPlans;
                 const purchase = current ? revenueCat.paid.plans.find(plan => plan === current)
                     : otherRefund ? undefined : refunded;
-                const verifiedSources = sources.filter(source => freshIds.has(source.id));
                 const [priorPayer, otherPriorPayer] = verifiedSources.filter(source => isAccountIdForStorageKey(source.id));
                 const from = priorPayer && !otherPriorPayer && purchase
                     && !priorPayer.revenueCat.paid.plans.some(plan => plan.planId === purchase.planId) ? priorPayer.id : null;
@@ -546,13 +560,13 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                 });
                 changed ||= supporter.changed;
                 if (!account) continue;
-                if (deps.onVerifiedYearlyRenewalReadback && account.id === destination.id) verifiedPolarSubscriptions = subscriptions;
+                if (deps.onVerifiedYearlyRenewalReadback && account.id === first) verifiedPolarSubscriptions = subscriptions;
                 if (account.planSource === "team" && account.plan && account.planEndsAt) {
                     await rememberTeamGraceInTx(tx, account.id, { planId: account.plan, endsAt: account.planEndsAt,
                         voiceBillingBlocked: false });
                 }
                 const paid = subscriberFacts.paid;
-                const transferred = id === destination.id && periodTransfer && paid.plan
+                const transferred = id === first && periodTransfer && paid.plan
                     ? { ...paid, plan: { ...paid.plan, startedAt: periodTransfer.at, firstStartedAt: periodTransfer.at } }
                     : periodTransfer && id === periodTransfer.from && !paid.plan ? { ...paid, endedAt: periodTransfer.at } : paid;
                 const subscriptionsChanged = await writeProviderPlanCandidatesInTx(tx, account.id, providerPlans, true, queue,
@@ -599,7 +613,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     hasUnresolvedStoreRenewal(account, providerPlans, now));
                 const clearRing = (supporter.revokedNow || id === movedFrom)
                     && await shouldClearSupporterRingAfterGrantLossInTx(tx, account.id);
-                const ringHint = (supporter.changed && id === destination.id) || id === movedFrom
+                const ringHint = (supporter.changed && id === first) || id === movedFrom
                     ? { supporterRing: true as const } : undefined;
                 const plan = await writeAccountPlanStateInTx(tx, account.id, {
                     ...planColumns, ...(clearRing ? { supporterRing: false } : {}),
@@ -632,7 +646,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     await finishAddOnChangesSeenInBillingSnapshotInTx(tx, snapshot);
                     if (keepsAlwaysOnPlan && deps.recoverAlwaysOnAddOns) recovery.push(snapshot);
                 }
-                if (!plan.changed && (subscriptionsChanged || voicePacksChanged || addOnsChanged || backupVaultChanged || supporter.changed || (movedFrom !== null && (id === movedFrom || id === destination.id)))) {
+                if (!plan.changed && (subscriptionsChanged || voicePacksChanged || addOnsChanged || backupVaultChanged || supporter.changed || (movedFrom !== null && (id === movedFrom || id === first)))) {
                     await markAccountChangedForPlanInTx(tx, account.id, ringHint);
                 }
                 changed ||= plan.changed || subscriptionsChanged || addOnsChanged || backupVaultChanged || voicePacksChanged;
@@ -642,7 +656,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         const polar = deps.polar;
         const config = table.config;
         if (polar && config && result.verifiedPolarSubscriptions?.length) {
-            await deps.onVerifiedYearlyRenewalReadback?.(destination.id, result.verifiedPolarSubscriptions, config);
+            await deps.onVerifiedYearlyRenewalReadback?.(first, result.verifiedPolarSubscriptions, config);
         }
         await removeRevokedPolarReferralCredits(polar, revokedReferralOrderIds);
         if (config && polar) await schedulePolarReferralCreditsForRenewal(polar, config, referralCreditReferrers, deps.env);

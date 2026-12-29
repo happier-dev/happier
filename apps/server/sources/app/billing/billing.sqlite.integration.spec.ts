@@ -2771,12 +2771,21 @@ describe("RevenueCat billing on SQLite", () => {
             await webhook(refund);
             expect(await record()).toEqual(settled);
             if (!keep) {
+                if (readback === "still listed") {
+                    const reads = subscriberReads;
+                    await webhook({ ...notice, id: randomUUID(), type: "PRODUCT_CHANGE" });
+                    await webhook({ ...notice, id: randomUUID(), type: "NON_RENEWING_PURCHASE" });
+                    expect(subscriberReads - reads).toBe(2);
+                    expect(await record()).toEqual(settled);
+                }
                 snapshot = subscriber([]);
                 await webhook({ ...notice, type: "PRODUCT_CHANGE" });
                 expect(await record()).toEqual(settled);
                 if (store === "APP_STORE") {
                     snapshot = subscriber([first]);
-                    await webhook({ ...notice, id: randomUUID(), type: "REFUND_REVERSED" });
+                    await webhook({ ...notice, id: randomUUID(), type: "REFUND_REVERSED", event_timestamp_ms: notice.event_timestamp_ms + 1 });
+                    expect(await record()).toEqual({ number, revokedAt: null });
+                    await webhook(refund);
                     expect(await record()).toEqual({ number, revokedAt: null });
                 }
             }

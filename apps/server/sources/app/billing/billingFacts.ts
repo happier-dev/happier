@@ -165,7 +165,7 @@ function findRevenueCatSupporterRefundPurchase(
  */
 export function deriveRevenueCatFacts(
     subscriber: RevenueCatSubscriber | null, plans: readonly BillingPlan[], now: Date,
-    options: Readonly<{ sandboxEarnsSupporter?: boolean; supporterRefund?: RevenueCatSupporterRefund }> = {},
+    options: Readonly<{ sandboxEarnsSupporter?: boolean; supporterRefunds?: readonly RevenueCatSupporterRefund[] }> = {},
 ): DerivedBillingFacts & {
     planCandidates: readonly DerivedPlanFacts[]; subscriberTerms: readonly SubscriberTerm[];
     paid: DerivedPaidPlans; refundedPaidPlans: readonly PaidPlan[];
@@ -179,11 +179,14 @@ export function deriveRevenueCatFacts(
     const paidPlans: PaidPlan[] = [];
     const refundedPaidPlans: PaidPlan[] = [];
     const paidEnds: (Date | null)[] = [];
-    const notice = options.supporterRefund;
-    const refund = notice && (sandboxEarns || !notice.sandbox) && !subscriber?.subscriptions[notice.productId] ? notice : undefined;
+    const refunds = options.supporterRefunds?.filter(notice => !notice.reversed
+        && (sandboxEarns || !notice.sandbox) && !subscriber?.subscriptions[notice.productId]) ?? [];
     const entitlements = Object.entries(subscriber?.entitlements ?? {});
-    if (refund && subscriber?.entitlements.supporter?.product_identifier !== refund.productId) {
-        entitlements.push(["supporter", { product_identifier: refund.productId }]);
+    const refundProducts = new Set(refunds.map(refund => refund.productId));
+    for (const productId of refundProducts) {
+        if (subscriber?.entitlements.supporter?.product_identifier !== productId) {
+            entitlements.push(["supporter", { product_identifier: productId }]);
+        }
     }
     for (const [kind, entitlement] of entitlements) {
         const plan = plans.find(({ id }) => id === kind);
@@ -192,10 +195,10 @@ export function deriveRevenueCatFacts(
         // The native standalone Supporter offer is a one-time purchase.
         if (plan && (!subscription || !isMonthlyRevenueCatPlanProduct(plan, subscription.store, entitlement.product_identifier))) continue;
         const qualifies = qualifiesForSupporterPack(kind, planOrder);
-        const supporterRefund = kind === "supporter" && refund?.productId === entitlement.product_identifier ? refund : undefined;
+        const supporterRefunds = kind === "supporter" ? refunds.filter(refund => refund.productId === entitlement.product_identifier) : [];
         const listedPurchases = kind === "supporter" ? subscriber?.non_subscriptions[entitlement.product_identifier] ?? [] : [];
-        const refundedIndex = supporterRefund ? findRevenueCatSupporterRefundPurchase(listedPurchases, supporterRefund) : -1;
-        const purchases = listedPurchases.filter((item, index) => index !== refundedIndex && (sandboxEarns || !item.is_sandbox));
+        const refundedIndexes = new Set(supporterRefunds.map(refund => findRevenueCatSupporterRefundPurchase(listedPurchases, refund)));
+        const purchases = listedPurchases.filter((item, index) => !refundedIndexes.has(index) && (sandboxEarns || !item.is_sandbox));
         const expiry = subscription?.expires_date ? new Date(subscription.expires_date) : null;
         const grace = subscription?.grace_period_expires_date ? new Date(subscription.grace_period_expires_date) : null;
         const sandbox = subscription?.is_sandbox === true;
@@ -233,8 +236,8 @@ export function deriveRevenueCatFacts(
             plan: live ? candidate : null,
             supporter: {
                 earned: Boolean(productionSubscription && !productionSubscription.refunded_at) || purchases.some((item) => !item.refunded_at),
-                revoked: snapshotRevoked || Boolean(supporterRefund),
-                ...(supporterRefund && !snapshotRevoked ? { revokesExistingOnly: true as const } : {}),
+                revoked: snapshotRevoked || supporterRefunds.length > 0,
+                ...(supporterRefunds.length > 0 && !snapshotRevoked ? { revokesExistingOnly: true as const } : {}),
                 recurringActive: live && productionSubscription !== null,
                 kind: plan ? "plan" : "supporter_once",
                 firstPurchaseAt: dates.length ? new Date(Math.min(...dates)) : null,

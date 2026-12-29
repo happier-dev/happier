@@ -101,6 +101,8 @@ export type RevenueCatSupporterRefund = Readonly<{
     store: string;
     sandbox: boolean;
     purchasedAtMs: number | undefined;
+    eventAt: number | undefined;
+    reversed: boolean;
 }>;
 
 export function isRevenueCatRefund(event: RevenueCatWebhookEvent): boolean {
@@ -108,7 +110,8 @@ export function isRevenueCatRefund(event: RevenueCatWebhookEvent): boolean {
 }
 
 export function readRevenueCatSupporterRefund(event: RevenueCatWebhookEvent): RevenueCatSupporterRefund | undefined {
-    if (!isRevenueCatRefund(event) || event.expiration_at_ms !== null || !event.entitlement_ids?.includes("supporter")
+    const reversed = event.type === "REFUND_REVERSED";
+    if ((!reversed && !isRevenueCatRefund(event)) || event.expiration_at_ms !== null || !event.entitlement_ids?.includes("supporter")
         || !event.product_id || !event.transaction_id || !event.store
         || (event.environment !== "PRODUCTION" && event.environment !== "SANDBOX")) return undefined;
     return {
@@ -117,6 +120,8 @@ export function readRevenueCatSupporterRefund(event: RevenueCatWebhookEvent): Re
         store: event.store.toLowerCase(),
         sandbox: event.environment === "SANDBOX",
         purchasedAtMs: event.purchased_at_ms,
+        eventAt: event.event_timestamp_ms,
+        reversed,
     };
 }
 
