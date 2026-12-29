@@ -1785,11 +1785,12 @@ describe("Automation Event admission", () => {
         await db.automationTrigger.update({ where: { id: TRIGGER_ID }, data: {
             definitionEnvelope: triggerDefinitionEnvelope({ subject: selectedSubject }),
         } });
-        const spoofed = await admitAutomationEventV1({ accountId: ACCOUNT_ID, caller,
-            input: { ...input(), payload: { action: "closed" },
-                subjectContexts: [{ role: "operand", subject: selectedSubject }] },
-            hostEvidence: await plainHostEvidence() });
-        expect(spoofed.results).toMatchObject([{ kind: "skipped", reason: "filtered" }]);
+        const spoofed = { ...input(), payload: { action: "closed" },
+            subjectContexts: [{ role: "operand" as const, subject: selectedSubject }] };
+        const admitSpoofed = async () => admitAutomationEventV1({ accountId: ACCOUNT_ID, caller,
+            input: spoofed, hostEvidence: await plainHostEvidence() });
+        await expect(admitSpoofed()).resolves.toMatchObject({ results: [{ kind: "skipped", reason: "filtered" }] });
+        await expect(admitSpoofed()).resolves.toMatchObject({ results: [{ kind: "observed", checkpointSafe: true }] });
         expect(await db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).toBe(0);
         await expect(listAutomationTriggerDispositionsInSnapshot(db, { accountId: ACCOUNT_ID, triggerId: TRIGGER_ID }))
             .resolves.toEqual([expect.objectContaining({ disposition: "no_matching_event" })]);
@@ -3661,6 +3662,13 @@ describe("Automation Event admission", () => {
         })).resolves.toEqual({
             results: [{ kind: "skipped", reason: "filtered", checkpointSafe: true }],
         });
+        const { seq } = await db.account.findUniqueOrThrow({ where: { id: ACCOUNT_ID }, select: { seq: true } });
+        await expect(admitAutomationEventV1({
+            accountId: ACCOUNT_ID, caller, input: skippedInput,
+            hostEvidence: { ...skippedHostEvidence, accountCurrentness: { ...e2ee.accountCurrentness, version: seq } },
+        })).resolves.toEqual({ results: [{ kind: "observed", checkpointSafe: true }] });
+        const history = await listAutomationTriggerDispositionsInSnapshot(db, { accountId: ACCOUNT_ID, triggerId: TRIGGER_ID });
+        expect(history.filter(entry => entry.disposition === "filter_rejected")).toHaveLength(1);
         expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(2);
         const changedRecipe = encryptedStrictEventDefinitionRecipe({
             snapshot: e2ee.snapshot,
@@ -5308,9 +5316,10 @@ describe("Automation Event admission", () => {
     });
 
     it.each([
-        { scenario: "after an admitted and a filtered real poll", retryRefused: false, observedCount: 2, skippedCount: 1 },
-        { scenario: "after a real refusal and admitted replay", retryRefused: true, observedCount: 1, skippedCount: 0 },
-    ])("reads MCP source counts $scenario, preserving them on an empty poll", async ({ retryRefused, observedCount, skippedCount }) => {
+        { scenario: "after an admitted and a filtered real poll", retryRefused: false, repeatedFilter: false, observedCount: 2, admittedCount: 1, skippedCount: 1 },
+        { scenario: "after a real refusal and admitted replay", retryRefused: true, repeatedFilter: false, observedCount: 1, admittedCount: 1, skippedCount: 0 },
+        { scenario: "after a filtered delivery is repeated by the MCP server", retryRefused: false, repeatedFilter: true, observedCount: 2, admittedCount: 0, skippedCount: 1 },
+    ])("reads MCP source counts $scenario, preserving them on an empty poll", async ({ retryRefused, repeatedFilter, observedCount, admittedCount, skippedCount }) => {
         const [mcp, { assembleAutomationRuntime }, installation, { default: axios }, { Client }, { Server }, { InMemoryTransport }] = await Promise.all([
             import("../../../../cli/scripts/testkit/sep3415Events"),
             import("../../../../cli/src/plugins/runtime/composition/automationAssembly"),
@@ -5350,7 +5359,8 @@ describe("Automation Event admission", () => {
         } });
         if (retryRefused) await db.automationAssignment.updateMany({ where: { automationId: AUTOMATION_ID }, data: { enabled: false } });
         const admissionKinds: string[] = [];
-        const settledCursor = retryRefused ? "counter-1" : "counter-2";
+        let replayAfterRestart = false;
+        const settledCursor = repeatedFilter ? "counter-replay" : retryRefused ? "counter-1" : "counter-2";
         const app = createAuthenticatedTestApp();
         const [{ registerAccountProfileRoute }, { registerAccountEncryptionRoutes }, { featuresRoutes }] = await Promise.all([
             import("@/app/api/routes/account/registerAccountProfileRoute"),
@@ -5361,10 +5371,8 @@ describe("Automation Event admission", () => {
         registerAccountProfileRoute(app as never);
         registerAccountEncryptionRoutes(app as never);
         featuresRoutes(app as never);
-        const remote = new Server({ name: "Counter MCP", version: "1" },
-            { capabilities: { experimental: { [MCP_EVENTS_EXTENSION_ID]: {} } } });
-        const client = new Client({ name: "Counter observer", version: "1" });
-        const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+        let client: InstanceType<typeof Client>;
+        let remote: InstanceType<typeof Server>;
         let polls = 0;
         let releaseEmptyPoll!: () => void;
         const emptyPollReleased = new Promise<void>(resolve => { releaseEmptyPoll = resolve; });
@@ -5373,18 +5381,32 @@ describe("Automation Event admission", () => {
         const firstHealthReportCompleted = new Promise<void>(resolve => { completeFirstHealthReport = resolve; });
         let completeEmptyHealthReport!: () => void;
         const emptyHealthReportCompleted = new Promise<void>(resolve => { completeEmptyHealthReport = resolve; });
-        remote.setRequestHandler('events/list', { params: McpEventsListRequestSchema.shape.params }, async () => ({ events: [descriptor] }));
         const eventTimestamp = new Date().toISOString();
-        remote.setRequestHandler('events/poll', { params: McpEventsPollRequestSchema.shape.params }, async () => {
-            const first = ++polls === 1 || (retryRefused && admissionKinds.length < 2);
-            if (!first) {
-                await emptyPollReleased;
-                emptyPollReturned = true;
-            }
-            return { events: first ? (retryRefused ? [1] : [1, 2]).map(id => ({ eventId: `counter-${id}`, name: source.eventName,
-                timestamp: eventTimestamp, data: { id }, cursor: `counter-${id}` })) : [],
-                cursor: first ? settledCursor : "counter-empty", hasMore: false, nextPollMs: first ? 1 : 60_000 };
-        });
+        const connectCounter = async () => {
+            remote = new Server({ name: "Counter MCP", version: "1" },
+                { capabilities: { experimental: { [MCP_EVENTS_EXTENSION_ID]: {} } } });
+            client = new Client({ name: "Counter observer", version: "1" });
+            const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+            remote.setRequestHandler('events/list', { params: McpEventsListRequestSchema.shape.params }, async () => ({ events: [descriptor] }));
+            remote.setRequestHandler('events/poll', { params: McpEventsPollRequestSchema.shape.params }, async () => {
+                ++polls;
+                if (repeatedFilter && (polls === 1 || replayAfterRestart)) {
+                    const cursor = replayAfterRestart ? settledCursor : "counter-2";
+                    if (replayAfterRestart) replayAfterRestart = false;
+                    return { events: [{ eventId: "counter-2", name: source.eventName, timestamp: eventTimestamp,
+                        data: { id: 2 }, cursor }], cursor, hasMore: false, nextPollMs: cursor === settledCursor ? 1 : 60_000 };
+                }
+                const first = polls === 1 || (retryRefused && admissionKinds.length < 2);
+                if (!first) {
+                    await emptyPollReleased;
+                    emptyPollReturned = true;
+                }
+                return { events: first ? (retryRefused ? [1] : [1, 2]).map(id => ({ eventId: `counter-${id}`, name: source.eventName,
+                    timestamp: eventTimestamp, data: { id }, cursor: `counter-${id}` })) : [],
+                    cursor: first ? settledCursor : "counter-empty", hasMore: false, nextPollMs: first ? 1 : 60_000 };
+            });
+            await Promise.all([remote.connect(serverTransport), client.connect(clientTransport)]);
+        };
         // Only OS identity and HTTP transport are substituted; both source and Home owners stay real.
         vi.spyOn(installation, "readCurrentMachineInstallation").mockResolvedValue({ machineId: MACHINE_ID,
             identity: { version: 1, installationId: MACHINE_INSTALLATION_ID, createdAt: 1,
@@ -5427,7 +5449,7 @@ describe("Automation Event admission", () => {
         const transports = new Map<string, ReturnType<typeof mcp.createMcpClientSep3415Transport>>();
         const checkpointStore = { async loadCursor(id: string) { return cursors.get(id) ?? null; },
             async saveCursor(id: string, cursor: string | null) { cursors.set(id, cursor); } };
-        const assembly = assembleAutomationRuntime({ credentials: { token: "fixture", encryption: null },
+        const createAssembly = () => assembleAutomationRuntime({ credentials: { token: "fixture", encryption: null },
             activationTargets: [{ provenance: "first_party", source: { kind: "bundled" }, pluginId: manifest.id,
                 manifestPath: "/virtual/mcp/plugin.json", daemonEntryPath: "/virtual/mcp/daemon.js",
                 sourceSpec: { kind: "package", locator: manifest.id, trustPolicy: "local_trusted", installPolicy: "copy" },
@@ -5441,10 +5463,11 @@ describe("Automation Event admission", () => {
                 registerTransport(serverId, transport) { transports.set(serverId, transport);
                     return () => { transports.delete(serverId); }; } },
         });
+        let assembly = createAssembly();
         const { runWithServerHttpBaseUrl } = await import("../../../../cli/src/api/client/serverHttpBaseUrl");
         await runWithServerHttpBaseUrl("http://fixture.invalid", async () => { try {
             await app.ready();
-            await Promise.all([remote.connect(serverTransport), client.connect(clientTransport)]);
+            await connectCounter();
             await assembly.refreshActivatedPlugin();
             expect(routeErrors).toEqual([]);
             const owner = assembly.resolveAdoptedDefinitionSet(caller, "counter-occurrence", { kind: "checkpointedPull" });
@@ -5452,6 +5475,15 @@ describe("Automation Event admission", () => {
                 kind: "available", definitions: [expect.objectContaining({ triggerId: TRIGGER_ID })],
             });
             await vi.waitFor(() => expect(polls).toBeGreaterThan(0));
+            if (repeatedFilter) {
+                await vi.waitFor(() => expect([...cursors.values()]).toContain("counter-2"));
+                await assembly.disposeMcpEventObserver();
+                await Promise.all([client.close(), remote.close()]);
+                replayAfterRestart = true;
+                await connectCounter();
+                assembly = createAssembly();
+                await assembly.refreshActivatedPlugin();
+            }
             await vi.waitFor(() => { expect(routeErrors).toEqual([]); expect([...cursors.values()]).toContain(settledCursor); });
             const { getAutomation } = await import("./automationCrudService");
             const { loadAutomationEventStatusProjections } = await import("./automationEventStatusProjection");
@@ -5462,16 +5494,22 @@ describe("Automation Event admission", () => {
             };
             await firstHealthReportCompleted;
             const observed = await readStatus();
-            expect(admissionKinds).toEqual(retryRefused ? ["blocked", "admitted"] : ["admitted", "skipped"]);
-            expect(observed).toMatchObject({ observedCount, admittedCount: 1, skippedCount,
+            expect(observed).toMatchObject({ observedCount, admittedCount, skippedCount,
                 lastObservedAt: expect.any(Number), lastDispositionAt: expect.any(Number) });
+            if (repeatedFilter) {
+                expect(admissionKinds).toEqual(["skipped", "observed"]);
+                await expect(listAutomationTriggerDispositionsInSnapshot(db, { accountId: ACCOUNT_ID, triggerId: TRIGGER_ID }))
+                    .resolves.toEqual([expect.objectContaining({ disposition: "filter_rejected", reasonCode: "filtered" })]);
+            } else {
+                expect(admissionKinds).toEqual(retryRefused ? ["blocked", "admitted"] : ["admitted", "skipped"]);
+            }
             releaseEmptyPoll();
             await vi.waitFor(() => expect([...cursors.values()]).toContain("counter-empty"));
             await emptyHealthReportCompleted;
             expect(await readStatus()).toMatchObject({ observedCount: observed?.observedCount,
                 admittedCount: observed?.admittedCount, skippedCount: observed?.skippedCount,
                 lastObservedAt: observed?.lastObservedAt, lastDispositionAt: observed?.lastDispositionAt });
-            expect(await db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).toBe(1);
+            expect(await db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).toBe(admittedCount);
         } finally {
             releaseEmptyPoll();
             await assembly.disposeMcpEventObserver();

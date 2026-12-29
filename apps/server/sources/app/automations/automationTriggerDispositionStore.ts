@@ -56,15 +56,19 @@ export async function appendAutomationTriggerDispositionsInTx(tx: Tx, params: Re
     observedAt: Date;
     sourceMachineId?: string;
     entries: readonly AutomationTriggerDispositionWrite[];
-}>): Promise<void> {
+}>): Promise<ReadonlySet<string>> {
     const recorded = await readRecordedDispositionsTx(tx, params.entries.flatMap(entry => 'id' in entry && entry.id ? [entry.id] : []));
+    const replayed = new Set<string>();
     const newEntries = params.entries.filter(entry => {
         if (!('id' in entry) || !entry.id) return true;
-        if (recorded.has(entry.id)) return false;
+        if (recorded.has(entry.id)) {
+            replayed.add(entry.id);
+            return false;
+        }
         recorded.set(entry.id, entry.reasonCode ?? null);
         return true;
     });
-    if (newEntries.length === 0) return;
+    if (newEntries.length === 0) return replayed;
     // A linked evaluation uses its Run's audience. A bodyless one freezes
     // the same selected Team used for its existing invalidation.
     const nonRunEntries = newEntries.filter(entry => 'disposition' in entry);
@@ -106,6 +110,7 @@ export async function appendAutomationTriggerDispositionsInTx(tx: Tx, params: Re
     const changes = new Map(nonRunEntries.map(entry => [buildAutomationTriggerDispositionChangeEntityIdV1(entry.triggerId),
         audienceByAutomation.get(entry.automationId)?.recipients ?? [params.accountId]]));
     await markAccountProjectionChanges(tx, 'automation', changes);
+    return replayed;
 }
 
 /**

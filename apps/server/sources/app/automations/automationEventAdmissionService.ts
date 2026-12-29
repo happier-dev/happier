@@ -507,6 +507,28 @@ function assignGroupResult(
 }
 
 type EvaluatedTrigger = Readonly<{ id: string; automationId: string }>;
+type FilteredEventGroups = Map<string, Readonly<{ indexes: readonly number[] }>>;
+
+function collectFilteredEventDisposition(params: Readonly<{
+    trigger: EvaluatedTrigger;
+    occurrenceKey: AutomationOccurrenceKeyV1;
+    group: Readonly<{ indexes: readonly number[] }>;
+    evaluated: Map<number, EvaluatedTrigger>;
+    filteredGroups: FilteredEventGroups;
+    entries: AutomationTriggerDispositionWrite[];
+    subjectMismatch?: boolean;
+    filterRuleIndex?: number;
+}>): void {
+    const { trigger, group } = params;
+    const id = filteredEventOccurrenceId({ triggerId: trigger.id, occurrenceKey: params.occurrenceKey });
+    params.evaluated.delete(group.indexes[0]!);
+    params.filteredGroups.set(id, group);
+    params.entries.push({
+        id, triggerId: trigger.id, automationId: trigger.automationId,
+        disposition: params.subjectMismatch ? "no_matching_event" : "filter_rejected",
+        reasonCode: "filtered", filterRuleIndex: params.filterRuleIndex,
+    });
+}
 
 function collectTriggerDisposition(
     entries: AutomationTriggerDispositionWrite[],
@@ -570,17 +592,23 @@ async function appendEvaluatedGroupDispositionsInTx(params: {
     accountId: string;
     observedAt: Date;
     evaluated: ReadonlyMap<number, EvaluatedTrigger>;
-    results: readonly AutomationEventAdmitItemResultV1[];
+    results: Array<AutomationEventAdmitItemResultV1 | undefined>;
+    filteredGroups: FilteredEventGroups;
     sourceMachineId: string;
-    entries?: AutomationTriggerDispositionWrite[];
+    entries: AutomationTriggerDispositionWrite[];
 }): Promise<void> {
-    const entries = params.entries ?? [];
+    const { entries } = params;
     for (const [index, trigger] of params.evaluated) {
         collectTriggerDisposition(entries, trigger, params.results[index]!);
     }
-    await appendAutomationTriggerDispositionsInTx(params.tx, {
+    const replayed = await appendAutomationTriggerDispositionsInTx(params.tx, {
         accountId: params.accountId, observedAt: params.observedAt, sourceMachineId: params.sourceMachineId, entries,
     });
+    for (const id of replayed) {
+        const group = params.filteredGroups.get(id);
+        // The first rejection owns the skipped count as well as the History row.
+        if (group) assignGroupResult(params.results, group, { kind: "observed", checkpointSafe: true });
+    }
 }
 
 function assertAllResults(
@@ -895,7 +923,9 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
             })
             : null;
         const candidates: EncryptedCandidate[] = [];
+        const entries: AutomationTriggerDispositionWrite[] = [];
         const evaluated = new Map<number, EvaluatedTrigger>();
+        const filteredGroups: FilteredEventGroups = new Map();
         for (const group of missing) {
             const definition = group.definition;
             const trigger = currentTriggers.get(definition.triggerId);
@@ -989,6 +1019,9 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
             }
             if (definition.outcome.kind === "skipped") {
                 assignGroupResult(results, group, skipped(definition.outcome.reason));
+                if (definition.outcome.reason === "filtered") {
+                    collectFilteredEventDisposition({ trigger, group, occurrenceKey: definition.occurrenceKey, evaluated, filteredGroups, entries });
+                }
                 continue;
             }
 
@@ -1044,7 +1077,6 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
         const activeRunsByTriggerId = await readActiveAutomationRunsByTriggerId(tx, overlapTriggerIds);
         const distinctOccurrence = isIssueTransitionEvent(event);
         const missedOccurrences = await readMissedBatchOccurrenceIdsTx(tx, candidates, currentTriggers);
-        const entries: AutomationTriggerDispositionWrite[] = [];
         const settledCandidates = candidates.filter((candidate) => {
             if (!missedOccurrences.has(webhookOccurrenceDispositionId(candidate))) return true;
             evaluated.delete(candidate.group.indexes[0]!);
@@ -1119,14 +1151,13 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
             assignGroupResult(results, candidate.group, occurrenceResult(admitted.kind, admitted.run));
         }
 
-        const response = assertAllResultsWithReadyContinuation({
+        await appendEvaluatedGroupDispositionsInTx({
+            tx, accountId: params.accountId, observedAt: now, evaluated, results, filteredGroups, sourceMachineId: params.caller.machineId, entries,
+        });
+        return assertAllResultsWithReadyContinuation({
             accountCurrentness: params.hostEvidence.accountCurrentness,
             results,
         });
-        await appendEvaluatedGroupDispositionsInTx({
-            tx, accountId: params.accountId, observedAt: now, evaluated, results: response.results, sourceMachineId: params.caller.machineId, entries,
-        });
-        return response;
     }, { transactionClass: "automation-event-admit-encrypted" }));
 }
 
@@ -1613,6 +1644,7 @@ export async function admitAutomationEventV1(
         ).fill(undefined);
         const candidates: Candidate[] = [];
         const evaluated = new Map<number, EvaluatedTrigger>();
+        const filteredGroups: FilteredEventGroups = new Map();
         const entries: AutomationTriggerDispositionWrite[] = [];
         const missingGroups: DefinitionGroup[] = [];
         const existingOccurrences = await findAutomationOccurrencesTx({
@@ -1929,25 +1961,13 @@ export async function admitAutomationEventV1(
                 assignGroupResult(results, group, skipped("outsideFreshness"));
                 continue;
             }
-            if (!automationSubjectMatchesV1(triggerDefinition.data.subject, subjectContexts)) {
-                evaluated.delete(group.indexes[0]!);
-                entries.push({
-                    triggerId: trigger.id,
-                    automationId: trigger.automationId,
-                    disposition: "no_matching_event",
-                    reasonCode: "filtered",
-                });
+            const subjectMatches = automationSubjectMatchesV1(triggerDefinition.data.subject, subjectContexts);
+            const filterResult = subjectMatches ? evaluateAutomationEventFilterResultV1(triggerDefinition.data.filter, input.payload) : null;
+            if (!filterResult?.matched) {
                 assignGroupResult(results, group, skipped("filtered"));
-                continue;
-            }
-            const filterResult = evaluateAutomationEventFilterResultV1(triggerDefinition.data.filter, input.payload);
-            if (!filterResult.matched) {
-                evaluated.delete(group.indexes[0]!);
-                const result = skipped("filtered");
-                assignGroupResult(results, group, result);
-                collectTriggerDisposition(entries, trigger, result, {
-                    id: filteredEventOccurrenceId({ triggerId: trigger.id, occurrenceKey }),
-                    filterRuleIndex: filterResult.filterRuleIndex,
+                collectFilteredEventDisposition({
+                    trigger, group, occurrenceKey, evaluated, filteredGroups, entries,
+                    subjectMismatch: !subjectMatches, filterRuleIndex: filterResult?.filterRuleIndex,
                 });
                 continue;
             }
@@ -2066,13 +2086,12 @@ export async function admitAutomationEventV1(
             assignGroupResult(results, group, occurrenceResult(admitted.kind, admitted.run));
         }
 
-        const response = assertAllResultsWithReadyContinuation({
+        await appendEvaluatedGroupDispositionsInTx({
+            tx, accountId: params.accountId, observedAt: now, evaluated, results, filteredGroups, sourceMachineId: params.caller.machineId, entries,
+        });
+        return assertAllResultsWithReadyContinuation({
             accountCurrentness: hostEvidence.accountCurrentness,
             results,
         });
-        await appendEvaluatedGroupDispositionsInTx({
-            tx, accountId: params.accountId, observedAt: now, evaluated, results: response.results, sourceMachineId: params.caller.machineId, entries,
-        });
-        return response;
     }, { transactionClass: "automation-event-admit" }));
 }
