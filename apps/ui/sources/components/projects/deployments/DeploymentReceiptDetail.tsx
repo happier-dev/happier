@@ -490,7 +490,7 @@ export const DeploymentReceiptDetail = React.memo(
       ? content.sourceIntent : null;
     const releasePruned = facts.releasePruned === true;
     const prunedStoredDefinitionChanged = releasePruned && againSourceIntent?.kind === 'stored'
-      && environmentValue?.content !== undefined && !sameStrictJsonValue(againSourceIntent, environmentValue.content.definition);
+      && !!environmentValue?.content && !sameStrictJsonValue(againSourceIntent, environmentValue.content.definition);
     // After a failure, changed files or a changed Compose file are the repair to deploy; the failed copy would only conflict.
     const againSavedDefinition = deployment.state === 'failed' && againSourceIntent !== null
       && (againSourceIntent.kind === 'folder' || !sameStrictJsonValue(againSourceIntent, environmentValue?.content?.definition));

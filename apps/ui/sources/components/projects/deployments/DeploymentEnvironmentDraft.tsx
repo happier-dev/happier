@@ -3333,7 +3333,7 @@ export const DeploymentEnvironmentDraft = React.memo(
           {draftStep === 'where' ? stepWhere : null}
           {/* One platform editor serves both steps: its place rows in Where's chosen row (through the outlet), its press
               outcomes in Setup, so the account and resource chosen on Where are the ones Setup creates and deploys with. */}
-          {renderPlatformEditor(renderPlatformSetup) ?? renderPlatformSetup(null, null)}
+          {renderPlatformEditor(renderPlatformSetup) ?? renderPlatformSetup(null, null, null)}
         </View>
       );
     }
