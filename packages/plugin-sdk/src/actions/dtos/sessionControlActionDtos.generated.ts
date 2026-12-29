@@ -48,13 +48,13 @@ export type SessionControlActionInputById = {
             agentId: string;
             bindings: ActionDtoShape_cb0f5cb91fd807af;
             teamCredentialBindings?: ActionDtoShape_55ef6ca9d48a461a;
-            accountSettingsVersionHint?: number | undefined;
-            teamVisibilityGrantConsent?: undefined | {
-                teamId: string;
-            };
             rematerializeServiceId?: string | undefined;
             expectedGroupGenerationByServiceId?: Record<string, number> | undefined;
             previousTeamCredentialBindings?: ActionDtoShape_55ef6ca9d48a461a;
+            teamVisibilityGrantConsent?: undefined | {
+                teamId: string;
+            };
+            accountSettingsVersionHint?: number | undefined;
             selectedServiceId?: string | undefined;
         };
         sessionId: SessionTargetV1<true>;
