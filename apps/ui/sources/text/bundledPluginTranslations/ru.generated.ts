@@ -10210,6 +10210,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.telemetry.widgets.errorsShare": "{share} ошибок",
   "plugins.telemetry.widgets.last24h": "за последние 24 ч",
   "plugins.telemetry.widgets.last7d": "за последние 7 дней",
+  "plugins.telemetry.widgets.latestMeasuredInterval": "Последний измеренный интервал",
   "plugins.telemetry.widgets.meanTime": "Среднее время",
   "plugins.telemetry.widgets.metric": "Метрика приложения",
   "plugins.telemetry.widgets.metric.beforeDeploy": "до последнего развёртывания: {value}",

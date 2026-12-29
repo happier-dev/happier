@@ -10210,6 +10210,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.telemetry.widgets.errorsShare": "错误率 {share}",
   "plugins.telemetry.widgets.last24h": "过去 24 小时",
   "plugins.telemetry.widgets.last7d": "过去 7 天",
+  "plugins.telemetry.widgets.latestMeasuredInterval": "最近一次测量时段",
   "plugins.telemetry.widgets.meanTime": "平均用时",
   "plugins.telemetry.widgets.metric": "应用指标",
   "plugins.telemetry.widgets.metric.beforeDeploy": "上次部署前为 {value}",
