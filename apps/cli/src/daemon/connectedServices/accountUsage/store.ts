@@ -50,8 +50,11 @@ export type PreparedProviderAccountUsageAdoption = Readonly<{
     commit(): ProviderAccountUsageAdoptionResult;
 }>;
 
+export type QuotaClearedPool = Readonly<{ serviceId: ConnectedServiceUsageSourceV1['serviceId']; groupId: string }>;
+
 type SnapshotAdvancedListener = (
     previous: ProviderAccountUsageSnapshotV1 | null, snapshot: ProviderAccountUsageSnapshotV1,
+    clearedPools: readonly QuotaClearedPool[],
 ) => void;
 
 export type ProviderAccountUsageStore = Readonly<{
@@ -61,7 +64,11 @@ export type ProviderAccountUsageStore = Readonly<{
     ): ProviderAccountUsageStoreMutationResult;
     resolveRecordId(recordId: string): ProviderAccountUsageSnapshotV1 | null;
     subscribeToAdvancedSnapshots(listener: SnapshotAdvancedListener): () => void;
-    publishAdvancedSnapshot(previous: ProviderAccountUsageSnapshotV1 | null, snapshot: ProviderAccountUsageSnapshotV1): void;
+    publishAdvancedSnapshot(
+        previous: ProviderAccountUsageSnapshotV1 | null,
+        snapshot: ProviderAccountUsageSnapshotV1,
+        clearedPools?: readonly QuotaClearedPool[],
+    ): void;
     resolveBySource(source: ConnectedServiceUsageSourceV1): ProviderAccountUsageSnapshotV1 | null;
     removeSource(source: ConnectedServiceUsageSourceV1): void;
     listSnapshots(): readonly ProviderAccountUsageSnapshotV1[];
@@ -544,9 +551,15 @@ export function createProviderAccountUsageStore(): ProviderAccountUsageStore {
         sourcesByRecordId.set(recordId, sources.filter(candidate => sourceKeyOfParsed(candidate) !== key));
     }
 
-    function publishAdvancedSnapshot(previous: ProviderAccountUsageSnapshotV1 | null, snapshot: ProviderAccountUsageSnapshotV1): void {
-        if (snapshotsByRecordId.get(snapshot.recordId) !== snapshot) return;
-        for (const listener of snapshotAdvancedListeners) listener(previous, snapshot);
+    function publishAdvancedSnapshot(
+        previous: ProviderAccountUsageSnapshotV1 | null,
+        snapshot: ProviderAccountUsageSnapshotV1,
+        clearedPools: readonly QuotaClearedPool[] = [],
+    ): void {
+        const isCurrent = snapshotsByRecordId.get(snapshot.recordId) === snapshot;
+        if (!isCurrent && clearedPools.length === 0) return;
+        // A newer reading can arrive while a committed pool clear is being written.
+        for (const listener of snapshotAdvancedListeners) listener(isCurrent ? previous : snapshot, snapshot, clearedPools);
     }
 
     return {

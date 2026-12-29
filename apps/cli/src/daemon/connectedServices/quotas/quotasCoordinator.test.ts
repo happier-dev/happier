@@ -130,6 +130,8 @@ import { GENERIC_CONTINUATION_RESUME_PROMPT } from '../continuation/continuation
 import { createRuntimeAuthRecoverySchedulerForDaemon } from '../runtimeAuth/createRuntimeAuthRecoverySchedulerForDaemon';
 import { handleConnectedServiceRuntimeAuthFailureForSession } from '../runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
 import { RuntimeAuthRecoveryScheduler } from '../runtimeAuth/RuntimeAuthRecoveryScheduler';
+import { ConnectedServiceTemporaryThrottleRetryScheduler } from '../runtimeAuth/temporaryThrottleRetryScheduler';
+import { connectedServiceRecoveryScopeKey } from '../runtimeRegistry/target';
 import { createConnectedServicePredictiveSwitchGuard } from '../accountGroups/switching/connectedServicePredictiveSwitchGuard';
 import { subscribeRuntimeAuthQuota } from '../usageLimitRecovery/subscribeRuntimeAuthQuota';
 import { dispatchConnectedServiceAutomaticQuotaResetNotificationAsync } from '../notifications/dispatchConnectedServiceQuotaLifecycleNotification';
@@ -2984,6 +2986,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       failureLimitId: 'openrouter_credits' },
     { name: 'waiting turn continues', data: { limit: null, limit_remaining: null }, recovered: true, wake: 'resume' },
     { name: 'pool probe finds the stopped account usable', data: { limit: null, limit_remaining: null }, recovered: true, wake: 'same' },
+    { name: 'pool reading clears a new blocker with unchanged headroom', data: { limit: null, limit_remaining: null }, recovered: true, wake: 'same', unchangedHeadroom: true },
     { name: 'pool probe publishes its account reading', data: { limit: null, limit_remaining: null }, recovered: true, poolProbe: true },
   ])('publishes OpenRouter key quota and reconciles active pools ($name)', async scenario => {
     let now = Date.now();
@@ -3125,18 +3128,39 @@ describe('ConnectedServiceQuotasCoordinator', () => {
             : { status: 'switch_attempted', result: { status: 'switched', activeProfileId: 'backup', generation: 2 } };
         },
       });
+      const runIntents = new Map<string, unknown>();
+      const runScheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({
+        nowMs: () => now, jitterMs: () => 0,
+        store: { read: key => runIntents.get(key) ?? null, write: (key, intent) => { runIntents.set(key, intent); } },
+        resume: async () => { throw new Error('The Run owns delivery of its continuation'); },
+      });
+      const stopRun = new AbortController();
       const wakes: Promise<void>[] = [];
       const stop = subscribeRuntimeAuthQuota({
         store: accountUsageStore, now: () => now, isQuiescing: () => false, readGroup,
         owns: async candidate => candidate === sessionId,
+        wakeMatchingRunQuotaRecoveries: input => {
+          const wake = runScheduler.wakeMatchingQuotaRecoveries(input);
+          wakes.push(wake);
+          return wake;
+        },
         wakeMatchingQuotaRecoveries: input => {
           const wake = scheduler.wakeMatchingQuotaRecoveries(input);
           wakes.push(wake);
           return wake;
         },
       });
-      onTestFinished(() => { stop(); scheduler.dispose(); });
+      onTestFinished(() => { stop(); stopRun.abort(); runScheduler.dispose(); scheduler.dispose(); });
+      if (scenario.unchangedHeadroom) keyAllowance = scenario.data;
       await coordinator.checkAccountLimit({ account: profile.ref, providerLimitId: 'openrouter_key_limit' });
+      if (scenario.unchangedHeadroom) {
+        // The last poll had room. A later refusal marks this connection blocked again.
+        const group = groups.get(groupIds[0]!)!;
+        groups.set(groupIds[0]!, { ...group, members: group.members.map(member => ({
+          ...member, state: 'connectedAccountId' in member && member.connectedAccountId === profile.ref.accountId
+            ? { ...exhausted, lastObservedAtMs: now } : member.state,
+        })) });
+      }
       const classification = {
         kind: 'usage_limit', limitCategory: 'usage_limit', serviceId, profileId: 'primary', groupId: groupIds[0]!,
         groupGeneration: 1, resetsAtMs: exhausted.providerResetsAtMs, retryAfterMs: null, quotaScope: 'account',
@@ -3152,6 +3176,44 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         expect(scheduler.read(waitingSessionId)).toMatchObject({ status: 'waiting', nextRetryAtMs: classification.resetsAtMs });
       }
 
+      const resumedRuns: string[] = [];
+      if (scenario.wake === 'same') {
+        for (const [runId, store] of [['waiting-run', accountUsageStore], ['other-account-run', createProviderAccountUsageStore()]] as const) {
+          const scope = { kind: 'run', runId } as const;
+          const armed = Promise.withResolvers<void>();
+          void runScheduler.waitForRecovery({
+            scope, serviceId, profileId: profile.ref.accountId, groupId: classification.groupId,
+            issueFingerprint: runId, resetAtMs: classification.resetsAtMs,
+            continuation: { interruptedOriginId: 'failed-turn', resumePromptMode: 'standard', customResumePrompt: null, recoveryKind: 'usage_limit' },
+            quotaWake: { store, readGroup, providerLimitId: classification.providerLimitId, isCurrent: () => true },
+          }, stopRun.signal, () => armed.resolve()).then(result => {
+            if (result.status === 'resumed') resumedRuns.push(runId);
+          });
+          await armed.promise;
+          expect(runScheduler.read(connectedServiceRecoveryScopeKey(scope))).toMatchObject({
+            status: 'waiting', nextRetryAtMs: classification.resetsAtMs,
+          });
+        }
+      }
+
+      if (scenario.unchangedHeadroom) {
+        const scope = { kind: 'run', runId: 'restored-run' } as const;
+        const sessionId = connectedServiceRecoveryScopeKey(scope);
+        await runScheduler.enable({
+          sessionId, scope, serviceId, profileId: profile.ref.accountId, groupId: classification.groupId,
+          issueFingerprint: scope.runId, resetAtMs: classification.resetsAtMs,
+          continuation: { interruptedOriginId: 'failed-turn', resumePromptMode: 'standard', customResumePrompt: null, recoveryKind: 'usage_limit' },
+        });
+        void runScheduler.restoreRunWait({
+          runId: scope.runId, signal: stopRun.signal,
+          quotaWake: { store: accountUsageStore, readGroup, isCurrent: () => true },
+        }).then(result => {
+          if (result.status === 'resumed' && 'input' in result && result.input === GENERIC_CONTINUATION_RESUME_PROMPT) {
+            resumedRuns.push(scope.runId);
+          }
+        });
+      }
+
       keyAllowance = scenario.data;
       now += cadenceMs;
       vi.setSystemTime(now);
@@ -3163,6 +3225,11 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         await expect(coordinator.checkAccountLimit({ account: profile.ref, providerLimitId: 'openrouter_key_limit' })).resolves.toBe('ready');
       }
       await Promise.all(wakes);
+      if (scenario.wake === 'same') {
+        expect(groups.get(classification.groupId)?.members.find(member => 'connectedAccountId' in member
+          && member.connectedAccountId === profile.ref.accountId)?.state).toEqual({});
+        expect(resumedRuns.sort()).toEqual(scenario.unchangedHeadroom ? ['restored-run', 'waiting-run'] : ['waiting-run']);
+      }
       expect(sent).toEqual([GENERIC_CONTINUATION_RESUME_PROMPT]);
       expect(scheduler.read(sessionId)).toMatchObject(scenario.wake === 'same'
         ? { status: 'resumed_awaiting_proof' }
@@ -3174,6 +3241,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       await coordinator.checkAccountLimit({ account: profile.ref, providerLimitId: 'openrouter_key_limit' });
       await Promise.all(wakes);
       expect(sent).toEqual([GENERIC_CONTINUATION_RESUME_PROMPT]);
+      if (scenario.wake === 'same') expect(resumedRuns.sort()).toEqual(scenario.unchangedHeadroom ? ['restored-run', 'waiting-run'] : ['waiting-run']);
       return;
     }
 

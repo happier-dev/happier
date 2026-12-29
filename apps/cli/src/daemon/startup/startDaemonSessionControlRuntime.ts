@@ -2337,6 +2337,7 @@ export async function startDaemonSessionControlRuntime(
       isQuiescing: isRuntimePublicationQuiescing,
       readGroup: input => readQualifiedConnectedServiceAuthGroup(input),
       wakeMatchingQuotaRecoveries: input => runtimeAuthRecoveryScheduler.wakeMatchingQuotaRecoveries(input),
+      wakeMatchingRunQuotaRecoveries: input => temporaryThrottleScheduler.wakeMatchingQuotaRecoveries(input),
       owns: sessionId => withSessionAccountContext(sessionId, async context =>
         (context?.providerAccountUsageStore ?? providerAccountUsageStore) === store),
     }));
@@ -11166,6 +11167,12 @@ export async function startDaemonSessionControlRuntime(
             await executionRunAccountAccess.assertCurrent(parentSessionId, context);
             if (!isCurrent()) return { status: 'failed' as const, reason: 'runtime_recovery_stale' };
             const result = await recoverConnectedServiceRuntimeFailure({ scope, selection, classification, signal, isCurrent, continuation, temporaryThrottleScheduler, refreshCredential, onRecoveryWaiting, nowMs: () => Date.now(),
+              quotaWake: {
+                store: context?.providerAccountUsageStore ?? providerAccountUsageStore,
+                readGroup: group => readQualifiedConnectedServiceAuthGroup({ ...group, accountContext: context, signal }),
+                providerLimitId: classification.providerLimitId,
+                isCurrent,
+              },
               checkAccountLimit: selection.kind === 'profile' ? async () => {
                 if (!isCurrent() || signal.aborted) return 'unavailable';
                 await executionRunAccountAccess.assertCurrent(parentSessionId, context);
@@ -11285,10 +11292,15 @@ export async function startDaemonSessionControlRuntime(
     // Absence of a requester file does not assign an unknown Session to Alice.
     return parentSessionId === null || tracked ? params.connectedServicesMaterializationBaseDir : null;
   };
-  const restoreRunQuotaWait = (runId: string, signal: AbortSignal, mayCheckAccount: boolean) =>
+  const restoreRunQuotaWait = (runId: string, signal: AbortSignal, mayCheckAccount: boolean, isCurrent = () => true) =>
     temporaryThrottleScheduler.restoreRunWait({
       runId, signal,
       ...(mayCheckAccount ? {
+        quotaWake: {
+          store: providerAccountUsageStore,
+          readGroup: group => readQualifiedConnectedServiceAuthGroup({ ...group, signal }),
+          isCurrent,
+        },
         checkAccountLimit: async intent => {
           const service = resolveQualifiedConnectedAccountServiceForIngressServiceId(intent.serviceId);
           if (!service || !intent.profileId || signal.aborted) return 'unavailable';

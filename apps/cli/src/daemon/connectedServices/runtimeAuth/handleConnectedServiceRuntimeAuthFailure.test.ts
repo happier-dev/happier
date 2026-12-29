@@ -153,12 +153,16 @@ describe('handleConnectedServiceRuntimeAuthFailure', () => {
         })),
         {
             serviceId: 'happier.agent.claude/claude-subscription', lateByMs: 60_000, recoveryMode: 'switch_or_wait' as const,
+            refusalSnapshot: true, textOnlyRepeat: true,
+        },
+        {
+            serviceId: 'happier.agent.claude/claude-subscription', lateByMs: 60_000, recoveryMode: 'switch_or_wait' as const,
             refusalSnapshot: true, session: true,
         },
-    ].map(scenario => ({ consumer: 'session' in scenario ? 'Session' : 'Run', refusalSnapshot: false, ...scenario }));
+    ].map(scenario => ({ consumer: 'session' in scenario ? 'Session' : 'Run', refusalSnapshot: false, textOnlyRepeat: false, ...scenario }));
 
-    it.each(recoveryCases)('recovers a $consumer in $recoveryMode when $serviceId restores quota $lateByMs ms after reset (refusal snapshot: $refusalSnapshot)', async ({
-        serviceId, lateByMs, recoveryMode, refusalSnapshot, consumer, ...scenario
+    it.each(recoveryCases)('recovers a $consumer in $recoveryMode when $serviceId restores quota $lateByMs ms after reset (refusal snapshot: $refusalSnapshot, text-only repeat: $textOnlyRepeat)', async ({
+        serviceId, lateByMs, recoveryMode, refusalSnapshot, textOnlyRepeat, consumer, ...scenario
     }) => {
         const firstQuotaAnswer = 'firstQuotaAnswer' in scenario ? scenario.firstQuotaAnswer : undefined;
         vi.useFakeTimers();
@@ -232,9 +236,10 @@ describe('handleConnectedServiceRuntimeAuthFailure', () => {
             message: { role: 'assistant', content: [{ type: 'text',
                 text: "You've hit your 5-hour limit · resets 9:13am (Europe/Amsterdam)" }] },
         };
-        const recordRefusalSnapshot = async (sessionId: string) => {
+        const { headers: _structuredReset, ...textRefusal } = claudeRefusal;
+        const recordRefusalSnapshot = async (sessionId: string, evidence = textOnlyRepeat ? textRefusal : claudeRefusal) => {
             await recordClaudeRuntimeProviderAccountUsageSnapshot({
-                sessionId, evidence: claudeRefusal,
+                sessionId, evidence,
                 ctx: {
                     logger: { debug: () => {}, warn: () => {} },
                     // The host supplies the selected identity when it accepts the provider observation.
@@ -308,7 +313,9 @@ describe('handleConnectedServiceRuntimeAuthFailure', () => {
                     await recordRefusalSnapshot(scope.runId);
                 }
                 const classification = serviceId === 'happier.agent.claude/claude-subscription'
-                    ? classifyClaudeConnectedServiceRuntimeAuthFailure({ ...identity, error: claudeRefusal })
+                    ? classifyClaudeConnectedServiceRuntimeAuthFailure({
+                        ...identity, error: textOnlyRepeat && attempts.length > 1 ? textRefusal : claudeRefusal,
+                    })
                     : classifyCodexConnectedServiceAuthFailure({ ...identity, providerErrorPath: true, error: { error: {
                         type: 'usage_limit_reached', codexErrorInfo: 'rateLimitExceeded', message: 'The usage limit has been reached',
                         plan_type: 'plus', resets_at: resetSeconds,

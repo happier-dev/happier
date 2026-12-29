@@ -18,7 +18,7 @@ import type { RestoredRunWaitResult } from '../runtimeAuth/temporaryThrottleRetr
 
 export function createAttachedRunWaitRestorer(params: Readonly<{
   captureRunnerIdentity: CreateExecutionRunConnectedServicesBridgeDeps['captureRunnerIdentity'];
-  wait(runId: string, signal: AbortSignal, mayCheckAccount: boolean): Promise<RestoredRunWaitResult>;
+  wait(runId: string, signal: AbortSignal, mayCheckAccount: boolean, isCurrent: () => boolean): Promise<RestoredRunWaitResult>;
   cancel(runId: string): Promise<void>;
 }>): ConnectedServiceRunRestoreWaitHandler {
   return async ({ runId, runnerPid, sessionId, operation }, signal) => {
@@ -28,7 +28,7 @@ export function createAttachedRunWaitRestorer(params: Readonly<{
       await params.cancel(runId);
       return { status: 'cancelled' };
     }
-    const result = await params.wait(runId, signal, runner.lentAccountsOwnMachine === true);
+    const result = await params.wait(runId, signal, runner.lentAccountsOwnMachine === true, () => runner.isCurrent());
     return runner.isCurrent() ? result : { status: 'cancelled' };
   };
 }

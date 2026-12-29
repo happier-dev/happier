@@ -183,33 +183,39 @@ const parseClaudePipeEpochResetText: ClaudeRuntimeResetTextEvidenceParser = (tex
   return match ? timingFromTimestamp(Number(match[1]), nowMs) : null;
 };
 
+// The TUI prints whole minutes. Allow that precision plus the observed minute of reset lag.
+const CLAUDE_TUI_JUST_ELAPSED_RESET_MS = 2 * 60_000;
+
 const parseClaudeTuiResetText: ClaudeRuntimeResetTextEvidenceParser = (text, { nowMs }) => {
-  const match = /\b(?:resets?)\s+(?:(?:([A-Z][a-z]+)\s+(\d{1,2})(?:\s+at\s+|,\s*))?(\d{1,2})(?::(\d{2}))?\s*(am|pm))\s*\(([^)]+)\)/iu.exec(text);
-  if (!match) return null;
-  const clock = parseClock(match[3] ?? '', match[4], match[5] ?? '');
+  const match = /\bresets?\s+(?:(?<tomorrow>tomorrow)(?:\s+at\s+|,\s*|\s+)|(?<month>[A-Z][a-z]+)\s+(?<day>\d{1,2})(?:\s+at\s+|,\s*))?(?<hour>\d{1,2})(?::(?<minute>\d{2}))?\s*(?<meridiem>am|pm)\s*\((?<timeZone>[^)]+)\)/iu.exec(text);
+  const parts = match?.groups;
+  if (!parts) return null;
+  const clock = parseClock(parts.hour ?? '', parts.minute, parts.meridiem ?? '');
   if (!clock) return null;
-  const timeZone = match[6]?.trim();
+  const timeZone = parts.timeZone?.trim();
   if (!timeZone) return null;
 
   const nowParts = readZonedParts(nowMs, timeZone);
   if (!nowParts) return null;
-  const explicitMonth = parseMonthName(match[1]);
-  const explicitDay = match[2] ? Number(match[2]) : null;
+  const explicitMonth = parseMonthName(parts.month);
+  const explicitDay = parts.day ? Number(parts.day) : null;
   const base = {
     year: nowParts.year,
     month: explicitMonth ?? nowParts.month,
-    day: explicitDay && Number.isInteger(explicitDay) ? explicitDay : nowParts.day,
+    day: parts.tomorrow ? nowParts.day + 1 : explicitDay || nowParts.day,
     hour: clock.hour,
     minute: clock.minute,
     timeZone,
   };
   let resetAtMs = zonedLocalDateTimeToUtcMs(base);
   if (resetAtMs === null) return null;
-  if (resetAtMs < nowMs && !explicitMonth && !explicitDay) {
-    resetAtMs = zonedLocalDateTimeToUtcMs({
-      ...base,
-      day: base.day + 1,
-    });
+  if (!parts.tomorrow && !explicitMonth && !explicitDay) {
+    if (nowMs - resetAtMs > CLAUDE_TUI_JUST_ELAPSED_RESET_MS) {
+      resetAtMs = zonedLocalDateTimeToUtcMs({ ...base, day: base.day + 1 });
+    } else if (resetAtMs > nowMs && nowParts.hour === 0 && clock.hour === 23) {
+      const yesterdayMs = zonedLocalDateTimeToUtcMs({ ...base, day: base.day - 1 });
+      if (yesterdayMs !== null && nowMs - yesterdayMs <= CLAUDE_TUI_JUST_ELAPSED_RESET_MS) resetAtMs = yesterdayMs;
+    }
   } else if (resetAtMs < nowMs && explicitMonth) {
     // The text carries no year: take the occurrence nearest to now, so
     // "resets Jan 1" on Dec 31 is next year while a just-elapsed reset stays put.

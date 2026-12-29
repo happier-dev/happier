@@ -4,7 +4,7 @@ import type { ConnectedServiceAuthGroupSwitchCoordinator } from '../accountGroup
 import type { ConnectedServiceRuntimeFailureClassification } from './types';
 import type { ConnectedServiceDaemonAuthBridgeRefreshResult } from '../daemonAuthBridgeTypes';
 import { connectedServiceRecoveryScopeKey, type ConnectedServiceRecoveryScope, type ConnectedServiceRuntimeTarget } from '../runtimeRegistry/target';
-import type { ConnectedServiceTemporaryThrottleRetryScheduler, ConnectedServiceTemporaryThrottleContinuationIntent } from './temporaryThrottleRetryScheduler';
+import type { ConnectedServiceTemporaryThrottleRetryScheduler, ConnectedServiceTemporaryThrottleContinuationIntent, RunQuotaWake } from './temporaryThrottleRetryScheduler';
 import { continueConnectedServiceRecoveryForScope } from '../continuation/continuationResumePrompt';
 import type { ConnectedServiceAccountLimitAnswer } from '../quotas/ConnectedServiceQuotasCoordinator';
 import { resolveRuntimeAuthRecoveryResultDisposition } from './resolveRuntimeAuthRecoveryResultDisposition';
@@ -402,6 +402,7 @@ export async function recoverConnectedServiceRuntimeFailure(input: Readonly<{
     isCurrent(): boolean;
     nowMs(): number;
     checkAccountLimit?: () => Promise<ConnectedServiceAccountLimitAnswer>;
+    quotaWake?: RunQuotaWake;
     onRecoveryWaiting?: (recovery: import('@happier-dev/protocol').SessionUsageLimitRecoveryV1) => void;
     refreshCredential?: () => Promise<ConnectedServiceDaemonAuthBridgeRefreshResult>;
 }>): Promise<Readonly<{ status: 'continue'; input: string; rematerialize: boolean }> | Readonly<{ status: 'failed'; reason: string }>> {
@@ -433,6 +434,7 @@ export async function recoverConnectedServiceRuntimeFailure(input: Readonly<{
         const outcome = await input.temporaryThrottleScheduler.waitForRecovery({
             ...schedulerInput(timing),
             checkAccountLimit: readReadiness,
+            quotaWake: selection?.kind === 'group' || singleAccountUsageLimit ? input.quotaWake : undefined,
         }, input.signal, input.onRecoveryWaiting);
         if (outcome.status === 'cancelled' && outcome.reason) failureReason = outcome.reason;
         return outcome.status === 'resumed' && input.isCurrent() && !input.signal.aborted;
