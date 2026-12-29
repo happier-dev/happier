@@ -22,7 +22,7 @@ export async function createPiTerminalBridge(params: Readonly<{
   const extensionPath = join(directory.path, 'bridge.mjs');
   const token = randomUUID();
   const sockets = new Set<Socket>();
-  let writerPid: number | null = null;
+  let writer: Readonly<{ pid: number; socket: Socket }> | null = null;
   const server = createServer(socket => {
     sockets.add(socket);
     socket.on('close', () => sockets.delete(socket));
@@ -45,14 +45,14 @@ export async function createPiTerminalBridge(params: Readonly<{
           continue;
         }
         const { type, token: receivedToken, pid, sessionId, sessionFile } = record;
-        if (writerPid !== null || type !== 'hello' || receivedToken !== token || typeof pid !== 'number'
+        if (writer !== null || type !== 'hello' || receivedToken !== token || typeof pid !== 'number'
           || !Number.isInteger(pid) || pid <= 1 || pid > 0x7fff_ffff
           || typeof sessionId !== 'string' || !sessionId
           || (sessionFile !== null && (typeof sessionFile !== 'string' || !isAbsolute(sessionFile)))) {
           return socket.destroy();
         }
         // Keep the witness beyond the lifetime of the connection, even if the session changed.
-        writerPid = pid;
+        writer = { pid, socket };
         admitted = params.onHello({ sessionId, sessionFile });
         if (!admitted) return socket.destroy();
       }
@@ -80,11 +80,12 @@ export async function createPiTerminalBridge(params: Readonly<{
   }
   return {
     extensionPath,
+    hasLostWriterConnection: () => writer?.socket.destroyed === true,
     assertWriterRetired(notice?: string) {
       // A reused PID can keep this conversation waiting until it is reopened.
-      if (writerPid !== null) {
+      if (writer !== null) {
         try {
-          process.kill(writerPid, 0);
+          process.kill(writer.pid, 0);
         } catch (error) {
           if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ESRCH') return;
         }

@@ -393,6 +393,9 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
             const receipt = beginLocalRestore();
             activeAttach = receipt.promise;
             let attached = false;
+            let checkRemoteHandoff: Extract<Awaited<ReturnType<typeof prepareTerminalPresentation>>, {
+                kind: 'provider_attach';
+            }>['checkRemoteHandoff'];
             const localAbortController = new AbortController();
             let signal = AbortSignal.any([
                 lifecycleSignal,
@@ -404,6 +407,8 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
                 // Admission may still be proving the external client. Join its
                 // binding before retiring custody, never ACK an empty snapshot.
                 await clientAdmission;
+                const refusal = await checkRemoteHandoff?.();
+                if (refusal) return { ok: false, ...refusal };
                 if (externalClient) await retireExternalClient();
                 completeLocalRestore(false);
                 localAbortController.abort();
@@ -452,6 +457,7 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
                         ? { type: 'exit' as const, code: 0 }
                         : { type: 'switch' as const };
                 }
+                checkRemoteHandoff = presentation.checkRemoteHandoff;
                 const attaching = params.attach.attachManaged({
                     ...(params.readSessionLaunchEnvironment ? { readSessionLaunchEnvironment: params.readSessionLaunchEnvironment } : {}),
                     nativeLaunchAuthority: authority,

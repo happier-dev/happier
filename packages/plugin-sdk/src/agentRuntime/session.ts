@@ -976,7 +976,12 @@ export interface AgentSessionRuntime extends Disposable {
   prepareTerminalPresentation?(
     request?: Readonly<Pick<AgentTerminalLaunchRequest, 'configuration' | 'modelSelection'>>,
   ): Promise<
-    | Readonly<{ kind: 'provider_attach'; metadata: AttachSessionMetadataV1 }>
+    | Readonly<{
+        kind: 'provider_attach';
+        metadata: AttachSessionMetadataV1;
+        /** May refuse App takeover before the host retires this prepared terminal. */
+        checkRemoteHandoff?(): Promise<Readonly<{ code: string; message: string }> | null>;
+      }>
     | Readonly<{ kind: 'terminal_launch'; plan: AgentTerminalLaunchPlan }>
     | Readonly<{ kind: 'managed_terminal'; handle: TerminalHostHandle }>
   >;

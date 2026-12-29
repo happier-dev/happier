@@ -1669,9 +1669,7 @@ function createPiConversationRuntime(params: Readonly<{
         if (error instanceof PiTerminalWriterOpenError) {
           const reason = diagnostic(error.code, error.message, error);
           publishAgentSessionInputCustody(request, { kind: 'rejected', diagnostic: reason, retryable: true }, publishCustody);
-          await params.publishTerminalWriterNotice?.(error.message).catch(() => {
-            params.logger.warn('[PiRuntime] Could not publish terminal writer notice');
-          });
+          await params.publishTerminalWriterNotice?.(error.message);
           return { status: 'rejected', diagnostic: reason, retryable: true };
         }
         if (error instanceof AgentInputImageUnavailableError) {
@@ -2387,6 +2385,14 @@ async function createPiConversationRuntimeOperations(
     finally { transition = null; }
   }
 
+  async function publishTerminalWriterNotice(message: string): Promise<void> {
+    try {
+      await params.publishTerminalWriterNotice?.(message);
+    } catch {
+      params.logger.warn('[PiRuntime] Could not publish terminal writer notice');
+    }
+  }
+
   async function prepareTerminalPresentation() {
     await prepareRemoteInput();
     const prepare = async () => {
@@ -2422,7 +2428,15 @@ async function createPiConversationRuntimeOperations(
         permissionMode: params.permissionMode,
         happierToolsExtension,
       });
-      return piTerminalPresentation(params.cwd, args);
+      return {
+        ...piTerminalPresentation(params.cwd, args),
+        async checkRemoteHandoff() {
+          if (!bridge.hasLostWriterConnection()) return null;
+          const { code, message } = new PiTerminalWriterOpenError(params.terminalWriterNotice);
+          await publishTerminalWriterNotice(message);
+          return { code, message };
+        },
+      };
     };
     const pending = prepare();
     transition = pending;
@@ -2435,7 +2449,7 @@ async function createPiConversationRuntimeOperations(
   }
   const runtime = createPiConversationRuntime({
     operations,
-    ...(params.nativeTerminal ? { prepareRemoteInput, publishTerminalWriterNotice: params.publishTerminalWriterNotice } : {}),
+    ...(params.nativeTerminal ? { prepareRemoteInput, publishTerminalWriterNotice } : {}),
     inputFiles: params.inputFiles,
     async readModelImageInput() {
       if (params.providerModelId !== undefined) return params.providerModelImageInput;

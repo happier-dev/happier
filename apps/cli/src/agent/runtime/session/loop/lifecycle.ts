@@ -65,6 +65,7 @@ import type { UnsettledReplaySeedRetirement } from '@/agent/runtime/replaySeed/u
 import { nameTurnStoppedByPerson } from '@/agent/runtime/session/turn/nameTurnStoppedByPerson';
 import type { TurnRequester } from '@/agent/runtime/session/turn/turnRequester';
 import { registerKillSessionHandler } from '@/rpc/handlers/killSession';
+import { cleanupStdinAfterInk } from '@/ui/ink/cleanupStdinAfterInk';
 import type { MessageBuffer } from '@/ui/ink/messageBuffer';
 import {
   resolveRemoteModeControlSurface,
@@ -1617,8 +1618,13 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       staticControl = null;
     }
     if (!inkInstance) return;
-    inkInstance.unmount();
+    const display = inkInstance;
     inkInstance = null;
+    display.unmount();
+    await display.waitUntilExit().catch((error: unknown) => {
+      logger.warnLocalFile(`${params.config.uiLogPrefix} Failed to close the terminal display`, error);
+    });
+    await cleanupStdinAfterInk({ stdin: process.stdin });
   };
 
   const getKeepAliveMode = (): HostSessionKeepAliveMode =>
@@ -1922,7 +1928,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     if (result && typeof result === 'object') {
       const record = result as Readonly<Record<string, unknown>>;
       if (record.ok === false) {
-        return { ok: false, detail: 'remote_handoff_rejected' };
+        return { ok: false, detail: typeof record.code === 'string' ? record.code : 'remote_handoff_rejected' };
       }
       if (record.ok === true) {
         return { ok: true };
@@ -1937,7 +1943,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       if (terminalRemoteModeLoop?.requestGracefulRemoteHandoff) {
         return normalizeRemoteHandoffResult(await terminalRemoteModeLoop.requestGracefulRemoteHandoff(reason));
       }
-      const result = await params.session.rpcHandlerManager.invokeLocal('switch', { to: 'remote', reason });
+      const result = await params.session.rpcHandlerManager.invokeLocal('switch', { to: 'remote', reason, includeRefusal: true });
       if (result && typeof result === 'object') {
         const record = result as Readonly<Record<string, unknown>>;
         if (typeof record.error === 'string') {

@@ -52,7 +52,7 @@ export type CliSessionAttachEligibility =
       agentId: CatalogAgentId;
       attachStrategy: 'managed_provider_attach';
       attachScope: 'local';
-      terminal: NonNullable<Metadata['terminal']>;
+      terminal?: NonNullable<Metadata['terminal']>;
       metadata: Record<string, unknown>;
     }>
   | Readonly<{
@@ -286,6 +286,13 @@ export async function evaluateCliSessionAttachEligibility(
     })
     : null;
   if (terminalEligibility?.eligible) return terminalEligibility;
+
+  if (agentId && sameMachineIdentity && metadata.startedBy === 'terminal'
+    && (selectedHost === undefined || selectedHost === 'plain')
+    && localControl?.supported === true && localControl.attachStrategy === 'provider_attach') {
+    // The running Session restores the provider in its original foreground terminal.
+    return { eligible: true, agentId, attachStrategy: 'managed_provider_attach', attachScope: 'local', metadata };
+  }
 
   if (sameMachineIdentity && metadata.startedBy === 'daemon'
     && (selectedHost === undefined || selectedHost === 'plain')

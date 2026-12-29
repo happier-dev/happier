@@ -627,7 +627,7 @@ export async function handleAttachCommand(
       return;
     }
 
-    const restoreManagedTerminal = async (expectedTerminal?: NonNullable<TerminalAttachmentInfo['terminal']>) => {
+    const requestManagedTerminalRestore = async () => {
       const encryption = getRestorationEncryption();
       const { callSessionRpc } = await import('@/session/transport/rpc/sessionRpc');
       const restored = await callSessionRpc({ token: context.credentials.token, sessionId: resolvedSessionId,
@@ -641,6 +641,9 @@ export async function handleAttachCommand(
         }
         throw new Error('The managed terminal could not be restored.');
       }
+    };
+    const restoreManagedTerminal = async (expectedTerminal?: NonNullable<TerminalAttachmentInfo['terminal']>) => {
+      await requestManagedTerminalRestore();
       const current = await readTerminalHostAttachmentState({ happyHomeDir: configuration.happyHomeDir, sessionId: resolvedSessionId });
       if (current.status === 'present' && current.info.version !== 1
         && current.info.handle.attachmentId === current.info.attachmentId) {
@@ -656,6 +659,11 @@ export async function handleAttachCommand(
       throw new Error('The restored managed terminal has no exact attachment.');
     };
     if (eligibility.attachStrategy === 'managed_provider_attach') {
+      if (!eligibility.terminal) {
+        await requestManagedTerminalRestore();
+        console.log('Continue in the original terminal.');
+        return;
+      }
       const terminal = await restoreManagedTerminal();
       const exitCode = await runTerminalHostAttach({ sessionId: resolvedSessionId, terminal, refreshRemoteControl: true },
         { runTmuxAttachFn, runZellijAttachFn, runHerdrAttachFn: runSessionHerdrAttach, runPtyAttachFn });

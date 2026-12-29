@@ -1790,7 +1790,11 @@ Provider CLI attach can request the non-secret environment names the Agent
 declares for its native CLI. The live Session launch supplies those values
 after configuration and launch preparation. The same names go through the
 launch authority for Separate users. Sign-in material keeps its dedicated
-launch path.
+launch path. An exclusive provider attachment can carry a remote handover
+check on its prepared presentation. The switch handler runs it before retiring
+the terminal. A refusal keeps pending App input queued and leaves the terminal
+attached. Pi uses this check when its known writer loses the bridge connection
+and publishes the reason to the Session transcript.
 Codex's live app-server Goal and usage checks use the opened runtime's retained
 native client. The host selects `AgentSessionRuntime.goals` and
 `AgentSessionRuntime.usageLimitRecovery` ahead of their factory facets;
