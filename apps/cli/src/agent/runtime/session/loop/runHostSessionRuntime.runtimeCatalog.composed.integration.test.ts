@@ -17807,9 +17807,20 @@ describe('runHostSessionRuntime', () => {
     expect(keepAliveModes[0]).toBe('local');
   });
 
+  function createTerminalDisplayFixture(unmount = vi.fn()): ReturnType<typeof import('ink').render> {
+    return {
+      rerender: vi.fn(),
+      unmount,
+      waitUntilExit: async () => undefined,
+      waitUntilRenderFlush: async () => undefined,
+      cleanup: vi.fn(),
+      clear: vi.fn(),
+    };
+  }
+
   it('skips terminal rendering when the provider disables the remote terminal UI', async () => {
     const harness = createHarness();
-    const renderFn = vi.fn(() => ({ unmount: vi.fn() }));
+    const renderFn = vi.fn(() => createTerminalDisplayFixture());
     (harness.config as any).shouldRenderTerminalDisplay = () => false;
 
     const stdoutDescriptor = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
@@ -17841,7 +17852,7 @@ describe('runHostSessionRuntime', () => {
     const renderFn = vi.fn(() => {
       const unmount = vi.fn();
       unmounts.push(unmount);
-      return { unmount };
+      return createTerminalDisplayFixture(unmount);
     });
     (harness.opts as typeof harness.opts & { startingMode: 'terminal' }).startingMode = 'terminal';
     harness.config.shouldRenderTerminalDisplay = () => true;
@@ -17891,7 +17902,7 @@ describe('runHostSessionRuntime', () => {
     harness.deps.runPermissionModePromptLoopFn = runPermissionModePromptLoop;
     harness.config.shouldRenderTerminalDisplay = () => true;
 
-    const renderFn = vi.fn(() => ({ unmount: vi.fn() }));
+    const renderFn = vi.fn(() => createTerminalDisplayFixture());
     const stopStaticControl = vi.fn(async () => undefined);
     const startRemoteModeStaticControlFn = vi.fn(() => ({ stop: stopStaticControl }));
     const launch = vi.fn(async () => {
@@ -17970,7 +17981,7 @@ describe('runHostSessionRuntime', () => {
         type: unknown;
         props: Readonly<Record<string, unknown>>;
       }>);
-      return { unmount: vi.fn() };
+      return createTerminalDisplayFixture();
     });
     const startRemoteModeStaticControlFn = vi.fn(() => ({ stop: vi.fn(async () => undefined) }));
 
@@ -18033,7 +18044,7 @@ describe('runHostSessionRuntime', () => {
         type: unknown;
         props: Readonly<Record<string, unknown>>;
       }>);
-      return { unmount: vi.fn() };
+      return createTerminalDisplayFixture();
     });
     const startRemoteModeStaticControlFn = vi.fn(() => ({ stop: vi.fn(async () => undefined) }));
 
@@ -18074,7 +18085,7 @@ describe('runHostSessionRuntime', () => {
     const renderFn = vi.fn(() => {
       const unmount = vi.fn();
       renderUnmounts.push(unmount);
-      return { unmount };
+      return createTerminalDisplayFixture(unmount);
     });
     let controller:
       | {

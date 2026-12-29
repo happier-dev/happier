@@ -1,3 +1,5 @@
+import { DATABASE_CONNECTION_PROVISION_READ_ONLY_ACTION_V1 } from '@happier-dev/database-protocol';
+
 /**
  * Actions of our own plugins that another person in the Session may still ask for, each read once. An Action that writes the
  * Account's own data, publishes in its name, deletes at a connected service or creates there on its bill says `changesAccount: true` at its declaration instead.
@@ -5,6 +7,8 @@
 export const ACTIONS_THAT_LEAVE_THE_ACCOUNT_ALONE: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   /** Creates or edits something at a service the Account connected. */
   atAnOutsideService: {
+    // The present requester provisions a login on their own saved database.
+    'database-workbench': DATABASE_CONNECTION_PROVISION_READ_ONLY_ACTION_V1.localId,
     jira: 'issues/edit issues/transition',
     linear: 'linear/edit linear/transition',
     posthog: 'posthog/resolve-issue posthog/suppress-issue posthog/unsuppress-issue posthog/assign-issue',
