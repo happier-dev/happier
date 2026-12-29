@@ -17,7 +17,7 @@ import { isOwnSessionTargetRootV1, isProtectedForeignApiTokenSessionSendV1 } fro
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1, AutomationSessionSendSelectionV1Schema }
   from '@happier-dev/protocol/automations/automationActionTriggerV1';
-import { resolveExternalActionRequesterServerRequestHeaders } from './externalActionExecutionAuthorization';
+import { resolveExternalActionRequesterServerRequestHeaders } from './externalActionRequestHeaders';
 
 type ResolveServerFeaturesSnapshot = (signal?: AbortSignal) =>
   | CliServerFeaturesSnapshot

@@ -15,7 +15,7 @@ import { SCM_WORKTREE_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/
 import { PROJECT_DEFINITION_ACTION_IDS, isRequesterProjectDefinitionActionIdV1 } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
 import { projectActionFailureCauseV1, readActionErrorCodeV1, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { admitAcceptedWorkflowRunAuthorization, readAcceptedWorkflowRunId } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
-import { APPROVED_ASK_REPLAY_VERIFY_HEADER_V1, EXTERNAL_ACTION_WORKFLOW_RUN_HEADER_V1, parseExternalActionResponseEnvelopeV1, readExternalActionResponseExecutionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { APPROVED_ASK_REPLAY_VERIFY_HEADER_V1, parseExternalActionResponseEnvelopeV1, readExternalActionResponseExecutionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { type ExternalActionHeaderRefusal, refuseExternalActionHeaders } from './externalActionHeaderRefusal';
 import type { ExternalActionIssuerRefusal } from './externalActionIssuerRefusal';
 import { INTERNAL_TASK_LIST_ACTION_ID_V1, INTERNAL_TASK_READ_ACTION_ID_V1, TRIAGE_INTERNAL_TASK_GET_ACTION_LOCAL_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
@@ -34,6 +34,7 @@ import { normalizeSessionCreationOrganizationPlacementV1 } from '@happier-dev/pr
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
+import { createExternalActionAuthorizedRequestHeaders, resolveExternalActionRequesterServerRequestHeaders } from './externalActionRequestHeaders';
 import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcriptMessageLookup';
 import { openSelectedProviderCredentialsV1, selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -101,17 +102,16 @@ import { ActionOperationGetV1ResponseSchema, readActionOperationTerminalResultV1
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, randomUUID } from 'node:crypto';
 
-import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, ExternalActionActionIdV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationVerifyResponseV1Schema, ExternalActionRequestEnvelopeSchema, externalActionTargetsEqualV1, projectExternalActionWorkflowPreparationTargetV1, bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1, startsEncryptedForeignRunV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionActionIdV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationVerifyResponseV1Schema, ExternalActionRequestEnvelopeSchema, externalActionTargetsEqualV1, projectExternalActionWorkflowPreparationTargetV1, bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1, startsEncryptedForeignRunV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1, signExternalActionMachineRpcRequestV1,
-  encodeDeploymentChildExecutionV1, createDeploymentChildExecutionProofV1,
+  createDeploymentChildExecutionProofV1,
   readSessionSpawnNativeCredentialChildV1, readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER, EXTERNAL_ACTION_REVIEWED_CHILD_HEADER, isDeploymentReadActionIdV1,
+import { isDeploymentReadActionIdV1,
   type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { encodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { ActionExecutorContext, ExternalActionExecutionAuthorizationV1, ExternalActionMachineRpcExecutionV1, ExternalActionRequestEnvelope, ExternalActionTargetV1 } from '@happier-dev/protocol';
 import { readHostReviewedParentV1, readHostAdmittedReviewedChildV1,
   readHostReviewedChildOperationV1, isHostAdmittedReviewedChildPolicyV1 } from '@happier-dev/protocol/actions/actionExecutor';
-import { readHostAdmittedReviewedRootV1, readHostAdmittedReviewedChildHttpProofV1, readHostReviewedChildOriginalAuthorizationV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
+import { readHostAdmittedReviewedRootV1, readHostAdmittedReviewedChildHttpProofV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 
 import { deriveDeploymentPrepareSessionSpawnInputV1, DeploymentPrepareInputV1Schema } from '@happier-dev/protocol/deployments/deploymentPreparationV1';
 import { isSessionActionChildCreationRootV1, readSessionActionChildCreationRpcEffectV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationActionIdsV1';
@@ -235,6 +235,8 @@ import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { readOwnInstallationRecipient, withInstallationXWing } from '@/daemon/externalActions/openInstalledControllerCodec';
+
+export { createExternalActionAuthorizedRequestHeaders, resolveExternalActionRequesterServerRequestHeaders };
 
 export type ExternalActionMachineRequestSigningKey = string | Uint8Array;
 export type DeploymentArchiveOriginForHost = NonNullable<NonNullable<ExternalActionMachineRpcExecutionV1['deploymentChildExecution']>['archiveOrigin']>;
@@ -3337,58 +3339,6 @@ export function createExternalActionSourceMachineRpcExecution(input: Readonly<{
   });
 }
 
-export function createExternalActionAuthorizedRequestHeaders(input: Readonly<{
-  authorization: ExternalActionExecutionAuthorizationV1;
-  effectActionId: string;
-  target: ExternalActionTargetV1;
-  installationId: string;
-  method: string;
-  path: string;
-  body?: unknown;
-  idempotencyKey?: string;
-  reviewedChild?: ReviewedActionChildHttpProofV1;
-  deploymentChildExecution?: WorkspaceSyncSourceExecutionV1;
-  deploymentArchiveOrigin?: DeploymentArchiveOriginForHost;
-  deploymentNativeIncumbentSource?: import('@happier-dev/protocol/actions/externalActionExecutionAuthorization').DeploymentChildExecutionProofV1['nativeIncumbentSource'];
-  privateKey: ExternalActionMachineRequestSigningKey;
-}>): RequesterAccountAuthorizationHeaders {
-  const binding = input.authorization.binding;
-  const mode = input.authorization.requesterAccountProjection?.accountEncryptionMode
-    ?? binding.accountEncryptionMode;
-  // The Session source spends a root bound to another Machine with its own key.
-  // As in its Machine RPC, the signed bytes name the bound installation.
-  const installationId = 'authentication' in binding && binding.sessionActionOrigin
-    && binding.sessionActionSource?.installationId === input.installationId ? binding.installationId : input.installationId;
-  const workflowRunId = readAcceptedWorkflowRunId(input.authorization);
-  return {
-    ...(mode === undefined ? {} : { [requesterAccountEncryptionMode]: mode }),
-    ...(workflowRunId === undefined ? {} : { [EXTERNAL_ACTION_WORKFLOW_RUN_HEADER_V1]: workflowRunId }),
-    ...(input.idempotencyKey === undefined ? {} : { 'Idempotency-Key': input.idempotencyKey }),
-    [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: input.authorization.token,
-    [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: input.effectActionId,
-    [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(input.target),
-    ...(input.reviewedChild ? { [EXTERNAL_ACTION_REVIEWED_CHILD_HEADER]: encodeReviewedActionChildHttpProofV1(input.reviewedChild) } : {}),
-    ...(input.deploymentChildExecution ? { [EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER]:
-      encodeDeploymentChildExecutionV1(input.deploymentChildExecution, input.deploymentArchiveOrigin, input.deploymentNativeIncumbentSource) } : {}),
-    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
-      authorizationToken: input.authorization.token,
-      effectActionId: input.effectActionId,
-      target: input.target,
-      installationId,
-      requestId: binding.requestId,
-      method: input.method,
-      path: input.path,
-      ...(input.body === undefined ? {} : { body: input.body }),
-      ...(input.idempotencyKey === undefined ? {} : { idempotencyKey: input.idempotencyKey }),
-      ...(input.reviewedChild ? { reviewedChild: input.reviewedChild } : {}),
-      ...(input.deploymentChildExecution ? { deploymentChildExecution: input.deploymentChildExecution } : {}),
-      ...(input.deploymentArchiveOrigin ? { deploymentArchiveOrigin: input.deploymentArchiveOrigin } : {}),
-      ...(input.deploymentNativeIncumbentSource ? { deploymentNativeIncumbentSource: input.deploymentNativeIncumbentSource } : {}),
-      privateKey: input.privateKey,
-    }),
-  };
-}
-
 export function createOtherComputerSignInSigner(input: Omit<Parameters<typeof createExternalActionAuthorizedRequestHeaders>[0],
   'method' | 'path' | 'body'>) {
   return (body: Readonly<{ machineId: string }>) => createExternalActionAuthorizedRequestHeaders({
@@ -4048,32 +3998,6 @@ export async function prepareExternalActionRequesterAccountAuthorization(
 ): Promise<ExternalActionExecutionAuthorizationV1 | null> {
   const result = await prepareExternalActionRequesterAccountAuthorizationResult(input);
   return 'authorization' in result ? result.authorization : null;
-}
-
-/** Build the request proof consumed by credentialAxios, which frames it and projects Home's refusal. */
-export async function resolveExternalActionRequesterServerRequestHeaders(input: Readonly<{
-  context: Pick<ActionExecutorContext, 'signal' | 'externalActionExecutionAuthorization'>;
-  effectActionId: string;
-  serverHttpBaseUrl: string;
-  method: string;
-  path: string;
-  body?: unknown;
-}>): Promise<RequesterAccountAuthorizationHeaders | null> {
-  const child = readHostAdmittedReviewedChildHttpProofV1(input.context);
-  const carried = input.context.externalActionExecutionAuthorization;
-  const servicesRead = readDeploymentReferenceServiceListEnvironmentIdV1(carried?.binding, input.effectActionId, child);
-  const authorization = servicesRead ? readHostReviewedChildOriginalAuthorizationV1(input.context) : carried;
-  const projection = authorization?.requesterHttpProjection;
-  if (!authorization || !projection || projection.accountId !== authorization.binding.accountId
-    || normalizeServerHttpBaseUrl(projection.serverHttpBaseUrl) !== normalizeServerHttpBaseUrl(input.serverHttpBaseUrl)
-    || input.context.signal?.aborted || !await projection.isCurrent()) return null;
-  const headers = await projection.createRequestHeaders({ effectActionId: input.effectActionId, method: input.method, path: input.path,
-    ...(input.body === undefined ? {} : { body: input.body }),
-    ...(input.context.signal ? { signal: input.context.signal } : {}),
-    ...(child && (child.actionId === input.effectActionId || servicesRead) ? { reviewedChild: child } : {}),
-  });
-  return headers ? { ...headers, ...(projection.accountEncryptionMode === undefined ? {}
-    : { [requesterAccountEncryptionMode]: projection.accountEncryptionMode }) } : null;
 }
 
 /** Capture the existing signed root transport without substituting Account bearer authority. */

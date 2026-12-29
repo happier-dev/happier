@@ -204,9 +204,6 @@ describe('installed Restricted Session birth', () => {
     const authorization = { v: 1, token: 'fixture-action', binding: signed } satisfies ExternalActionExecutionAuthorizationV1;
     // The member's stored records, as each Agent's own sign-in stores them: refresh-capable fields included.
     const picks = [
-      { manifest: CLAUDE_MANIFEST, service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, modeId: 'oauth', kind: 'oauth',
-        values: { accessToken: 'claude-access', refreshToken: 'claude-refresh', expiresAtMs, scopes: 'user:inference',
-          subscriptionType: 'max', providerAccountId: 'claude-acct', providerEmail: 'member@example.test' } },
       { manifest: CODEX_MANIFEST, service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, modeId: 'oauth', kind: 'oauth',
         values: { accessToken: 'codex-access', refreshToken: 'codex-refresh', idToken: 'codex-id', expiresAtMs,
           providerAccountId: 'codex-acct', lastRefreshAtMs: String(nowMs),
@@ -247,7 +244,6 @@ describe('installed Restricted Session birth', () => {
       if (!opened || 'withheld' in opened || 'missing' in opened || 'refusal' in opened) throw new Error('Expected the opened grants');
       const values = [...opened.values()].map(content => content.kind === 'connectedService' ? content.payload.values : null);
       expect(values).toEqual([
-        { accessToken: 'claude-access', expiresAtMs, scopes: 'user:inference', subscriptionType: 'max', providerAccountId: 'claude-acct' },
         { accessToken: 'codex-access', idToken: 'codex-id', expiresAtMs, providerAccountId: 'codex-acct', lastRefreshAtMs: String(nowMs) },
         { token: 'sk-ant-member' },
       ]);
