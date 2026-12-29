@@ -192,20 +192,25 @@ export function summarizeProviderRefusalV1(error: ProviderErrorV1): readonly [su
 }
 
 /** Names what has to be turned on where. Only for the caller's own answer: the short lines below also reach the Home. */
-function presentProviderNotEnabled({ code, connectionId, machineId }: ProviderErrorV1): string | undefined {
+function presentProviderNotEnabled({ code, connectionId, machineId }: ProviderErrorV1, cliOwnComputer: boolean): string | undefined {
   // Only a connection that is switched for all computers together is refused with this code.
   if (code === 'provider_connection_disabled' && connectionId) {
     return `The Provider ${JSON.stringify(connectionId)} is turned off for all computers (${code}). `
       + `Enable it in Settings > Providers, or with "happier providers enable ${connectionId}".`;
   }
   if (code !== 'provider_not_enabled_on_machine' || !connectionId || !machineId) return undefined;
+  const command = `"happier providers enable ${connectionId} --machine ${machineId}"`;
   return `The Provider ${JSON.stringify(connectionId)} is not enabled on the computer ${JSON.stringify(machineId)} (${code}). `
-    + `Enable it for that computer in Settings > Providers, or with "happier providers enable ${connectionId} --machine ${machineId}".`;
+    + (cliOwnComputer
+      ? `Enable it in Settings > Providers in the Happier app, or run ${command} on your own computer.`
+      : `Enable it for that computer in Settings > Providers, or with ${command}.`);
 }
 
 /** The full sentence. `modelId` is what the caller asked for, when only the caller knows it. */
-export function describeProviderRefusalV1(refusal: ProviderErrorV1, modelId?: string): string {
-  const notEnabled = presentProviderNotEnabled(refusal);
+export function describeProviderRefusalV1(refusal: ProviderErrorV1, modelId?: string,
+  options?: Readonly<{ cliOwnComputer: true }>,
+): string {
+  const notEnabled = presentProviderNotEnabled(refusal, options?.cliOwnComputer === true);
   if (notEnabled) return notEnabled;
   const [summary, recovery] = summarizeProviderRefusalV1(refusal);
   const asked = modelId && (refusal.action === 'review_compatibility' || refusal.action === 'choose_model')

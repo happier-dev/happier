@@ -2748,14 +2748,26 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                     context: signal ? { ...context, signal } : context, run: dispatch })
                   : await dispatch(signal);
                 const settled = requester && await consumeMachineApproval(requester, requestId);
-                if (settled?.ok && parsedActionId.data === 'providers.connections.enabled.set') {
-                  const [{ saveReturnedProviderMachineGrantV1 }, { parseProviderActionRequestV1 }, { createCliAccountProviderActionExecuteV1 }] = await Promise.all([
-                    import('@happier-dev/protocol/providers/executeProviderActionV1'), import('@happier-dev/protocol/providers/providerActionsV1'),
-                    import('@/providers/connections/accountActions')]);
-                  // The guest approved this Machine, so a grant it returns for any other one is refused.
-                  return await saveReturnedProviderMachineGrantV1(parseProviderActionRequestV1(parsedActionId.data,
-                    { ...readRecord(admittedInput), machineId: requesterTarget.machineId }), settled.result, requesterContext,
-                  createCliAccountProviderActionExecuteV1({ credentials, serverHttpBaseUrl: resolveActionServerApiUrl() }));
+                if (settled && isProviderActionIdV1(parsedActionId.data)) {
+                  const actionId = parsedActionId.data;
+                  const { parseProviderActionRequestV1, PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1 } =
+                    await import('@happier-dev/protocol/providers/providerActionsV1');
+                  const enabledAction = actionId === PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1.setEnabled;
+                  if (settled.ok ? enabledAction : originalCliCaller && ordinary
+                    && (enabledAction || actionId === PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1)) {
+                    const [{ recoverProviderActionWithoutMachineV1, saveReturnedProviderMachineGrantV1 },
+                      { createCliAccountProviderActionExecuteV1 }] = await Promise.all([
+                      import('@happier-dev/protocol/providers/executeProviderActionV1'), import('@/providers/connections/accountActions')]);
+                    const request = parseProviderActionRequestV1(actionId, { ...readRecord(admittedInput), machineId: requesterTarget.machineId });
+                    const account = createCliAccountProviderActionExecuteV1({ credentials, serverHttpBaseUrl: resolveActionServerApiUrl(),
+                      ...(params.readCredentials ? { isCredentialCurrent: async () => sameStoredCredentials(credentials, await readCurrentCredentials()) } : {}),
+                    });
+                    if (settled.ok) return await saveReturnedProviderMachineGrantV1(request, settled.result, requesterContext, account);
+                    // The Machine could not ask. A local enable may proceed only if the CLI has no outstanding Ask.
+                    const recovered = await recoverProviderActionWithoutMachineV1(request, requesterContext, requesterTarget.machineId,
+                      settled, account, async () => !(await readCliAsk(spec, admittedInput)).required);
+                    if (recovered) return recovered;
+                  }
                 }
                 if (settled) return settled;
               } catch (error) {

@@ -347,13 +347,13 @@ it.each([
 });
 
 it.each([
-  'provider', 'unknown_model', 'unoffered_model', 'agent_signed_out', 'child_exit', 'content_root_pending',
+  'provider', 'provider_off', 'unknown_model', 'unoffered_model', 'agent_signed_out', 'child_exit', 'content_root_pending',
   'home_unavailable', 'connected_account_missing', 'admission', 'wait_admission', 'wait_timeout',
   'team_authentication', 'default_agent_unavailable',
 ] as const)('preserves the typed %s cause through public Action transport and JSON or thrown Session-create errors', async (kind) => {
   const waitsAfterCreation = kind === 'wait_admission' || kind === 'wait_timeout';
   const sessionId = 'c123456789012345678901234';
-  const providerError = createProviderErrorV1('provider_endpoint_unavailable', {
+  const providerError = createProviderErrorV1(kind === 'provider_off' ? 'provider_not_enabled_on_machine' : 'provider_endpoint_unavailable', {
     connectionId: 'pc_gateway', machineId: 'machine-a',
   });
   const unknownModelError = createProviderErrorV1('provider_compatibility_unverified', {
@@ -401,7 +401,7 @@ it.each([
       }))
     : kind === 'team_authentication'
     ? SessionSpawnNewResultV1Schema.parse({ type: 'error', code: 'session_access_authentication_required', retryable: false })
-    : kind === 'provider'
+    : kind === 'provider' || kind === 'provider_off'
     ? SessionSpawnNewResultV1Schema.parse({ type: 'error', code: 'spawn_failed',
         retryable: providerError.retryable, providerError })
     : kind === 'child_exit'
@@ -471,6 +471,8 @@ it.each([
             code: 'CHILD_EXITED_BEFORE_WEBHOOK', childExit: { code: 1, signal: null },
           } }
           : kind === 'provider' ? { code: 'spawn_failed', retryable: true, providerError }
+          : kind === 'provider_off' ? { code: 'spawn_failed', providerError,
+            message: expect.stringMatching(/Settings > Providers.*happier providers enable pc_gateway --machine machine-a.*your own computer/) }
           : kind === 'unknown_model' ? { code: 'spawn_failed', details: { providerError: unknownModelError },
             message: expect.stringMatching(/out of date.*“no-such-model”/i) }
           : kind === 'unoffered_model' ? { code: 'spawn_failed',

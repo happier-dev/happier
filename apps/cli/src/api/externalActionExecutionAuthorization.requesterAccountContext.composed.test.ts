@@ -1719,6 +1719,109 @@ it('prints a command that turns the guest’s own Provider on for another person
   });
 });
 
+it.each([
+  ['plain', 'providers'], ['e2ee', 'providers'], ['plain', 'actions'], ['e2ee', 'actions'],
+  ['plain', 'generated'], ['e2ee', 'generated'],
+] as const)('enables a guest Provider from their signed-in %s CLI using %s on a restricted Machine', async (mode, command) => {
+  await withConfiguredDaemonTestHome({ prefix: 'guest-restricted-provider-' }, async () => {
+    const { routeProviderCliActions } = await import('@/cli/commands/providers/actionDependencies');
+    const { handleProvidersCliCommand } = await import('@/cli/commands/providers');
+    const { default: nacl } = await import('tweetnacl');
+    const { computeAccountEncryptionMigrateKeyFingerprintV1 } = await import('@happier-dev/protocol/account/encryptionKeyFingerprintV1');
+    const secret = new Uint8Array(32).fill(23);
+    const publicKey = nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey;
+    const contentRoot = deriveAccountContentRootV2(secret);
+    const material = mode === 'plain' ? null : { type: 'contentRoot' as const, contentRoot };
+    const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+      connections: [{ v: 1, id: 'pc_saved', source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
+        role: 'named', displayName: 'Requester connection', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
+    });
+    const requesterProviderCatalog = mode === 'plain'
+      ? sealProviderConnectionsContentV1({ mode, catalog, material: null, writePolicy: admitAccountWritePolicy({ mode }) })
+      : sealProviderConnectionsContentV1({ mode, catalog, material: { type: 'contentRoot', contentRoot },
+        writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: 1 }) });
+    const credentials: StoredCredentials = { token: token(), encryption: mode === 'plain' ? null : { type: 'legacy', secret },
+      credentialProvenance: 'stored_session' };
+    const events: string[] = [];
+    const writes: unknown[] = [];
+    const targets: Awaited<ReturnType<typeof home>>[] = [];
+    const createExecutor = async (actionId: ActionId, input: unknown, options?: Parameters<typeof createCliActionExecutorFromCredentials>[0]) => {
+      const target = await home(mode, events, { originalOwnAction: actionId, switchedRequesterInput: input,
+        restrictedProviderTarget: true, requesterProviderCatalog, ...(mode === 'e2ee' ? { requesterAccountScopedWriteV2At: 1,
+          switchedRequesterFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(publicKey) } : {}),
+        onProviderCatalogWrite: body => { writes.push(body); },
+      });
+      targets.push(target);
+      return { target, executor: createCliActionExecutorFromCredentials({ ...options, serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId, credentials,
+        actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }), getAccountSettings: () => accountSettingsParse({}) },
+        resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+          features: { providers: { enabled: true } }, capabilities: { serverIdentity: { serverIdentityId: homeIdentityId } } }) }),
+      }) };
+    };
+    const runWithHome = async <T>(url: string, run: () => Promise<T>): Promise<T> =>
+      await withConfiguredDaemonTestHome({ prefix: 'guest-restricted-provider-home-',
+        env: { HAPPIER_SERVER_URL: url, HAPPIER_WEBAPP_URL: url },
+      }, async () => {
+        resetActiveAccountSettingsSnapshotForTests();
+        resetInMemoryAccountSettingsContextForTests();
+        return await run();
+      });
+    const output = captureConsoleJsonOutput();
+    const previousExitCode = process.exitCode;
+    try {
+      if (command !== 'providers') {
+        const actionId = 'providers.connections.enabled.set';
+        const input = { action: 'setEnabled', scope: 'machine', connectionId: 'pc_saved', enabled: true };
+        const { target } = await createExecutor(actionId, { ...input, machineId: 'alice-machine' });
+        const invocation = ['--request-id', 'request-1', '--machine-id', 'alice-machine', '--input-json', JSON.stringify(input), '--json'];
+        await runWithHome(target.url, async () => {
+          const deps = {
+            readCredentialsFn: async () => credentials,
+            createExecutorFn: (options: Parameters<typeof createCliActionExecutorFromCredentials>[0]) =>
+              createCliActionExecutorFromCredentials({ ...options, serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId, credentials,
+                actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }), getAccountSettings: () => accountSettingsParse({}) },
+                resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+                  features: { providers: { enabled: true } }, capabilities: { serverIdentity: { serverIdentityId: homeIdentityId } } }) }),
+              }),
+          };
+          if (command === 'actions') return handleActionsCommand(['invoke', actionId, ...invocation], deps);
+          const { resolveAdmittedActionCliCommand } = await import('@/cli/commandRegistry');
+          const { runCompiledActionCliCommand } = await import('@/cli/actions/executeCommand');
+          const argv = ['providers', 'connections', 'enabled', 'set', ...invocation.slice(2)];
+          const compiled = await resolveAdmittedActionCliCommand(argv);
+          expect(compiled?.spec.id).toBe(actionId);
+          await runCompiledActionCliCommand({ command: compiled!, argv, deps });
+        });
+      } else {
+        const unused = async () => { throw new Error('Not part of this command'); };
+        const deps = routeProviderCliActions({ assertProvidersFeatureEnabled: () => {}, allocateConnectionId: () => 'pc_unused',
+          loadSnapshot: async () => ({ accountSettings: {}, machineId: 'bob-machine', registry: { providersByContributionKey: new Map() } }),
+          readJsonFile: unused, prompt: unused, promptSecret: unused, createSavedSecret: unused,
+        }, async (actionId, input) => {
+          const { target, executor } = await createExecutor(actionId, input);
+          return runWithHome(target.url, () => executor.execute(actionId, input,
+            { surface: 'cli', authority: 'present_user', actionRequestId: 'request-1' }));
+        });
+        const args = ['providers', 'enable', 'pc_saved', '--machine', 'alice-machine', '--json'];
+        await handleProvidersCliCommand({ args, rawArgv: args, terminalRuntime: null }, async () => deps);
+      }
+      const result = output.json();
+      expect(result, JSON.stringify({ result, events })).toMatchObject({ ok: true });
+    } finally {
+      output.restore();
+      process.exitCode = previousExitCode;
+    }
+    expect(events).toContain('home-authorized');
+    expect(targets.map(target => target.readReceived())).toEqual(targets.map(() => undefined));
+    expect(writes).toHaveLength(1);
+    const { content, expectedRevision } = ProviderConnectionsRowMutationV1Schema.parse(writes[0]);
+    expect(expectedRevision).toBe(1);
+    expect(openProviderConnectionsContentV1({ mode, content, material })).toMatchObject({
+      status: 'opened', catalog: { connections: [{ id: 'pc_saved' }], machineGrants: [{ connectionId: 'pc_saved', machineId: 'alice-machine' }] },
+    });
+  });
+});
+
 it('reopens a switched foreign Deploy approval and signed native child on the original installation', async () => {
   const machineId = 'alice-machine';
   const serverId = 'home';

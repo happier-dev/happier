@@ -88,6 +88,54 @@ it.each([
   });
 });
 
+it.each([
+  ['plain', 'actions'], ['e2ee', 'actions'], ['plain', 'providers'], ['e2ee', 'providers'],
+] as const)('guides a guest enabling a Provider from a restricted %s Session using %s', async (mode, command) => {
+  await withTempDir('happier-session-mcp-provider-', async directory => {
+    const { readRestrictedRequesterAccountRefusalV1 } = await import('@happier-dev/protocol/auth/restrictedMachineCredentialScope');
+    const operations: string[] = [];
+    const daemon = await createSessionDaemonAuthorityFixture({
+      sessionId: 'code-mode-session',
+      execute: async operation => {
+        operations.push(operation.actionId);
+        return readRestrictedRequesterAccountRefusalV1({ accountEncryptionMode: mode, restrictedTarget: true }, 'account_credentials')!;
+      },
+    });
+    let fixture: Awaited<ReturnType<typeof openCodeModeMcpFixture>> | undefined;
+    try {
+      fixture = await openCodeModeMcpFixture({ servers: [] });
+      const contextPath = join(directory, 'context.json');
+      await writeFile(contextPath, JSON.stringify(fixture.profile.sessionMcpContext), { mode: 0o600 });
+      vi.stubEnv(SESSION_MCP_CONTEXT_FILE_ENV, contextPath);
+      const readCredentialsFn = vi.fn(async () => null);
+      const output = captureStdout();
+      try {
+        const input = { action: 'setEnabled', scope: 'machine', connectionId: 'pc_saved', enabled: true };
+        if (command === 'providers') {
+          const { handleProvidersCliCommand } = await import('@/cli/commands/providers');
+          const argv = ['providers', 'enable', 'pc_saved', '--machine', 'fixture-machine', '--json'];
+          await handleProvidersCliCommand({ args: argv, rawArgv: argv, terminalRuntime: null }, async () => {
+            throw new Error('The restricted Session must use its own Action transport');
+          });
+          expect(operations).toEqual(['providers.connections.describe']);
+        } else {
+          await handleActionsCommand(['invoke', 'providers.connections.enabled.set', '--machine-id', 'fixture-machine',
+            '--input-json', JSON.stringify(input), '--json'], { readCredentialsFn });
+          expect(operations).toEqual(['providers.connections.enabled.set']);
+          expect(readCredentialsFn).not.toHaveBeenCalled();
+        }
+        expect(JSON.parse(output.text())).toMatchObject({ ok: false, error: {
+          code: 'requester_account_material_unavailable',
+          ...(command === 'actions' ? { failureCause: { nativeErrorReason: 'session_runs_without_requester_sign_in' } } : {}),
+          message: expect.stringMatching(/Settings > Providers.*your own computer/),
+        } });
+      } finally { output.restore(); }
+    } finally {
+      try { await fixture?.close(); } finally { await daemon.close(); }
+    }
+  });
+});
+
 it('creates and reads a child through the inherited Session connection without signing in', async () => {
   await withTempDir('happier-session-mcp-child-', async directory => {
     const childId = 'guest-child';

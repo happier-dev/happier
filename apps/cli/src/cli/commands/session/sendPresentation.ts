@@ -69,7 +69,7 @@ function readRecord(value: unknown): Readonly<Record<string, unknown>> {
 function describeStartFailure(value: unknown): string | null {
   const detail = normalizeSpawnSessionErrorDetail(value);
   if (!detail) return null;
-  if (detail.kind === 'provider_error') return describeProviderRefusalV1(detail.providerError).replace(/\.$/u, '');
+  if (detail.kind === 'provider_error') return describeProviderRefusalV1(detail.providerError, undefined, { cliOwnComputer: true }).replace(/\.$/u, '');
   const code = readSpawnSessionRefusalCode(detail) ?? detail.kind;
   const reason = code === SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING ? 'The Session folder is missing'
     : 'message' in detail ? readString(detail.message)?.replace(/\.$/u, '') : null;

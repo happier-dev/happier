@@ -34,6 +34,7 @@ import { describeUnreachableHome } from '@/session/actions/localSessionControl';
 import { describeSessionIdLookupFailure } from '@/session/query/sessionIdPrefixScanBudget';
 import { describeHomeCertificateActionFailure } from '@/server/homeClientCertificateFiles';
 import { describeProviderRefusalV1, readProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
+import { PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { SessionGoalControlFailureV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { describeTeamCredentialRefusal } from './teamCredentialRefusalText';
@@ -92,6 +93,9 @@ export function describeUnregisteredComputerRefusal(details: unknown): string | 
     ? `Your Account limits which computers agents can use, and this computer isn’t registered yet. Run \`${readCliToolName()} daemon start\` to register this computer, then try again.`
     : undefined;
 }
+
+export const PROVIDER_ENABLE_FROM_OWN_ACCOUNT_MESSAGE =
+  'Enable this connection in Settings > Providers in the Happier app or from the CLI on your own computer.';
 
 export function resolveActionFailureMessage(
   message: string | undefined,
@@ -170,7 +174,10 @@ export function resolveActionFailureMessage(
   if (errorCode === 'recipient_key_unavailable' && isRecord(details) && details.reason === 'encryption_setup_required') {
     return `Finish encryption setup on a signed-in device, or use your recovery key with \`${readCliToolName()} auth recovery-key login\`.`;
   }
-  if (isSessionWithoutRequesterSignInCauseV1(failureCause)) return message && message !== errorCode ? message : SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1;
+  if (isSessionWithoutRequesterSignInCauseV1(failureCause)) {
+    if (options?.actionId === PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1.setEnabled) return PROVIDER_ENABLE_FROM_OWN_ACCOUNT_MESSAGE;
+    return message && message !== errorCode ? message : SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1;
+  }
   if (errorCode === 'approvals_not_supported' && failureCause && 'nativeErrorReason' in failureCause
     && failureCause.nativeErrorReason === APPROVAL_NOT_SUPPORTED_REASONS_V1.requesterSignInRequired) {
     return 'This needs an approval, and that Machine can’t ask you for one. Do it in the Happier app, signed in to your Account.';
@@ -207,7 +214,7 @@ export function resolveActionFailureMessage(
     }
   }
   const provider = readProviderRefusalV1({ error: message, errorCode, details });
-  if (provider) return describeProviderRefusalV1(provider, options?.modelId);
+  if (provider) return describeProviderRefusalV1(provider, options?.modelId, { cliOwnComputer: true });
   const model = describeUnofferedModel(details, options?.modelId);
   if (model) return model;
   const handoff = !message || message === errorCode ? describeKeyHandoffRefusal(errorCode, details) : undefined;

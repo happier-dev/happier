@@ -2825,6 +2825,13 @@ Public provider connections can be enabled account-wide. Loopback and private-ne
 
 There is no saved "off for one machine" beside an account-wide grant. `providers.connections.enabled.set` with scope `machine` therefore changes only that machine's own grant; where the account-wide grant is what covers the machine, it changes nothing and refuses with `provider_account_scope_required`. The command line, Agents and the app read that refusal or the machine view's `scope`; none of them decides it again.
 
+In 0.3 development, a guest can enable an eligible saved Provider for a lent
+Restricted machine from Settings > Providers or their own signed-in CLI.
+The requester's device saves the grant in their Account catalog after Home
+admits use of the target machine. From a Restricted Session, use the app
+or run `happier providers enable <connection-id> --machine <machine-id>`
+on your own computer.
+
 In 0.3 development, a managed gateway that is on for the Account is on for every
 one of the person's own machines: creating it was the yes, and no machine asks
 again. Moving it keeps it on for them when the person does it in their own form

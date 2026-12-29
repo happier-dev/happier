@@ -262,7 +262,10 @@ export async function cmdSessionCreate(
   const created = readSessionSpawnNewActionResultV1(parsedCreated.data);
   if (created.type === 'error') {
     const { type: _type, code, retryable, ...cause } = created;
-    const error = { code, ...(retryable ? { retryable: true } : {}), ...cause };
+    const providerMessage = 'providerError' in cause && cause.providerError?.code === 'provider_not_enabled_on_machine'
+      ? resolveActionFailureMessage(undefined, undefined, code, cause) : undefined;
+    const error = { code, ...(retryable ? { retryable: true } : {}), ...cause,
+      ...(providerMessage ? { message: providerMessage } : {}) };
     if (structuredCreationOutput) {
       await printJsonEnvelope({
         ok: false,
@@ -282,7 +285,7 @@ export async function cmdSessionCreate(
       ? 'Sign in with a method accepted by this Team, then try again.'
       : code === 'session_access_authentication_unavailable'
         ? 'This Team’s required sign-in methods are unavailable. Contact your Home administrator.'
-        : resolveActionFailureMessage(launchMessage, undefined, code, cause, { modelId: spawnRequest.modelId }) ?? code;
+        : providerMessage ?? resolveActionFailureMessage(launchMessage, undefined, code, cause, { modelId: spawnRequest.modelId }) ?? code;
     throw Object.assign(new Error(formatCliActionFailureText(message, { errorCode: code, errorMessage: message, ...cause })), error);
   }
   if (created.type === 'pending') {
