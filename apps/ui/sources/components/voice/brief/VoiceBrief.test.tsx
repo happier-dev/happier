@@ -188,10 +188,18 @@ function transport() {
             await waitForTestEvent(lifecycle!.subscribe, lifecycle!.getSnapshot, value => value.status === 'error');
             expect(lifecycle?.getSnapshot().status).toBe('error');
         },
-        async startOutput() {
-            peers.at(-1)!.channel.message(JSON.stringify({ type: 'output_audio_buffer.started', event_id: 'brief-output-started', response_id: 'brief-response' }));
+        async startOutput(id = 'brief-response') {
+            const channel = peers.at(-1)!.channel;
+            channel.message(JSON.stringify({ type: 'response.created', event_id: `${id}-created`, response: { id, status: 'in_progress' } }));
+            channel.message(JSON.stringify({ type: 'output_audio_buffer.started', event_id: `${id}-output-started`, response_id: id }));
             await waitForTestEvent(lifecycle!.subscribe, lifecycle!.getSnapshot, value => value.mode === 'speaking');
             expect(lifecycle?.getSnapshot().mode).toBe('speaking');
+        },
+        async finishOutput(id = 'brief-response') {
+            const channel = peers.at(-1)!.channel;
+            channel.message(JSON.stringify({ type: 'response.done', event_id: `${id}-done`, response: { id, status: 'completed', output: [] } }));
+            channel.message(JSON.stringify({ type: 'output_audio_buffer.stopped', event_id: `${id}-output-stopped`, response_id: id }));
+            await waitForTestEvent(lifecycle!.subscribe, lifecycle!.getSnapshot, value => value.mode !== 'speaking');
         },
     };
 }
@@ -942,6 +950,25 @@ describe('mounted Voice Brief request', () => {
         expect(lifecycle?.getSnapshot().status).toBe('connected');
     });
 
+    it('keeps a later answer speaking when Stop comes from the earlier Brief', async () => {
+        const speech = await installTransport();
+        await selectService();
+        void lifecycle?.toggle(null);
+        await speech.connect();
+        screen = await renderScreen(renderHome());
+        await act(async () => { executeVoiceBriefOperation('request'); });
+        await speech.waitForSpoken();
+        await act(async () => speech.startOutput());
+        expect(screen.findByTestId('voice-brief.stop')).toBeTruthy();
+        await act(async () => speech.finishOutput());
+        await act(async () => speech.startOutput('later-answer'));
+        expect(executeVoiceBriefOperation('stop', { expectedAttemptId: getVoiceSessionAttemptId()! }))
+            .toEqual({ ok: false, errorCode: 'voice_brief_stop_unavailable' });
+        expect(screen.findByTestId('voice-brief.stop')).toBeNull();
+        expect(speech.interrupted).toHaveLength(0);
+        expect(lifecycle?.getSnapshot().mode).toBe('speaking');
+    });
+
     it('renders real Inbox identities through the Brief projection and opens their exact Home destinations', async () => {
         const sessions = (['permission_required', 'failed', 'ready_after_read'] as const).map((reason, index) => createSessionFixture({
             id: `work-${index}`, serverId: account!.home.id, metadata: { path: '/repo', host: 'test', summary: { text: `Release captain ${index}`, updatedAt: 1 } },
@@ -1262,6 +1289,8 @@ describe('mounted Voice Brief request', () => {
         await openBrief();
         const attemptId = getVoiceSessionAttemptId();
         await speech.waitForSpoken();
+        await act(async () => speech.startOutput('initial-brief'));
+        await act(async () => speech.finishOutput('initial-brief'));
         let outcome;
         const decoded = decodeVoiceAssistantActions([{ t: 'requestVoiceBrief', args: { clientId: 'voice-client', expectedAttemptId: 'brief-request' } }]);
         expect(decoded.invalidActionBlock).toBeUndefined();
