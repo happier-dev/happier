@@ -315,6 +315,7 @@ import {
 import {
     loadPendingAccountSettings,
     savePendingAccountSettings,
+    subscribeOtherTabsPendingAccountSettings,
 } from './domains/state/accountSettingsPersistence';
 import { listPendingOutboxSessionIds } from './domains/state/pendingOutboxPersistence';
 import {
@@ -1772,7 +1773,8 @@ class Sync {
     private readonly pluginAvailabilityProjectionHydrator =
         createActivePluginAccountAvailabilityProjectionHydrator();
     private activityAccumulator: ActivityUpdateAccumulator;
-    private pendingSettings: Partial<Settings> = {};
+    /** Waiting changes this device could not store. All others are in the record every tab of this App shares. */
+    private unstoredPendingSettings: Partial<Settings> = {};
     private pendingSettingsScope: AccountSettingsScope | null = null;
     private pendingSettingsFlushTimer: ReturnType<typeof setTimeout> | null = null;
     private pendingSettingsDirty = false;
@@ -2009,6 +2011,9 @@ class Sync {
         subscribeSessionTranscriptConsumerReleases(() => {
             this.sessionTranscriptRetention.scheduleSweep();
         });
+        // Nothing changed in this tab: what it shows is worked out again with what waits on the whole device.
+        subscribeOtherTabsPendingAccountSettings(() => this.pendingSettingsScope,
+            () => storage.getState().applySettingsLocal({}, true, this.pendingSettings));
         fireAndForget(Promise.resolve().then(() => {
             if (isEmbedWindowContext()) return;
             const pruned = pruneStaleInstanceChangesCursors({
@@ -2915,7 +2920,7 @@ class Sync {
         this.authoringMemoryRuntime = null;
         storage.getState().resetAuthoringMemory();
         this.flushSessionMaterializedMaxSeqForCurrentScopeNow();
-        this.pendingSettings = {};
+        this.unstoredPendingSettings = {};
         this.pendingSettingsScope = null;
         this.sessionMaterializedMaxSeqById = {};
         this.deferredTranscriptState = createDeferredTranscriptState();
@@ -2955,7 +2960,7 @@ class Sync {
         storage.getState().activateProfileScope(scope, legacyScopes);
         storage.getState().activateProjectAccountRowsScope(scope);
         storage.getState().activateSessionLocalStateScope(scope);
-        this.pendingSettings = loadPendingAccountSettings(scope);
+        this.unstoredPendingSettings = {};
         this.pendingSettingsScope = scope;
         this.sessionMaterializedMaxSeqById = loadSessionMaterializedMaxSeqById(scope);
         this.deferredTranscriptState = createDeferredTranscriptState();
@@ -3009,20 +3014,30 @@ class Sync {
         }
     }
 
-    private persistPendingSettings(scope: AccountSettingsScope, settings: Partial<Settings>): boolean {
-        return savePendingAccountSettings(scope, settings, { tolerateStorageRefusal: true });
+    private get pendingSettings(): Partial<Settings> {
+        return { ...(this.pendingSettingsScope ? loadPendingAccountSettings(this.pendingSettingsScope) : {}), ...this.unstoredPendingSettings };
     }
 
-    private flushPendingSettingsForCurrentScopeNow(candidate?: Partial<Settings>): boolean {
+    private set pendingSettings(settings: Partial<Settings>) {
         const scope = this.pendingSettingsScope;
-        // A refused candidate leaves the existing queue and its scheduled flush in place.
-        if (candidate && (!scope || !this.persistPendingSettings(scope, candidate))) return false;
+        if (scope && this.trySavePendingSettings(settings)) return;
+        this.unstoredPendingSettings = removeCommittedPendingSettings(settings, scope ? loadPendingAccountSettings(scope) : {});
+    }
+
+    private trySavePendingSettings(settings: Partial<Settings>): boolean {
+        if (!this.pendingSettingsScope
+            || !savePendingAccountSettings(this.pendingSettingsScope, settings, { tolerateStorageRefusal: true })) return false;
+        this.unstoredPendingSettings = {};
+        return true;
+    }
+
+    private flushPendingSettingsForCurrentScopeNow(): void {
         if (this.pendingSettingsFlushTimer) {
             clearTimeout(this.pendingSettingsFlushTimer);
             this.pendingSettingsFlushTimer = null;
         }
         this.pendingSettingsDirty = false;
-        return candidate !== undefined || !scope || this.persistPendingSettings(scope, this.pendingSettings);
+        if (Object.keys(this.unstoredPendingSettings).length > 0) this.trySavePendingSettings(this.pendingSettings);
     }
 
     private schedulePendingSettingsFlush = () => {
@@ -8192,7 +8207,7 @@ class Sync {
                 this.pendingSettings = next;
             },
             ...(saveBeforePublishing ? {
-                trySavePendingSettings: (next: Partial<Settings>) => this.flushPendingSettingsForCurrentScopeNow(next),
+                trySavePendingSettings: (next: Partial<Settings>) => this.trySavePendingSettings(next),
             } : {}),
             schedulePendingSettingsFlush: () => {
                 if (saveBeforePublishing) this.settingsSync.invalidate();
@@ -12601,15 +12616,11 @@ class Sync {
             settingsSecretsKey: this.settingsSecretsKey,
             settingsSecretsReadKeys: this.settingsSecretsReadKeys,
             clearPendingSettings: (nextPendingSettings) => {
-                if (settingsScope) {
-                    this.persistPendingSettings(settingsScope, nextPendingSettings);
-                    if (areAccountSettingsScopesEqual(this.pendingSettingsScope, settingsScope)) {
-                        this.pendingSettings = nextPendingSettings;
-                    }
-                    return;
-                }
-                if (!this.pendingSettingsScope) {
+                if (areAccountSettingsScopesEqual(this.pendingSettingsScope, settingsScope)
+                    || (!settingsScope && !this.pendingSettingsScope)) {
                     this.pendingSettings = nextPendingSettings;
+                } else if (settingsScope) {
+                    savePendingAccountSettings(settingsScope, nextPendingSettings, { tolerateStorageRefusal: true });
                 }
             },
         };
@@ -12643,12 +12654,7 @@ class Sync {
                 await this.syncSettings();
             },
             clearPendingSettings: (submittedPendingSettings) => {
-                const settingsScope = this.pendingSettingsScope;
-                const nextPendingSettings = removeCommittedPendingSettings(this.pendingSettings, submittedPendingSettings);
-                if (settingsScope) {
-                    this.persistPendingSettings(settingsScope, nextPendingSettings);
-                }
-                this.pendingSettings = nextPendingSettings;
+                this.pendingSettings = removeCommittedPendingSettings(this.pendingSettings, submittedPendingSettings);
             },
         });
     }

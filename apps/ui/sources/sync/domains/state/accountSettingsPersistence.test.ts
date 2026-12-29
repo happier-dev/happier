@@ -170,8 +170,8 @@ describe('accountSettingsPersistence', () => {
             base: { light: 'light', dark: 'dark' }, overrides: { light: {}, dark: {} }, futurePresentation: { retained: true } };
         writeLegacyPendingAccountSettingsCache(scopeA, { themeProfiles: [profile] });
         mod.savePendingAccountSettings(scopeA, { analyticsOptOut: true });
-        expect(JSON.parse(store.get(pendingAccountSettingsStorageKey(scopeA))!)).toEqual({ analyticsOptOut: true, themeProfiles: [profile] });
-        expect(mod.loadPendingAccountSettings(scopeA)).not.toHaveProperty('themeProfiles');
+        expect(JSON.parse(store.get(pendingAccountSettingsStorageKey(scopeA))!)).toMatchObject({ analyticsOptOut: true, themeProfiles: [profile] });
+        expect(mod.loadPendingAccountSettings(scopeA)).toEqual({ analyticsOptOut: true });
     });
 
     it('retains the theme acknowledgement checkpoint across ordinary pending flushes', async () => {

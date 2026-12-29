@@ -40,6 +40,7 @@ import { getStorage as getSessionOrganizationStorage } from '@/sync/domains/stat
 import {
     loadAccountSettings,
     loadPendingAccountSettings,
+    readPendingAccountSettingsChoices,
 } from '@/sync/domains/state/accountSettingsPersistence';
 import { areAccountSettingsJsonValuesEqual } from '@/sync/domains/settings/accountSettingsStructuralEquality';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -264,6 +265,9 @@ export type SyncSettingsParams<TOneShotMutationValue = never> = {
     }>;
 };
 
+/** The version at which the Home confirmed an "off" this device then had no room to store as accepted. */
+const confirmedVersionByScope = new Map<string, number | null>();
+
 export function syncSettings<TOneShotMutationValue>(
     params: SyncSettingsParams<TOneShotMutationValue> & Required<Pick<SyncSettingsParams<TOneShotMutationValue>, 'oneShotServerSettingsMutation'>>,
 ): Promise<OneShotAccountSettingsMutationResult<TOneShotMutationValue>>;
@@ -342,7 +346,8 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
     let lastVersionMismatch: { expectedVersion: number; currentVersion: number; pendingKeys: string[] } | null = null;
     const pendingAccountSettings = stripReadOnlyAccountSettingsDelta(stripLocalOnlyAccountSettings(pendingSettings)) as Record<string, unknown>;
     const pendingLegacySessionOrganizationSettings = pickMigratedSessionOrganizationSettings(pendingAccountSettings);
-    const pendingServerSettings = stripMigratedSessionOrganizationSettings(pendingAccountSettings) as Partial<Settings>;
+    let pendingServerSettings = stripMigratedSessionOrganizationSettings(pendingAccountSettings) as Partial<Settings>;
+    let submittedChoices = readWaitingChoices();
     let legacySessionOrganizationImportCompletedThisRun = false;
 
     if (params.accountSettingsMutation && params.oneShotServerSettingsMutation) {
@@ -414,6 +419,10 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
             settings: settingsParse(loaded.settings),
             version: loaded.version,
         };
+    }
+
+    function readWaitingChoices(): Readonly<Record<string, unknown>> {
+        return settingsScope ? readPendingAccountSettingsChoices(settingsScope) : {};
     }
 
     function loadPendingSettingsForCapturedScope(): Partial<Settings> {
@@ -711,10 +720,14 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
     function readPendingSettingsWithout(submittedPendingSettings: Partial<Settings>, options?: ClearPendingOptions): Partial<Settings> {
         const currentPendingSettings = loadPendingSettingsForCapturedScope();
         const mergedCurrentPendingSettings = {
-            ...pendingSettings,
+            ...(params.getPendingSettings ? {} : pendingSettings),
             ...currentPendingSettings,
         } as Partial<Settings>;
-        const nextRawPendingSettings = removeCommittedPendingSettings(mergedCurrentPendingSettings, submittedPendingSettings) as Record<string, unknown>;
+        const waitingChoices = readWaitingChoices();
+        // The same value chosen again later is another choice.
+        const answered = Object.fromEntries(Object.entries(submittedPendingSettings)
+            .filter(([key]) => waitingChoices[key] === submittedChoices[key])) as Partial<Settings>;
+        const nextRawPendingSettings = removeCommittedPendingSettings(mergedCurrentPendingSettings, answered) as Record<string, unknown>;
         return options?.preserveMigratedSessionOrganizationSettings
             ? nextRawPendingSettings as Partial<Settings>
             : stripMigratedSessionOrganizationSettings(nextRawPendingSettings) as Partial<Settings>;
@@ -733,6 +746,18 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         const { stored } = applyRawSettingsProjection({ ...projection,
             remainingPendingSettings: readPendingSettingsWithout(pendingServerSettings, options) });
         clearCommittedPendingSettings(stored ? pendingServerSettings : readReleasablePendingSettings(), options);
+        if (settingsScope) confirmedVersionByScope.set(accountSettingsScopeKeySuffix(settingsScope), stored ? null : projection.version);
+    }
+
+    /**
+     * What the Home holds at this moment proves nothing about an opposite choice still on its way from another tab, so a
+     * waiting choice is always sent: the Home's version check then settles which came last. Already confirmed there is only
+     * the person's own "off" that waits because this device could not store the answer.
+     */
+    function hasUnconfirmedPendingSettings(version: number): boolean {
+        if (Object.keys(pendingServerSettings).length === 0) return false;
+        return !settingsScope || Object.keys(readReleasablePendingSettings()).length > 0
+            || confirmedVersionByScope.get(accountSettingsScopeKeySuffix(settingsScope)) !== version;
     }
 
     /** Submitted changes that may stop waiting without the Home or this device keeping them: all but the person's own "off" for reporting. */
@@ -1006,6 +1031,12 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                 ? await migrateReleasedThemeProfiles({ ...themeProfileTransfer, profiles: baseline.raw?.themeProfiles, signal: params.signal }) : null;
             const mutationBaseline = migratedThemes ? { ...preparedBaseline } : preparedBaseline;
             if (migratedThemes && mutationBaseline) delete mutationBaseline.themeProfiles;
+            // Another tab may have changed or sent these meanwhile: the last choice on this device counts.
+            if (params.getPendingSettings && !params.oneShotServerSettingsMutation) {
+                submittedChoices = readWaitingChoices();
+                pendingServerSettings = stripMigratedSessionOrganizationSettings(stripReadOnlyAccountSettingsDelta(
+                    stripLocalOnlyAccountSettings(params.getPendingSettings())) as Record<string, unknown>) as Partial<Settings>;
+            }
             const pendingProjection = projectVoiceSettingsServerDelta(
                 pendingServerSettings, mutationBaseline ?? {}, readAdmittedVoiceProviderSettings(settingsScope),
             );
@@ -1033,6 +1064,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                 && deriveAccountRemoteAlertPolicyV1(baseline.raw) !== null;
             if (policyRepair ? !repairNeeded : (
                 !params.oneShotServerSettingsMutation?.commitPrepared
+                && !hasUnconfirmedPendingSettings(version)
                 && !baseline.serverIdentityKeysChanged
                 && !serverMutationChanged
                 && !merged.comparisonChanged
@@ -1353,8 +1385,9 @@ export function applySettingsLocalDelta(params: {
 
     const confirmNoOp = (): boolean => {
         const pending = getPendingSettings();
-        if (!params.trySavePendingSettings || !Object.keys(delta).some(key => Object.hasOwn(pending, key))) return true;
-        if (!params.trySavePendingSettings(pending)) return false;
+        const chosenAgain = Object.fromEntries(Object.entries(delta).filter(([key]) => Object.hasOwn(pending, key)));
+        if (!params.trySavePendingSettings || Object.keys(chosenAgain).length === 0) return true;
+        if (!params.trySavePendingSettings({ ...pending, ...chosenAgain })) return false;
         schedulePendingSettingsFlush();
         return true;
     };
@@ -1428,7 +1461,7 @@ export function applySettingsLocalDelta(params: {
         });
         return true;
     }
-    setPendingSettings(nextPending);
+    if (!trySave) setPendingSettings(nextPending);
     dbgSettings('applySettings: pendingSettings updated', {
         pendingKeys: Object.keys(nextPending).sort(),
     });

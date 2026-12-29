@@ -17,7 +17,7 @@ vi.mock('@/config', async (importOriginal) => {
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 
-const events = ['own opt-out', 'own language', 'another tab saves an opt-out', 'another tab allows reporting', 'push', 'late push', 'accepted', 'refused', 'reload'] as const;
+const events = ['own opt-out', 'own language', 'another tab saves an opt-out', 'another tab allows reporting', 'an opt-out waits in another tab', 'push', 'late push', 'accepted', 'refused', 'reload'] as const;
 type Event = (typeof events)[number];
 
 /**
@@ -44,17 +44,21 @@ it.each([{ start: 'nothing waits', optedOut: false }, { start: 'an own opt-out w
     const { tracking } = await import('@/track');
     const { captureExceptionIfEnabled, resetCrashReportsOnLogout } = await import('@/utils/system/sentry');
 
+    /** What waits on this device is in the one record all tabs share. */
+    const waiting = () => loadPendingAccountSettings(scope);
+    const keepWaiting = (next: Partial<Settings>) => savePendingAccountSettings(scope, next);
     type Doc = { analyticsOptOut: boolean; crashReportsOptOut: boolean; preferredLanguage: string | null };
     const allowed: Doc = { analyticsOptOut: false, crashReportsOptOut: false, preferredLanguage: null };
     const off = { analyticsOptOut: true, crashReportsOptOut: true };
     let home = { version: 10, doc: allowed };
     let known = home;
     let expectedWaiting: Partial<Doc> = {};
-    let waiting: Partial<Settings> = {};
     let untouched = false;
     const reported: string[] = [];
     let posted: (() => void) | undefined;
     let writes = 0;
+    /** The Home has saved the next write; its answer arrives when this settles. */
+    let delivery = Promise.resolve();
     let reply: Promise<'accepted' | 'refused'> = Promise.resolve('accepted');
 
     harness.answer(serverId, '/v1/account/encryption', { body: { mode: 'plain', updatedAt: 1 } });
@@ -71,7 +75,11 @@ it.each([{ start: 'nothing waits', optedOut: false }, { start: 'an own opt-out w
         if (write.expectedVersion !== home.version) return Response.json({ success: false, error: 'version-mismatch',
             currentVersion: home.version, currentContent: content() }, { status: 409 });
         home = { version: home.version + 1, doc: { ...allowed, ...write.content.v } };
-        return Response.json({ success: true, version: home.version });
+        const accepted = Response.json({ success: true, version: home.version });
+        const late = delivery;
+        delivery = Promise.resolve();
+        await late;
+        return accepted;
     });
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url, init) => {
         reported.push(...JSON.parse(String(init?.body)).events.map((event: { name: string }) => event.name));
@@ -85,8 +93,8 @@ it.each([{ start: 'nothing waits', optedOut: false }, { start: 'an own opt-out w
             expectedWaiting = { ...expectedWaiting, ...delta };
             untouched = false;
         }
-        applySettingsLocalDelta({ expectedSettingsScope: scope, delta, settingsSecretsKey: null, getPendingSettings: () => waiting,
-            setPendingSettings: next => { waiting = next; }, trySavePendingSettings: next => savePendingAccountSettings(scope, next),
+        applySettingsLocalDelta({ expectedSettingsScope: scope, delta, settingsSecretsKey: null, getPendingSettings: waiting,
+            setPendingSettings: keepWaiting, trySavePendingSettings: keepWaiting,
             schedulePendingSettingsFlush: () => {} });
     };
     const push = async (version: number, doc: Doc) => {
@@ -94,7 +102,7 @@ it.each([{ start: 'nothing waits', optedOut: false }, { start: 'an own opt-out w
         await handleSocketUpdate({
             update: { id: `settings-${version}`, seq: version, createdAt: version, body: { t: 'update-account', id: accountId,
                 settingsV2: { content: { t: 'plain', v: doc }, version } } },
-            credentials, encryption: null, settingsScope: scope, sourceServerId: serverId, getPendingSettings: () => waiting,
+            credentials, encryption: null, settingsScope: scope, sourceServerId: serverId, getPendingSettings: waiting,
             artifactDataKeys: new Map(), applySessions: noop, fetchSessions: noop, applyMessages: noop, onSessionVisible: noop,
             isSessionMessagesLoaded: () => false, getSessionMaterializedMaxSeq: () => 0, markSessionMaterializedMaxSeq: noop,
             onMessageGapDetected: noop, assumeUsers: async () => {}, applyTodoSocketUpdates: async () => {},
@@ -102,6 +110,9 @@ it.each([{ start: 'nothing waits', optedOut: false }, { start: 'an own opt-out w
             invalidateFeed: noop, invalidateAutomations: noop, invalidateTodos: noop, log: { log: noop },
         });
     };
+    const send = (sync: typeof syncSettings) => sync({ credentials, encryption: null, settingsScope: scope, pendingSettings: waiting(),
+        getPendingSettings: waiting, clearPendingSettings: keepWaiting,
+        requestContext: { scope, endpointUrl: 'https://orders.example', request: account.request } });
     /** `during` happens while the Home has the write and has not answered yet. */
     const save = async (answer: 'accepted' | 'refused', during?: () => Promise<void>) => {
         const submitted = { ...expectedWaiting };
@@ -110,13 +121,8 @@ it.each([{ start: 'nothing waits', optedOut: false }, { start: 'an own opt-out w
         const arrived = createDeferred<void>();
         posted = arrived.resolve;
         reply = answered.promise;
-        const sent = syncSettings({ credentials, encryption: null, settingsScope: scope, pendingSettings: waiting,
-            getPendingSettings: () => waiting,
-            clearPendingSettings: next => { waiting = next; savePendingAccountSettings(scope, next); },
-            requestContext: { scope, endpointUrl: 'https://orders.example', request: account.request },
-        }).then(() => 'accepted', (error: unknown) => isAccountSettingsDocumentRefused(error) ? 'refused' : error);
-        // The Home may hold these choices already; then there is nothing to send.
-        const sends = Object.entries(submitted).some(([key, value]) => read.doc[key as keyof Doc] !== value);
+        const sent = send(syncSettings).then(() => 'accepted', (error: unknown) => isAccountSettingsDocumentRefused(error) ? 'refused' : error);
+        const sends = Object.keys(submitted).length > 0;
         if (sends) await Promise.race([arrived.promise, sent]);
         await during?.();
         answered.resolve(answer);
@@ -130,7 +136,8 @@ it.each([{ start: 'nothing waits', optedOut: false }, { start: 'an own opt-out w
         if (newest.version > known.version) known = newest;
     };
     const run = async (event: Event, during?: () => Promise<void>) => {
-        if (!event.startsWith('own')) untouched = event.startsWith('another tab');
+        // An older push is dropped before it reaches the settings.
+        if (!event.startsWith('own') && !(event === 'late push' && untouched)) untouched = event.includes('another tab');
         if (event === 'own opt-out') change(off);
         else if (event === 'own language') change({ preferredLanguage: storage.getState().settings.preferredLanguage === 'fr' ? 'de' : 'fr' });
         else if (event === 'accepted' || event === 'refused') await save(event, during);
@@ -138,7 +145,12 @@ it.each([{ start: 'nothing waits', optedOut: false }, { start: 'an own opt-out w
         else if (event === 'reload') {
             storage.getState().clearSettingsScope();
             await storage.getState().activateSettingsScope(scope);
-            waiting = loadPendingAccountSettings(scope);
+        } else if (event === 'an opt-out waits in another tab') {
+            keepWaiting({ ...waiting(), ...off });
+            expectedWaiting = { ...expectedWaiting, ...off };
+            // The browser tells this tab.
+            storage.getState().applySettingsLocal({}, true, waiting());
+            untouched = false;
         } else {
             home = { version: home.version + 1, doc: event === 'another tab saves an opt-out' ? { ...home.doc, ...off } : allowed };
             if (event === 'push') await push(home.version, home.doc);
@@ -150,8 +162,8 @@ it.each([{ start: 'nothing waits', optedOut: false }, { start: 'an own opt-out w
     const check = async (label: string) => {
         const shown = { ...known.doc, ...expectedWaiting };
         const stored = loadAccountSettings(scope);
-        expect({ label, version: stored.version, waiting, journal: loadPendingAccountSettings(scope) })
-            .toEqual({ label, version: known.version, waiting: expectedWaiting, journal: expectedWaiting });
+        expect({ label, version: stored.version, waiting: waiting() })
+            .toEqual({ label, version: known.version, waiting: expectedWaiting });
         // What the next start and every other reader of this device's record would take.
         const { analyticsOptOut, crashReportsOptOut } = shown;
         expect({ label, stored: stored.settings, started: loadStartupAccountSettings(), privacy: loadStartupAccountPrivacyChoices() })
@@ -169,7 +181,6 @@ it.each([{ start: 'nothing waits', optedOut: false }, { start: 'an own opt-out w
         sentry.captureException.mockClear();
     };
     const begin = async () => {
-        waiting = {};
         savePendingAccountSettings(scope, {});
         expectedWaiting = {};
         home = { version: home.version + 2, doc: allowed };
@@ -200,16 +211,112 @@ it.each([{ start: 'nothing waits', optedOut: false }, { start: 'an own opt-out w
             await run(first, () => run(second));
             await check(`${second} while the ${first} save is under way`);
         }
+        // The Home already has what the other tab chooses while this tab's opposite choice is on its way.
+        const mutationOrder = './accountSettingsMutationOrder';
+        vi.doMock(mutationOrder, () => ({ runAccountSettingsMutation: (_scope: unknown, work: () => Promise<unknown>) => work() }));
+        const otherTabModule: string = './syncSettings?other-tab';
+        const otherTab = await import(/* @vite-ignore */ otherTabModule) as typeof import('./syncSettings');
+        vi.doUnmock(mutationOrder);
+        const on = { analyticsOptOut: false, crashReportsOptOut: false };
+        for (const { choice, older, newer } of [{ choice: 'off', older: on, newer: off }, { choice: 'allow', older: off, newer: on }])
+            for (const firstAtHome of ['this tab', 'the other tab']) {
+            const label = `${choice} in another tab while the opposite is on its way, ${firstAtHome} first`;
+            await begin();
+            if (optedOut) await run('accepted');
+            home = { version: home.version + 1, doc: { ...allowed, ...newer } };
+            await push(home.version, home.doc);
+            known = home;
+            change(older);
+            const answered = createDeferred<'accepted' | 'refused'>();
+            const arrived = createDeferred<void>();
+            posted = arrived.resolve;
+            reply = answered.promise;
+            const sent = send(syncSettings);
+            await arrived.promise;
+            reply = Promise.resolve('accepted');
+            keepWaiting({ ...waiting(), ...newer });
+            if (firstAtHome === 'the other tab') await send(otherTab.syncSettings);
+            answered.resolve('accepted');
+            await sent;
+            if (firstAtHome === 'this tab') await send(otherTab.syncSettings);
+            expect({ label, home: home.doc }).toMatchObject({ label, home: newer });
+            expectedWaiting = {};
+            known = home;
+            untouched = false;
+            await tracking?.flush();
+            reported.length = 0;
+            sentry.captureException.mockClear();
+            await check(label);
+        }
+        for (const later of ['this device', 'this device, its answer still on its way', 'another device'] as const) {
+            const label = `the answer to an older choice arrives after a later one on ${later}`;
+            await begin();
+            if (optedOut) await run('accepted');
+            const older = later === 'another device' ? on : off;
+            home = { version: home.version + 1, doc: { ...allowed, ...(later === 'another device' ? off : on) } };
+            await push(home.version, home.doc);
+            const late = createDeferred<void>();
+            const arrived = createDeferred<void>();
+            posted = arrived.resolve;
+            reply = Promise.resolve('accepted');
+            delivery = late.promise;
+            change(older);
+            const sent = send(syncSettings);
+            await arrived.promise;
+            let otherSent: Promise<unknown> = Promise.resolve();
+            const otherLate = createDeferred<void>();
+            if (later !== 'another device') {
+                await vi.waitFor(() => expect(home.doc).toMatchObject(off));
+                known = home;
+                if (later !== 'this device') delivery = otherLate.promise;
+                keepWaiting({ ...waiting(), ...on });
+                otherSent = send(otherTab.syncSettings);
+                if (later === 'this device') await otherSent;
+                else await vi.waitFor(() => expect(home.doc).toMatchObject(on));
+                keepWaiting({ ...waiting(), ...off });
+                expectedWaiting = off;
+            } else {
+                await vi.waitFor(() => expect(home.doc).toMatchObject(on));
+                home = { version: home.version + 1, doc: { ...home.doc, ...off } };
+                await push(home.version, home.doc);
+                expectedWaiting = {};
+            }
+            const settle = async () => {
+                untouched = false;
+                await tracking?.flush();
+                reported.length = 0;
+                sentry.captureException.mockClear();
+                await check(`${label}, before the next save`);
+            };
+            if (later !== 'this device, its answer still on its way') known = home;
+            late.resolve();
+            await sent;
+            await settle();
+            otherLate.resolve();
+            await otherSent;
+            known = home;
+            await settle();
+            await send(syncSettings);
+            expect({ label, home: home.doc }).toMatchObject({ label, home: off });
+            expectedWaiting = {};
+            known = home;
+            untouched = false;
+            await tracking?.flush();
+            reported.length = 0;
+            sentry.captureException.mockClear();
+            await check(label);
+        }
         const persistence = getPersistenceStorage();
         const original = persistence.set;
-        const saveOnFullDevice = async (answer: 'accepted' | 'refused', refusedKeys: readonly string[]) => {
+        const onFullDevice = async (refusedKeys: readonly string[], work: () => Promise<unknown>) => {
             const set = vi.spyOn(persistence, 'set').mockImplementation((key, value) => {
                 if (refusedKeys.some(prefix => key.startsWith(prefix))) throw new Error('This device is full.');
                 original.call(persistence, key, value);
             });
-            await save(answer);
-            set.mockRestore();
+            await work().finally(() => set.mockRestore());
         };
+        const saveOnFullDevice = (answer: 'accepted' | 'refused', refusedKeys: readonly string[]) =>
+            onFullDevice(refusedKeys, () => save(answer));
         const record = 'account-settings:v2:';
         for (const answer of ['accepted', 'refused'] as const) for (const reload of [false, true]) {
             const label = `${answer} without room for the record${reload ? ', reload' : ''}`;
@@ -247,7 +354,13 @@ it.each([{ start: 'nothing waits', optedOut: false }, { start: 'an own opt-out w
         await begin();
         change(off);
         await run('own language');
-        await saveOnFullDevice('accepted', [record, 'account-settings-newer:']);
+        const anyRecord = [record, 'account-settings-newer:'];
+        await saveOnFullDevice('accepted', anyRecord);
+        const sent = writes;
+        await onFullDevice(anyRecord, () => send(syncSettings));
+        await onFullDevice(anyRecord, () => send(syncSettings));
+        // The Home confirmed it: it waits here for the next start only.
+        expect(writes).toBe(sent);
         expect(loadPendingAccountSettings(scope)).toEqual(off);
         expect(loadStartupAccountPrivacyChoices()).toEqual(off);
         await run('reload');

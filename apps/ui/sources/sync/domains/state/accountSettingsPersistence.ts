@@ -33,7 +33,7 @@ import { mayHoldFavoriteModelPresentation, migrateFavoriteModelPresentationsFrom
 
 import { publishAccountSettingsPersistenceMutation } from './accountSettingsPersistenceSubscriptions';
 import { loadPendingAccountSettings, loadPendingAccountSettingsState, savePendingAccountSettings, pendingAccountSettingsKey, migratePendingThemeProfileInputToScope } from './pendingAccountSettingsPersistence';
-export { loadPendingAccountSettings, loadPendingAccountSettingsState, savePendingAccountSettings, readPendingAccountSettingsPersistenceMutationToken, THEME_PROFILE_MIGRATION_PENDING_KEY } from './pendingAccountSettingsPersistence';
+export { loadPendingAccountSettings, loadPendingAccountSettingsState, savePendingAccountSettings, subscribeOtherTabsPendingAccountSettings, readPendingAccountSettingsChoices, readPendingAccountSettingsPersistenceMutationToken, THEME_PROFILE_MIGRATION_PENDING_KEY } from './pendingAccountSettingsPersistence';
 export { subscribePendingAccountSettingsPersistenceMutations } from './accountSettingsPersistenceSubscriptions';
 export { subscribeAccountSettingsPersistenceMutations } from './accountSettingsPersistenceSubscriptions';
 

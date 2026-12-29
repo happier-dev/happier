@@ -1195,7 +1195,8 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
 
         expect(storage.getState().settingsScope).toEqual(scope);
         expect(storage.getState().settingsVersion).toBe(7);
-        expect(storage.getState().settings.showLineNumbers).toBe(true);
+        // The change still waiting on this device is shown over the accepted document.
+        expect(storage.getState().settings.showLineNumbers).toBe(false);
         expect((sync as any).pendingSettingsScope).toEqual(scope);
         expect((sync as any).pendingSettings).toEqual({ showLineNumbers: false });
     });
