@@ -14837,6 +14837,7 @@ deleteWarning: "Le credenziali e i dati dei siti salvati nel profilo vengono eli
           getDiagnosticsSummary: 'Leggi il riepilogo diagnostico',
           getActionTimeline: 'Leggi la cronologia dell’automazione',
           waitFor: 'Attendi',
+          check: 'Controlla la pagina',
           clipboardRead: 'Leggi gli appunti',
           download: 'Scarica',
           getInteractionState: 'Leggi lo stato dell’interazione',

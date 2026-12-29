@@ -15637,6 +15637,7 @@ deleteWarning: "This deletes the profile’s saved sign-ins and site data, and c
         getDiagnosticsSummary: 'Read diagnostics summary',
         getActionTimeline: 'Read automation timeline',
         waitFor: 'Wait',
+        check: 'Check the page',
         clipboardRead: 'Read clipboard',
         download: 'Download',
         getInteractionState: 'Read interaction state',

@@ -14912,6 +14912,7 @@ deleteWarning: "このプロファイルに保存されたログイン情報と�
           getDiagnosticsSummary: '診断の概要を取得',
           getActionTimeline: '自動操作の履歴を取得',
           waitFor: '待機',
+          check: 'ページを確認',
           clipboardRead: 'クリップボードを読み取る',
           download: 'ダウンロード',
           getInteractionState: '操作の状態を取得',

@@ -12275,6 +12275,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 getDiagnosticsSummary: '讀取診斷摘要',
                 getActionTimeline: '讀取自動化記錄',
                 waitFor: '等待',
+                check: '檢查頁面',
                 clipboardRead: '讀取剪貼簿',
                 download: '下載',
                 getInteractionState: '讀取互動狀態',

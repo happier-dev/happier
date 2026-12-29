@@ -14462,6 +14462,7 @@ deleteWarning: "Сохранённые входы и данные сайтов �
           getDiagnosticsSummary: 'Прочитать сводку диагностики',
           getActionTimeline: 'Прочитать историю автоматизации',
           waitFor: 'Подождать',
+          check: 'Проверить страницу',
           clipboardRead: 'Прочитать буфер обмена',
           download: 'Скачать',
           getInteractionState: 'Прочитать состояние взаимодействия',

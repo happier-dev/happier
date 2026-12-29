@@ -13830,6 +13830,7 @@ deleteWarning: "Això elimina els inicis de sessió i les dades dels llocs desat
                 getDiagnosticsSummary: 'Llegir el resum de diagnòstic',
                 getActionTimeline: 'Llegir l’historial d’automatització',
                 waitFor: 'Esperar',
+                check: 'Comprovar la pàgina',
                 clipboardRead: 'Llegir el porta-retalls',
                 download: 'Baixar',
                 getInteractionState: 'Llegir l’estat d’interacció',

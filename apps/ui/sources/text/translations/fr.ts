@@ -14444,6 +14444,7 @@ deleteWarning: "Les connexions et données des sites enregistrées dans ce profi
           getDiagnosticsSummary: 'Lire le résumé de diagnostic',
           getActionTimeline: 'Lire l’historique d’automatisation',
           waitFor: 'Attendre',
+          check: 'Vérifier la page',
           clipboardRead: 'Lire le presse-papiers',
           download: 'Télécharger',
           getInteractionState: 'Lire l’état d’interaction',

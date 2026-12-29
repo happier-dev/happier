@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { getThemeSurfaceReference } from '@happier-dev/plugin-sdk/ui';
 import { ACTION_ID_FAMILIES_V1, type ActionIdFamilyV1 } from '@happier-dev/protocol/actions/actionIds';
+import { BrowserAutomationActionKindV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import { resolvePluginUiFrameworkTranslations } from '@/components/plugins/surfaces/pluginUiFrameworkTranslations';
 import { actionIdFamilyTitleKey } from '@/components/settings/actions/actionSettingsFamily';
 
@@ -230,6 +231,12 @@ describe('i18n integrity', () => {
     // Shape parity is asserted rather than key presence alone so that a leaf which changes from a
     // string to a formatter in `en` — a real source of runtime `t(...)` breakage — also fails here.
     it('keeps the browser and local-services namespaces complete in every supported locale', () => {
+        const missingActionLabels = BrowserAutomationActionKindV1Schema.options.filter((kind) => {
+            const label = readTranslationLeaf(en, `browserShell.devtools.automation.action.${kind}`);
+            return typeof label !== 'string' || label.trim().length === 0;
+        });
+        expect(missingActionLabels).toEqual([]);
+
         const locales = [
             { code: 'ru', root: ru },
             { code: 'pl', root: pl },

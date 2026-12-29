@@ -14521,6 +14521,7 @@ deleteWarning: "Gespeicherte Anmeldungen und Website-Daten dieses Profils werden
                 getDiagnosticsSummary: 'Diagnoseübersicht lesen',
                 getActionTimeline: 'Automatisierungsverlauf lesen',
                 waitFor: 'Warten',
+                check: 'Seite prüfen',
                 clipboardRead: 'Zwischenablage lesen',
                 download: 'Herunterladen',
                 getInteractionState: 'Interaktionsstatus lesen',

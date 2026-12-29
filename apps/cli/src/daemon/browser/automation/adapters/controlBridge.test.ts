@@ -1425,7 +1425,7 @@ describe('control adapter automation transport bridge', () => {
         ...('later' in test || test.kind === 'text' && !test.met ? { timeoutMs: 300 } : {}),
         payload: { locator: '#state', expect: expectInput },
       }, { authority: 'account_automation' });
-      if ('later' in test) {
+      if ('later' in test && test.later !== undefined) {
         await Promise.race([firstRead.promise, pending]);
         text = test.later;
       }

@@ -14717,6 +14717,7 @@ deleteWarning: "Isso exclui os logins e dados de sites salvos no perfil e fecha 
           getDiagnosticsSummary: 'Ler o resumo de diagnóstico',
           getActionTimeline: 'Ler o histórico de automação',
           waitFor: 'Aguardar',
+          check: 'Verificar a página',
           clipboardRead: 'Ler a área de transferência',
           download: 'Baixar',
           getInteractionState: 'Ler o estado de interação',

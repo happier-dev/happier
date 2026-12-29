@@ -14438,6 +14438,7 @@ deleteWarning: "Spowoduje to usunięcie zapisanych logowań i danych witryn prof
           getDiagnosticsSummary: 'Odczytaj podsumowanie diagnostyki',
           getActionTimeline: 'Odczytaj historię automatyzacji',
           waitFor: 'Czekaj',
+          check: 'Sprawdź stronę',
           clipboardRead: 'Odczytaj schowek',
           download: 'Pobierz',
           getInteractionState: 'Odczytaj stan interakcji',

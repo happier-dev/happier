@@ -14251,6 +14251,7 @@ deleteWarning: "这会删除配置文件中保存的登录信息和网站数据�
           getDiagnosticsSummary: '读取诊断摘要',
           getActionTimeline: '读取自动化记录',
           waitFor: '等待',
+          check: '检查页面',
           clipboardRead: '读取剪贴板',
           download: '下载',
           getInteractionState: '读取交互状态',

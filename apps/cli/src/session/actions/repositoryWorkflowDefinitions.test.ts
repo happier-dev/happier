@@ -99,7 +99,7 @@ describe('repository Workflow save', () => {
     const newPath = '.happier/workflows/QA & café.yaml';
     const reference = `repo:${newPath}`;
     const input = { workflow: reference, expectedHash: null, definition: source.document.definition, title: 'QA & café' };
-    const saved = await execute({ actionId: 'workflow.definition.update', input, context: person });
+    const saved = await execute({ actionId: 'workflow.definition.update', input: WorkflowRepositoryDefinitionUpdateRequestV1Schema.parse(input), context: person });
     const file = join(rootPath, newPath);
     const yaml = await readFile(file, 'utf8');
     const receipt = { workflow: reference, path: newPath, digest: digest(yaml), consent: 'trusted' };
@@ -109,7 +109,7 @@ describe('repository Workflow save', () => {
       .toMatchObject({ ...receipt, document: { title: input.title, definition: input.definition }, yaml });
     const earlier = new Date('2001-01-01T00:00:00Z');
     await utimes(file, earlier, earlier);
-    expect(await reopen({ actionId: 'workflow.definition.update', input: { ...input, expectedHash: digest(yaml) }, context: person }))
+    expect(await reopen({ actionId: 'workflow.definition.update', input: WorkflowRepositoryDefinitionUpdateRequestV1Schema.parse({ ...input, expectedHash: digest(yaml) }), context: person }))
       .toMatchObject({ digest: digest(yaml) });
     expect((await stat(file)).mtime).toEqual(earlier);
   });

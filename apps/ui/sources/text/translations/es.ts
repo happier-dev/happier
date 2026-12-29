@@ -14607,6 +14607,7 @@ deleteWarning: "Se borran los inicios de sesión y datos de sitios guardados en 
           getDiagnosticsSummary: 'Leer el resumen de diagnóstico',
           getActionTimeline: 'Leer el historial de automatización',
           waitFor: 'Esperar',
+          check: 'Comprobar la página',
           clipboardRead: 'Leer el portapapeles',
           download: 'Descargar',
           getInteractionState: 'Leer el estado de interacción',
