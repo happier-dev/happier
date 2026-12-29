@@ -68,8 +68,8 @@ export type PlansActionInputById = {
         definition: {
             kind: 'certificate';
             target: {
-                expectStatus: number;
                 endpoint: string;
+                expectStatus: number;
                 minimumValidForMs?: number | undefined;
             };
             intervalSeconds: number;
@@ -109,8 +109,8 @@ export type PlansActionInputById = {
         } | {
             kind: 'http';
             target: {
-                expectStatus: number;
                 endpoint: string;
+                expectStatus: number;
             };
             intervalSeconds: number;
             timeoutMs: number;
