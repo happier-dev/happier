@@ -71,6 +71,7 @@ type TerminalVendor = SimulatedVendor & {
   beforeNextPrompt(action: (writeRow: (payload: Record<string, unknown>) => Promise<void>) => Promise<void>): void;
   emitStop(promptId: string, lastAssistantMessage?: string): Promise<void>;
   stopFailure(error: string, lastAssistantMessage: string): Promise<void>;
+  delayRefusalRowUntilNextPrompt(error: string, text: string, phase: 'before' | 'after'): Promise<void>;
   readPermissionMode(): string;
   pressShiftTab(): Promise<unknown>;
   readModeCaptures(): number;
@@ -119,6 +120,7 @@ const withTerminal = (
   let stops = 0;
   let delayInterrupt = false;
   let beforeNextPrompt: Parameters<TerminalVendor['beforeNextPrompt']>[0] | undefined;
+  let delayedRefusal: { phase: 'before' | 'after'; deliver: () => Promise<void> } | undefined;
   let lastRowId: string | undefined;
   let draft = '';
   let generating = false;
@@ -277,14 +279,18 @@ const withTerminal = (
   const hook = async (payload: Record<string, unknown>) => {
     await hooks?.onSessionHook?.(providerSessionId, { ...scope(), ...payload });
   };
-  const row = async (payload: Record<string, unknown>) => {
+  const row = async (payload: Record<string, unknown>, deliver = true) => {
     const uuid = randomUUID();
     const nativeRow = { ...(payload.type === 'queue-operation' ? {} : { uuid, parentUuid: lastRowId }),
       sessionId: providerSessionId, timestamp: new Date().toISOString(), isSidechain: false, ...payload };
     await appendFile(scope().transcript_path, `${JSON.stringify(nativeRow)}\n`);
-    await transcript.emitRow(nativeRow);
-    await pushSource?.();
     if (payload.type !== 'queue-operation') lastRowId = uuid;
+    const publish = async () => {
+      await transcript.emitRow(nativeRow);
+      await pushSource?.();
+    };
+    if (deliver) await publish();
+    return publish;
   };
   vi.mocked(terminal.service.createOrAttachHost).mockImplementation(async ({ launch }) => {
     const args = launch?.args ?? [];
@@ -321,7 +327,7 @@ const withTerminal = (
       await startup;
       const before = beforeNextPrompt;
       beforeNextPrompt = undefined;
-      await before?.(row);
+      await before?.(async payload => { await row(payload); });
       if (generating) {
         queuedAppPrompt = text;
         await hook({ hook_event_name: 'UserPromptSubmit', prompt: text, prompt_id: prompts.at(-1)!.promptId });
@@ -329,7 +335,11 @@ const withTerminal = (
         return;
       }
       const promptId = randomUUID();
+      const delayed = delayedRefusal;
+      delayedRefusal = undefined;
+      if (delayed?.phase === 'before') await delayed.deliver();
       await hook({ hook_event_name: 'UserPromptSubmit', prompt: text, prompt_id: promptId });
+      if (delayed?.phase === 'after') await delayed.deliver();
       await row({ type: 'user', promptId, message: { role: 'user', content: text } });
       prompts.push({ text, conversation: providerSessionId, resumed, model: null, effort: appliedEffort, terminalMode, promptId });
     });
@@ -410,6 +420,15 @@ const withTerminal = (
       async stopFailure(error, lastAssistantMessage) {
         await input;
         await hook({ hook_event_name: 'StopFailure', error, last_assistant_message: lastAssistantMessage });
+      },
+      async delayRefusalRowUntilNextPrompt(error, text, phase) {
+        await input;
+        const deliver = await row({
+          type: 'assistant', error, isApiErrorMessage: true,
+          message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text }], stop_reason: 'stop_sequence' },
+        }, false);
+        delayedRefusal = { phase, deliver };
+        await hook({ hook_event_name: 'StopFailure', error, prompt_id: prompts.at(-1)?.promptId, last_assistant_message: text });
       },
       readPermissionMode: () => permissionMode,
       pressShiftTab: () => control.sendSpecialKey('ShiftTab'),
@@ -586,6 +605,33 @@ it.each([
           ? [prepareTranscriptMessageBody(message).text] : []);
         expect(bodies).toEqual([expect.stringContaining(text)]);
       });
+    } finally { await session.dispose(); }
+  }));
+
+it.each(['before', 'after'] as const)('keeps the next Claude terminal turn when the earlier refusal row arrives %s its prompt hook', phase =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const failures: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>[] = [];
+    const session = await openSession(withRuntimeObserver(engine, event => {
+      if (event.kind === 'turn-failed') failures.push(event);
+    }), 'First request.');
+    const text = 'API Error: 400 messages: at least one message is required';
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      await vendor.delayRefusalRowUntilNextPrompt('unknown', text, phase);
+      await vi.waitFor(() => expect(failures).toHaveLength(1));
+
+      await session.send('Second request.');
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+      expect(failures).toHaveLength(1);
+
+      await vendor.replay!([{
+        type: 'assistant', error: 'unknown', isApiErrorMessage: true,
+        message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text }], stop_reason: 'stop_sequence' },
+      }]);
+      await vi.waitFor(() => expect(failures).toHaveLength(2));
+      expect(failures[1]?.turnId).not.toBe(failures[0]?.turnId);
+      expect(failures[1]?.diagnostic.message).toBe(text);
     } finally { await session.dispose(); }
   }));
 

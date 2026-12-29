@@ -20,6 +20,7 @@ export type ClaudeUnifiedInputState =
 export type ClaudeUnifiedPromptAcceptance = Readonly<{
   acceptedAs: 'new_turn' | 'in_flight_steer';
   readinessAtInjection: TerminalInputReadinessV1;
+  source?: ClaudeUnifiedProviderAcceptanceEvidence['source'];
   agentTurnId?: string;
   acceptanceEvidenceId?: string;
 }>;
@@ -463,6 +464,7 @@ export function createClaudeUnifiedInputArbiter(
     const agentTurnId = evidence?.agentTurnId?.trim();
     return {
       ...acceptance,
+      ...(evidence?.source ? { source: evidence.source } : {}),
       ...(agentTurnId ? { agentTurnId } : {}),
       ...(evidence?.acceptanceEvidenceId ? { acceptanceEvidenceId: evidence.acceptanceEvidenceId } : {}),
     };

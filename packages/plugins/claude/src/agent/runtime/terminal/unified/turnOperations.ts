@@ -774,7 +774,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     hookPromptId?: string | null;
     replyRowId?: string | null;
   }>;
-  let acceptedPromptEvidence: Readonly<{ turnId: string; ids: Set<string> }> | null = null;
+  let acceptedPromptEvidence: Readonly<{ turnId: string; ids: Map<string, boolean> }> | null = null;
   let publishedAssistantReply: Readonly<{ turnId: string; text: string; rowId: string }> | null = null;
   let pendingStopReply: Readonly<{ turnId: string; text: string; evidence: TurnCompletionEvidence }> | null = null;
   let turnTasks: {
@@ -1946,7 +1946,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       } else {
         ensureAcceptedTurnStarted(input, acceptedTurnId);
       }
-      rememberAcceptedNativePrompt(acceptance.acceptanceEvidenceId);
+      rememberAcceptedNativePrompt(acceptance.acceptanceEvidenceId, acceptance.source === 'transcript');
       state.turnInFlight = true;
       settlePromptDeliveryTerminal(input);
       if (acceptance.acceptedAs !== 'in_flight_steer') {
@@ -2295,6 +2295,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
             reconcileProviderActivityAfterHostLoss();
           }
           const stopPromptId = lifecycleObservation?.type === 'completion_candidate'
+            || (lifecycleObservation?.type === 'turn_failed' && lifecycleObservation.source === 'hook')
             ? lifecycleObservation.acceptanceEvidenceId?.slice('prompt:'.length) : undefined;
           // An answer without a tool can stop before its first row is read.
           if (pendingTaskNotificationReaction && (hookEventName === 'Stop' || hookEventName === 'StopFailure') && !isSidechainSessionHook(payload)
@@ -2310,7 +2311,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
             // A foreground TaskOutput/TaskStop can observe the task's result itself.
             taskTurn.awaitingNotification.delete(taskActivity.taskId);
           }
-          if ((hookEventName === 'PreToolUse' || hookEventName === 'PostToolUse' || hookEventName === 'Stop' || hookEventName === 'StopFailure')
+          if ((hookEventName === 'PreToolUse' || hookEventName === 'PostToolUse' || hookEventName === 'Stop')
             && !isSidechainSessionHook(payload)) resumeWaitingTurn();
           const stopReplyText = hookEventName === 'Stop'
             ? readNonEmptyString(payload.last_assistant_message) ?? readNonEmptyString(payload.lastAssistantMessage)
@@ -2689,7 +2690,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       source: evidence.source,
       nativeBoundaryId: evidence.nativeBoundaryId ?? null,
       hookPromptId: evidence.hookPromptId ?? null,
-      acceptedNativePromptId: acceptedPromptEvidence?.turnId === turnId ? [...acceptedPromptEvidence.ids].at(-1) ?? null : null,
+      acceptedNativePromptId: acceptedPromptEvidence?.turnId === turnId ? [...acceptedPromptEvidence.ids.keys()].at(-1) ?? null : null,
       lastNativeReplyId: publishedAssistantReply?.turnId === turnId ? publishedAssistantReply.rowId : null,
       providerAccepted,
       dispatchAttemptInFlight: state.dispatchAttemptInFlight,
@@ -2838,11 +2839,26 @@ export function createClaudeUnifiedTerminalTurnOperations(
     return state.activeTurnId !== null && state.dispatchAttemptInFlight && !state.providerAccepted;
   }
 
-  function rememberAcceptedNativePrompt(evidenceId: string | undefined): void {
+  function rememberAcceptedNativePrompt(evidenceId: string | undefined, ordered = false): void {
     const turnId = state.activeTurnId;
     if (!turnId || !evidenceId?.startsWith('prompt:')) return;
-    if (acceptedPromptEvidence?.turnId !== turnId) acceptedPromptEvidence = { turnId, ids: new Set() };
-    acceptedPromptEvidence.ids.add(evidenceId);
+    if (acceptedPromptEvidence?.turnId !== turnId) acceptedPromptEvidence = { turnId, ids: new Map() };
+    if (ordered || !acceptedPromptEvidence.ids.has(evidenceId)) acceptedPromptEvidence.ids.set(evidenceId, ordered);
+  }
+
+  function isCurrentNativeTurnFailure(observation: Extract<ClaudeTerminalLifecycleObservation, { type: 'turn_failed' }>): boolean {
+    if (observation.source !== 'transcript') {
+      // Unscoped failures still report startup, pre-acceptance and delivery failures.
+      return !observation.acceptanceEvidenceId
+        || (state.activeTurnId !== null && isCurrentNativeTurnEnd(observation.acceptanceEvidenceId));
+    }
+    if (!state.activeTurnId || !isCurrentNativeTurnEnd(undefined)) return false;
+    // The ordered JSONL source delivers the user row before its API error. A
+    // hook may already have admitted the successor while older rows are draining.
+    // Initial replay can already contain the first prompt. With no previously
+    // published failure, there is no earlier live refusal for this binding to drain.
+    return publishedFailureTurnIds.size === 0 || acceptedPromptEvidence?.turnId !== state.activeTurnId
+      || Array.from(acceptedPromptEvidence.ids.values()).includes(true);
   }
 
   function isCurrentNativeTurnEnd(evidenceId: string | undefined): boolean {
@@ -4706,6 +4722,10 @@ export function createClaudeUnifiedTerminalTurnOperations(
       if (observation.agentId !== CLAUDE_UNIFIED_TERMINAL_PROVIDER_ID) return;
       recordProviderActivity();
       if (observation.type === 'prompt_submitted') {
+        const currentEvidence = acceptedPromptEvidence?.turnId === state.activeTurnId ? acceptedPromptEvidence : null;
+        if (observation.source === 'transcript' && observation.acceptanceEvidenceId && currentEvidence?.ids.has(observation.acceptanceEvidenceId)) {
+          rememberAcceptedNativePrompt(observation.acceptanceEvidenceId, true);
+        }
         const queuedCommandEvidence = observation.providerEvidence === 'queued_command';
         const providerAcceptanceEvidence: ClaudeUnifiedProviderAcceptanceEvidence = {
           source: observation.source === 'hook' ? 'prompt_submit' : 'transcript',
@@ -4753,7 +4773,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
         // While Claude is busy, the submission hook can carry the ID of the
         // prompt already running. A dequeued user row supplies its own ID.
         if (observation.source === 'transcript' || state.activeTurnId !== runningTurnId) {
-          rememberAcceptedNativePrompt(observation.acceptanceEvidenceId);
+          rememberAcceptedNativePrompt(observation.acceptanceEvidenceId, observation.source === 'transcript');
         }
         // A late transcript row can open a turn too, for a message that already had its own; no hook follows that row.
         if (observation.source === 'hook' && openedByPrompt && openedByPrompt.turnId === state.activeTurnId
@@ -4852,6 +4872,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
           }
           return;
         }
+        if (!isCurrentNativeTurnFailure(observation)) return;
+        if (observation.source === 'hook') resumeWaitingTurn();
         nativeResumeTurnBarrier?.observeTerminal();
         if (consumeTerminalOriginTurnCompletion()) return;
         promptEchoSuppressor.clearAcceptedPromptEchoes();
