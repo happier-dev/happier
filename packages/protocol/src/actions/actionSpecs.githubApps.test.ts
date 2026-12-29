@@ -60,7 +60,7 @@ describe('managed GitHub App Action contracts', () => {
 
   it('admits credential-bearing create requests as person-only requests', () => {
     const spec = getActionSpec(ActionIdSchema.parse('identity.githubApps.create'));
-    expect(spec.surfaces).toMatchObject({ ui: true, cli: true, agent: true, mcp: true, api: true, plugin: true });
+    expect(spec.surfaces).toMatchObject({ ui: true, cli: true, agent: false, mcp: false, api: true, plugin: true });
     expect(spec.requiredAuthority).toBe('present_user');
     expect(spec.inputSchema.safeParse({
       owner: { kind: 'team', teamId: 'team-1' },
@@ -78,13 +78,11 @@ describe('managed GitHub App Action contracts', () => {
     }).success).toBe(false);
   });
 
-  it('admits managed App mutations as Agent/MCP requests while retaining human execution authority', () => {
+  it('admits managed App mutations without key material as Agent/MCP requests while retaining human execution authority', () => {
     expect(getActionSpec(ActionIdSchema.parse('identity.githubApps.list')).surfaces)
       .toMatchObject({ ui: true, cli: true, agent: true, mcp: false });
     for (const id of [
-      'identity.githubApps.create',
       'identity.githubApps.manifestSetup.start',
-      'identity.githubApps.update',
       'identity.githubApps.verifyInstallation',
       'identity.githubApps.remove',
     ] as const) {
@@ -92,6 +90,8 @@ describe('managed GitHub App Action contracts', () => {
       expect(spec.surfaces).toMatchObject({ agent: true, mcp: true, api: true });
       expect(spec.requiredAuthority).toBe('present_user');
     }
+    expect(getActionSpec(ActionIdSchema.parse('identity.githubApps.update')).surfaces)
+      .toMatchObject({ ui: true, cli: true, agent: false, mcp: false });
   });
 
   it('keeps every secret-bearing or browser-mediated managed App operation on an authenticated human caller', () => {

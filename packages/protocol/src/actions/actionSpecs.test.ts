@@ -1459,7 +1459,7 @@ describe('Action Spec Registry', () => {
     }
     for (const actionId of ['account.password.enroll', 'account.password.change', 'account.password.remove'] as const) {
       expect(getActionSpec(actionId).approvalInputCustody, actionId).toBe('live_only');
-      expect(getActionSpec(actionId).surfaces.agent, actionId).toBe(true);
+      expect(getActionSpec(actionId).surfaces, actionId).toMatchObject({ agent: false, mcp: false });
     }
   });
 

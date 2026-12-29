@@ -11031,6 +11031,9 @@ sign-out approval shows whether the request also revokes all API tokens.
 and the password request finish in the person's own App, which picks the
 certificate or shows the password form. Without an open App they return
 `noClient`, and the agent asks the person to open it. Disconnect runs at the Home.
+Actions whose input carries a secret the person types stay off the Agent and MCP
+surfaces: password enrollment, change and removal, creating or updating a GitHub
+App with its keys, and a webhook's signing secret (`AGENT_ACTION_EXCLUSION_REASONS`).
 When these Actions run directly from an installed Session, Home binds the
 signed request to the Action's declared HTTP transport and applies it to the
 Session requester's Account.

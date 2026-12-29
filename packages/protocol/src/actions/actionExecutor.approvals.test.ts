@@ -3183,17 +3183,15 @@ describe('createActionExecutor (approvals)', () => {
 
   it('keeps an automated secret-input request on its live waiter until authenticated human replay', async () => {
     const coordinator = createBlockingApprovalCoordinator();
-    const passwordInput = { v: 1 as const, kind: 'plain' as const, expectedCredentialRevision: 1,
-      currentAuthKey: Buffer.alloc(32, 1).toString('base64url'),
-      newPasswordKey: { authKey: Buffer.alloc(32, 2).toString('base64url'), kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: Buffer.alloc(16, 3).toString('base64url') } } };
+    const secretInput = { owner: { kind: 'home' as const }, id: 'company', expectedRevision: 3, clientSecret: 'typed-client-secret' };
     let request: ApprovalRequest | null = null;
     let performed: unknown = null;
     let waiterReady: (() => void) | undefined;
     const ready = new Promise<void>(resolve => { waiterReady = resolve; });
     const executor = createExecutor({
-      approvalsCreate: async ({ request: next }) => { request = next; return { artifactId: 'password-request' }; },
+      approvalsCreate: async ({ request: next }) => { request = next; return { artifactId: 'secret-request' }; },
       approvalsGet: async () => request,
-      approvalsUpdate: async ({ request: next }) => { request = next; coordinator.notifyApprovalUpdated({ artifactId: 'password-request', request: next }); return { ok: true }; },
+      approvalsUpdate: async ({ request: next }) => { request = next; coordinator.notifyApprovalUpdated({ artifactId: 'secret-request', request: next }); return { ok: true }; },
       approvalsResolveBlockingDecision: async (args) => coordinator.resolveBlockingDecision(args),
       approvalsWaitForDecision: async (args) => {
         const pending = coordinator.waitForDecision(args);
@@ -3201,12 +3199,18 @@ describe('createActionExecutor (approvals)', () => {
         const result = await pending;
         return { ...result, request: ApprovalRequestSchema.parse(result.request) };
       },
-      accountPasswordChangeAction: async ({ input, context }) => {
+      homeDomainAction: async ({ input, context }) => {
         performed = { input, authority: context.authority };
-        return { v: 1, status: 'updated' };
+        return { v: 1, owner: secretInput.owner, id: 'company', displayName: 'Company', enabled: false, firstEnabledAt: null,
+          securityRevision: 4, revision: 4, lastSuccessfulTest: null, createdByAccountId: 'account', createdAt: 1, updatedAt: 2,
+          kind: 'oidc', secret: { configured: true, health: 'configured' },
+          config: { v: 1, kind: 'oidc', issuer: 'https://identity.example.test', clientId: 'client', clientAuthenticationMethod: 'client_secret_basic',
+            scopes: 'openid', httpTimeoutSeconds: 30, claims: { login: 'sub', email: 'email', groups: 'groups' },
+            allow: { usersAllowlist: [], emailDomains: [], groupsAny: [], groupsAll: [] },
+            fetchUserInfo: false, storeRefreshToken: false, ui: { buttonColor: null, iconHint: 'oidc' } } };
       },
     });
-    const pending = executor.execute('account.password.change', passwordInput, {
+    const pending = executor.execute('identity.providers.secret.replace', secretInput, {
       surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' },
       defaultSessionId: 's1', defaultSessionMachineId: 'machine',
     });
@@ -3216,24 +3220,39 @@ describe('createActionExecutor (approvals)', () => {
     ]);
     expect(admission).toEqual({ kind: 'waiting' });
     expect(performed).toBeNull();
-    expect(JSON.stringify(request)).not.toContain(passwordInput.currentAuthKey);
-    expect(JSON.stringify(request)).not.toContain(passwordInput.newPasswordKey.authKey);
+    expect(JSON.stringify(request)).not.toContain(secretInput.clientSecret);
     if (admission.kind !== 'waiting' || !request) return;
     const pendingRequest = ApprovalRequestV2Schema.parse(request);
     const decision = { kind: 'approve' as const, decidedAtMs: Date.now() };
     // A stored approval with settled checks still cannot authenticate the caller.
     request = ApprovalRequestV2Schema.parse({ ...pendingRequest, status: 'approved', decision,
       automaticChecks: { ...pendingRequest.automaticChecks, phase: 'passed', humanDecision: decision } });
-    expect(await executor.replayApprovedApprovalRequest({ artifactId: 'password-request', callerAuthority: 'account_automation' }))
+    expect(await executor.replayApprovedApprovalRequest({ artifactId: 'secret-request', callerAuthority: 'account_automation' }))
       .toMatchObject({ ok: false, errorCode: 'present_user_required' });
     expect(performed).toBeNull();
-    expect(await executor.replayApprovedApprovalRequest({ artifactId: 'password-request', callerAuthority: 'present_user' }))
+    expect(await executor.replayApprovedApprovalRequest({ artifactId: 'secret-request', callerAuthority: 'present_user' }))
       .toMatchObject({ ok: true });
-    expect(await pending).toMatchObject({ ok: true, result: { status: 'updated' } });
-    expect(performed).toEqual({ input: passwordInput, authority: 'present_user' });
-    expect(JSON.stringify(request)).not.toContain(passwordInput.currentAuthKey);
-    expect(JSON.stringify(request)).not.toContain(passwordInput.newPasswordKey.authKey);
+    expect(await pending).toMatchObject({ ok: true, result: { id: 'company', revision: 4 } });
+    expect(performed).toEqual({ input: secretInput, authority: 'present_user' });
+    expect(JSON.stringify(request)).not.toContain(secretInput.clientSecret);
     coordinator.dispose();
+  });
+
+  it('refuses a password change from an Agent before anything is stored', async () => {
+    const approvalsCreate = vi.fn(async () => ({ artifactId: 'password-request' }));
+    const accountPasswordChangeAction = vi.fn(async () => ({ v: 1 as const, status: 'updated' as const }));
+    const executor = createExecutor({ approvalsCreate, accountPasswordChangeAction });
+    const passwordInput = { v: 1 as const, kind: 'plain' as const, expectedCredentialRevision: 1,
+      currentAuthKey: Buffer.alloc(32, 1).toString('base64url'),
+      newPasswordKey: { authKey: Buffer.alloc(32, 2).toString('base64url'), kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: Buffer.alloc(16, 3).toString('base64url') } } };
+    for (const surface of ['agent', 'mcp'] as const) {
+      expect(await executor.execute('account.password.change', passwordInput, {
+        surface, authority: 'account_automation', actionCaller: { kind: 'host' },
+        defaultSessionId: 's1', defaultSessionMachineId: 'machine',
+      })).toMatchObject({ ok: false, details: { reason: 'unsupported_surface' } });
+    }
+    expect(approvalsCreate).not.toHaveBeenCalled();
+    expect(accountPasswordChangeAction).not.toHaveBeenCalled();
   });
   it.each(['agent', 'mcp', 'cli'] as const)('defaults %s trigger removal to approval and executes a waived write without promoting authority', async surface => {
     let request: ApprovalRequest | null = null;

@@ -114,7 +114,9 @@ export function createPluginWebhookActionSpec(actionId: PluginWebhookActionIdV1)
         typeof input === 'object' && input !== null && 'onlyIfUnused' in input && input.onlyIfUnused === true },
     } : {}),
     title: PLUGIN_WEBHOOK_ACTION_TITLES[actionId],
-    description: 'Manage one Account-owned webhook endpoint through the canonical Webhook ingress owner.',
+    description: actionId === 'plugin.webhook.endpoint.credential.configure' || actionId === 'plugin.webhook.endpoint.credential.rotate'
+      ? 'Set the signing secret of one Account-owned webhook endpoint. A person enters it in Settings > Plugins > Webhooks.'
+      : 'Manage one Account-owned webhook endpoint through the canonical Webhook ingress owner.',
     executionPlacement: 'account',
     safety: readOnly ? 'safe' : 'danger',
     placements: [],
