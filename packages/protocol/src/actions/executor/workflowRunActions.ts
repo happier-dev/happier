@@ -4579,7 +4579,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     assertRunResourceRestriction(context, { machineId: project.machineId, project }, deps.normalizeAbsolutePath);
     const child = context.executeOrdinaryChildAction;
     if (!child) throw workflowError('source_unavailable');
-    const placement = { externalActionTarget: { kind: 'machine' as const, machineId: project.machineId, project } };
+    // A target names the place; the accepted Run's other workspace facts are its Machine's own to resolve again.
+    const placement = { externalActionTarget: { kind: 'machine' as const, machineId: project.machineId,
+      project: { machineId: project.machineId, directory: project.directory,
+        ...(project.workspaceRefId ? { workspaceRefId: project.workspaceRefId } : {}) } } };
 
     const previousSearchRunId = args.actionId === WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1
       ? args.input.previousSearchRunId : searchStep?.marker.previousSearchRunId;

@@ -2,6 +2,7 @@ import {
   WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1,
   WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
 } from '../actionIds.js';
+import { ExternalActionTargetV1Schema } from '../externalActionTargetV1.js';
 import { WorkflowDefinitionUpdateRequestV1Schema } from '../../workflows/actionsV1.js';
 import { WorkflowDefinitionV1Schema } from '../../workflows/workflowV1.js';
 import { readWorkflowLocatorRepairSearchStepV1, workflowLocatorRepairSearchRunIdV1 } from '../../workflows/workflowLocatorRepairV1.js';
@@ -503,7 +504,9 @@ it.each([{ mode: 'plain', scenario: 'accept' }, { mode: 'plain', scenario: 'conf
   const executor = createActionExecutor({
     workflowAction: createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, definitions: locatorRepairDefinitions, runs: owner }),
     // The target Machine is an external Action transport. Storage and dispatch above use the Run owner.
-    executeOrdinaryChildAction: async ({ actionId, input }) => {
+    executeOrdinaryChildAction: async ({ actionId, input, context }) => {
+      // The transport accepts only the public target, never the accepted Run's fuller workspace facts.
+      ExternalActionTargetV1Schema.parse(context.externalActionTarget);
       if (actionId === WORKFLOW_DEFINITION_GET_ACTION_ID_V1) return { ok: true, result: 'definitionId' in input && input.definitionId === childId ? savedChild : saved };
       if (actionId === WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1) {
         const request = WorkflowDefinitionUpdateRequestV1Schema.parse(input);
