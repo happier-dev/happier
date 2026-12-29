@@ -45,7 +45,10 @@ beforeEach(async () => {
     fixture = await createSessionFilesViewFixture({ rootPath: '/tmp/repo',
         sendMessage: payload => respondToMessage?.(payload) ?? Promise.resolve({ status: 'rejected', code: 'session_input_unauthorized' }),
         // Hold only the network response; store-driven cases keep the refresh owner real.
-        rpc: (request) => request.method === 'scm.status.snapshot' ? reply.promise : undefined,
+        rpc: (request) => {
+            if (request.method === 'scm.status.snapshot') return reply.promise;
+            if (request.method === 'scm.change.discard') return { success: true, entries: [] };
+        },
         request: async (url, init) => {
             const requestUrl = new URL(String(url));
             const path = requestUrl.pathname;
@@ -290,6 +293,43 @@ describe('SessionScmReviewDetailsView (snapshot SWR)', () => {
         expect(action.type).toBe(ScmCommitSelectionToggleButton);
         expect(action.props).toEqual(expect.objectContaining({ sessionId: 's1', sessionPath: '/tmp/repo', snapshot,
             scmWriteEnabled: true, commitStrategy: 'git_staging', file, selectedForCommit: true, surface: 'files' }));
+    });
+
+    it.each([false, true])('refreshes SCM status and diffs only after a successful discard (confirmed=%s)', async (confirmed) => {
+        const { Modal } = await import('@/modal');
+        const { toTestIdSafeValue } = await import('@/utils/ui/toTestIdSafeValue');
+        const decision = createDeferred<boolean>();
+        const confirm = vi.mocked(Modal.confirm).mockClear().mockImplementationOnce(() => decision.promise);
+        const filePath = 'src/discard-me.ts';
+        const snapshot = fileViewSnapshot({ rootPath: '/tmp/repo', entries: [{
+            path: filePath, kind: 'modified', includeStatus: 'unmodified', pendingStatus: 'modified',
+            hasIncludedDelta: false, hasPendingDelta: true, previousPath: null,
+            stats: { includedAdded: 0, includedRemoved: 0, pendingAdded: 1, pendingRemoved: 0, isBinary: false },
+        }] });
+        fixture.setSnapshot(snapshot);
+        const screen = await render();
+        await vi.waitFor(() => expect(fixture.requests.some(request => request.method === 'scm.status.snapshot')).toBe(true));
+        snapshotReply.resolve({ success: true, snapshot });
+        await flushHookEffects({ cycles: 20 });
+        const statusReads = () => fixture.requests.filter(request => request.method === 'scm.status.snapshot').length;
+        const testId = `scm-discard-${toTestIdSafeValue(filePath)}`;
+        const diffRefreshToken = (await reviewProps(screen)).diffRefreshToken;
+        await screen.pressByTestIdAsync(testId);
+        // The modal test boundary supplies the person's answer for both native and review dialogs.
+        await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+        const before = statusReads();
+        await act(async () => { decision.resolve(confirmed); });
+        await vi.waitFor(() => {
+            const button = screen.findHostByTestId(testId);
+            expect(button).toBeTruthy();
+            expect(button?.props.disabled ?? button?.props.accessibilityState?.disabled ?? button?.props['aria-disabled']).not.toBe(true);
+        });
+        await flushHookEffects({ cycles: 20 });
+
+        const completed = confirmed ? 1 : 0;
+        expect(fixture.requests.filter(request => request.method === 'scm.change.discard')).toHaveLength(completed);
+        expect.soft(statusReads()).toBe(before + completed);
+        expect((await reviewProps(screen)).diffRefreshToken).toBe(diffRefreshToken + completed);
     });
 
     it('debounces review scroll persistence while scrolling', async () => {

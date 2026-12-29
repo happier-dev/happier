@@ -59,8 +59,8 @@ export const ScmChangeDiscardButton = React.memo((props: ScmChangeDiscardButtonP
                             scmWriteEnabled: props.scmWriteEnabled,
                             commitStrategy: props.commitStrategy,
                             surface: props.surface,
+                            refreshAll: props.onAfterDiscard,
                         });
-                        await props.onAfterDiscard?.();
                     } finally {
                         setBusy(false);
                     }

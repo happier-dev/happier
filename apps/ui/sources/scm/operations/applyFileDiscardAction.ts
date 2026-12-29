@@ -27,7 +27,7 @@ export async function applyFileDiscardAction(input: Readonly<{
     scmWriteEnabled: boolean;
     commitStrategy: ScmCommitStrategy;
     surface: 'file' | 'files';
-    refreshAll?: () => Promise<void>;
+    refreshAll?: () => void | Promise<void>;
     shouldContinue?: () => boolean;
 }>): Promise<void> {
     const {

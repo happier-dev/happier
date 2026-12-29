@@ -22,7 +22,6 @@ installSourceControlChangesCommonModuleMocks();
 describe('ScmChangeDiscardButton', () => {
   it('invokes applyFileDiscardAction when pressed', async () => {
     applySpy.mockResolvedValueOnce(undefined);
-    const afterSpy = vi.fn();
 
     const { ScmChangeDiscardButton } = await import('./ScmChangeDiscardButton');
 
@@ -34,7 +33,6 @@ describe('ScmChangeDiscardButton', () => {
         commitStrategy={'git_staging' as any}
         file={{ fullPath: 'src/api.ts', status: 'modified' } as any}
         surface="files"
-        onAfterDiscard={afterSpy}
     />);
 
     await screen.pressByTestIdAsync(`scm-discard-${toTestIdSafeValue('src/api.ts')}`);
@@ -46,6 +44,5 @@ describe('ScmChangeDiscardButton', () => {
         surface: 'files',
       })
     );
-    expect(afterSpy).toHaveBeenCalled();
   });
 });
