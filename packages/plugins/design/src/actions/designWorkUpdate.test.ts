@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ActionExecutionOptions, PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactActionInputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 
@@ -7,7 +8,7 @@ import { designActions } from './designActions.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { createDesignPackageAssetV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 
-function home(header: Record<string, unknown>, packed = false) {
+function home(header: Record<string, unknown>, packed = false, updateError?: PluginError) {
     let revision = { headerVersion: 1, bodyVersion: 1 };
     const asset = packed ? createDesignPackageAssetV1('image/png', Uint8Array.of(137, 80, 78, 71)) : null;
     const snapshot = JSON.stringify({ v: 1, kind: 'design_work.v1', roots: [], nodes: {}, frames: {}, viewports: [], themeModes: [],
@@ -28,6 +29,7 @@ function home(header: Record<string, unknown>, packed = false) {
                 return { artifact: { artifactId: 'work', header, revision, access: 'owner', body } };
             }
             if (action === 'artifact.update') {
+                if (updateError) throw updateError;
                 const update = ArtifactActionInputSchemasV1['artifact.update'].parse(value);
                 header = update.header as Record<string, unknown>;
                 revision = { headerVersion: revision.headerVersion + 1,
@@ -64,4 +66,14 @@ it.each([false, true])('links and unlinks while keeping the exact body revision 
     expect(work.header()).toEqual({ kind: 'design_work.v1', title: 'Untitled design' });
     expect(work.revision()).toEqual({ headerVersion: 3, bodyVersion: 1 });
     expect(work.bytesOpened()).toBe(0);
+});
+
+it('preserves a rejection from the Artifact Action when linking a Design to a Project', async () => {
+    const rejection = new PluginError('access_denied', 'This Artifact cannot be updated.');
+    const header = { kind: 'design_work.v1', title: 'Untitled design' };
+    const work = home(header, false, rejection);
+
+    await expect(work.update({ projectKey: 'web' })).rejects.toBe(rejection);
+    expect(work.header()).toEqual(header);
+    expect(work.revision()).toEqual({ headerVersion: 1, bodyVersion: 1 });
 });

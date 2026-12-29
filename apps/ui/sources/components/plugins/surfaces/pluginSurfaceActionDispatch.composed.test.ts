@@ -17241,6 +17241,9 @@ it.each([
     { operation: 'image', decision: 'approve', retire: false },
     { operation: 'image', decision: 'reject', retire: false },
     { operation: 'project link', decision: 'approve', retire: false },
+    { operation: 'project link', decision: 'reject', retire: false },
+    { operation: 'project unlink', decision: 'approve', retire: false },
+    { operation: 'project unlink', decision: 'reject', retire: false },
     { operation: 'image under retired Account', decision: 'approve', retire: true },
     { operation: 'image with sibling upload', decision: 'approve', retire: false },
 ] as const)('settles the mounted Design $operation after its Artifact child decision ($decision)', async ({ operation, decision, retire }) => {
@@ -17260,7 +17263,9 @@ it.each([
     installHomeGovernanceBoundaries(homes);
     await homes.reset();
     const duplicating = operation === 'recipient duplicate';
-    const linkingProject = operation === 'project link';
+    const unlinkingProject = operation === 'project unlink';
+    const changingProject = operation === 'project link' || unlinkingProject;
+    const project = { projectKey: 'web-workspace', projectSourceId: 'web-project' };
     const sourceAccountId = duplicating ? 'owner-account' : 'test-account';
     const actorAccountId = duplicating ? 'recipient-account' : sourceAccountId;
     const serverUrl = 'https://design-approval.test';
@@ -17270,7 +17275,9 @@ it.each([
     const sourceContext = { serverId, expectedAccountId: sourceAccountId,
         authority: 'present_user' as const, surface: 'ui' as const, actionCaller: { kind: 'host' as const } };
     const work = createStarterDesignWork();
-    const initial = operation === 'create' ? null : designWorkDocument({ title: 'Existing Work', work });
+    const initial = operation === 'create' ? null : designWorkDocument({
+        title: 'Existing Work', work, ...(unlinkingProject ? project : {}),
+    });
     const sourceExecute = scopedHomeActionExecutor({ serverId, accountId: sourceAccountId });
     const seed = initial && await sourceExecute('artifact.create', { header: initial.header, body: initial.snapshot }, sourceContext);
     if (seed && !seed.ok) throw new Error(JSON.stringify(seed));
@@ -17325,7 +17332,7 @@ it.each([
     } });
     const childId = created ? 'artifact.update' : 'artifact.create';
     await homes.requireActionApproval(serverId, childId, 'plugin');
-    const localId = linkingProject ? DESIGN_ACTION_IDS.update : created ? DESIGN_ACTION_IDS.assetsAdd
+    const localId = changingProject ? DESIGN_ACTION_IDS.update : created ? DESIGN_ACTION_IDS.assetsAdd
         : duplicating ? DESIGN_ACTION_IDS.duplicate : DESIGN_ACTION_IDS.create;
     const declaration = PluginActionContributionV2Schema.parse(plugin.manifest.contributes.actions.find(action => action.id === localId));
     if (declaration.execution.target !== 'account') throw new Error('Expected the shipped Design Account Action');
@@ -17348,7 +17355,7 @@ it.each([
         });
         const [saved] = await Promise.all([runImage(value, context), sibling]);
         return saved;
-    } : linkingProject ? designActions[DESIGN_ACTION_IDS.update].run
+    } : changingProject ? designActions[DESIGN_ACTION_IDS.update].run
         : created ? runImage : duplicating ? designActions[DESIGN_ACTION_IDS.duplicate].run : designActions[DESIGN_ACTION_IDS.create].run;
     const activation = createClientActionActivation({ pluginId: DESIGN_PLUGIN_ID, pluginVersion: plugin.manifest.version, localId,
         accountPlacement: true, accountLifetime: lifetime, accountActionDeclaration: declaration,
@@ -17397,14 +17404,112 @@ it.each([
     accountBrowserRelay.enabled = true;
     try {
         expect((await activation.composition.reconcile([activation.activation])).map(attempt => attempt.result)).toEqual([{ ok: true }]);
-        const carrier = await physicalHostApiCarrier(duplicating ? 'hosted-web' : 'react-native', host, () => lifetime.isCurrent(), 'plain', requestSurface, true);
+        const carrier = await physicalHostApiCarrier(duplicating || changingProject ? 'hosted-web' : 'react-native', host, () => lifetime.isCurrent(), 'plain', requestSurface, true);
         try {
+            if (changingProject && created) {
+                const { JSDOM } = await import('jsdom');
+                const { act: domAct } = await import('react');
+                const { mountDesignEditor } = await import('../../../../../../packages/plugins/design/src/ui/mountDesignEditor');
+                const { readDesignWorkDocument } = await import('../../../../../../packages/plugins/design/src/ui/designArtifactReads');
+                const dom = new JSDOM('<main></main>', { url: 'https://studio-work.test' });
+                for (const key of ['window', 'document', 'HTMLElement', 'HTMLInputElement', 'Element', 'Node', 'ShadowRoot', 'MouseEvent', 'CustomEvent', 'DOMParser', 'HTMLImageElement', 'HTMLButtonElement', 'SVGElement', 'MutationObserver'] as const) {
+                    vi.stubGlobal(key, dom.window[key]);
+                }
+                vi.stubGlobal('getComputedStyle', dom.window.getComputedStyle.bind(dom.window));
+                vi.stubGlobal('innerWidth', 1440);
+                vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+                const element = document.querySelector<HTMLElement>('main')!;
+                const view = new AbortController();
+                const workspaceAddress = { serverId, workspaceId: 'web-checkout', machineId: 'machine', rootPath: '/work/web' };
+                const execute: Parameters<typeof mountDesignEditor>[0]['executeAction'] = (id, value, options) => {
+                    // The checkout list is a fixture at the Studio host boundary. Artifact reads and writes go through the App.
+                    if (id === 'projects.list') return Promise.resolve({ coverage: 'complete', truncated: false, items: [{
+                        serverId, rootPath: workspaceAddress.rootPath, machineId: workspaceAddress.machineId,
+                        workspaceAddress, label: 'Website', sourceId: project.projectSourceId,
+                        projectKey: { serverId, id: project.projectKey }, project: { serverId, projectKey: project.projectKey },
+                        hidden: false, pinned: false, listed: true, reachable: true, worktrees: [],
+                    }] });
+                    return carrier.api.executeAction(id, value, options);
+                };
+                const reopen = async () => {
+                    const { artifact, work } = await readDesignWorkDocument(execute, undefined, created.artifactId, {}, { signal: view.signal });
+                    return {
+                        artifactId: artifact.artifactId, revision: artifact.revision, work,
+                        title: String(artifact.header.title), canEdit: artifact.access === 'owner',
+                        projectKey: typeof artifact.header.projectKey === 'string' ? artifact.header.projectKey : undefined,
+                    };
+                };
+                const statuses: { message: string; action?: string }[] = [];
+                let detach: (() => void) | undefined;
+                const mount = async () => {
+                    const opened = await reopen();
+                    await domAct(async () => {
+                        detach = mountDesignEditor({ element, executeAction: execute, signal: view.signal,
+                            serverId, chrome: 'studio', opened, reopen,
+                            onStatus: (message, action) => statuses.push({ message, action: action?.label }),
+                        });
+                    });
+                };
+                const openPicker = async () => {
+                    await domAct(async () => element.querySelector<HTMLButtonElement>('[aria-label="Existing Work: rename or link to a Project"]')!.click());
+                    return [...element.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
+                };
+                const beforeWork = artifacts.read(created.artifactId)!;
+                try {
+                    await mount();
+                    const choices = await openPicker();
+                    const choice = choices.find(button => button.textContent?.includes(unlinkingProject ? 'Not linked to a Project' : 'Website'));
+                    expect(choice).toBeDefined();
+                    await domAct(async () => choice!.click());
+                    await vi.waitFor(() => expect(statuses).toContainEqual({
+                        message: 'Approve the request to finish updating the design.', action: undefined,
+                    }));
+                    expect(statuses.map(status => status.action)).not.toContain('Retry');
+                    const approvalId = await mounted.promise;
+                    const approval = ApprovalRequestV2Schema.parse(JSON.parse(artifacts.readPlainBody(approvalId)!));
+                    expect(approval).toMatchObject({ actionId: childId, status: 'open', approval: { flow: 'deferred' },
+                        executionOriginV1: { authority: 'account_automation', accountId: actorAccountId,
+                            caller: { kind: 'plugin', pluginId: DESIGN_PLUGIN_ID } },
+                    });
+                    expect(artifacts.list()).toHaveLength(before.length + 1);
+                    expect(artifacts.read(created.artifactId)).toEqual(beforeWork);
+                    await domAct(async () => { detach?.(); detach = undefined; });
+
+                    // A fresh Inbox executor has no mounted Studio waiter or binary reader.
+                    const inbox = scopedHomeActionExecutor({ ...lifetime.scope });
+                    expect(await inbox('approval.request.decide', { artifactId: approvalId, decision }, accountContext))
+                        .toMatchObject({ ok: true });
+                    const afterWork = artifacts.read(created.artifactId)!;
+                    expect(afterWork).toMatchObject({
+                        headerVersion: beforeWork.headerVersion + (decision === 'approve' ? 1 : 0),
+                        bodyVersion: beforeWork.bodyVersion, body: beforeWork.body,
+                    });
+                    const linked = decision === 'approve' ? !unlinkingProject : unlinkingProject;
+                    const header = (await account.readArtifact(created.artifactId))?.rawHeader;
+                    expect(header).toMatchObject({ title: 'Existing Work' });
+                    expect(header?.projectKey).toBe(linked ? project.projectKey : undefined);
+                    expect(header?.projectSourceId).toBe(linked ? project.projectSourceId : undefined);
+                    await mount();
+                    const reopened = await openPicker();
+                    expect(reopened.find(button => button.getAttribute('aria-checked') === 'true')?.textContent)
+                        .toContain(linked ? 'Website' : 'Not linked to a Project');
+                    expect(storedAssets).toEqual([]);
+                    await inbox('approval.request.decide', { artifactId: approvalId, decision }, accountContext);
+                    expect(artifacts.read(created.artifactId)).toEqual(afterWork);
+                } finally {
+                    await domAct(async () => detach?.());
+                    view.abort();
+                    dom.window.close();
+                    vi.unstubAllGlobals();
+                }
+                return;
+            }
             const png = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGO4MSXiSJ4TQ56T4pIYcwAqkQVBjz5ZkAAAAABJRU5ErkJggg==';
             if (duplicating) expect(await account.readArtifact(source!.artifactId)).toMatchObject({
                 isDecrypted: true, access: 'view', ownerAccountId: sourceAccountId,
             });
             const input = created ? { ref: { artifactId: created.artifactId, serverId }, expectedRevision: created.revision,
-                ...(linkingProject ? { projectKey: 'web-workspace', projectSourceId: 'web-project' } : { mime: 'image/png', data: png }) } : duplicating && source
+                mime: 'image/png', data: png } : duplicating && source
                 ? { ref: { artifactId: source.artifactId, serverId }, title: 'Recipient copy', destination: 'personal' }
                 : { title: 'Awaited Work', work };
             const pending = settleComposed(carrier.api.executeAction({ pluginId: DESIGN_PLUGIN_ID, localId }, input));
@@ -17418,25 +17523,6 @@ it.each([
             } });
             if (!siblingUploadHandle) expect(artifacts.list()).toHaveLength(before.length + 1);
             if (created) expect(artifacts.read(created.artifactId)?.bodyVersion).toBe(created.revision.bodyVersion);
-            if (linkingProject && created) {
-                expect(storedBefore.approval?.flow).toBe('deferred');
-                expect(await pending).toMatchObject({ settled: 'rejected', code: 'design_artifact_approval_required' });
-                // A fresh Inbox executor has no mounted Studio waiter or binary reader.
-                const inbox = scopedHomeActionExecutor({ ...lifetime.scope });
-                const beforeWork = artifacts.read(created.artifactId)!;
-                expect(await inbox('approval.request.decide', { artifactId: approvalId, decision }, accountContext))
-                    .toMatchObject({ ok: true });
-                const afterWork = artifacts.read(created.artifactId)!;
-                expect(afterWork).toMatchObject({ headerVersion: beforeWork.headerVersion + 1,
-                    bodyVersion: beforeWork.bodyVersion, body: beforeWork.body });
-                expect(await account.readArtifact(created.artifactId)).toMatchObject({
-                    rawHeader: { projectKey: 'web-workspace', projectSourceId: 'web-project' },
-                });
-                expect(storedAssets).toEqual([]);
-                await inbox('approval.request.decide', { artifactId: approvalId, decision }, accountContext);
-                expect(artifacts.read(created.artifactId)).toEqual(afterWork);
-                return;
-            }
             if (retire) {
                 retireActiveServerAccountScopeLifetime();
                 expect(lifetime.isCurrent()).toBe(false);

@@ -796,7 +796,7 @@ export const designActions = {
             return context.services.actions.execute('artifact.update', {
                 artifactId: artifact.artifactId, expectedRevision: expected,
                 header: withDesignProject(artifact.header, input.projectKey, input.projectSourceId),
-            }, { signal: context.signal }).then(completed);
+            }, { signal: context.signal });
         }
         const basis = await readMutation(context, input, { prepareSnapshotRewrite: true });
         const { breakpoints: previous, ...rest } = basis.work;
