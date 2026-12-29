@@ -246,7 +246,7 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                         const { service, change: { copies } } = serviceEditInput;
                         const counts = await readDeploymentSavedServiceCopiesV1(previousDefinition);
                         const existing = counts.find(entry => entry.service === service);
-                        if (existing?.copies !== copies) {
+                        if (!isDeepStrictEqual(existing?.copies, copies)) {
                             const copiesPerComputer = existing
                                 ? counts.map(entry => entry === existing ? { service, copies } : entry)
                                 : [...counts, { service, copies }];

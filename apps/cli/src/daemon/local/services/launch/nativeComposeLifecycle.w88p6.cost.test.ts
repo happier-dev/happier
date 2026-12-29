@@ -1,19 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { removeNativeComposeExitedDeploymentContainers } from './nativeComposeLifecycle';
+import { removeNativeComposeStoppedDeploymentContainers } from './nativeComposeLifecycle';
 
-describe('removeNativeComposeExitedDeploymentContainers concurrency cost contract (W88-P6 W8)', () => {
-  it('removes witnessed exited containers across independent retired projects concurrently instead of 3P serial docker spawns', async () => {
+describe('removeNativeComposeStoppedDeploymentContainers concurrency cost contract (W88-P6 W8)', () => {
+  it('removes witnessed stopped containers across independent retired projects concurrently instead of 3P serial docker spawns', async () => {
     const projects = Array.from({ length: 6 }, (_, i) => `happier-retired-${i}`);
     const idsByProject = new Map(projects.map((project, i) => [project, `${i.toString(16)}`.repeat(64)]));
     const removed = new Set<string>();
     let inFlight = 0;
     let maxInFlight = 0;
 
-    const result = await removeNativeComposeExitedDeploymentContainers({
+    const result = await removeNativeComposeStoppedDeploymentContainers({
       projects: new Set(projects),
       async run(args) {
         if (args[0] === 'ps' && args.includes('status=exited')) {
-          const lines = [...idsByProject.entries()].map(([project, id]) => `${id} ${project}`);
+          const lines = [...idsByProject.entries()].filter(([project]) => project !== projects[0] || args.includes('status=created'))
+            .map(([project, id]) => `${id} ${project}`);
           return { exitCode: 0, stdout: lines.join('\n') };
         }
         inFlight += 1;
@@ -27,7 +28,7 @@ describe('removeNativeComposeExitedDeploymentContainers concurrency cost contrac
               exitCode: 0,
               stdout: JSON.stringify([{
                 Id: id,
-                State: { Status: 'exited' }, NetworkSettings: { Ports: {} },
+                State: { Status: id === idsByProject.get(projects[0]!) ? 'created' : 'exited' }, NetworkSettings: { Ports: {} },
                 Config: { Labels: { 'com.docker.compose.project': project, 'com.docker.compose.service': 'app' } },
               }]),
             };

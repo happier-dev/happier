@@ -53,10 +53,11 @@ export function createMachineServicesRuntime(input: Readonly<{
     captureMetadataPort(): MachineMetadataFieldPortV1;
     readListenerInventory?(): ListenerInventory | undefined;
     demandLatestUsage?(): (() => void) | undefined;
+    setServiceAccountingDemand?(needed: boolean): void;
     restoreEnvironmentServices?(owner: ResolvedExecutablePluginRuntimeRegistry['projectManagedServices'], signal: AbortSignal,
         observations: Pick<ResolvedExecutablePluginRuntimeRegistry, 'readHealthAlertSource' | 'currentDomainEdgeObservation' | 'readTelemetryCollectorEndpoint'>,
         environmentId?: string): Promise<void | readonly EnvironmentServiceRecoveryRow[]>;
-}>): Readonly<{ execute(request: Invocation): Promise<MachineServiceActionOutput | ActionExecuteFailure>; sampleUsage(): Promise<readonly MachineServiceUsageV1[]>; getSummary(): MachineManagedServicesSummaryV1 | undefined; canReadHistory(serviceId: string, request: MachineServiceDisclosureRequest): Promise<boolean>; reconcile(): Promise<void>; ensureEnvironmentServices: EnsureEnvironmentServices; dispose(): Promise<void> }> {
+}>): Readonly<{ execute(request: Invocation): Promise<MachineServiceActionOutput | ActionExecuteFailure>; sampleUsage(automaticOnly?: boolean): Promise<readonly MachineServiceUsageV1[]>; getSummary(): MachineManagedServicesSummaryV1 | undefined; canReadHistory(serviceId: string, request: MachineServiceDisclosureRequest): Promise<boolean>; reconcile(): Promise<void>; ensureEnvironmentServices: EnsureEnvironmentServices; dispose(): Promise<void> }> {
     let disposed = false;
     const rows = createMachineServiceRowProjection(revision);
     const lifetime = new AbortController();
@@ -75,7 +76,7 @@ export function createMachineServicesRuntime(input: Readonly<{
     let summarySubscription: { dispose(): void } | undefined;
     let summary: MachineManagedServicesSummaryV1 | undefined;
     function observeSummary(owner: ResolvedExecutablePluginRuntimeRegistry['projectManagedServices']) {
-        if (!input.onSummary || summaryOwner === owner) return;
+        if ((!input.onSummary && !input.setServiceAccountingDemand) || summaryOwner === owner) return;
         summarySubscription?.dispose();
         summaryOwner = owner;
         // Shared daemonState summary is visible to non-custodian viewers; keep custodian-only infrastructure rows out of it.
@@ -89,13 +90,16 @@ export function createMachineServicesRuntime(input: Readonly<{
             if (disposed) return;
             let running = 0;
             let failing = 0;
+            let automatic = false;
             for (const handle of handles()) {
+                if (handle.kind === 'environment' && handle.readNativeRuntimeFacts?.()?.lastCopyChange) automatic = true;
                 const row = owner.machineServiceRows.read(handle);
                 // Running describes the process, failing describes its existing health verdict.
                 if (row.native ? row.native.phase === 'running' : row.state === 'healthy' || row.state === 'unhealthy') running++;
                 if (row.health ? !row.health.expectedDown && (row.health.status === 'down' || row.health.status === 'degraded')
                     : row.state === 'unhealthy') failing++;
             }
+            input.setServiceAccountingDemand?.(automatic);
             if (summary?.running === running && summary.failing === failing) return;
             summary = { running, failing };
             input.onSummary?.(summary);
@@ -707,7 +711,7 @@ export function createMachineServicesRuntime(input: Readonly<{
             error: 'Service restoration is unavailable', failureCause: failure.failureCause };
     }
     // History consumes admitted handles only: no restore, discovery, or second sampling clock.
-    async function sampleUsage(): Promise<readonly MachineServiceUsageV1[]> {
+    async function sampleUsage(automaticOnly?: boolean): Promise<readonly MachineServiceUsageV1[]> {
         if (disposed) return [];
         const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
         if (!lease) return [];
@@ -719,14 +723,16 @@ export function createMachineServicesRuntime(input: Readonly<{
             });
             const matches = await selectServerProfileHomeIdentityMatches(candidates.map(candidate => candidate.serverId), target.serverId);
             const projects = candidates.filter(candidate => matches.has(candidate.serverId)).map(candidate => candidate.handle);
-            const handles: ServiceHandle[] = [...projects, ...owner.listMachineServices().filter(exact)]
+            const handles: ServiceHandle[] = (automaticOnly
+                ? projects.filter(handle => handle.kind === 'environment' && handle.readNativeRuntimeFacts?.()?.lastCopyChange)
+                : [...projects, ...owner.listMachineServices().filter(exact)])
                 .filter(handle => handle.isCurrent() && !handle.retirementSignal.aborted);
             const signal = lifetime.signal;
             const prepared = await Promise.allSettled(handles.map(handle => 'captureAccounting' in handle
                 ? handle.captureAccounting?.(signal) : undefined));
             const captures = prepared.flatMap(entry => entry.status === 'fulfilled' && entry.value ? [entry.value] : []);
-            const batches = captures.length ? (await import('./nativeComposeLifecycle')).readNativeComposeAccountingBatches(captures, signal) : undefined;
             const sampledAt = Date.now();
+            const batches = captures.length ? (await import('./nativeComposeLifecycle')).readNativeComposeAccountingBatches(captures, signal, sampledAt) : undefined;
             const collected = await Promise.all(handles.map(async (handle, index) => {
                 const entry = prepared[index]!;
                 const result = entry.status === 'rejected' ? accountingFailure(entry.reason, signal)
@@ -770,6 +776,7 @@ export function createMachineServicesRuntime(input: Readonly<{
         if (disposed) return;
         disposed = true;
         summarySubscription?.dispose();
+        input.setServiceAccountingDemand?.(false);
         lifetime.abort('Machine service observations detached');
         const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
         if (!lease) return;

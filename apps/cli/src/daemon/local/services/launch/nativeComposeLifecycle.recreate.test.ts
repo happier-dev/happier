@@ -4,12 +4,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { DeploymentImageV1 } from '@happier-dev/deployments/contracts/v1';
+import { readDeploymentSavedServiceCopiesV1, type DeploymentCopiesPerComputerV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import type { DeploymentSourceMaterializationV1 } from '@happier-dev/plugin-sdk';
 import { createProjectNativeToolchainIoForHost, createStablePluginExecService,
     type ProjectNativeEffectCaptureForHost } from '@/plugins/runtime/invocation/services/exec';
 import { createDeploymentExecEnvPortForHost } from '@/deployments/secrets/deploymentExecEnvPort';
 import { createOwnServerDockerBoundary } from '@/deployments/targets/ownServer/ownServerDeployment.testkit';
-import { createNativeComposeLifecycle } from './nativeComposeLifecycle';
+import { createNativeComposeLifecycle, readNativeComposeAccountingBatches } from './nativeComposeLifecycle';
+import { openNativeComposeCopyFacts } from './nativeComposeAutomaticCopies';
 import { machineNativeEffectAdmission } from './machineNativeEffectAdmission';
 
 describe('Environment changed-service recreation', () => {
@@ -26,12 +28,14 @@ describe('Environment changed-service recreation', () => {
             const io = createProjectNativeToolchainIoForHost({
                 async resolveTool() { return { executablePath: docker.executablePath, version: 'fixture' }; },
             }).createInvocation({ signal: new AbortController().signal, retainCapture(capture) { captures.add(capture); } });
-            async function activate(deploymentId: string, web: DeploymentImageV1, copiesPerComputer?: number, exerciseLiveCopies = false) {
+            async function activate(deploymentId: string, web: DeploymentImageV1, copiesPerComputer?: DeploymentCopiesPerComputerV1,
+                exerciseLiveCopies = false, servingDeploymentId?: string) {
                 const rootPath = join(root, deploymentId);
                 await mkdir(rootPath);
                 const composePath = join(rootPath, 'compose.yaml');
                 const document = JSON.stringify({ services: {
-                    web: { image: web.registryReference, deploy: { replicas: 1 } }, db: { image: database.registryReference },
+                    web: { image: web.registryReference, restart: 'no', deploy: { replicas: 1, restart_policy: { condition: 'any' } } },
+                    db: { image: database.registryReference },
                 } });
                 await writeFile(composePath, document);
                 const source: DeploymentSourceMaterializationV1 = {
@@ -56,7 +60,9 @@ describe('Environment changed-service recreation', () => {
                 });
                 const project = createNativeComposeLifecycle({ kind: 'environmentProject', source, exec, envPort,
                     sourceKind: 'repository', ...(copiesPerComputer === undefined ? {} : { copiesPerComputer: [{ service: 'web', copies: copiesPerComputer }] }),
-                    files: ['compose.yaml'], services: ['web', 'db'], images: [web, database], io,
+                    ...(servingDeploymentId ? { servingCopies: { deploymentId: servingDeploymentId, startFirst: false } } : {}),
+                    files: ['compose.yaml'], services: ['web', 'db'], images: [web, database], databaseServices: ['db'], io,
+                    copyFacts: { environmentRoot: root, receipt: deploymentId },
                     async settleNative() { await Promise.all([...captures].map(capture => capture.waitForSettlement())); } });
                 try {
                     const rendered = await project.render();
@@ -72,16 +78,18 @@ describe('Environment changed-service recreation', () => {
                         const db = activated.nativeIdsForService('db');
                         const first = activated.nativeIdsForService('web')[0];
                         const switches: Array<{ before: readonly string[]; upstreams: readonly string[] }> = [];
-                        const changeCopies = (copies: number) => machineNativeEffectAdmission.run({
-                            operation: { operationId: `copies-${copies}`, kind: 'deployments.services.copies' },
+                        const changeCopies = (copies: Parameters<typeof project.setServiceCopies>[0]['copies'], service = 'web') => machineNativeEffectAdmission.run({
+                            operation: { operationId: `copies-${JSON.stringify(copies)}`, kind: 'deployments.services.copies' },
                             keys: rendered.keys,
-                        }, context => project.setServiceCopies({ render: rendered, context, service: 'web', copies, routes: {
+                        }, context => project.setServiceCopies({ render: rendered, context, service, copies, ...(service === 'web' ? { routes: {
                             async switch({ candidate }) {
                                 const before = (await docker.readInvocations()).filter(call => call.args.includes('--scale')).map(call => call.args[call.args.indexOf('--scale') + 1]!);
                                 switches.push({ before, upstreams: candidate.services.find(service => service.service === 'web')!.replicas.map(replica => replica.id) });
                                 return { kind: 'switched' };
                             },
-                        } }));
+                        } } : {}) }));
+                        await expect(changeCopies({ least: 1, most: 1, targetCpu: 80 }, 'db'))
+                            .rejects.toMatchObject({ errorCode: 'deployment_service_copies_unavailable' });
                         expect(await changeCopies(4)).toBe(4);
                         const grown = await project.observeActivated({ render: rendered });
                         expect(grown.kind).toBe('active');
@@ -104,9 +112,93 @@ describe('Environment changed-service recreation', () => {
                         for (const call of up) expect(call.args).toEqual(expect.arrayContaining([
                             '--no-deps', '--no-recreate', '--no-build', '--pull', 'never', '--wait',
                         ]));
+
+                        const [saved] = await readDeploymentSavedServiceCopiesV1({ kind: 'folder', workspaceId: 'workspace',
+                            copiesPerComputer: [{ service: 'web', copies: { least: 2, most: 3, targetCpu: 80 } }] });
+                        expect(await changeCopies(saved!.copies)).toBe(2);
+                        const afterAutomatic = await project.observeActivated({ render: rendered });
+                        expect(afterAutomatic.kind).toBe('active');
+                        if (afterAutomatic.kind !== 'active') throw new Error(afterAutomatic.kind);
+                        const replicas = afterAutomatic.activation.nativeIdsForService('web');
+                        expect(replicas).toHaveLength(3);
+                        expect(afterAutomatic.activation.routingGeneration().services.find(row => row.service === 'web')?.replicas)
+                            .toHaveLength(2);
+                        expect(replicas).toContain(first);
+                        expect(afterAutomatic.activation.nativeIdsForService('db')).toEqual(db);
+                        expect(await changeCopies({ least: 1, most: 3, targetCpu: 80 })).toBe(2);
+                        expect(switches.at(-1)?.upstreams).toEqual(replicas.slice(0, 2));
+                        expect(await changeCopies({ least: 1, most: 1, targetCpu: 80 })).toBe(1);
+                        expect(await changeCopies(3)).toBe(3);
+                        expect((await docker.readInvocations()).find(call => call.args.includes('--restart=always'))?.args)
+                            .toEqual(expect.arrayContaining(replicas.slice(0, 1)));
+                        const servingBeforeStop = await project.observeActivated({ render: rendered });
+                        if (servingBeforeStop.kind !== 'active') throw new Error(servingBeforeStop.kind);
+                        const servingIds = servingBeforeStop.activation.nativeIdsForService('web');
+                        await docker.stopCurrentContainers();
+                        expect(await changeCopies({ least: 1, most: 3, targetCpu: 80 })).toBe(3);
+                        expect(switches.at(-1)?.upstreams).toEqual(servingIds);
                     }
                     expect(await readFile(composePath, 'utf8')).toBe(document);
-                    return { web: activated.nativeIdsForService('web'), db: activated.nativeIdsForService('db'),
+                    const reserved = activated.nativeIdsForService('web');
+                    const routed = activated.routingGeneration().services.find(row => row.service === 'web')?.replicas.map(replica => replica.id);
+                    if (deploymentId === 'deployment-E') {
+                        expect(routed).toHaveLength(3);
+                        const facts = openNativeComposeCopyFacts({ environmentRoot: root, receipt: deploymentId,
+                            project: rendered.projectName, engineId: rendered.engineId });
+                        const [rule] = await facts.read();
+                        expect(rule?.preference).toEqual(copiesPerComputer);
+                        const launch = activated.authorizeServiceObserver();
+                        const observer = createNativeComposeLifecycle({ args: activated.composeArgs, io, engineId: rendered.engineId,
+                            environment: { composeService: 'web', containerIds: reserved, facts: activated.nativeFactsForService('web'),
+                                automaticCopies: { facts, rule: rule!, key: rendered.keys[0]! } } });
+                        observer.bindLaunch(launch);
+                        const subscription = await observer.lifecycle.observe!(() => {});
+                        try {
+                            const sample = async (now: number) => {
+                                await observer.lifecycle.inspect({ refresh: true });
+                                const capture = observer.lifecycle.captureAccounting!();
+                                expect(capture).toBeTruthy();
+                                const signal = new AbortController().signal;
+                                await readNativeComposeAccountingBatches([capture!], signal, now).get(capture!);
+                            };
+                            const now = Date.now();
+                            await docker.setCpuPercent(100);
+                            await machineNativeEffectAdmission.run({
+                                operation: { operationId: 'concurrent-deploy', kind: 'deployments.deploy' }, keys: rendered.keys,
+                            }, async () => { await sample(now); });
+                            expect((await facts.read())[0]?.lastChange.to).toBe(3);
+                            await sample(now + 1_000);
+                            await expect.poll(async () => (await facts.read())[0]?.lastChange).toMatchObject({
+                                from: 3, to: 4, reason: 'cpu', cpuPercent: 100,
+                            });
+                            await docker.setCpuPercent(20);
+                            for (const minute of [1, 2, 3, 4, 5]) {
+                                await sample(now + minute * 60_000);
+                                expect((await facts.read())[0]?.lastChange.to).toBe(4);
+                            }
+                            await sample(now + 360_000);
+                            await expect.poll(async () => (await facts.read())[0]?.lastChange).toMatchObject({
+                                from: 4, to: 1, reason: 'cpu', cpuPercent: 20,
+                            });
+                            await docker.changeNativeHealth('web', 'unhealthy');
+                            await docker.setCpuPercent(100);
+                            await sample(now + 420_000);
+                            await expect.poll(async () => (await facts.read())[0]?.lastChange).toMatchObject({
+                                from: 1, to: 1, reason: 'unhealthy',
+                            });
+                            expect((await docker.readInvocations()).some(call => call.args[0] === 'container'
+                                && call.args[1] === 'stop' && call.args.slice(2).join() === reserved[1])).toBe(true);
+                            await docker.changeNativeHealth('web', 'healthy');
+                            await sample(now + 480_000);
+                            expect((await facts.read())[0]?.lastChange).toMatchObject({ to: 1, reason: 'unhealthy' });
+                            expect((await docker.readInvocations()).find(call =>
+                                call.args.includes('--restart=unless-stopped') && reserved.every(id => call.args.includes(id)))).toBeDefined();
+                        } finally {
+                            await subscription.dispose();
+                            await launch.release();
+                        }
+                    }
+                    return { web: reserved, routed, db: activated.nativeIdsForService('db'),
                         review: rendered.review.services,
                         webFacts: activated.nativeFactsForService('web'), dbFacts: activated.nativeFactsForService('db') };
                 } finally { await project.dispose(); }
@@ -137,6 +229,12 @@ describe('Environment changed-service recreation', () => {
             expect(invocations.some(invocation => invocation.args.includes('stop') || invocation.args.includes('down')
                 || invocation.args.includes('--force-recreate') || invocation.args.includes('--no-recreate'))).toBe(false);
             await activate('deployment-D', webB, 3, true);
+            const next = await activate('deployment-E', webB, { least: 1, most: 4, targetCpu: 80 }, false, 'deployment-D');
+            expect(next.web).toHaveLength(4);
+            expect(next.db).toEqual(first.db);
+            const clamped = await activate('deployment-F', webB, { least: 1, most: 2, targetCpu: 80 }, false, 'deployment-E');
+            expect(clamped.web).toHaveLength(2);
+            expect(clamped.db).toEqual(first.db);
         } finally {
             try { await Promise.all([...captures].map(capture => capture.release())); }
             finally { await rm(root, { recursive: true, force: true }); }

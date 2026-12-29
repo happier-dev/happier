@@ -126,7 +126,19 @@ export const DeploymentStoredDefinitionV1Schema = lazyZodSchema(() => z.strictOb
 const DeploymentComposeFileSelectionV1Schema = lazyZodSchema(() => z.strictObject({
     path: ScmRepositoryContainedSubdirV1Schema, ...DeploymentComposeSelectorsV1Schema.shape,
 }));
-export const DeploymentCopiesPerComputerV1Schema = z.number().check(z.int(), z.minimum(1));
+const fixedCopiesPerComputer = z.number().check(z.int(), z.minimum(1));
+const automaticCopiesPerComputer = z.strictObject({
+    least: fixedCopiesPerComputer,
+    most: fixedCopiesPerComputer,
+    targetCpu: z.number().check(z.int(), z.minimum(1), z.maximum(100)),
+}).check(z.refine(({ least, most }) => least <= most, { path: ['most'], message: 'Maximum must be at least the minimum.' }));
+export const DeploymentCopiesPerComputerV1Schema = z.union([fixedCopiesPerComputer, automaticCopiesPerComputer]);
+export type DeploymentCopiesPerComputerV1 = z.infer<typeof DeploymentCopiesPerComputerV1Schema>;
+export const DEPLOYMENT_COMPOSE_AUTOMATIC_COPIES_EXTENSION_V1 = 'x-happier-copies';
+
+export function resolveDeploymentCopiesPerComputerV1(preference: DeploymentCopiesPerComputerV1, running: number): number {
+    return typeof preference === 'number' ? preference : Math.min(preference.most, Math.max(preference.least, running));
+}
 export const DeploymentServiceCopiesPerComputerV1Schema = lazyZodSchema(() => z.array(z.strictObject({
     service: DeploymentTextV1Schema,
     copies: DeploymentCopiesPerComputerV1Schema,
@@ -190,9 +202,11 @@ export async function readDeploymentSavedServiceCopiesV1(definition: SavedCopies
     if (definition.kind === 'folder') return definition.copiesPerComputer ?? [];
     if (definition.kind === 'repository') return definition.compose?.copiesPerComputer ?? definition.railpack?.copiesPerComputer ?? [];
     const source = await parseDeploymentComposeSourceV1(definition.document);
-    return Object.entries(readRecord(source.services) ?? {}).flatMap(([service, value]) => {
+    return Object.entries(readRecord(source.services) ?? {}).flatMap<DeploymentServiceCopiesPerComputerV1[number]>(([service, value]) => {
         const configuration = readRecord(value);
-        const copies = DeploymentCopiesPerComputerV1Schema.safeParse(configuration?.scale ?? readRecord(configuration?.deploy)?.replicas);
+        const automatic = automaticCopiesPerComputer.safeParse(configuration?.[DEPLOYMENT_COMPOSE_AUTOMATIC_COPIES_EXTENSION_V1]);
+        if (automatic.success) return [{ service, copies: automatic.data }];
+        const copies = fixedCopiesPerComputer.safeParse(configuration?.scale ?? readRecord(configuration?.deploy)?.replicas);
         return copies.success ? [{ service, copies: copies.data }] : [];
     });
 }

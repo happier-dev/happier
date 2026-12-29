@@ -244,6 +244,25 @@ export function materializeCaddyDomainReplicaSetV1(observed: CaddyDomainObserved
         observed.fallbackRoute !== undefined);
 }
 
+function caddyReplicaBalancing(addresses: readonly string[], local: boolean) {
+    return { selection_policy: { policy: 'round_robin' as const }, retries: local ? Math.max(0, addresses.length - 1) : 0 };
+}
+
+/** Reuse the installed Domain proxy without reading its authentication or TLS artifacts. */
+export function materializeCaddyLocalReplicaProxy(installed: Record<string, unknown>, known: ReadonlySet<string>,
+    wanted: readonly string[]): Record<string, unknown> | undefined {
+    if (installed.handler !== 'reverse_proxy' || !Array.isArray(installed.upstreams) || !wanted.length) return;
+    const addresses = installed.upstreams.map(upstream => upstream && typeof upstream.dial === 'string'
+        ? readCaddyDialAddress(upstream.dial) : undefined);
+    const port = addresses[0]?.port;
+    if (port === undefined || !addresses.some(address => address && known.has(address.host))) return;
+    if (addresses.some(address => !address || !known.has(address.host) || address.port !== port)) {
+        throw createActionExecuteFailureError({ ok: false, errorCode: 'route_conflict', error: 'route_conflict' });
+    }
+    const dials = wanted.map(name => `${name}:${port}`);
+    return { ...installed, upstreams: dials.map(dial => ({ dial })), load_balancing: caddyReplicaBalancing(dials, true) };
+}
+
 function renderCaddyDomainRoute(input: CaddyDomainRenderInput, privatePeerAllowed: boolean): CaddyDomainRouteMaterial {
     const { domain, domainId, listener } = input;
     const redirectTo = listener === 'public' && domain.target.redirectTo !== undefined
@@ -276,10 +295,7 @@ function renderCaddyDomainRoute(input: CaddyDomainRenderInput, privatePeerAllowe
             handler: 'reverse_proxy',
             upstreams: addresses.map((dial) => ({ dial })),
             transport: { protocol: 'http' },
-            load_balancing: {
-                selection_policy: { policy: 'round_robin' },
-                retries: role === 'local' ? Math.max(0, addresses.length - 1) : 0,
-            },
+            load_balancing: caddyReplicaBalancing(addresses, role === 'local'),
             ...(activeHealth ? { health_checks: { active: {
                 uri: activeHealth.path,
                 expect_status: activeHealth.expectStatus,

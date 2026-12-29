@@ -47,6 +47,7 @@ export const MachineServiceRowV1Schema = lazyZodSchema(() => z.strictObject({
     replicas: z.optional(DeploymentReviewServiceV1Schema.shape.replicas),
   }))),
   runningCopies: MachineServiceNativeRuntimeFactsV1Schema.shape.runningCopies,
+  lastCopyChange: MachineServiceNativeRuntimeFactsV1Schema.shape.lastCopyChange,
   accounting: MachineServiceNativeRuntimeFactsV1Schema.shape.accounting,
   usage: z.optional(z.nullable(z.strictObject({
     sampledAt: z.number().check(z.int(), z.nonnegative()),

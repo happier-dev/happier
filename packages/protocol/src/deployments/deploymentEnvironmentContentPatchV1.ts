@@ -5,7 +5,7 @@ import { DeploymentRetainPreviousDeploymentsV1Schema } from '../projects/deploym
 import { DeploymentEnvironmentCopyRestoreV1Schema } from './deploymentEnvironmentCopyV1.js';
 import { DeploymentRevisionV1Schema } from './deploymentIdentifiersV1.js';
 import { DeploymentFolderDefinitionInputV1Schema, DeploymentIngressV1Schema, DeploymentRepositoryDefinitionInputV1Schema, DeploymentStoredDefinitionInputV1Schema,
-    DeploymentCopiesPerComputerV1Schema, DeploymentPrivateServiceExportsV1Schema, DeploymentRailpackOverridesV1Schema, DeploymentTextV1Schema,
+    DEPLOYMENT_COMPOSE_AUTOMATIC_COPIES_EXTENSION_V1, DeploymentCopiesPerComputerV1Schema, DeploymentPrivateServiceExportsV1Schema, DeploymentRailpackOverridesV1Schema, DeploymentTextV1Schema,
     OwnServerEnvironmentReleasePolicyV1Schema, OwnServerEnvironmentMigrationPolicyV1Schema } from './storedAppInputV1.js';
 import { DeploymentPreviewTemplateV1Schema } from './deploymentPreviewTemplateV1.js';
 import { DeploymentBindingsPatchV1Schema } from './deploymentBindingPatchV1.js';
@@ -314,24 +314,50 @@ export async function applyDeploymentServiceDefinitionEditV1(
         if (anchor) relocateAnchorToRemainingAlias(anchor, existing);
         changed = true;
     };
+    const deleteServiceField = (field: string): void => {
+        const existing = serviceNode.get(field, true);
+        if (!serviceNode.delete(field)) return;
+        const anchor = api.isNode(existing) ? existing.anchor : undefined;
+        if (anchor) relocateAnchorToRemainingAlias(anchor, existing);
+        changed = true;
+    };
     const setCommand = (value: string | string[]) => setServiceField('command', value);
 
     if (edit.change.kind === 'copiesPerComputer') {
         const { copies } = edit.change;
         const effective = serviceNode.toJS(doc);
+        const extension = DEPLOYMENT_COMPOSE_AUTOMATIC_COPIES_EXTENSION_V1;
         const deploy = readRecord(effective.deploy);
-        const usesReplicas = Object.hasOwn(deploy, 'replicas');
-        if (usesReplicas && deploy.replicas !== copies) {
-            const deployNode = serviceNode.get('deploy', true);
-            if (api.isMap(deployNode) && !deployNode.anchor) {
-                setServiceField('replicas', copies, deployNode);
-            } else {
-                setServiceField('deploy', { ...deploy, replicas: copies });
+        if (typeof copies !== 'number') {
+            const previous = DeploymentCopiesPerComputerV1Schema.safeParse(effective[extension]);
+            if (previous.success && typeof previous.data !== 'number'
+                && previous.data.least === copies.least && previous.data.most === copies.most
+                && previous.data.targetCpu === copies.targetCpu) return { ok: true, document, changed };
+            deleteServiceField('scale');
+            if (Object.hasOwn(deploy, 'replicas')) {
+                const { replicas: _replicas, ...otherDeployFields } = deploy;
+                setServiceField('deploy', otherDeployFields);
             }
-        }
-        // Compose requires equal values if the source declares both.
-        if ((!usesReplicas || Object.hasOwn(effective, 'scale')) && effective.scale !== copies) {
-            setServiceField('scale', copies);
+            setServiceField(extension, copies);
+        } else {
+            if (effective[extension] != null) {
+                deleteServiceField(extension);
+                // Override a rule inherited through a YAML merge.
+                if (serviceNode.toJS(doc)[extension] != null) setServiceField(extension, null);
+            }
+            const usesReplicas = Object.hasOwn(deploy, 'replicas');
+            if (usesReplicas && deploy.replicas !== copies) {
+                const deployNode = serviceNode.get('deploy', true);
+                if (api.isMap(deployNode) && !deployNode.anchor) {
+                    setServiceField('replicas', copies, deployNode);
+                } else {
+                    setServiceField('deploy', { ...deploy, replicas: copies });
+                }
+            }
+            // Compose requires equal values if the source declares both.
+            if ((!usesReplicas || Object.hasOwn(effective, 'scale')) && effective.scale !== copies) {
+                setServiceField('scale', copies);
+            }
         }
         if (!changed) return { ok: true, document, changed };
     } else if (edit.change.kind === 'postgresSharedPreloadLibraries') {

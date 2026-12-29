@@ -264,6 +264,25 @@ describe('createMachineVitalsSampler', () => {
         }
     });
 
+    it('samples approved service accounting on the existing clock with host monitoring off', async () => {
+        const reads: MachineVitalsReaderInput[] = [];
+        const account = vi.fn(async () => []);
+        const policy = MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'off' } });
+        const sampler = await setup({ readPolicy: () => policy, readServiceUsage: account },
+            async () => readFile(fixturePath, 'utf8'), input => reads.push(input));
+        try {
+            await sampler.start();
+            sampler.setServiceAccountingDemand(true);
+            await vi.advanceTimersByTimeAsync(120_000);
+            expect(account.mock.calls).toEqual([[true], [true], [true]]);
+            expect(reads).toEqual([]);
+            expect(sampler.minutes(initialTime)).toEqual([]);
+            sampler.setServiceAccountingDemand(false);
+            await vi.advanceTimersByTimeAsync(120_000);
+            expect(account).toHaveBeenCalledTimes(3);
+        } finally { await sampler.stop(); }
+    });
+
     it('does zero sampling, timer fires and history writes when monitoring is off, then follows deliberate policy and viewing demand', async () => {
         await writeCounters();
         let metadata: Record<string, unknown> = { resourcesPolicyV1: { v: 1, monitoring: { mode: 'off', intervalMs: 3_000 } } };

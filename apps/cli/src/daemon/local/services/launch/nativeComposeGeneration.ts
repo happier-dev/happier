@@ -78,6 +78,7 @@ export function createNativeComposeGenerationProof(input: Readonly<{
             /** Losing-generation identity for witnessed retirement, never readiness. */
             purpose?: 'retire';
             allowReplicaDrift?: boolean;
+            automaticServices?: ReadonlySet<string>;
             /** Restore preserves services the admitted native observation found stopped. */
             stoppedServices?: readonly string[];
             reboundVolume?: Readonly<{ physicalName: string; targetsByService: ReadonlyMap<string, readonly string[]> }>;
@@ -117,11 +118,14 @@ export function createNativeComposeGenerationProof(input: Readonly<{
                 // is named instead: undoing the restore for it would drop what the app wrote since.
                 const restoredClient = !retiring && !!reboundVolume && !mountTargets && !stopped.has(service);
                 for (const row of containers) {
-                    if (!record(row.State) || typeof row.Image !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(row.Image)
-                        || !retiring && !restoredClient && restarted(row)) return refuse('deployment_activation_failed');
+                    if (!record(row.State) || typeof row.Image !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(row.Image))
+                        return refuse('deployment_activation_failed');
+                    const spare = current.automaticServices?.has(service)
+                        && (row.State.Status === 'created' || row.State.Status === 'exited') && !init;
+                    if (!spare && !retiring && !restoredClient && restarted(row)) return refuse('deployment_activation_failed');
                     const finished = init && row.State.Status === 'exited' && row.State.ExitCode === 0;
                     if (!retiring && stopped.has(service) && row.State.Status !== 'created' && row.State.Status !== 'exited') return refuse('deployment_activation_failed');
-                    if (!retiring && !stopped.has(service) && !finished && (init || row.State.Status !== 'running'
+                    if (!retiring && !stopped.has(service) && !finished && !spare && (init || row.State.Status !== 'running'
                         || restoredClient && restarted(row)
                         || participants.has(service) && record(row.State.Health) && row.State.Health.Status !== 'healthy')) {
                         if (!restoredClient) return refuse('deployment_activation_failed');
@@ -136,11 +140,17 @@ export function createNativeComposeGenerationProof(input: Readonly<{
                         // 'healthy' lets a restore remove older copies: a service on that data has to run and say it itself.
                         if (!finished && (stopped.has(service) || !record(row.State.Health) || row.State.Health.Status !== 'healthy')) health = 'unverified';
                     }
-                    if (participants.has(service) && !finished && !record(row.State.Health)) health = 'unverified';
+                    if (participants.has(service) && !spare && !finished && !record(row.State.Health)) health = 'unverified';
                     const image = input.pin(service);
                     await current.proveImage(row.Image, image);
                     containerImages.push({ id: row.Id, nativeImageId: row.Image, imageConfigDigest: image.configDigest,
                         configurationMatches: captureNativeComposeConfiguration(row.Config, row.HostConfig) });
+                }
+                if (!retiring && !stopped.has(service) && current.automaticServices?.has(service)
+                    && !containers.some(row => record(row.State) && row.State.Status === 'running')) {
+                    if (!restoredClient) return refuse('deployment_activation_failed');
+                    notStarted.add(service);
+                    health = 'unverified';
                 }
                 serviceContainerImages.set(service, Object.freeze(containerImages));
                 serviceNativeIds.set(service, Object.freeze(containers.map(row => row.Id)));
@@ -162,7 +172,8 @@ export function createNativeComposeGenerationProof(input: Readonly<{
                 if (!current.allowReplicaDrift && containers.length !== count) return refuse('deployment_generation_unavailable');
                 return { service, stopGracePeriodSeconds: record(containers[0]!.Config)
                     && typeof containers[0]!.Config.StopTimeout === 'number' ? containers[0]!.Config.StopTimeout : undefined,
-                    replicas: containers.map(row => {
+                    replicas: containers.filter(row => !current.automaticServices?.has(service)
+                        || record(row.State) && row.State.Status === 'running').map(row => {
                         if (typeof row.Name !== 'string' || !row.Name.startsWith('/')
                             || !record(row.NetworkSettings) || !record(row.NetworkSettings.Networks)) return refuse('deployment_generation_unavailable');
                         return { id: row.Id, name: nativeComposeContainerDnsName(row.Id, row.Name.slice(1)), networks: Object.keys(row.NetworkSettings.Networks) };

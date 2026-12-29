@@ -3,6 +3,18 @@ import type { SupportedLanguage } from '../_all';
 /** Environment Overview: attention slot, Servers and service row copy (DEPLOY-COMPOSE P1). */
 type DeploymentOverviewTranslations = Readonly<{
   copies: Readonly<{
+    fixed: string;
+    automatic: string;
+    least: string;
+    most: string;
+    targetCpu: string;
+    cpuBasis: string;
+    lastChange: (params: { from: number; to: number; when: string; reason: string }) => string;
+    changeCpu: (params: { percent: number }) => string;
+    changeReason: Readonly<Record<'reviewed' | 'cpu' | 'unhealthy' | 'route_unavailable' | 'native_failed', string>>;
+    wantedRange: (params: { least: number; most: number }) => string;
+    runningInRange: (params: { running: number; least: number; most: number }) => string;
+    changeOnProvider: (params: { platform: string }) => string;
     title: string;
     perComputer: string;
     total: (params: { copies: number; computers: number }) => string;
@@ -171,6 +183,19 @@ type DeploymentOverviewTranslations = Readonly<{
 export const deploymentOverviewTranslations = {
   "en": {
     copies: {
+      fixed: "Fixed",
+      automatic: "Automatic",
+      least: "Minimum",
+      most: "Maximum",
+      targetCpu: "CPU target (%)",
+      cpuBasis: "CPU is measured against each copy’s limit, or one core if no limit is set.",
+      lastChange: ({ from, to, when, reason }) => `${from} → ${to} copies ${when}: ${reason}`,
+      changeCpu: ({ percent }) => `CPU ${percent}%`,
+      changeReason: { reviewed: "Reviewed settings", cpu: "CPU demand", unhealthy: "A new copy did not become healthy",
+        route_unavailable: "Could not update the route", native_failed: "Could not change copies" },
+      wantedRange: ({ least, most }) => `${least}–${most} allowed`,
+      runningInRange: ({ running, least, most }) => `${running} running · ${least}–${most} allowed`,
+      changeOnProvider: ({ platform }) => `Change copies in ${platform}.`,
       title: "Copies",
       perComputer: "Copies on each computer",
       total: ({ copies, computers }) => `${copies} on ${computers} computers`,
@@ -324,6 +349,19 @@ export const deploymentOverviewTranslations = {
   },
   "fr": {
     copies: {
+      fixed: "Fixe",
+      automatic: "Automatique",
+      least: "Minimum",
+      most: "Maximum",
+      targetCpu: "Cible CPU (%)",
+      cpuBasis: "Le CPU est mesuré par rapport à la limite de chaque copie, ou à un cœur sans limite.",
+      lastChange: ({ from, to, when, reason }) => `${from} → ${to} copies ${when} : ${reason}`,
+      changeCpu: ({ percent }) => `CPU ${percent} %`,
+      changeReason: { reviewed: "Paramètres validés", cpu: "Charge CPU", unhealthy: "Une nouvelle copie n’est pas devenue opérationnelle",
+        route_unavailable: "Impossible de mettre à jour le routage", native_failed: "Impossible de modifier les copies" },
+      wantedRange: ({ least, most }) => `${least} à ${most} autorisées`,
+      runningInRange: ({ running, least, most }) => `${running} en cours · ${least} à ${most} autorisées`,
+      changeOnProvider: ({ platform }) => `Modifiez le nombre de copies dans ${platform}.`,
       title: "Copies",
       perComputer: "Copies sur chaque ordinateur",
       total: ({ copies, computers }) => `${copies} sur ${computers} ordinateurs`,
@@ -477,6 +515,19 @@ export const deploymentOverviewTranslations = {
   },
   "de": {
     copies: {
+      fixed: "Fest",
+      automatic: "Automatisch",
+      least: "Minimum",
+      most: "Maximum",
+      targetCpu: "CPU-Ziel (%)",
+      cpuBasis: "Die CPU-Auslastung bezieht sich auf das Limit pro Kopie oder ohne Limit auf einen Kern.",
+      lastChange: ({ from, to, when, reason }) => `${from} → ${to} Kopien ${when}: ${reason}`,
+      changeCpu: ({ percent }) => `CPU ${percent} %`,
+      changeReason: { reviewed: "Geprüfte Einstellungen", cpu: "CPU-Auslastung", unhealthy: "Eine neue Kopie wurde nicht betriebsbereit",
+        route_unavailable: "Route konnte nicht aktualisiert werden", native_failed: "Kopien konnten nicht geändert werden" },
+      wantedRange: ({ least, most }) => `${least}–${most} zulässig`,
+      runningInRange: ({ running, least, most }) => `${running} aktiv · ${least}–${most} zulässig`,
+      changeOnProvider: ({ platform }) => `Ändere die Kopienzahl in ${platform}.`,
       title: "Kopien",
       perComputer: "Kopien pro Computer",
       total: ({ copies, computers }) => `${copies} auf ${computers} Computern`,
@@ -630,6 +681,19 @@ export const deploymentOverviewTranslations = {
   },
   "es": {
     copies: {
+      fixed: "Fijo",
+      automatic: "Automático",
+      least: "Mínimo",
+      most: "Máximo",
+      targetCpu: "Objetivo de CPU (%)",
+      cpuBasis: "La CPU se mide con respecto al límite de cada copia, o a un núcleo si no hay límite.",
+      lastChange: ({ from, to, when, reason }) => `${from} → ${to} copias ${when}: ${reason}`,
+      changeCpu: ({ percent }) => `CPU ${percent} %`,
+      changeReason: { reviewed: "Configuración revisada", cpu: "Demanda de CPU", unhealthy: "Una copia nueva no quedó operativa",
+        route_unavailable: "No se pudo actualizar la ruta", native_failed: "No se pudieron cambiar las copias" },
+      wantedRange: ({ least, most }) => `${least}–${most} permitidas`,
+      runningInRange: ({ running, least, most }) => `${running} en ejecución · ${least}–${most} permitidas`,
+      changeOnProvider: ({ platform }) => `Cambia el número de copias en ${platform}.`,
       title: "Copias",
       perComputer: "Copias en cada ordenador",
       total: ({ copies, computers }) => `${copies} en ${computers} ordenadores`,
@@ -783,6 +847,19 @@ export const deploymentOverviewTranslations = {
   },
   "it": {
     copies: {
+      fixed: "Fisso",
+      automatic: "Automatico",
+      least: "Minimo",
+      most: "Massimo",
+      targetCpu: "Obiettivo CPU (%)",
+      cpuBasis: "La CPU è misurata rispetto al limite di ogni copia o a un core in assenza di un limite.",
+      lastChange: ({ from, to, when, reason }) => `${from} → ${to} copie ${when}: ${reason}`,
+      changeCpu: ({ percent }) => `CPU ${percent}%`,
+      changeReason: { reviewed: "Impostazioni verificate", cpu: "Carico CPU", unhealthy: "Una nuova copia non è diventata operativa",
+        route_unavailable: "Impossibile aggiornare il percorso", native_failed: "Impossibile modificare le copie" },
+      wantedRange: ({ least, most }) => `${least}–${most} consentite`,
+      runningInRange: ({ running, least, most }) => `${running} in esecuzione · ${least}–${most} consentite`,
+      changeOnProvider: ({ platform }) => `Modifica il numero di copie in ${platform}.`,
       title: "Copie",
       perComputer: "Copie su ogni computer",
       total: ({ copies, computers }) => `${copies} su ${computers} computer`,
@@ -936,6 +1013,19 @@ export const deploymentOverviewTranslations = {
   },
   "pt": {
     copies: {
+      fixed: "Fixo",
+      automatic: "Automático",
+      least: "Mínimo",
+      most: "Máximo",
+      targetCpu: "Meta de CPU (%)",
+      cpuBasis: "A CPU é medida em relação ao limite de cada cópia ou a um núcleo quando não há limite.",
+      lastChange: ({ from, to, when, reason }) => `${from} → ${to} cópias ${when}: ${reason}`,
+      changeCpu: ({ percent }) => `CPU ${percent}%`,
+      changeReason: { reviewed: "Configurações revisadas", cpu: "Demanda de CPU", unhealthy: "Uma nova cópia não ficou saudável",
+        route_unavailable: "Não foi possível atualizar a rota", native_failed: "Não foi possível alterar as cópias" },
+      wantedRange: ({ least, most }) => `${least}–${most} permitidas`,
+      runningInRange: ({ running, least, most }) => `${running} em execução · ${least}–${most} permitidas`,
+      changeOnProvider: ({ platform }) => `Altere o número de cópias em ${platform}.`,
       title: "Cópias",
       perComputer: "Cópias em cada computador",
       total: ({ copies, computers }) => `${copies} em ${computers} computadores`,
@@ -1089,6 +1179,19 @@ export const deploymentOverviewTranslations = {
   },
   "ca": {
     copies: {
+      fixed: "Fix",
+      automatic: "Automàtic",
+      least: "Mínim",
+      most: "Màxim",
+      targetCpu: "Objectiu de CPU (%)",
+      cpuBasis: "La CPU es mesura respecte del límit de cada còpia o d’un nucli si no hi ha límit.",
+      lastChange: ({ from, to, when, reason }) => `${from} → ${to} còpies ${when}: ${reason}`,
+      changeCpu: ({ percent }) => `CPU ${percent} %`,
+      changeReason: { reviewed: "Configuració revisada", cpu: "Demanda de CPU", unhealthy: "Una còpia nova no ha quedat operativa",
+        route_unavailable: "No s’ha pogut actualitzar la ruta", native_failed: "No s’han pogut canviar les còpies" },
+      wantedRange: ({ least, most }) => `${least}–${most} permeses`,
+      runningInRange: ({ running, least, most }) => `${running} en execució · ${least}–${most} permeses`,
+      changeOnProvider: ({ platform }) => `Canvia el nombre de còpies a ${platform}.`,
       title: "Còpies",
       perComputer: "Còpies a cada ordinador",
       total: ({ copies, computers }) => `${copies} en ${computers} ordinadors`,
@@ -1242,6 +1345,19 @@ export const deploymentOverviewTranslations = {
   },
   "pl": {
     copies: {
+      fixed: "Stała",
+      automatic: "Automatyczna",
+      least: "Minimum",
+      most: "Maksimum",
+      targetCpu: "Docelowe użycie CPU (%)",
+      cpuBasis: "Użycie CPU jest mierzone względem limitu każdej kopii lub jednego rdzenia, gdy brak limitu.",
+      lastChange: ({ from, to, when, reason }) => `${from} → ${to} kopii ${when}: ${reason}`,
+      changeCpu: ({ percent }) => `CPU ${percent}%`,
+      changeReason: { reviewed: "Sprawdzone ustawienia", cpu: "Obciążenie CPU", unhealthy: "Nowa kopia nie osiągnęła gotowości",
+        route_unavailable: "Nie udało się zaktualizować trasy", native_failed: "Nie udało się zmienić liczby kopii" },
+      wantedRange: ({ least, most }) => `Dozwolone: ${least}–${most}`,
+      runningInRange: ({ running, least, most }) => `Działa: ${running} · dozwolone: ${least}–${most}`,
+      changeOnProvider: ({ platform }) => `Zmień liczbę kopii w ${platform}.`,
       title: "Kopie",
       perComputer: "Kopie na każdym komputerze",
       total: ({ copies, computers }) => `${copies} na tylu komputerach: ${computers}`,
@@ -1395,6 +1511,19 @@ export const deploymentOverviewTranslations = {
   },
   "ru": {
     copies: {
+      fixed: "Фиксированное",
+      automatic: "Автоматическое",
+      least: "Минимум",
+      most: "Максимум",
+      targetCpu: "Целевая загрузка ЦП (%)",
+      cpuBasis: "Загрузка ЦП измеряется относительно лимита копии или одного ядра, если лимита нет.",
+      lastChange: ({ from, to, when, reason }) => `${when}: ${from} → ${to} копий, ${reason}`,
+      changeCpu: ({ percent }) => `ЦП ${percent} %`,
+      changeReason: { reviewed: "Проверенные настройки", cpu: "Нагрузка ЦП", unhealthy: "Новая копия не стала готовой",
+        route_unavailable: "Не удалось обновить маршрут", native_failed: "Не удалось изменить число копий" },
+      wantedRange: ({ least, most }) => `Допустимо: ${least}–${most}`,
+      runningInRange: ({ running, least, most }) => `Работает: ${running} · допустимо: ${least}–${most}`,
+      changeOnProvider: ({ platform }) => `Измените количество копий в ${platform}.`,
       title: "Копии",
       perComputer: "Копии на каждом компьютере",
       total: ({ copies, computers }) => `${copies} на компьютерах (${computers})`,
@@ -1548,6 +1677,19 @@ export const deploymentOverviewTranslations = {
   },
   "ja": {
     copies: {
+      fixed: "固定",
+      automatic: "自動",
+      least: "最小",
+      most: "最大",
+      targetCpu: "目標 CPU 使用率 (%)",
+      cpuBasis: "CPU 使用率はコピーごとの上限を基準とし、上限がない場合は 1 コアを基準とします。",
+      lastChange: ({ from, to, when, reason }) => `${when}、${from} → ${to} コピー：${reason}`,
+      changeCpu: ({ percent }) => `CPU ${percent}%`,
+      changeReason: { reviewed: "確認済みの設定", cpu: "CPU 負荷", unhealthy: "新しいコピーが正常になりませんでした",
+        route_unavailable: "ルートを更新できませんでした", native_failed: "コピー数を変更できませんでした" },
+      wantedRange: ({ least, most }) => `許容範囲: ${least}〜${most}`,
+      runningInRange: ({ running, least, most }) => `${running} 個が稼働中 · 許容範囲: ${least}〜${most}`,
+      changeOnProvider: ({ platform }) => `コピー数は ${platform} で変更します。`,
       title: "コピー数",
       perComputer: "コンピューターごとのコピー数",
       total: ({ copies, computers }) => `${computers} 台で合計 ${copies}`,
@@ -1701,6 +1843,19 @@ export const deploymentOverviewTranslations = {
   },
   "zh-Hans": {
     copies: {
+      fixed: "固定",
+      automatic: "自动",
+      least: "最少",
+      most: "最多",
+      targetCpu: "CPU 目标 (%)",
+      cpuBasis: "CPU 使用率以每个副本的限制为基准，未设置限制时以一个核心为基准。",
+      lastChange: ({ from, to, when, reason }) => `${when}，${from} → ${to} 个副本：${reason}`,
+      changeCpu: ({ percent }) => `CPU ${percent}%`,
+      changeReason: { reviewed: "已审核的设置", cpu: "CPU 负载", unhealthy: "新副本未通过健康检查",
+        route_unavailable: "无法更新路由", native_failed: "无法更改副本数" },
+      wantedRange: ({ least, most }) => `允许 ${least}–${most} 个`,
+      runningInRange: ({ running, least, most }) => `正在运行 ${running} 个 · 允许 ${least}–${most} 个`,
+      changeOnProvider: ({ platform }) => `请在 ${platform} 中更改副本数量。`,
       title: "副本数",
       perComputer: "每台电脑的副本数",
       total: ({ copies, computers }) => `${computers} 台电脑共 ${copies} 个副本`,
@@ -1854,6 +2009,19 @@ export const deploymentOverviewTranslations = {
   },
   "zh-Hant": {
     copies: {
+      fixed: "固定",
+      automatic: "自動",
+      least: "最少",
+      most: "最多",
+      targetCpu: "CPU 目標 (%)",
+      cpuBasis: "CPU 使用率以每個副本的限制為基準，未設定限制時以一個核心為基準。",
+      lastChange: ({ from, to, when, reason }) => `${when}，${from} → ${to} 個副本：${reason}`,
+      changeCpu: ({ percent }) => `CPU ${percent}%`,
+      changeReason: { reviewed: "已審核的設定", cpu: "CPU 負載", unhealthy: "新副本未通過健康檢查",
+        route_unavailable: "無法更新路由", native_failed: "無法變更副本數" },
+      wantedRange: ({ least, most }) => `允許 ${least}–${most} 個`,
+      runningInRange: ({ running, least, most }) => `正在執行 ${running} 個 · 允許 ${least}–${most} 個`,
+      changeOnProvider: ({ platform }) => `請在 ${platform} 中變更副本數量。`,
       title: "副本數",
       perComputer: "每部電腦的副本數",
       total: ({ copies, computers }) => `${computers} 部電腦共 ${copies} 個副本`,

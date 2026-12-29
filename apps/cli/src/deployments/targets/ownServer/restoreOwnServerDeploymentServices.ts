@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { EnvironmentServiceRecoveryRow } from '@/plugins/runtime/invocation/services/environmentServiceRecovery';
 import { getDeploymentTargetLinkLineageV1, type DeploymentReceiptDetailV1, type DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
@@ -6,6 +7,7 @@ import { configuration } from '@/configuration';
 import { authorizePluginExecLaunchForHost, readPluginExecProcessCustodyForHost } from '@/plugins/runtime/invocation/services/exec';
 import { produceEnvironmentProjectServices } from '@/daemon/local/services/launch/projectDeclarations';
 import { readColdNativeComposeTargetsForHost, readNativeComposeTelemetryRelayCandidates } from '@/daemon/local/services/launch/nativeComposeDiscovery';
+import { resolveNativeComposeCandidateProjectName } from '@/daemon/local/services/launch/nativeComposeLifecycle';
 import { readNativeComposeEngine, retainNativeDockerContainerRemoval } from '@/daemon/local/services/launch/nativeComposeEngine';
 import { createOwnServerNativeRuntime } from './nativeRuntime';
 import { resolveOwnServerDeploymentIdentityForHost } from './paths';
@@ -30,7 +32,7 @@ export type RestoreOwnServerDeploymentServicesInput = Readonly<{
     receipt: DeploymentReceiptDetailV1;
     targetLink?: DeploymentTargetLinkHeaderV1;
     targetLinks?: readonly DeploymentTargetLinkHeaderV1[];
-    owner: Pick<ReturnType<typeof createManagedServicesOwner>, 'superviseProject' | 'resolveEnvironmentService'>;
+    owner: Pick<ReturnType<typeof createManagedServicesOwner>, 'superviseProject' | 'resolveEnvironmentService' | 'machineServiceRows'>;
     signal: AbortSignal;
     isCurrent(): boolean;
     readReceipt?(deploymentId: string): Promise<DeploymentReceiptDetailV1>;
@@ -190,7 +192,9 @@ export async function restoreOwnServerDeploymentServices(input: RestoreOwnServer
         serviceReferences = await input.restoreServiceReferences?.({ engine,
             onFailure(failure) { referenceFailure = failure ?? undefined; for (const consumer of consumers) consumer.reportDependencyFailure?.(failure); },
             docker });
-        const keys = [{ kind: 'composeProject', dockerEndpoint: engine.id, projectName }] as const;
+        const admissionProjectName = projectName === resolveNativeComposeCandidateProjectName(projection.physicalProjectName, receipt.deployment.id)
+            ? projection.physicalProjectName : projectName;
+        const keys = [{ kind: 'composeProject', dockerEndpoint: engine.id, projectName: admissionProjectName }] as const;
         // Compose may retain an unchanged service from an earlier source while
         // creating another service from the current one. Each source is proven
         // by the same retained-receipt custody owner before it is observed.
@@ -223,6 +227,7 @@ export async function restoreOwnServerDeploymentServices(input: RestoreOwnServer
                     appliedServiceExports: basis.ownServer?.serviceExports,
                     release: releaseSource, specIdentity: receipt.deployment.id, signal: input.signal, isCurrent: input.isCurrent,
                     recovery: true,
+                    copyFacts: { environmentRoot: join(identity.deploymentRoot, identity.environmentInstanceId), receipt: receipt.deployment.id },
                     nativeEffects: { keys, settleNative: runtime.settleNative },
                     io: runtime.nativeIo, project: { composeArgs,
                         services,

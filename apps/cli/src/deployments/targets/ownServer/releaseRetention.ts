@@ -11,7 +11,7 @@ import { readNativeComposeEngine } from '@/daemon/local/services/launch/nativeCo
 import { machineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import { readNativeComposeDeploymentImageReferences, removeNativeComposeDeploymentImageReferences,
     resolveNativeComposeDeploymentImageReferences } from '@/daemon/local/services/launch/nativeComposeImageIdentity';
-import { removeNativeComposeExitedDeploymentContainers,
+import { removeNativeComposeStoppedDeploymentContainers,
     resolveNativeComposeCandidateProjectName } from '@/daemon/local/services/launch/nativeComposeLifecycle';
 import { removeUnusedNativeComposeNetworks } from '@/daemon/local/services/launch/nativeComposeNetworks';
 import { computeWorkspaceSyncRootFingerprint, readWorkspaceSyncRootObjectIdentity, workspaceSyncRootObjectIdentitiesEqual } from '@/workspaces/sync/workspaceSyncRootIdentity';
@@ -515,7 +515,7 @@ export function createOwnServerSourceRetention(host: OwnServerDeploymentTargetHo
                     const keptDeploymentIds = new Set<string>();
                     if (retiredProjects.size) {
                         const projects = new Set(retiredProjects.keys());
-                        const containerWarning = await removeNativeComposeExitedDeploymentContainers({ projects, run });
+                        const containerWarning = await removeNativeComposeStoppedDeploymentContainers({ projects, run });
                         if (containerWarning) warnings.add(containerWarning);
                         const removal = await removeUnusedNativeComposeNetworks({ projects: [...projects], run });
                         networkWarning = removal.warning;

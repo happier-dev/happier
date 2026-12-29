@@ -29,7 +29,7 @@ type SamplerSubscription = Readonly<
 export type MachineVitalsSamplerState = { state: 'reporting' } | Extract<MachineVitalsReaderResult, { state: 'unavailable' }>;
 export interface MachineVitalsSamplerOptions {
     readers: MachineVitalsReader;
-    readServiceUsage?: () => Promise<readonly MachineServiceUsageV1[]>;
+    readServiceUsage?: (automaticOnly?: boolean) => Promise<readonly MachineServiceUsageV1[]>;
     historyStore: MinuteHistoryStore;
     nowMs?: () => number;
     monotonicMs?: () => number;
@@ -52,6 +52,7 @@ export interface MachineVitalsSampler {
     state(): MachineVitalsSamplerState;
     isSampling(): boolean;
     isMonitoringOff(): boolean;
+    setServiceAccountingDemand(needed: boolean): void;
     subscribeSampling(listener: () => void): () => void;
     /** Observe the published live point as soon as it enters the ring. */
     subscribeLive(listener: (sample: MachineVitalsSampleV1) => void): () => void;
@@ -105,6 +106,8 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
     let overviews = 0;
     let inotifyViewers = 0;
     let serviceLists = 0;
+    let serviceAccountingDemand = false;
+    let serviceAccountingMinute: number | undefined;
     let releaseMonitoring: (() => void) | null = null;
     let cpuCounterDelta = createCounterRateReader();
     let networkCounterDelta = createCounterRateReader();
@@ -147,7 +150,15 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
     function schedule(): void {
         if (timer) clearTimeoutFn(timer);
         timer = null;
-        if (!running || reading || !samplingAllowed()) return;
+        if (!running || reading || !samplingAllowed() && !serviceAccountingDemand) return;
+        if (!samplingAllowed()) {
+            const now = nowMs();
+            const minute = Math.floor(now / MINUTE_MS);
+            const delay = serviceAccountingMinute === minute ? (minute + 1) * MINUTE_MS - now : 0;
+            timer = setTimeoutFn(() => { timer = null; void sample(); }, delay);
+            timer.unref?.();
+            return;
+        }
         const monotonicNow = monotonicMs();
         const interval = cadence();
         let due = lastReadStartedAt === null ? monotonicNow : lastReadStartedAt + interval;
@@ -218,11 +229,24 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
         };
     }
 
+    async function readServiceAccounting(sampledAt: number, automaticOnly: boolean) {
+        if (!input.readServiceUsage) return;
+        const minute = Math.floor(sampledAt / MINUTE_MS);
+        if (automaticOnly && (!serviceAccountingDemand || minute === serviceAccountingMinute)) return;
+        serviceAccountingMinute = minute;
+        try { return automaticOnly ? await input.readServiceUsage(true) : await input.readServiceUsage(); }
+        catch (error) { onError(error); }
+    }
+
     function sample(): Promise<void> {
         if (reading) return reading;
-        if (!samplingAllowed()) return Promise.resolve();
+        if (!samplingAllowed() && !serviceAccountingDemand) return Promise.resolve();
         const run = async () => {
             const sampledAt = nowMs();
+            if (!samplingAllowed()) {
+                await readServiceAccounting(sampledAt, true);
+                return;
+            }
             const monotonicAt = monotonicMs();
             // A read within one viewer interval of the viewer leaving (a watch re-arm) is still that
             // viewer's read; a later read settles at the slow cadence once they are really gone.
@@ -248,8 +272,12 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
                 result = { state: 'unavailable', reason: 'reader_failed' };
             }
             // An already-started OS call cannot be recalled, but Off publishes/writes nothing from it.
-            if (!samplingAllowed()) return;
+            if (!samplingAllowed()) {
+                await readServiceAccounting(sampledAt, true);
+                return;
+            }
             if (result.state === 'unavailable') {
+                await readServiceAccounting(sampledAt, true);
                 changeState(result);
                 if (observedBoundary !== undefined) {
                     bucket = [];
@@ -284,10 +312,8 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
                 bucket.push(point);
                 if (isBoundary) {
                     const record = minuteRecord(observedBoundary, result.minuteCounters);
-                    if (input.readServiceUsage) {
-                        try { record.services = [...await input.readServiceUsage()]; }
-                        catch (error) { onError(error); }
-                    }
+                    const services = await readServiceAccounting(observedBoundary, false);
+                    if (services) record.services = [...services];
                     if (!samplingAllowed()) return;
                     try {
                         if (await input.historyStore.append(record)) minute = record;
@@ -299,6 +325,7 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
                 }
             }
             lastBucketMinute = currentMinute;
+            await readServiceAccounting(sampledAt, true);
             const event = { sample: point, ...(minute ? { minute } : {}) };
             for (const listener of listeners) {
                 if (listener.phase === 'sample') listener.notify(event);
@@ -391,6 +418,11 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
         state: (): MachineVitalsSamplerState => currentState,
         isSampling,
         isMonitoringOff,
+        setServiceAccountingDemand(needed) {
+            if (serviceAccountingDemand === needed) return;
+            serviceAccountingDemand = needed;
+            schedule();
+        },
         subscribeSampling(listener) {
             samplingListeners.add(listener);
             return () => { samplingListeners.delete(listener); };

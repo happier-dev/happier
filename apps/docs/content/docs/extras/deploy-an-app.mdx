@@ -352,6 +352,22 @@ the images from the active release. The service shows how many copies are
 running on each computer. A failed or offline computer keeps the wanted count.
 Apply again when it is available, or let the next Deploy apply the saved count.
 
+Choose **Automatic** to save a minimum, maximum and CPU target for an eligible
+service. **Apply** brings the serving service on each available computer within
+those bounds. **Deploy** keeps the computer's running count if it is within the
+bounds, or uses the nearest bound. A new computer starts at the minimum.
+Each computer compares the average CPU usage of its running copies with the
+target, measured against each copy’s CPU limit or one core if no limit is set.
+It can start copies as soon as demand rises and stops copies after five
+consecutive minutes of lower demand. Happier uses the same five-minute
+scale-down window as the [Kubernetes Horizontal Pod Autoscaler default](https://kubernetes.io/docs/concepts/workloads/autoscaling/horizontal-pod-autoscale/#default-behavior).
+If a new copy fails its health check,
+the existing copies stay serving and Happier waits five minutes before trying
+again. The Copies control shows the last change for each computer. Choose
+**Fixed** to use an exact count again.
+
+Change copies of a Dokploy or Coolify service in that platform.
+
 A database service or a service with a writable volume, host networking, a
 fixed host port, or a fixed container name uses one copy. The Copies control
 shows the reason.

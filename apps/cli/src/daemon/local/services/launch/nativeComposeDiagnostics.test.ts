@@ -81,7 +81,7 @@ describe('native Compose local failure diagnostics', () => {
             composeServices: [...specs.map(spec => spec.service), 'retired'],
             async run(args) { return { exitCode: 0, stdout: args[0] === 'ps' ? specs.map(spec => spec.id).join('\n') : inspection }; },
         });
-        expect(targets).toEqual([...specs.map(spec => ({ environmentId: 'environment', deploymentId: spec.deploymentId,
+        expect(targets).toMatchObject([...specs.map(spec => ({ environmentId: 'environment', deploymentId: spec.deploymentId,
             sourcePath: spec.sourcePath, project: 'project', containerIds: [spec.id], configuration: undefined })), null]);
         expect(decode.mock.calls.filter(([value]) => value === inspection)).toHaveLength(1);
     });

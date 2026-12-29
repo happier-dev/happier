@@ -24,6 +24,7 @@ export function createApiMachineServicesBinding(input: Readonly<{
     readMetadata(): MachineMetadataFieldReadV1;
     captureMetadataPort(): MachineMetadataFieldPortV1;
     readListenerInventory?: Parameters<typeof createMachineServicesRuntime>[0]['readListenerInventory'];
+    setServiceAccountingDemand?: Parameters<typeof createMachineServicesRuntime>[0]['setServiceAccountingDemand'];
     demandLatestUsage?: Parameters<typeof createMachineServicesRuntime>[0]['demandLatestUsage'];
     restoreEnvironmentServices?: Parameters<typeof createMachineServicesRuntime>[0]['restoreEnvironmentServices'];
     readInstalledRuntime?: Parameters<typeof attachInfrastructureServiceHealthNotices>[0]['readInstalledRuntime'];
@@ -47,6 +48,7 @@ export function createApiMachineServicesBinding(input: Readonly<{
                     readMetadata: input.readMetadata, captureMetadataPort: input.captureMetadataPort,
                     readListenerInventory: input.readListenerInventory,
                     demandLatestUsage: input.demandLatestUsage,
+                    setServiceAccountingDemand: input.setServiceAccountingDemand,
                     onSummary: input.publishSummary,
                     restoreEnvironmentServices: input.restoreEnvironmentServices }) : null;
             })();
@@ -144,9 +146,9 @@ export function createApiMachineServicesBinding(input: Readonly<{
             return !disposed && runtime ? runtime.execute(request)
                 : machineServiceAdmissionFailure(disposed ? 'service.runtime.closed' : 'service.home_identity');
         },
-        async sampleUsage() {
+        async sampleUsage(automaticOnly?: boolean) {
             const runtime = await acquire();
-            return !disposed && runtime ? runtime.sampleUsage() : [];
+            return !disposed && runtime ? runtime.sampleUsage(automaticOnly) : [];
         },
         async canReadHistory(...args: Parameters<NonNullable<Awaited<ReturnType<typeof acquire>>>['canReadHistory']>) {
             const runtime = await acquire();

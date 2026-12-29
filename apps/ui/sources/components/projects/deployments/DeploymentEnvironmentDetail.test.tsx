@@ -154,6 +154,7 @@ it.each([{ saved: 2, declared: 2 }, { saved: undefined, declared: '2' }])('appli
     lifecyclePurpose: 'deployment', generation: 'generation', state: 'running', environmentId: environment.id,
     deployment: { deploymentId: 'serving', installationId: 'installed', service },
     configuration: { replicas: declared, ports: [] }, runningCopies: 2,
+    lastCopyChange: { when: Date.now() - 120_000, from: 1, to: 2, reason: 'cpu', cpuPercent: 92 },
     capabilities: { start: false, stop: false, restart: true, logs: true, accounting: true } });
   const members = [{ machineId: 'member', installationId: 'installed', state: 'failed', reason: 'image_unavailable' }];
   const apply = vi.fn(async (_input: Parameters<import('./deploymentActions').DeploymentActions['setServiceCopies']>[0]) => { throw new HappyError('Copies partially applied', false, {
@@ -177,6 +178,16 @@ it.each([{ saved: 2, declared: 2 }, { saved: undefined, declared: '2' }])('appli
   expect(screen.getTextContent()).toContain('2 of 3 running');
   expect(screen.getTextContent()).toContain('image_unavailable');
   expect(refresh).toHaveBeenCalledTimes(1);
+
+  await screen.pressByTestIdAsync('deployment-copies-mode-web:automatic');
+  await screen.pressByTestIdAsync('deployment-copies-least-web.increment');
+  await screen.pressByTestIdAsync('deployment-copies-apply-web');
+  expect(apply).toHaveBeenCalledTimes(2);
+  expect(apply.mock.calls[1]?.[0]).toMatchObject({ environmentId: environment.id, expectedRevision: environment.revision + 1,
+    service: 'web', copies: { least: 2, most: 3, targetCpu: 80 } });
+  expect(screen.getTextContent()).toContain('2 running · 2–3 allowed');
+  expect(screen.getTextContent()).toContain('1 → 2 copies');
+  expect(screen.getTextContent()).toContain('CPU 92%');
 });
 
 it('shows the refused DNS check beside the Overview address', async () => {

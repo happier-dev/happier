@@ -415,7 +415,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
     }
     async function prepare(request: OwnServerDeploymentRuntimeRequest, snapshot: Snapshot,
         captureOutput?: (runtime: OwnServerDeploymentRuntimeAcquisition) => Promise<StageOutput>,
-        missingRuntimeVariableLookups?: ReadonlyMap<string, string>) {
+        missingRuntimeVariableLookups?: ReadonlyMap<string, string>, observingReceipt?: string) {
         const { environment, content, link, signal } = snapshot;
         const nativeOrigin = environment.targetLinks.find(row => row.targetLink.id === link.id)?.content?.nativeOrigin;
         if (nativeOrigin?.capture && !link.members.some(member => member.installationId === nativeOrigin.capture!.installationId)) refuse('target_mismatch');
@@ -469,11 +469,10 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         }
         const compose = sourceIntent.kind === 'stored' ? { path: 'compose.yaml', ...sourceIntent } : sourceIntent.compose;
         const railpack = sourceIntent.kind === 'repository' ? sourceIntent.railpack : undefined;
-        const copiesPerComputer = request.materialization.kind === 'restoration'
-            ? sourceIntent.kind === 'repository' ? sourceIntent.compose?.copiesPerComputer ?? railpack?.copiesPerComputer
-                : sourceIntent.kind === 'folder' ? sourceIntent.copiesPerComputer : undefined
-            : environment.content.definition.kind !== 'stored' || request.actionId === 'deployments.rollback'
-                ? await readDeploymentSavedServiceCopiesV1(environment.content.definition) : undefined;
+        const copiesPerComputer = await readDeploymentSavedServiceCopiesV1(environment.content.definition);
+        const serving = snapshot.servingReceipt;
+        const servingCopies = serving ? { deploymentId: serving.deployment.id,
+            startFirst: serving.content.ownServer?.approvedInputBasis.ownServer?.rollout === 'startFirst' } : undefined;
         const materializationId = request.materialization.kind === 'review' ? request.materialization.contentArtifactId
             : request.materialization.kind === 'restoration' ? request.materialization.sourceDeploymentId : request.materialization.deploymentId;
         const runtime = await host.runtime.acquire(request, { environment, content, readReferenceEnvironment: host.readEnvironment,
@@ -532,6 +531,10 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 });
                 const referenceAddresses: NonNullable<NonNullable<OwnServerDeploymentReceipt['content']['ownServer']>['referenceAddresses']> = [];
                 const project = createNativeComposeLifecycle({ kind: 'environmentProject', exec: runtime.exec, envPort, source,
+                    ...(request.materialization.kind !== 'review' ? { copyFacts: {
+                        environmentRoot: join(runtime.source.deploymentRoot, source.environmentInstanceId),
+                        receipt: observingReceipt ?? request.materialization.deploymentId,
+                    } } : {}),
                     ...(missingRuntimeVariableLookups?.size ? { existingContainersOnly: true as const } : {}),
                     ...(railpack === undefined ? {} : { railpack, railpackBuilds: content.ownServer?.railpackBuilds,
                         railpackRuntimeVariableNames: selectEnvironmentVariableBindingsForPhaseV1(
@@ -564,7 +567,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     },
                     files: [compose.path], profiles: compose.profiles, services: content.services ?? compose.services, sourceKind: sourceIntent.kind,
                     databaseServices: environment.content.template?.data?.map(data => data.service),
-                    copiesPerComputer,
+                    copiesPerComputer, servingCopies,
                     ...readOwnServerAdoptedComposeIdentity(nativeOrigin, runtime.source.installationId),
                     // Review a new deployment's current policy. Execution and
                     // restoration consume only their exact captured receipt;
@@ -681,7 +684,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         const recovery = await prepare({ ...input.request, context: actionContext }, { ...input.snapshot, environment,
             get signal() { return readSignal(); },
             content: input.generation.content, servingReceipt: input.generation },
-            undefined, missingRuntimeVariableLookups);
+            undefined, missingRuntimeVariableLookups, input.generation.deployment.id);
         const project = generationBasis.ownServer?.rollout === 'startFirst'
             ? recovery.project.createStartFirstCandidate() : recovery.project;
         let activation: NativeComposeActivatedProject | undefined;
@@ -719,6 +722,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 async function publishObservation(project: NativeComposeActivatedProject, render: NativeComposeProjectRender) {
                     const handles = await produceEnvironmentProjectServices({ owner: recovery.runtime.projectManagedServices,
                         serverId: recovery.homeServerIdentityId, release: recovery.source, specIdentity: generation.deployment.id,
+                        copyFacts: { environmentRoot: join(recovery.runtime.source.deploymentRoot, recovery.source.environmentInstanceId),
+                            receipt: generation.deployment.id },
                         appliedServiceExports,
                         signal: readSignal(), isCurrent: () => project.isCurrent(),
                         nativeEffects: { keys: render.keys, settleNative: recovery.project.settleNative },
@@ -1863,7 +1868,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         sourceDeploymentId: current.deployment.id } }, { ...snapshot,
                         environment: { ...snapshot.environment, content: { ...snapshot.environment.content,
                             bindings: incumbentBasis.bindings, ownServer: incumbentBasis.ownServer } },
-                        content: current.content }, undefined, servingRuntimeVariableLookups(changedVariables));
+                        content: current.content }, undefined, servingRuntimeVariableLookups(changedVariables), current.deployment.id);
                     const readDatabaseUsername = createOwnServerDatabaseUsernameReaderForHost({
                         data: snapshot.environment.content.template?.data,
                         preparation: { ...retained.runtime.secrets, environmentId: receipt.deployment.environmentId,
@@ -2208,6 +2213,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         }
                         const handles = await produceEnvironmentProjectServices({ owner: prepared.runtime.projectManagedServices,
                             serverId: prepared.homeServerIdentityId, release: prepared.source, specIdentity: selected.deployment.id,
+                            copyFacts: { environmentRoot: join(prepared.runtime.source.deploymentRoot, prepared.source.environmentInstanceId),
+                                receipt: receipt.deployment.id },
                             appliedServiceExports,
                             signal: snapshot.signal, isCurrent: () => project.isCurrent(),
                             nativeEffects: { keys: activationRender.keys, settleNative: prepared.project.settleNative }, io: prepared.runtime.nativeIo, project });

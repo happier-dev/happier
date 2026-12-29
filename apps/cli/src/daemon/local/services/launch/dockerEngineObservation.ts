@@ -296,13 +296,14 @@ function createEngine(retired: () => void) {
                             'com.docker.compose.service': labels['com.docker.compose.service'],
                             'com.docker.compose.container-number': labels['com.docker.compose.container-number'],
                             'com.docker.compose.oneoff': labels['com.docker.compose.oneoff'],
-                        } }, State: { Status: state.Status, Pid: state.Pid, StartedAt: state.StartedAt,
+                        } }, State: { Status: state.Status, Pid: state.Pid, StartedAt: state.StartedAt, ExitCode: state.ExitCode,
                             ...(record(state.Health) ? { Health: { Status: state.Health.Status,
                                 ...(transition && transition.status === state.Health.Status ? { Since: transition.since } : {}) } } : {}) },
                         NetworkSettings: { Ports: network.Ports,
                             ...(record(network.Networks) ? { Networks: Object.fromEntries(Object.keys(network.Networks).map(name => [name, {}])) } : {}) },
                         RestartCount: row.RestartCount,
-                        HostConfig: { RestartPolicy: { Name: policy.Name, MaximumRetryCount: policy.MaximumRetryCount } } } }] as const];
+                        HostConfig: { RestartPolicy: { Name: policy.Name, MaximumRetryCount: policy.MaximumRetryCount },
+                            NanoCpus: host.NanoCpus, CpuQuota: host.CpuQuota, CpuPeriod: host.CpuPeriod } } }] as const];
                     }));
                     for (const registration of affected) {
                         publish(registration, registration.ids.flatMap(id => {

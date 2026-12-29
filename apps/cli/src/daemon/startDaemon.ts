@@ -1040,7 +1040,7 @@ export async function startDaemon(
     machineVitals = createMachineVitalsSampler({
       readers: machineVitalsReader,
       historyStore: machineVitalsHistory,
-      readServiceUsage: async () => apiMachine?.sampleMachineServiceUsage() ?? [],
+      readServiceUsage: async automaticOnly => apiMachine?.sampleMachineServiceUsage(automaticOnly) ?? [],
       readPolicy: () => {
         const snapshot = machineResourcesPolicy?.read();
         return snapshot?.status === 'ready' ? snapshot.policy : null;

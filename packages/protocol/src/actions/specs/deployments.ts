@@ -294,7 +294,7 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
       ] : []),
       ...(id === deploymentActionIds.DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 ? [
         { path: 'service', title: 'Compose service', widget: 'text' as const, required: true },
-        { path: 'copies', title: 'Copies per computer', widget: 'number' as const, required: true },
+        { path: 'copies', title: 'Copies per computer (number or {least, most, targetCpu})', widget: 'json' as const, required: true },
         { path: 'expectedRevision', title: 'Environment revision', widget: 'number' as const, required: true },
       ] : []),
       ...(isDeploymentNativeReadActionIdV1(id) || id === deploymentActionIds.DEPLOYMENT_RESTART_ACTION_ID_V1 ? [

@@ -679,6 +679,8 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
                 && row.Config.Labels['com.docker.compose.service'] === service
                 && row.Config.Labels['com.docker.compose.container-number'] === String(replica + 1)
                 && row.Image === image.nativeId) : undefined;
+            const configuredRestart = definition.deploy?.restart_policy?.condition ?? definition.restart ?? 'no';
+            const restart = configuredRestart === 'any' ? 'always' : configuredRestart === 'none' ? 'no' : configuredRestart;
             return { Id: retained ? retained.Id : id, Name: '/' + project + '-' + service + '-' + (replica + 1), Image: image.nativeId,
             Config: { Labels: { 'com.docker.compose.project': project, 'com.docker.compose.service': service,
                 'com.docker.compose.project.working_dir': args[args.indexOf('--project-directory') + 1],
@@ -688,10 +690,10 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
                 Env: Object.entries(definition.environment || {}).map(([name, value]) => name + '=' + value),
                 StopTimeout: definition.stop_grace_period === undefined ? undefined
                     : Number(String(definition.stop_grace_period).replace(/s$/, '')) },
-            HostConfig: { RestartPolicy: { Name: definition.restart || 'no', MaximumRetryCount: 0 },
+            HostConfig: { RestartPolicy: retained?.HostConfig.RestartPolicy ?? { Name: restart, MaximumRetryCount: 0 },
                 Memory: 0, CpuShares: 0 },
             State: { Status: state.imageExit?.[image.image.configDigest] ? 'exited'
-                : args.includes('--no-start') ? retained?.State.Status ?? 'created' : 'running',
+                : args.includes('--no-start') ? retained?.State.Status ?? previous?.State.Status ?? 'created' : 'running',
                 ExitCode: state.imageExit?.[image.image.configDigest] ?? 0,
                 Health: definition.healthcheck?.disable ? undefined
                     : { Status: state.imageHealth[image.image.configDigest] || state.health[service] || 'healthy' } },
@@ -833,6 +835,16 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
         const watcher = fs.watch(__dirname, (_, file) => { if (String(file) === 'docker-state.json') release(); });
         release();
     } else finish();
+} else if (args[0] === 'update' && args[1]?.startsWith('--restart=')) {
+    const selected = state.containers.filter(row => args.slice(2).includes(row.Id));
+    if (selected.length !== args.length - 2) throw new Error('fixture_missing_update_container');
+    for (const row of selected) row.HostConfig.RestartPolicy.Name = args[1].slice('--restart='.length);
+    save();
+} else if (args[0] === 'container' && args[1] === 'start') {
+    const selected = state.containers.filter(row => args.slice(2).includes(row.Id));
+    if (selected.length !== args.length - 2) throw new Error('fixture_missing_start_container');
+    for (const row of selected) row.State.Status = 'running';
+    save();
 } else if (args[0] === 'restart') {
     const selected = state.containers.filter(row => args.slice(1).includes(row.Id));
     if (!selected.length || selected.length !== args.length - 1) throw new Error('fixture_missing_restart_container');
@@ -951,6 +963,7 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
     }
     const filters = args.flatMap((arg, index) => arg === '--filter' ? [args[index + 1]] : []);
     const includesNetwork = filters.some(filter => filter.startsWith('network='));
+    const statuses = filters.filter(filter => filter.startsWith('status=')).map(filter => filter.slice('status='.length));
     const relays = includesNetwork ? Object.values(state.privateRelays || {}).flatMap(relay => {
         const network = state.networks.find(row => row.Id === relay.networkId);
         return network ? [{ Id: relay.id, Mounts: [], State: { Running: relay.running },
@@ -958,8 +971,9 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
             NetworkSettings: { Networks: { [network.Name]: { NetworkID: network.Id } } } }] : [];
     }) : [];
     const rows = [...state.containers, ...(state.nativeCaddy && includesNetwork ? [state.nativeCaddy] : []), ...relays];
-    write(rows.filter(row => (args.includes('--all') || row.State.Status === 'running' || row.State.Running === true) && filters.every(filter => {
-        if (filter.startsWith('status=')) return row.State.Status === filter.slice('status='.length);
+    write(rows.filter(row => (args.includes('--all') || row.State.Status === 'running' || row.State.Running === true)
+        && (!statuses.length || statuses.includes(row.State.Status)) && filters.every(filter => {
+        if (filter.startsWith('status=')) return true;
         if (filter.startsWith('volume=')) return row.Mounts.some(mount => mount.Name === filter.slice('volume='.length));
         if (filter.startsWith('id=')) return row.Id === filter.slice('id='.length);
         if (filter.startsWith('network=')) return Object.entries(row.NetworkSettings.Networks).some(([name, attachment]) =>
@@ -1041,7 +1055,7 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
     });
 } else if (args[0] === 'stats') {
     for (const row of state.containers.filter(row => args.includes(row.Id) && row.State.Status === 'running')) {
-        write(JSON.stringify({ ID: row.Id, CPUPerc: '--', MemUsage: state.accounting ? state.accounting.memoryBytes+'B / --' : '-- / --' })+'\n');
+        write(JSON.stringify({ ID: row.Id, CPUPerc: state.cpuPercent === undefined ? '--' : state.cpuPercent+'%', MemUsage: state.accounting ? state.accounting.memoryBytes+'B / --' : '-- / --' })+'\n');
     }
 } else if (args[0] === 'inspect' && args[1] === '--type' && args[2] === 'container') {
     const emit = () => {
@@ -1502,6 +1516,10 @@ else throw new Error('fixture_unexpected_docker_command:' + JSON.stringify(args)
             const state = JSON.parse(await readFile(statePath, 'utf8')) as { networks: Array<{ Id: string; Labels: Record<string, string> }> };
             return state.networks.filter(network => project === undefined || network.Labels['com.docker.compose.project'] === project)
                 .map(network => network.Id);
+        },
+        async setCpuPercent(cpuPercent: number) {
+            const state = JSON.parse(await readFile(statePath, 'utf8')) as Record<string, unknown>;
+            await writeState({ ...state, cpuPercent });
         },
         async stopCurrentContainers() {
             const state = JSON.parse(await readFile(statePath, 'utf8')) as { containers: Array<{ State: { Status: string } }> };

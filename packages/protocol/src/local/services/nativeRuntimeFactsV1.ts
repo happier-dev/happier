@@ -41,6 +41,13 @@ export const MachineServiceObservedAccountingV1Schema = lazyZodSchema(() => z.st
 export const MachineServiceNativeRuntimeFactsV1Schema = lazyZodSchema(() => z.strictObject({
   configuration: z.nullable(DeploymentReviewServiceV1Schema),
   runningCopies: z.optional(z.number().check(z.int(), z.nonnegative())),
+  lastCopyChange: z.optional(z.strictObject({
+    when: z.number().check(z.int(), z.nonnegative()),
+    from: z.number().check(z.int(), z.nonnegative()),
+    to: z.number().check(z.int(), z.nonnegative()),
+    reason: z.enum(['reviewed', 'cpu', 'unhealthy', 'route_unavailable', 'native_failed']),
+    cpuPercent: z.optional(z.number().check(z.nonnegative())),
+  })),
   /** Redacted effective Docker configuration, per immutable container; environment values never cross this boundary. */
   configurationDetails: z.optional(z.array(z.strictObject({
     nativeResourceId: z.string(),

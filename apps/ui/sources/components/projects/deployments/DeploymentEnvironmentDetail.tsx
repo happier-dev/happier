@@ -521,6 +521,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     const platforms = useDeploymentPlatformTargets((runtime?.source.kind === 'plugin' || targetPluginIdsKey !== '') && props.demand.mounted && props.demand.visible
       ? props.lifetime ?? null : null);
     const platformRef = runtime?.source.kind === 'plugin' ? runtime.source.contribution : null;
+    const copiesPlatform = runtime?.targetKind === 'dokploy' ? 'Dokploy' : runtime?.targetKind === 'coolify' ? 'Coolify' : null;
     const platform = platforms.state.status === 'ready' && platformRef
       ? platforms.state.targets.find(target => target.pluginId === platformRef.pluginId
         && target.targetId === platformRef.localId) : undefined;
@@ -1994,6 +1995,8 @@ export const DeploymentEnvironmentDetail = React.memo(
                       {...(props.onOpenRecoveryDestination ? { onOpenRecovery: props.onOpenRecoveryDestination } : {})} />}
               </ItemGroup> : null}
               {arrival.body === 'held' ? <PageLoadingRows testID="project-deployments.environment.body.loading" /> : <>
+              {copiesPlatform && <Text variant="meta">{t('projects.deployments.overviewStatus.copies.changeOnProvider',
+                { platform: copiesPlatform })}</Text>}
               {/* What runs leads under the facts (PAGE-ACCEPT-176 R13-D4, lab rdEnv-envOv); the one Definition section
                   follows, then Data and Previews; triggers, push setup and CI close the Overview. */}
               {services.length > 0 ? (

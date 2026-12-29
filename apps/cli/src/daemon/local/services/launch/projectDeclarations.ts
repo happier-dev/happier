@@ -60,6 +60,7 @@ import { assertProjectReceivingPlacement } from '@/workspaces/execution/projectR
 import { isProjectNativeProcessUncertain, preserveUnconfirmedNativeProcess, type ProjectNativeAdapterLeaseV1, type ProjectNativeAdapterProductionV1 } from '@/plugins/runtime/lifecycle/contributions/targetProjectNativeAdapters';
 import { ProjectNativeToolchainUncertainError } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
 import type { ProjectNativeEffectCaptureForHost } from '@/plugins/runtime/invocation/services/exec';
+import { openNativeComposeCopyFacts } from './nativeComposeAutomaticCopies';
 import { assertNativeComposeAvailable, createNativeComposeLifecycle, NativeComposePrerequisiteError, type NativeComposeObservationIo, type NativeComposeActivatedProject } from './nativeComposeLifecycle';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { WorktreePortsUnavailableV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/worktreePortsV1';
@@ -102,7 +103,7 @@ export type ProjectServiceDeclarationStarterInput = Readonly<{
 
 /** One already-activated project produces N observations, never N native starts. */
 export async function produceEnvironmentProjectServices(input: Readonly<{
-    owner: Pick<ReturnType<typeof createManagedServicesOwner>, 'superviseProject'>;
+    owner: Pick<ReturnType<typeof createManagedServicesOwner>, 'superviseProject' | 'machineServiceRows'>;
     serverId: string;
     release: DeploymentSourceMaterializationV1;
     appliedServiceExports?: readonly DeploymentServiceExportV1[];
@@ -113,6 +114,7 @@ export async function produceEnvironmentProjectServices(input: Readonly<{
     recovery?: true;
     nativeEffects: Readonly<{ keys: readonly MachineNativeEffectKey[]; settleNative?: () => Promise<void> }>;
     io: NativeComposeObservationIo;
+    copyFacts?: Readonly<{ environmentRoot: string; receipt: string }>;
     project: Pick<NativeComposeActivatedProject, 'composeArgs' | 'services' | 'nativeIdsForService' | 'authorizeServiceObserver'> & Readonly<{
         /** Cold observation cannot reconstruct the secret-bearing activation render. */
         nativeFactsForService(composeService: string): ReturnType<NativeComposeActivatedProject['nativeFactsForService']> | undefined;
@@ -120,12 +122,25 @@ export async function produceEnvironmentProjectServices(input: Readonly<{
 }>): Promise<readonly EnvironmentProjectManagedServiceHandle[]> {
     const handles: EnvironmentProjectManagedServiceHandle[] = [];
     const nativeProject = input.nativeEffects.keys.find(key => key.kind === 'composeProject');
+    const projectName = input.project.composeArgs[input.project.composeArgs.indexOf('--project-name') + 1];
+    const copyFacts = input.copyFacts && nativeProject && projectName
+        ? openNativeComposeCopyFacts({ ...input.copyFacts, project: projectName, engineId: nativeProject.dockerEndpoint }) : undefined;
+    const rules = await copyFacts?.read();
     for (const composeService of input.project.services) {
         input.signal?.throwIfAborted();
+        const rule = rules?.find(entry => entry.service === composeService);
+        let observed: EnvironmentProjectManagedServiceHandle | undefined;
         const native = createNativeComposeLifecycle({ args: input.project.composeArgs, io: input.io,
             retainLaunch: () => input.project.authorizeServiceObserver(),
             engineId: nativeProject?.dockerEndpoint,
-            environment: { composeService, containerIds: input.project.nativeIdsForService(composeService), facts: input.project.nativeFactsForService(composeService) } });
+            environment: { composeService, containerIds: input.project.nativeIdsForService(composeService),
+                facts: input.project.nativeFactsForService(composeService),
+                ...(copyFacts && rule && nativeProject ? {
+                    automaticCopies: { facts: copyFacts, rule, key: nativeProject },
+                    publishCopyChange() {
+                        if (observed?.isCurrent()) input.owner.machineServiceRows.publish(observed);
+                    },
+                } : {}) } });
         const launch = input.project.authorizeServiceObserver();
         const releaseObservation = createObservationRelease(() => launch.release());
         let transferred = false;
@@ -139,12 +154,14 @@ export async function produceEnvironmentProjectServices(input: Readonly<{
                 // A restore can replace containers within one deployment receipt.
                 // The supervisor must replace that observation, while an unchanged
                 // native member keeps its existing observer and service generation.
-                specIdentity: JSON.stringify([input.specIdentity, [...input.project.nativeIdsForService(composeService)].sort()]),
+                specIdentity: JSON.stringify([input.specIdentity, [...input.project.nativeIdsForService(composeService)].sort(),
+                    ...(rule ? [rule.preference] : [])]),
                 signal: input.signal, isCurrent: input.isCurrent, ...(input.recovery ? { recovery: true as const } : {}),
                 nativeEffects: input.nativeEffects, releaseObservation,
                 processSpec: { mode: { kind: 'native', builtinLifecycle: native.lifecycle } },
             });
             if (handle.kind !== 'environment') throw new Error('environment_service_witness_mismatch');
+            observed = handle;
             transferred = true;
             handles.push(handle);
         } finally { if (!transferred) await releaseObservation(); }

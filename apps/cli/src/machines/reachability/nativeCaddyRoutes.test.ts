@@ -6,7 +6,7 @@ import { materializeCaddyDomainRouteV1, type CaddyDomainRouteInput } from '@/dep
 import { caddyPublicHttpServerId, materializeCaddyInitialConfigV1, readCaddyTelemetryCollectorBridges } from '@/deployments/targets/ownServer/caddyRouteMaterialization';
 import { nativeCaddyDomainRouteIdsV1, DeploymentDomainNetworkExposureV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { verifyNativeCaddyRemovalProofV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
-import { createNativeCaddyRoutes, type NativeCaddyAdminExchange,
+import { createNativeCaddyRoutes, renewNativeCaddyLocalCopies, type NativeCaddyAdminExchange,
     type NativeCaddyRoutePlacement } from './nativeCaddyRoutes';
 import { createNativeCaddyStartFirstRoutes } from './nativeCaddyStartFirst';
 import type { NativeComposeRoutingGeneration } from '@/daemon/local/services/launch/nativeComposeStartFirst';
@@ -53,7 +53,18 @@ function caddyBoundary() {
         const root = request.path.startsWith('/config/apps/tls') || ownedList === tls.certificates.load_pem || ownedList === tls.automation.policies ? tls
             : request.path.startsWith(`${base}_http`) || ownedList === http.routes ? http : server;
         const etag = JSON.stringify(root);
-        if (request.method === 'GET') { reads.push(request.path); return { status: 200, value: structuredClone(root), etag }; }
+        if (request.method === 'GET') {
+            reads.push(request.path);
+            if (request.path === `${base}/routes`) return { status: 200, value: structuredClone(server.routes), etag };
+            if (ownedId) {
+                const slot = findSlot(root, ownedId);
+                if (!slot) return { status: 404 };
+                const value = Array.isArray(slot.parent) && typeof slot.key === 'number' ? slot.parent[slot.key]
+                    : !Array.isArray(slot.parent) && typeof slot.key === 'string' ? slot.parent[slot.key] : undefined;
+                return { status: 200, value: structuredClone(value), etag };
+            }
+            return { status: 200, value: structuredClone(root), etag };
+        }
         writes.push(`${request.method} ${request.path}`);
         if (unavailableNextWrite) { unavailableNextWrite = false; return { status: 503 }; }
         if (refuseNextWrite || request.etag !== etag) { refuseNextWrite = false; return { status: 412 }; }
@@ -79,7 +90,7 @@ function caddyBoundary() {
     const keys = tweetnacl.sign.keyPair();
     const owner = createNativeCaddyRoutes({ machineId: placement.machineId, installationId: placement.installationId,
         privateKey: keys.secretKey, exchange });
-    return { owner, keys, server, foreign, writes, reads,
+    return { owner, keys, server, foreign, writes, reads, exchange,
         loseNextWrite: () => { loseNextWrite = true; }, refuseNextWrite: () => { refuseNextWrite = true; },
         unavailableNextWrite: () => { unavailableNextWrite = true; } };
 }
@@ -92,6 +103,26 @@ function nativeTarget(domain: CaddyDomainRouteInput['domain']) {
 }
 
 describe('native Caddy Domain placement owner', () => {
+    it('renews only the installed local replica proxy and leaves a provider forward untouched', async () => {
+        const native = caddyBoundary();
+        const original = materializeCaddyDomainRouteV1(route);
+        const provider = materializeCaddyDomainRouteV1({ ...route, domainId: 'other',
+            upstreams: { kind: 'privateOrigins', endpoints: ['app-web-1:3000'] } });
+        native.server.routes.unshift(original.route, provider.route);
+        native.server.errors.routes.push(original.fallbackRoute);
+        const grow = ['app-web-1', 'app-web-2', 'app-web-3'];
+        const renew = (names: readonly string[]) => renewNativeCaddyLocalCopies({ exchange: native.exchange,
+            servers: [placement.nativeServer], knownNames: new Set(grow), servingNames: names });
+        for (const names of [grow, grow.slice(0, 1)]) {
+            await renew(names);
+            expect(native.server.routes).toEqual([
+                materializeCaddyDomainRouteV1({ ...route, upstreams: { kind: 'replicas', containerNames: names } }).route,
+                provider.route, native.foreign,
+            ]);
+            expect(native.server.errors.routes).toEqual([original.fallbackRoute]);
+        }
+    });
+
     it.each([80, 4318])('observes and removes an installed collector with upstream port %i', async port => {
         const native = caddyBoundary();
         const domain = { hostname: 'collector.example.test', target: { kind: 'telemetry' as const } };

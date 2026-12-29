@@ -1276,7 +1276,7 @@ describe('witnessed generation removal', () => {
     // Teardown and retirement stop first, retention removes exited rows and
     // candidate cleanup forces. None of them has a person's selection, so
     // image VOLUME data Docker created anonymously stays with named data.
-    it.skipIf(process.platform === 'win32').each(['stopWithNativeGrace', 'exitedOnly', 'force'] as const)(
+    it.skipIf(process.platform === 'win32').each(['stopWithNativeGrace', 'stoppedOnly', 'force'] as const)(
         'keeps the removed containers\' anonymous and named volumes (%s)', async shape => {
         const root = await mkdtemp(join(tmpdir(), 'happier-anonymous-volumes-'));
         try {
@@ -1290,9 +1290,9 @@ describe('witnessed generation removal', () => {
                 if (output.error) throw output.error;
                 return { exitCode: output.status, stdout: output.stdout };
             };
-            if (shape === 'exitedOnly') expect((await run(['container', 'stop', id])).exitCode).toBe(0);
+            if (shape === 'stoppedOnly') expect((await run(['container', 'stop', id])).exitCode).toBe(0);
             expect(await removeWitnessedContainers({ ids: [id], project, run,
-                ...(shape === 'stopWithNativeGrace' ? { stopWithNativeGrace: true } : shape === 'exitedOnly' ? { exitedOnly: true } : {}) })).toBe(true);
+                ...(shape === 'stopWithNativeGrace' ? { stopWithNativeGrace: true } : shape === 'stoppedOnly' ? { stoppedOnly: true } : {}) })).toBe(true);
             expect(await docker.readAnonymousVolumeNames()).toEqual(['a'.repeat(64)]);
             expect(await docker.readVolumeNames()).toEqual([`${project}_data`]);
         } finally { await rm(root, { recursive: true, force: true }); }

@@ -3,8 +3,9 @@ import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { HappierFieldStepper } from '@happier-dev/plugin-ui/presentation';
 import { DeploymentServiceCopiesResultV1Schema, type DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { readDeploymentSavedServiceCopiesV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import { readDeploymentSavedServiceCopiesV1, resolveDeploymentCopiesPerComputerV1, type DeploymentCopiesPerComputerV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import type { DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { Text } from '@/components/ui/text/Text';
@@ -13,6 +14,7 @@ import { useServerScopedMachine } from '@/sync/store/hooks';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { DeploymentServiceCopiesUnavailableV1Schema } from '@happier-dev/protocol/local/services/nativeRuntimeFactsV1';
 import { t } from '@/text';
+import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createActionApprovalContinuation, type ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
@@ -29,7 +31,7 @@ type ObservedMachine = Readonly<{ rows: MachineList['rows']; offline: boolean }>
 type CopiesContextValue = Readonly<{
     environment: DeploymentEnvironmentHeaderV1;
     accountScope: ServerAccountScope;
-    wanted: ReadonlyMap<string, number>;
+    wanted: ReadonlyMap<string, DeploymentCopiesPerComputerV1>;
     dataServices?: DeploymentServiceCopiesScopeProps['dataServices'];
     machines: readonly Machine[];
     observed: ReadonlyMap<string, ObservedMachine>;
@@ -38,7 +40,7 @@ type CopiesContextValue = Readonly<{
     refresh: () => void;
 }>;
 const CopiesContext = React.createContext<CopiesContextValue | null>(null);
-const NO_COUNTS: ReadonlyMap<string, number> = new Map();
+const NO_COUNTS: ReadonlyMap<string, DeploymentCopiesPerComputerV1> = new Map();
 
 function ReadCopiesMachine(props: Readonly<{
     serverId: string; environmentId: string; machineId: string; active: boolean;
@@ -71,7 +73,7 @@ export type DeploymentServiceCopiesScopeProps = Readonly<{
 /** Reuse the live list once per computer for all service rows. */
 export function DeploymentServiceCopiesScope(props: DeploymentServiceCopiesScopeProps) {
     const { definition, local } = props;
-    const [saved, setSaved] = React.useState<{ definition: typeof definition; wanted: ReadonlyMap<string, number> }>();
+    const [saved, setSaved] = React.useState<{ definition: typeof definition; wanted: ReadonlyMap<string, DeploymentCopiesPerComputerV1> }>();
     React.useEffect(() => {
         let current = true;
         void readDeploymentSavedServiceCopiesV1(definition).then(entries => {
@@ -107,11 +109,11 @@ export function DeploymentServiceCopies({ service }: Readonly<{ service: string 
 
 function CopiesField({ service, scope }: Readonly<{ service: string; scope: CopiesContextValue }>) {
     const { theme } = useUnistyles();
-    const [change, setChange] = React.useState<{ revision: number; copies: number }>();
+    const [change, setChange] = React.useState<{ revision: number; copies: DeploymentCopiesPerComputerV1 }>();
     const [pending, setPending] = React.useState(false);
     const applying = React.useRef(false);
     const [failure, setFailure] = React.useState<string>();
-    const [settled, setSettled] = React.useState<{ copies: number; result: CopiesResult }>();
+    const [settled, setSettled] = React.useState<{ copies: DeploymentCopiesPerComputerV1; result: CopiesResult }>();
     const revision = Math.max(scope.environment.revision, settled?.result.revision ?? 0);
     const operation = settled?.result.revision === revision ? settled : undefined;
     const rows = scope.machines.map(machine => ({
@@ -126,6 +128,8 @@ function CopiesField({ service, scope }: Readonly<{ service: string; scope: Copi
     const refusal = scope.dataServices?.some(data => data.service === service) ? 'database'
         : rows.find(machine => machine.row?.configuration?.copiesUnavailable)?.row?.configuration?.copiesUnavailable;
     const copies = change?.revision === revision ? change.copies : wanted;
+    const setCopies = (value: DeploymentCopiesPerComputerV1) => setChange({ revision, copies: value });
+    const automatic = typeof copies !== 'number';
     // The control follows the installed service facts, including the native reason to keep one copy.
     if (!first && !refusal && !scope.wanted.has(service)) return null;
     const title = t(rows.length > 1 ? 'projects.deployments.overviewStatus.copies.perComputer' : 'projects.deployments.overviewStatus.copies.title');
@@ -169,36 +173,71 @@ function CopiesField({ service, scope }: Readonly<{ service: string; scope: Copi
             }
         }
     };
+    const inputs = [
+        { key: 'least', label: t('projects.deployments.overviewStatus.copies.least'), min: 1, max: automatic ? copies.most : 1 },
+        { key: 'most', label: t('projects.deployments.overviewStatus.copies.most'), min: automatic ? copies.least : 1, max: Number.MAX_SAFE_INTEGER },
+        { key: 'targetCpu', label: t('projects.deployments.overviewStatus.copies.targetCpu'), min: 1, max: 100 },
+    ] as const;
+    const stepper = (id: string, label: string, value: number, min: number, max: number, onChange: (value: number) => void) =>
+        <HappierFieldStepper testID={`deployment-copies-${id}-${service}`} compact
+            colors={resolveFieldBoxColors(theme, 'idle')} focusColor={theme.colors.border.focus}
+            decreaseLabel={`${t('common.decrease')} ${label}`} increaseLabel={`${t('common.increase')} ${label}`}
+            disabled={pending || (refusal !== undefined && value === 1)} canDecrement={value > min}
+            canIncrement={refusal === undefined && value < max}
+            onStep={step => onChange(Math.max(min, Math.min(max, value + step)))}
+            renderSymbol={symbol => <Text>{symbol}</Text>}
+        ><Text>{value}</Text></HappierFieldStepper>;
     return <View style={{ alignItems: 'flex-start', gap: 4 }} testID={`deployment-service-copies-${service}`}>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
             <Text variant="meta">{title}</Text>
-            <HappierFieldStepper testID={`deployment-copies-stepper-${service}`} compact
-                colors={resolveFieldBoxColors(theme, 'idle')} focusColor={theme.colors.border.focus}
-                decreaseLabel={`${t('common.decrease')} ${title}`} increaseLabel={`${t('common.increase')} ${title}`}
-                disabled={pending || (refusal !== undefined && copies === 1)} canDecrement={copies > 1}
-                canIncrement={refusal === undefined && copies < Number.MAX_SAFE_INTEGER}
-                onStep={step => setChange(previous => ({ revision,
-                    copies: Math.max(1, Math.min(Number.MAX_SAFE_INTEGER, (previous?.revision === revision ? previous.copies : wanted) + step)) }))}
-                renderSymbol={symbol => <Text>{symbol}</Text>}
-            ><Text>{copies}</Text></HappierFieldStepper>
+            {(!refusal || automatic) && <SegmentedTabBar<'fixed' | 'automatic'>
+                tabs={[
+                    { id: 'fixed', label: t('projects.deployments.overviewStatus.copies.fixed') },
+                    { id: 'automatic', label: t('projects.deployments.overviewStatus.copies.automatic'), disabled: refusal !== undefined },
+                ]}
+                activeTabId={automatic ? 'automatic' : 'fixed'} disabled={pending}
+                onSelectTab={mode => {
+                    if (mode === 'automatic' && typeof copies === 'number') setCopies({ least: 1, most: Math.max(2, copies), targetCpu: 80 });
+                    if (mode === 'fixed' && typeof copies !== 'number') {
+                        setCopies(refusal ? 1 : resolveDeploymentCopiesPerComputerV1(copies, first?.runningCopies ?? copies.least));
+                    }
+                }}
+                role="radiogroup" segmentSizing="content" testIDPrefix={`deployment-copies-mode-${service}`}
+                accessibilityLabel={title}
+            />}
+            {automatic ? inputs.map(({ key, label, min, max }) => <View key={key} style={{ gap: 4 }}>
+                <Text variant="meta">{label}</Text>
+                {stepper(key, label, copies[key], min, max, value => setCopies({ ...copies, [key]: value }))}
+            </View>) : stepper('stepper', title, copies, 1, Number.MAX_SAFE_INTEGER, setCopies)}
             <RoundButton testID={`deployment-copies-apply-${service}`} size="small" display="secondary" loading={pending} disabled={pending || (refusal !== undefined && (copies !== 1 || wanted === 1))}
                 title={t('projects.deployments.overviewStatus.copies.apply')} onPress={() => void applyCopies()} />
         </View>
-        {rows.length > 1 && <Text variant="meta">{t('projects.deployments.overviewStatus.copies.total',
+        {automatic && <Text variant="meta">{t('projects.deployments.overviewStatus.copies.cpuBasis')}</Text>}
+        {!automatic && rows.length > 1 && <Text variant="meta">{t('projects.deployments.overviewStatus.copies.total',
             { copies: copies * rows.length, computers: rows.length })}</Text>}
         {refusal && <Text variant="meta">{t(`projects.deployments.overviewStatus.copies.${refusal}`)}</Text>}
         {rows.map(machine => {
             const running = machine.row?.runningCopies ?? machine.result?.running;
             const status = machine.offline || machine.result?.state === 'unreachable'
                 ? t('projects.deployments.overviewStatus.copies.offline')
-                : running === undefined ? t('projects.deployments.overviewStatus.copies.wanted', { wanted })
-                    : t('projects.deployments.overviewStatus.copies.running', { running, wanted });
+                : typeof wanted !== 'number'
+                    ? running === undefined
+                        ? t('projects.deployments.overviewStatus.copies.wantedRange', wanted)
+                        : t('projects.deployments.overviewStatus.copies.runningInRange', { ...wanted, running })
+                    : running === undefined ? t('projects.deployments.overviewStatus.copies.wanted', { wanted })
+                        : t('projects.deployments.overviewStatus.copies.running', { running, wanted });
             const reason = machine.result?.state === 'failed' ? machine.result.reason : undefined;
             const restriction = reason ? DeploymentServiceCopiesUnavailableV1Schema.safeParse(reason).data : undefined;
             const failureDetail = restriction ? t(`projects.deployments.overviewStatus.copies.${restriction}`)
                 : reason ? `${t('projects.deployments.overviewStatus.copies.failed')} (${reason})` : undefined;
+            const last = typeof wanted !== 'number' && !machine.offline ? machine.row?.lastCopyChange : undefined;
+            const changeReason = last?.reason === 'cpu' && last.cpuPercent !== undefined
+                ? t('projects.deployments.overviewStatus.copies.changeCpu', { percent: last.cpuPercent })
+                : last ? t(`projects.deployments.overviewStatus.copies.changeReason.${last.reason}`) : undefined;
             return <Text key={machine.id} variant="meta">{rows.length > 1 ? `${machine.name} · ` : ''}{status}
                 {failureDetail ? ` · ${failureDetail}` : ''}
+                {last && changeReason ? ` · ${t('projects.deployments.overviewStatus.copies.lastChange',
+                    { from: last.from, to: last.to, when: formatRelativeTime(last.when), reason: changeReason })}` : ''}
             </Text>;
         })}
         {failure && <Text variant="meta">{t('projects.deployments.overviewStatus.copies.failed')} ({failure})</Text>}

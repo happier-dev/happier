@@ -4980,9 +4980,9 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                         const capture = native.kind === 'native' ? native.builtinLifecycle?.captureAccounting?.() : null;
                         if (!capture) return null;
                         return { ...capture, assertCurrent: () => assertAccountingCurrent(signal),
-                            async finish(samples: Parameters<typeof capture.finish>[0]) {
+                            async finish(...sample: Parameters<typeof capture.finish>) {
                                 await assertAccountingCurrent(signal);
-                                return capture.finish(samples);
+                                return capture.finish(...sample);
                             } };
                     },
                 } : {}),

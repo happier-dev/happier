@@ -19,10 +19,10 @@ export const NATIVE_COMPOSE_BINDING_LOOKUP = '__HAPPIER_BINDING__';
 export async function readNativeComposeProjectContainers(input: Readonly<{
     projects: ReadonlySet<string>;
     run: (args: readonly string[]) => Promise<Readonly<{ exitCode: number | null; stdout: string }>>;
-    exitedOnly?: true;
+    stoppedOnly?: true;
 }>): Promise<Map<string, string[]> | null> {
     const listed = await input.run(['ps', '--all', '--no-trunc',
-        ...(input.exitedOnly ? ['--filter', 'status=exited'] : []),
+        ...(input.stoppedOnly ? ['--filter', 'status=exited', '--filter', 'status=created'] : []),
         '--filter', 'label=com.docker.compose.project', '--format', '{{.ID}} {{.Label "com.docker.compose.project"}}']);
     if (listed.exitCode !== 0) return null;
     const containers = new Map<string, string[]>();

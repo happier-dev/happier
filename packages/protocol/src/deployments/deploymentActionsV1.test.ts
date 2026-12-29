@@ -32,7 +32,8 @@ import { RPC_METHODS } from '../rpc/methods.js';
 import { DeploymentChildRoutingV1Schema, projectDeploymentChildRoutingV1 } from './deploymentChildRoutingV1.js';
 import { DeploymentBindingsPreparedInputV1Schema } from './deploymentActionsV1.js';
 import { captureDeploymentBindingSavedSecretRevisionsV1, matchesDeploymentBindingSavedSecretCapturesV1 } from './deploymentBindingPatchV1.js';
-import { EnvironmentSecretBindingV1Schema } from './storedAppInputV1.js';
+import { applyDeploymentServiceDefinitionEditV1 } from './deploymentEnvironmentContentPatchV1.js';
+import { EnvironmentSecretBindingV1Schema, readDeploymentSavedServiceCopiesV1 } from './storedAppInputV1.js';
 import { DeploymentTargetLinkProviderContentV1Schema, DeploymentTargetRoleInputSchemasV1,
   DeploymentTargetRoleInputProtocolSchemasV1 } from '../plugins/contributions/deploymentTargetRolesV1.js';
 import { PluginUiHostReadReferenceV1Schema } from '../plugins/ui/subscriptions.js';
@@ -77,6 +78,36 @@ it('admits one reviewed copies request on the controller and binds its count to 
   expect(isExternalActionAuthorizationBoundToEnvelope(binding, { ...invocation, envelope: {
     ...envelope, input: { ...input, copies: 5 },
   } })).toBe(false);
+});
+
+it('saves one automatic rule in Compose and binds the rule to the installed Action child', async () => {
+  const actionId = 'deployments.services.copies';
+  const copies = { least: 2, most: 4, targetCpu: 80 };
+  const input = { serverId: 'home', environmentId: 'environment', service: 'web', copies, expectedRevision: 7 };
+  const parseInput = DeploymentActionInputSchemasV1[actionId];
+  expect(parseInput.safeParse({ ...input, copies: { ...copies, most: 1 } }).success).toBe(false);
+  expect(parseInput.safeParse({ ...input, copies: { ...copies, targetCpu: 101 } }).success).toBe(false);
+
+  const job = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'serviceCopies', actionId, input, targetLinkId: 'own-server',
+    deploymentId: 'serving', machineId: 'member', installationId: 'installed', actionOperationId: 'root' });
+  if (job.kind !== 'serviceCopies') throw new Error(job.kind);
+  const root = { rootActionId: actionId, rootInput: input };
+  expect(doesDeploymentChildInputMatchRootV1({ ...root, child: job })).toBe(true);
+  expect(doesDeploymentChildInputMatchRootV1({ ...root, child: { ...job, input: { ...input, copies: { ...copies, most: 5 } } } }))
+    .toBe(false);
+
+  const document = 'services:\n  web:\n    image: nginx\n    scale: 3\n    deploy:\n      replicas: 3\n      labels: {keep: yes}\n';
+  const definition = { kind: 'stored' as const, contentRevision: 1, composeDigest: 'a'.repeat(64), profiles: [], services: ['web'] };
+  const change = { service: 'web', change: { kind: 'copiesPerComputer' as const, copies } };
+  const saved = await applyDeploymentServiceDefinitionEditV1(document, change);
+  if (!saved.ok) throw new Error(saved.reason);
+  expect(saved.document).toContain('keep: yes');
+  expect(saved.document).not.toMatch(/scale:|replicas:/);
+  expect(await readDeploymentSavedServiceCopiesV1({ ...definition, document: saved.document })).toEqual([{ service: 'web', copies }]);
+  expect(await applyDeploymentServiceDefinitionEditV1(saved.document, change)).toEqual({ ok: true, document: saved.document, changed: false });
+  const fixed = await applyDeploymentServiceDefinitionEditV1(saved.document, { ...change, change: { ...change.change, copies: 1 } });
+  if (!fixed.ok) throw new Error(fixed.reason);
+  expect(await readDeploymentSavedServiceCopiesV1({ ...definition, document: fixed.document })).toEqual([{ service: 'web', copies: 1 }]);
 });
 
 it('preserves the Managed Server capacity refusal at Deployment placement boundaries', () => {

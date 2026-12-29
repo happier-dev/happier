@@ -4196,6 +4196,10 @@ export class ApiMachineClient {
             machineId: this.machine.id, readMetadata: () => this.getMachineMetadataSnapshot(),
             readListenerInventory: () => this.hostResourceRoutes?.localServicesInventory?.listenerInventory,
             demandLatestUsage: () => this.machineVitalsSampler?.demand('service_list'),
+            setServiceAccountingDemand: needed => {
+                this.serviceAccountingDemand = needed;
+                this.machineVitalsSampler?.setServiceAccountingDemand(needed);
+            },
             readInstalledRuntime: async signal => {
                 const runtime = await this.resolveInstalledAccountRuntime(signal);
                 return runtime ? { ...runtime, isCurrent: runtime.isCustodyCurrent } : null;
@@ -4285,12 +4289,15 @@ export class ApiMachineClient {
                     verifyMachineAdmissionCurrent: request.context.verifyMachineAdmissionCurrent }) } : {}) });
     }
 
-    async sampleMachineServiceUsage() {
-        return this.getMachineServicesBinding().sampleUsage();
+    private serviceAccountingDemand = false;
+
+    async sampleMachineServiceUsage(automaticOnly?: boolean) {
+        return this.getMachineServicesBinding().sampleUsage(automaticOnly);
     }
 
     registerMachineVitalsRoutes(options: DaemonMachineVitalsRoutes): void {
         this.machineVitalsSampler = options.sampler;
+        if (this.serviceAccountingDemand) options.sampler.setServiceAccountingDemand(true);
         registerDaemonMachineVitalsRpcHandlers(this.rpcHandlerManager, { ...options, machineId: this.machine.id,
             canReadServiceHistory: (serviceId, admitted) => this.getMachineServicesBinding().canReadHistory(serviceId, {
                 requesterAccountId: admitted.accountId,

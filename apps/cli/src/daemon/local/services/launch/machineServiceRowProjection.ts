@@ -142,6 +142,7 @@ export function createMachineServiceRowProjection(watchRevision: (watch: Machine
                 ...(facts?.accounting ? { accounting: sameStrictJsonValue(previous?.accounting, facts.accounting)
                     ? previous!.accounting : Object.freeze({ ...facts.accounting }) } : {}),
                 ...(facts?.runningCopies === undefined ? {} : { runningCopies: facts.runningCopies }),
+                ...(facts?.lastCopyChange ? { lastCopyChange: facts.lastCopyChange } : {}),
                 ...(facts ? { configuration: sameStrictJsonValue(previous?.configuration, configuration)
                     ? previous!.configuration : configuration } : {}),
                 ...(handle.kind === 'environment' ? { environmentId: handle.environmentId } : {}),
