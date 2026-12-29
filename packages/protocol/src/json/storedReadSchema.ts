@@ -32,7 +32,6 @@ export function createStoredReadSchema<T extends z.core.$ZodType>(schema: T): T 
  * reader leaves it out, instead of refusing the whole answer. What was readable before reads the same, at the same cost;
  * only a refused answer is read again through the projection above. Unknown words still refuse, because one may
  * restrict. Never use this for what a client sends, nor for sign-in, identity or encryption facts.
- * Nor over a plain union of a full and a smaller closed form: an unreadable full one would read as the smaller one.
  */
 export function answerReader<T extends z.ZodMiniType>(schema: T) {
   const safeParse = (value: unknown): z.core.util.SafeParseResult<z.output<T>> => {
@@ -47,6 +46,12 @@ export function answerReader<T extends z.ZodMiniType>(schema: T) {
       return read.data;
     },
   };
+}
+
+/** Reads an encryption envelope or access proof exactly as declared. Add fields to a new version beside it. */
+export function exactAnswerPart<T extends z.core.$ZodType>(schema: T): T {
+  answers.customReads.set(schema, () => schema);
+  return schema;
 }
 
 /** The projection alone, to compose into a larger answer schema. Where an answer is read, use `answerReader`. */
@@ -112,7 +117,8 @@ function deriveReadSchema<T extends z.core.$ZodType>(schema: T, custom: (() => z
     case 'union': overrides = {
       // An answer that one closed member reads completely never loses a field to an earlier, smaller member.
       options: policy.answer && !('discriminator' in def) && def.inclusive !== false
-        ? [...def.options, ...def.options.map(project)] : def.options.map(project),
+        ? [...def.options, ...def.options.map(option => refuseFullerForms(option, project(option), def.options))]
+        : def.options.map(project),
     }; break;
     case 'intersection': overrides = { left: project(def.left), right: project(def.right) }; break;
     case 'tuple': overrides = { items: def.items.map(project), rest: def.rest ? project(def.rest) : null }; break;
@@ -138,4 +144,32 @@ function deriveReadSchema<T extends z.core.$ZodType>(schema: T, custom: (() => z
   const read = z.core.clone(schema, readDefinition);
   // Structural clones preserve the canonical output and parser class.
   return read as T;
+}
+
+/** A field that a fuller form of the same answer declares is known: a smaller form refuses it instead of leaving it out. */
+function refuseFullerForms(option: z.core.$ZodType, read: z.core.$ZodType, options: readonly z.core.$ZodType[]): z.core.$ZodType {
+  const ownDef = objectDefinition(option);
+  // An open form keeps the fields it doesn't declare.
+  if (!ownDef || ownDef.catchall?._zod.def.type !== 'never') return read;
+  const own = ownDef.shape;
+  const refused: Record<string, z.core.$ZodType> = {};
+  for (const other of options) {
+    const shape = other === option ? undefined : objectDefinition(other)?.shape;
+    if (!shape || Object.keys(own).some(key => key in shape && haveDifferentTags(own[key], shape[key]))) continue;
+    for (const key of Object.keys(shape)) if (!(key in own)) refused[key] = z.optional(z.never());
+  }
+  const reader = read as z.core.$ZodObject;
+  const { def } = reader._zod;
+  return Object.keys(refused).length === 0 ? read : z.core.clone(reader, { ...def, shape: { ...def.shape, ...refused } });
+}
+
+function objectDefinition(schema: z.core.$ZodType): z.core.$ZodObjectDef | undefined {
+  const def = (schema as unknown as z.core.$ZodTypes)._zod.def;
+  return def.type === 'object' ? def : undefined;
+}
+
+function haveDifferentTags(left: z.core.$ZodType, right: z.core.$ZodType): boolean {
+  const { def: a } = (left as unknown as z.core.$ZodTypes)._zod;
+  const { def: b } = (right as unknown as z.core.$ZodTypes)._zod;
+  return a.type === 'literal' && b.type === 'literal' && !a.values.some(value => b.values.includes(value));
 }
