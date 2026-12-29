@@ -3,6 +3,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { openMachineSessionSecretGrantV1, SessionSecretGrantRequestV1Schema, SessionSecretGrantResultV1Schema, type SessionSecretGrantRequestV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialStoredV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
@@ -27,20 +29,24 @@ const accountId = 'member';
 const sessionId = 'c123456789012345678901234';
 const machineId = 'machine-1';
 const installationId = 'installation-1';
-const machineKey = new Uint8Array(32).fill(41);
-const contentRoot = new Uint8Array(32).fill(42);
-const publicKey = nacl.box.keyPair.fromSecretKey(machineKey).publicKey;
 const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
-const credentials: Credentials = {
-  token: `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
-    provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`,
-  encryption: { type: 'dataKey', publicKey, machineKey, contentRoot },
-};
+const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
+  provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
+type Person = Readonly<{ credentials: Credentials; machineKey: Uint8Array; contentRoot: Uint8Array; publicKey: Uint8Array }>;
+function person(machineKey: Uint8Array, contentRoot: Uint8Array, recoverySecret?: Uint8Array): Person {
+  const publicKey = nacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+  return { machineKey, contentRoot, publicKey, credentials: { token, encryption: recoverySecret
+    ? { type: 'legacy', secret: recoverySecret } : { type: 'dataKey', publicKey, machineKey, contentRoot } } };
+}
+const paired = person(new Uint8Array(32).fill(41), new Uint8Array(32).fill(42));
+const recoverySecret = new Uint8Array(32).fill(43);
+const signedInWithRecoveryKey = person(resolveAccountContentSecretKey({ type: 'legacy', secret: recoverySecret }),
+  deriveAccountContentRootV2(recoverySecret), recoverySecret);
 const selection = { kind: 'team_credential_provider_model' as const, teamId: 'team', resourceId: 'shared-model',
   expectedResourceRevision: 3, deliveryMode: 'direct' as const, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-model' };
 
 /** The Home's answers. Its Session key is either the one the owner record names, or another one made with the Account's public key. */
-function answerAsHome(servedKey: 'named by the owner' | 'another key') {
+function answerAsHome(servedKey: 'named by the owner' | 'another key', { credentials, machineKey, contentRoot, publicKey }: Person = paired) {
   const metadata = { machineId, path: '/project', host: 'host', flavor: 'codex' };
   const content = createEncryptedSessionContentFixture({ sessionId, metadata, machineKey, contentRoot, keyMadeByAccount: true });
   const otherKey = new Uint8Array(32).fill(66);
@@ -97,12 +103,13 @@ function answerAsHome(servedKey: 'named by the owner' | 'another key') {
   return { grants, opened };
 }
 
-const change = () => setSessionModel({ credentials, idOrPrefix: sessionId, modelId: selection.modelId, teamCredentialModel: selection,
+const change = ({ credentials }: Person = paired) => setSessionModel({ credentials, idOrPrefix: sessionId, modelId: selection.modelId, teamCredentialModel: selection,
   applyTiming: 'next_prompt', context: { serverIdentityId: homeId } });
 
-it('seals the shared value with the Session key its owner record names', async () => {
-  const home = answerAsHome('named by the owner');
-  await expect(change()).resolves.toMatchObject({ ok: true, status: 'intent_updated' });
+it.each([['paired', paired], ['signed in with a recovery key', signedInWithRecoveryKey]] as const)(
+  'seals the shared value with the Session key its owner record names (%s)', async (_name, owner) => {
+  const home = answerAsHome('named by the owner', owner);
+  await expect(change(owner)).resolves.toMatchObject({ ok: true, status: 'intent_updated' });
   expect(home.opened).toHaveLength(1);
   expect(home.grants.map(request => request.operation)).toEqual(['pick', 'set']);
   const written = home.grants[1];

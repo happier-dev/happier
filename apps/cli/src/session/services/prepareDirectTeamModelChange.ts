@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_MODEL_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionSignedAuthenticationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectExternalActionAccountMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -79,7 +80,7 @@ export async function prepareDirectTeamModelChange(params: Readonly<{
     const prepared = prepareSessionDirectTeamModelAuthorizationV1({
       serverIdentityId: homeIdentityId, accountId, authentication: authentication.data, requestId: randomUUID(),
       sessionId, machineId, selection,
-      crypto: material ? { material, writePolicy: admitAccountWritePolicy({
+      crypto: material ? { material: projectExternalActionAccountMaterialV2(material), writePolicy: admitAccountWritePolicy({
         mode: accountMode, accountScopedWriteV2At: accountEncryptionCurrentness.accountScopedWriteV2At ?? null,
       }), randomBytes: getRandomBytes } : null,
     });
