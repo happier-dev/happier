@@ -39,6 +39,7 @@ import { createWorkspaceSyncTargetAuthority } from '@/workspaces/sync/workspaceS
 import { createApiSessionSocketStub, bindApiSessionSocketMock } from '@/testkit/backends/apiSessionSocketHarness';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { socketRpcCodec } from '@happier-dev/sync-client';
+import { markRpcRequestDisposition } from '@happier-dev/sync-client/rpc/rpcDisposition';
 import nacl from 'tweetnacl';
 import { createSessionRecordFixture, createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { ExternalActionRequestEnvelopeV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionMachineRpcExecutionV1Schema,
@@ -1679,7 +1680,8 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       localActionContext: { externalActionExecutionAuthorization: root, originalActionEnvelope } });
   });
 
-  it('routes the accepted handoff through the existing source and target daemon primitives', async () => {
+  it.each(['received', 'lost'] as const)('completes the handoff when the destination start reply is %s', async reply => {
+    let destinationSpawnNonce: unknown;
     const calls: Array<Pick<MachineCallInput, 'machineId' | 'method' | 'request' | 'timeoutMs'>> = [];
     const callMachine = vi.fn(async (input: MachineCallInput) => {
       calls.push(input);
@@ -1708,9 +1710,15 @@ describe('createTrackedSessionHandoffCoordinator', () => {
         };
       }
       if (input.method === RPC_METHODS.SPAWN_HAPPY_SESSION) {
-        return { type: 'success', spawnNonce: 'handoff:handoff-1', sessionIdStatus: 'pending' };
+        destinationSpawnNonce = Reflect.get(input.request as object, 'spawnNonce');
+        if (reply === 'lost') {
+          throw markRpcRequestDisposition(new Error('Destination start reply lost'), 'outcomeUnknown');
+        }
+        return { type: 'success', sessionIdStatus: 'pending' };
       }
       if (input.method === RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE) {
+        expect(destinationSpawnNonce).toEqual(expect.any(String));
+        expect(input.request).toMatchObject({ spawnNonce: destinationSpawnNonce });
         return { status: 'success', sessionId: 'session-1' };
       }
       if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_COMMIT_V3) {

@@ -14,6 +14,7 @@ import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executo
 import { SessionHandoffWorkspaceCaptureResultV3Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError } from '@happier-dev/protocol/rpcErrors';
 import { projectActionFailureCauseV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isRpcRequestOutcomeUnknown, readRpcRequestDisposition } from '@happier-dev/sync-client/rpc/rpcDisposition';
 import { sessionControlUnavailable } from '@/session/shared/sessionControlFailure';
 
 import type { StoredCredentials } from '@/persistence';
@@ -787,12 +788,18 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
               ...(options.runtimeDescriptorV1 ? { runtimeDescriptorV1: options.runtimeDescriptorV1 } : {}) } };
           }
         }
-        spawnResult = await rpc(
-          targetMachineId,
-          RPC_METHODS.SPAWN_HAPPY_SESSION,
-          buildMachineResumeRequest(options, resumeSessionId, spawnNonce),
-          signal,
-        );
+        try {
+          spawnResult = await rpc(
+            targetMachineId,
+            RPC_METHODS.SPAWN_HAPPY_SESSION,
+            buildMachineResumeRequest(options, resumeSessionId, spawnNonce),
+            signal,
+          );
+        } catch (error) {
+          if (readRpcRequestDisposition(error) === 'notSent' || !isRpcRequestOutcomeUnknown(error)) throw error;
+          // The existing nonce confirmation resolves whether the destination started.
+          spawnResult = { type: 'success', sessionIdStatus: 'pending' };
+        }
         return spawnResult && typeof spawnResult === 'object' && Reflect.get(spawnResult, 'type') === 'success'
           ? { ok: true }
           : projectTargetResumeRefusal(spawnResult, 'session_handoff_resume_failed');
