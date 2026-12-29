@@ -101,6 +101,7 @@ export type RunnerAgentSessionRuntimeSource = Readonly<{
         signal: AbortSignal;
     }>): Promise<Readonly<{
         handoff: ProviderBindingLaunchHandoffV1;
+        ordinaryNativeHome?: string;
         environmentOverlay: SessionEnvOverlayV1;
         additionalRedactionValues: readonly string[];
         cleanup: () => Promise<void>;

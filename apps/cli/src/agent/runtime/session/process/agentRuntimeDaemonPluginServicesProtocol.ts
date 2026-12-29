@@ -606,6 +606,7 @@ export const RunnerDaemonPluginHttpStreamMetadataV1Schema = lazyZodSchema(() => 
 
 export const RunnerDaemonProviderTransitionPreparationV1Schema = lazyZodSchema(() => z.strictObject({
     handoff: ProviderBindingLaunchHandoffV1Schema,
+    ordinaryNativeHome: z.optional(TextSchema),
     environmentOverlay: asHostProtocolZod(SessionEnvOverlayV1Schema),
     additionalRedactionValues: z.array(TextSchema),
 }));

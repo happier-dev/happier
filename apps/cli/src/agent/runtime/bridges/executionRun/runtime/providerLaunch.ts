@@ -88,6 +88,7 @@ export type PreparedExecutionRunProviderLaunch = Readonly<{
     unsetEnvKeys: readonly string[];
     connectedServices?: ConnectedServiceBindingsV2 | null;
     providerBinding?: AgentSessionProviderBinding;
+    ordinaryNativeHome?: string;
     /** Raw binding-selected bytes for native member projection; never persisted host config. */
     memberNativeConfig?: import('@/providers/spawn/compose').ComposedProviderBindingMaterialization['memberNativeConfig'];
     generateBackgroundTaskText?: GenerateBackgroundTaskText;

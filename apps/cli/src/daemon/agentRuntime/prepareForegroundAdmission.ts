@@ -1,7 +1,9 @@
+import { buildTrackedSessionRespawnEnvironmentVariables } from '../processSupervision/sessionRunnerRespawnDescriptor';
 import { createRequesterLaunchCatalogDemand } from './requesterLaunchCatalogs';
 import { buildConnectedServiceCredentialSpawnErrorResult } from '@/daemon/connectedServices/diagnostics/buildConnectedServiceDiagnosticSpawnErrorResult';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import type { PrepareAgentIsolationMember } from '../spawn/prepareDaemonConnectedServices';
+import { resolveOrdinaryNativeHome } from '@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment';
 import type { AgentLaunchMaterialization } from '../agentIsolation/agentLaunchMaterials';
 import { projectSessionCommandSecretCustody } from '../sessions/sessionSecretRequests';
 import { readSettledMachineIsolationPolicy } from '../agentIsolation/sessionPreparation';
@@ -1482,8 +1484,9 @@ export async function prepareForegroundAgentRuntimeAdmission(
         ...(!requester && stateSharingDescriptor?.providerSupportStatus === 'supported'
           && stateSharingDescriptor.nativeHome
           ? {
-              nativeHomeSourceEnvironmentKey:
-                stateSharingDescriptor.nativeHome.environmentKey,
+              nativeHomeSourceEnvironmentKey: stateSharingDescriptor.nativeHome.fallbackEnvironmentKeys?.length
+                ? [stateSharingDescriptor.nativeHome.environmentKey, ...stateSharingDescriptor.nativeHome.fallbackEnvironmentKeys]
+                : stateSharingDescriptor.nativeHome.environmentKey,
             }
           : {}),
         ...(allowsNativeAccountCredentials(dependencies) ? {} : { withholdsHostEnvironment: true as const }),
@@ -2136,9 +2139,15 @@ export async function prepareForegroundAgentRuntimeAdmission(
                   ...(materialized?.accountStatusConsented === true ? { accountStatusConsented: true as const } : {}),
                 }] : [];
               });
+            const material = activeProviderLaunch?.kind === 'provider' ? activeProviderLaunch.launchMaterialization : undefined;
+            const ordinaryNativeHome = material?.kind === 'spawnEnv' && material.nativeSignInStandInEnvKeys?.length
+              && allowsNativeAccountCredentials(dependencies) && !agentLaunchMaterials && !requestAuthMaterializedRoot
+              ? resolveOrdinaryNativeHome(stateSharingDescriptor?.nativeHome, hostEnvironment)
+              : undefined;
             return {
               ok: true as const,
               environment: mergedEnvironment.environment,
+              ...(ordinaryNativeHome ? { ordinaryNativeHome } : {}),
               ...(agentLaunchMaterials ? { agentLaunchMaterials } : {}),
               ...(sessionConnectedAccounts.length > 0
                 ? { sessionConnectedAccounts: Object.freeze(sessionConnectedAccounts) }
@@ -2165,6 +2174,14 @@ export async function prepareForegroundAgentRuntimeAdmission(
               spawnOptions: {
                 directory: request.directory,
                 backendTarget: request.backendTarget,
+                environmentVariables: buildTrackedSessionRespawnEnvironmentVariables({
+                  expandedEnvironmentVariables: {},
+                  extraEnvForChild: {
+                    ...(stateSharingDescriptor?.nativeHome && nativeHomeSourceEnvironmentValue
+                      ? { [stateSharingDescriptor.nativeHome.environmentKey]: nativeHomeSourceEnvironmentValue } : {}),
+                    ...mergedEnvironment.environment,
+                  },
+                }),
                 ...(request.selection ? { modelSelection: request.selection } : {}),
                 ...(activeProviderLaunch?.kind === 'provider' || activeProviderLaunch?.kind === 'runnerManaged'
                   ? { providerBindingMetadataV1: activeProviderLaunch.bindingMetadata } : {}),

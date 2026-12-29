@@ -77,7 +77,7 @@ import { isPrimaryAgentContributionDefinition } from '@/plugins/projection/regis
 import { resolveAgentCliRuntimeSpecForLookupId } from '@/packagedRuntime/managedTools/requireAgentCliCommand';
 import { resolveMemberRunnableAgentCliLaunch, type MemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
 import { readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
-import { resolveAgentNativeHomeLaunchEnvironment } from '@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment';
+import { omitNativeSignInStandIns, resolveAgentNativeHomeLaunchEnvironment, resolveOrdinaryNativeHome } from '@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment';
 
 export type AdmittedProviderToolPrerequisites = (basis: Readonly<{
   agentId: string | null;
@@ -370,13 +370,14 @@ export async function resolveSpawnChildEnvironment(params: {
     qualifiedPurposeBindingSnapshot?: AgentSpawnQualifiedPurposeBindingSnapshot | null;
   } | null;
   providerEnvironmentOverlay?: SessionEnvOverlayV1;
-  materializeProviderBindingAfterHooks?: (isolatedNativeHomeSourceRoot?: string) => Promise<LateProviderBindingMaterialization>;
+  materializeProviderBindingAfterHooks?: (isolatedNativeHomeSourceRoot: string | undefined) => Promise<LateProviderBindingMaterialization>;
   providerBindingContext?: ProviderBindingPrerequisiteContext;
   providerBindingPrerequisitesOnly?: boolean;
   providerToolPrerequisitesAdmitted?: AdmittedProviderToolPrerequisites;
   runtimePrerequisitesAlreadyResolved?: boolean;
   allowNativeAccountCredentials?: boolean;
   nativeAccountSettings?: Readonly<Record<string, unknown>>;
+  separateNativeHome?: boolean;
 }): Promise<ResolveSpawnChildEnvironmentResult> {
   try {
     return await resolveSpawnChildEnvironmentImpl(params);
@@ -428,13 +429,14 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     qualifiedPurposeBindingSnapshot?: AgentSpawnQualifiedPurposeBindingSnapshot | null;
   } | null;
   providerEnvironmentOverlay?: SessionEnvOverlayV1;
-  materializeProviderBindingAfterHooks?: (isolatedNativeHomeSourceRoot?: string) => Promise<LateProviderBindingMaterialization>;
+  materializeProviderBindingAfterHooks?: (isolatedNativeHomeSourceRoot: string | undefined) => Promise<LateProviderBindingMaterialization>;
   providerBindingContext?: ProviderBindingPrerequisiteContext;
   providerBindingPrerequisitesOnly?: boolean;
   providerToolPrerequisitesAdmitted?: AdmittedProviderToolPrerequisites;
   runtimePrerequisitesAlreadyResolved?: boolean;
   allowNativeAccountCredentials?: boolean;
   nativeAccountSettings?: Readonly<Record<string, unknown>>;
+  separateNativeHome?: boolean;
 }): Promise<ResolveSpawnChildEnvironmentResult> {
   const startedAt = performance.now();
   let phaseStartedAt = startedAt;
@@ -905,10 +907,11 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     };
   }
   let requesterNativeHome: Readonly<{ agentId: string; homeKey: string; root: string }> | undefined;
+  const nativeHome = params.materializeProviderBindingAfterHooks || params.allowNativeAccountCredentials === false
+    ? (await (await readCatalogEntry())?.getConnectedServiceStateSharingDescriptor?.())?.nativeHome
+    : undefined;
   if (params.allowNativeAccountCredentials === false && resolvedAgentId) {
-    const entry = await readCatalogEntry();
-    const descriptor = await entry?.getConnectedServiceStateSharingDescriptor?.();
-    const homeKey = descriptor?.nativeHome?.environmentKey;
+    const homeKey = nativeHome?.environmentKey;
     const root = params.connectedServiceAuth?.targetMaterializedRoot;
     if (!homeKey || !root || sanitizedAuthEnv[homeKey] !== root) return requesterNativeHomeUnavailable(resolvedAgentId);
     requesterNativeHome = { agentId: resolvedAgentId, homeKey, root };
@@ -960,7 +963,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   const requesterNativeHomeRoot = providerNativeHome && providerNativeHome.environmentKey === requesterNativeHome?.homeKey
     ? providerNativeHome.root
     : requesterNativeHome?.root;
-  const launch = prepareAgentLaunchEnvironment({
+  const preparedLaunch = prepareAgentLaunchEnvironment({
     processEnv: params.processEnv, environment: { ...extraEnvForChild, ...providerEnv },
     pickedSignIn: requesterNativeHome || signInPicked || parsedProviderOverlay.length > 0 ? {
       agents: [selectedAgent], values: { ...nativeHomeEnvironment, ...expandedProfileEnv, ...sanitizedAuthEnv, ...providerEnv },
@@ -974,7 +977,16 @@ async function resolveSpawnChildEnvironmentImpl(params: {
       windowsRequesterProfile: requesterNativeHome?.homeKey === 'HOME' ? requesterNativeHomeRoot : undefined,
     } : { kind: 'own' },
   });
-  extraEnvForChild = launch.values;
+  const material = lateProviderMaterialization?.providerBindingLaunchHandoff?.materialization;
+  const standInEnvKeys = material?.kind === 'spawnEnv' ? material.nativeSignInStandInEnvKeys : undefined;
+  const ordinaryNativeHome = standInEnvKeys && params.allowNativeAccountCredentials !== false
+    && !params.memberAgentCliLaunch && !params.connectedServiceAuth?.targetMaterializedRoot && !params.separateNativeHome
+    ? resolveOrdinaryNativeHome(nativeHome, params.processEnv)
+    : undefined;
+  const launch = omitNativeSignInStandIns(preparedLaunch, {
+    nativeHome, ordinaryNativeHome, standInEnvKeys, baseEnvironment: params.processEnv,
+  });
+  extraEnvForChild = { ...launch.values };
   // Compare after all overlays and unsets. Only a Provider home composed from
   // the admitted requester home may replace it.
   if (requesterNativeHome && extraEnvForChild[requesterNativeHome.homeKey] !== requesterNativeHomeRoot) {
@@ -1172,7 +1184,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     expandedEnvironmentVariables: extraEnv,
     extraEnvForChild,
     unsetEnvKeys: launch.unset,
-    providerEnvKeys: Object.freeze(providerEnvKeys.concat(launch.providerUnsets)),
+    providerEnvKeys: Object.freeze(providerEnvKeys.concat(preparedLaunch.providerUnsets)),
     ...(lateProviderMaterialization
       ? { providerBindingLaunchHandoff: lateProviderMaterialization.providerBindingLaunchHandoff }
       : {}),

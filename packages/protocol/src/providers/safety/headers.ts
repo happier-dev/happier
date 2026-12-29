@@ -60,6 +60,10 @@ export function providerPublicHeaderValuesAreSendable(headers: Readonly<Record<s
   return Object.values(headers).every(value => !/[^\u0000-\u00ff]/u.test(value));
 }
 
+export function hasOnlyAnthropicVersionHeader(headers: Readonly<Record<string, string>>): boolean {
+  return Object.keys(headers).every(name => name === 'anthropic-version');
+}
+
 export function normalizeProviderPublicHeaders(
   headers: Readonly<Record<string, string>>,
 ): Readonly<Record<string, string>> {

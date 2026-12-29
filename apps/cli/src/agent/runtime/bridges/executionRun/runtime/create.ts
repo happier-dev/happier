@@ -83,7 +83,7 @@ import { readExecutionRunSelectedModelStructuredOutputSupport, usesExecutionRunP
 import { createBackgroundTaskRuntime } from './backgroundTaskRuntime';
 import { resolveNestedRunnerExecutable } from '@/packagedRuntime/managedTools/nestedRunnerExecutable';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import { resolveAgentNativeHomeLaunchEnvironment } from '@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment';
+import { omitNativeSignInStandIns, resolveAgentNativeHomeLaunchEnvironment } from '@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment';
 import { createAgentCliHostResolutionEnvironment, createMemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
 import { CONNECTED_SERVICE_CURRENTNESS_AUTHORITY_FAILURE_CODES } from '@/daemon/connectedServices/accountGroups/generation/groupMutationCurrentnessFailure';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
@@ -613,10 +613,24 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 }
                 return { purposes: prepared?.purposes ?? purposes, materialization: prepared?.materialization };
             };
+            const prepareFinalRunnerLaunch = async () => {
+                const account = prepareRunnerLaunch();
+                const material = providerLaunch?.providerBinding?.materialization;
+                if (usesHostHome && providerLaunch?.ordinaryNativeHome && material?.kind === 'spawnEnv' && material.nativeSignInStandInEnvKeys?.length) {
+                    const descriptor = await credentialResolution.agent.catalogEntry?.getConnectedServiceStateSharingDescriptor?.();
+                    const launch = omitNativeSignInStandIns({ values: isolationEnv, unset: isolationUnsetEnvKeys }, {
+                        nativeHome: descriptor?.nativeHome, ordinaryNativeHome: providerLaunch.ordinaryNativeHome,
+                        standInEnvKeys: material.nativeSignInStandInEnvKeys,
+                    });
+                    isolationEnv = { ...launch.values };
+                    isolationUnsetEnvKeys = [...launch.unset];
+                }
+                return account;
+            };
             let runnerAccount: ReturnType<typeof prepareRunnerLaunch>;
             try {
                 ({ env: isolationEnv, unset: isolationUnsetEnvKeys } = await composeIsolationEnvironment(connectedServicesEnv));
-                runnerAccount = prepareRunnerLaunch();
+                runnerAccount = await prepareFinalRunnerLaunch();
             }
             catch (error) {
                 return await failStartup(error);
@@ -730,7 +744,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                             connectedServicesEnv = next;
                             activeConnectedServicesEnv = next;
                             ({ env: isolationEnv, unset: isolationUnsetEnvKeys } = await composeIsolationEnvironment(next));
-                            runnerAccount = prepareRunnerLaunch();
+                            runnerAccount = await prepareFinalRunnerLaunch();
                             await opts.onConnectedServicesRegistration?.(next.registration);
                         }
                         return { values: isolationEnv, unset: isolationUnsetEnvKeys };

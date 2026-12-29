@@ -187,7 +187,7 @@ export const ForegroundAgentRuntimeAdmissionResponseV1Schema =
         reservedEnvironmentVariableNames: z.array(BoundedIdSchema).check(z.maxLength(256)),
         profileSecretRequirementNamesMissingBinding:
           z.array(BoundedIdSchema).check(z.maxLength(256)),
-        nativeHomeSourceEnvironmentKey: z.optional(BoundedIdSchema),
+        nativeHomeSourceEnvironmentKey: z.optional(z.union([BoundedIdSchema, z.array(BoundedIdSchema).check(z.minLength(1))])),
         /** Another person's Session: the terminal keeps its own exports out of it. */
         withholdsHostEnvironment: z.optional(z.literal(true)),
       }),
@@ -228,6 +228,7 @@ export const ForegroundAgentRuntimeClaimResponseV1Schema =
     z.strictObject({
       ok: z.literal(true),
       environment: z.record(z.string(), z.string()),
+      ordinaryNativeHome: z.optional(z.string().check(z.minLength(1))),
       sessionConnectedAccounts: z.optional(AgentSessionConnectedAccountsV1Schema),
       unsetEnvironmentVariableNames: z.array(BoundedIdSchema).check(z.maxLength(256)),
       sensitiveEnvironmentVariableNames: z.array(BoundedIdSchema).check(z.maxLength(256)),

@@ -57,7 +57,7 @@ export type PreparedForegroundAgentRuntimeAdmission = Readonly<{
   permissionMode?: ForegroundAgentRuntimeAdmissionOwnerRequestV1['permissionMode'];
   permissionModeUpdatedAt?: ForegroundAgentRuntimeAdmissionOwnerRequestV1['permissionModeUpdatedAt'];
   modelSelection?: ForegroundAgentRuntimeAdmissionOwnerRequestV1['selection'];
-  nativeHomeSourceEnvironmentKey?: string;
+  nativeHomeSourceEnvironmentKey?: string | string[];
   withholdsHostEnvironment?: true;
   retirementSignal: AbortSignal;
   isCurrent(): boolean;
@@ -73,6 +73,7 @@ export type PreparedForegroundAgentRuntimeAdmission = Readonly<{
     | Readonly<{
         ok: true;
         environment: Readonly<Record<string, string>>;
+        ordinaryNativeHome?: string;
         agentLaunchMaterials?: import('../agentIsolation/agentLaunchMaterials').AgentLaunchMaterialization;
         sessionConnectedAccounts?: readonly AgentSessionConnectedAccountSelection[];
         unsetEnvironmentVariableNames: readonly string[];
@@ -116,7 +117,7 @@ type Admission = {
   runtimeSessionId: string | null;
   reservedEnvironmentVariableNames: readonly string[];
   profileSecretRequirementNamesMissingBinding: readonly string[];
-  nativeHomeSourceEnvironmentKey?: string;
+  nativeHomeSourceEnvironmentKey?: string | string[];
   retirementSignal: AbortSignal;
   isCurrent(): boolean;
   claim: PreparedForegroundAgentRuntimeAdmission['claim'];
@@ -686,6 +687,7 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
         return {
           ok: true,
           environment: { ...claimed.environment },
+          ...(claimed.ordinaryNativeHome ? { ordinaryNativeHome: claimed.ordinaryNativeHome } : {}),
           ...(claimed.sessionConnectedAccounts
             ? { sessionConnectedAccounts: [...claimed.sessionConnectedAccounts] }
             : {}),

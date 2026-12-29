@@ -138,6 +138,7 @@ export const RUNNER_EXECUTION_RUN_SNAPSHOT_RESULTS = [
     environmentOverlay: asHostProtocolZod(SessionEnvOverlayV1Schema),
     connectedServices: z.optional(z.nullable(asHostProtocolZod(ConnectedServiceBindingsV2Schema))),
     providerBinding: z.optional(asHostProtocolZod(AgentSessionProviderBindingV1Schema)),
+    ordinaryNativeHome: z.optional(z.string().check(z.minLength(1))),
     additionalRedactionValues: z.array(z.string().check(z.minLength(1))),
   }),
   z.strictObject({ kind: z.literal('execution_run.provider.prepared'), ...ProviderLaunchRefusalShape }),

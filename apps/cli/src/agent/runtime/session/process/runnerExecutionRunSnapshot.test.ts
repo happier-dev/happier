@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 
 import { configuration, reloadConfiguration } from '@/configuration';
 import { hashProcessCommand } from '@/daemon/sessionRegistry';
@@ -81,6 +82,11 @@ describe('Runner pinned Execution Run snapshot', () => {
             if (operation.kind === 'execution_run.provider.prepare_v1') {
               prepared.add(id);
               return { ok: true, result: { kind: 'execution_run.provider.prepared', ok: true,
+                ordinaryNativeHome: repo.rootPath,
+                providerBinding: { connectionId: ProviderConnectionIdSchema.parse('pc_fixture_gateway'),
+                  model: { id: 'gateway', name: 'Gateway' },
+                  upstream: { protocol: 'anthropic', normalizedUrl: 'https://gateway.example', credential: 'none' },
+                  materialization: { v: 1, kind: 'spawnEnv', nativeSignInStandInEnvKeys: ['ANTHROPIC_AUTH_TOKEN'] } },
                 backgroundTaskGeneration: true, environmentOverlay: [{ name: 'FIXTURE_PROVIDER', value: revision, source: 'provider' }],
                 additionalRedactionValues: [] } };
             }
@@ -212,6 +218,8 @@ describe('Runner pinned Execution Run snapshot', () => {
       await expect(provider.generateBackgroundTaskText!('next question', new AbortController().signal))
         .resolves.toBe('replacement daemon: next question');
       expect(provider.environment).toEqual({ FIXTURE_PROVIDER: 'first daemon' });
+      expect(provider.ordinaryNativeHome).toBe(repo.rootPath);
+      expect(provider.providerBinding?.materialization).toMatchObject({ nativeSignInStandInEnvKeys: ['ANTHROPIC_AUTH_TOKEN'] });
       await prepareReviewRound();
       expect(acquisitions).toHaveLength(acquisitionsBefore + 2);
       if (!provider.cleanupOnExit) throw new Error('Expected the prepared Provider release callback');

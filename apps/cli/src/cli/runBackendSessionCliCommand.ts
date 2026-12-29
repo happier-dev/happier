@@ -481,7 +481,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         Object.freeze([]);
       let profileSecretRequirementNamesMissingBinding: readonly string[] =
         Object.freeze([]);
-      let foregroundNativeHomeSourceEnvironmentKey: string | undefined;
+      let foregroundNativeHomeSourceEnvironmentKey: string | string[] | undefined;
       const foreground: { birth?: Readonly<{ sessionId: string; attachFilePath: string }> } = {};
       let foregroundAdmissionClaim: Readonly<{
         admissionFilePath: string;
@@ -501,7 +501,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
             profileSecretRequirementNamesMissingBinding: readonly string[];
             admittedPermission?: typeof admittedPermission;
             modelSelection?: typeof authoredSelection;
-            nativeHomeSourceEnvironmentKey?: string;
+            nativeHomeSourceEnvironmentKey?: string | string[];
           }>>)
         | null = null;
       if (parsed.secretReferenceOverlay && !selectedProfile) {
@@ -833,16 +833,20 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
             params.context.scopedEnvironment?.unsetEnvKeys,
           ) ?? []),
           ]));
-      const foregroundNativeHomeSourceEnvironmentValue =
-        foregroundNativeHomeSourceEnvironmentKey
-          ? stripUnsetEnvironmentVariables({
-              ...sessionEnvironment,
-              ...profileEnvironmentVariables,
-              ...baseMergedEnvironmentVariables,
-            }, baseUnsetEnvironmentVariables)[
-              foregroundNativeHomeSourceEnvironmentKey
-            ]
-          : undefined;
+      let foregroundNativeHomeSourceEnvironmentValue: string | undefined;
+      if (foregroundNativeHomeSourceEnvironmentKey) {
+        const { readLaunchNativeHomeOverride } = await import('@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment');
+        const keys = typeof foregroundNativeHomeSourceEnvironmentKey === 'string'
+          ? [foregroundNativeHomeSourceEnvironmentKey] : foregroundNativeHomeSourceEnvironmentKey;
+        const explicit = stripUnsetEnvironmentVariables(
+          { ...profileEnvironmentVariables, ...baseMergedEnvironmentVariables }, baseUnsetEnvironmentVariables,
+        );
+        const inherited = stripUnsetEnvironmentVariables(sessionEnvironment, baseUnsetEnvironmentVariables);
+        if (!baseUnsetEnvironmentVariables.some(name => name.toUpperCase() === keys[0]?.toUpperCase())) {
+          foregroundNativeHomeSourceEnvironmentValue = readLaunchNativeHomeOverride(keys, explicit)
+            ?? readLaunchNativeHomeOverride(keys, inherited);
+        }
+      }
       const finalizeEnvironment = (
         admissionEnvironment: Readonly<Record<string, string>>,
         admissionUnsetEnvironmentVariableNames: readonly string[],
@@ -1029,8 +1033,8 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
               || [...priorReservedNames].some((name) =>
                 !retryReservedNames.has(name)
               )
-              || foregroundNativeHomeSourceEnvironmentKey
-                !== retryAdmission.nativeHomeSourceEnvironmentKey
+              || JSON.stringify(foregroundNativeHomeSourceEnvironmentKey)
+                !== JSON.stringify(retryAdmission.nativeHomeSourceEnvironmentKey)
               || staleClaim?.occurrenceId
                 !== retryAdmission.claim.occurrenceId
               || !staleClaim
@@ -1064,6 +1068,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
           );
           answered = Object.freeze({
             ...finalized,
+            ...(claimed.ordinaryNativeHome ? { ordinaryNativeHome: claimed.ordinaryNativeHome } : {}),
             ...(claimed.sessionConnectedAccounts
               ? { sessionConnectedAccounts: claimed.sessionConnectedAccounts }
               : {}),

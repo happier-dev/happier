@@ -239,6 +239,7 @@ export function createRunnerExecutionRunSnapshotResolver(input: Readonly<{ sessi
           return Object.freeze({ environment: Object.freeze(environment), unsetEnvKeys: Object.freeze(unsetEnvKeys),
             ...(result.connectedServices !== undefined ? { connectedServices: result.connectedServices } : {}),
             providerBinding: result.providerBinding, additionalRedactionValues: result.additionalRedactionValues,
+            ...(result.ordinaryNativeHome ? { ordinaryNativeHome: result.ordinaryNativeHome } : {}),
             ...(endpoint ? { generateBackgroundTaskText: bindBackgroundTaskGeneration({ ...endpoint,
               configOptions: request.sessionConfigOptionOverrides, redaction,
               request: async (path, init) => {

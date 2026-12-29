@@ -53,6 +53,7 @@ import {
     type NativeAgentNewTurnAdmissionOptions,
     type NativeAgentNewTurnAdmissionWitness,
 } from '@happier-dev/agent-session-host/nativeSessionInput';
+import { omitNativeSignInStandIns } from '@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment';
 import { readProviderNamesOfPickedLaunch, resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
 import { readProtectedSessionDataKeyScope } from '@/api/client/openSessionDataEncryptionKey';
 import { readMachineAllowedPermissionIntents } from '@/agent/runtime/permissions/modeCanonical';
@@ -1255,6 +1256,7 @@ function buildNativeAgentSessionOpenInputs(
         runtimeDescriptorV1: AgentSessionOpenRequest['runtimeDescriptorV1'];
         admittedModelSelection?: SessionModelSelection;
         allowPendingProviderBinding?: boolean;
+        nativeSignIn?: Parameters<typeof omitNativeSignInStandIns>[1];
         admittedPermissionIntent?: AgentSessionConfigurationSnapshot['permissionIntent'];
         sessionConnectedAccounts?: NonNullable<AgentSessionOpenRequest['connectedAccounts']>;
         idleCompaction?: AgentSessionOpenRequest['idleCompaction'];
@@ -1297,7 +1299,7 @@ function buildNativeAgentSessionOpenInputs(
     for (const key of replacedAccountKeys) delete environmentValues[key];
     // The daemon unset these when the Session started with a pick; a Session can also get one while it runs.
     const picked = providerBindingHandoff || providerConnectionId !== null || sessionConnectedAccounts?.length;
-    const launchEnvironment = resolveNativeAgentLaunchEnvironment({
+    const projectedLaunchEnvironment = resolveNativeAgentLaunchEnvironment({
         processEnv: sessionProcessEnvironment(),
         environmentVariables: environmentValues,
         unsetEnvironmentVariables: [...(input.bootstrap.unsetEnvironmentVariables ?? []).filter(
@@ -1305,6 +1307,9 @@ function buildNativeAgentSessionOpenInputs(
                 && !isHostOwnedToolTraceEnvironmentKey(key),
         ), ...replacedAccountKeys, ...(picked ? readProviderNamesOfPickedLaunch([buildOptions.agent], environmentValues) : [])],
     });
+    const launchEnvironment = buildOptions.nativeSignIn
+        ? omitNativeSignInStandIns(projectedLaunchEnvironment, buildOptions.nativeSignIn)
+        : projectedLaunchEnvironment;
     const admittedBinding = providerBindingHandoff?.providerBinding;
     const admittedProviderModel = admittedBinding?.model ?? providerBindingHandoff?.sessionBindingMetadata?.model;
     const providerModelOptions = admittedProviderModel ? admittedProviderModel.modelOptions ?? null : undefined;
@@ -2475,6 +2480,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         resolvedLateEnvironment.sessionConnectedAccounts;
                     resolvedLateProviderBindingHandoff = providerBindingHandoff;
                 }
+                let ordinaryNativeHome = resolvedLateEnvironment?.ordinaryNativeHome;
                 if (replaceLaunchBinding) {
                     const signInNames = sessionInputForOpen.bootstrap.source === 'terminal' ? readProviderNamesOfPickedLaunch([params.agent], {}) : [];
                     const presetNames = resolvedLateEnvironment?.presetEnvironmentVariableNames ?? [];
@@ -2515,6 +2521,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                             // A Preset with a sign-in of its own keeps the terminal's away, as at its start.
                             signInNames.some(name => presetNames.includes(name)) ? [] : signInNames),
                     };
+                    ordinaryNativeHome = successor?.ordinaryNativeHome;
                     launchHandoff = successor?.handoff;
                     resolvedLateProviderBindingHandoff = launchHandoff;
                     resolvedLateLaunchSecretValues = [...resolvedLateLaunchSecretValues, ...(successor?.additionalRedactionValues ?? [])];
@@ -2522,6 +2529,13 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     // A launch without runner custody retains its original Provider materialization.
                     resolvedLateProviderBindingHandoff ??= launchHandoff;
                 }
+                const material = launchHandoff?.materialization;
+                const nativeSignIn = ordinaryNativeHome && material?.kind === 'spawnEnv' && material.nativeSignInStandInEnvKeys?.length
+                    ? {
+                        nativeHome: (await params.agent.catalogEntry?.getConnectedServiceStateSharingDescriptor?.())?.nativeHome,
+                        ordinaryNativeHome,
+                        standInEnvKeys: material.nativeSignInStandInEnvKeys,
+                    } : undefined;
                 openInputs = buildNativeAgentSessionOpenInputs(
                     identity.agentId,
                     sessionInputForOpen,
@@ -2530,7 +2544,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     hostRuntimeParams.getPermissionMode(),
                     hostRuntimeParams.getWorkspaceWrites,
                     { agent: params.agent, runtimeDescriptorV1, idleCompaction, admittedPermissionIntent,
-                        admittedModelSelection: replacementSelection,
+                        admittedModelSelection: replacementSelection, nativeSignIn,
                         allowPendingProviderBinding: useRunnerManagedProviderBinding || paidByTeam,
                         ...(resolvedLateSessionConnectedAccounts ? { sessionConnectedAccounts: resolvedLateSessionConnectedAccounts } : {}) },
                 );

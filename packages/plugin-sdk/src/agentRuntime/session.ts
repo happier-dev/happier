@@ -122,7 +122,7 @@ export type AgentSessionProviderBinding = Readonly<{
   upstream: AgentSessionProviderBindingUpstream;
   model: ProviderModelDescriptorV1;
   materialization:
-    | Readonly<{ v: 1; kind: 'spawnEnv' }>
+    | Readonly<{ v: 1; kind: 'spawnEnv'; nativeSignInStandInEnvKeys?: readonly string[] }>
     | Readonly<{
         v: 1;
         kind: 'engineConfig';

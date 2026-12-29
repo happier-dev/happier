@@ -2401,6 +2401,12 @@ Codex integrations use the OpenAI Responses protocol unless a separately tested 
 
 ## Credentials and endpoint safety
 
+In 0.3 development, a custom address-only Claude connection can use an existing
+Claude sign-in when the launch uses the computer owner's ordinary Claude home.
+This includes migrated Anthropic address-only Profiles. Private Claude homes
+and other keyless connections keep the startup token. A connection with a
+selected API key uses that key.
+
 In 0.3 development, `providers/connections/effectiveEndpointV1.ts` is the
 canonical owner for endpoint address and public-policy inheritance. Template,
 Account and Machine headers merge in that order. A required endpoint override

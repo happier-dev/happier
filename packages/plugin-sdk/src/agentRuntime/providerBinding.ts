@@ -70,7 +70,11 @@ export type AgentProviderBindingMaterialization = Readonly<{
     env: readonly AgentProviderBindingEnvironmentEntry[];
     additionalRedactionValues?: readonly string[];
 }> & (
-    | Readonly<{ kind: 'spawnEnv' }>
+    | Readonly<{
+        kind: 'spawnEnv';
+        /** Provider overlay keys used only to stand in for the Agent's native sign-in. */
+        nativeSignInStandInEnvKeys?: readonly string[];
+    }>
     | Readonly<{
         kind: 'engineConfig';
         engineConfig: Readonly<Record<string, JsonValue>>;

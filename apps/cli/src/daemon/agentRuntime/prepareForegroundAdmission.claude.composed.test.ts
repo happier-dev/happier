@@ -84,7 +84,7 @@ describe('Claude foreground admission through the applied runtime', () => {
   });
 
   it.each([true, false])("keeps the person's own Claude folder for a Provider start in the terminal (explicit native override: %s)", async explicitOverride => {
-    await withForegroundProviderFixture({ agentId: 'claude', accountPluginSettings: {
+    await withForegroundProviderFixture({ agentId: 'claude', addressOnlyClaude: true, accountPluginSettings: {
       'happier.agent.claude': { claudeSessionRetentionV1: { mode: 'days', days: 365 } },
     } }, async fixture => {
       const actualOs = await vi.importActual<typeof import('node:os')>('node:os');
@@ -107,7 +107,8 @@ describe('Claude foreground admission through the applied runtime', () => {
         if (!admission.ok) throw new Error(admission.error.code);
         const claimed = await admission.prepared.claim({ canonicalSessionId: 'claude-provider-retention', httpPort: 40123,
           foregroundSatisfiedProfileSecretRequirementNames: [] });
-        expect(claimed).toMatchObject({ ok: true });
+        expect(claimed).toMatchObject({ ok: true, ordinaryNativeHome: native,
+          environment: { ANTHROPIC_AUTH_TOKEN: 'no-key-required' } });
         if (!claimed.ok) throw new Error(claimed.error.code);
         // Their own sign-in and conversations are there when they leave the Provider.
         expect(claimed.environment.CLAUDE_CONFIG_DIR ?? native).toBe(native);

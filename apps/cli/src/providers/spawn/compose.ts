@@ -139,7 +139,12 @@ export async function composeProviderBindingMaterialization(input: Readonly<{
   if (materialization.kind === 'spawnEnv') {
     return {
       providerEnvironmentOverlay: materialization.env,
-      launchMaterialization: AgentProviderBindingLaunchMaterializationV1Schema.parse({ v: 1, kind: 'spawnEnv' }),
+      launchMaterialization: AgentProviderBindingLaunchMaterializationV1Schema.parse({
+        v: 1,
+        kind: 'spawnEnv',
+        ...(materialization.nativeSignInStandInEnvKeys
+          ? { nativeSignInStandInEnvKeys: materialization.nativeSignInStandInEnvKeys } : {}),
+      }),
       additionalRedactionValues,
       cleanup: null,
       takeCleanupOwnership: () => null,

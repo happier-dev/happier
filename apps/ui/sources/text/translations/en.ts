@@ -7661,7 +7661,7 @@ const enSettingsProviders = {
       'Paste the key below; it is kept as a Saved Secret. Never put an API key in the URL or headers.',
     requiresApiKey: 'Requires an API key',
     requiresApiKeyYes: 'Use a Saved Secret for requests',
-    requiresApiKeyNo: 'Connect without credentials',
+    requiresApiKeyNo: 'Connect without credentials', claudeSignInWithAddress: 'Claude needs an existing Claude sign-in to use this address without an API key.',
     apiKey: 'API key',
     apiKeyDescription: 'Choose or create a Saved Secret',
     apiKeyOptionalDescription:

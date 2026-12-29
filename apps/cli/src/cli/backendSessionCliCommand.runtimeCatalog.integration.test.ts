@@ -111,7 +111,7 @@ import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests,
   setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { buildAgentCliSessionCommandBuildInput } from './providerSessionArgPartition';
+import { buildAgentCliSessionCommandBuildInput, partitionProviderSessionArgs } from './providerSessionArgPartition';
 import * as authModule from '@/ui/auth';
 import * as persistenceModule from '@/persistence';
 import * as accountSettingsModule from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -310,12 +310,7 @@ describe('runBackendSessionCliCommand', () => {
       processEnv: { KEEP: 'value', OMIT: undefined, DROP_NUMBER: 1 } as unknown as Record<string, string | undefined>,
       startedBy: 'terminal',
       isExplicitCliSubcommand: true,
-      parsed: {
-        startingMode: undefined,
-        directory: undefined,
-        resume: undefined,
-        providerArgs: [],
-      } as any,
+      parsed: partitionProviderSessionArgs({ args: [] }),
     });
 
     expect(input.environment).toEqual({ KEEP: 'value' });
@@ -445,14 +440,16 @@ describe('runBackendSessionCliCommand', () => {
     }));
   });
 
-  it('claims native-home state sharing from the exact plugin-resolved launch environment', async () => {
+  it.each([
+    { agentId: 'pi', environmentKey: 'PI_CODING_AGENT_DIR', providedKey: 'PI_CODING_AGENT_DIR' },
+    { agentId: 'claude', environmentKey: 'CLAUDE_CONFIG_DIR', providedKey: 'HAPPIER_CLAUDE_CONFIG_DIR' },
+    { agentId: 'claude', environmentKey: 'CLAUDE_CONFIG_DIR', providedKey: null },
+  ] as const)('claims the effective native home for a terminal $agentId Session', async ({ agentId, environmentKey, providedKey }) => {
     const credentials = { token: 'x' } as Credentials;
-    process.env.PI_CODING_AGENT_DIR = '/ambient/pi-home';
-    vi.spyOn(catalogHooksModule, 'resolveProviderSessionRuntimePreferences').mockResolvedValue({
-      environmentVariables: {
-        PI_CODING_AGENT_DIR: join(homedir(), 'isolated', 'pi'),
-      },
-    });
+    const nativeHome = join(homedir(), 'isolated', agentId);
+    vi.spyOn(catalogHooksModule, 'resolveProviderSessionRuntimePreferences').mockResolvedValue(
+      agentId === 'pi' ? { environmentVariables: { [environmentKey]: nativeHome } } : {},
+    );
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
     await updateMachineRegistration(() => ({ machineId: 'machine-1' }));
     vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({ machineId: 'machine-1' } as any);
@@ -473,34 +470,38 @@ describe('runBackendSessionCliCommand', () => {
         authorityFilePath: '/private/foreground-authority.json',
         descriptor: {
           v: 1,
-          pluginId: 'pi-plugin',
+          pluginId: agentId + '-plugin',
           pluginVersion: '1.0.0',
-          agentId: 'pi',
-          backendId: 'pi',
-          ...managedDescriptorIdentity('pi-plugin', 'generation-1'),
+          agentId,
+          backendId: agentId,
+          ...managedDescriptorIdentity(agentId + '-plugin', 'generation-1'),
         },
       },
       launchPolicy: {
         reservedEnvironmentVariableNames: [],
         profileSecretRequirementNamesMissingBinding: [],
-        nativeHomeSourceEnvironmentKey: 'PI_CODING_AGENT_DIR',
+        nativeHomeSourceEnvironmentKey: agentId === 'claude' ? [environmentKey, 'HAPPIER_CLAUDE_CONFIG_DIR'] : environmentKey,
       },
     });
     runSessionCommandSpy.mockImplementation(async (_backendId: string, options: any) => {
       await resolveLateSessionCommandOptions(options);
     });
 
-    await runBackendSessionCliCommand({
-      context: { args: ['pi'], terminalRuntime: null } as CommandContext,
-      backendIdForSessionRuntime: 'pi',
-      agentIdForAccountSettings: 'pi' as any,
-    });
+    if (agentId === 'claude') {
+      vi.stubEnv(environmentKey, undefined);
+      vi.stubEnv('HAPPIER_CLAUDE_CONFIG_DIR', providedKey ? nativeHome : undefined);
+    }
+    try {
+      await runBackendSessionCliCommand({
+        context: { args: [agentId], terminalRuntime: null } as CommandContext,
+        backendIdForSessionRuntime: agentId,
+        agentIdForAccountSettings: agentId,
+      });
 
-    expect(foregroundAdmissionMocks.claim).toHaveBeenCalledWith(
-      expect.objectContaining({
-        nativeHomeSourceEnvironmentValue: join(homedir(), 'isolated', 'pi'),
-      }),
-    );
+      expect(foregroundAdmissionMocks.claim).toHaveBeenCalledWith(
+        expect.objectContaining({ nativeHomeSourceEnvironmentValue: providedKey ? nativeHome : null }),
+      );
+    } finally { vi.unstubAllEnvs(); }
   });
 
   it('sends persisted terminal-resume Connected Services intent through foreground admission', async () => {

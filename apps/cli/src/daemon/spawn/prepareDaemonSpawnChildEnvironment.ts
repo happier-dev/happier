@@ -147,6 +147,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
         // The guest launch owner delivers its own environment and materialized paths.
         nativeAccountSettings: input.managedTarget ? undefined : input.nativeAccountSettings,
         ...(input.managedTarget ? { readsSignInAtStart: false } : {}),
+        separateNativeHome: Boolean(input.managedTarget || input.connectedServiceAuth?.agentLaunchMaterials),
         logDebug: (message) => logger.debug(message),
         logInfo: (message) => logger.info(message),
         logWarn: (message) => logger.warn(message),

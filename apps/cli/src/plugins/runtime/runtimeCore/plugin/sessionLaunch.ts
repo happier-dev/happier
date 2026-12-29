@@ -85,6 +85,7 @@ export type HostPrivateLateSessionEnvironmentResolver = (
     environmentVariables: Readonly<Record<string, string>>;
     unsetEnvironmentVariables: readonly string[];
     sensitiveEnvironmentVariableNames: readonly string[];
+    ordinaryNativeHome?: string;
     /** Names the Preset of a start in a terminal decides on: the terminal's own values never take their place. */
     presetEnvironmentVariableNames?: readonly string[];
     /** Launch secret values that are not environment values (runtime-home credentials). */

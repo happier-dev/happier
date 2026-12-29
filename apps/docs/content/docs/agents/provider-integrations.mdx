@@ -29,6 +29,8 @@ In unreleased 0.3 development, saving a key with a selected Machine tests the co
 
 For an unlisted service, choose **Add provider**, then **Custom endpoint**. Select the compatibility contract the service actually implements, enter its base URL, add an API key if required, and fetch or manually add its model ids.
 
+In unreleased 0.3 development, a custom Anthropic-compatible endpoint configured with just an address can use the computer owner's existing Claude Code sign-in when the session uses their ordinary Claude home. Guest sessions and sessions with a private Claude home use a stand-in token. Use an endpoint you trust with that sign-in.
+
 ### Add a custom provider from the CLI
 
 In Happier 0.3 development builds, use `happier providers add --custom` from the terminal. If the endpoint requires a key, declare how it expects the key. For example, for an Anthropic Messages endpoint that uses the `x-api-key` header, run:

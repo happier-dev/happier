@@ -647,8 +647,9 @@ import { updatePendingQueueV2RequestedAction } from '@/api/session/pendingQueueV
 import { sendSessionContinuationMessage } from '@/daemon/connectedServices/continuation/sendSessionContinuationMessage';
 import type { executeSpawnSessionRequest } from './executeSpawnSessionRequest';
 import { refreshAccountSettingsForDaemonRequest } from './accountSettingsFreshness';
-import { isScopedSessionLaunch, readScopedSessionRequester } from '../spawn/scopedSessionLaunch';
+import { allowsNativeAccountCredentials, isScopedSessionLaunch, readScopedSessionRequester } from '../spawn/scopedSessionLaunch';
 import { keepScopedSessionRole } from '../sessions/scopedSessionRole';
+import { resolveOrdinaryNativeHome } from '@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment';
 import { prepareRunnerProviderTransition } from '../spawn/prepareRunnerProviderTransition';
 import { normalizeDaemonBackendTargetV2Input } from '../backendTargetRouting';
 import { createSpawnConcurrencyGate } from '../spawn/createSpawnConcurrencyGate';
@@ -8253,9 +8254,13 @@ export async function startDaemonSessionControlRuntime(
         const registry = requester?.connectedServiceRuntimeRegistry ?? connectedServiceRuntimeRegistry;
         const target = registry.getSessionTarget(tracked.pid, sessionId, tracked.trackingKey);
         const memberLaunch = (target?.agentLaunchTarget?.memberIdentity ?? target?.agentLaunchMaterials?.memberIdentity) !== undefined;
-        // Connected Services registers the launch's private home on the requester's Session target.
+        const materializedRoot = target?.connectedServiceSelectionsEnv[HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY];
         const isolatedNativeHomeSourceRoot = requester && !requester.bootstrap.allowNativeAccountCredentials
-          ? target?.connectedServiceSelectionsEnv[HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY] ?? null
+          ? materializedRoot ?? null : undefined;
+        const processEnv = params.processEnv ?? process.env;
+        const ordinaryNativeHome = (requester?.bootstrap.allowNativeAccountCredentials ?? allowsNativeAccountCredentials(options))
+          && !materializedRoot && !target?.agentLaunchTarget && !target?.agentLaunchMaterials
+          ? resolveOrdinaryNativeHome((await catalogEntry?.getConnectedServiceStateSharingDescriptor?.())?.nativeHome, processEnv)
           : undefined;
         const activatePurposeBindings = requester ? requester.activatePurposeBindings : params.activatePurposeBindings;
         return await prepareRunnerProviderTransition({
@@ -8285,9 +8290,9 @@ export async function startDaemonSessionControlRuntime(
             acquire: async () => lease,
             async release() {},
           },
-          launchResourceScope, signal, memberLaunch, isolatedNativeHomeSourceRoot,
+          launchResourceScope, signal, memberLaunch, isolatedNativeHomeSourceRoot, ordinaryNativeHome,
           allowNativeAccountCredentials: requester?.bootstrap.allowNativeAccountCredentials,
-          processEnv: params.processEnv ?? process.env,
+          processEnv,
           readAccountSettingsSnapshot,
           ...(requester ? { providerRuntimeHomeDir: requester.activeServerDir, savedSecretOperationContext } : {}),
           resolveProvidersFeatureEnabled: () => resolveDaemonProvidersFeatureEnabled({
@@ -14457,6 +14462,9 @@ export async function startDaemonSessionControlRuntime(
       if (refusal) throw account.refuse(refusal);
       const isCurrent = async () => await readCurrentnessRefusal() === null;
       return { providerAccountId: account.accountId, machineId: params.machineId, happyHomeDir: configuration.happyHomeDir, accountSettingsSnapshot,
+        ...((account.requester?.bootstrap.allowNativeAccountCredentials
+          ?? (tracked.spawnOptions && allowsNativeAccountCredentials(tracked.spawnOptions)))
+          ? { daemonNativeHomeEnvironment: params.processEnv ?? process.env } : {}),
         readAccountSettingsSnapshot: account.readCurrentAccountSettingsSnapshot,
         ...(account.savedSecretOperationContext ? { savedSecretOperationContext: account.savedSecretOperationContext } : {}),
         featureEnabled: resolveCliFeatureDecision({ featureId: 'providers', env: params.processEnv,

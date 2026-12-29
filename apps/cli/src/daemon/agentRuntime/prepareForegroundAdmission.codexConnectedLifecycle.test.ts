@@ -176,7 +176,7 @@ describe('foreground Codex Connected Account lifecycle through real materializat
             provisionalSessionId, canonicalSessionId: sessionId,
             foregroundPid, pluginId: descriptor.pluginId, agentId: descriptor.agentId,
             occurrenceId: descriptor.occurrenceId, sourceCustody: descriptor.sourceCustody, capability,
-            ...(admitted.launchPolicy.nativeHomeSourceEnvironmentKey
+            ...(typeof admitted.launchPolicy.nativeHomeSourceEnvironmentKey === 'string'
               ? { nativeHomeSourceEnvironmentValue: process.env[admitted.launchPolicy.nativeHomeSourceEnvironmentKey] ?? null }
               : {}),
             foregroundSatisfiedProfileSecretRequirementNames: [] });
@@ -195,7 +195,7 @@ describe('foreground Codex Connected Account lifecycle through real materializat
               env: { [HAPPIER_FOREGROUND_AGENT_RUNTIME_ADMISSION_FILE_ENV_KEY]: admitted.capability.admissionFilePath },
               provisionalSessionId, canonicalSessionId: sessionId, attemptId, foregroundPid,
               foregroundSatisfiedProfileSecretRequirementNames: [],
-              ...(admitted.launchPolicy.nativeHomeSourceEnvironmentKey
+              ...(typeof admitted.launchPolicy.nativeHomeSourceEnvironmentKey === 'string'
                 ? { nativeHomeSourceEnvironmentValue: process.env[admitted.launchPolicy.nativeHomeSourceEnvironmentKey] ?? null }
                 : {}),
             })).toMatchObject({ sessionConnectedAccounts: [{ purpose: 'primary', account: account.account }] });
@@ -493,7 +493,7 @@ describe('foreground Codex Connected Account lifecycle through real materializat
             provisionalSessionId: request.sessionId, canonicalSessionId: claimInput.canonicalSessionId,
             foregroundPid: request.foregroundPid, pluginId: descriptor.pluginId, agentId: descriptor.agentId,
             occurrenceId: descriptor.occurrenceId, sourceCustody: descriptor.sourceCustody, capability,
-            ...(admitted.launchPolicy.nativeHomeSourceEnvironmentKey
+            ...(typeof admitted.launchPolicy.nativeHomeSourceEnvironmentKey === 'string'
               ? { nativeHomeSourceEnvironmentValue: process.env[admitted.launchPolicy.nativeHomeSourceEnvironmentKey] ?? null }
               : {}),
             foregroundSatisfiedProfileSecretRequirementNames: [],
