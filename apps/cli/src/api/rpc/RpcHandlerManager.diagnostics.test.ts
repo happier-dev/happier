@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SocketRpcRequestIdSchema } from '@happier-dev/protocol/socketRpc';
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
 import { encrypt, decrypt, encodeBase64, decodeBase64 } from '@/api/encryption';
@@ -24,6 +24,30 @@ import { CHECKLIST_IDS } from '@/capabilities/checklistIds';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
 describe('RPC completion diagnostics', () => {
+    it('requires the encrypted Session key before dispatching a Home-admitted Agent Run start', async () => {
+        const sessionId = 'encrypted-session';
+        const method = `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`;
+        const key = new Uint8Array(32).fill(1);
+        const rpc = new RpcHandlerManager({ scopePrefix: sessionId, scopeKind: 'session', encryptionMode: 'e2ee',
+            encryptionKey: key, encryptionVariant: 'dataKey', logger: vi.fn(),
+            authorizeRequest: createSessionRpcAuthorization({ sessionId, serverUrl: 'https://home.invalid',
+                isClosed: () => false, readHomeServerIdentityId: () => null, readSessionAttachmentRequester: () => null }) });
+        const start = vi.fn(() => ({ runId: 'started' }));
+        rpc.registerHandler(SESSION_RPC_METHODS.EXECUTION_RUN_START, start);
+        const input = { sessionId, intent: 'delegate', instructions: 'Inspect the Session.' };
+        const frame = { method, actingAccountId: 'colleague', callerAuthority: 'present_user' as const,
+            authorization: { kind: 'session.write' as const, sessionId } };
+        const dispatch = (params: unknown) => rpc.handleRequest({ ...frame, params }, undefined, 'authenticated_home_socket');
+        const sealed = (encryptionKey: Uint8Array, byte: string) => socketRpcCodec.encodeParams({ mode: 'e2ee', cipher: {
+            encryptRaw: async value => encodeBase64(encrypt(encryptionKey, 'dataKey', value)),
+            decryptRaw: async value => decrypt(encryptionKey, 'dataKey', decodeBase64(value)),
+        } }, input, { method, callId: byte.repeat(32) });
+        await expect(dispatch(input)).resolves.toMatchObject({ errorCode: RPC_ERROR_CODES.UPDATE_REQUIRED });
+        await expect(dispatch(await sealed(new Uint8Array(32).fill(2), 'a'))).resolves.toMatchObject({ errorCode: RPC_ERROR_CODES.UPDATE_REQUIRED });
+        expect(start).not.toHaveBeenCalled();
+        await dispatch(await sealed(key, 'b'));
+        expect(start).toHaveBeenCalledExactlyOnceWith(input, expect.anything());
+    });
     it('records the Session upload-init authorization cause once without request content', async () => {
         const logger = vi.fn();
         const method = RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT;

@@ -106,6 +106,8 @@ import { CONNECTED_SERVICE_BINDING_UNSUPPORTED } from '@happier-dev/protocol/ses
 import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
 
 import { buildActionExecutorContextForRpc, type RpcActionExecutor, type RpcActionExecutorContext } from '../_actionDispatchAdapter';
+import { admitSharedSessionRunSelection } from './admitSharedSessionRunSelection';
+import type { ExecutionRunStartCaller } from '@/agent/runtime/bridges/executionRun/executionRunBridgeContract';
 import type { ExecutionRunRpcHandlerContext } from './registerExecutionRunRpcHandlers';
 import type { ExecutionRunProjectLaunchContext } from '@/agent/runtime/registry/engineRegistryTypes';
 
@@ -315,6 +317,7 @@ type RunInvocation = Pick<ExecutionRunRpcActionContext, 'projectLaunchContext' |
   /** The Discussion key this Session's daemon left for exactly this Review request. */
   heldReviewRunKey?: HeldReviewRunKey;
   heldStartEnvironment?: RunStartEnvironmentV1;
+  appliedSessionSelection?: ExecutionRunStartCaller['appliedSessionSelection'];
 }>;
 const personRunStarterAccountId = Symbol('personRunStarterAccountId');
 type RunRequesterQualification = Readonly<{
@@ -749,7 +752,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         ? readCallingRunRequester(await params.manager.getForRequest(callingRunId, sessionId, actionOptions?.requesterWorkAttributionV1),
           caller, params.context.runtimeAccountId) : undefined;
       const admittedRequester = params.context.admittedReplayRequester ?? callingRunRequester;
-      const attachedRequesterAuthorization = sessionId === null ? undefined : params.context.attachedRequesterAuthorization
+      const attachedRequesterAuthorization = sessionId === null || invocation?.appliedSessionSelection ? undefined : params.context.attachedRequesterAuthorization
         ?? (callingRunRequester ? callingRunRequester.executionAuthorization : actionOptions?.externalActionExecutionAuthorization);
       const starterAccountId = callingRunRequester ? callingRunRequester.personStarterAccountId : caller?.[personRunStarterAccountId];
       const admittedWorkflowRun = caller && readActionWorkflowOriginRunIdV1(caller);
@@ -985,8 +988,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         })(),
         ...(parentRunId ? { parentRunId } : {}),
         ...(parentCallId ? { parentCallId } : {}),
-      }, invocation?.heldStartEnvironment
-        ? { ...startCaller, heldStartEnvironment: invocation.heldStartEnvironment }
+      }, invocation?.heldStartEnvironment || invocation?.appliedSessionSelection
+        ? { ...startCaller, heldStartEnvironment: invocation.heldStartEnvironment, appliedSessionSelection: invocation.appliedSessionSelection }
         : startCaller);
       return { ok: true, ...started };
     } catch (error) {
@@ -1091,7 +1094,15 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           details: withExecutionRunStartFailureDetails(mismatch.details, 'noRunCreated'),
         };
       }
-      const started = await startAdmittedRun(request, sessionId, 'execution.run.start', actionOptions);
+      let startRequest = request;
+      if (readRunInvocation(actionOptions?.runtimeAccountContext)?.appliedSessionSelection) {
+        // The Action executor checked the inherited model against any API token limits.
+        // Leave the actual selection to the Session's existing launch inheritance.
+        const { modelId: _modelId, modelSelection: _modelSelection, teamCredentialModel: _teamCredentialModel,
+          ...inheritedRequest } = request;
+        startRequest = inheritedRequest;
+      }
+      const started = await startAdmittedRun(startRequest, sessionId, 'execution.run.start', actionOptions);
       if (started.ok && params.context.machineId) actionOptions?.onStartMachine?.(params.context.machineId);
       return started.ok
         ? {
@@ -1777,6 +1788,50 @@ export function createExecutionRunRpcActionExecutor(
         && (isAgentStartActionV1(actionId) || actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1)) {
         return { ...refuseActionOnSessionWithoutRequesterSignInV1(), details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
       }
+      let appliedSessionSelection: RunInvocation['appliedSessionSelection'];
+      const host = params.context;
+      const starter = callerContext?.admittedSessionRunStarter;
+      if (actionId === EXECUTION_RUN_START_ACTION_ID_V1 && callerContext && starter?.useSessionSelection) {
+        const sessionId = host.sessionId;
+        if (!sessionId || starter.sessionId !== sessionId
+          || resolveExecutionRunScope(input, { ...callerContext, defaultSessionId: sessionId }) !== sessionId) return invalidParams();
+        const selected = admitSharedSessionRunSelection({ ...readRecord(input), sessionId },
+          await params.manager.readAppliedRunSelection?.(sessionId, callerContext.signal));
+        if (!selected.ok) return selected;
+        const ownerAccountId = (await host.readRequesterWorkAttributionV1?.())?.accountId ?? host.runtimeAccountId;
+        const homeId = host.readHomeServerIdentityId?.() ?? host.serverId;
+        const actionRequestAttributionV1 = readRunRequestAttribution({ ...host, serverId: homeId, runtimeAccountId: ownerAccountId },
+          sessionId, { actionRequestId: callerContext.actionRequestId }, starter.accountId);
+        if (!ownerAccountId || typeof actionRequestAttributionV1 === 'string') return invalidParams();
+        const { modelId, modelSelection, teamCredentialModel } = selected.selection;
+        const grant = callerContext.externalActionCredential?.grant;
+        const callerInputConstraints = callerContext.callerInputConstraints
+          ?? (grant ? { models: grant.models, permissionModes: grant.permissionModes } : undefined);
+        appliedSessionSelection = selected.selection;
+        // Make the inherited model visible to the existing Action grant check.
+        input = callerInputConstraints
+          ? { ...selected.input, modelId: modelId ?? undefined, modelSelection, teamCredentialModel }
+          : selected.input;
+        const origin = selected.launchOrigin;
+        const personAtHost = callerContext.authority === 'present_user' && !callerContext.agentAuthoredContent
+          && (!callerContext.actionCaller || callerContext.actionCaller.kind === 'host');
+        // Keep the caller's authority and the Session owner's custody.
+        const sessionOwnerCaller: RunInvocationContext = {
+          surface: callerContext.surface, authority: callerContext.authority, actionCaller: callerContext.actionCaller,
+          agentAuthoredContent: callerContext.agentAuthoredContent, contentFromAnotherPerson: callerContext.contentFromAnotherPerson,
+          callerPermissionMode: callerContext.callerPermissionMode, callerInputConstraints,
+          workspaceWrites: callerContext.workspaceWrites, sessionInputSource: callerContext.sessionInputSource,
+          runtimeAccountId: ownerAccountId, defaultSessionId: sessionId, serverId: host.serverId,
+          actionRequestAttributionV1, signal: callerContext.signal,
+          [personRunStarterAccountId]: starter.accountId,
+          causalPermissionAuthority: callerContext.causalPermissionAuthority
+            ? narrowWorkAuthority(callerContext.causalPermissionAuthority, selected.ceiling)
+            : { kind: 'admittedSessionInputV1', admittedPermissionCeiling: selected.ceiling },
+          ...(personAtHost && origin && isExecutionRunDraftLaunchOriginV1(origin, sessionId)
+            ? { executionRunLaunchOrigin: origin } : {}),
+        };
+        callerContext = sessionOwnerCaller;
+      }
       // Qualify a protected runner's signed requester before their settings, Project
       // custody or approvals are read or written. The start consumes this result.
       let requesterQualification: RunRequesterQualification | undefined;
@@ -1911,7 +1966,7 @@ export function createExecutionRunRpcActionExecutor(
       // The settings just read, or the protected snapshot, supply Action governance and native launch.
       let context: RpcActionExecutorContext & RunInvocationContext = skipsRunSettings
         ? callerContext ?? {}
-        : withHostActionsSettings(actionsSettingsProvider, callerContext ?? {}, { protectedSettings, requesterQualification, heldReviewRunKey, heldStartEnvironment });
+        : withHostActionsSettings(actionsSettingsProvider, callerContext ?? {}, { protectedSettings, requesterQualification, heldReviewRunKey, heldStartEnvironment, appliedSessionSelection });
       const executor = context.actionAutomationPort
         ? createActionExecutor({ ...deps, actionAutomations: context.actionAutomationPort }) : defaultExecutor;
       if (await deps.isActionEnabled?.(actionId, context ?? {}) === false) return await executor.execute(actionId, input, context);
@@ -1953,7 +2008,7 @@ export function createExecutionRunRpcActionExecutor(
         if (createsRun && params.context.resolveProjectLaunchContext && !projectLaunchContext) return { ok: false, errorCode: 'project_requester_credentials_unavailable',
           error: 'Project launch requester custody is unavailable', details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
         context = { ...context, [runInvocation]: {
-          protectedSettings, requesterQualification, heldReviewRunKey, heldStartEnvironment, projectLaunchContext: projectLaunchContext ?? undefined, projectSetupOperation,
+          ...readRunInvocation(context), projectLaunchContext: projectLaunchContext ?? undefined, projectSetupOperation,
         } };
       }
       const hostRoleStart = context?.authority === 'present_user'

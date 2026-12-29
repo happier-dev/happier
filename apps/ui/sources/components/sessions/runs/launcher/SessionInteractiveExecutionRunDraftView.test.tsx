@@ -3722,7 +3722,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(input().props.value).toBe('Keep my draft');
         expect(emittedStarts).toEqual([]);
     });
-    it('uses the exact parent access capabilities and recovers when write access is granted', async () => {
+    it.each(['owner', 'edit'] as const)('uses the exact parent access capabilities when %s access is granted', async (level) => {
         getStorage().setState((state) => ({ sessions: { session_1: createSessionFixture({
             ...state.sessions.session_1!, access: createSessionAccessFixture('view'),
         }) } }));
@@ -3733,12 +3733,24 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(emittedStarts).toEqual([]);
         expect(outbound).toEqual([]);
         await act(async () => getStorage().setState((state) => ({ sessions: { session_1: createSessionFixture({
-            ...state.sessions.session_1!, access: createSessionAccessFixture('owner'),
+            ...state.sessions.session_1!, access: createSessionAccessFixture(level),
         }) } })));
         await waitFor(() => expect(composer().canSendMessages).toBe(true));
         expect(input().props.value).toBe('Keep my draft across access changes');
+        if (level === 'edit') {
+            expect(screen.findHostByTestId('execution-run-session-selection')).not.toBeNull();
+            expect(composer().extraActionChips).toEqual([]);
+        }
         await send('Keep my draft across access changes');
         expect(emittedStarts).toHaveLength(1);
+        if (level === 'edit') {
+            const start = emittedStarts[0];
+            expect(start).toMatchObject({ intent: 'delegate', launchOrigin: { kind: 'session', sessionId: 'session_1' } });
+            for (const field of ['modelId', 'modelSelection', 'connectedServices', 'teamCredentialModel', 'permissionMode', 'profileId']) {
+                expect(start).not.toHaveProperty(field);
+            }
+            expect(transport.call.mock.calls.some(([request]) => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_START)).toBe(true);
+        }
         expect(outboundText()).toContain('Keep my draft across access changes');
     });
     it('keeps the actual mounted composer and unsent content across Start another', async () => {

@@ -165,10 +165,32 @@ describe('Session work admission after Machine grant withdrawal', () => {
             expect(await call(SESSION_RPC_METHODS.SESSION_GOAL_SET, editorSocket)).toMatchObject({ ok: true, result: { delivered: true } });
             // A share editor's ordinary input carries no owner proof.
             expect(emitWithAck.mock.calls[0]?.[1]).not.toHaveProperty('authorization.authority');
-            expect(await call(SESSION_RPC_METHODS.EXECUTION_RUN_START, editorSocket)).toMatchObject({
-                ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
+            expect.soft(await call(SESSION_RPC_METHODS.EXECUTION_RUN_START, editorSocket)).toMatchObject({
+                ok: true, result: { delivered: true },
             });
-            expect(emitWithAck).not.toHaveBeenCalled();
+            expect.soft(emitWithAck.mock.calls[0]?.[1]).toMatchObject({
+                authorization: { kind: 'session.write', sessionId: session.id },
+                actingAccountId: editor.id,
+                machineAdmission: { actorAccountId: guest.id, machineId: machine.id, installationId: machine.installationId },
+            });
+            expect.soft(emitWithAck.mock.calls[0]?.[1]).not.toHaveProperty('authorization.authority');
+            if (transferCarrier === 'attachment') {
+                // A still-authenticated predecessor installation can have placement and an access key.
+                // Its machine registration has no requester execution capability answer.
+                await db.machine.update({ where: { id: machine.id }, data: { operationProtocolCapabilities: {},
+                    operationProtocolCapabilitiesRevision: 0 } });
+                try {
+                    const refusal = await call(SESSION_RPC_METHODS.EXECUTION_RUN_START, editorSocket);
+                    expect(refusal).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
+                        error: expect.stringMatching(/computer.*update/i), effectAttempted: false });
+                    expect(emitWithAck).not.toHaveBeenCalled();
+                } finally {
+                    await db.machine.update({ where: { id: machine.id }, data: {
+                        operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] },
+                            sessionInputAdmission: { protocolVersions: [1, 2, 3] } },
+                        operationProtocolCapabilitiesRevision: 1 } });
+                }
+            }
             const runControls = [SESSION_RPC_METHODS.EXECUTION_RUN_STOP, SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1];
             for (const method of runControls) {
                 expect.soft(await call(method, editorSocket), method).toMatchObject({ ok: true, result: { delivered: true } });
@@ -221,6 +243,7 @@ describe('Session work admission after Machine grant withdrawal', () => {
             await db.sessionGrant.update({ where: { id: editorGrant.id }, data: { accessLevel: 'view' } });
             expect(await call(listRuns, editorSocket)).toMatchObject({ ok: true, result: { delivered: true } });
             const runMutations = [
+                SESSION_RPC_METHODS.EXECUTION_RUN_START,
                 SESSION_RPC_METHODS.EXECUTION_RUN_STOP,
                 SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1,
                 SESSION_RPC_METHODS.EXECUTION_RUN_SEND,
@@ -255,6 +278,10 @@ describe('Session work admission after Machine grant withdrawal', () => {
             expect(await call(childControl, editorSocket)).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
             expect(emitWithAck).not.toHaveBeenCalled();
             await db.sessionGrant.delete({ where: { id: editorGrant.id } });
+            expect(await call(SESSION_RPC_METHODS.EXECUTION_RUN_START, editorSocket)).toMatchObject({
+                ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
+            });
+            expect(emitWithAck).not.toHaveBeenCalled();
             for (const method of runControls) {
                 expect(await call(method, editorSocket), method).toMatchObject({ ok: false });
                 expect(emitWithAck).not.toHaveBeenCalled();

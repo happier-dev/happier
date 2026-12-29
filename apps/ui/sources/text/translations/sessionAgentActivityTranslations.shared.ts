@@ -69,7 +69,6 @@ export const en = {
             machineOfflineUnnamed: 'Starting agents needs this machine online.',
             sessionInactive: 'This session has stopped. Resume it to start agents here.',
             externalRunnerInactive: 'This session was started outside Happier. Take over the session to start agents here.',
-            sharedSession: 'Only this session’s owner can start agents here. Start them from a session of your own.',
         },
     },
     summaryA11y: ({ title, status }: { title: string; status: string }) => `${title}, ${status}`,

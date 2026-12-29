@@ -17565,7 +17565,6 @@ const pl: typeof en = {
             machineOfflineUnnamed: 'Uruchamianie agentów wymaga, by ta maszyna była online.',
             sessionInactive: 'Ta sesja została zatrzymana. Wznów ją, aby uruchamiać tu agentów.',
             externalRunnerInactive: 'Ta sesja została uruchomiona poza Happier. Przejmij sesję, aby uruchamiać tutaj agentów.',
-            sharedSession: 'Agentów może tu uruchamiać tylko właściciel tej sesji. Uruchom ich z własnej sesji.',
         },
     },
     summaryA11y: ({ title, status }) => `${title}, ${status}`,

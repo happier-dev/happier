@@ -877,7 +877,9 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         };
       }
       const machineId = readExecutionRunTransportMachineId(transport);
-      if (isSessionMachineNotSharedV1({ role: readSessionAccessProjectionRoleV1(transport.rawSession), machineId })) {
+      const role = readSessionAccessProjectionRoleV1(transport.rawSession);
+      const usesSessionSelection = role === 'recipient' && (request.intent === 'delegate' || request.intent === 'agent');
+      if (isSessionMachineNotSharedV1({ role, machineId })) {
         const refusal = refuseSessionMachineNotSharedV1();
         return { ok: false, code: refusal.errorCode, message: refusal.error,
           details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
@@ -921,9 +923,11 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         return unavailable('local_session_rpc_unavailable');
       }
       // The account goes to the running Session, so a stopped one was started again first.
-      const withAccount = request.intent === 'review' ? null : await sendWithItsContent();
-      if (withAccount) return withAccount.result;
-      request = withSignInsBroughtAlong(transport.sessionId, request, opts);
+      if (!usesSessionSelection) {
+        const withAccount = request.intent === 'review' ? null : await sendWithItsContent();
+        if (withAccount) return withAccount.result;
+        request = withSignInsBroughtAlong(transport.sessionId, request, opts);
+      }
       const { startExecutionRun } = await import("@/session/services/executionRuns");
       const started = await withRequesterRunStartHandover(transport.sessionId, opts, () => startExecutionRun({
         ...transport,

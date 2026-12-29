@@ -57,6 +57,7 @@ type RequestedBy = Readonly<{ requestedBy: ExecutionRunRequestedBy }>;
 export type ExecutionRunRequestedStartParams = ExecutionRunIngressStartParams & RequestedBy;
 export type ExecutionRunStartCaller = Pick<ActionExecutorContext,
   'callerInputConstraints' | 'externalActionCredential' | 'admittedWorkflowStepStart'> & Readonly<{
+    appliedSessionSelection?: Extract<import('./runtime/openInputs').ExecutionRunAppliedParentSelection, { status: 'applied' }>;
     heldStartEnvironment?: import('@happier-dev/protocol/workflows/workflowRunSignInsV1').RunStartEnvironmentV1;
   }>;
 
@@ -122,6 +123,8 @@ export interface ExecutionRunHostBridgeContract {
   ): readonly ExecutionRunPublicState[] | null;
   getDepthByRunId(runId: string): number | null;
   getDepthByCallId(callId: string, scopeSessionId?: string | null): number | null;
+  readAppliedRunSelection?(sessionId: string, signal?: AbortSignal): ReturnType<
+    import('./runtime/openInputs').ExecutionRunAppliedParentSelectionReader>;
   /** The parent's applied Agent, or its typed refusal, for a Run that inherits it. */
   readAppliedBackendTarget?(sessionId: string): Promise<Readonly<
     | { status: 'applied'; backendTarget: BackendTargetRefV2 }

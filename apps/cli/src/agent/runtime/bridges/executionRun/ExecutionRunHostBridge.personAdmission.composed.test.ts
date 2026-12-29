@@ -10,6 +10,9 @@ vi.mock('node:fs', async importOriginal => {
 });
 
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol';
+import { setActionAudiencePolicy } from '@happier-dev/protocol/actions/actionAudiencePolicy';
+import { normalizeActionsSettingsV1, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
 import * as daemonControl from '@/daemon/controlClient';
@@ -42,7 +45,7 @@ async function enqueuePersonMessage(
     expect(response.status, await response.text()).toBe(200);
 }
 
-function admittedRunActions(fixture: AdmittedSessionRunFixture) {
+function admittedRunActions(fixture: AdmittedSessionRunFixture, actionsSettings?: ActionsSettingsV1) {
     const bridge = fixture.bridge;
     if (!bridge) throw new Error('Expected the attached Session Run owner');
     const context = {
@@ -52,6 +55,7 @@ function admittedRunActions(fixture: AdmittedSessionRunFixture) {
         readRequesterWorkAttributionV1: async () => fixture.requesterWorkAttributionV1,
     };
     const actions = createExecutionRunRpcActionExecutor({ manager: bridge, context,
+        ...(actionsSettings ? { actionsSettingsProvider: { getActionsSettings: () => actionsSettings } } : {}),
         isExecutionRunsEnabled: () => true,
         policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
     });
@@ -60,7 +64,7 @@ function admittedRunActions(fixture: AdmittedSessionRunFixture) {
     return { actions, bridge, context, runtimeAccountId };
 }
 
-it('opens a carried guest conversation on the Session’s inherited Z.AI GLM-4.7 model', { timeout: 75_000 }, async () => {
+it.each(['owner', 'colleague'] as const)('opens a Full access guest Session Run started by the %s on its inherited model', { timeout: 75_000 }, async starter => {
     const prepareHome = vi.spyOn(daemonControl, 'requestExecutionRunConnectedServicesMaterialization')
         .mockImplementation(async request => ({ ok: true, result: { activationId: 'guest-run-activation', env: {},
             connectedServicesBindings: request.connectedServices } }));
@@ -70,6 +74,7 @@ it('opens a carried guest conversation on the Session’s inherited Z.AI GLM-4.7
     const prepareLaunch = vi.fn<ExecutionRunProviderLaunchServices['prepareLaunch']>(async () => ({ environment: {}, unsetEnvKeys: [], additionalRedactionValues: [],
         sanitizeDiagnosticText: (value: string) => value, revalidateBeforeCommit: async () => ({ ok: true as const }), cleanupOnExit: null }));
     await runRequesterAttributionCase('protected child', false, { directOwner: true, resume: true, computerOwnerAccountId: 'computer-owner',
+        ...(starter === 'colleague' ? { parentPermissionMode: 'yolo' as const } : {}),
         parentModel: { modelId: modelSelection.modelId, modelSelection }, providerLaunch: { prepareLaunch }, run: async fixture => {
             const native = createNativeSessionBoundary();
             fixture.nativeOpen.mockImplementation(native.open);
@@ -78,7 +83,7 @@ it('opens a carried guest conversation on the Session’s inherited Z.AI GLM-4.7
             const launchOrigin = { kind: 'session' as const, sessionId, draftCorrelationId: 'guest-draft' };
             const input = {
                 sessionId, intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
-                permissionMode: 'read_only', retentionPolicy: 'resumable',
+                ...(starter === 'owner' ? { permissionMode: 'read_only' } : {}), retentionPolicy: 'resumable',
                 runClass: 'long_lived', ioMode: 'streaming', launchOrigin,
             };
             const startFor = async (accountId: string) => {
@@ -91,8 +96,14 @@ it('opens a carried guest conversation on the Session’s inherited Z.AI GLM-4.7
                     actionAutomationPort.dispose();
                 }
             };
-            await expect(startFor('another-account')).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_invalid_action_input' });
-            const started = await startFor(runtimeAccountId);
+            if (starter === 'owner') {
+                await expect(startFor('another-account')).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_invalid_action_input' });
+            }
+            const started = starter === 'owner' ? await startFor(runtimeAccountId) :
+                await actions.execute(EXECUTION_RUN_START_ACTION_ID_V1, input, buildActionExecutorContextForRpc({
+                    actionId: EXECUTION_RUN_START_ACTION_ID_V1, defaultSessionId: sessionId, callerAuthority: 'present_user',
+                    localActionContext: { admittedSessionRunStarter: { sessionId, accountId: 'colleague', useSessionSelection: true } },
+                }));
             if (!started.ok) throw new Error(JSON.stringify(started));
             const { runId } = ExecutionRunStartResponseSchema.parse(started.result);
             try {
@@ -100,8 +111,162 @@ it('opens a carried guest conversation on the Session’s inherited Z.AI GLM-4.7
                     .toMatchObject([{ configuration: { model: { value: 'glm-4.7' } } }]), { timeout: 15_000 });
                 expect(prepareLaunch.mock.calls[0]?.[0]).toMatchObject({ selection: modelSelection });
                 expect(bridge.get(runId)?.launch?.launchOrigin).toEqual(launchOrigin);
+                if (starter === 'colleague') {
+                    expect(runtimeAccountId).not.toBe('computer-owner');
+                    expect(bridge.get(runId)).toMatchObject({ admittedAccountId: runtimeAccountId,
+                        requesterWorkAttributionV1: { accountId: runtimeAccountId } });
+                    expect(bridge.getPublic(runId)).toMatchObject({ startedByAccountId: 'colleague' });
+                }
             } finally {
                 await bridge.stop(runId);
+            }
+        },
+    });
+});
+
+it('keeps the Session sign-in and the colleague starter when an attached Run reopens', { timeout: 75_000 }, async () => {
+    const serviceId = 'happier.agent.codex/openai-codex';
+    const bindings = (profileId: string) => ({ v: 2 as const, bindingsByServiceId: {
+        [serviceId]: { source: 'connected' as const, selection: 'profile' as const, profileId },
+    } });
+    const signIns: string[] = [];
+    const sessionOptions = { directOwner: true, resume: true, agentNativeHome: true,
+        parentPermissionMode: 'default',
+        parentModel: { modelId: 'session-model', reasoningEffort: { optionId: 'reasoning_effort', value: 'high' } },
+        parentConnectedServices: bindings('owner-session-sign-in'),
+        connectedAccounts(request) {
+            const profile = request.connectedServices?.bindingsByServiceId[serviceId];
+            if (profile?.source !== 'connected' || profile.selection !== 'profile') throw new Error('Expected the Session sign-in');
+            signIns.push(profile.profileId);
+            return { ACME_ACCOUNT: profile.profileId };
+        }, run: async fixture => {
+            const native = createNativeSessionBoundary();
+            fixture.nativeOpen.mockImplementation(native.open);
+            let hosted = admittedRunActions(fixture);
+            const { sessionId } = fixture.session;
+            const shared = { surface: 'rpc' as const, authority: 'present_user' as const,
+                admittedSessionRunStarter: { sessionId, accountId: 'colleague', useSessionSelection: true as const } };
+            const input = {
+                sessionId, intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
+                launchOrigin: { kind: 'session', sessionId, draftCorrelationId: 'colleague-start' },
+                retentionPolicy: 'resumable', runClass: 'long_lived',
+                ioMode: 'streaming',
+            };
+            for (const change of [{ connectedServices: bindings('owner-other-sign-in') },
+                { connectedServices: bindings('colleague-sign-in') },
+                { modelSelection: { providerConnectionId: 'other-provider', modelId: 'other-model',
+                    agentTargetKey: 'agent:test.c42.attribution/agent' } }, { permissionMode: 'yolo' }, { permissionMode: 'read_only' }]) {
+                await expect(hosted.actions.execute(EXECUTION_RUN_START_ACTION_ID_V1, { ...input, ...change }, shared))
+                    .resolves.toMatchObject({ ok: false, errorCode: 'execution_run_selection_mismatch' });
+            }
+            expect(signIns).toEqual([]);
+            const started = await hosted.actions.execute(EXECUTION_RUN_START_ACTION_ID_V1, input, shared);
+            if (!started.ok) throw new Error(JSON.stringify(started));
+            const { runId } = ExecutionRunStartResponseSchema.parse(started.result);
+            const starter = { requester: { accountId: 'colleague' }, persona: { sessionId } };
+            const control = { surface: 'rpc' as const, authority: 'present_user' as const,
+                rpcSessionAuthorization: { kind: 'session.write' as const, sessionId } };
+            try {
+                await vi.waitFor(() => {
+                    const state = hosted.bridge.get(runId);
+                    expect(state, JSON.stringify(state?.error))
+                        .toMatchObject({ status: 'running', resumeHandle: { kind: 'provider_session.v1' } });
+                }, { timeout: 30_000 });
+                expect(signIns).toEqual(['owner-session-sign-in']);
+                expect.soft(hosted.bridge.getPublic(runId)?.requestedConfiguration?.reasoningEffort).toBe('high');
+                expect.soft(hosted.bridge.get(runId)?.launch?.actionRequestAttributionV1).toMatchObject(starter);
+                expect.soft(hosted.bridge.getPublic(runId)).toMatchObject({ startedByAccountId: 'colleague' });
+                await expect(hosted.actions.execute('execution.run.stop', { sessionId, runId }, {
+                    ...control, rpcSessionAuthorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' },
+                })).resolves.toMatchObject({ ok: true });
+                await hosted.bridge.waitForTerminal(runId);
+                // The Session has switched to the owner's other sign-in. This retained Run must keep its own.
+                sessionOptions.parentConnectedServices = bindings('owner-other-sign-in');
+                const reopened = await fixture.restartRunHost();
+                hosted = admittedRunActions({ ...fixture, bridge: reopened });
+                expect(await reopened.getForRequest(runId, sessionId, fixture.requesterWorkAttributionV1)).toMatchObject({
+                    admittedAccountId: fixture.requesterWorkAttributionV1.accountId,
+                    launch: { actionRequestAttributionV1: starter, connectedServicesSelection: bindings('owner-session-sign-in') },
+                });
+                await expect(reopened.ensure(runId, { resume: true })).resolves.toEqual({ ok: true });
+                await vi.waitFor(() => expect(signIns).toEqual(['owner-session-sign-in', 'owner-session-sign-in']));
+                expect(reopened.getPublic(runId)).toMatchObject({ startedByAccountId: 'colleague', requestedConfiguration: { reasoningEffort: 'high' } });
+                expect(reopened.get(runId)?.admittedAccountId).toBe(fixture.requesterWorkAttributionV1.accountId);
+                expect(reopened.get(runId)?.requesterWorkAttributionV1?.accountId).not.toBe('colleague');
+                await expect(hosted.actions.execute('execution.run.stop', { sessionId, runId }, { ...control, runtimeAccountId: 'colleague' }))
+                    .resolves.toMatchObject({ ok: true });
+            } finally {
+                await hosted.bridge.stop(runId);
+            }
+        } } satisfies Parameters<typeof withAdmittedSessionRun>[0];
+    await withAdmittedSessionRun(sessionOptions);
+});
+
+it('keeps the colleague’s caller authority and enforces the token grant on the inherited Run selection', { timeout: 75_000 }, async () => {
+    const actionId = EXECUTION_RUN_START_ACTION_ID_V1;
+    const actionsSettingsV1 = setActionAudiencePolicy(normalizeActionsSettingsV1({ v: 1 }), actionId, 'agent', 'ask_first');
+    await withAdmittedSessionRun({ directOwner: true, resume: true,
+        parentPermissionMode: 'default', parentModel: { modelId: 'session-model' }, run: async fixture => {
+            const native = createNativeSessionBoundary();
+            fixture.nativeOpen.mockImplementation(native.open);
+            const { actions, bridge } = admittedRunActions(fixture, actionsSettingsV1);
+            const { sessionId } = fixture.session;
+            const launchOrigin = { kind: 'session', sessionId, draftCorrelationId: 'colleague-draft' };
+            const input = {
+                sessionId, intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
+                instructions: 'Inspect the Session changes.', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming', launchOrigin,
+            };
+            const localActionContext = {
+                admittedSessionRunStarter: { sessionId, accountId: 'colleague', useSessionSelection: true as const },
+            };
+            const sessionActionOrigin = { v: 1 as const,
+                caller: { kind: 'session' as const, sessionId: 'colleague-source-session', starterDepth: 0, turnDepth: 1 },
+                sourceTurnId: 'colleague-turn', requestId: 'colleague-action', callerPermissionMode: 'read_only' as const,
+            };
+            const runIds: string[] = [];
+            const recordStart = (result: Awaited<ReturnType<typeof actions.execute>>) => {
+                if (!result.ok) return undefined;
+                const { runId } = ExecutionRunStartResponseSchema.parse(result.result);
+                runIds.push(runId);
+                return runId;
+            };
+            try {
+                const press = await actions.execute(actionId, input, buildActionExecutorContextForRpc({
+                    actionId, defaultSessionId: sessionId, callerAuthority: 'present_user', localActionContext,
+                }));
+                const pressedRunId = recordStart(press);
+                expect.soft(press).toMatchObject({ ok: true });
+                if (pressedRunId) {
+                    expect.soft(bridge.get(pressedRunId)?.launch?.launchOrigin).toEqual(launchOrigin);
+                    await bridge.stop(pressedRunId);
+                }
+
+                const ownerAgent = await actions.execute(actionId, { ...input, launchOrigin: undefined, permissionMode: 'read_only' },
+                    buildActionExecutorContextForRpc({ actionId, defaultSessionId: sessionId, sessionActionOrigin: {
+                        ...sessionActionOrigin, caller: { ...sessionActionOrigin.caller, sessionId },
+                    } }));
+                recordStart(ownerAgent);
+                expect.soft(ownerAgent, JSON.stringify(ownerAgent)).toMatchObject({ ok: false });
+                const colleagueAgent = await actions.execute(actionId, input, buildActionExecutorContextForRpc({
+                    actionId, defaultSessionId: sessionId, sessionActionOrigin, localActionContext,
+                }));
+                recordStart(colleagueAgent);
+                expect.soft(colleagueAgent).toMatchObject(ownerAgent.ok ? { ok: false } : { ok: false, errorCode: ownerAgent.errorCode });
+
+                const tokenStart = (modelId: string, permissionModes: ('default' | 'read-only')[]) =>
+                    actions.execute(actionId, input, buildActionExecutorContextForRpc({
+                        actionId, defaultSessionId: sessionId, callerAuthority: 'account_automation', localActionContext,
+                        callerInputConstraints: { models: [{ agentTargetKey: 'agent:test.c42.attribution/agent',
+                            providerConnectionId: null, modelId }], permissionModes },
+                    }));
+                await expect.soft(tokenStart('other-model', ['default'])).resolves.toMatchObject({ ok: false, errorCode: 'model_not_granted' });
+                await expect.soft(tokenStart('session-model', ['read-only'])).resolves.toMatchObject({ ok: false, errorCode: 'permission_mode_not_granted' });
+                const token = await tokenStart('session-model', ['default']);
+                const tokenRunId = recordStart(token);
+                expect.soft(token).toMatchObject({ ok: true });
+                if (tokenRunId) expect.soft(bridge.get(tokenRunId)?.launch?.launchOrigin).not.toEqual(launchOrigin);
+            } finally {
+                for (const runId of runIds) await bridge.stop(runId);
             }
         },
     });

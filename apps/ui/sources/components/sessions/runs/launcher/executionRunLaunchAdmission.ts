@@ -1,3 +1,4 @@
+import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { Settings } from '@/sync/domains/settings/settings';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -62,6 +63,7 @@ export async function admitExecutionRunLaunchTarget(input: Readonly<{
     runBackendTargets?: readonly PersistedBackendTargetRefV2[];
     requirements: Readonly<{ secretReferenceOverlay: boolean; teamCredentialModel: boolean; roleBinding?: boolean }>;
     readinessOperationId: string;
+    usesSessionSelection?: boolean;
     detachedProtocolObservation?: DetachedExecutionRunProtocolObservation | null;
 }>) {
     const { session, exactSettings, accountLifetime, machineId, serverId, sessionId, requirements } = input;
@@ -69,6 +71,10 @@ export async function admitExecutionRunLaunchTarget(input: Readonly<{
     const detached = sessionId === null;
     if ((!detached && !session) || !exactSettings || !accountLifetime?.isCurrent()
         || (detached && (!machineId || !input.cwd || !input.machineReachable))) throw new Error(t('common.unavailable'));
+    // The running Session owns its applied Agent, sign-in and preset. Those
+    // are not in the recipient's catalogs.
+    if (input.usesSessionSelection && session?.active === true
+        && isSessionAccessRecipient(session.access, session.accessLevel)) return;
     const targets = [input.defaultBackend?.backendTarget, ...(input.runBackendTargets ?? [])];
     assertConfiguredAcpTargetsCurrent(accountLifetime.scope, targets);
     if (!isExecutionRunSessionProfileReady(session, getProfileCatalogSnapshot(accountLifetime.scope)?.catalog)) {

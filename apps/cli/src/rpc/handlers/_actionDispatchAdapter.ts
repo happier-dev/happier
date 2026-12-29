@@ -126,7 +126,8 @@ export function buildActionExecutorContextForRpc(
         localActionContext
         && Object.prototype.hasOwnProperty.call(localActionContext, 'causalPermissionAuthority'),
     );
-    const requesterAuthorization = params.callerInputAuthorization?.requesterAccountProjection
+    const requesterAuthorization = !localActionContext?.admittedSessionRunStarter?.useSessionSelection
+        && params.callerInputAuthorization?.requesterAccountProjection
         ? params.callerInputAuthorization : undefined;
     const externalActionExecutionAuthorization = params.externalActionExecutionAuthorization
         ?? localActionContext?.externalActionExecutionAuthorization ?? requesterAuthorization;
@@ -422,7 +423,8 @@ export function buildActionExecutorDepsForRpc(
 }
 
 async function resolveRpcActionExecutor<TActionId extends ActionId>(params: RpcActionDispatchRequest<TActionId>): Promise<RpcActionExecutor<TActionId>> {
-    const requester = readRequesterAccountRpcActionExecutor(params);
+    const requester = params.localActionContext?.admittedSessionRunStarter?.useSessionSelection
+        ? undefined : readRequesterAccountRpcActionExecutor(params);
     if (requester) return requester;
     if (params.executor) {
         return params.executor;

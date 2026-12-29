@@ -1,3 +1,5 @@
+import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { resolveExecutionRunBackendLabel } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { reviewScopeForInput } from '@happier-dev/protocol/reviews/reviewEngines';
 import { ExecutionRunAgentModelPicker } from './ExecutionRunAgentModelPicker';
@@ -354,7 +356,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const credentialSelectionOnly = props.reviewSelectionProjection === 'executionRunLaunch';
     const launcher = useExecutionRunLaunchContext(props.sessionId, serverId, workspace, runtimeSessionId === null);
     const { session, accountBinding, accountLifetime, exactSettings, settings, profileCatalogReady, acpCatalogSnapshot, enabledAgentIds, defaultBackend,
-        backendTarget, inheritedModelSelection, inheritedConnectedAccountModel, inheritedOptionValues, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedRoutePresentation, inheritedConnectedServicesSelection, machineId, machineReachable, machineReachability, bringsOwnAgents, startAction, detachedProtocol } = launcher;
+        backendTarget, inheritedModelSelection, inheritedConnectedAccountModel, inheritedOptionValues, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedRoutePresentation, inheritedConnectedServicesSelection, machineId, machineReachable, machineReachability, bringsOwnAgents, startAction, startSharedSessionDraft, detachedProtocol } = launcher;
+    const usesSessionSelection = !intent && session != null && isSessionAccessRecipient(session.access, session.accessLevel);
     const [mountedComposerRef, setMountedComposerRef] = React.useState<Extract<ComposerRefV1, { kind: 'participantMessage' | 'newSession' }> | null>(null);
     const initialComposerFocusApplied = React.useRef(false);
     const sessionLaunchability = useSessionExecutionRunLaunchability(
@@ -776,7 +779,10 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         }
         const selectionCapture = launcherDraft.captureSelection();
         const structuredInput = readHappierStructuredInputV1FromMeta(submission.metaOverrides);
-        const startOptions = options.selectedBackendChoice
+        const startOptions = usesSessionSelection && backendTarget
+            ? { ok: true as const, options: { intent: 'delegate' as const, retentionPolicy: 'resumable' as const,
+                runClass: 'long_lived' as const, ioMode: 'streaming' as const, backendTarget } }
+            : options.selectedBackendChoice
             ? resolveRowlessExecutionRunStartOptions({
                 choice: options.selectedBackendChoice,
                 conversation: {
@@ -804,7 +810,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             acceptedCurrentness: ComposerDraftFieldCurrentness;
         }> | null = null;
         try {
-            if (!startOptions.ok || !accountLifetime?.isCurrent() || !secretOverlayState.readiness.ok || !teamCredential.available) {
+            if (!startOptions.ok || !accountLifetime?.isCurrent()
+                || !usesSessionSelection && (!secretOverlayState.readiness.ok || !teamCredential.available)) {
                 throw new Error(t('common.unavailable'));
             }
             let runId = runIdRef.current;
@@ -821,9 +828,11 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                     // reconciled; a Discussion launch keeps its selection provenance.
                     ...(launchOrigin ? { launchOrigin } : {}),
                 };
-                const started = await startAction('execution.run.start',
-                    childSelection ? applyExecutionRunChildSelection(startInput, childSelection) : startInput,
-                    identity.correlationId, launchOrigin);
+                const started = usesSessionSelection
+                    ? await startSharedSessionDraft(startInput, identity.correlationId)
+                    : await startAction('execution.run.start',
+                        childSelection ? applyExecutionRunChildSelection(startInput, childSelection) : startInput,
+                        identity.correlationId, launchOrigin);
                 startIssued = true;
                 const parsedStart = started.ok ? ExecutionRunStartResponseSchema.safeParse(started.result) : null;
                 if (parsedStart?.success) {
@@ -836,7 +845,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                         && readExecutionRunStartRunCreation(started.details) === 'noRunCreated';
                     // The Agent can't follow this Session's route (D9): the draft stays and the
                     // chooser asks for its default or an exact model; that choice is a fresh start.
-                    if (knownNoRun && childChoice.offer(readExecutionRunChildChoice(started), (selection) => submitConversationStartRef.current?.(submission, selection) ?? Promise.resolve())) {
+                    if (knownNoRun && !usesSessionSelection && childChoice.offer(readExecutionRunChildChoice(started), (selection) => submitConversationStartRef.current?.(submission, selection) ?? Promise.resolve())) {
                         setPhase('idle');
                         throw new ParticipantComposerSubmissionHeld();
                     }
@@ -953,7 +962,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         } finally {
             submitInFlightRef.current = false;
         }
-    }, [accountLifetime, actionInput, childChoice.begin, childChoice.offer, startAction, findCorrelatedRun, identity, notifyRunStarted, options.selectedBackendChoice, props.launchOrigin, props.sessionId, secretOverlayState.overlay, secretOverlayState.readiness.ok, selectionContext, serverId, teamCredential.available]);
+    }, [accountLifetime, actionInput, childChoice.begin, childChoice.offer, startAction, startSharedSessionDraft, findCorrelatedRun, identity, notifyRunStarted, options.selectedBackendChoice, props.launchOrigin, props.sessionId, secretOverlayState.overlay, secretOverlayState.readiness.ok, selectionContext, serverId, teamCredential.available, backendTarget, usesSessionSelection]);
 
     submitConversationStartRef.current = submitConversationStart;
 
@@ -985,6 +994,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const unavailableReason = exactSettings === null || !profileCatalogReady || (props.sessionId !== null && !session) ? t('common.loading')
         : !canSendMessages ? t('errors.permissionDenied')
         : canLaunchExecutionRuns !== true ? blockedReason ?? t('runPage.launcher.unavailableReason')
+        : usesSessionSelection && !intent ? backendTarget ? null : t('common.unavailable')
         : reviewerNeeded ?? reviewStartBlock
             ?? (!secretOverlayState.readiness.ok ? t('secrets.catalog.operationFailed')
                 : !teamCredential.available ? t('newSession.temporaryComputer.blocked.modelUnavailable')
@@ -1655,7 +1665,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 submitPreparedMessage={submitPreparedMessage}
                 attachmentsEnabled={!intent}
                 expressionAttachmentDelivery="draft"
-                extraActionChips={startChips}
+                extraActionChips={usesSessionSelection ? [] : startChips}
             /></View>;
     return (
         <StartForm sheetHosted={sheetHosted} dock={<>
@@ -1710,8 +1720,18 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                     <Text style={{ color: theme.colors.text.primary }}>{t('sessionDrafts.startAnother')}</Text>
                 </HappierPressable>
             ) : null}
+            {usesSessionSelection && backendTarget ? (
+                <Text testID="execution-run-session-selection" style={styles.foot}>
+                    {[resolveExecutionRunBackendLabel(backendTarget, acpCatalogSnapshot),
+                        resolveExecutionRunRouteChoice({
+                            inherits: true, inheritedSelection: inheritedModelSelection ?? null,
+                            inheritedTeamCredentialModel, inheritedRoutePresentation: inheritedRoutePresentation ?? null,
+                            inheritedModelLabel: resolveInheritedModelLabel(inheritedModelSelection ?? null),
+                        }).inheritDetail].filter(Boolean).join(' · ')}
+                </Text>
+            ) : null}
             {startQuestion}
-            {startFoot ? <Text testID="execution-run-start-foot" style={styles.foot}>{startFoot}</Text> : null}
+            {startFoot && !usesSessionSelection ? <Text testID="execution-run-start-foot" style={styles.foot}>{startFoot}</Text> : null}
         </>}>
             {/* What this start is, right above the composer where the answer will appear (lab S1/S3).
                 An Ask Agent draft leads with the lead and the selected context instead (collab lab R1). */}

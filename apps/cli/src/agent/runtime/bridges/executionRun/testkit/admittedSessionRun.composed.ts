@@ -137,7 +137,7 @@ type AdmittedSessionRunOptions = Readonly<{
   parentConnectedServices?: import('@happier-dev/protocol').ConnectedServiceBindingsV2;
   /** The model the Session runs on. Without it the Agent's default. */
   parentModel?: Pick<Extract<import('../runtime/openInputs').ExecutionRunAppliedParentSelection, { status: 'applied' }>,
-    'modelId' | 'modelSelection' | 'teamCredentialModel'>;
+    'modelId' | 'modelSelection' | 'teamCredentialModel' | 'reasoningEffort'>;
   profile?: boolean;
   profileIntent?: 'memory_hints' | 'review';
   directOwner?: boolean;
@@ -261,6 +261,7 @@ export type AdmittedSessionRunFixture = Readonly<{
   admittedRuntime: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>>;
   restartDaemon(): Promise<void>;
   replaceSessionHost(): Promise<void>;
+  restartRunHost(): Promise<ExecutionRunHostBridge>;
   replaceAgent(options: Readonly<{ profile?: boolean; resume?: boolean }>): Promise<void>;
   start(input?: Partial<ExecutionRunManagerStartParams>): Promise<ReturnType<typeof ExecutionRunStartResponseSchema.parse>>;
 }>;
@@ -1226,7 +1227,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     parentPermissionHandler = permissionHandler;
     session.setSessionRuntimeControls({ readPermissionHandler: () => permissionHandler,
       ...(options?.resume ? { readAppliedChildSelection: async () => ({ status: 'applied' as const,
-        backendTarget: { kind: 'agent' as const, identity: agentIdentity }, modelId: null, ...options.parentModel, connectedServices: options.parentConnectedServices ?? null }) } : {}),
+        backendTarget: { kind: 'agent' as const, identity: agentIdentity }, modelId: null, ...options.parentModel,
+        connectedServices: options.parentConnectedServices ?? null, permissionMode: options.parentPermissionMode ?? 'read-only' }) } : {}),
       resolveAccountSettingsSnapshot: resolveSessionAccountSettingsSnapshot });
   }
   let rpc = session.rpcHandlerManager;
@@ -1284,7 +1286,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       readOwnerAccountCredentials: async () => credentials,
       ...(options.parentModel ? { readAppliedChildSelection: () => ({ status: 'applied' as const,
         backendTarget: { kind: 'agent' as const, identity: agentIdentity }, modelId: null, ...options.parentModel,
-        connectedServices: options.parentConnectedServices ?? null }) } : options.fork ? { readAppliedChildSelection: () => {
+        connectedServices: options.parentConnectedServices ?? null, permissionMode: options.parentPermissionMode ?? 'default' }) } : options.fork ? { readAppliedChildSelection: () => {
         const agentId = readAgentRoutingIdForContributionIdentity(indexAgentRoutingIdsByContributionIdentity(
           admittedFixture.registry.contributes.agents), agentIdentity);
         if (!agentId) throw new Error('Missing applied fixture Agent identity');
@@ -1408,6 +1410,12 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
           session = createParentSessionClient();
           rpc = session.rpcHandlerManager;
           await startParentRuntime();
+        },
+        async restartRunHost() {
+          await bridge?.dispose();
+          bridge = createDirectBridge();
+          if (!bridge) throw new Error('Missing replacement Run host');
+          return bridge;
         },
         async replaceAgent(selection) {
           const previous = admittedRuntimeFixture;

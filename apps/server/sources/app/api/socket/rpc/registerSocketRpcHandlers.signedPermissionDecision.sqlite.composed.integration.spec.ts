@@ -8,7 +8,7 @@ import {
   MACHINE_PLAIN_DATA_KEY_MARKER,
 } from '@happier-dev/protocol/machines/machineStoredContent';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
+import { ExecutionRunStartRequestSchema, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import {
   computeExternalActionRequestEnvelopeDigestV1,
@@ -32,6 +32,9 @@ import { encryptWithDataKey, decryptWithDataKey } from '../../../../../../cli/sr
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
+import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { resolveSessionScopedSocketBinding } from '@/app/api/socket/sessionScopedBinding';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import {
   createFakeSocket,
@@ -74,6 +77,7 @@ describe('signed Session permission decision RPC admission', () => {
     requester: Requester,
     effectActionId: 'session.permission.respond' | 'session.message.send' | keyof typeof sideQuestionMethods = 'session.permission.respond',
     sharedMode?: 'plain' | 'e2ee',
+    sharedRunRequester?: boolean,
   ) {
     const ownerContentKey = sharedMode === 'e2ee' ? nacl.box.keyPair().publicKey : null;
     const sessionKey = nacl.randomBytes(32);
@@ -91,10 +95,13 @@ describe('signed Session permission decision RPC admission', () => {
     const machine = await db.machine.create({
       data: {
         id: randomUUID(),
-        accountId: account.id,
+        accountId: sharedRunRequester ? actor.id : account.id,
         installationId: randomUUID(),
+        ...(sharedRunRequester ? { active: true, operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] }, sessionInputAdmission: { protocolVersions: [1, 2, 3] } },
+          operationProtocolCapabilitiesRevision: 1 } : {}),
         installationPublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
-        metadata: machineKey ? encodeBase64(encryptWithDataKey({}, machineKey)) : encodePlainMachineStoredContent({}),
+        metadata: machineKey ? encodeBase64(encryptWithDataKey({}, machineKey)) : encodePlainMachineStoredContent({ host: 'signed-action', platform: 'linux',
+          happyCliVersion: 'test', homeDir: '/home/signed-action', happyHomeDir: '/home/signed-action/.happier' }),
         dataEncryptionKey: machineKey && ownerContentKey ? sealEncryptedDataKeyEnvelopeV1({
           purpose: 'machine', suite: 'legacy', dataKey: machineKey,
           recipientPublicKey: ownerContentKey, randomBytes: nacl.randomBytes,
@@ -111,7 +118,11 @@ describe('signed Session permission decision RPC admission', () => {
     });
     const grant = sharedMode ? await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id,
       createdByAccountId: account.id, accountId: actor.id, accessLevel: 'edit' } }) : null;
-    if (sharedMode) {
+    if (sharedRunRequester) {
+      expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: actor.id,
+        machineId: machine.id, principal: { kind: 'account', accountId: account.id }, level: 'view' })))
+        .toMatchObject({ kind: 'saved' });
+    } else if (sharedMode) {
       // The signed machine-placed Action already requires Full Machine access.
       // Keep that grant fixed while varying Session access in the Cancel test.
       await db.machineGrant.create({ data: {
@@ -120,7 +131,7 @@ describe('signed Session permission decision RPC admission', () => {
         accountId: actor.id,
         accessLevel: 'view',
         accessClass: 'full',
-        createdByAccountId: account.id,
+        createdByAccountId: machine.accountId,
       } });
     }
     await db.accessKey.create({
@@ -140,12 +151,17 @@ describe('signed Session permission decision RPC admission', () => {
         ? { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' }
         : { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' },
     );
-    const sideQuestion = effectActionId !== 'session.permission.respond' && effectActionId !== 'session.message.send';
+    const sideQuestion = sharedRunRequester || effectActionId !== 'session.permission.respond' && effectActionId !== 'session.message.send';
     const target = sideQuestion
       ? { kind: 'machine' as const, machineId: machine.id }
       : { kind: 'session' as const, sessionId: session.id };
     const cancelInput = { runId: 'side-question', occurrenceId: 'current-occurrence', turnId: 'current-turn' };
-    const actionInput = effectActionId === 'execution.run.cancel_turn'
+    const sharedRunInput = sharedRunRequester ? ExecutionRunStartRequestSchema.parse({
+      intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+      instructions: 'Inspect the Session changes.', permissionMode: 'default',
+      retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+    }) : undefined;
+    const actionInput = sharedRunInput ? { sessionId: session.id, ...sharedRunInput } : effectActionId === 'execution.run.cancel_turn'
       ? { sessionId: session.id, ...cancelInput, sideQuestion: true }
       : effectActionId === 'session.message.send' ? {
       sessionId: session.id,
@@ -161,9 +177,23 @@ describe('signed Session permission decision RPC admission', () => {
       target,
       input: actionInput,
     };
+    const presence = createSessionPublisherPresence();
+    const attributedAccount = sharedRunRequester ? await db.account.create({ data: { encryptionMode: 'plain' } }) : null;
+    const source = attributedAccount ? await db.session.create({ data: {
+      accountId: actor.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}',
+    } }) : null;
+    if (source) {
+      await db.accessKey.create({ data: { accountId: actor.id, machineId: machine.id, sessionId: source.id, data: 'source-key' } });
+      const socket = createFakeSocket({ id: randomUUID(), data: { clientType: 'session-scoped', userId: actor.id,
+        sessionId: source.id, machineId: machine.id } });
+      qualifyCurrentAccountStoredContentSocket(socket);
+      expect(await presence.registerPublisher({ socket, binding: { accountId: actor.id, machineId: machine.id, sessionId: source.id },
+        completeActivitySnapshot: { state: 'active', activeCount: 1 } })).toMatchObject({ status: 'registered' });
+    }
+    const serverId = await getOrCreateServerIdentityId();
     const root = ExternalActionExecutionAuthorizationV1Schema.parse(
       await auth.mintExternalActionExecutionAuthorization({
-        serverIdentityId: await getOrCreateServerIdentityId(),
+        serverIdentityId: serverId,
         accountId: actor.id,
         authentication: {
           kind: terminal ? 'terminal' : 'account',
@@ -175,22 +205,29 @@ describe('signed Session permission decision RPC admission', () => {
         requestId: envelope.requestId,
         requestEnvelopeDigest:
           computeExternalActionRequestEnvelopeDigestV1(envelope),
-      }),
+        ...(source && attributedAccount ? {
+          sessionActionSource: { machineId: machine.id, installationId: machine.installationId! },
+          sessionActionOrigin: { v: 1 as const, caller: { kind: 'session' as const, sessionId: source.id, starterDepth: 0, turnDepth: 1 },
+            sourceTurnId: 'source-turn', requestId: envelope.requestId, callerPermissionMode: 'default' as const,
+            actionRequestAttributionV1: { requestRef: 'source-turn', requester: { serverId, accountId: attributedAccount.id },
+              persona: { serverId, sessionId: source.id }, origin: null } },
+        } : {}),
+      }, source ? { resolveCurrentSessionMachine: async () => machine.id } : undefined),
     );
-    const methodSuffix = effectActionId === 'session.permission.respond' || effectActionId === 'session.message.send'
+    const methodSuffix = sharedRunRequester ? SESSION_RPC_METHODS.EXECUTION_RUN_START : effectActionId === 'session.permission.respond' || effectActionId === 'session.message.send'
       ? RPC_METHODS.SESSION_PERMISSION_RESPOND : sideQuestionMethods[effectActionId];
-    const request = methodSuffix === RPC_METHODS.SESSION_PERMISSION_RESPOND ? buildSessionPermissionRespondRpcParamsV1({
+    const request = sharedRunInput ?? (methodSuffix === RPC_METHODS.SESSION_PERMISSION_RESPOND ? buildSessionPermissionRespondRpcParamsV1({
       id: 'tool-call-1',
       decision: 'allow',
-    }) : effectActionId === 'execution.run.cancel_turn' ? cancelInput : { runId: 'run-side-question' };
+    }) : effectActionId === 'execution.run.cancel_turn' ? cancelInput : { runId: 'run-side-question' });
     // sessionRpc seals the requester's own credential for this exact Session RPC purpose.
     const authorization = sealExternalActionRequesterAccountContextV1({
       authorization: root,
       credentials: { token },
       invocation: {
-        caller: { kind: 'host' },
-        surface: 'cli',
-        authority: terminal ? 'account_automation' : 'present_user',
+        caller: root.binding.sessionActionOrigin?.caller ?? { kind: 'host' },
+        surface: root.binding.sessionActionOrigin ? 'agent' : 'cli',
+        authority: terminal || root.binding.sessionActionOrigin ? 'account_automation' : 'present_user',
       },
       purpose: { kind: 'machine_rpc', method: methodSuffix, params: request },
       ...installationRecipientFixture(keys),
@@ -204,6 +241,10 @@ describe('signed Session permission decision RPC admission', () => {
         decryptRaw: async value => decryptWithDataKey(decodeBase64(value, 'base64'), sessionKey),
       },
     } : { mode: 'plain' }, request, { method, callId });
+    const publisherBinding = sharedRunRequester ? await resolveSessionScopedSocketBinding({
+      userId: account.id, sessionId: session.id, machineId: machine.id,
+    }) : undefined;
+    if (publisherBinding && !publisherBinding.ok) throw new Error(JSON.stringify(publisherBinding));
     const forwarded: SocketRpcRequestPayload[] = [];
     const publisher = createFakeSocket({
       id: `publisher-${requester}`,
@@ -212,6 +253,7 @@ describe('signed Session permission decision RPC admission', () => {
         userId: account.id,
         sessionId: session.id,
         machineId: machine.id,
+        ...(publisherBinding ? { sessionScopedBinding: publisherBinding.binding } : {}),
       },
       timeout: () => ({
         emitWithAck: async (_event, packet: SocketRpcRequestPayload) => {
@@ -221,9 +263,7 @@ describe('signed Session permission decision RPC admission', () => {
       }),
     });
     qualifyCurrentAccountStoredContentSocket(publisher);
-    const presence = createSessionPublisherPresence();
-    expect(
-      await presence.registerPublisher({
+    const publisherRegistration = await presence.registerPublisher({
         socket: publisher,
         binding: {
           accountId: account.id,
@@ -231,8 +271,8 @@ describe('signed Session permission decision RPC admission', () => {
           machineId: machine.id,
         },
         completeActivitySnapshot: { state: 'active', activeCount: 1 },
-      }),
-    ).toMatchObject({ status: 'registered' });
+    });
+    expect(publisherRegistration).toMatchObject({ status: 'registered' });
     const runtimeTarget = await readCurrentSessionInputMachineTargetInTx(db, {
       accountId: account.id,
       sessionId: session.id,
@@ -303,6 +343,7 @@ describe('signed Session permission decision RPC admission', () => {
     return {
       account,
       actor,
+      attributedAccount,
       grant,
       machine,
       session,
@@ -313,6 +354,17 @@ describe('signed Session permission decision RPC admission', () => {
       signedPacket,
     };
   }
+
+  it('forwards the attributed requester of a shared Run start from an Agent', async () => {
+    const { actor, attributedAccount, caller, forwarded, signedPacket } =
+      await fixture('present_user', 'execution.run.start', 'plain', true);
+    expect(attributedAccount?.id).toBeDefined();
+    expect(attributedAccount?.id).not.toBe(actor.id);
+    const callback = vi.fn();
+    await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, await signedPacket(), callback);
+    expect.soft(callback).toHaveBeenCalledWith({ ok: true, result: { ok: true } });
+    expect(forwarded).toMatchObject([{ actingAccountId: attributedAccount?.id, callerAuthority: 'account_automation' }]);
+  });
 
   it.each(['execution.run.start', 'execution.run.stop', 'execution.run.action'] as const)(
     'routes signed Side Question %s without a second routing read for placement',

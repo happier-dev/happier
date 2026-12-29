@@ -285,13 +285,29 @@ function notifyExecutionRunMutationSuccess(
     }
 }
 
-export async function sessionExecutionRunStart(
-    sessionId: string,
-    request: ExecutionRunStartRequest,
-    opts?: Readonly<{ serverId?: string | null; expectedMachineId?: string | null; scope?: ServerAccountScope;
-        signal?: AbortSignal; onIssued?: () => void; onStartMachine?: (machineId: string) => void }>,
+export type SharedSessionRunDraftStart = Pick<ExecutionRunStartRequest,
+    'intent' | 'backendTarget' | 'retentionPolicy' | 'runClass' | 'ioMode' | 'display' | 'launchOrigin'>;
+
+type SessionRunStartOptions = Readonly<{
+    serverId?: string | null;
+    expectedMachineId?: string | null;
+    scope?: ServerAccountScope;
+    usesSessionSelection?: boolean;
+    signal?: AbortSignal;
+    onIssued?: () => void;
+    onStartMachine?: (machineId: string) => void;
+}>;
+
+export function sessionExecutionRunStart(sessionId: string, request: SharedSessionRunDraftStart,
+    opts: SessionRunStartOptions & { usesSessionSelection: true }): Promise<SessionExecutionRunStartResult>;
+export function sessionExecutionRunStart(sessionId: string, request: ExecutionRunStartRequest,
+    opts?: SessionRunStartOptions): Promise<SessionExecutionRunStartResult>;
+export async function sessionExecutionRunStart(sessionId: string,
+    request: ExecutionRunStartRequest | SharedSessionRunDraftStart, opts?: SessionRunStartOptions,
 ): Promise<SessionExecutionRunStartResult> {
-    const protectedSelection = requiresProviderSafeExecutionRunStartRpc(request, true);
+    const protectedStart = !opts?.usesSessionSelection && 'permissionMode' in request
+        && requiresProviderSafeExecutionRunStartRpc(request, true)
+        ? { runId: null, resume: false, start: request } satisfies ExecutionRunEnsureOrStartRequest : null;
     let account: LazyActionAccountContext | undefined;
     try {
         const serverId = resolveExecutionRunSessionServerId(sessionId, opts?.serverId);
@@ -327,13 +343,13 @@ export async function sessionExecutionRunStart(
                 };
             }
         }
-        const response = await executionRunSessionRpc<unknown, ExecutionRunStartRequest | ExecutionRunEnsureOrStartRequest>({
+        const response = await executionRunSessionRpc<unknown, typeof request | ExecutionRunEnsureOrStartRequest>({
             sessionId,
             serverId,
             ...(account ? { scope: account.accountLifetime.scope } : {}),
             ...(opts?.scope ? { scope: opts.scope } : {}),
-            method: protectedSelection ? SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1 : SESSION_RPC_METHODS.EXECUTION_RUN_START,
-            payload: protectedSelection ? { runId: null, resume: false, start: request } : request,
+            method: protectedStart ? SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1 : SESSION_RPC_METHODS.EXECUTION_RUN_START,
+            payload: protectedStart ?? request,
             // Admission owns its preparation lifetime; progress follows the returned Run.
             timeoutMs: null,
             signal: opts?.signal,

@@ -2248,6 +2248,15 @@ the current model if their Session access allows sending. The shared Session
 keeps the gateway's model name, catalog, connection and credentials private.
 `session send --model` gives the same explanation when a guest requests a model.
 
+In 0.3 development, a colleague with **Can edit** can start an attached Agent
+Run on the Session computer. The Run inherits the Session's Agent, model,
+reasoning effort and sign-in. The Session's permission mode and the computer's
+Restricted policy apply. The card shows the colleague who started it, and the
+Agent works with the same limits as when answering that colleague's Session
+message. Reopening retains both the Session Account's custody and the
+colleague's attribution. Home asks for a computer update if the running
+daemon lacks requester execution isolation support.
+
 Other native purposes consume producer-exported service identities and service
 materializations. Kimi Code key delivery preserves the selected region, and
 Vertex delivery preserves opaque service-account JSON in a private file with its

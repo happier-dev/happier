@@ -30,6 +30,9 @@ import type { AgentType } from '@/sync/domains/models/modelOptions';
 import { getPermissionModeLabelForAgentType } from '@/sync/domains/permissions/permissionModeOptions';
 import type { PermissionMode } from '@/sync/domains/permissions/permissionTypes';
 import { t } from '@/text';
+import { useDiscussionParticipantProfiles } from '@/components/discussions/useDiscussionParticipantProfiles';
+import { resolveAccountActorName } from '@/sync/domains/account/accountActorPresentation';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 const RUN_CLOCK_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
@@ -89,6 +92,24 @@ function resolveLaunchOriginLabel(run: ExecutionRunPublicState, hostSessionId: s
     if (origin.source === 'mcp') return t('executionRuns.details.launchOrigin.externalMcp');
     if (origin.source === 'action') return t('executionRuns.details.launchOrigin.externalAction');
     return t('executionRuns.details.launchOrigin.externalUnknown');
+}
+
+const NO_STARTER_SCOPE = Object.freeze({ serverId: '', accountId: '' });
+
+function useRunStarterName(accountId: string | undefined, serverId: string | null | undefined) {
+    const { binding } = useServerCredentialAccountScopeBinding(accountId ? serverId : null);
+    const accountIds = React.useMemo(() => accountId ? [accountId] : [], [accountId]);
+    const people = useDiscussionParticipantProfiles({
+        scope: binding?.scope ?? NO_STARTER_SCOPE,
+        roster: null,
+        accountIds,
+        enabled: accountId !== undefined && binding !== null,
+        accountLifetime: binding,
+    });
+    if (!accountId) return null;
+    const actor = people.accounts.get(accountId);
+    return actor ? resolveAccountActorName(actor, binding?.scope.accountId === accountId)
+        : t('sessionsList.library.starter.other_account');
 }
 
 function formatElapsed(totalSeconds: number): string {
@@ -151,6 +172,7 @@ export const SessionExecutionRunInfoCard = React.memo((props: Readonly<{
 }>) => {
     const styles = stylesheet;
     const { theme } = useUnistyles();
+    const starterName = useRunStarterName(props.run.startedByAccountId, props.serverId);
     const statusPresentation = resolveExecutionRunStatusPresentation(props.run, props.machineReachable, props.setupWait, props.attention);
     const { attention, running } = statusPresentation;
     const agentId = resolveAgentId(props.run);
@@ -215,6 +237,7 @@ export const SessionExecutionRunInfoCard = React.memo((props: Readonly<{
         if (permissionLabel) meta.push({ key: 'permissions', text: permissionLabel });
         if (originLabel) meta.push({ key: 'origin', text: originLabel });
     }
+    if (starterName) meta.push({ key: 'starter', text: `${t('sessionsList.library.startedBy')} · ${starterName}` });
     return (
         <DetailsTabHeader
             testID="session-run-header"

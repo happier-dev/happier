@@ -4782,6 +4782,7 @@ async function runHostedSessionRuntime(
       status: 'applied',
       backendTarget: runtimeOpts.backendTarget ?? { kind: 'backend', backendId: policyAgentId },
       modelId: unknownNativeModel ? null : modelSelection.modelId,
+      permissionMode: permissionModeState.getCurrentPermissionMode() ?? initialPermissionMode,
       // A child Run gets the pool or gateway and decides at its own start which account pays.
       ...(teamCredentialModel && !isSessionModelRefSourceBound(modelSelection) ? { teamCredentialModel } : unknownNativeModel ? {} : { modelSelection }),
       connectedServices: projectAppliedChildConnectedServices({

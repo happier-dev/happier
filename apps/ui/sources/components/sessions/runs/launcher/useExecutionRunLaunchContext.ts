@@ -1,6 +1,8 @@
 import * as React from 'react';
+import { sessionExecutionRunStart, type SharedSessionRunDraftStart } from '@/sync/ops/sessionExecutionRuns';
 import { readReviewLauncherReviewers, readReviewLauncherEngineIds } from './reviewLauncherSelection';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildBackendTargetKeyV2, readBackendTargetRefV2, PersistedBackendTargetRefV2Schema, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ExecutionRunLaunchOrigin } from '@happier-dev/protocol/execution/runs/startRequest';
 import { resolveReviewEngineTarget } from '@/sync/domains/reviews/reviewEngineCatalog';
@@ -165,13 +167,13 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
     const accountLifetime = accountBinding;
     const admitExactTarget = React.useCallback(async (requires: Readonly<{
         secretReferenceOverlay: boolean; teamCredentialModel: boolean; roleBinding?: boolean;
-    }>, readinessOperationId: string, runBackendTargets?: readonly PersistedBackendTargetRefV2[]) => {
+    }>, readinessOperationId: string, runBackendTargets?: readonly PersistedBackendTargetRefV2[], usesSessionSelection?: boolean) => {
         const currentSettings = readExactSettings();
         await admitExecutionRunLaunchTarget({ sessionId, serverId, session, exactSettings: currentSettings, settings: currentSettings ?? settingsDefaults, accountLifetime,
             signal: executor.getSignal(),
             ...(workspace ? { cwd: workspace.cwd } : {}),
             machineId, ...(machineTarget ? { machineTarget } : {}), machineReachable, startsAsleepMachine, resumeCapabilityOptions,
-            defaultBackend, runBackendTargets, requirements: requires, readinessOperationId, detachedProtocolObservation: detachedProtocol });
+            defaultBackend, runBackendTargets, requirements: requires, readinessOperationId, usesSessionSelection, detachedProtocolObservation: detachedProtocol });
     }, [session, readExactSettings, accountLifetime, sessionId, serverId, machineId, machineTarget, machineReachable, startsAsleepMachine, resumeCapabilityOptions, defaultBackend, workspace?.cwd, executor.getSignal, detachedProtocol]);
     // The start and unsaved authoring copy share the exact selected placement.
     const prepareStartInput = React.useCallback((actionId: ActionId, input: Record<string, unknown>) => ({
@@ -200,15 +202,26 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
         const reviewers = actionId === 'review.start' ? readReviewLauncherReviewers(input) : [];
         await admitExactTarget({ secretReferenceOverlay: input.secretReferenceOverlay !== undefined || reviewers.some(reviewer => reviewer.kind === 'engine' && reviewer.secretReferenceOverlay !== undefined),
             teamCredentialModel: input.teamCredentialModel !== undefined || reviewers.some(reviewer => reviewer.kind === 'engine' && reviewer.teamCredentialModel !== undefined),
-            roleBinding: input.roleId !== undefined || reviewers.some(reviewer => reviewer.kind === 'engine' && reviewer.roleId !== undefined) }, readinessOperationId, runBackendTargets);
+            roleBinding: input.roleId !== undefined || reviewers.some(reviewer => reviewer.kind === 'engine' && reviewer.roleId !== undefined) }, readinessOperationId, runBackendTargets, actionId === 'execution.run.start' && input.intent === 'delegate');
         return executor.execute(actionId, prepareStartInput(actionId, input),
             { ...(sessionId ? { defaultSessionId: sessionId } : {}),
                 ...(machineId ? { executionRunTargetMachineId: machineId } : {}),
                 ...(launchOrigin ? { executionRunLaunchOrigin: launchOrigin } : {}),
                 ...(!sessionId && workspace ? { externalActionTarget: { kind: 'machine' as const, machineId: workspace.machineId } } : {}) });
     }, [admitExactTarget, executor.execute, machineId, prepareStartInput, sessionId, workspace?.machineId]);
+    const startSharedSessionDraft = React.useCallback(async (input: SharedSessionRunDraftStart, readinessOperationId: string): Promise<ActionExecuteResult> => {
+        if (!sessionId) throw new Error(t('common.unavailable'));
+        await admitExactTarget({ secretReferenceOverlay: false, teamCredentialModel: false }, readinessOperationId, undefined, true);
+        const result = await sessionExecutionRunStart(sessionId, input, {
+            usesSessionSelection: true, serverId, expectedMachineId: machineId, scope: accountLifetime?.scope,
+            signal: executor.getSignal(),
+        });
+        return 'ok' in result
+            ? { ...result, errorCode: result.errorCode ?? 'action_failed' }
+            : { ok: true, result };
+    }, [accountLifetime, admitExactTarget, executor.getSignal, machineId, serverId, sessionId]);
     return { session, accountBinding, accountLifetime, exactSettings, settings, profileCatalogReady, acpCatalogReady, acpCatalogSnapshot, enabledAgentIds, defaultBackend, detachedProtocol,
-        backendTarget, inheritedModelSelection, inheritedConnectedAccountModel, inheritedOptionValues, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedConnectedServicesSelection, inheritedRoutePresentation, machineTarget, machineId, machineReachable, machineReachability, bringsOwnAgents, admitExactTarget, prepareStartInput, startAction,
+        backendTarget, inheritedModelSelection, inheritedConnectedAccountModel, inheritedOptionValues, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedConnectedServicesSelection, inheritedRoutePresentation, machineTarget, machineId, machineReachable, machineReachability, bringsOwnAgents, admitExactTarget, prepareStartInput, startAction, startSharedSessionDraft,
         executeAction: executor.execute,
         isStartCurrent: executor.isCurrent, cancelStart: executor.cancel };
 }

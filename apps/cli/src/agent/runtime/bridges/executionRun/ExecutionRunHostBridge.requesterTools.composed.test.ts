@@ -10,7 +10,7 @@ import { CallToolResultSchema } from '@modelcontextprotocol/core';
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
-import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
+import { createNativeAgentSessionOperations, type NativeAgentNewTurnAdmissionWitness } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { readRetainedExecutionRunRecord, retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { applyRunnerMcpSessionContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
@@ -36,6 +36,7 @@ import { registerPlainArtifactRoutes } from '@/session/actions/widgetApproval.te
 import { createCliAgentStartContext } from '@/session/actions/cliActionDeps/agentStart';
 import { resolveCliActionCallerSession } from '@/session/actions/resolveCliActionCallerSession';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
+import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createExecutionRunRpcActionDeps } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
@@ -94,12 +95,15 @@ const readRoleSources = createRoleSourceReader({ readPluginRoles: () => [{ plugi
   workspaceWrites: 'deny', secondOpinion: 'off', enabled: true } }] });
 
 type Fixture = Parameters<Parameters<typeof withAdmittedSessionRun>[0]['run']>[0];
-const accountTools: NonNullable<Parameters<typeof withAdmittedSessionRun>[0]['tools']> = { async executeAccountAction(operation) {
-  const { witness } = operation;
-  return await createActionExecutor({}).execute(operation.actionId, operation.input, { surface: 'mcp', defaultSessionId: 'admitted-session',
-    runtimeAccountId: 'alice', serverId: 'home', ...(witness.agentStartCaller ? { actionCaller: witness.agentStartCaller } : {}),
-    ...(witness.actionRequestAttributionV1 ? { actionRequestAttributionV1: witness.actionRequestAttributionV1 } : {}) });
-} };
+const executeWitnessedAction = (
+  actionId: string, input: unknown, witness: Pick<NativeAgentNewTurnAdmissionWitness, 'agentStartCaller' | 'actionRequestAttributionV1'>,
+) => createActionExecutor({}).execute(actionId, input, { surface: 'mcp', defaultSessionId: 'admitted-session',
+  runtimeAccountId: 'alice', serverId: 'home', ...(witness.agentStartCaller ? { actionCaller: witness.agentStartCaller } : {}),
+  ...(witness.actionRequestAttributionV1 ? { actionRequestAttributionV1: witness.actionRequestAttributionV1 } : {}) });
+
+const accountTools: NonNullable<Parameters<typeof withAdmittedSessionRun>[0]['tools']> = {
+  executeAccountAction: operation => executeWitnessedAction(operation.actionId, operation.input, operation.witness),
+};
 
 /** The tools of the Session's own Agent, in a turn the named Account asked for. */
 const openSessionAgent = async ({ session, directory, credentials, agentIdentity }: Fixture, accountId: string, turnId = 'turn-1',
@@ -135,7 +139,7 @@ const openSessionAgent = async ({ session, directory, credentials, agentIdentity
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await tools.mcp.connect(serverTransport);
   await client.connect(clientTransport);
-  return { client, async close() { await client.close(); await tools.mcp.close(); await turn.resetOrDisposeRuntime(); } };
+  return { client, readWitness: () => turn.readActiveTurnAdmissionWitness?.(), async close() { await client.close(); await tools.mcp.close(); await turn.resetOrDisposeRuntime(); } };
 };
 
 /** Every Run's Agent does this with the tools it was given, then finishes. */
@@ -173,6 +177,67 @@ const serveRunAgents = (fixture: Fixture, work: (tools: Client, opened: AgentSes
   });
   return failures;
 };
+
+it('limits the Agent of a colleague’s Run just like the Agent answering their message', async () => {
+  await withAdmittedSessionRun({ resume: true, agentNativeHome: true, tools: accountTools,
+    parentPermissionMode: 'yolo', parentModel: { modelId: null },
+    parentMetadata: { machineId: 'admitted-machine' }, registerHomeRoutes,
+    async run(fixture) {
+      const { session, directory, rpc } = fixture;
+      const sessionId = session.sessionId;
+      const start = { sessionId, intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
+        instructions: 'Do the work.', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' };
+      const accountRequests = [
+        accountChanges[0],
+        ['scm.commit.create', { cwd: directory, message: 'Save changes', scope: { kind: 'all-pending' } }],
+      ] as const;
+      const childStart = { ...start, permissionMode: 'read_only',
+        secretReferenceOverlay: { v: 1, bindings: { TOKEN: { ref: 'owner-saved-secret' } } } };
+      const ordinary = await openSessionAgent(fixture, 'colleague');
+      let expected;
+      try {
+        const witness = ordinary.readWitness();
+        if (!witness) throw new Error('Expected an admitted Session message');
+        expected = await Promise.all(accountRequests.map(([id, input]) => executeWitnessedAction(id, input, witness)));
+      } finally {
+        await ordinary.close();
+      }
+      const refusalReasons = ['Ask the Session owner', 'carries a person’s name'];
+      expect(expected).toMatchObject(refusalReasons.map(reason => ({
+        ok: false, errorCode: 'permission_denied', error: expect.stringContaining(reason),
+      })));
+
+      const answers: Awaited<ReturnType<typeof call>>[] = [];
+      const children: Awaited<ReturnType<typeof call>>[] = [];
+      const failures = serveRunAgents(fixture, async tools => {
+        for (const [id, input] of accountRequests) {
+          answers.push(await call(tools, id, input));
+        }
+        children.push(await call(tools, 'execution.run.start', childStart));
+      });
+      const started = await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, start, {
+        verifiedPeerAuthority: 'present_user',
+        localActionContext: { surface: 'rpc', authority: 'present_user',
+          admittedSessionRunStarter: { sessionId, accountId: 'colleague', useSessionSelection: true } },
+      });
+      expect(started, JSON.stringify(started)).toMatchObject({ runId: expect.any(String) });
+      const { runId } = ExecutionRunStartResponseSchema.parse(started);
+      const control = { verifiedPeerAuthority: 'present_user' } as const;
+      try {
+        await vi.waitFor(async () => {
+          const state = await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId }, control);
+          expect([failures, children.length], JSON.stringify(state)).toEqual([[], 1]);
+        }, { timeout: 25_000 });
+        expect(answers).toMatchObject(refusalReasons.map(reason => ({
+          isError: true, text: expect.stringContaining(reason),
+        })));
+        expect(children).toMatchObject([{ isError: true, text: expect.stringContaining('Ask the Session owner') }]);
+      } finally {
+        await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId }, control);
+      }
+    },
+  });
+}, 90_000);
 
 it('gives both ways of starting a Crew subagent the tools its Preset or custom row chose', async () => {
   const presetId = 'crew-tools';

@@ -46,8 +46,9 @@ export function isInstalledAccountExecutionRun(
     run?.requesterWorkAttributionV1?.accountId,
     run?.executionAuthorization?.binding.accountId,
     run?.nativeRequester?.requester.accountId,
-    run?.personStarterAccountId,
   ];
+  // Only legacy records with no custody stamp use the starter as the owner.
+  if (recorded.every(accountId => accountId === undefined)) recorded.push(run?.personStarterAccountId);
   const launching = [
     launch?.ingress?.callerInputAuthorization?.binding.accountId,
     launch?.ingress?.machineAdmission?.actorAccountId,

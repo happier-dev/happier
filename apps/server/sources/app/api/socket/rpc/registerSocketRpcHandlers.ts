@@ -108,7 +108,7 @@ import { readMachineAdmissionFactsInTx, resolveMachineAdmission, resolveMachineA
 import { readMachineDriveCallerId, readMachineDriveRefusalInTx } from '@/app/machines/machineDriveReach';
 import { isAgentMachineDriveRpcMethodV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import type { MachineReachDenialDetailsV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
-import { isMachineOperationSupportedForRequester, isRetainedMachineOperationRequest, type MachineOperationRequesterContext } from '@/app/machines/machineOperationSupport';
+import { isMachineOperationSupportedForRequester, isRetainedMachineOperationRequest, supportsRequesterExecutionIsolation, type MachineOperationRequesterContext } from '@/app/machines/machineOperationSupport';
 import { readMachineDevcontainerWorkspaceSyncRouteInTx } from "@/app/machines/managed/managedRows";
 import { recoverMachineAccessLossCustody } from '@/app/machines/machineAccessCustody';
 import { log, warn } from "@/utils/logging/log";
@@ -133,7 +133,7 @@ import {
 
 import { canCallSessionScopedRpcMethod, canRegisterSessionScopedRpcMethod, hasCurrentSessionActionRpcSourceBinding,
     hasCurrentSessionScopedMachineAccessInTx, readCurrentAttachedRunMachineAdmissionInTx, readCurrentSessionScopedMachineAdmissionInTx,
-    readCurrentSessionScopedMachineBindingInTx,
+    readCurrentSessionScopedMachineAccessFactsInTx, readCurrentSessionScopedMachineBindingInTx,
     readSessionScopedSocketBinding } from "../sessionScopedBinding";
 import {
     canEphemeralRunnerMachineRegisterRpcMethod,
@@ -2184,6 +2184,10 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     callback?.({ ok: true, result });
                     return;
                 }
+                // A Session Agent serves the turn requester, who can differ from the socket Account.
+                const sessionActionRequesterAccountId = sessionActionOrigin
+                    ? sessionActionOrigin.actionRequestAttributionV1?.requester?.accountId
+                    : actorAccountId;
                 if (sessionAuthorization.routeToSessionOwnerDaemon) {
                     const startsAgentWork = sessionAuthorization.startsAgentWork === true;
                     const session = decision.routingSession;
@@ -2191,10 +2195,10 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         callback?.(buildForbiddenRpcResponse());
                         return;
                     }
-                    // A fresh attached Run resolves provider custody as the Session Account.
-                    // Session input grants allow collaboration, but do not delegate that custody.
-                    if (sessionAuthorization.method === SESSION_RPC_METHODS.EXECUTION_RUN_START
-                        && actorAccountId !== session.accountId) {
+                    const sharedRunStart = sessionAuthorization.method === SESSION_RPC_METHODS.EXECUTION_RUN_START
+                        && actorAccountId !== session.accountId;
+                    if (sharedRunStart && (viewer || params.ephemeralRunnerAdmission || requestAuthentication.sentByEmbedVisitor
+                        || requestAuthentication.sessionRuntimePrincipal || archiveSigner)) {
                         callback?.(buildForbiddenRpcResponse(undefined, 'rpc.admission.session'));
                         return;
                     }
@@ -2213,7 +2217,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         const fromOwnComputer = !verifiedExternalAction && sessionActionOrigin?.caller.sessionId === sessionId
                             && readMachineScopedSocketMachineId(params.socket) === target.machineId;
                         const binding = { tx: db, accountId: session.accountId, machineId: target.machineId, sessionId,
-                            currentAccessOnly: !fromOwnComputer };
+                            currentAccessOnly: sharedRunStart || !fromOwnComputer };
                         if (resetCreditRoot) {
                             if (resetCreditRoot.target.kind !== 'session' || resetCreditRoot.target.sessionId !== sessionId
                                 || resetCreditRoot.machineId !== target.machineId || resetCreditRoot.installationId !== target.installationId) {
@@ -2232,11 +2236,20 @@ export function registerSocketRpcHandlers(params: Readonly<{
                             attachedWorkAdmission = receipt;
                             attachedWorkSessionId = sessionId;
                         } else if (sessionAuthorization.method === SESSION_RPC_METHODS.EXECUTION_RUN_START) {
-                            const admission = await readCurrentAttachedRunMachineAdmissionInTx(binding);
+                            const currentFacts = sharedRunStart ? await readCurrentSessionScopedMachineAccessFactsInTx(binding) : undefined;
+                            const admission = currentFacts === null ? null
+                                : await readCurrentAttachedRunMachineAdmissionInTx({ ...binding, currentFacts });
                             if (!admission || admission.installationId !== target.installationId) {
                                 callback?.(buildForbiddenRpcResponse());
                                 return;
                             }
+                            // Legacy publishers can hold placement and a valid installation receipt.
+                            if (sharedRunStart && (!currentFacts || !supportsRequesterExecutionIsolation(currentFacts.machine))) {
+                                callback?.({ ...buildForbiddenRpcResponse(undefined, 'rpc.admission.session'),
+                                    error: 'The Session computer needs an update before a colleague can start an Agent Run.' });
+                                return;
+                            }
+                            if (sharedRunStart) actingAccountId = sessionActionRequesterAccountId;
                             attachedWorkAdmission = admission;
                             attachedWorkSessionId = sessionId;
                         } else if (!await hasCurrentSessionScopedMachineAccessInTx(binding)) {
@@ -2302,10 +2315,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     && !params.ephemeralRunnerAdmission && !requestAuthentication.sentByEmbedVisitor
                     && !requestAuthentication.apiTokenGrant && !requestAuthentication.sessionRuntimePrincipal
                     && !archiveSigner && !(verifiedExternalAction && 'grant' in verifiedExternalAction.binding)) {
-                    // The running Agent serves its turn requester. The socket can belong to a different Account.
-                    actingAccountId = sessionActionOrigin
-                        ? sessionActionOrigin.actionRequestAttributionV1?.requester?.accountId
-                        : actorAccountId;
+                    actingAccountId = sessionActionRequesterAccountId;
                 }
             }
             const ephemeralRunnerMachineRequest = transferRouting ? null : readEphemeralRunnerMachineRpcRequest(method);

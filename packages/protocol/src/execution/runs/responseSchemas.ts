@@ -378,6 +378,7 @@ const ExecutionRunUsageLimitRecoverySchema = lazyZodSchema(() => z.strictObject(
 export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
     runId: z.ZodMiniString<string>;
     originWorkflowRunId: z.ZodMiniOptional<z.ZodMiniString<string>>;
+    startedByAccountId: z.ZodMiniOptional<z.ZodMiniString<string>>;
     callId: z.ZodMiniString<string>;
     sidechainId: z.ZodMiniString<string>;
     intent: typeof ExecutionRunIntentSchema;
@@ -421,6 +422,7 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
   runId: z.string().check(z.minLength(1)),
   /** Retained host launch provenance, never authored execution input. */
   originWorkflowRunId: z.optional(z.string().check(z.minLength(1))),
+  startedByAccountId: z.optional(z.string().check(z.minLength(1))),
   callId: z.string().check(z.minLength(1)),
   sidechainId: z.string().check(z.minLength(1)),
   intent: ExecutionRunIntentSchema,

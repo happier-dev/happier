@@ -1,3 +1,4 @@
+import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { isExecutionRunDraftLaunchOriginV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import { isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { bringsPersonSignInToFullMachineV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -285,12 +286,15 @@ export function createUiExecutionRunActionDeps(
             return { ok: true as const, exactMachineId: machineId };
         }),
         executionRunStart: (sessionId, request, options) => withRunRequestSignal(options, async opts => {
+            const session = sessionId === null ? undefined : storage.getState().sessions[sessionId];
+            const usesSessionSelection = session && (request.intent === 'delegate' || request.intent === 'agent')
+                && isSessionAccessRecipient(session.access, session.accessLevel);
             const teamRunMachineId = request.teamCredentialBindings?.length && account
                 ? resolveExactExecutionRunMachineId(sessionId, opts) : null;
             if (sessionId === null || request.intent === 'side_question' || opts.surface === 'voice' && request.intent === 'voice_agent'
-                || account && teamRunMachineId && isUiAccountActionForeignMachine(account, teamRunMachineId)
+                || !usesSessionSelection && account && teamRunMachineId && isUiAccountActionForeignMachine(account, teamRunMachineId)
                 || request.intent === 'review' && await bringsReviewKey(sessionId, opts)
-                || await bringsAccount(sessionId, request, opts)) {
+                || !usesSessionSelection && await bringsAccount(sessionId, request, opts)) {
                 const { launchOrigin, ...input } = request;
                 return await requesterRunAction('execution.run.start', { ...input, sessionId,
                     ...(sessionId !== null && isExecutionRunDraftLaunchOriginV1(launchOrigin, sessionId)
@@ -299,6 +303,7 @@ export function createUiExecutionRunActionDeps(
             }
             let issued = false;
             const result = await sessionExecutionRunStart(sessionId, request, {
+                usesSessionSelection,
                 serverId: opts?.serverId,
                 ...(scope ? { scope } : {}),
                 ...(opts?.signal ? { signal: opts.signal } : {}),

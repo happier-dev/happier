@@ -3942,10 +3942,15 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     return run ? { selection: readExecutionRunAppliedChildSelection(run), limits: this.readStartLimits(runId) } : null;
   }
 
-  async readAppliedBackendTarget(sessionId: string): ReturnType<NonNullable<ExecutionRunHostBridgeContract['readAppliedBackendTarget']>> {
+  async readAppliedRunSelection(sessionId: string, signal?: AbortSignal): Promise<ExecutionRunAppliedParentSelection> {
     const host = this.sessionInteractionHost;
-    if (host?.session.sessionId !== sessionId) return { status: 'unavailable' };
-    const applied = await host.readAppliedChildSelection?.({ waitForReady: true });
+    const applied = host?.session.sessionId === sessionId
+      ? await host.readAppliedChildSelection?.({ waitForReady: true, signal }) : undefined;
+    return applied ?? { status: 'unavailable' };
+  }
+
+  async readAppliedBackendTarget(sessionId: string): ReturnType<NonNullable<ExecutionRunHostBridgeContract['readAppliedBackendTarget']>> {
+    const applied = await this.readAppliedRunSelection(sessionId);
     if (applied?.status === 'applied') return { status: 'applied', backendTarget: readBackendTargetRefV2(applied.backendTarget) };
     return { status: 'unavailable', ...(applied?.failureCause ? { failureCause: applied.failureCause } : {}) };
   }
@@ -3985,6 +3990,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     startCaller?: ExecutionRunStartCaller,
   ): Promise<ExecutionRunStartResult> {
     const { requestedBy, presetSecretReferences, ...ingress } = requested;
+    const appliedSessionSelection = startCaller?.appliedSessionSelection;
     const launchIngress = ingress.projectLaunchContext?.ingress;
     const workflow = launchIngress?.requesterSessionBootstrap;
     const heldRun = workflow?.credentials.heldWorkflowRun;
@@ -4405,10 +4411,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         childSelectionContext: {
           lifecycle: preparedParams.sessionId === null || preparedParams.workflowRunId
             || crewRowNamesOwnSelection(preparedParams) || usesBackgroundTaskRunner ? 'independent' : 'attached',
-          readAppliedParentSelection: this.readAppliedParentSelectionReader(
-            preparedParams, preparedParams.intent === 'delegate' && (requestedBy === 'account_owner'
-              || (this.runtimeAccountId !== undefined && preparedParams.personStarterAccountId === this.runtimeAccountId)),
-          ),
+          readAppliedParentSelection: appliedSessionSelection
+            ? () => appliedSessionSelection
+            : this.readAppliedParentSelectionReader(
+              preparedParams, preparedParams.intent === 'delegate' && (requestedBy === 'account_owner'
+                || (this.runtimeAccountId !== undefined && preparedParams.personStarterAccountId === this.runtimeAccountId)),
+            ),
           ...(summarySelection ? { resolvedSelection: summarySelection } : {}),
         },
         profileCatalog: resolution.profileCatalog,

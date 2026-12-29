@@ -75,9 +75,13 @@ export function projectExecutionRunPublicState(
   const effectiveModel = ExecutionRunPublicStateSchema.shape.sideQuestionEffectiveModelId.safeParse(
     run.intent === 'side_question' ? run.effectiveEngine?.modelId ?? sideQuestionMeta?.modelId : undefined,
   );
+  const ownerAccountId = run.admittedAccountId ?? run.requesterWorkAttributionV1?.accountId;
+  const startedByAccountId = run.sessionId && ownerAccountId && run.personStarterAccountId !== ownerAccountId
+    ? run.personStarterAccountId : undefined;
   return ExecutionRunPublicStateSchema.parse({
     runId: run.runId, callId: run.callId, sidechainId: run.sidechainId, intent: run.intent,
     ...(run.originWorkflowRunId ? { originWorkflowRunId: run.originWorkflowRunId } : {}),
+    ...(startedByAccountId ? { startedByAccountId } : {}),
     backendTarget: run.backendTarget, ...(run.display ? { display: run.display } : {}),
     ...(run.launch?.launchOrigin ? { launchOrigin: run.launch.launchOrigin } : {}),
     ...(run.profileId ? { profileId: run.profileId } : {}),

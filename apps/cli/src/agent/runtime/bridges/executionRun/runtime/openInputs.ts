@@ -1,3 +1,4 @@
+import type { PermissionMode } from '@/api/permissionModes';
 import { isNativeAutomaticModelSelectionInputV1, readAgentDefaultModelSelectionV1 } from '@happier-dev/protocol/providers/selection/v1';
 import { isSessionModelRefSourceBound, PersonalSessionModelRefSchema, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { ConnectedServiceBindingsV2Schema, projectConnectedServiceBindingsForChild } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -41,6 +42,7 @@ export type ExecutionRunAppliedParentSelection = Readonly<
         modelSelection?: PersonalSessionModelRef;
         teamCredentialModel?: TeamCredentialProviderModelSelectionV1;
         connectedServices: ConnectedServiceBindingsV2 | null;
+        permissionMode?: PermissionMode;
         /** The effort the Session was given, as its Agent names the option. */
         reasoningEffort?: SessionReasoningEffortChoice;
     }

@@ -1575,7 +1575,8 @@ export class RpcHandlerManager {
             }
             const actingAccountId = source === 'authenticated_home_socket'
                 && this.scopeKind === 'session'
-                && request.method === `${this.scopePrefix}:${SESSION_RPC_METHODS.SESSION_GOAL_SET}`
+                && (request.method === `${this.scopePrefix}:${SESSION_RPC_METHODS.SESSION_GOAL_SET}`
+                    || request.method === `${this.scopePrefix}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`)
                 && request.authorization?.kind === 'session.write'
                 && request.authorization.sessionId === this.scopePrefix
                 && typeof request.actingAccountId === 'string' && request.actingAccountId.length > 0

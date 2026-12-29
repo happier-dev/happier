@@ -792,7 +792,7 @@ type RetainedExecutionRunReconciliation = Readonly<{
 
 function retainedRecordMatchesScope(record: RetainedExecutionRunRecord, scope: RetainedExecutionRunReconciliation['scope']): boolean {
   return scope === undefined || (record.state.sessionId === scope.sessionId
-    && isExecutionRunInRequesterAccountScope(record, scope.requesterAccountId, record.state.personStarterAccountId));
+    && isExecutionRunInRequesterAccountScope(record, scope.requesterAccountId, record.state.admittedAccountId ?? record.state.personStarterAccountId));
 }
 
 function retainedRecordNeedsReconciliation(record: RetainedExecutionRunRecord): boolean {
