@@ -446,8 +446,10 @@ async function renderScreen(element: Parameters<typeof renderActivityScreen>[0])
 /** Each Account lets its content reach these surfaces; a device can only be stricter than its Account. */
 const PREVIEWS_ALLOWED = { v: 1, privacy: { defaultPreviewBehavior: 'include_preview' } } as const;
 function persistDefaultActivityHomeAccountSettings(): void {
+    // Scoped preference writes reload these settings, including the surface feature toggles.
+    const settings = settingsParse({ ...createFeatureToggleState(), attentionDeliveryPolicyV1: PREVIEWS_ALLOWED });
     for (const serverId of ACTIVITY_TEST_HOME_SERVER_IDS) {
-        saveAccountSettings({ serverId, accountId: `account-${serverId}` }, settingsParse({ attentionDeliveryPolicyV1: PREVIEWS_ALLOWED }), 1);
+        saveAccountSettings({ serverId, accountId: `account-${serverId}` }, settings, 1);
     }
 }
 
@@ -749,6 +751,7 @@ describe('ActivitySurfacesRuntime', () => {
         const screen = await renderScreen(<ActivitySurfacesRuntime />);
         await act(async () => {});
         expect(focusWidgetUpdateSnapshot).toHaveBeenCalled();
+        expect(sessionsWidgetUpdateSnapshot).toHaveBeenCalled();
         expect(JSON.stringify(focusWidgetUpdateSnapshot.mock.calls.at(-1))).not.toContain('private-ios');
         expect(JSON.stringify(sessionsWidgetUpdateSnapshot.mock.calls.at(-1))).not.toContain('private-ios');
         expect(liveActivityStart).not.toHaveBeenCalled();

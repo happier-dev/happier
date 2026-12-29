@@ -1758,10 +1758,6 @@ describe('default Action executor mode and catalog contracts', () => {
       ? vi.spyOn(await import('@happier-dev/protocol/actions/actionInputJsonSchemaValidation'), 'supportsSessionMessageInputJsonSchema')
       : undefined;
     const surface = client === 'voice' ? 'voice' : triage ? 'plugin' : 'ui';
-    if (surface === 'voice') {
-      await installRevocableVoiceSettings();
-      installSession('origin-session', { path: '/repo', machineId: 'machine-a', flavor: 'claude' });
-    }
     const triageCaller = { kind: 'plugin' as const, pluginId: 'happier.triage', contributionLocalId: 'sessions/run-configured-v1',
       occurrenceId: '["@happier-dev/plugins-triage","happier.triage","0.0.0"]',
       sourceCustody: { kind: 'development' as const, registeredRootId: 'triage-test-root' } };
@@ -1791,8 +1787,21 @@ describe('default Action executor mode and catalog contracts', () => {
     const withStructuredInput = client === 'ui' || client === 'repeated_send' || client === 'schema_legacy' || withReview;
     const overrides = client === 'extended_send' ? { modelOverride: 'provider/claude-sonnet',
       providerConnectionId: 'pc_01J00000000000000000000000' } : {};
-    installSession('ask-session', { path: '/repo', machineId: 'machine-a', flavor: 'claude',
-      hostPid: 101, hostProcessStartTimeMs: 10, hostProcessInstanceFingerprint: 'ask-occurrence-1' });
+    const askTitle = 'Investigate test results';
+    const readAskSession = installSession('ask-session', { path: '/repo', machineId: 'machine-a', flavor: 'claude',
+      hostPid: 101, hostProcessStartTimeMs: 10, hostProcessInstanceFingerprint: 'ask-occurrence-1',
+      ...(surface === 'voice' ? { summary: { text: askTitle, updatedAt: 1 } } : {}),
+    });
+    if (surface === 'voice') {
+      await installRevocableVoiceSettings();
+      const readOriginSession = installSession('origin-session', { path: '/repo', machineId: 'machine-a', flavor: 'claude',
+        summary: { text: 'Plan next steps', updatedAt: 1 },
+      });
+      homes.answer(serverId, '/v2/sessions', { body: createSessionListSourceFixture({
+        sessions: [readAskSession(), readOriginSession()].map(row => ({ ...row, viewer: createSessionViewerFixture() })),
+        nextCursor: null, hasNext: false,
+      }) });
+    }
     if (group) {
       for (const id of ['refused-session', 'pass-session']) installSession(id, { path: '/repo', machineId: 'machine-a', flavor: 'claude' });
       homes.answer(serverId, '/v2/sessions/query', { body: createSessionListSourceFixture({
@@ -2027,10 +2036,11 @@ describe('default Action executor mode and catalog contracts', () => {
         execute: (operand, childContext, childActionId) => executor.execute(childActionId, operand, childContext),
       });
     };
+    const { sessionId: _sessionId, ...voiceInput } = input;
     const result = client === 'composer' || client === 'composer_wait' || group ? await composerSubmit() : surface === 'voice'
       ? JSON.parse(await (await import('@/voice/tools/handlers')).createVoiceToolHandlers({
           resolveSessionId: explicit => explicit ?? 'origin-session', currentSessionAddress: { serverId, sessionId: 'origin-session' },
-        }).action_execute({ actionId: 'session.message.send', input }, { serverId }))
+        }).action_execute({ actionId: 'session.message.send', input: { ...voiceInput, sessionTitle: askTitle } }, { serverId }))
       : triage ? await executeTriageSend() : await createDefaultActionExecutor().execute('session.message.send', input, context());
     if (client === 'legacy' || client === 'schema_legacy' || client === 'schema_nested_legacy' || client === 'schema_nested_legacy_none' || client === 'triage_schema_unavailable') {
       // A known refusal before dispatch is a domain rejection; the plugin SDK
