@@ -96,7 +96,13 @@ export function createPersistentUiState<T>(
     };
     const publish = (key: string, keyedOnly = false) => {
         snapshot = undefined;
-        if (!keyedOnly) for (const listener of listeners) listener();
+        if (!keyedOnly) {
+            for (const [selectedPrefix, keys] of prefixIndexes) {
+                if (!values.has(key)) keys.delete(key);
+                else if (key.startsWith(selectedPrefix)) keys.add(key);
+            }
+            for (const listener of listeners) listener();
+        }
         for (const listener of keyedListeners.get(key) ?? []) listener();
         if (keyedOnly) return;
         for (const [selectedPrefix, subscriptions] of prefixListeners) {
@@ -139,7 +145,6 @@ export function createPersistentUiState<T>(
         }
         values.set(key, value);
         loadedKeys.set(key, persisted);
-        for (const [selectedPrefix, keys] of prefixIndexes) if (key.startsWith(selectedPrefix)) keys.add(key);
         publish(key);
         return persisted === true;
     };
@@ -155,7 +160,6 @@ export function createPersistentUiState<T>(
             loadedKeys.set(key, undefined);
         }
         const changed = values.delete(key);
-        for (const keys of prefixIndexes.values()) keys.delete(key);
         if (changed) publish(key);
     };
     const subscribeKey = (key: string, listener: () => void) => {
@@ -173,6 +177,7 @@ export function createPersistentUiState<T>(
         let selected: Readonly<Record<string, T>> | undefined;
         const readSelected = (refresh = false): Readonly<Record<string, T>> => {
             if (selected && !refresh) return selected;
+            ensureWebObservation();
             let keys: Iterable<string> = selection;
             if (typeof selection === 'string') {
                 try {

@@ -5,7 +5,7 @@ import { completeLegacyDisclosureImportBeforeRemoval } from './settingsPersisten
 
 // Preserve the existing device-wide Setup choices and qualified group ids exactly.
 // Each interaction writes one record and never publishes a Settings snapshot.
-export const collapsedGroupsState = createPersistentUiState('collapsed-groups-v1', value => z.boolean().parse(value));
+export const collapsedGroupsState = createPersistentUiState('collapsed-groups-v1', value => z.boolean().parse(value), { syncWebKeys: true });
 export const sessionInfoDisclosuresState = createPersistentUiState('session-info-disclosures-v1', value => z.boolean().parse(value));
 const DisclosureRecordSchema = z.record(z.string(), z.boolean());
 
