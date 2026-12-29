@@ -396,10 +396,25 @@ function BoardColumn<Item>(props: Readonly<{
   style: HappierStyleProp;
   showHeader: boolean;
   pageScroll?: boolean;
+  /** Present only when this column shares its containing page's physical scroller. */
+  pageWidth?: number | null;
   testID?: string;
 }>): ReactElement {
-  const { section, model, anatomy, selectedKey } = props;
+  const { section, model, anatomy, selectedKey, pageWidth } = props;
   const card = useCardLayout();
+  const text = useCardText();
+  const { textScale } = useHappierUiAccessibility();
+  // List measures the actual card on mount. Its initial placement uses the card's text bands, insets and borders.
+  const frame = HAPPIER_WIDGET_FRAME_METRICS;
+  const rowHeight = 2 * (card.boardCardInsetY + frame.cardInsetPx + 1) + 2 * text.title
+    + (anatomy.description === undefined && anatomy.card?.description === undefined ? 0 : frame.cardDescriptionGapPx + 2 * text.description)
+    + (anatomy.card?.body?.heightAtNormalText ?? 0) * textScale
+    + (anatomy.byline === undefined && anatomy.where === undefined && anatomy.reason === undefined && anatomy.signal === undefined
+      && anatomy.agent === undefined && anatomy.age === undefined && anatomy.card?.facts === undefined && anatomy.card?.footer === undefined
+      ? 0 : frame.cardFactsGapPx + Math.max(text.meta, (anatomy.card?.footer?.heightAtNormalText ?? 0) * textScale));
+  const pageVirtualization = useMemo(() => pageWidth === undefined ? undefined : {
+    rowHeight: () => rowHeight, defaultRowHeight: rowHeight, headerHeight: 0, width: pageWidth,
+  }, [pageWidth, rowHeight]);
   const keyOf = model.keyOf;
   const open = model.actions.open;
   const single = props.selection?.single;
@@ -416,13 +431,14 @@ function BoardColumn<Item>(props: Readonly<{
     hideChrome: true,
     ...(single === undefined ? {} : { collectionRole: 'group' as const }),
     pageScroll: props.pageScroll,
+    pageVirtualization,
     scroll: { offsetRef: viewport.offsetRef, request: scrollRequest },
     focus: { key: model.focusKey, tabStopKey: props.tabStopKey, request: model.focusRequest,
       onRequestHandled: model.actions.consumeFocusRequest,
       onKey: (key, from, event) => model.actions.navigate({ key, from, event, presentation: 'board',
         store: props.selection?.multiple?.store, eligibleKeys: props.eligibleKeys,
         ...(single === undefined ? {} : { onValueChange: choose }) }) },
-  }), [choose, model, props.eligibleKeys, props.pageScroll, props.selection?.multiple?.store, props.tabStopKey, scrollRequest, single === undefined, viewport]);
+  }), [choose, model, pageVirtualization, props.eligibleKeys, props.pageScroll, props.selection?.multiple?.store, props.tabStopKey, scrollRequest, single === undefined, viewport]);
   const group = section.group;
   const content = <>
       {!props.showHeader || group === null || group.title === '' ? null : (
@@ -566,6 +582,7 @@ function CollectionBoard<Item>(props: CollectionCardsProps<Item>): ReactElement 
         style={style}
         showHeader={showHeader}
         pageScroll={stacked}
+        pageWidth={stacked && props.pageScroll ? availableWidth : undefined}
         {...(props.testID === undefined ? {} : { testID: `${props.testID}:column:${columnKey}` })}
       />
     );

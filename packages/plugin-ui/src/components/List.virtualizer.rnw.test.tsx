@@ -56,6 +56,37 @@ function mount(children: React.ReactNode, hostVirtualizer: CollectionVirtualizer
 const items = [{ id: 'a', title: 'Alpha' }, { id: 'b', title: 'Beta' }, { id: 'c', title: 'Gamma' }];
 
 describe('host-injected Collection virtualizer', () => {
+  it.each(['columns', 'stacked'] as const)('windows a %s Board independently of the card count', async (layout) => {
+    async function countMounted(count: number) {
+      const rows = Array.from({ length: count }, (_, index) => ({ id: `board-card-${index}`, title: `Work ${index}` }));
+      const pageWindow = { top: 0, bottom: 600 };
+      const tracker: PluginUiScrollActivityTracker = { onScroll() {}, onLayout() {}, onContentSizeChange() {},
+        subscribe: () => () => {}, getWindow: () => pageWindow, measureSpan: async () => ({ top: 0 }),
+        invalidateLayout() {}, getLayoutRevision: () => 0 };
+      function Example() {
+        const model = useHappierCollection({ items: rows, keyOf: (item) => item.id, openKey: null, onOpenChange() {} });
+        return <Collection model={model} anatomy={{
+          glyph: () => null, title: (item) => item.title, accessibilityLabel: (item) => item.title,
+          testID: (item) => item.id, columnTitles: { title: 'Work' },
+        }} accessibilityLabel="Work" presentation="board" boardLayout={layout} detail="none"
+          scroll={layout === 'stacked' ? 'page' : undefined} minListWidth={300} minDetailWidth={300} preferredListRatio={0.5} />;
+      }
+      const view = mount(layout === 'stacked' ? <PluginUiScrollActivityProvider tracker={tracker}>
+        <Example />
+      </PluginUiScrollActivityProvider> : <Example />);
+      try {
+        await act(async () => {});
+        // Columns use the platform's injected list window. A stacked Board windows in the surrounding page.
+        expect(view.container.querySelector('[data-testid="injected-virtualizer"]') !== null).toBe(layout === 'columns');
+        const ids = [...view.container.querySelectorAll('[data-testid^="board-card-"]')]
+          .map(node => node.getAttribute('data-testid')).filter(id => /^board-card-\d+$/u.test(id ?? ''));
+        expect(ids).toContain('board-card-0');
+        expect(ids).not.toContain(`board-card-${count - 1}`);
+        return ids.length;
+      } finally { view.unmount(); }
+    }
+    expect(await countMounted(240)).toBe(await countMounted(40));
+  });
   it.each([[900, 10], [320, 5]])('uses the containing page width on first paint (%s px)', async (initialWidthPx, expectedRows) => {
     const rows = Array.from({ length: 200 }, (_, index) => ({ id: String(index) }));
     const rowHeight = HAPPIER_COLLECTION_LIST_METRICS.catalogRow.minHeight;
