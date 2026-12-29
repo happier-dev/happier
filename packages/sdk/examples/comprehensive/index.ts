@@ -17,12 +17,11 @@ if (endpointMode !== 'daemon' && endpointMode !== 'server') {
 }
 
 const agentId = process.env.HAPPIER_AGENT_ID?.trim() || 'codex';
+const machineId = process.env.HAPPIER_MACHINE_ID?.trim();
 const workspacePath = process.env.HAPPIER_WORKSPACE_PATH?.trim() || process.cwd();
 
 try {
-  const happier = endpointMode === 'daemon'
-    ? account
-    : account.machine(process.env.HAPPIER_MACHINE_ID?.trim() || await (async () => {
+  const targetMachineId = machineId || (endpointMode === 'server' ? await (async () => {
       const machines = await account.machines.list();
       const eligibleMachines = machines.filter((machine) => (
         // A Temporary computer is a Session-scoped target selected explicitly.
@@ -40,7 +39,8 @@ try {
         );
       }
       return selectedMachine.id;
-    })());
+    })() : undefined);
+  const happier = targetMachineId ? account.machine(targetMachineId) : account;
   let session: HappierSession;
   try {
     session = await happier.sessions.spawn({

@@ -1,13 +1,17 @@
 # Basic SDK example
 
 Start the local daemon, create an API Token in Settings, read the daemon's
-current HTTP port, then run the example:
+current HTTP port and Machine ID, then run the example. An encryption-enabled
+token needs the daemon's exact Machine ID to create a Session.
 
 ```sh
 happier daemon start
-DAEMON_PORT="$(happier daemon status --json | jq -er '.daemon.httpPort')"
+DAEMON_STATUS="$(happier daemon status --json)"
+DAEMON_PORT="$(printf '%s\n' "$DAEMON_STATUS" | jq -er '.daemon.httpPort')"
+DAEMON_MACHINE_ID="$(printf '%s\n' "$DAEMON_STATUS" | jq -er '.auth.machineId')"
 HAPPIER_API_ENDPOINT="http://127.0.0.1:$DAEMON_PORT" \
 HAPPIER_TOKEN='hap_v1_…' \
+HAPPIER_MACHINE_ID="$DAEMON_MACHINE_ID" \
 HAPPIER_AGENT_ID='codex' \
 pnpm exec tsx packages/sdk/examples/basic/index.ts
 ```

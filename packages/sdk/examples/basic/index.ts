@@ -5,7 +5,9 @@ const token = process.env.HAPPIER_TOKEN;
 if (!endpoint) throw new Error('Set HAPPIER_API_ENDPOINT to the daemon HTTP origin.');
 if (!token) throw new Error('Create an API Token in Settings and set HAPPIER_TOKEN.');
 
-const happier = connect({ endpoint, token });
+const account = connect({ endpoint, token });
+const machineId = process.env.HAPPIER_MACHINE_ID?.trim();
+const happier = machineId ? account.machine(machineId) : account;
 const agentId = process.env.HAPPIER_AGENT_ID?.trim() || 'codex';
 try {
   const session = await happier.sessions.spawn({ directory: { kind: 'path', path: process.cwd() }, agent: agentId });
@@ -25,5 +27,5 @@ try {
     await session.stop();
   }
 } finally {
-  await happier.close();
+  await account.close();
 }

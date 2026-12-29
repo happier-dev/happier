@@ -32,8 +32,8 @@ Machine—including one behind NAT—after the caller selects it through
 
 ### Daemon-local onboarding
 
-For a daemon-local endpoint, use the root client. Its Action requests omit a
-target, so the daemon executes on its current Machine.
+For a daemon-local endpoint, use the current daemon's port. Creating a
+Session with an encryption-enabled token requires its exact Machine ID.
 
 ```ts
 import {
@@ -48,10 +48,9 @@ if (!apiToken) throw new Error('Set HAPPIER_TOKEN to an API Token.');
 const endpoint = process.env.HAPPIER_API_ENDPOINT;
 if (!endpoint) throw new Error('Set HAPPIER_API_ENDPOINT.');
 
-const happier = connect({
-  endpoint,
-  token: apiToken,
-});
+const account = connect({ endpoint, token: apiToken });
+const machineId = process.env.HAPPIER_MACHINE_ID?.trim();
+const happier = machineId ? account.machine(machineId) : account;
 
 try {
   let session: HappierSession;
@@ -77,16 +76,18 @@ try {
     await session.stop();
   }
 } finally {
-  await happier.close();
+  await account.close();
 }
 ```
 
-For daemon-local use, obtain the current port from the daemon status contract;
-the port is not fixed:
+Read the current port and Machine ID from daemon status.
 
 ```sh
-DAEMON_PORT="$(happier daemon status --json | jq -er '.daemon.httpPort')"
+DAEMON_STATUS="$(happier daemon status --json)"
+DAEMON_PORT="$(printf '%s\n' "$DAEMON_STATUS" | jq -er '.daemon.httpPort')"
 export HAPPIER_API_ENDPOINT="http://127.0.0.1:$DAEMON_PORT"
+HAPPIER_MACHINE_ID="$(printf '%s\n' "$DAEMON_STATUS" | jq -er '.auth.machineId')"
+export HAPPIER_MACHINE_ID
 ```
 
 ### Account-server onboarding
@@ -107,12 +108,10 @@ is parsed directly and admitted by the daemon's canonical spawn owner. This
 lets an embed's create-only grant spawn its bound Agent without also granting
 catalog discovery. The daemon still checks whether that Agent is available.
 
-At a daemon-local endpoint, root `happier.sessions.spawn()` deliberately omits
-the routing target, so the daemon uses its current Machine. It does not perform
-Machine discovery or choose a server-side default. At a server endpoint, that
-same unbound call rejects with `HappierActionError` whose `code` is
-`target_required`. Discover and select an exact server target before creating a
-Session:
+An unbound `happier.sessions.spawn()` at a daemon-local endpoint uses the
+daemon's current Machine when the token does not require client-side encryption.
+At a server endpoint the same unbound call rejects with `target_required`.
+Discover and select an exact server target before creating a Session.
 
 ```ts
 const serverAccount = connect({ endpoint, token: apiToken });
