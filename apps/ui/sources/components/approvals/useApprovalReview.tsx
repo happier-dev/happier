@@ -21,7 +21,7 @@ import { readApprovedRequestContinuation } from '@/sync/domains/artifacts/approv
 import { useApprovalAnswerInFlight } from '@/sync/domains/artifacts/approvalsDecidingHere';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ApprovalAutomaticChecks, readApprovalAutomaticChecksCarryRefusal, readApprovalAutomaticChecksForRequest, readApprovalAutomaticChecksShown, useApprovalAutomaticChecksControls } from './ApprovalAutomaticChecks';
-import { readApprovalQuestionKey } from './approvalAutomaticChecksDecision';
+import { readApprovalAutomaticChecksDecision, readApprovalQuestionKey } from './approvalAutomaticChecksDecision';
 import { Modal } from '@/modal';
 import { HappyError } from '@/utils/errors/errors';
 import { t } from '@/text';
@@ -44,6 +44,8 @@ import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { ApprovalSessionContextCard } from './ApprovalSessionContextCard';
 import { readAccountProfiles } from '@/components/account/readAccountProfiles';
 import { useScopedSharingRead } from '@/components/sharing/sharePrincipalNames';
+import { PublicLinkApprovalChoiceField, readPublicLinkApprovalWithheldHint, usePublicLinkApprovalChoice } from '@/components/sharing/PublicLinkApprovalChoice';
+import { withoutPublicLinkNetworkFact } from '@/components/sharing/publicLinkApprovalRequest';
 import { ApprovalRequesterConfirmationSection, useApprovalRequesterViewer } from './ApprovalRequesterConfirmationSection';
 import { readApprovalOperationCredentialUses } from './approvalRequesterThreadState';
 import { describeApprovalAgent, isApprovalAgentRequester, isHappierGuardApproval, readApprovalCausingAccountId, readApprovalRequestViewerDecision, readApprovalRequesterSurface, readDirectApprovalRequesterAccountId, resolveApprovalHomeName } from './approvalRequesterLabels';
@@ -573,6 +575,16 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
     viewerOwnsSession: session?.access?.role === 'owner',
   });
   const question = readApprovalQuestionKey(props.artifactId, automaticChecks);
+  // A public link's approval holds the choice of its visuals' network access (owner ruling, 15 December).
+  const heldByChecks = readApprovalAutomaticChecksDecision(automaticChecks);
+  const publicLinkAsks = viewerMayDecide && !approvalRouteUnavailable && (!approvalWithheld || subjectResolving) && recordedAnswer?.question !== question
+    && (heldByChecks === null || heldByChecks.kind === 'override');
+  const publicLink = usePublicLinkApprovalChoice({ artifactId: props.artifactId, serverId: approvalServerId,
+    request: publicLinkAsks && parsed?.kind === 'built_in' ? parsed.request : null });
+  const publicLinkWithheld = publicLink !== null && publicLink.review === null;
+  const holdsNetworkChoice = publicLink !== null;
+  const decidedFields = React.useMemo(() => holdsNetworkChoice && shownActionFields
+    ? withoutPublicLinkNetworkFact(shownActionFields) : shownActionFields, [holdsNetworkChoice, shownActionFields]);
   const decide = React.useCallback<ApprovalReviewDecision>(
     async (decision, choice) => {
       const cancelingChecks = decision === 'cancel' && choice?.cancelingChecks === true;
@@ -584,7 +596,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
       // Answering a shared check's consent is not approving the Action (D15), so the Action's withholding never gates it.
       const triggerConsent = decision === 'approve' ? choice?.triggerConsent : undefined;
       // Fails closed for a programmatic press too, not only for the dimmed control.
-      if (decision === 'approve' && (computerDeleted || !triggerConsent && (approvalWithheld || secretPrompt || proposal?.approveWithheld))) return;
+      if (decision === 'approve' && (computerDeleted || !triggerConsent && (approvalWithheld || publicLinkWithheld || secretPrompt || proposal?.approveWithheld))) return;
 
       // Only an answer the Home accepted is recorded. A decision that ends without one (its public link was not
       // confirmed) leaves the request open to answer again.
@@ -619,7 +631,8 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
             return;
           }
           const options = proposal && decision !== 'cancel' ? proposal.decisionOptions(decision, choice)
-            : decision === 'approve' ? { ...choice?.computer ?? computerChoice.decisionOptions, ...bindingChoice.decisionOptions } : undefined;
+            : decision === 'approve' ? { ...choice?.computer ?? computerChoice.decisionOptions, ...bindingChoice.decisionOptions,
+                publicLinkReview: publicLink?.review } : undefined;
           if (!await decideActionApproval(decision, {
             ...options,
             onExecution: recordAnswer,
@@ -638,8 +651,8 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
         if (skip || parsed.kind === 'target' || isVersionConflict || isStaleDecision || hasSettledExecution) {
           try {
             const refreshed = await refreshArtifact(skip ? { fresh: true } : undefined);
-            if (refreshed && triggerConsent && (skip || isStaleDecision)) {
-              // The shared check can be skipped while the Action still waits for its own approval.
+            if (refreshed && (triggerConsent && (skip || isStaleDecision) || publicLink && isStaleDecision)) {
+              // The shared check can be skipped, or a link's document change, while the Action still waits for its approval.
               const stored = approvalArtifactBodyMatchesHeaderV1(refreshed.header ?? {}, refreshed.body);
               // Both variants declare automatic checks in the schema used by the stored body reader.
               const automaticChecks = stored?.family === 'target_action' || (stored?.family === 'built_in' && stored.request.v === 2)
@@ -669,7 +682,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
         }
       }
     },
-    [approvalRouteUnavailable, approvalWithheld, approvedRun, bindingChoice, computerDeleted, continuingInApp, secretPrompt, computerChoice, decideActionApproval, parsed, proposal, props.artifactId, question, refreshArtifact, replayRoute, requestedServerId, sessionConsentChoice, sessionId, setRecordedDecision, viewerMayDecide],
+    [approvalRouteUnavailable, approvalWithheld, approvedRun, bindingChoice, computerDeleted, continuingInApp, secretPrompt, computerChoice, decideActionApproval, parsed, proposal, publicLink, publicLinkWithheld, props.artifactId, question, refreshArtifact, replayRoute, requestedServerId, sessionConsentChoice, sessionId, setRecordedDecision, viewerMayDecide],
   );
   answerWithComputerChoice.current = options => { void decide('approve', { computer: options }); };
 
@@ -884,7 +897,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
     </ItemGroup>
   );
 
-  const approveDisabled = isDeciding || approvalWithheld || approvalRouteUnavailable || Boolean(proposal?.approveWithheld);
+  const approveDisabled = isDeciding || approvalWithheld || publicLinkWithheld || approvalRouteUnavailable || Boolean(proposal?.approveWithheld);
   // Why Approve is off, in the words its hint uses; a host that shows no button says the same thing.
   const approveWithheldReason = approvalRouteUnavailable ? t('actionConfirmations.homeUnavailable')
     : approvalWithheld ? readApprovalWithheldHint(approveAdmission) : null;
@@ -929,7 +942,8 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
           : handoffTargetPresentation?.decisionLabel ?? projectCommandDecisions?.approve ?? deploymentDecision?.approve ?? proposalLabels?.approve
           ?? discussionDraftDecisions?.approve ?? targetPresentation.decision?.confirmLabel ?? review?.approveVerb ?? undefined,
         disabled: approveDisabled,
-        accessibilityHint: approveWithheldReason ?? undefined,
+        accessibilityHint: approveWithheldReason
+          ?? (publicLink && publicLinkWithheld ? readPublicLinkApprovalWithheldHint(publicLink) : undefined),
         onPress: () => decide('approve'),
       } : undefined}
       dismiss={checking ? { testID: 'approvals.cancel', label: t('workflows.triggers.checks.cancel'),
@@ -995,15 +1009,15 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
               arrive={false} onApproveKeepingUndo={computerDeleted ? undefined : () => { void decide('approve', { keepUndo: true }); }}
               testID="approvals.resource-proposal" />
           </ItemGroup> : null}
-          fields={shownActionFields && !statedByPrivateEntry ? { presentation: shownActionFields, request: parsed.request,
+          fields={decidedFields && !statedByPrivateEntry ? { presentation: decidedFields, request: parsed.request,
             homeAccountSubject: requestTitle.homeAccountSubject,
             anatomy: 'page', serverId: approvalServerId, homeIdentity: approvalHomeKnown ? undefined : approvalOriginHomeId || undefined,
             failureTechnicalDetails: failureCodeInDetails ? failureTechnicalDetails : undefined } : null}
-        /> : shownActionFields && !statedByPrivateEntry ? <ActionApprovalFieldsCard presentation={shownActionFields} databaseTarget={databaseTarget} anatomy="page"
+        /> : decidedFields && !statedByPrivateEntry ? <ActionApprovalFieldsCard presentation={decidedFields} databaseTarget={databaseTarget} anatomy="page"
           serverId={approvalServerId} homeIdentity={approvalHomeKnown ? undefined : approvalOriginHomeId || undefined}
           homeUnavailable={homeUnavailable} messageActionReference={parsed.kind === 'target' ? parsed.request.messageActionReference : undefined}
           failureTechnicalDetails={failureCodeInDetails ? failureTechnicalDetails : undefined} /> : null}
-
+        {publicLink ? <PublicLinkApprovalChoiceField choice={publicLink} disabled={isDeciding} /> : null}
     </>
   );
   const workspaceSyncReview = approvedWorkspaceSyncResolution ? (

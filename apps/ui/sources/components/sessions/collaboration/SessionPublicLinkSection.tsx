@@ -13,7 +13,7 @@ import { ShareSheetButton } from '@/components/sharing/sharePresentationHost';
 import { CopiedPill } from '@/components/ui/copy/CopiedPill';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
-import { describePublicLinkNetworkChoice, PublicLinkNetworkSwitch } from '@/components/sharing/PublicLinkNetworkConfirmation';
+import { describePublicLinkNetworkChoice, PublicLinkNetworkSwitch } from '@/components/sharing/PublicLinkNetworkChoice';
 import { PublicLinkCommentControls } from '@/components/sharing/PublicLinkCommentControls';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';

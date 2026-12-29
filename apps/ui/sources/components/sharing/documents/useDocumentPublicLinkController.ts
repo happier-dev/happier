@@ -20,7 +20,7 @@ import { presentSessionAccessFailure } from '@/components/sessions/access/presen
 import { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, type DesignPreviewPhotoDeliveryV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readPublicLinkWorkflowDisclosure } from '../publicLinkEnvironment';
 import { readArtifactPublicNetworkResource, type ArtifactPublicNetworkOpenedV1 } from './artifactPublicNetworkPreparation';
-import { hasSamePublicLinkNetworkPolicy } from '../PublicLinkNetworkConfirmation';
+import { hasSamePublicLinkNetworkPolicy } from '../PublicLinkNetworkChoice';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { openDesignCloudPreviewDestination, readPublishedDesignPreviewOnCloud } from '@/sync/api/accountDirectory/designCloudPreviewPublicLink';
 import { cloudDesignPreviewFailure } from '@/sync/api/accountDirectory/accountServiceDesignPreviewPublicationClient';

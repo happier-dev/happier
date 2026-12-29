@@ -3171,11 +3171,11 @@ describe('ApprovalDetailScreen', () => {
     expect(consentRows).toEqual([]);
   });
 
-  it('keeps a public-link request open and saves no "Always" when its confirmation is closed', async () => {
+  it('holds Approve on the page of a public-link request until what it loads is known or turned off', async () => {
     const actionId = 'session.public_link.create';
     const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
       createdBy: defaultApprovalArtifactBody.createdBy, actionId, summary: 'Create a public link',
-      actionArgs: { sessionId: 'session-1', isConsentRequired: true },
+      actionArgs: { sessionId: 'session-1', isConsentRequired: true, networkOff: false },
       executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId: 'ui-A', serverIdentityId: 'srv_approval_home_a',
         caller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 }, accountId: 'account-1',
         sessionId: 'session-1', machineId: 'machine-daemon', actionId, requestId: 'public-link-1' } });
@@ -3188,18 +3188,15 @@ describe('ApprovalDetailScreen', () => {
     vi.mocked(Modal.alert).mockClear();
     await vi.waitFor(() => expect(screen.findByTestId('approvals.session-consent:always')).not.toBeNull());
     await screen.pressByTestIdAsync('approvals.session-consent:always');
-    // Closing the confirmation decides nothing, so the page takes the same press again.
-    for (const confirmations of [1, 2]) {
-      await vi.waitFor(async () => {
-        await act(async () => { screen.pressByTestId('approvals.approve'); });
-        expect(Modal.show).toHaveBeenCalledTimes(confirmations);
-      });
-      await act(async () => {
-        vi.mocked(Modal.show).mock.calls[confirmations - 1]![0].onRequestClose?.();
-        Modal.hide(vi.mocked(Modal.show).mock.results[confirmations - 1]!.value);
-      });
-    }
-    expect(screen.findByTestId('approvals.approve')).not.toBeNull();
+    const approveDisabled = () => screen.findHostByTestId('approvals.approve')?.props.accessibilityState?.disabled === true;
+    await vi.waitFor(() => expect(readRenderedText(screen)).toContain(t('session.collaboration.pane.linkNetworkUnknown')));
+    expect(approveDisabled()).toBe(true);
+    await screen.pressByTestIdAsync('approvals.approve');
+    await act(async () => { screen.findByTestId('session-public-link-network-off')!.props.onValueChange(true); });
+    expect(approveDisabled()).toBe(false);
+    // The switch alone says it; the request's own "no" beside it would contradict the choice.
+    expect(readRenderedText(screen)).not.toMatch(/Network off/iu);
+    expect(Modal.show).not.toHaveBeenCalled();
     expect(recorded).not.toHaveBeenCalled();
     expect(Modal.alert).not.toHaveBeenCalled();
     expect(homes.artifacts(account.serverId).list()

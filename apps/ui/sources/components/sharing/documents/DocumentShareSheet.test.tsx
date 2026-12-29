@@ -4,7 +4,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDeferred, flushHookEffects, renderHook, renderScreen } from '@/dev/testkit';
+import { createDeferred, createTestSessionTranscriptSource, flushHookEffects, renderHook, renderScreen, renderWithSessionTranscriptSource } from '@/dev/testkit';
 import { AccountProfileSchema} from '@happier-dev/protocol/account/profile';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-key';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -102,9 +102,10 @@ vi.mock('@/modal', async () => {
 // Load the genuine generic approval presentation after platform boundaries are installed,
 // before the sheet harness replaces timers for its debounced controls.
 const { useApprovalDecisionHandler } = await import('@/components/tools/shell/approvals/useApprovalDecisionHandler');
+const { ApprovalPromptCard } = await import('@/components/tools/shell/approvals/ApprovalPromptCard');
 await import('@/components/sharing/publicLinkApprovalPreparation');
 const { Modal: renderedModalHost, ModalProvider } = await import('@/modal');
-const showNetworkConfirmation = vi.mocked(renderedModalHost.show);
+const showModal = vi.mocked(renderedModalHost.show);
 const confirmAction = vi.mocked(renderedModalHost.confirm);
 
 /**
@@ -695,29 +696,22 @@ async function createGenericArtifactApproval(updateApproval = false) {
     return ActionApprovalRequestCreatedResultSchema.parse(result.result).artifactId;
 }
 
-async function startGenericArtifactDecision(artifactId: string) {
+/** The request's own card, once it shows what the link would load. */
+async function renderArtifactApprovalCard(artifactId: string) {
     const approval = await readStoredApproval(artifactId);
-    const hook = await renderHook(() => useApprovalDecisionHandler({ id: artifactId, header: null }, approval, '', host.serverId));
-    let decision: Promise<boolean> | undefined;
-    let failure: unknown;
-    let settled: boolean | undefined;
-    await act(async () => {
-        decision = hook.getCurrent()('approve');
-        void decision.then(value => { settled = value; }, error => { failure = error; });
-    });
-    await waitForHomeGovernance(() => expect(showNetworkConfirmation.mock.calls.length > 0 || failure !== undefined || settled !== undefined).toBe(true));
-    if (failure !== undefined) throw failure;
-    expect(showNetworkConfirmation.mock.calls.length, JSON.stringify({ approval, settled })).toBeGreaterThan(0);
-    const { PublicLinkNetworkConfirmation } = await import('@/components/sharing/PublicLinkNetworkConfirmation');
-    type ConfirmationProps = React.ComponentProps<typeof PublicLinkNetworkConfirmation>;
-    // The modal host is the external rendering boundary; mount its real component and props.
-    const configuration = showNetworkConfirmation.mock.lastCall![0] as {
-        component: typeof PublicLinkNetworkConfirmation; props: Omit<ConfirmationProps, 'onClose'>; onRequestClose?: () => void;
-    };
-    const screen = await renderScreen(React.createElement(configuration.component, { ...configuration.props,
-        onClose: () => configuration.onRequestClose?.() }));
-    return { hook, screen, decision: decision! };
+    const screen = await renderWithSessionTranscriptSource(React.createElement(ApprovalPromptCard, {
+        artifact: { id: artifactId, header: null, sourceServerId: host.serverId }, approval, sessionId: 'session', canApprove: true,
+    }), createTestSessionTranscriptSource({ sessionId: 'session', serverId: host.serverId,
+        interaction: { canSendMessages: true, canApprovePermissions: true },
+        actions: { respondToPermission: async () => {}, answerUserAction: async () => {}, abort: async () => {}, submitMessage: async () => {} } }));
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId('approval-prompt-approve')?.props.accessibilityState,
+        screen.getTextContent()).toMatchObject({ disabled: false }));
+    return screen;
 }
+
+/** The windows the person met; the one that hands over the finished link asks nothing. */
+const openedQuestions = () => showModal.mock.calls.map(([config]) => config as { chrome?: { testID?: string } })
+    .filter(config => config.chrome?.testID !== 'document-issued-link');
 
 async function installDesignForShare() {
     const pluginDataVersion = PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION.protocolVersion;
@@ -1159,7 +1153,7 @@ describe('DocumentShareSheet', () => {
         host.cloudCreateResponse = null;
         modal.alert.mockClear();
         confirmAction.mockClear();
-        showNetworkConfirmation.mockClear();
+        showModal.mockClear();
         renderedModalHost.hideAll();
         host.documentUpdates = [];
         host.documentUpdateGate = null;
@@ -4082,26 +4076,26 @@ describe('DocumentShareSheet', () => {
         host.publicCreateError = 'public_share_failed';
         const artifactId = await createGenericArtifactApproval();
         expect(host.publicRequests.some(request => request.method === 'POST')).toBe(false);
-        const decision = await startGenericArtifactDecision(artifactId);
+        const card = await renderArtifactApprovalCard(artifactId);
         let acknowledge: (() => void) | undefined;
         host.documentUpdateGate = new Promise<void>(resolve => { acknowledge = resolve; });
         try {
-            expect(decision.screen.getTextContent()).toContain('https://api.example.test');
+            expect(card.getTextContent()).toContain('https://api.example.test');
             expect(host.publicRequests.some(request => request.method === 'POST')).toBe(false);
-            await act(async () => { decision.screen.findByTestId('session-public-link-network-off')!.props.onValueChange(true); });
-            await decision.screen.pressByTestIdAsync('public-link-network-confirm');
-            await expect(decision.decision).rejects.toMatchObject({ code: 'public_share_request_failed' });
+            await act(async () => { card.findByTestId('session-public-link-network-off')!.props.onValueChange(true); });
+            await card.pressByTestIdAsync('approval-prompt-approve');
+            await waitForHomeGovernance(async () => expect((await readStoredApproval(artifactId)).status).not.toBe('open'));
+            expect(openedQuestions()).toEqual([]);
             expect(host.publicRequests.find(request => request.method === 'POST')?.body).toMatchObject({ networkOff: true });
             expect(host.documentUpdates).toEqual([]);
             expect(host.publicRequests.filter(request => request.method === 'POST')).toHaveLength(1);
             expect(host.publicShare).toBeNull();
-            expect((await readStoredApproval(artifactId)).status).not.toBe('open');
             expect([...host.approvalArtifacts.values()]).toHaveLength(1);
             expect(host.approvalUpdateIds.every(id => id === artifactId)).toBe(true);
             expect(host.artifactRequests.filter(request => request.method === 'POST')
                 .every(request => request.home === 'home' && request.accountId === 'owner')).toBe(true);
             host.publicCreateError = null;
-            showNetworkConfirmation.mockClear();
+            showModal.mockClear();
             // A settled request keeps only its compact receipt (ddbce367980): another press sends the recorded
             // answer again (c5f37089ad2). It asks for no network review and creates nothing.
             const failed = await readStoredApproval(artifactId);
@@ -4111,7 +4105,7 @@ describe('DocumentShareSheet', () => {
                 let handled: boolean | undefined;
                 await act(async () => { handled = await retry.getCurrent()('approve'); });
                 expect(handled).toBe(true);
-                expect(showNetworkConfirmation).not.toHaveBeenCalled();
+                expect(showModal).not.toHaveBeenCalled();
                 expect(host.documentUpdates).toEqual([]);
                 expect([...host.approvalArtifacts.values()]).toHaveLength(1);
                 expect((await readStoredApproval(artifactId)).status).toBe(failed.status);
@@ -4119,7 +4113,7 @@ describe('DocumentShareSheet', () => {
                 expect(host.publicRequests.filter(request => request.method === 'POST')).toHaveLength(1);
                 expect(host.networkAtPublicCreate).toEqual([{ networkOrigins: ['https://api.example.test'] }]);
             } finally { await retry.unmount(); }
-        } finally { acknowledge?.(); await decision.screen.unmount(); await decision.hook.unmount(); }
+        } finally { acknowledge?.(); await card.unmount(); }
     });
 
     it('generic Artifact approval refuses an unreviewed widening of the network consequence', async () => {
@@ -4127,16 +4121,46 @@ describe('DocumentShareSheet', () => {
             body: JSON.stringify({ ...artifactHtmlBundleFromBodyV1('<p>Saved visual</p>'),
                 requestedCapabilities: { network: 'none' } }) };
         const artifactId = await createGenericArtifactApproval();
-        const decision = await startGenericArtifactDecision(artifactId);
+        const card = await renderArtifactApprovalCard(artifactId);
         try {
             host.document = { ...host.document, body: JSON.stringify({ ...JSON.parse(host.document.body), requestedCapabilities: { network: 'open' } }) };
             host.documentVersion += 1;
-            await decision.screen.pressByTestIdAsync('public-link-network-confirm');
-            await expect(decision.decision).rejects.toMatchObject({ code: 'approval_stale' });
+            expect(card.getTextContent()).toContain('0 of 1 included visuals can contact other sites');
+            await card.pressByTestIdAsync('approval-prompt-approve');
+            await waitForHomeGovernance(() => expect(modal.alert.mock.lastCall?.[1]).toContain(t('approvals.staleFailure')));
             expect((await readStoredApproval(artifactId)).status).toBe('open');
             expect(host.publicRequests.some(request => request.method === 'POST')).toBe(false);
             expect(JSON.parse(host.document.body).requestedCapabilities).toEqual({ network: 'open' });
-        } finally { await decision.screen.unmount(); await decision.hook.unmount(); }
+            // The card now shows what the link would load, so the next press approves that.
+            await waitForHomeGovernance(() => expect(card.getTextContent()).toContain('1 of 1 included visuals can contact other sites'));
+            await waitForHomeGovernance(() => expect(card.findHostByTestId('approval-prompt-approve')?.props.accessibilityState).toMatchObject({ disabled: false }));
+            await card.pressByTestIdAsync('approval-prompt-approve');
+            await waitForHomeGovernance(() => expect(host.publicRequests.filter(request => request.method === 'POST')).toHaveLength(1));
+        } finally { await card.unmount(); }
+    });
+
+    it('shows and approves the Workflow environment and fixed values its link exposes in one card', async () => {
+        const workflow = (environmentVariables: Record<string, string>) => ({ ...WORKFLOW_DOCUMENT, body: JSON.stringify({
+            kind: 'workflow-definition.v1', definition: { version: 1, inputs: [], defaults: {}, blocks: [
+                { kind: 'step', id: 'ship', name: 'Ship', input: [], result: { kind: 'text' },
+                    document: { text: 'Ship it', references: [], attachments: [] }, execution: { environmentVariables } },
+                { kind: 'action', id: 'preview', name: 'Preview tools', actionId: 'sessions.spawn.mcp_servers.preview',
+                    input: { directory: { kind: 'literal', value: '/publisher/private' } } },
+            ] } }) });
+        host.document = workflow({ DEPLOY_TOKEN: 'private-value' });
+        const artifactId = await createGenericArtifactApproval();
+        const card = await renderArtifactApprovalCard(artifactId);
+        try {
+            expect(card.getTextContent()).toContain('DEPLOY_TOKEN');
+            expect(card.getTextContent()).toContain('Preview tools');
+            expect(card.getTextContent()).not.toContain('private-value');
+            host.document = workflow({ DEPLOY_TOKEN: 'private-value', SIGNING_KEY: 'another-value' });
+            host.documentVersion += 1;
+            await card.pressByTestIdAsync('approval-prompt-approve');
+            await waitForHomeGovernance(() => expect(card.getTextContent()).toContain('SIGNING_KEY'));
+            expect((await readStoredApproval(artifactId)).status).toBe('open');
+            expect(host.publicRequests.some(request => request.method === 'POST')).toBe(false);
+        } finally { await card.unmount(); }
     });
 
     it('a waived public-link Action does not acquire an unrelated document-update approval', async () => {
@@ -4161,13 +4185,13 @@ describe('DocumentShareSheet', () => {
         host.document = { header: { kind: 'html', title: 'Saved visual', mime: ARTIFACT_HTML_BUNDLE_MIME_V1 },
             body: JSON.stringify({ ...artifactHtmlBundleFromBodyV1('<p>Saved visual</p>'), requestedCapabilities: { network: 'open' } }) };
         const artifactId = await createGenericArtifactApproval(true);
-        const decision = await startGenericArtifactDecision(artifactId);
+        const card = await renderArtifactApprovalCard(artifactId);
         try {
-            await act(async () => { decision.screen.findByTestId('session-public-link-network-off')!.props.onValueChange(true); });
-            await decision.screen.pressByTestIdAsync('public-link-network-confirm');
-            await expect(decision.decision).resolves.toBe(true);
+            await act(async () => { card.findByTestId('session-public-link-network-off')!.props.onValueChange(true); });
+            await card.pressByTestIdAsync('approval-prompt-approve');
+            await waitForHomeGovernance(async () => expect((await readStoredApproval(artifactId)).status).not.toBe('open'));
             expect(host.approvalArtifacts.size).toBe(1);
-            expect((await readStoredApproval(artifactId)).status).not.toBe('open');
+            expect(openedQuestions()).toEqual([]);
             expect(host.documentUpdates).toEqual([]);
             expect(host.publicRequests.filter(request => request.method === 'POST')).toHaveLength(1);
             expect(JSON.parse(host.document.body).requestedCapabilities).toEqual({ network: 'open' });
@@ -4175,39 +4199,37 @@ describe('DocumentShareSheet', () => {
             expect(host.publicShare).not.toBeNull();
             expect(host.approvalUpdateIds.every(id => id === artifactId)).toBe(true);
             expect(confirmAction).not.toHaveBeenCalled();
-        } finally { await decision.screen.unmount(); await decision.hook.unmount(); }
+        } finally { await card.unmount(); }
     });
 
-    it.each(['cancel', 'refused'] as const)('generic Artifact approval preserves the saved policy and original request when network preparation is %s', async (outcome) => {
+    it.each(['left', 'refused'] as const)('generic Artifact approval preserves the saved policy and original request when its card is %s', async (outcome) => {
         host.document = { header: { kind: 'html', title: 'Saved visual', mime: ARTIFACT_HTML_BUNDLE_MIME_V1 },
             body: JSON.stringify({ ...artifactHtmlBundleFromBodyV1('<p>Saved visual</p>'), requestedCapabilities: { network: 'open' } }) };
         const artifactId = await createGenericArtifactApproval();
-        const decision = await startGenericArtifactDecision(artifactId);
+        const card = await renderArtifactApprovalCard(artifactId);
         try {
-            if (outcome === 'cancel') {
-                const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
-                const cancel = decision.screen.findAllByType(RoundButton).find(button => button.props.title === t('common.cancel'))!;
-                await act(async () => { cancel.props.onPress(); });
-                await expect(decision.decision).resolves.toBe(true);
+            if (outcome === 'left') {
+                await act(async () => { card.findByTestId('session-public-link-network-off')!.props.onValueChange(true); });
+                await card.unmount();
                 expect(host.documentUpdates).toEqual([]);
             } else {
                 host.publicCreateError = 'public_share_failed';
-                await act(async () => { decision.screen.findByTestId('session-public-link-network-off')!.props.onValueChange(true); });
-                await decision.screen.pressByTestIdAsync('public-link-network-confirm');
-                await expect(decision.decision).rejects.toBeInstanceOf(Error);
+                await act(async () => { card.findByTestId('session-public-link-network-off')!.props.onValueChange(true); });
+                await card.pressByTestIdAsync('approval-prompt-approve');
+                await waitForHomeGovernance(async () => expect((await readStoredApproval(artifactId)).status).not.toBe('open'));
                 expect(host.documentUpdates).toEqual([]);
             }
-            if (outcome === 'cancel') {
+            if (outcome === 'left') {
                 expect((await readStoredApproval(artifactId)).status).toBe('open');
                 expect(host.approvalUpdateIds).toEqual([]);
             } else {
                 expect((await readStoredApproval(artifactId)).status).not.toBe('open');
                 expect(host.approvalUpdateIds.every(id => id === artifactId)).toBe(true);
             }
-            expect(host.publicRequests.filter(request => request.method === 'POST')).toHaveLength(outcome === 'cancel' ? 0 : 1);
+            expect(host.publicRequests.filter(request => request.method === 'POST')).toHaveLength(outcome === 'left' ? 0 : 1);
             expect(JSON.parse(host.document.body).requestedCapabilities).toEqual({ network: 'open' });
             expect(host.approvalArtifacts.size).toBe(1);
-        } finally { await decision.screen.unmount(); await decision.hook.unmount(); }
+        } finally { await card.unmount(); }
     });
 
     it('offers reading the saved widget Artifact without implying permission to open the widget on a shared Board', async () => {

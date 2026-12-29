@@ -1378,32 +1378,8 @@ describe('ApprovalPromptCard', () => {
         });
     });
 
-    it('keeps a public-link request open when its confirmation is closed', async () => {
-        const { Modal } = await import('@/modal');
-        vi.mocked(Modal.show).mockClear();
-        vi.mocked(Modal.alert).mockClear();
-        const ui = localUiApprovalRequest();
-        const actionId = 'session.public_link.create';
-        const screen = await renderCard({ ...ui, actionId, actionArgs: { sessionId: 'session-1', isConsentRequired: true },
-            summary: 'Create a public link', executionOriginV1: { ...ui.executionOriginV1, actionId } }, { chrome: 'inline' });
-        const pressed = screen.pressByTestIdAsync('approval-prompt-approve');
-        await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledTimes(1));
-        vi.mocked(Modal.show).mock.calls[0]![0].onRequestClose?.();
-        await pressed;
-        // Nothing was decided, so the card still asks and the same press can be given again.
-        expect(screen.findByTestId('approval-prompt-approve')).not.toBeNull();
-        expect(readApproval()).toMatchObject({ status: 'open' });
-        expect(Modal.alert).not.toHaveBeenCalled();
-        await vi.waitFor(() => {
-            screen.pressByTestId('approval-prompt-approve');
-            expect(Modal.show).toHaveBeenCalledTimes(2);
-        });
-        vi.mocked(Modal.show).mock.calls[1]![0].onRequestClose?.();
-    });
-
     it.each(['signed_in', 'anonymous'] as const)('offers visual Network settings only for anonymous publication (%s)', async (audience) => {
         const { Modal } = await import('@/modal');
-        const { PublicLinkNetworkConfirmation } = await import('@/components/sharing/PublicLinkNetworkConfirmation');
         vi.mocked(Modal.show).mockClear();
         const artifactId = 'approval-visual';
         const html = { ...artifactHtmlBundleFromBodyV1('<p>Saved visual</p>'), requestedCapabilities: { network: 'open' } };
@@ -1415,35 +1391,28 @@ describe('ApprovalPromptCard', () => {
         expect(seeded?.ok).toBe(true);
         const ui = localUiApprovalRequest();
         const actionId = 'artifact.public_link.create';
-        const screen = await renderCard({ ...ui, actionId, actionArgs: { artifactId, audience },
+        const screen = await renderCard({ ...ui, actionId,
+            actionArgs: { artifactId, audience, ...(audience === 'anonymous' ? { networkOff: false } : {}) },
             summary: 'Create a document link', executionOriginV1: { ...ui.executionOriginV1, actionId } }, { chrome: 'inline' });
-        const confirmation = () => vi.mocked(Modal.show).mock.calls.map(([modal]) => modal)
-            .find(modal => modal.component === PublicLinkNetworkConfirmation);
-        const pressed = screen.pressByTestIdAsync('approval-prompt-approve');
+        const toggle = () => screen.findByTestId('session-public-link-network-off');
         try {
             if (audience === 'signed_in') {
-                await vi.waitFor(() => expect(Boolean(confirmation()) || readApproval().status !== 'open').toBe(true));
-                expect(confirmation()).toBeUndefined();
+                expect(toggle()).toBeNull();
+                await screen.pressByTestIdAsync('approval-prompt-approve');
+                await vi.waitFor(() => expect(readApproval().status).not.toBe('open'));
                 const decided = readApproval();
                 expect(decided.actionArgs).toEqual({ artifactId, audience });
                 expect(decided.decision).toMatchObject({ kind: 'approve' });
                 expect(decided.decision).not.toHaveProperty('narrowedInput');
             } else {
-                await vi.waitFor(() => expect(confirmation()).toBeDefined());
-                const modal = confirmation()!;
-                const prompt = await renderScreen(<PublicLinkNetworkConfirmation
-                    {...modal.props as React.ComponentProps<typeof PublicLinkNetworkConfirmation>} onClose={() => modal.onRequestClose?.()} />);
-                try {
-                    const toggle = prompt.findByTestId('session-public-link-network-off');
-                    expect(toggle?.props.value).toBe(false);
-                    await act(async () => toggle?.props.onValueChange(true));
-                    expect(prompt.findByTestId('session-public-link-network-off')?.props.value).toBe(true);
-                } finally { await prompt.unmount(); }
+                expect(toggle()?.props.value).toBe(false);
+                expect(screen.getTextContent()).not.toContain('approvals.publicLinkFields.networkOff');
+                await act(async () => toggle()?.props.onValueChange(true));
+                expect(toggle()?.props.value).toBe(true);
                 expect(readApproval().status).toBe('open');
             }
+            expect(Modal.show).not.toHaveBeenCalled();
         } finally {
-            confirmation()?.onRequestClose?.();
-            await pressed;
             await screen.unmount();
         }
     });

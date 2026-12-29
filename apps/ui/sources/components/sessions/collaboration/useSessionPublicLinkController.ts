@@ -22,7 +22,7 @@ import {
 import { buildStoredContentPublicShareUrlV1, type PublicShareCommentSettingsV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionPublicVisualNetworkConsequence } from '@/sync/api/session/sessionPublicVisualNetworkConsequence';
-import { describePublicLinkNetworkConsequence } from '@/components/sharing/PublicLinkNetworkConfirmation';
+import { describePublicLinkNetworkConsequence } from '@/components/sharing/PublicLinkNetworkChoice';
 
 type PublicLinkState = Readonly<{
     epoch: number;

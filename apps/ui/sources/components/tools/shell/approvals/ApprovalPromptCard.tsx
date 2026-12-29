@@ -91,6 +91,8 @@ import { useApprovalResultResend } from '@/components/approvals/useApprovalResul
 import { readApprovedRequestContinuation } from '@/sync/domains/artifacts/approvalContinuation';
 import { isLeftBehindWithoutCall, runsInApprovingApp, useApprovalExecutorComputer } from '@/components/approvals/approvalLeftBehind';
 import { useApprovalAnswerInFlight } from '@/sync/domains/artifacts/approvalsDecidingHere';
+import { PublicLinkApprovalChoiceField, readPublicLinkApprovalWithheldHint, usePublicLinkApprovalChoice } from '@/components/sharing/PublicLinkApprovalChoice';
+import { withoutPublicLinkNetworkFact } from '@/components/sharing/publicLinkApprovalRequest';
 
 
 type ApprovalPromptCardArtifact = Pick<DecryptedArtifact, 'id' | 'header' | 'sourceServerId'>;
@@ -554,6 +556,15 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     const { presentation: automaticChecksPresentation, viewerDecision } = usePromptAutomaticChecksPresentation(
         props.approval, props.artifact.id, approvalHome.serverId, decisionDisabled,
     );
+    // A public link's approval holds the choice of its visuals' network access (owner ruling, 15 December).
+    const publicLinkAsks = !decisionDisabled && !decisionRecorded
+        && (!approvalWithheld || approveAdmission?.status === 'unavailable' && approveAdmission.reason === 'subject_resolving')
+        && (checksDecision === null || checksDecision.kind === 'override');
+    const publicLink = usePublicLinkApprovalChoice({ artifactId, request: publicLinkAsks ? props.approval : null, serverId: approvalHome.serverId });
+    const publicLinkWithheld = publicLink !== null && publicLink.review === null;
+    const holdsNetworkChoice = publicLink !== null;
+    const shownFields = React.useMemo(() => holdsNetworkChoice && actionFields
+        ? withoutPublicLinkNetworkFact(actionFields) : actionFields, [actionFields, holdsNetworkChoice]);
     // A Project command keeps its own words; every other request of the viewer's own is taken back, as on its page.
     const ownDecision = checksDecision?.kind === 'override' || !projectCommand && viewerDecision.decision === 'cancel' ? viewerDecision : null;
     const openChecksRoute = React.useMemo(() => transcriptSource.navigate
@@ -572,7 +583,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     const onDecision = React.useCallback(async (decision: 'approve' | 'reject' | 'cancel', choice?: Readonly<{ keepUndo?: boolean;
         computer?: ComputerApprovalDecisionOptions }>) => {
         if (accessDisabled || requesterDecision.withheld || isDeciding || (decision !== 'cancel' && approvalRouteUnavailable)
-            || (decision === 'approve' && (computerDeleted || approvalWithheld))) return;
+            || (decision === 'approve' && (computerDeleted || approvalWithheld || publicLinkWithheld))) return;
         if (decision === 'approve' && secretPrompt) {
             // The asking Home as this device addresses it, else the Home this card was read from; never a raw identity.
             const home = resolveApprovalHomeServerId({
@@ -597,7 +608,8 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
             }
             let consentSave: Promise<void> | null = null;
             const existingOptions = proposal && decision !== 'cancel' ? proposal.decisionOptions(decision, choice)
-                : decision === 'approve' ? { ...choice?.computer ?? computerChoice.decisionOptions, ...bindingChoice.decisionOptions } : undefined;
+                : decision === 'approve' ? { ...choice?.computer ?? computerChoice.decisionOptions, ...bindingChoice.decisionOptions,
+                    publicLinkReview: publicLink?.review } : undefined;
             const ok = await decide(decision, {
                 ...existingOptions,
                 onExecution: (execution) => {
@@ -616,7 +628,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
         } finally {
             setIsDeciding(false);
         }
-    }, [accessDisabled, approvalHome.serverId, approvalRouteUnavailable, approvalWithheld, computerDeleted, bindingChoice, confidentialApproval, confidentialInputs, computerChoice, requesterDecision.withheld, decide, isDeciding, proposal, props.artifact.id, props.artifact.sourceServerId, question, secretPrompt, sessionConsentChoice, transcriptSource]);
+    }, [accessDisabled, approvalHome.serverId, approvalRouteUnavailable, approvalWithheld, computerDeleted, bindingChoice, confidentialApproval, confidentialInputs, computerChoice, requesterDecision.withheld, decide, isDeciding, proposal, publicLink, publicLinkWithheld, props.artifact.id, props.artifact.sourceServerId, question, secretPrompt, sessionConsentChoice, transcriptSource]);
     answerWithComputerChoice.current = options => { void onDecision('approve', { computer: options }); };
 
     // The sentence the card reads (or its title already says): its folded facts do not say a value it names again.
@@ -769,8 +781,9 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                     disabled={accessDisabled}
                     decisionDisabled={approvalRouteUnavailable && ownDecision?.decision !== 'cancel'}
                     approveHidden={computerDeleted}
-                    approveDisabled={approvalRouteUnavailable || approvalWithheld}
-                    approveAccessibilityHint={approvalWithheld ? readApprovalWithheldHint(approveAdmission) : undefined}
+                    approveDisabled={approvalRouteUnavailable || approvalWithheld || publicLinkWithheld}
+                    approveAccessibilityHint={approvalWithheld ? readApprovalWithheldHint(approveAdmission)
+                        : publicLink && publicLinkWithheld ? readPublicLinkApprovalWithheldHint(publicLink) : undefined}
                     disabledReason={approvalDisabledReason}
                     isDeciding={isDeciding}
                     onApprove={() => { void onDecision('approve'); }}
@@ -861,12 +874,12 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                     testID="approval-prompt-prompt-doc-diff" />
             // A Computer ask's card already says what and where; only a failure or output adds to it (as on the approval page).
             ) : computerAction && !failureOutcome && !toolOutput ? null
-            : actionFields && (deploymentRequest || actionFields.rows.length > 0 || failureOutcome || toolOutput) ? (
+            : shownFields && (deploymentRequest || shownFields.rows.length > 0 || failureOutcome || toolOutput) ? (
                 // A card is not a page section, wherever it sits: its disclosures stay the inline toggle.
                 <ItemGroupRowPositionBoundary>
                     {deploymentRequest ? <DeploymentRequestFacts reading={deploymentRequest} request={props.approval}
                         serverId={approvalHome.serverId} card={factsCard} decided={props.approval.status !== 'open'} testID="approval-prompt" />
-                        : <ActionApprovalFieldsCard {...factsCard} presentation={actionFields} request={props.approval}
+                        : <ActionApprovalFieldsCard {...factsCard} presentation={shownFields} request={props.approval}
                             serverId={approvalHome.serverId} />}
                 </ItemGroupRowPositionBoundary>
             ) : null}
@@ -880,10 +893,11 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
             {approvalRouteUnavailable ? (
                 <Text style={styles.previewText}>{t('actionConfirmations.homeUnavailable')}</Text>
             ) : null}
+            {publicLink ? <PublicLinkApprovalChoiceField choice={publicLink} onCard disabled={isDeciding} /> : null}
             <ApprovalSessionConsentRow choice={sessionConsentChoice} onCard
                 open={props.approval.status === 'open' && !decisionRecorded && !decisionDisabled}
                 agentLabel={describeApprovalAgent(props.approval.createdBy.agentId)} actionTitle={actionTitle}
-                disabled={isDeciding || approvalWithheld} />
+                disabled={isDeciding || approvalWithheld || publicLinkWithheld} />
         </ApprovalPromptChrome>
     );
 });

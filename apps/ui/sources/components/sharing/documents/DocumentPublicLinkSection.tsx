@@ -22,7 +22,7 @@ import { Modal } from '@/modal';
 import type { PluginSurfaceActionDispatchOutcome } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
 import type { useDocumentPublicLinkController } from './useDocumentPublicLinkController';
 import type { DocumentShareKind } from './documentShareAdapter';
-import { describePublicLinkNetworkConsequence } from '@/components/sharing/PublicLinkNetworkConfirmation';
+import { describePublicLinkNetworkConsequence } from '@/components/sharing/PublicLinkNetworkChoice';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, type DesignPreviewPhotoDeliveryV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { UNSPLASH_PHOTO_IMAGE_ORIGIN_V1 } from '@happier-dev/protocol/plugins/contributions/mediaSource';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
