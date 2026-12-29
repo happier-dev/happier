@@ -1,9 +1,6 @@
 import type { ManagedServiceSpec } from '@happier-dev/plugin-sdk/managed-services';
 import { OPEN_CODE_MANAGED_SERVER_STARTUP_TIMEOUT_MS } from './timeoutPolicy.js';
 import {
-  OPEN_CODE_HEALTHY_MARKER_RESPONSE,
-  OPEN_CODE_V2_HEALTH_PROBE,
-  OPEN_CODE_V2_INFO_PROBE,
   openCodeServerHealthPath,
   type OpenCodeRequestedServerDialect,
 } from './dialect.js';
@@ -49,7 +46,6 @@ export function buildOpenCodeManagedServerAttachSpec(params: Readonly<{
   id: string;
   baseUrl: string;
   requestedDialect: OpenCodeRequestedServerDialect;
-  autoReadiness?: 'firstRequest' | 'managedService';
 }>): ManagedServiceSpec {
   return {
     id: params.id,
@@ -57,10 +53,8 @@ export function buildOpenCodeManagedServerAttachSpec(params: Readonly<{
       kind: 'attach',
       baseUrl: params.baseUrl,
     },
-    // Session Auto keeps reachability on its first authenticated provider
-    // request. External browse has no request until this service is ready, so
-    // its managed-service owner tries released V2, V1 and preview V2 within
-    // one authenticated health attempt and one existing timeout budget.
+    // Auto determines readiness from the first authenticated dialect probe.
+    // The transport must let that probe see the server's status and body.
     healthCheck: params.requestedDialect === 'v1'
       ? {
           kind: 'http',
@@ -70,19 +64,6 @@ export function buildOpenCodeManagedServerAttachSpec(params: Readonly<{
           },
           timeoutMs: 5_000,
         }
-      : params.requestedDialect === 'auto'
-        && params.autoReadiness === 'managedService'
-        ? {
-            kind: 'http',
-            alternatives: [OPEN_CODE_V2_INFO_PROBE, {
-              target: {
-                kind: 'servicePath',
-                path: openCodeServerHealthPath('v1'),
-              },
-              response: OPEN_CODE_HEALTHY_MARKER_RESPONSE,
-            }, OPEN_CODE_V2_HEALTH_PROBE],
-            timeoutMs: 5_000,
-          }
       : { kind: 'none' },
     healthPolicy: {
       intervalMs: 10_000,

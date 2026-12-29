@@ -22,42 +22,6 @@ describe('buildOpenCodeManagedServerAttachSpec', () => {
     expect(spec.healthCheck).toEqual({ kind: 'none' });
   });
 
-  it('declares shaped released V2, V1 and preview V2 readiness when the managed-service owner owns Auto readiness', () => {
-    const spec = buildOpenCodeManagedServerAttachSpec({
-      id: 'opencode-external-browse',
-      baseUrl: 'http://127.0.0.1:4096',
-      requestedDialect: 'auto',
-      autoReadiness: 'managedService',
-    });
-
-    expect(spec.healthCheck).toEqual({
-      kind: 'http',
-      alternatives: [
-        {
-          target: { kind: 'servicePath', path: '/api/info' },
-          response: {
-            kind: 'jsonObject',
-            required: {
-              version: 'nonEmptyString',
-              pid: 'nonNegativeInteger',
-              urls: 'array',
-              paths: 'object',
-            },
-          },
-        },
-        {
-          target: { kind: 'servicePath', path: '/global/health' },
-          response: { kind: 'jsonObject', required: { healthy: 'true' } },
-        },
-        {
-          target: { kind: 'servicePath', path: '/api/health' },
-          response: { kind: 'jsonObject', required: { healthy: 'true' } },
-        },
-      ],
-      timeoutMs: 5_000,
-    });
-  });
-
   it('retains the legacy readiness route for explicit Stable attach', () => {
     const spec = buildOpenCodeManagedServerAttachSpec({
       id: 'opencode-server',

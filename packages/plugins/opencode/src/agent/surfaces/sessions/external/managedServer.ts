@@ -82,10 +82,8 @@ function readOwnedBrowseServer(
  *   mints its own credential. The shared spawn specification uses the
  *   resolved executable to select the generation and order the V2 readiness probes.
  * - A configured base URL — the user's own process; Happier attaches to it and
- *   the host applies the password the user recorded, if any. With no trustworthy
- *   local executable fact, readiness uses authenticated shaped responses from
- *   the server itself: released V2 `/api/info`, V1 `/global/health` or preview
- *   V2 `/api/health`, within one managed-service deadline.
+ *   the host applies the password the user recorded, if any. The first
+ *   authenticated dialect probe classifies the server's responses.
  */
 export async function resolveOpenCodeExternalSessionsManagedService(
   request: AgentExternalSessionsManagedEndpointServiceRequest,
@@ -110,7 +108,6 @@ export async function resolveOpenCodeSessionReadService(
       id: attachServiceId(normalizedBaseUrl),
       baseUrl: normalizedBaseUrl,
       requestedDialect: 'auto',
-      autoReadiness: 'managedService',
     }) };
   }
   const owned = readOwnedBrowseServer(source);
