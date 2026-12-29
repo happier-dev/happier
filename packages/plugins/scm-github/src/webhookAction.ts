@@ -374,6 +374,7 @@ async function admitChannelComment(input: Readonly<{
 }>): Promise<PluginWebhookActionResult> {
   const { connectionId, webhookEndpointId, comment, context: { services, signal } } = input;
   const ignored = { kind: 'settled', disposition: 'ignored' } as const;
+  if (comment.isForeignEdit) return ignored;
   try {
     const snapshots = ConversationProviderConnectionReadResultV1Schema.parse(await services.actions.execute({
       pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead,

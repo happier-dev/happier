@@ -808,7 +808,8 @@ describe('GitHub webhook Action', () => {
     await deliver('edited', 1, author);
     await deliver('edited', 1, author);
     await deliver('edited', 2, author);
-    await deliver('edited', 3, maintainer);
+    // The author isn't the one who said this, whether or not the comment was taken in before.
+    await expect(deliver('edited', 3, maintainer)).resolves.toEqual({ kind: 'settled', disposition: 'ignored' });
     await expect(deliver('edited', 4, maintainer, { id: 98, login: 'channels-team[bot]', type: 'Bot' }))
       .resolves.toEqual({ kind: 'settled', disposition: 'ignored' });
     await deliver('edited', 5, reviewBot, reviewBot);
@@ -822,8 +823,6 @@ describe('GitHub webhook Action', () => {
       [`${base}:edit`, '99', 'Text of minute 1'],
       [`${base}:edit`, '99', 'Text of minute 1'],
       [`${base}:edit`, '99', 'Text of minute 2'],
-      // Somebody else's change stays with the comment that was already taken in.
-      [base, '99', 'Text of minute 3'],
       [base, '103', 'Text of minute 5'],
     ]);
     const occurrences = admissions.map(admission => (admission as { entry: { observation: { observation: { occurrenceId: string } } } })

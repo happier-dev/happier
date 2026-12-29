@@ -34,6 +34,8 @@ export type GithubIssueCommentWebhookObservationV1 = Readonly<{
   isUnsupportedEdit: boolean;
   /** The person who wrote the comment changed it. Nobody else's change counts as something that person said. */
   isAuthorEdit: boolean;
+  /** Somebody other than the author changed the comment, so its text isn't what the author said. */
+  isForeignEdit: boolean;
   actor: GithubActorV1;
 }>;
 
@@ -152,6 +154,7 @@ function normalizeIssueComment(payload: JsonObject): GithubIssueCommentWebhookOb
   const createdAtMs = readTimestamp(comment, 'created_at');
   const updatedAtMs = readTimestamp(comment, 'updated_at');
   const actor = readActor(comment.user, 'comment.user');
+  const editedByAuthor = isObject(payload.sender) && String(payload.sender.id) === actor.id;
   return Object.freeze({
     occurrenceKey: githubIssueCommentOccurrenceId(repository.id, commentId),
     repositoryId: repository.id,
@@ -172,7 +175,8 @@ function normalizeIssueComment(payload: JsonObject): GithubIssueCommentWebhookOb
     action,
     isUnsupportedEdit: action === 'edited' || createdAtMs !== updatedAtMs,
     // Bots rewrite one status comment again and again: each of their comments counts once.
-    isAuthorEdit: action === 'edited' && actor.kind === 'human' && isObject(payload.sender) && String(payload.sender.id) === actor.id,
+    isAuthorEdit: action === 'edited' && actor.kind === 'human' && editedByAuthor,
+    isForeignEdit: action === 'edited' && !editedByAuthor,
     actor,
   });
 }
