@@ -2554,7 +2554,7 @@ describe('Environment draft Machine Home', () => {
     check: (screen: PlatformRefusalScreen) => Promise<void>,
     refusal: { code: string; details?: unknown; effectAttempted?: boolean } = { code: 'provider_request_failed' },
     continuation?: 'approve' | 'decline' | 'occupied' | 'existing' | 'unlinked' | 'otherPlace' | 'unlinkedOtherPlace' | 'unlinkedUnknownPlace' | 'provisioned'
-      | 'useExisting' | 'providerNotice' | 'checkoutProviderNotice', deploySettlement: 'failed' | 'cancelled' = 'failed') {
+      | 'useExisting' | 'providerNotice' | 'checkoutProviderNotice' | 'updatedController', deploySettlement: 'failed' | 'cancelled' = 'failed') {
     const checkout = continuation === 'approve' || continuation === 'decline' || continuation === 'occupied' ? continuation : undefined;
     const holdDeploy = checkout === 'approve';
     const deploymentResult = createDeferred<void>();
@@ -2565,7 +2565,8 @@ describe('Environment draft Machine Home', () => {
     const retryLink = (refusal.code === 'railway_options_unavailable' || refusal.code === 'needsGitAccess') && refusal.effectAttempted === false;
     const checkoutNotice = continuation === 'checkoutProviderNotice';
     const destinationOccupied = checkout === 'occupied' || checkoutNotice;
-    const reviewNotice = continuation === 'providerNotice' || continuation === 'checkoutProviderNotice'
+    const updatedController = continuation === 'updatedController';
+    const reviewNotice = continuation === 'providerNotice' || continuation === 'checkoutProviderNotice' || updatedController
       ? 'Uploads build on the controller using the pinned toolchain.' : undefined;
     const imagePin = `sha256:${'b1'.repeat(32)}`;
     const serverId = await homes.addHome({ name: 'Project', serverUrl: `https://${host}.test`, accountId: 'alice',
@@ -2813,7 +2814,7 @@ describe('Environment draft Machine Home', () => {
                   target: { kind: 'account', account: selectedAccountRef } },
                 providerIdentity: { providerAccountId: 'organization', providerResourceId: 'created-beta', providerEnvironment: 'production' },
                 providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
-                preparedNative: { projectName: 'taken-project', reviewNotice },
+                preparedNative: { projectName: 'taken-project', reviewNotice: updatedController ? 'The controller will build the reviewed commit.' : reviewNotice },
               },
             } },
             context: {} as Parameters<NonNullable<typeof confirmation>>[0]['context'] });
@@ -2921,6 +2922,15 @@ describe('Environment draft Machine Home', () => {
         expect(attempts).toEqual(['checkout-required']);
         expect(screen.getTextContent()).toContain(reviewNotice);
         await act(async () => frame().press());
+        if (updatedController) {
+          await settle(() => expect(frame().primary.title).toBe(t('newApp.deploy.deployWithTheseAction')));
+          await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({
+            id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now(),
+            metadata: createMachineMetadataFixture({ homeDir: '/work', host: 'renamed-controller.local' }),
+          })]);
+          await settle(() => expect(frame().primary.title).toBe(t('newApp.deploy.deployWithTheseAction')));
+          await act(async () => frame().press());
+        }
         await settle(() => expect(attempts, screen.getTextContent()).toEqual(['checkout-required', 'open', 'deploy']));
         expect(screen.findHostByTestId('project-deployments.draft.deployReview')).toBeNull();
         expect(creates).toBe(1);
@@ -3137,6 +3147,11 @@ describe('Environment draft Machine Home', () => {
   it.each(['decline', 'occupied'] as const)('handles the %s checkout inline after creating the platform service', async checkout => {
     await refusePlatformCreateAfterSave('draft-platform-checkout-' + checkout,
       { phase: 'unused', errorClass: 'Error', errorCode: null, httpStatus: 0 }, async () => {}, undefined, checkout);
+  });
+
+  it('keeps the first Deploy review open when the saved Environment’s controller name updates', async () => {
+    await refusePlatformCreateAfterSave('draft-platform-updated-controller',
+      { phase: 'unused', errorClass: 'Error', errorCode: null, httpStatus: 0 }, async () => {}, undefined, 'updatedController');
   });
 
   it('keeps a known Railway deploy refusal out of the unknown state while Home delivers its failed receipt', async () => {

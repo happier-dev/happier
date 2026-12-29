@@ -1074,12 +1074,15 @@ export const DeploymentEnvironmentDraft = React.memo(
     React.useEffect(() => {
       setRetention('alwaysOn');
     }, [chosen?.id]);
-    // A prepared run carries the exact operands it was prepared from; any edit makes it stale.
-    React.useEffect(() => {
+    // Draft edits invalidate Create review. Deploy reviews the saved Environment and can outlive a draft refresh.
+    const invalidateDraftReview = useEventCallback(() => {
       setPrepared(null);
       setSteppedReview(null);
-      answerStepConfirmation(false);
-    }, [answerStepConfirmation, projectSelection, name, chosen?.id, branch, composePath, composeDocument, imageName, imagePort, folderPath, folderEnvFiles, storedDefinition, domainChoices, templateChoices, production, deployerMode, deployerPrincipals, retention, onPlatform, copyChoices, platformProvider, provisionDrafts, repositoryBuild, railpackFields, railpackBuilder?.id]);
+      if (!reviewingDeploy) answerStepConfirmation(false);
+    });
+    React.useEffect(() => {
+      invalidateDraftReview();
+    }, [invalidateDraftReview, projectSelection, name, chosen?.id, branch, composePath, composeDocument, imageName, imagePort, folderPath, folderEnvFiles, storedDefinition, domainChoices, templateChoices, production, deployerMode, deployerPrincipals, retention, onPlatform, copyChoices, platformProvider, provisionDrafts, repositoryBuild, railpackFields, railpackBuilder?.id]);
     // A folder reads home-relative on its own Machine, as Open and the path browser show it.
     const folderLabel = (path: string) => formatPathRelativeToHome(path, chosen?.metadata?.homeDir ?? null);
     const pickFolder = async () => {
