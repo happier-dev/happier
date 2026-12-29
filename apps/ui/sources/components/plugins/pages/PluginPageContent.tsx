@@ -153,7 +153,7 @@ export function PluginPageContent(props: Readonly<{
     policyContext?: PluginUiPolicyEvaluationContext;
     appChrome?: boolean;
     accountScopeRestoring?: boolean;
-    entryDetail?: boolean;
+    entryDismissHref?: string | null;
     /** The target adapter chooses its incumbent physical host inside page focus/visibility. */
     renderContent?: (content: React.ReactElement) => React.ReactNode;
     pluginId: string;
@@ -544,7 +544,7 @@ export function PluginPageContent(props: Readonly<{
         phone,
     ]);
     // An addressed entry is already pushed on a phone, even before its renderer reports a Back step.
-    const phoneEntry = props.appChrome === true && phone && props.entryDetail === true;
+    const phoneEntry = props.appChrome === true && phone && props.entryDismissHref != null;
     const rootPath = props.routePathFor('', null);
     const pageBackStep = React.useSyncExternalStore(locationOwner.subscribe, locationOwner.hasBackStep, locationOwner.hasBackStep);
     const mainScreen = useIsAppDestinationRootPath(rootPath) && !pageBackStep && !phoneEntry;
@@ -635,7 +635,7 @@ export function PluginPageContent(props: Readonly<{
     if (declarationPending) {
         const loading = (
             <View testID="plugin-app-page-establishing" style={{ flex: 1 }}>
-                {props.appChrome ? <PluginAppPageLoadingFrame testID="plugin-app-page-loading" entryDetail={props.entryDetail === true} /> : (
+                {props.appChrome ? <PluginAppPageLoadingFrame testID="plugin-app-page-loading" entryDismissHref={props.entryDismissHref} /> : (
                     <View style={pluginPageContentFrameStyle}>
                         <PluginSurfaceFallback testID="plugin-app-page-loading" state="loading" />
                     </View>
@@ -645,7 +645,7 @@ export function PluginPageContent(props: Readonly<{
         return renderPage(
             <>
                 {props.appChrome ? <Stack.Screen options={headerOptions} /> : null}
-                {props.entryDetail ? renderHostedContent(loading) : loading}
+                {props.entryDismissHref != null ? renderHostedContent(loading) : loading}
             </>
         );
     }
@@ -700,7 +700,7 @@ export function PluginPageContent(props: Readonly<{
                     <PluginPageBackStepProvider owner={locationOwner} readBackLocation={props.readBackLocation}>
                     <NavigationLargeTitleProvider largeTitle={largeTitle}>
                     <PluginPageIdentityHeaderProvider pluginId={props.pluginId} title={headerTitle} icon={page.icon} description={page.description} headerStyle={page.headerStyle === 'toolbar' ? 'toolbar' : undefined}
-                        largeTitle={largeTitle} entryDetail={props.entryDetail === true}
+                        largeTitle={largeTitle} entryDismissHref={props.entryDismissHref}
                         // A Machine or Project page is a tab under that host's own header (plan 30 §3.7): that header is its
                         // identity, so a page still loading draws no second title that leaves when it arrives.
                         identityOwner={page.target.kind === 'app' ? 'page' : 'host'}>

@@ -1695,6 +1695,8 @@ describe('plugin app page host route (EU-5b)', () => {
         const { AppShellPluginUiProjectionValueProvider } = await import('./AppShellPluginUiProjection');
         const { MultiPaneHostWithBottom } = await import('@/components/ui/panels/MultiPaneHostWithBottom');
         const { readPaneGeometry, writePaneGeometry } = await import('@/sync/domains/state/paneGeometryUiState');
+        const { act } = await import('react-test-renderer');
+        const { dispatchEscapeToLayerStack } = await import('@/keyboard/escape');
         const detailsPaneWidthPx = 610;
         const previousWidth = readPaneGeometry('detailsPaneWidthPx');
         const previousSettings = storage.getState().localSettings;
@@ -1725,6 +1727,10 @@ describe('plugin app page host route (EU-5b)', () => {
             const pane = screen.findByType<typeof MultiPaneHostWithBottom>(MultiPaneHostWithBottom);
             expect(pane.props.layout.details).toBe('docked');
             expect(pane.props.detailsDockWidthPx).toBe(detailsPaneWidthPx);
+            expect(reactNativeSurfaceProps).toHaveLength(0);
+            const replacementsBeforeEscape = routerReplacements.length;
+            await act(async () => { expect(dispatchEscapeToLayerStack({ key: 'Escape' })).toBe(true); });
+            expect(routerReplacements.slice(replacementsBeforeEscape)).toEqual(['/plugins/happier.triage/triage/sv%2Cassigned']);
             expect(reactNativeSurfaceProps).toHaveLength(0);
             await screen.unmount();
         } finally {

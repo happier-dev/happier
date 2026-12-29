@@ -38,6 +38,7 @@ export type PluginSurfacePageIdentity = Readonly<{
     header: React.ReactNode;
     loadingHeader?: React.ReactNode;
     loadingFrame: 'column' | 'collection' | 'collection-detail';
+    entryDismissHref?: string | null;
 }>;
 
 export const PluginSurfacePageHeaderContext = React.createContext<PluginSurfacePageIdentity | null>(null);

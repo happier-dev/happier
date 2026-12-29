@@ -61,7 +61,7 @@ describe('whole-UI inline context provider stability pass 2 cost contracts', () 
         function Harness() {
             const [, setTick] = React.useState(0);
             bumpParent = setTick;
-            return <PluginAppPageLoadingFrame testID="plugin-loading-test" entryDetail={false} />;
+            return <PluginAppPageLoadingFrame testID="plugin-loading-test" />;
         }
 
         const screen = await renderScreen(<Harness />);

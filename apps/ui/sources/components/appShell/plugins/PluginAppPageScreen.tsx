@@ -5,7 +5,7 @@ import { DetailsPaneSlotHost } from '@/components/appShell/panes/details/Details
 import { useDestinationInstance, type DestinationInstanceContextValue } from '@/components/appShell/workspace/destinationInstanceContext';
 import { PluginPageContent } from '@/components/plugins/pages/PluginPageContent';
 import { resolvePluginPageForRoute, usePluginPages, selectPluginPagePlacements } from '@/components/plugins/pages/pluginPages';
-import { buildPluginAppPageRoutePath, pluginAppPageRouteSelectsEntry, readPluginAppPageLocation } from '@/components/plugins/pages/pluginPageRoute';
+import { buildPluginAppPageEntryDismissHref, buildPluginAppPageRoutePath, readPluginAppPageLocation } from '@/components/plugins/pages/pluginPageRoute';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { useAppShellPluginUiPageProjection, useProjectedPluginLocalizedTextResolver } from './AppShellPluginUiProjection';
 import { t } from '@/text';
@@ -78,7 +78,7 @@ export function PluginAppPageScreen(props: Readonly<{
         joinedArtifact={props.joinedArtifact}
         contextualExecutionTarget={executionTarget}
         initialView={props.view ?? null}
-        entryDetail={pluginAppPageRouteSelectsEntry(props.pluginId, props.subPath)}
+        entryDismissHref={buildPluginAppPageEntryDismissHref(props)}
         accountScopeRestoring={coldAccountRestorePending || (appliedRuntimeAvailable && !isDataReady)}
         renderContent={renderContent} appChrome />;
 }

@@ -70,7 +70,24 @@ export function readPluginAppPageLocation(subPath: string | null): Readonly<{
 /** The selected entry is part of Triage's shareable route even before its page is declared. */
 export function pluginAppPageRouteSelectsEntry(pluginId: string, subPath: string | null): boolean {
     return pluginId === TRIAGE_APP_PAGE_DESTINATION_V1.pluginId
-        && (readPluginAppPageLocation(subPath)?.subPath.split('/').some(segment => readTriageEntryRouteSegmentV1(segment) !== null) ?? false);
+        && (readPluginAppPageLocation(subPath)?.subPath.split('/').some(isTriageEntrySegment) ?? false);
+}
+
+function isTriageEntrySegment(segment: string): boolean {
+    return readTriageEntryRouteSegmentV1(segment) !== null;
+}
+
+export function buildPluginAppPageEntryDismissHref(input: Readonly<{
+    pluginId: string; localId: string; subPath: string | null; view?: string | null;
+}>): string | null {
+    if (input.pluginId !== TRIAGE_APP_PAGE_DESTINATION_V1.pluginId) return null;
+    const location = readPluginAppPageLocation(input.subPath);
+    if (!location) return null;
+    const segments = location.subPath.split('/');
+    const remaining = segments.filter(segment => !isTriageEntrySegment(segment));
+    return remaining.length === segments.length ? null : buildPluginAppPageRoutePath({
+        ...input, subPath: remaining.join('/'), machine: location.machine,
+    });
 }
 
 /** Exact app-page address before URL parsing can normalize away invalid path segments. */

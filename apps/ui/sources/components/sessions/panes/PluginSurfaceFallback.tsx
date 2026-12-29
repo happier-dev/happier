@@ -185,8 +185,9 @@ export function PluginSurfaceFallback(props: Readonly<{
         const loadingHeader = pageHeader ? <PluginMachineExecutionChipPlacePendingContext.Provider value>
             {pageIdentity?.loadingHeader ?? pageHeader}
         </PluginMachineExecutionChipPlacePendingContext.Provider> : null;
-        if (pageIdentity?.loadingFrame === 'collection-detail') {
-            return <PluginAppPageEntryLoading testID={props.testID} accessibilityLabel={card.title} header={loadingHeader}>
+        if (pageIdentity?.entryDismissHref != null) {
+            return <PluginAppPageEntryLoading testID={props.testID} accessibilityLabel={card.title} header={loadingHeader}
+                dismissHref={pageIdentity.entryDismissHref}>
                 {skeleton}
             </PluginAppPageEntryLoading>;
         }

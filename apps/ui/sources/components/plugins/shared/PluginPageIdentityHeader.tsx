@@ -40,20 +40,23 @@ export function PluginPageColumnEdges(props: Readonly<{ canvas?: boolean; childr
 }
 
 /** Reserve the App page toolbar while its declaration and title are still loading. */
-export function PluginAppPageLoadingFrame(props: Readonly<{ testID: string; entryDetail?: boolean }>): React.ReactElement {
+export function PluginAppPageLoadingFrame(props: Readonly<{ testID: string; entryDismissHref?: string | null }>): React.ReactElement {
     const slot = useDetailsPaneSlotBinding();
     const beside = useDetailsPaneAvailable();
+    const { entryDismissHref, testID } = props;
+    const entryDetail = entryDismissHref != null;
     const headerValue = React.useMemo<PluginSurfacePageIdentity>(() => ({
-        header: <PluginPageIdentityToolbarRow testID={`${props.testID}-toolbar`} entryDetail={props.entryDetail} />,
-        loadingFrame: props.entryDetail ? 'collection-detail' : 'collection',
-    }), [props.entryDetail, props.testID]);
+        header: <PluginPageIdentityToolbarRow testID={`${testID}-toolbar`} entryDetail={entryDetail} />,
+        loadingFrame: entryDetail ? 'collection-detail' : 'collection',
+        entryDismissHref,
+    }), [entryDetail, entryDismissHref, testID]);
     const frame = <View style={pluginPageContentFrameStyle}>
         <PluginSurfacePageHeaderContext.Provider value={headerValue}>
             <PluginSurfaceFallback testID={props.testID} state="loading" />
         </PluginSurfacePageHeaderContext.Provider>
     </View>;
     // The chunk and workspace-hydration fallbacks run before the page has installed its slot.
-    return props.entryDetail && beside && slot === null ? <DetailsPaneSlotHost>{frame}</DetailsPaneSlotHost> : frame;
+    return entryDetail && beside && slot === null ? <DetailsPaneSlotHost>{frame}</DetailsPaneSlotHost> : frame;
 }
 
 /**
@@ -74,7 +77,7 @@ export function PluginPageIdentityHeaderProvider(props: Readonly<{
      * identity is that large title, where the loaded Collection draws it.
      */
     largeTitle?: boolean;
-    entryDetail?: boolean;
+    entryDismissHref?: string | null;
     /**
      * `host`: the page is a tab of a host page whose own header already names it (a Machine page), so a page that
      * has not loaded draws no second identity above its state. Default `page`.
@@ -92,8 +95,9 @@ export function PluginPageIdentityHeaderProvider(props: Readonly<{
     const installedPackage = app.installedPackage;
     const identity = React.useMemo<PluginSurfacePageIdentity | null>(() => {
         if (props.identityOwner === 'host') return null;
-        const entryLoading = props.entryDetail ? {
+        const entryLoading = props.entryDismissHref != null ? {
             loadingFrame: 'collection-detail' as const,
+            entryDismissHref: props.entryDismissHref,
             loadingHeader: <PluginPageIdentityToolbarRow testID={`plugin-page-identity-toolbar:${props.pluginId}`} title={props.title} entryDetail />,
         } : {};
         if (props.largeTitle === true) {
@@ -122,7 +126,7 @@ export function PluginPageIdentityHeaderProvider(props: Readonly<{
             loadingFrame: 'column',
             ...entryLoading,
         };
-    }, [app.machineId, app.serverId, chromeShowsTitle, installedPackage, props.description, props.headerStyle, props.icon, props.identityOwner, props.entryDetail, props.largeTitle, props.pluginId, props.title]);
+    }, [app.machineId, app.serverId, chromeShowsTitle, installedPackage, props.description, props.headerStyle, props.icon, props.identityOwner, props.entryDismissHref, props.largeTitle, props.pluginId, props.title]);
     return <PluginSurfacePageHeaderContext.Provider value={identity}>{props.children}</PluginSurfacePageHeaderContext.Provider>;
 }
 
