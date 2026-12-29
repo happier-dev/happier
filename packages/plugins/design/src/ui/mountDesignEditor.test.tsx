@@ -4161,6 +4161,56 @@ describe('Studio tools on a brand-new Work', () => {
         expect(studio.head().work.viewports.map(view => view.width)).toEqual([...work.viewports.map(view => view.width), 1024]);
     });
 
+
+    it.each(['page', 'viewport'] as const)('draws a checkout picture first seen in a %s receipt', async mutation => {
+        const image = createDesignPackageAssetV1('image/png', Uint8Array.of(137, 80, 78, 71));
+        const work = createPricingWork();
+        const frameId = work.nodes.pricing!.children[0]!;
+        const frame = work.frames[frameId]!;
+        const layerTree = importDesignHtml('<img alt="Checkout replacement">');
+        const imageId = layerTree.roots[0]!;
+        const layer = layerTree.nodes[imageId]!;
+        if (layer.kind !== 'element') throw new Error('Expected the checkout image');
+        layer.assetId = image.assetId;
+        const ref = { kind: 'repo' as const, workspaceId: 'checkout', machineId: 'machine', path: '.happier/designs/pricing/work.json' };
+        const before = { manifestHash: 'a'.repeat(64), files: {} };
+        const after = { manifestHash: 'b'.repeat(64), files: { 'assets/picture.png': 'c'.repeat(64) } };
+        const action = mutation === 'page' ? DESIGN_ACTION_IDS.pages : DESIGN_ACTION_IDS.viewports;
+        let saved: typeof work | undefined;
+        const executeAction: DesignEditorMountInput['executeAction'] = async (id, value) => {
+            if (id === 'discussion.list') return emptyDiscussions;
+            if (id === action) {
+                const input = value as { roots: typeof work.roots; nodes: typeof work.nodes; viewports: typeof work.viewports };
+                saved = {
+                    ...work,
+                    ...(mutation === 'page' ? { roots: input.roots, nodes: input.nodes } : { viewports: input.viewports }),
+                    assets: [...work.assets, image.assetId],
+                    frames: { ...work.frames, [frameId]: { ...frame, frameRevision: 2, layerTree } },
+                };
+                return { work: saved, repoSaveBasis: after, frameRevisions: { [frameId]: 2 } };
+            }
+            if (id === DESIGN_ACTION_IDS.read && saved) return {
+                ref, work: saved, repoSaveBasis: after, title: 'Pricing', header: { title: 'Pricing', kind: work.kind },
+                diagnostics: [], breakpoints: [1440, 390], media: encodeDesignRepoActionMedia({ assets: [image], fontFaces: [] }),
+            };
+            throw new Error(id);
+        };
+        const studio = await mountBlank({ opened: { ref, title: 'Pricing', work, repoSaveBasis: before, diagnostics: [],
+            breakpointProjection: { breakpoints: [1440, 390], personalBreakpoints: [] }, canEdit: true }, executeAction });
+        const control = mutation === 'page' ? studio.button('New page') : studio.host.querySelector<HTMLButtonElement>('.dce-addvp')!;
+        await act(async () => control.click());
+        await studio.settle();
+        if (mutation === 'page') {
+            const pricing = [...studio.host.querySelectorAll<HTMLButtonElement>('.dce-pg')]
+                .find(button => button.querySelector('.t')?.textContent === work.nodes.pricing!.title)!;
+            await act(async () => pricing.click());
+            await studio.settle();
+        }
+        const drawn = [...studio.host.querySelectorAll('[data-dce-placement]')].map(placement =>
+            placement.shadowRoot?.querySelector<HTMLImageElement>('[alt="Checkout replacement"]')).find(Boolean);
+        expect(drawn?.src).toBe('data:image/png;base64,iVBORw==');
+    });
+
     it('the Work menu\'s Viewports page turns a social preset on through one viewports/update', async () => {
         const studio = await mountBlank();
         await act(async () => studio.button('Untitled design: rename or link to a Project').click());

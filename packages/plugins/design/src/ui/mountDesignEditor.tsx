@@ -1811,7 +1811,20 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       return false;
     }
     if (repo) {
-      acceptRepoMutation(result);
+      const next = acceptRepoMutation(result, repo);
+      if ([...collectDesignSceneAssetIds(next)].some(id => !media?.assets.has(id))) {
+        const { basis, revision } = repo;
+        try {
+          const current = await readRepoDesignEditor(input.executeAction, repo.ref, input.signal);
+          if (!root || input.signal.aborted) return false;
+          const matches = matchesRepoSceneBasis(basis, current.repoSaveBasis);
+          installRepoWork(current, undefined, matches ? basis : undefined);
+          if (matches) repo.revision = revision;
+        } catch (error) {
+          await presentActionFailure(error, say('plugins.design.ui.couldNotRefreshTheCheckout', 'Could not refresh the checkout.'));
+          return false;
+        }
+      }
       return true;
     }
     const revision = readRevision(result);
@@ -1847,21 +1860,21 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     acceptRepoObservations(basis, diagnostics);
   }
 
-  function acceptRepoMutation(result: unknown) {
-    if (!repo) return;
+  function acceptRepoMutation(result: unknown, checkout: NonNullable<typeof repo>) {
     if (!isRecord(result)) throw new Error(say('plugins.design.ui.theSavedDesignWorkCould', 'The saved Design work could not be read.'));
     const next = DesignWorkV1Schema.parse(result.work);
     const basis = DesignRepoSaveBasisSchema.parse(result.repoSaveBasis);
     const diagnostics = DesignRepoReadResultSchema.shape.diagnostics.optional().parse(result.diagnostics);
-    if (!repo.draft) {
+    if (!checkout.draft) {
       // A queued edit still belongs to the scene the person saw before this receipt.
-      for (const [entry, overlapped] of repo.pendingEdits) {
-        if (!overlapped && historyLost(entry, committed, next)) repo.pendingEdits.set(entry, true);
+      for (const [entry, overlapped] of checkout.pendingEdits) {
+        if (!overlapped && historyLost(entry, committed, next)) checkout.pendingEdits.set(entry, true);
       }
     }
     layerHistory.invalidate(entry => historyLost(entry, committed, next));
     acceptRepoSave(basis, result.workspaceFileWrite, diagnostics);
     committed = next;
+    return next;
   }
 
   async function createPage(snapshot: DesignWorkV1, refuse: RefuseSave) {
@@ -2458,22 +2471,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             ...(request.viewportId ? { viewportId: request.viewportId } : {}),
           }, options);
           if (awaitingApproval(result, 'design', refuse)) return;
-          await adoptMutation(result);
-          if (!committed || !root || input.signal.aborted) return;
           title = request.title;
-          if ([...collectDesignSceneAssetIds(committed)].some(id => !media?.assets.has(id))) {
-            const { basis, revision } = repo;
-            try {
-              const current = await readRepoDesignEditor(input.executeAction, repo.ref, input.signal);
-              if (!root || input.signal.aborted) return;
-              const matches = matchesRepoSceneBasis(basis, current.repoSaveBasis);
-              installRepoWork(current, undefined, matches ? basis : undefined);
-              if (matches) repo.revision = revision;
-            } catch (error) {
-              await presentActionFailure(error, say('plugins.design.ui.couldNotRefreshTheCheckout', 'Could not refresh the checkout.'));
-              return;
-            }
-          }
+          if (!await adoptMutation(result)) return;
           if (root && !input.signal.aborted) input.onStatus(say('plugins.design.ui.updated', 'Updated {title}.', { title: request.title }));
         });
       } catch (error) {

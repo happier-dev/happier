@@ -502,7 +502,7 @@ export async function updateDesignRepoPages(checkout: DesignRepoCheckout, input:
     const updated = DesignWorkV1Schema.safeParse(setDesignWorkPages(before, pages));
     if (!updated.success) fail('design_invalid_edit', 'The updated work has invalid scene references.');
     const work = updated.data;
-    const saved = await writeDesignRepoWork(checkout, { ref, repoSaveBasis, before, work, confirmUnsupportedMarkup }, manifest, operands);
+    const saved = await writeDesignRepoWork(checkout, { ref, repoSaveBasis, before, work, confirmUnsupportedMarkup, observeSceneAssets: true }, manifest, operands);
     // This receipt includes the full Work, so it can also acknowledge the retained frames it read.
     const files = { ...saved.repoSaveBasis.files };
     for (const id of Object.keys(work.frames)) {
@@ -514,10 +514,10 @@ export async function updateDesignRepoPages(checkout: DesignRepoCheckout, input:
 }
 
 export function saveDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInput): Promise<DesignRepoSaveResult> {
-    return writeDesignRepoWork(checkout, input);
+    return writeDesignRepoWork(checkout, { ...input, observeSceneAssets: true });
 }
 
-async function writeDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInput,
+async function writeDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInput & { observeSceneAssets?: true },
     observed?: ObservedManifest, operands?: Awaited<ReturnType<typeof openDesignRepoManifest>>['operands']): Promise<DesignRepoSaveResult> {
     const { ref, repoSaveBasis, before, work, media } = input;
     const write = writer(checkout);
@@ -623,6 +623,18 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInpu
     const manifest = { ...manifestFields(work), title: input.title ?? previous.title, frames, assets, fontFaces,
         ...(previous.designSystemRef ? { designSystemRef: previous.designSystemRef } : {}) };
     const manifestChanged = !pluginJsonValuesEqual(manifest, previous);
+    // Full Work receipts can introduce media through an externally edited frame. Observe only the
+    // newly required members, keeping the caller's hashes for bytes it has already seen.
+    if (input.observeSceneAssets) {
+        const unobserved = [...collectDesignSceneAssetIds(work, fontFaces)].flatMap(id => {
+            const file = previous.assets[id]?.file;
+            return file && !Object.hasOwn(files, file) ? [file] : [];
+        });
+        for (const [file, bytes] of await readOperands(checkout, ref, unobserved)) {
+            if (bytes === undefined) missing(file);
+            files[file] = computeSha256HexDigest(bytes);
+        }
+    }
     const stageAssets = () => Object.values(assets).flatMap(asset => {
         const bytes = addedAssets.get(asset.file);
         if (!bytes) return [];
@@ -643,7 +655,7 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInpu
         return { repoSaveBasis: { ...repoSaveBasis, files }, frameRevisions,
             workspaceFileWrite: { workspaceId: ref.workspaceId, path, hash } };
     }
-    if (!manifestChanged && writes.length === 0 && !addedAssets.size) return { repoSaveBasis, frameRevisions };
+    if (!manifestChanged && writes.length === 0 && !addedAssets.size) return { repoSaveBasis: { ...repoSaveBasis, files }, frameRevisions };
 
     await Promise.all([
         ...writes.map(async member => {
