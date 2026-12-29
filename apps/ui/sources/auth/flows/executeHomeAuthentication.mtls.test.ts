@@ -639,13 +639,22 @@ describe('executeHomeAuthentication native mTLS', () => {
         }
     });
 
-    it.each(['accepted', 'declined', 'automatic', 'managed refusal'] as const)(
-        'handles a first certificate sign-in when the choice is %s', async decision => {
+    it.each([
+        { decision: 'accepted', invitation: false },
+        { decision: 'declined', invitation: false },
+        { decision: 'automatic', invitation: false },
+        { decision: 'managed refusal', invitation: false },
+        { decision: 'accepted', invitation: true },
+        { decision: 'declined', invitation: true },
+    ] as const)(
+        'handles a first certificate sign-in ($decision, invitation: $invitation)', async ({ decision, invitation }) => {
             const gateway = 'https://edge.example.test';
             boundary.approvedCertificateOrigin.current = gateway;
             const confirm = vi.mocked(Modal.confirm);
             confirm.mockClear();
             if (decision === 'accepted' || decision === 'declined') confirm.mockResolvedValueOnce(decision === 'accepted');
+            const teamAdmission = invitation ? { teamId: 'team-1', invitationToken: 'invitation', origin: 'home' as const } : undefined;
+            const firstRequest = invitation ? { teamId: 'team-1', admission: { kind: 'team_invitation', token: 'invitation' } } : {};
             const signIns: unknown[] = [];
             boundary.request.mockImplementation(async (input, init) => {
                 const path = new URL(String(input)).pathname;
@@ -657,15 +666,26 @@ describe('executeHomeAuthentication native mTLS', () => {
                 const body = JSON.parse(String(init?.body));
                 signIns.push(body);
                 return body.provisionPlain === true
-                    ? Response.json({ success: true, token: 'new-account' })
-                    : Response.json({ error: decision === 'managed refusal' ? 'not-eligible' : 'keyed-authentication-required' }, { status: 403 });
+                    ? Response.json({ success: true, token: 'new-account', ...(invitation ? { teamId: 'team-1' } : {}) })
+                    : Response.json({
+                        error: decision === 'managed refusal' ? 'not-eligible' : 'keyed-authentication-required',
+                        ...(invitation ? { teamInvitation: true } : {}),
+                    }, { status: 403 });
             });
             const loginWithCredentials = vi.fn(async () => ({ kind: 'completed' as const }));
             const outcome = await executeHomeAuthentication({
-                request, loginWithCredentials, returnTo: '/', automatic: decision === 'automatic' ? true : undefined,
+                request, loginWithCredentials, returnTo: '/', automatic: decision === 'automatic' ? true : undefined, teamAdmission,
             });
             expect(confirm).toHaveBeenCalledTimes(decision === 'accepted' || decision === 'declined' ? 1 : 0);
-            expect(signIns).toEqual(decision === 'accepted' ? [{}, { provisionPlain: true }] : [{}]);
+            expect(signIns).toEqual(decision === 'accepted' ? [firstRequest, { ...firstRequest, provisionPlain: true }] : [firstRequest]);
+            if (invitation) {
+                expect(confirm).toHaveBeenCalledWith(
+                    t('teams.join.joinThisTeamTitle'),
+                    expect.stringContaining(t('teams.join.createCertificateAccountAndJoin')),
+                    expect.objectContaining({ confirmText: t('teams.join.createAccountAndJoin') }),
+                );
+                expect(confirm.mock.calls[0]?.[1]).toContain(t('welcome.certificateCreatePlain'));
+            }
             if (decision === 'accepted') expect(loginWithCredentials).toHaveBeenCalledWith(
                 { token: 'new-account' }, expect.objectContaining({ signInMethodId: 'mtls' }),
             );

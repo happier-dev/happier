@@ -35,7 +35,7 @@ import {
 export type MtlsFinalizationError = "invalid-code" | "not-eligible" | "account-disabled" | "e2ee-required" | "restore-required" | "keyed-authentication-required" | "signup-provider-disabled";
 
 export class MtlsFinalizationAbort extends Error {
-    constructor(readonly code: MtlsFinalizationError) {
+    constructor(readonly code: MtlsFinalizationError, readonly teamInvitation?: true) {
         super(code);
         this.name = "MtlsFinalizationAbort";
     }
@@ -247,7 +247,7 @@ export async function finalizeMtlsAuthenticationInTx(
         if (newMapping === "inherited") abort("not-eligible");
         if (!directory && !params.provisionPlain) {
             if (invitation && params.claim && !await readActiveTeamInvitationAdmissionReferenceInTx(tx, invitation)) abort("invalid-code");
-            abort("keyed-authentication-required");
+            throw new MtlsFinalizationAbort("keyed-authentication-required", invitation ? true : undefined);
         }
         if (newMapping === "first_link") await recordFirstMtlsMappingInTx(tx, settings);
         accountId = randomUUID();

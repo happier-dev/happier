@@ -17,6 +17,7 @@ import { requestHostedTermsAcceptance } from '@/components/account/auth/requestH
 import { presentFirstKeyCredentialLifecycle } from '@/components/account/presentFirstKeyCredentialLifecycle';
 import { encodeBase64 } from '@/encryption/base64';
 import { Modal } from '@/modal';
+import { confirmCertificateTeamInvitation } from './homeCertificateSignIn';
 import { getRandomBytesAsync } from '@/platform/cryptoRandom';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { guardAccountEncryptionFirstKeyCredentialMutation } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
@@ -72,9 +73,7 @@ export async function finalizeMtlsKeyedEnrollment(input: Readonly<{
     if (!mayStart || input.signal?.aborted || !await input.current()) return null;
 
     if (input.confirmTeamInvitation) {
-        const accepted = await Modal.confirm(t('teams.join.joinThisTeamTitle'), t('teams.join.createCertificateAccountAndJoin'), {
-            confirmText: t('teams.join.createAccountAndJoin'), cancelText: t('teams.join.notNow'), signal: input.signal,
-        });
+        const accepted = await confirmCertificateTeamInvitation('e2ee', input.signal);
         if (input.signal?.aborted || !await input.current()) return null;
         if (!accepted) {
             await input.onDeclined?.();

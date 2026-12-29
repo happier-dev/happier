@@ -1153,6 +1153,50 @@ it('starts a fresh OAuth request on the same Home only after Start again', async
     }
 });
 
+it.each([
+    { invitation: true, accept: true },
+    { invitation: true, accept: false },
+    { invitation: false, accept: false },
+])('requires informed consent on certificate return (invitation: $invitation, accept: $accept)', async ({ invitation, accept }) => {
+    const fixture = createDirectoryHttpFixture();
+    const home = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor,
+        source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
+    await setActiveServerId(home.id, { scope: 'device' });
+    const target = { serverUrl: home.serverUrl, serverId: fixture.home.homeServerIdentityId };
+    createdCredentialTarget = target;
+    const admissionReference = 'team-attempt';
+    Object.assign(boundary.params, { provider: 'mtls', admissionReference });
+    expect(await TokenStorage.setPendingExternalAuth({
+        provider: 'mtls', proof: 'team-proof', ...target,
+        teamContinuation: { v: 1, purpose: 'team_admission', admissionReference, teamId: 'team-1',
+            homeServerIdentityId: target.serverId, destination: { kind: 'team_sign_in', teamId: 'team-1' } },
+    }, target)).toBe(true);
+    const confirm = vi.mocked(Modal.confirm).mockResolvedValueOnce(accept);
+    const claims: unknown[] = [];
+    const firstClaim = { code: 'mtls-code', proof: 'team-proof', admissionReference };
+    boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+        if (endpoint === target.serverUrl && path === '/v1/auth/mtls/claim') {
+            const body = JSON.parse(String(init?.body));
+            claims.push(body);
+            if (body.provisionPlain === true) return Response.json({ success: true, token: fixture.token, teamId: 'team-1' });
+            return Response.json({
+                error: 'keyed-authentication-required', ...(invitation ? { teamInvitation: true } : {}),
+            }, { status: 403 });
+        }
+        return fixture.request(endpoint, path, init);
+    });
+
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><MtlsCallbackScreen /></AuthProvider>);
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(expect.stringMatching(/^\/teams\/team-1\/sign-in/)));
+    expect(claims).toEqual(accept ? [firstClaim, { ...firstClaim, provisionPlain: true }] : [firstClaim]);
+    expect(await TokenStorage.getCredentialsForServerUrl(target.serverUrl, target)).toEqual(accept ? { token: fixture.token } : null);
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(
+        t(invitation ? 'teams.join.joinThisTeamTitle' : 'welcome.createAccount'),
+        expect.stringContaining(t('welcome.certificateCreatePlain')),
+        expect.objectContaining({ confirmText: t(invitation ? 'teams.join.createAccountAndJoin' : 'welcome.createAccount') }),
+    );
+});
+
 it('opens the proven Home after a Home-owned certificate return while another Home is focused', async () => {
     const fixture = createDirectoryHttpFixture();
     const homeA = await adoptHomeProfile({ descriptor: { ...fixture.home.connectionDescriptor,

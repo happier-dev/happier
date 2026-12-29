@@ -5,7 +5,7 @@ import { TeamInvitationPostAuthContinuationV1Schema } from '@happier-dev/protoco
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useAuth, type HomeCredentialTarget } from '@/auth/context/AuthContext';
-import { confirmCertificateAccountCreation, isCertificateAccountCreationRequired } from '@/auth/flows/homeCertificateSignIn';
+import { confirmCertificateAccountCreation, readCertificateAccountCreationChallenge } from '@/auth/flows/homeCertificateSignIn';
 import { finalizeMtlsKeyedEnrollment } from '@/auth/flows/finalizeMtlsKeyedEnrollment';
 import { completeMtlsIdentityBrowserReturn, MTLS_IDENTITY_BROWSER_RETURN_PARAM } from '@/auth/flows/mtlsBrowserHandoff';
 import { resolveHomeAuthenticationTarget, resolveHomeKeyChallengeExpectedAudience } from '@/auth/flows/resolveHomeAuthenticationTarget';
@@ -335,8 +335,9 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                 let res = await claim();
                 let { json, bodyFailure } = await readClaimBody(res);
                 if (!await ownsContinuation() || currentProfileAddress() !== address) return;
-                if (!keyedEnrollment && isCertificateAccountCreationRequired(res.status, json)) {
-                    const accepted = await confirmCertificateAccountCreation('plain', controller.signal);
+                const creationChallenge = !keyedEnrollment && readCertificateAccountCreationChallenge(res.status, json);
+                if (creationChallenge) {
+                    const accepted = await confirmCertificateAccountCreation('plain', controller.signal, creationChallenge);
                     if (!await ownsContinuation() || currentProfileAddress() !== address) return;
                     if (!accepted) {
                         if (await clearExact() && mounted) replaceAdmitted(admitInternalRouteHref(failureReturnTo));

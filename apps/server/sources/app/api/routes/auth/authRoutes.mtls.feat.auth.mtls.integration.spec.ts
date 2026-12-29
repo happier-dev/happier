@@ -785,8 +785,14 @@ describe("authRoutes (mTLS) (integration)", () => {
             payload: { admission: { kind: "team_invitation", token: invitationToken } },
         });
         expect(unanswered.statusCode).toBe(403);
-        expect(unanswered.json()).toEqual({ error: "keyed-authentication-required" });
+        expect(unanswered.json()).toEqual({ error: "keyed-authentication-required", teamInvitation: true });
         expect(await db.account.count()).toBe(1);
+        expect(await db.teamMembership.count({ where: { teamId: team.id } })).toBe(1);
+        expect(await db.teamSeatRequest.count({ where: { teamId: team.id } })).toBe(0);
+        await expect(db.teamInvitation.findUniqueOrThrow({
+            where: { id: invitation.id },
+            select: { acceptedAt: true, acceptedByAccountId: true },
+        })).resolves.toEqual({ acceptedAt: null, acceptedByAccountId: null });
 
         // The database boundary changes the newly admitted Account before the
         // real token owner revalidates it. No internal finalizer is mocked out.
@@ -2336,6 +2342,22 @@ describe("authRoutes (mTLS) (integration)", () => {
         if (returning) await db.accountIdentity.create({ data: {
             accountId: returning.id, provider: "mtls", providerUserId: "native-joiner@example.com", profile: {},
         } });
+        if (!returning) {
+            const unanswered = await app.inject({
+                method: "POST",
+                url: "/v1/auth/mtls/claim",
+                payload: { proof, code, admissionReference: preparation.admissionReference },
+            });
+            expect(unanswered.statusCode).toBe(403);
+            expect(unanswered.json()).toEqual({ error: "keyed-authentication-required", teamInvitation: true });
+            expect(await db.account.count()).toBe(1);
+            expect(await db.teamMembership.count({ where: { teamId: team.id } })).toBe(1);
+            expect(await db.teamSeatRequest.count({ where: { teamId: team.id } })).toBe(0);
+            await expect(db.teamInvitation.findFirstOrThrow({
+                where: { teamId: team.id },
+                select: { acceptedAt: true, acceptedByAccountId: true },
+            })).resolves.toEqual({ acceptedAt: null, acceptedByAccountId: null });
+        }
         const claimed = await app.inject({
             method: "POST",
             url: "/v1/auth/mtls/claim",

@@ -19,12 +19,29 @@ export function resolveHomeCertificateSignInSources(
     };
 }
 
-export function isCertificateAccountCreationRequired(status: number, payload: unknown): boolean {
-    return status === 403 && typeof payload === 'object' && payload !== null
-        && 'error' in payload && payload.error === 'keyed-authentication-required';
+type CertificateAccountCreationChallenge = Readonly<{ teamInvitation: boolean }>;
+
+export function readCertificateAccountCreationChallenge(status: number, payload: unknown): CertificateAccountCreationChallenge | null {
+    if (status !== 403 || typeof payload !== 'object' || payload === null
+        || !('error' in payload) || payload.error !== 'keyed-authentication-required') return null;
+    return { teamInvitation: 'teamInvitation' in payload && payload.teamInvitation === true };
 }
 
-export function confirmCertificateAccountCreation(mode: 'plain' | 'e2ee', signal?: AbortSignal): Promise<boolean> {
+export function confirmCertificateTeamInvitation(mode: 'plain' | 'e2ee', signal?: AbortSignal): Promise<boolean> {
+    const join = t('teams.join.createCertificateAccountAndJoin');
+    return Modal.confirm(
+        t('teams.join.joinThisTeamTitle'),
+        mode === 'plain' ? `${t('welcome.certificateCreatePlain')}\n\n${join}` : join,
+        { confirmText: t('teams.join.createAccountAndJoin'), cancelText: t('teams.join.notNow'), signal },
+    );
+}
+
+export function confirmCertificateAccountCreation(
+    mode: 'plain' | 'e2ee',
+    signal?: AbortSignal,
+    challenge?: CertificateAccountCreationChallenge,
+): Promise<boolean> {
+    if (challenge?.teamInvitation) return confirmCertificateTeamInvitation(mode, signal);
     return Modal.confirm(
         t('welcome.createAccount'),
         t(mode === 'e2ee' ? 'welcome.chooseEncryptionEncrypted' : 'welcome.certificateCreatePlain'),

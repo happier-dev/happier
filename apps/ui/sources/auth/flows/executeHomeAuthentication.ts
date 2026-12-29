@@ -60,7 +60,7 @@ import {
 } from './resolveHomeAuthenticationTarget';
 import { createAuthenticationFailure } from './authenticationFailure';
 import { authenticationErrorMessage } from './authenticationErrorMessage';
-import { confirmCertificateAccountCreation, isCertificateAccountCreationRequired, prepareCertificateBrowserProof, resolveHomeCertificateSignInSources } from './homeCertificateSignIn';
+import { confirmCertificateAccountCreation, prepareCertificateBrowserProof, readCertificateAccountCreationChallenge, resolveHomeCertificateSignInSources } from './homeCertificateSignIn';
 import { moveAccountCredentialJourneyToMain } from './accountCredentialJourney';
 import { openExternalAuthenticationUrl, type OAuthBrowserHandoff } from './openExternalAuthenticationUrl';
 import { resolveMtlsBrowserStartUrl } from './resolveMtlsBrowserStartUrl';
@@ -958,9 +958,10 @@ async function runExecutableHomeAuthentication(
         let { response, payload } = await signIn();
         if (options.signal?.aborted) return;
         if (!targetIsCurrent()) return { kind: 'certificate_failed', reason: 'destination_unavailable' };
-        if (isCertificateAccountCreationRequired(response.status, payload)) {
+        const creationChallenge = readCertificateAccountCreationChallenge(response.status, payload);
+        if (creationChallenge) {
             if (options.automatic) return { kind: 'certificate_failed', reason: 'consent_required' };
-            if (!await confirmCertificateAccountCreation('plain', options.signal) || options.signal?.aborted) return;
+            if (!await confirmCertificateAccountCreation('plain', options.signal, creationChallenge) || options.signal?.aborted) return;
             if (!targetIsCurrent()) return { kind: 'certificate_failed', reason: 'destination_unavailable' };
             ({ response, payload } = await signIn(true));
             if (options.signal?.aborted) return;

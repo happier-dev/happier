@@ -73,6 +73,11 @@ import { FreshAccountProvisionAbort } from '@/app/auth/provisionFreshAccountInTx
 
 const MTLS_BROWSER_START_PATH = "/v1/auth/mtls/start";
 
+const MTLS_FINALIZATION_FORBIDDEN_SCHEMA = z.object({
+    error: z.enum(["e2ee-required", "not-eligible", "account-disabled", "terms_acceptance_required", "invalid-code", "keyed-authentication-required", "signup-provider-disabled"]),
+    teamInvitation: z.optional(z.literal(true)),
+});
+
 const MTLS_STEP_UP_REQUEST_SCHEMA = z.discriminatedUnion("purpose", [
     z.strictObject({
         purpose: z.literal("account_encryption_first_key"),
@@ -633,7 +638,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                         }),
                     ]),
                     403: z.union([
-                        z.object({ error: z.enum(["e2ee-required", "not-eligible", "account-disabled", "terms_acceptance_required", "invalid-code", "keyed-authentication-required", "signup-provider-disabled"]) }),
+                        MTLS_FINALIZATION_FORBIDDEN_SCHEMA,
                         PresentUserRequiredResponseSchema,
                     ]),
                     409: z.object({ error: z.enum(["restore-required", "identity-changed"]) }),
@@ -892,7 +897,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                 if (error.code === "restore-required") return reply.code(409).send({ error: "restore-required" });
                 if (error.code === "account-disabled") return reply.code(403).send({ error: "account-disabled" });
                 if (error.code === "e2ee-required" || error.code === "keyed-authentication-required") {
-                    return reply.code(403).send({ error: error.code });
+                    return reply.code(403).send({ error: error.code, teamInvitation: error.teamInvitation });
                 }
                 return reply.code(403).send({ error: "not-eligible" });
             }
@@ -926,7 +931,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                     400: z.object({ error: z.literal("invalid-code") }),
                     401: z.object({ error: z.string() }),
                     403: z.union([
-                        z.object({ error: z.enum(["account-disabled", "e2ee-required", "not-eligible", "terms_acceptance_required", "invalid-code", "keyed-authentication-required", "signup-provider-disabled"]) }),
+                        MTLS_FINALIZATION_FORBIDDEN_SCHEMA,
                         PresentUserRequiredResponseSchema,
                     ]),
                     409: z.union([
@@ -1070,7 +1075,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                 if (error.code === "account-disabled") return reply.code(403).send({ error: "account-disabled" });
                 if (error.code === "e2ee-required") return reply.code(403).send({ error: "e2ee-required" });
                 if (["not-eligible", "keyed-authentication-required", "signup-provider-disabled"].includes(error.code)) {
-                    return reply.code(403).send({ error: error.code });
+                    return reply.code(403).send({ error: error.code, teamInvitation: error.teamInvitation });
                 }
                 if (isIdentityPurpose(body)) return reply.code(403).send({ error: "invalid-code" });
                 return reply.code(401).send({ error: "invalid-code" });
