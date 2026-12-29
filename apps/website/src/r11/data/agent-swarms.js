@@ -1,20 +1,26 @@
-// Agent swarms (/features/agent-swarms): one lead, crews under it, crews under those. Ten live scenes (../scenes/agent-swarms) tell it,
-// each one familiar thing: a flock, the app's own /swarm, penguins, stacking dolls, a football team, two islands, a building site,
-// umbrellas, a fair, a washing line.
-// Truth: .project/plans/2026-12-20-goal-directed-work (COORDINATION.md, PLAN.md) and 2026-12-11-presets-and-crews; apps/docs
+// Agent swarms (/features/agent-swarms): one lead, crews under it, crews under those. Fifteen live scenes (../scenes/agent-swarms) tell it,
+// each one familiar thing: a flock, ants, the app's own /swarm, penguins, stacking dolls, a football team, hot tubs, two islands, a building
+// site, umbrellas, a fair, a roller disco, woodpeckers, the job as a line with branches, a washing line.
+// Truth: .project/plans/2026-12-27-agents-at-work (01, 02 U3 and U6, 07 U7, CONTRACT 1, 3, 11; asking first, room, eight at once, silence,
+// the timeline, handing over), .project/plans/2026-12-20-goal-directed-work (COORDINATION.md, PLAN.md) and 2026-12-11-presets-and-crews; apps/docs
 // sessions/orchestrator, sessions/work, agents/crews, extending/subagents; the default depth is the account setting workDepthLimit. The pictures
 // are frames of the approved labs goal-directed-work-1220 (launch, progress/agents, team) and presets-crews-final. The goal, the first
 // try and competing attempts belong to Software factory, answering a set of questions to Decisions: this page links to them.
 import { facts } from '../scenes/markup.js';
+import * as ants from '../scenes/agent-swarms/ants.js';
 import * as dolls from '../scenes/agent-swarms/dolls.js';
 import * as fair from '../scenes/agent-swarms/fair.js';
 import * as flock from '../scenes/agent-swarms/flock.js';
 import * as islands from '../scenes/agent-swarms/islands.js';
+import * as peckers from '../scenes/agent-swarms/peckers.js';
 import * as penguins from '../scenes/agent-swarms/penguins.js';
 import * as pitch from '../scenes/agent-swarms/pitch.js';
 import * as rain from '../scenes/agent-swarms/rain.js';
 import * as site from '../scenes/agent-swarms/site.js';
+import * as skates from '../scenes/agent-swarms/skates.js';
 import * as start from '../scenes/agent-swarms/start.js';
+import * as timeline from '../scenes/agent-swarms/timeline.js';
+import * as tubs from '../scenes/agent-swarms/tubs.js';
 import * as washing from '../scenes/agent-swarms/washing.js';
 
 const FULL = [2880, 1800];
@@ -43,9 +49,22 @@ export default {
   sections: [
     {
       type: 'custom',
+      id: 'ask',
+      title: 'Ask one agent.<br>It brings its own help.',
+      lede: 'Ask for a sale page, an email and twelve pictures, in the chat you already have open. Your agent gets help where it makes sense, and you get one answer.',
+      ...scene('one-answer', ants, [
+        ['It starts right away', 'For a big job it says in two or three lines who does what, and begins. No crew to set up first, and no list to write.'],
+        ['You hear what didn’t work', '“10 of 12 pictures. Two didn’t work.” You get the ten, and only the two are tried again.'],
+        ['Not more than it takes', 'The work comes first, the number follows. One agent takes twenty small things, and a change of its own gets an agent of its own.'],
+        ['You keep talking to one', 'The same agent, the same chat. If a helper has a question, you answer it where it was asked.'],
+      ]),
+    },
+
+    {
+      type: 'custom',
       id: 'start',
       title: 'Type /swarm.<br>Get a plan, not a stampede.',
-      lede: 'Say what you want in a session, or open a Task and choose Start. The lead comes back with a goal, a check, who goes first, where it runs and which accounts pay.',
+      lede: 'Rather see the plan first? Say what you want in a session, or open a Task and choose Start. The lead comes back with a goal, a check, who goes first, where it runs and which accounts pay.',
       ...scene('swarm-command', start, [
         ['Change anything first', 'The goal, the checks or the people. Or save the tasks for tomorrow.'],
         ['A small job stays small', 'One session can do it alone and bring in a crew when the work splits.'],
@@ -109,6 +128,19 @@ export default {
         ['Same folder or separate', 'Let related work share a folder, or give each change its own Git worktree.'],
         ['Your own accounts', 'Workers use the subscriptions and keys you connected, and you see which one pays.'],
         ['Nothing hidden', 'Open any worker to see who it reports to, where it runs, its branch and its checks.'],
+      ]),
+    },
+
+    {
+      type: 'custom',
+      id: 'room',
+      title: 'As many agents<br>as your computers carry.',
+      lede: 'Start with “as many as fit” over several computers. A full one takes no more, and the next agent goes to another or waits for room.',
+      ...scene('as-many-as-fit', tubs, [
+        ['Full is measured, not guessed', 'A computer is full when its processor is above 90% or less than 10% of its memory is free, for two minutes. You can change both numbers.'],
+        ['Nobody has to get out', 'Work that is already there goes on. And a session you start yourself is never turned away.'],
+        ['Change it while it runs', 'Another number at once, or other computers. It counts for whoever starts next, and a lower number stops nobody.'],
+        ['All of them full?', 'A pool can start a cloud computer when you let it. <a href="/features/machines#pools">See Machine Pools</a>.'],
       ]),
     },
 
@@ -238,6 +270,45 @@ export default {
 
     {
       type: 'custom',
+      id: 'all-at-once',
+      title: 'Eight agents.<br>You say it once.',
+      lede: 'Select a column, or everyone who failed the same way. Write to them, give them another model or account, or stop them. If two can’t change, you know before you press.',
+      ...scene('eight-at-once', skates, [
+        ['Try again only what failed', 'Each agent has its own outcome. Trying again takes the one that didn’t work and leaves the rest alone.'],
+        ['One cause, one repair', 'If fifteen agents wait for the same missing key, you see one card. Repair it once, and all fifteen go on.'],
+        ['The next ones, too', 'Let a choice count for the agents that haven’t started. They begin with it.'],
+        ['Nobody selected?', 'Then you’re writing to your lead, as always.'],
+      ]),
+    },
+
+    {
+      type: 'custom',
+      id: 'gone-quiet',
+      title: 'One goes quiet.<br>Its lead goes to look.',
+      lede: 'At three in the morning, too. If a helper hasn’t moved for a while, its lead hears about it and looks into it. Nothing gets stopped.',
+      ...scene('silent-helper', peckers, [
+        ['Quiet isn’t the same as stuck', 'Whoever waits for your answer, is paused or has finished isn’t silent. A command that is still running is named, with how long it has been going.'],
+        ['Once, not every minute', 'One message for each silence. As soon as the helper moves, it starts from zero.'],
+        ['You say how long', 'Or never. Choose it for yourself, a Team or a project. It works with every app closed.'],
+        ['And if the lead can’t go on?', 'Hand over the whole job, from your phone if you like: to another agent in this chat, another session or a person. Helpers go along, open questions stay, and nothing starts twice. <a href="/features/tasks#hand-over">See how handing over works</a>.'],
+      ]),
+    },
+
+    {
+      type: 'custom',
+      id: 'what-happened',
+      title: 'You were at lunch.<br>100 agents weren’t.',
+      lede: 'Every helper leaves the line where it was started and comes back where its result arrived, like branches in Git. Watch it while they work, or read afterwards what happened.',
+      ...scene('timeline', timeline, [
+        ['Every mark, every change', 'A line begins with its agent’s mark. If the agent or the model changes on the way, the new mark stands at that moment.'],
+        ['Who talked to whom', 'Messages are thin threads between two lines. Press one to open the chat right there.'],
+        ['Big crews fold up', 'A large crew is one line with a number until you open it, and a finished line makes room for the next.'],
+        ['It draws itself', 'No agent has to write it. Where a limit or a lost computer stopped the work, and when it went on, is on it as well.'],
+      ]),
+    },
+
+    {
+      type: 'custom',
       id: 'peers',
       title: 'No lead needed.<br>Just ask.',
       lede: 'Two sessions, one project? Let them ask each other. The answer comes back into your own conversation, even if you’ve moved on by then.',
@@ -274,11 +345,15 @@ export default {
       title: 'Questions about agent swarms',
       items: [
         ['What’s the difference between a swarm, a crew and a subagent?', 'A swarm is agents working together on one job, right now. A crew is the team behind it, saved so you can start it again: who leads, who works for whom, and how each one is set up. A subagent takes one task from a session, reports back and finishes.'],
+        ['Do I have to plan a swarm first?', 'No. Ask for the whole job in any session. Your agent does small things itself, brings in help for the rest and gives you one answer. If you’d rather see the plan first, say so or type /swarm.'],
+        ['How many agents can run at once?', 'As many as your computers and accounts can carry, or the number you set for the whole job. A full computer takes no more: the next agent goes to another one or waits. You can change the number and the computers while the job runs.'],
         ['How deep can the tree go?', 'By default, there is no limit on how far agents can hand work down. Set or clear a limit in Settings, under Subagents. With a limit set, an agent that would go deeper is refused, and you see it in the tree.'],
         ['Can workers use different agents, models and accounts?', 'Yes. Each one can have its own agent, model, account and computer, so a Claude Code lead can hand the build to Codex on another machine. <a href="/features/agents">See which agents work with Happier</a>.'],
         ['Who answers when a worker has a question?', 'Its lead, for the routine questions you let it answer. Anything it can’t settle goes up to the next lead and then to you. Lasting decisions always come to you, and tool approvals follow <a href="/features/actions">your approval settings</a>.'],
         ['Can I stop one branch and keep the rest running?', 'Yes. Stop names what will stop before you confirm, and shows which agents have confirmed it. You can also hold new work and let the current work finish. A teammate’s session is theirs to stop, so there you ask.'],
         ['Can a session I already have become the lead?', 'Yes. Make it the coordinator and put other sessions under it. Nothing restarts, and every worker keeps its computer and its conversation. <a href="/use-cases/orchestration">See the steps</a>.'],
+        ['Can I give a running job to somebody else?', 'Yes. Choose another agent in the same chat, another session or a person. Helpers go along unless you leave one out, a question stays where it was asked, and what comes back goes to the new lead. A person is asked first, and until they accept, the present lead goes on.'],
+        ['What if a helper hangs?', 'Its lead is told once and looks into it. The helper isn’t stopped. You choose after how long, or never.'],
         ['What happens when a member of a crew can’t start?', 'The crew says who and why, for example because a role was turned off or a preset is no longer shared with you. The others start as planned. Only a problem with the lead stops the whole crew.'],
         ['What if a computer goes offline in the middle?', 'The worker shows as stalled, and its reports wait until the connection is back. If the lead is the one that’s gone, its workers’ questions come to you.'],
         ['How is this different from my agent’s own subagents?', 'Your agent’s own subagents live inside its conversation, use its account and keep working as they always did; Happier shows them in the same tree. A Happier crew can also mix agents, accounts, computers and people, and you can open and steer each session yourself.'],
