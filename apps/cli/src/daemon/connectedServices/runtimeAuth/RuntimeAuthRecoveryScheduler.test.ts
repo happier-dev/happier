@@ -533,7 +533,9 @@ describe('RuntimeAuthRecoveryScheduler', () => {
     let scheduler = makeScheduler();
     try {
       const admitted = await scheduler.beginClassifiedFailure({ sessionId, reportId: 'pool-reset-refusal', classification: failure });
-      if (admitted.status !== 'scheduled') throw new Error('Expected to admit the limit report');
+      if (admitted.status !== 'scheduled' || admitted.attemptId === undefined) {
+        throw new Error('Expected to admit the limit report with a recovery attempt');
+      }
       attemptId = admitted.attemptId;
       await scheduler.settleResultByKey({ sessionId, serviceId, groupId, profileId, expectedAttemptId: attemptId,
         classificationResetsAtMs: resetAtMs, classificationFailureKind: 'usage_limit',

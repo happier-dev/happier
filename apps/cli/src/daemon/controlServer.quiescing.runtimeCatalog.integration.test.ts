@@ -177,6 +177,10 @@ describe('daemon control server quiescing producer routes', () => {
       },
     }));
     const localServicesInventory = {
+      listenerInventory: {
+        read: async () => null,
+        observe: () => () => {},
+      },
       readCurrentSnapshot: vi.fn(() => ({
         v: 1 as const,
         machineId: 'machine_local',

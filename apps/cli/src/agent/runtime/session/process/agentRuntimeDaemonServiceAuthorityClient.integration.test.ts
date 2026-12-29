@@ -1360,14 +1360,16 @@ describe('current Agent runtime daemon service authority client', () => {
         return { ok: true, sessionId: authority.sessionId, localId: input.localId, waited: false };
       },
     });
-    const recover = vi.fn<NonNullable<Parameters<typeof createDaemonControlApp>[0]['handleConnectedServiceRuntimeAuthFailure']>>(
-      async input => {
-        await dispatcher.enqueueInterruptedOriginContinuation({
-          sessionId: input.sessionId, attemptId: input.interruptedOriginId!, interruptedOriginId: input.interruptedOriginId!,
-          interruption: 'provider_failed_turn', recoveryKind: 'usage_limit', resumePromptMode: 'standard',
-        });
-        return { status: 'noop' };
+    type RecoverInput = Pick<Parameters<NonNullable<
+      Parameters<typeof createDaemonControlApp>[0]['handleConnectedServiceRuntimeAuthFailure']
+    >>[0], 'sessionId' | 'interruptedOriginId'>;
+    const recover = vi.fn(async (input: RecoverInput) => {
+      await dispatcher.enqueueInterruptedOriginContinuation({
+        sessionId: input.sessionId, attemptId: input.interruptedOriginId!, interruptedOriginId: input.interruptedOriginId!,
+        interruption: 'provider_failed_turn', recoveryKind: 'usage_limit', resumePromptMode: 'standard',
       });
+      return { status: 'noop' };
+    });
     const scheduler = new RuntimeAuthRecoveryScheduler({ nowMs: Date.now, recover });
     const successor = createDaemonControlApp({
       getChildren: () => [], machineId: 'machine', controlToken: 'replacement-token',
@@ -1400,6 +1402,7 @@ describe('current Agent runtime daemon service authority client', () => {
       kind: 'group', serviceId, groupId: 'pool', activeProfileId: 'a', fallbackProfileId: 'a',
       generation: 7, credentialRevision: 'csr_abcdefghijklmnopqrstuv', policy: null,
     }]);
+    if (selection === null) throw new Error('Expected a serialized account selection');
     let termination: ReturnType<typeof registerRunnerTerminationHandlers> | undefined;
     const control: { stop: Parameters<SessionLoopLifecycleParams['setAbortRequestedCallback']>[0] } = { stop: null };
     let run: Promise<unknown> | undefined;
@@ -1498,7 +1501,10 @@ describe('current Agent runtime daemon service authority client', () => {
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(chunk);
       reports.push(JSON.parse(Buffer.concat(chunks).toString()));
-      if (reports.length === 1) return request.socket.destroy();
+      if (reports.length === 1) {
+        request.socket.destroy();
+        return;
+      }
       response.writeHead(503, { 'content-type': 'application/json' });
       response.end(JSON.stringify({ ok: false, errorCode: 'connected_service_runtime_auth_recovery_intake_failed' }));
     });

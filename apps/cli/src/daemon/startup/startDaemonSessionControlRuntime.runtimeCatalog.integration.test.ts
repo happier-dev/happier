@@ -694,10 +694,10 @@ const sendSessionMessageMock = vi.hoisted(() => vi.fn<
     (input: Parameters<typeof import('@/session/services/sendSessionMessage').sendSessionMessage>[0]) => Promise<unknown>
 >(async () => undefined));
 const createCliActionExecutorFromCredentialsMock = vi.hoisted(() => vi.fn());
-const handleConnectedServiceRuntimeAuthFailureForSessionMock = vi.hoisted(() => vi.fn<(_input: unknown) => Promise<unknown>>(async (_input) => ({
-    handled: false,
-    reason: 'unhandled',
-})));
+type RuntimeAuthFailureHandler = typeof import('../connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession').handleConnectedServiceRuntimeAuthFailureForSession;
+const handleConnectedServiceRuntimeAuthFailureForSessionMock = vi.hoisted(() => vi.fn<
+    (input: Parameters<RuntimeAuthFailureHandler>[0]) => Promise<unknown>
+>(async () => ({ handled: false, reason: 'unhandled' })));
 const dispatchActivityNotificationAsyncMock = vi.hoisted(() => vi.fn(async () => ({
     sent: true,
     deliveries: [],
@@ -8697,7 +8697,7 @@ describe('startDaemonSessionControlRuntime', () => {
             typeof import('../connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession')
         >('../connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession');
         handleConnectedServiceRuntimeAuthFailureForSessionMock.mockImplementation(
-            handleConnectedServiceRuntimeAuthFailureForSession as never);
+            handleConnectedServiceRuntimeAuthFailureForSession);
         sendSessionMessageMock.mockReset();
         sendSessionMessageMock.mockResolvedValue({ ok: true, sessionId: 'pool-session', localId: 'continuation', waited: false });
         let turn = 0;
@@ -28192,7 +28192,7 @@ describe('startDaemonSessionControlRuntime', () => {
         const stubbedRecovery = handleConnectedServiceRuntimeAuthFailureForSessionMock.getMockImplementation()!;
         const actual = await vi.importActual<typeof import('../connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession')>(
             '../connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession');
-        handleConnectedServiceRuntimeAuthFailureForSessionMock.mockImplementation(actual.handleConnectedServiceRuntimeAuthFailureForSession as never);
+        handleConnectedServiceRuntimeAuthFailureForSessionMock.mockImplementation(actual.handleConnectedServiceRuntimeAuthFailureForSession);
         onTestFinished(() => { handleConnectedServiceRuntimeAuthFailureForSessionMock.mockImplementation(stubbedRecovery); });
         const serverDirectory = await mkdtemp(join(tmpdir(), 'happier-chosen-account-'));
         // Saved recoveries belong to this daemon alone.

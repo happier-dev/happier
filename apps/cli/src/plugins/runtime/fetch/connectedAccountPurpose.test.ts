@@ -384,6 +384,7 @@ it.each(['owner', 'origin', 'method', 'stream-withdrawal', 'stream-materializati
 
                             replacementSaved = true;
                             await expect(send('second')).resolves.toEqual({ status: 'admitted' });
+                            if (!session.cancel) throw new Error('Expected the cloud Session to support cancellation');
                             await expect(session.cancel({ turnId: 'second', reason: 'user' })).resolves.toMatchObject({
                                 status: 'requested', providerStopAccepted: true,
                             });

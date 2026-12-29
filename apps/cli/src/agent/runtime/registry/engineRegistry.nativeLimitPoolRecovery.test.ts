@@ -1,5 +1,6 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { ConnectedAccountMaterialization } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { afterAll, expect, it, vi } from 'vitest';
 
@@ -210,7 +211,7 @@ it.each(cases)('moves the $scope pool on after $name, and only then', async ({ s
       const accountId = pool.activeProfileId!;
       return { purpose, service, account: { service, accountId }, target: { kind: 'account', displayName: accountId } };
     },
-    async materialize() {
+    async materialize(): Promise<ConnectedAccountMaterialization> {
       if (nativeServer) return { kind: 'environment', env: { OPENAI_API_KEY: pool.activeProfileId! } };
       return { kind: 'environment', env: { accessToken: pool.activeProfileId!, expiresAt: new Date(nowMs() + 3_600_000).toISOString(),
         profileArn: 'arn:aws:codewhisperer:us-east-1:123455432100:profile/TestProfile', provider: 'Github' } };
