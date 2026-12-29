@@ -15,6 +15,7 @@ Active public installer lanes:
 
 - `stable`: `curl -fsSL https://happier.dev/install | bash` → `happier`
 - `dev`: `curl -fsSL https://happier.dev/install-dev | bash` → `hdev`
+- `alpha` (0.3 beside your present Happier): `curl -fsSL https://next.happier.dev/install-alpha | bash` → `halpha`
 
 The installer installs or refreshes the CLI payload and command shims for that lane. On a capable terminal, it introduces Happier with a static Braille planet and continues into `happier setup` without repeating the welcome; unattended installs and already-configured computers skip that handoff. Run `happier setup` yourself to resume an incomplete first setup.
 
@@ -22,6 +23,12 @@ Windows (PowerShell):
 
 ```powershell
 irm https://happier.dev/install.ps1 | iex
+```
+
+For the alpha on Windows:
+
+```powershell
+& ([ScriptBlock]::Create((irm https://next.happier.dev/install-alpha.ps1)))
 ```
 
 To pass installer flags like `-SetupRelay` or `-Run`, invoke it as a script block:
