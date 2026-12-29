@@ -255,6 +255,59 @@ describe('queryActivePluginCollectionUiQuery', () => {
         }
     });
 
+    it('refreshes an addressed collection when its secondary Home publishes a collection wake', async () => {
+        const client = await loadClient({ addressed: true });
+        const { publishHomeAccountChangeWake } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const refreshedResponse = {
+            ...response,
+            changeCursor: 43,
+            rows: response.rows.map(row => ({
+                ...row, fields: { ...row.fields, title: 'Updated on the addressed Home' },
+            })),
+        };
+        const pager = client.createActivePluginCollectionUiQueryPager({ descriptor, request }, {
+            accountLifetime: client.lifetime,
+        });
+        try {
+            await pager.refresh();
+            expect(pager.getSnapshot()).toMatchObject({ status: 'ready', rows: response.rows });
+            client.publishActivePluginCollectionUiQueryChanges([{
+                cursor: 99,
+                kind: 'pluginDomain',
+                changedAt: 10,
+                entityId: 'pluginDomain/example.tasks/data-collection/tasks',
+                hint: {
+                    pluginDomain: 'dataCollection',
+                    pluginId: 'example.tasks',
+                    collectionId: 'tasks',
+                    contractDigest: 'a'.repeat(43),
+                    revision: 4,
+                    full: true,
+                },
+            }]);
+            publishHomeAccountChangeWake('server-b', {
+                t: 'account-change',
+                changeKinds: ['pluginDomain'],
+                entityIds: ['pluginDomain/example.tasks/data-collection/projects'],
+            }, 'socket');
+            expect(pager.getSnapshot()).toMatchObject({ status: 'ready', rows: response.rows });
+            expect(client.transport).toHaveBeenCalledTimes(1);
+
+            client.transport.mockResolvedValueOnce(Response.json(refreshedResponse));
+            publishHomeAccountChangeWake('server-b', {
+                t: 'account-change',
+                changeKinds: ['pluginDomain'],
+                entityIds: ['pluginDomain/example.tasks/data-collection/tasks'],
+            }, 'socket');
+
+            await vi.waitFor(() => expect(pager.getSnapshot()).toMatchObject({
+                status: 'ready', rows: refreshedResponse.rows,
+            }));
+        } finally {
+            pager.dispose();
+        }
+    });
+
     it('opens private logical fields in the current Account and strips the transport envelope', async () => {
         const client = await loadClient();
         const privateRequest = {

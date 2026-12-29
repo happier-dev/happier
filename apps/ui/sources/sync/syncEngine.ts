@@ -16114,7 +16114,7 @@ class Sync {
 	                    // A device's first connection to this Home holds nothing to repair: the first
 	                    // destination paints before the inventories it does not draw are read.
 	                    if (afterCursor === null && !embedScope) await whenLaunchUsable();
-	                    const resetCollectionWatches = captureActivePluginCollectionUiQueryReset();
+	                    const resetCollectionWatches = captureActivePluginCollectionUiQueryReset(sessionRecordChangeScope);
 	                    const resetSettingsWatches = captureActiveScopedPluginSettingsChangeReset();
 	                    const snapshot = await this.snapshotRefreshOnResume({ mode: 'long-offline', reason: 'snapshot-refresh', shouldContinue, signal: opts.signal });
                         if (!shouldContinue()) throw new StaleServerGenerationError();
@@ -16367,7 +16367,7 @@ class Sync {
                                     providerAccountUsageDayChange: readProviderAccountUsageDayChangeV1(changes),
                                 });
                             }
-                            publishActivePluginCollectionUiQueryChanges(changes, publishedPlan.kv);
+                            publishActivePluginCollectionUiQueryChanges(changes, publishedPlan.kv, sessionRecordChangeScope);
                             if (publishedPlan.kv.type !== 'none') {
                                 // KV prefix subscribers hear only socket pushes otherwise; a write made
                                 // while this client was away or reconnecting reaches them here.
