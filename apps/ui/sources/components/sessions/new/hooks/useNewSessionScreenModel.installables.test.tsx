@@ -712,6 +712,23 @@ describe('useNewSessionScreenModel (installables)', () => {
                 const params = payload.params;
                 const key = readBackendTargetKeyV2(params && typeof params === 'object' && 'backendTarget' in params ? params.backendTarget : null);
                 if (key === null) throw new Error('Invalid probe backend target');
+                if (payload.method === 'probeModels' && key === buildBuiltInBackendTargetKey('opencode')
+                    && persistedDraft.selectedProfileId === 'opencode-preset'
+                    && !(params && typeof params === 'object' && 'profileId' in params
+                        && params.profileId === persistedDraft.selectedProfileId)) {
+                    return { ok: true, result: {
+                        source: 'unavailable', availableModels: [], supportsFreeform: true, refreshError: true,
+                        failureCause: {
+                            phase: 'client_start', failureReason: 'unknown',
+                            providerErrorCode: 'plugin_exec_system_tool_unavailable',
+                            providerErrorMessage: 'No runnable executable for opencode-cli-v2 was found on this machine.',
+                            actionCause: {
+                                phase: 'capabilities.preflight.models', errorClass: 'Error',
+                                errorCode: 'plugin_exec_system_tool_unavailable', httpStatus: null,
+                            },
+                        },
+                    } };
+                }
                 if (payload.method === 'probeModels') return { ok: true, result: { source: 'dynamic',
                     availableModels: (preflightModelOptionsByTargetKeyState.value[key] ?? []).map(model => ({
                         id: model.value, name: model.label, ...(model.description ? { description: model.description } : {}),
@@ -1015,7 +1032,22 @@ describe('useNewSessionScreenModel (installables)', () => {
         expect(model?.simpleProps?.agentType).toBe('opencode');
     });
 
-    it('renders backend picker options with engine detail previews sourced from preflight models', async () => {
+    it.each([null, 'opencode-preset'])('renders backend picker preflight models with Preset %s', async (profileId) => {
+        if (profileId) {
+            persistedDraft.selectedProfileId = profileId;
+            settingsState.profiles = [{
+                id: profileId,
+                name: 'OpenCode development',
+                environmentVariables: [{ name: 'HAPPIER_OPENCODE_PATH', value: '/opt/opencode-work' }],
+                compatibility: { opencode: true },
+                envVarRequirements: [],
+                defaultEnabled: true,
+                isBuiltIn: false,
+                createdAt: 0,
+                updatedAt: 0,
+                version: '1.0.0',
+            }];
+        }
         expect(homeState.targetServerId).not.toBe(homeState.activeServerId);
         settingsState.codexBackendMode = 'mcp';
         settingsState.lastUsedAgent = 'claude';

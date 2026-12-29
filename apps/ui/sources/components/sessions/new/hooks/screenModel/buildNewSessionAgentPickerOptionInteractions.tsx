@@ -21,6 +21,7 @@ type BuildNewSessionAgentPickerOptionInteractionsParams = Readonly<{
     selectedMachineId: string | null;
     capabilityServerId: string;
     selectedPath: string | null;
+    selectedProfileId?: string | null;
     refreshProbe?: OptionPickerProbeState | null;
     favoriteModelSelections?: readonly FavoriteModelSelectionV1[];
     onToggleFavoriteModel?: (entry: ResolvedBackendCatalogEntry, model: FavoriteModelTogglePayload) => void;
@@ -98,6 +99,7 @@ export function buildNewSessionAgentPickerOptionInteractions(
                 selectedMachineId: params.selectedMachineId,
                 capabilityServerId: params.capabilityServerId,
                 cwd: params.selectedPath,
+                selectedProfileId: params.selectedProfileId,
                 includeConfiguredDefaultModel: params.includeConfiguredDefaultModel,
                         refreshProbe: params.refreshProbe,
                 modelSummary: params.modelSummary,

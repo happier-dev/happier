@@ -305,6 +305,7 @@ export function buildNewSessionAgentPickerOptions(
                     };
                 }
                 return buildNewSessionAgentPickerOptionInteractions({
+                    selectedProfileId: params.selectedProfileId,
                 entry,
                 disabled: presentation.disabled,
                 preferredPlacement: params.getBackendEntryPlacementAvailability?.(entry).preferred,
