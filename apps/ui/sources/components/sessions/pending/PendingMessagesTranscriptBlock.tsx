@@ -1168,8 +1168,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                         </PendingUtteranceSurface>
 
                         <View style={[styles.pendingStatusRow, hostStatusInline ? styles.hostInlineStatusRow
-                            : isHostFollowInput ? styles.hostStatusRow : null,
-                            blockedDeliveryLabel ? styles.reasonRow : null]}>
+                            : isHostFollowInput ? styles.hostStatusRow : null]}>
                             {followInput ? <TranscriptFollowSourceAction followInput={followInput} serverId={props.serverId}
                                 testID={`pendingMessages.followSourceOpen:${message.id}`} style={styles.hostSourceAction} /> : null}
                             {isWeb && presentation.canMutate ? (
@@ -1227,7 +1226,6 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                 {...(!isWeb ? { pointerEvents: 'none' as const } : null)}
                                 style={[
                                     styles.pendingAffordanceChip,
-                                    blockedDeliveryLabel ? styles.reasonChip : null,
                                     isWeb ? { pointerEvents: 'none' as const } : null,
                                 ]}
                             >
@@ -1973,17 +1971,17 @@ const styles = StyleSheet.create((theme) => ({
     },
     // The delivery status reads under the bubble, on the band the committed row keeps for its actions (lab
     // B1): the status first, the revealed actions after it. A state is one line, so a state swap
-    // (icon, spinner, label) never moves the row; only a blocked reason may take more.
+    // (icon, spinner, label) never moves the row; only a reason may take more: where the row is narrow it
+    // wraps over the row's whole width, and the actions drop below it when both don't fit.
     pendingStatusRow: {
         flexDirection: 'row',
         alignItems: 'center',
         alignSelf: 'flex-end',
         maxWidth: '100%',
         gap: theme.space.s8,
+        flexWrap: 'wrap-reverse',
+        justifyContent: 'flex-end',
     },
-    // Where the row is narrow the reason wraps, and the actions drop below it when both don't fit.
-    reasonRow: { flexWrap: 'wrap-reverse', justifyContent: 'flex-end' },
-    reasonChip: { alignItems: 'flex-start', maxWidth: '100%' },
     // A notice carries the transcript's row rhythm as space below it; its delivery mark reads as that row's
     // own caption, not as the heading of the next one.
     // It starts under the notice's own words (past its glyph column); its status reads at the queue's edge.
@@ -2017,10 +2015,11 @@ const styles = StyleSheet.create((theme) => ({
     },
     pendingAffordanceChip: {
         flexDirection: 'row',
-        alignItems: 'center',
+        alignItems: 'flex-start',
         gap: theme.space.s4,
         flexShrink: 1,
         minWidth: 0,
+        maxWidth: '100%',
     },
     nonSteerableNotice: {
         marginTop: 8,
