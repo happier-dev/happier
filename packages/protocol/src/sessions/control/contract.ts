@@ -22,13 +22,13 @@ export { SessionSummarySchema, projectSessionSummaryV1, type SessionSummary, Ses
 import { SessionAwarenessOriginV1Schema, SessionAwarenessProjectionV1Schema } from '../awareness/projectionV1.js';
 import { SessionWorkDepthV1Schema } from '../creation/sessionCreateOriginV1.js';
 import { SessionViewerProjectionV1Schema } from '../personal/viewer.js';
-import { SessionReadinessV1Schema } from './sessionReadinessV1.js';
+import { SessionReadinessV1Schema } from './sessionReadinessSchemaV1.js';
 import { SessionTurnProgressV1Schema } from '../state/valueSchemas/turnProgress.js';
 import { QualifiedProjectKeyV1Schema, SessionAcceptedWorkspaceV2Schema } from '../../workspaces/workspaceRefV1.js';
 import { ProjectContextSourceResolutionV1Schema } from '../../projects/projectListProjectionV1.js';
 import { AgentExecutionTargetV1Schema } from '../../agents/executionTargetV1.js';
-export { SessionReadinessV1Schema, composeSessionReadinessV1 } from './sessionReadinessV1.js';
-export type { SessionReadinessV1, SessionReadinessFactsV1, SessionCredentialReadinessV1, SessionReadinessRepairV1 } from './sessionReadinessV1.js';
+export { SessionReadinessV1Schema, composeSessionReadinessV1 } from './sessionReadinessSchemaV1.js';
+export type { SessionReadinessV1, SessionReadinessFactsV1, SessionCredentialReadinessV1, SessionReadinessRepairV1 } from './sessionReadinessSchemaV1.js';
 
 import { ExecutionRunPublicStateSchema } from '../../execution/runs/responseSchemas.js';
 import {

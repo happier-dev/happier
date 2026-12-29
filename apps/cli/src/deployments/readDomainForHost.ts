@@ -1,4 +1,5 @@
-import { readDeploymentDomainArtifactV1, type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
+import { readDeploymentDomainArtifactV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
+import type { DeploymentArtifactDocumentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { needsDeploymentContentAuthorship, type DeploymentContentReaderContext } from './deploymentContentOwner';
 import {
     DEPLOYMENT_DOMAIN_VERIFY_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1, isDeploymentDomainRemoveActionIdV1,

@@ -11,7 +11,7 @@ import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnecte
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
-import { UsageAgentCalendarSchema } from './usageAgentCalendar.js';
+import { UsageAgentCalendarSchema } from './usageAgentCalendarSchema.js';
 import { PublicProfileAccountingProjectionSchema } from '../account/publicProfileAccountingContracts.js';
 import { SessionExternalIdentityTagV1Schema } from '../sessions/control/externalIdentityTagV1.js';
 import { UsageAccountingSessionMembershipSchema } from './usageAccountingMembership.js';

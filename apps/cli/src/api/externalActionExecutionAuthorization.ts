@@ -128,9 +128,14 @@ import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResol
 import { isDeploymentReadActionIdV1,
   type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ActionExecutorContext, ExternalActionExecutionAuthorizationV1, ExternalActionMachineRpcExecutionV1, ExternalActionRequestEnvelope, ExternalActionTargetV1 } from '@happier-dev/protocol';
-import { readHostReviewedParentV1, readHostAdmittedReviewedChildV1,
-  readHostReviewedChildOperationV1, isHostAdmittedReviewedChildPolicyV1 } from '@happier-dev/protocol/actions/actionExecutor';
-import { readHostAdmittedReviewedRootV1, readHostAdmittedReviewedChildHttpProofV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
+import {
+  isHostAdmittedReviewedChildPolicyV1,
+  readHostAdmittedReviewedChildHttpProofV1,
+  readHostAdmittedReviewedChildV1,
+  readHostAdmittedReviewedRootV1,
+  readHostReviewedChildOperationV1,
+  readHostReviewedParentV1,
+} from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 
 import { deriveDeploymentPrepareSessionSpawnInputV1, DeploymentPrepareInputV1Schema } from '@happier-dev/protocol/deployments/deploymentPreparationV1';
 import { isSessionActionChildCreationRootV1, readSessionActionChildCreationRpcEffectV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationActionIdsV1';

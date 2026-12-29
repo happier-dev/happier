@@ -1,5 +1,5 @@
 import type { MachineServiceDiscoveryCandidateV1, MachineServiceIdentityV1, MachineServiceRowV1, MachineServiceWatchV1 } from '@happier-dev/protocol';
-import { DEPLOYMENT_RUNNING_UNVERIFIED_REASON_V1 } from '@happier-dev/deployments';
+import { DEPLOYMENT_RUNNING_UNVERIFIED_REASON_V1 } from '@happier-dev/deployments/projection/deploymentHealthAggregate';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { managedServiceEndpointHostPolicyForMode, readManagedServiceEndpointUrl } from '@happier-dev/protocol/plugins/managedServiceEndpointUrl';
 import type { ProjectManagedServiceHandle } from '@/plugins/runtime/invocation/services/managedServicesOwner';
