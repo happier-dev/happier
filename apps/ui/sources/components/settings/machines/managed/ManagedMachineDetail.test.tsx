@@ -6875,9 +6875,10 @@ describe('managed Machine detail', () => {
             current.sources[0], { ...current.sources[1], presetRevision: machine.preset!.revision },
             current.sources[2],
         ];
+        const preset = { id: machine.preset!.id, revision: machine.preset!.revision };
         const expected = MachineSetupApplyInputV1Schema.parse({ homeId, machineId: machine.enrolledMachineId,
             targets: [{ homeId, machineId: machine.enrolledMachineId, sources, desiredRevision: current.desiredRevision,
-                preset: { id: machine.preset!.id, revision: machine.preset!.revision }, recipePlans: [], exclusions: [] }],
+                preset, recipePlans: [], exclusions: [] }],
         });
         const releasePlan = createDeferred<void>();
         const plans: unknown[] = [];
@@ -7012,7 +7013,7 @@ describe('managed Machine detail', () => {
                 await act(async () => retry());
                 expect(applies).toEqual([expected]);
                 expect(plans).toEqual([{ homeId, machineId: machine.enrolledMachineId },
-                    { homeId, machineId: machine.enrolledMachineId, sources, mode: 'effects' }]);
+                    { homeId, machineId: machine.enrolledMachineId, sources, mode: 'effects', preset }]);
             } else if (outcome === 'runtime-unavailable') {
                 await waitForHomeGovernance(async () => {
                     await flushHookEffects();
@@ -7043,7 +7044,7 @@ describe('managed Machine detail', () => {
                             .map(node => node.props.diagnosticCode)).toContainEqual(expect.stringMatching(/^plan_changed(?: · |$)/u));
                     });
                     expect(plans).toEqual([{ homeId, machineId: machine.enrolledMachineId },
-                        { homeId, machineId: machine.enrolledMachineId, sources, mode: 'effects' }]);
+                        { homeId, machineId: machine.enrolledMachineId, sources, mode: 'effects', preset }]);
                 }
             }
             // The press is the answer: the Machine gets it with the request, so an "Ask" there has nothing left to ask.

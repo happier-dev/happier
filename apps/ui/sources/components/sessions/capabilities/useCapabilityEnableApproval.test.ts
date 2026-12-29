@@ -588,16 +588,16 @@ it('restores the acknowledged previous skill rules, retaining Always on a refuse
     const controller = createCapabilityEnableApprovalController({ alwaysWrite: { place: { t: 'machine', machineId: 'machine' }, state: 'on' },
         decide: async () => true, changeRules: rules.change, undoRules: rules.undoLast });
     await controller.choose('always');
-    expect(controller.getSnapshot()).toMatchObject({ status: 'always_saved', errorCode: null });
+    expect(controller.getSnapshot()).toMatchObject({ status: 'always_saved', failure: null });
     expect(await controller.undoAlways()).toEqual({ ok: false, code: 'conflict', message: 'conflict' });
-    expect(controller.getSnapshot().status).toBe('always_saved');
+    expect(controller.getSnapshot()).toMatchObject({ status: 'always_saved', failure: 'conflict' });
     undoRefused = false;
     const undo = controller.undoAlways();
     await vi.waitFor(() => expect(revision).toBe(3));
     expect(controller.getSnapshot().status).toBe('always_saved');
     undoAck.resolve();
     expect(await undo).toEqual({ ok: true });
-    expect(controller.getSnapshot().status).toBe('session_allowed');
+    expect(controller.getSnapshot()).toMatchObject({ status: 'session_allowed', failure: null });
     if (record.key !== 'skill-rules') throw new Error('Expected skill rules');
     expect(reachRulesToDraftsV1(record.value.rules)).toEqual(reachRulesToDraftsV1(previous));
 });

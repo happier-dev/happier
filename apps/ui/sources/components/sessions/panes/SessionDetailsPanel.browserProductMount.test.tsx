@@ -461,7 +461,7 @@ describe('SessionDetailsPanel browser product mount', () => {
         expect(readMounted()?.callerHostedHtmlRuntime?.admittedHostMethods).not.toEqual(expect.arrayContaining(['readResource', 'watchResource']));
         await expect(controller.handleRequest({
             requestId: 'offline-resource', method: 'readResource', payload: { resource: { pluginId: 'acme.review', localId: 'status' } },
-        })).rejects.toThrow('plugin_resource_not_found');
+        })).resolves.toEqual({ code: 'unavailable', diagnostics: ['plugin_resource_not_found'] });
         controller.dispose();
         const session = storage.getState().sessions.s1;
         const access = session.access;
