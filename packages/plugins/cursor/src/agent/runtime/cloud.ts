@@ -533,6 +533,8 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
         const mismatch = submitted && providerId
           ? describeAccountMismatch(error, credential, typeof latestRun?.ended === 'object') : undefined;
         if (mismatch) return reject(mismatch);
+        const missingTask = submitted && providerId ? turn.readMissingTaskForPrompt(error) : undefined;
+        if (missingTask) return reject(missingTask);
         // The host reports a lost answer as 'outcome_unknown'; an unavailable credential was never sent or was refused.
         if (!submitted || (isPluginError(error)
           && (error.data.effectAttempted === false || error.code === 'credential_unavailable'))) {

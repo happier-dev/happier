@@ -42,9 +42,10 @@ async function fixture() {
   const resolveSelection = vi.fn<NonNullable<ConnectedAccountsService['resolveSelection']>>()
     .mockResolvedValue({ credentialSource: 'machineLogin' });
   const materialize = vi.fn<ConnectedAccountsService['materialize']>();
+  const getBinding = vi.fn<ConnectedAccountsService['getBinding']>();
   const warn = vi.fn();
   const context = {
-    signal, services: { exec: { spawn, run, systemTools: { resolve } }, connectedAccounts: { resolveSelection, materialize }, logger: { warn } },
+    signal, services: { exec: { spawn, run, systemTools: { resolve } }, connectedAccounts: { resolveSelection, materialize, getBinding }, logger: { warn } },
     session: { services: {} },
   } as unknown as AgentSessionRuntimeContext;
   const runtime = await registration.factory({ plugin: { id: 'happier.agent.kilo', version: '0.0.0' }, agent: { id: 'kilo' }, signal });
@@ -55,7 +56,7 @@ async function fixture() {
     } });
     materialize.mockResolvedValue({ kind: 'httpHeaders', headers: { authorization: `Bearer ${cloudKey}` } });
   };
-  return { activation, registration, sessions: runtime.sessions, context, spawn, resolve, run, resolveSelection, materialize, selectCloudKey, warn };
+  return { activation, registration, sessions: runtime.sessions, context, spawn, resolve, run, resolveSelection, materialize, getBinding, selectCloudKey, warn };
 }
 
 function cliOutput(value: unknown, exitCode = 0): PluginProcessResult {
@@ -88,6 +89,7 @@ describe('Kilo hosted Session through the registered runtime factory', () => {
   it.each([
     ['Sign in to Kilo to use hosted sessions', 'provider_endpoint_auth_required', 'Sign in to Kilo to use hosted sessions'],
     ['Cloud Agent denied the request (HTTP 403): vendor detail', 'agent_forbidden', 'Cloud Agent denied the request (HTTP 403)'],
+    ['Cloud Agent session or message was not found (HTTP 404): vendor detail', 'AGENT_RESUME_PROVIDER_STATE_MISSING', undefined],
   ])('refuses the message with the reason Kilo 7.11 prints: %s', async (printed, code, message) => {
     const { activation, sessions, context, run } = await fixture();
     const runtimeDescriptorV1 = sessions.resolveCloudSourceDescriptor?.({ kind: 'resume', providerSessionId: taskId });
@@ -95,7 +97,39 @@ describe('Kilo hosted Session through the registered runtime factory', () => {
     run.mockResolvedValueOnce({ ...cliOutput({}, 1), stderr: new TextEncoder().encode(`Error: ${printed}\n`) });
     const session = await sessions.open({ ...request, kind: 'resume', providerSessionId: taskId, runtimeDescriptorV1 }, context);
     try {
-      await expect(session.send(input)).resolves.toMatchObject({ status: 'rejected', diagnostic: { code, message } });
+      await expect(session.send(input)).resolves.toMatchObject({ status: 'rejected', diagnostic: { code, ...(message === undefined ? {} : { message }) } });
+    } finally {
+      await session.dispose();
+      await activation.dispose();
+    }
+  });
+
+  it('uses the current member of the pool for the next turn of an open task', async () => {
+    const { activation, sessions, context, run, resolveSelection, materialize, getBinding } = await fixture();
+    const otherAccount = { ...cloudAccount, accountId: 'another-member' };
+    let account = cloudAccount;
+    const currentBinding = () => ({
+      purpose: 'kilo-cloud', service: cloudService, account, target: { kind: 'group', displayName: 'Kilo keys' } as const,
+    });
+    resolveSelection.mockImplementation(async () => ({ credentialSource: 'connectedAccount', binding: currentBinding() }));
+    getBinding.mockImplementation(async () => currentBinding());
+    materialize.mockImplementation(async (_purpose, _request, options) => ({
+      kind: 'httpHeaders', headers: { authorization: `Bearer ${options?.expectedAccount?.accountId}` },
+    }));
+    run.mockResolvedValueOnce(cliOutput({ cloudAgentSessionId: taskId, messageId, status: 'started' }))
+      .mockResolvedValueOnce(cliOutput({ cloudAgentSessionId: taskId, messageId, status: 'completed' }))
+      .mockResolvedValueOnce(cliOutput({ cloudAgentSessionId: taskId, messageId: assistantId, status: 'started' }));
+    const runtimeDescriptorV1 = sessions.resolveCloudSourceDescriptor?.({ kind: 'resume', providerSessionId: taskId });
+    assert.ok(runtimeDescriptorV1);
+    const session = await sessions.open({ ...request, kind: 'resume', providerSessionId: taskId, runtimeDescriptorV1 }, context);
+    try {
+      await expect(session.send(input)).resolves.toEqual({ status: 'admitted' });
+      await expect(session.readCloudTranscript!({ after: null, signal: context.signal })).resolves.toMatchObject({ status: 'replay' });
+      account = otherAccount;
+      await expect(session.send({ ...input, inputIds: ['next'], delivery: { kind: 'newTurn', turnId: 'next' } }))
+        .resolves.toEqual({ status: 'admitted' });
+      expect(run.mock.calls.map(([spec]) => spec.env?.KILO_API_KEY))
+        .toEqual([cloudAccount.accountId, cloudAccount.accountId, otherAccount.accountId]);
     } finally {
       await session.dispose();
       await activation.dispose();

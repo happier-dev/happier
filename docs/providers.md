@@ -518,7 +518,9 @@ A turn ends only with its own end:
   denied at the vendor. The Session can accept the next message after that
   failure, including when a Stop was requested. Factory can briefly report 404
   just after accepting the first turn in a new Session. Happier keeps that turn
-  open while waiting for the first evidence of its activity.
+  open while waiting for the first evidence of its activity. If the vendor
+  refuses a follow-up because the retained task is missing, Happier asks the
+  person to start a new Session.
 - When Devin or Factory refuses a message with HTTP 429, Happier reports a
   request limit and retains any Retry-After value. An unexplained refusal
   shows its HTTP number. Factory’s HTTP 402 still identifies spent allowance.
@@ -665,7 +667,9 @@ supplies both the authenticated hosted model inventory and the credential for
 the Kilo Cloud CLI. The Cloud inventory uses the authenticated personal gateway
 catalog and preserves only models eligible for Cloud Start. An unselected
 purpose uses the paired controller's eligible native Kilo profile for Cloud
-execution. Local Agent launch and sign-in use their own declared purposes.
+execution. If the purpose uses a pool, Kilo Cloud reads the current member
+when dispatching work for an open Session. Local Agent launch and sign-in use
+their own declared purposes.
 
 ### Cloudflare AI Gateway (0.3 development)
 

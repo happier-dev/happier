@@ -294,6 +294,8 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         if (unsent) return reject(unsent);
                         const refusal = sending ? turn.readPromptHttpRefusal(error) : undefined;
                         if (refusal) return reject(refusal);
+                        const missingTask = providerSessionId !== null ? turn.readMissingTaskForPrompt(error) : undefined;
+                        if (missingTask) return reject(missingTask);
                         const status = readVendorStatus(error);
                         if (!sending || (isPluginError(error) && (error.data.effectAttempted === false
                             || (status !== null && status >= 400 && status < 500 && status !== 408)))) {
@@ -317,9 +319,11 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                     const stopped = activeTurn;
                     if (!stopped || stopped.end || stopped.id !== turnId || !providerSessionId) return { status: 'notRunning' };
                     const signal = turn.signalFor(options?.signal);
+                    let account: ConnectedAccountRef | undefined;
                     try {
-                        const { client } = await clientForEffect(signal);
-                        const session = await client.sleep(providerSessionId, signal);
+                        const effect = await clientForEffect(signal);
+                        account = effect.account;
+                        const session = await effect.client.sleep(providerSessionId, signal);
                         stopped.stopAccepted = true;
                         stopped.endedBefore = null;
                         // Otherwise the next reading that finds Devin paused ends the turn.
@@ -328,7 +332,11 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                             emit(describeTurnEnd(turnId, { outcome: 'stopped' }));
                         }
                         return { status: 'requested', turnId, providerStopAccepted: true };
-                    } catch {
+                    } catch (error) {
+                        await leaveRefusedKey(error, account, signal);
+                        context.services.logger?.warn('Devin did not confirm the Stop.', {
+                            code: isPluginError(error) ? error.code : 'outcome_unknown',
+                        });
                         // Closing the Session here must still work.
                         emit({ kind: 'transcript-message-committed', messageId: `devin-stop:${turnId}`, role: 'assistant',
                             text: 'Devin did not confirm the Stop. Open Devin to check this turn.' });

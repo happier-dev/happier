@@ -227,6 +227,8 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
             message: 'Factory declined the turn because this account has used up its allowance.' }));
           const mismatch = describeAccountMismatch(error, account, false);
           if (mismatch) return reject(mismatch);
+          const missingTask = target.kind === 'session' ? cloudTurn.readMissingTaskForPrompt(error) : undefined;
+          if (missingTask) return reject(missingTask);
           return reject(code.endsWith('_404') && target.kind !== 'session'
             ? issue('cloud_target_not_found', AGENT_STARTUP_FAILURE_PREVIEWS.cloud_target_not_found)
             : issue(code, 'Factory declined the turn.'));
@@ -255,8 +257,10 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
       if (!turn || turn.terminalTurn || turn.turnId !== turnId || !sessionId) return { status: 'notRunning' };
       mayStillAppear = false;
       const signal = signalFor(options?.signal);
+      let account: ConnectedAccountRef | undefined;
       try {
-        const { authorization } = await acquireAuthorization(signal);
+        const { authorization, account: acquiredAccount } = await acquireAuthorization(signal);
+        account = acquiredAccount;
         const answer = await call(authorization, `/sessions/${encodeURIComponent(sessionId)}/interrupt`, signal, 'interrupt');
         turn.stopAccepted = true;
         // Otherwise the next reading that finds Factory idle ends the turn.
@@ -265,7 +269,11 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
           emit({ kind: 'turn-cancelled', cause: 'user', turnId });
         }
         return { status: 'requested', turnId, providerStopAccepted: true };
-      } catch {
+      } catch (error) {
+        await leaveRefusedAccount(error, account, signal);
+        context.services.logger?.warn('Factory did not confirm the Stop.', {
+            code: isPluginError(error) ? error.code : 'outcome_unknown',
+        });
         // Factory offers this Stop only to some organizations. Closing the Session here must still work.
         emit({ kind: 'transcript-message-committed', messageId: `factory-stop:${turn.messageId}`, role: 'assistant',
           text: 'Factory did not confirm the Stop. Open Factory to check this turn.' });

@@ -281,6 +281,32 @@ describe('Factory hosted Droid Session', () => {
     } finally { await session.dispose(); }
   });
 
+  it('moves the pool when Factory refuses the key during Stop', async () => {
+    const { factory, session, refreshRuntimeAuth } = await openOnPool();
+    try {
+      await expect(session.send(input)).resolves.toEqual({ status: 'admitted' });
+      factory.answerInterrupt(401, { status: 401, title: 'Unauthorized' });
+      await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' }))
+        .resolves.toEqual({ status: 'requested', turnId: 'turn-one' });
+      expect(refreshRuntimeAuth).toHaveBeenCalledWith(expect.objectContaining({
+        classification: expect.objectContaining({ kind: 'auth_expired', profileId: 'first-key' }),
+      }), expect.anything());
+    } finally { await session.dispose(); }
+  });
+
+  it('offers a new Session when Factory has deleted the retained task', async () => {
+    const { session, factory, refuse } = await openOnPool();
+    try {
+      await expect(session.send(input)).resolves.toEqual({ status: 'admitted' });
+      factory.finishVendorQuestion(); factory.recordReply();
+      await expect(session.readCloudTranscript!({ after: null, signal })).resolves.toMatchObject({ terminalTurn: { kind: 'turn-complete' } });
+      refuse('first-key', 404);
+      await expect(session.send({ ...input, inputIds: ['next'], delivery: { kind: 'newTurn', turnId: 'turn-two' } })).resolves.toMatchObject({
+        status: 'rejected', retryable: false, diagnostic: { code: 'AGENT_RESUME_PROVIDER_STATE_MISSING' },
+      });
+    } finally { await session.dispose(); }
+  });
+
   it('tells the pool once while Factory keeps refusing the same account', async () => {
     const { session, refreshRuntimeAuth, refuse } = await openOnPool({ providerSessionId: 'factory-session' });
     try {

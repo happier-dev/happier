@@ -88,6 +88,12 @@ function readPromptHttpRefusal(error: unknown, options?: { paymentRequiredIsUsag
   };
 }
 
+/** An existing vendor task can disappear before the next prompt. */
+function readMissingTaskForPrompt(error: unknown): PluginDiagnosticData | undefined {
+  if (!isPluginError(error) || readCloudHttpDetails(error).status !== 404) return undefined;
+  return buildAgentResumeStateMissingDiagnostic({ providerErrorCode: error.code });
+}
+
 /** What a failed read says about the turn or retrying the vendor. */
 function readCloudVendorFailure(error: unknown, diagnostic: PluginDiagnosticData, taskMayBePending: boolean | undefined) {
   if (!isPluginError(error) || readPluginFetchTransportFailure(error)) return { reason: 'connection_failed' } as const;
@@ -325,5 +331,5 @@ export function createCloudTurnRuntime(
   } satisfies Pick<AgentSessionRuntime, 'nativeGoalControlsSupported' | 'inFlightSteerSupported' | 'skillsDelivered'
     | 'functionToolsDelivered' | 'explicitTurnCancellationSupported' | 'runtimeCapabilities' | 'updateConfiguration' | 'watch' | 'dispose'>;
 
-  return { runtime, stamp, emit, signalFor, reject, leaveRefusedAccount, readingAnswered, readingFailed, describeCloudTaskAccountMismatch, readTurnRefusal, readUnsentPrompt, readPromptHttpRefusal, readFixedConfigurationRefusal };
+  return { runtime, stamp, emit, signalFor, reject, leaveRefusedAccount, readingAnswered, readingFailed, describeCloudTaskAccountMismatch, readMissingTaskForPrompt, readTurnRefusal, readUnsentPrompt, readPromptHttpRefusal, readFixedConfigurationRefusal };
 }

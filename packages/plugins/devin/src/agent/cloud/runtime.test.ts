@@ -465,6 +465,33 @@ it('ends an answered turn as complete when Devin fell asleep before anybody read
     } finally { await session.dispose(); }
 });
 
+it('moves the pool when Devin refuses the key during Stop', async () => {
+    const { session, send, answerSleep, sleeps, refreshRuntimeAuth } = await openOnPool('create');
+    try {
+        await expect(send('turn-one')).resolves.toEqual({ status: 'admitted' });
+        answerSleep(401);
+        await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' }))
+            .resolves.toEqual({ status: 'requested', turnId: 'turn-one' });
+        expect(refreshRuntimeAuth).toHaveBeenCalledWith(expect.objectContaining({
+            classification: expect.objectContaining({ kind: 'auth_expired', profileId: 'first-key' }),
+        }), expect.anything());
+        answerSleep(200);
+        await expect(session.cancel!({ turnId: 'turn-one', reason: 'user' }))
+            .resolves.toMatchObject({ providerStopAccepted: true });
+        expect(sleeps).toEqual(['first-key', 'second-key']);
+    } finally { await session.dispose(); }
+});
+
+it('offers a new Session when Devin has deleted the retained task', async () => {
+    const { session, send, refuse } = await openOnPool('resume');
+    try {
+        refuse('first-key', 404);
+        await expect(send('turn-one')).resolves.toMatchObject({
+            status: 'rejected', retryable: false, diagnostic: { code: 'AGENT_RESUME_PROVIDER_STATE_MISSING' },
+        });
+    } finally { await session.dispose(); }
+});
+
 it('stops the turn at Devin and ends it once Devin has paused', async () => {
     const { session, sleeps, say, send, read, setState } = await openOnPool('create');
     try {

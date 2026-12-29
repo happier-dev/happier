@@ -383,6 +383,18 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     }
   });
 
+  it('offers a new Session when Cursor has deleted the retained Agent', async () => {
+    const { session, send } = await openFixture('success', { resume: true, submitRefusal: {
+      path: '/v1/agents/' + agentId + '/runs', status: 404, headers: {},
+      body: { error: { code: 'agent_not_found', message: 'Agent not found' } },
+    } });
+    try {
+      await expect(send('next', 'Continue')).resolves.toMatchObject({
+        status: 'rejected', retryable: false, diagnostic: { code: 'AGENT_RESUME_PROVIDER_STATE_MISSING' },
+      });
+    } finally { await session.dispose(); }
+  });
+
   it('leaves a refused key when recovering a retained reply', async () => {
     const { session, signal, refusedAccounts, requestKeys } = await openFixture('success', { pool: true, resume: true });
     const demand = { after: null, signal, retainedTurn: { turnId: 'earlier', agentTurnId: 'run-two' } };
