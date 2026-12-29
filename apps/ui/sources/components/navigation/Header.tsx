@@ -230,13 +230,10 @@ export const StackOptionsHeader = React.memo(function StackOptionsHeader(props: 
 
     // Extract title - handle both string and function types
     let title: React.ReactNode | null = null;
-    if (options.headerTitle) {
-        if (typeof options.headerTitle === 'string') {
-            title = <NavigationHeaderTitle title={options.headerTitle} tintColor={options.headerTintColor} style={options.headerTitleStyle} />;
-        } else if (typeof options.headerTitle === 'function') {
-            // Handle function type headerTitle
-            title = options.headerTitle({ children: routeName, tintColor: options.headerTintColor });
-        }
+    if (typeof options.headerTitle === 'string') {
+        title = <NavigationHeaderTitle title={options.headerTitle} tintColor={options.headerTintColor} style={options.headerTitleStyle} />;
+    } else if (typeof options.headerTitle === 'function') {
+        title = options.headerTitle({ children: routeName, tintColor: options.headerTintColor });
     } else if (typeof options.title === 'string') {
         title = <NavigationHeaderTitle title={options.title} tintColor={options.headerTintColor} style={options.headerTitleStyle} />;
     }

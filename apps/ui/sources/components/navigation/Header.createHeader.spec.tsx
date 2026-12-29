@@ -258,6 +258,18 @@ describe('createHeader', () => {
         await opaque.unmount();
     });
 
+    it('lets an explicit blank header override the route title', async () => {
+        const { StackOptionsHeader } = await import('./Header');
+        const render = (headerTitle?: string) => <StackOptionsHeader
+            options={{ title: 'Pull request', ...(headerTitle === undefined ? {} : { headerTitle }) }}
+            routeName="pull-request" canGoBack={false} onBack={() => {}}
+        />;
+        const screen = await renderScreen(render(''));
+        expect(screen.getTextContent()).not.toContain('Pull request');
+        await screen.update(render());
+        expect(screen.getTextContent()).toContain('Pull request');
+    });
+
     it('shows the default back button at tablet stack index one', async () => {
         responsiveState.isTablet = true;
         const navigation = {
