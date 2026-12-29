@@ -1,7 +1,6 @@
 import { admitSourceFacts } from '@happier-dev/triage-protocol/v1';
-import { PluginError } from '@happier-dev/plugin-sdk';
-import { PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
-import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { isRecord, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import { PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE } from '@happier-dev/plugin-sdk/errors';
 import type { TriageDataActionContext } from '../actions/dataContext.js';
 import type { Disposable, PluginWorkItemV1, PluginWorkItemsFindLinkedRequestV1, PluginWorkItemsFindLinkedResultV1, PluginWorkItemTransitionInputV1, PluginWorkItemsWatchRequestV1, PluginWorkItemsResolveRequestV1, PluginWorkItemsResolveResultV1, PluginWorkItemsRuntime } from '@happier-dev/plugin-sdk';
 import { buildTriageEntryRouteSegmentV1, readTriageEntryRouteSegmentV1,
@@ -23,6 +22,8 @@ import { INTERNAL_TASK_SOURCE_RECORD_V1, isInternalTaskConfiguredInstanceV1 } fr
 import { getInternalTasks, readPassInternalTaskList } from '../internalTasks/source.js';
 
 type WorkItemContext = Pick<TriageDataActionContext, 'services' | 'signal' | 'invokedAtMs'>;
+const isJsonRecord = (value: JsonValue | undefined): value is Readonly<Record<string, JsonValue>> => isRecord(value);
+
 // The Board creates a fresh context for each surface load, and passes that same
 // context to discovery and resolution. Reuse the canonical pass-scoped reader.
 function taskListForSurface(context: WorkItemContext) {
@@ -101,7 +102,7 @@ export async function transitionTriageWorkItem(request: PluginWorkItemTransition
             const { reason, message, retryable, details, requestId } = result;
             throw new PluginError({ code: reason, message, retryable, effectAttempted: false,
                 details: requestId === undefined ? details : {
-                    ...(isJsonObject(details) ? details : details === undefined ? {} : { details }),
+                    ...(isJsonRecord(details) ? details : details === undefined ? {} : { details }),
                     requestId,
                 },
             });

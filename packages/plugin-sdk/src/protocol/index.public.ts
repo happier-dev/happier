@@ -315,6 +315,8 @@ export { ProtocolLocalServiceLauncherSnapshotV1Schema } from './localServices.js
 export type { TriageEntryRefV1, TriageSourceInstanceIdV1 } from './triageEntryRef.js';
 export {
     INTERNAL_TASK_SOURCE_V1,
+    TRIAGE_INTERNAL_TASK_GET_ACTION_LOCAL_ID_V1,
+    TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1,
     internalTaskLocalRefV1,
     internalTaskOwnerAccountIdV1,
     isInternalTaskReferenceV1,

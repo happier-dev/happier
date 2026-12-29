@@ -123,3 +123,4 @@ export async function withExclusiveFileLock<TResult>(
         errorCode: 'exclusive_file_lock_timeout',
     }, effect);
 }
+export { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';

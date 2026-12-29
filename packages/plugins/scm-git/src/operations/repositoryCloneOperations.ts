@@ -41,8 +41,7 @@ import { readRepositoryFileSystem } from '../repositoryFileSystem.js';
 import { repositoryDirname as dirname, repositoryIsAbsolute as isAbsolute, repositoryResolve as resolve } from '../repositoryPath.js';
 import { inspectGitCheckoutIdentity } from '../checkoutIdentity.js';
 import { materializeGitWorkspaceCheckoutAtPath } from './materializeGitWorkspaceCheckout.js';
-import { readCurrentBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
-import { readGitScmSshFailure } from '@happier-dev/protocol/scm';
+import { readCurrentBackendRuntimeServices, readGitScmSshFailure } from '@happier-dev/plugin-sdk/scm/backend';
 import { GIT_INSTALLABLE_DEP_ID } from '../installables/gitInstallable.js';
 
 const GIT_REPOSITORY_CLONE_TIMEOUT_MS = 120_000;

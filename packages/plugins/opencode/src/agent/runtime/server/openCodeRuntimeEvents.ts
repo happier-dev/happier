@@ -1,6 +1,5 @@
-import { readContextCompactionFailurePreview } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { projectPluginFailureText } from '@happier-dev/plugin-sdk';
-import { projectSessionRuntimeFailureCause, projectProviderSessionFailureCause, readProviderErrorDiagnosticFacts } from '@happier-dev/plugin-sdk/sessions';
+import { projectSessionRuntimeFailureCause, projectProviderSessionFailureCause, readContextCompactionFailurePreview, readProviderErrorDiagnosticFacts } from '@happier-dev/plugin-sdk/sessions';
 import { classifyProviderLimitEvidence, parseProviderResetAt } from '@happier-dev/plugin-sdk/connected-accounts';
 import { asRecord, normalizeString, readNonBlankOpaqueIdentifier } from './openCodeParsing.js';
 import { formatOpenCodeServerPromptErrorMessage } from './formatOpenCodeServerPromptErrorMessage.js';

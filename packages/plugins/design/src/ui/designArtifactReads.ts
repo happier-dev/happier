@@ -5,13 +5,13 @@
  * needed (R2 M-N2, M-N7).
  */
 import { computeSha256HexDigest, isPluginError, isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
-import { readArtifactRevisionDisplayAuthorV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
 import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 import {
   ArtifactDocumentV1Schema,
   DESIGN_SYSTEM_ARTIFACT_KIND_V1,
   DESIGN_WORK_ARTIFACT_KIND_V1,
   RegistryCopyLineageV1Schema,
+  readArtifactRevisionDisplayAuthorV1,
   type ArtifactRevisionV1,
 } from '@happier-dev/plugin-sdk/resources';
 

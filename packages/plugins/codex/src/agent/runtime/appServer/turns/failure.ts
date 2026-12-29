@@ -40,7 +40,7 @@ import {
 } from '../../../auth/services/runtime/auth/failure.js';
 import { CODEX_OPENAI_API_KEY_SERVICE_ID } from '../../connectedAccountKeys.js';
 import { readRecord, trimStringValue } from '../wire/fields.js';
-import { readCodexSpendLimitCode } from '@happier-dev/protocol/agents/codex/spendLimit';
+import { readCodexSpendLimitCode } from '@happier-dev/plugin-sdk/agents/runtime';
 import { readCodexAppServerErrorPayload, readCodexUpstreamDiagnosticCode, type CodexAppServerErrorPayload } from './errorPayload.js';
 import { readCodexAppServerPrimaryFailure } from '../startupFailure.js';
 export { readCodexAppServerPrimaryFailure } from '../startupFailure.js';

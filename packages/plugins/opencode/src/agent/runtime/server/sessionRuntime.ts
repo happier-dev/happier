@@ -1,4 +1,4 @@
-import { STEER_REQUIRES_OWN_TURN } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { STEER_REQUIRES_OWN_TURN } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import type {
   AgentSessionOpenRequest,

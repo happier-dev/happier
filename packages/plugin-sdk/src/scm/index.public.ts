@@ -202,3 +202,4 @@ export { parseUnifiedDiffHunks } from './projections.js';
 export { splitUnifiedDiffByFile } from './projections.js';
 export { parseScmPatchPaths, ScmSuggestionV1Schema, ScmSuggestionV1ProtocolSchema, ScmSuggestionApplyResponseSchema } from './projections.js';
 export type { ScmSuggestionV1 } from './projections.js';
+export { ScmCommitOidSchema, ScmComparisonCaptureOutputSchema, readScmHostingRepositoryIdentityFromWebUrl } from './projections.js';

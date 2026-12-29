@@ -6,7 +6,7 @@ import {
 import type { CodexEnvironmentAuthTokens } from '../../cli/auth/environment.js';
 import { createHash } from 'node:crypto';
 import { CODEX_OPENAI_API_KEY_SERVICE_ID } from '../connectedAccountKeys.js';
-import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
+import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/plugin-sdk/connected-accounts';
 
 const HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY = 'HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON';
 

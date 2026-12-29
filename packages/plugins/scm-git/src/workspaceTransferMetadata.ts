@@ -1,4 +1,4 @@
-import { ScmCommitOidSchema } from '@happier-dev/protocol/scm';
+import { ScmCommitOidSchema } from '@happier-dev/plugin-sdk/scm';
 
 import type { ScmWorkspaceIntegrationWorkspaceTransferInput } from './types.js';
 

@@ -1,4 +1,4 @@
-import { CLAUDE_CLI_DIRECTORY_FLAGS } from '@happier-dev/agents/cli/claude-argv';
+import { CLAUDE_CLI_DIRECTORY_FLAGS } from '@happier-dev/plugin-sdk/agents';
 
 export type ClaudeCliSessionParsedArgs = Readonly<{
   startingMode?: string;

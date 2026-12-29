@@ -99,3 +99,4 @@ export type {
  */
 export const buildAgentTargetKeyV2: (target: AgentExecutionTargetV1) => string =
     buildBackendTargetKeyV2;
+export { CLAUDE_CLI_DIRECTORY_FLAGS, countClaudeCliOptionValues } from '@happier-dev/agents/cli/claude-argv';

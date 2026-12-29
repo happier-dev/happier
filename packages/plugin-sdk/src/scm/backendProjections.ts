@@ -1,7 +1,7 @@
 import { ScmBackendCapabilitiesSchema as canonicalScmBackendCapabilitiesSchema, supportedCapability as canonicalSupportedCapability, unsupportedCapability as canonicalUnsupportedCapability } from '@happier-dev/protocol/scm/backendCapabilities';
 import { ScmBackendContributionSchema as canonicalScmBackendContributionSchema } from '@happier-dev/protocol/plugins/contributions/scmBackends';
 import { createScmCapabilitiesFromBackendCapabilities as canonicalCreateScmCapabilitiesFromBackendCapabilities } from '@happier-dev/protocol/scm/capabilities';
-import { mapGitScmErrorCode as canonicalMapGitScmErrorCode, mapSaplingScmErrorCode as canonicalMapSaplingScmErrorCode } from '@happier-dev/protocol/scm';
+import { mapGitScmErrorCode as canonicalMapGitScmErrorCode, readGitScmSshFailure as canonicalReadGitScmSshFailure, mapSaplingScmErrorCode as canonicalMapSaplingScmErrorCode } from '@happier-dev/protocol/scm';
 import { resolveScmBackendCapabilities as canonicalResolveScmBackendCapabilities } from '@happier-dev/protocol/scm/resolveScmBackendCapabilities';
 
 import type {
@@ -50,6 +50,11 @@ export const createScmCapabilitiesFromBackendCapabilities: (
 
 export const mapGitScmErrorCode: (stderr: string) => ScmOperationErrorCode =
     canonicalMapGitScmErrorCode;
+export const readGitScmSshFailure: (diagnostic: string) =>
+    | 'ssh_host_key_changed'
+    | 'ssh_host_key_unverified'
+    | 'native_ssh_key_authentication_failed'
+    | undefined = canonicalReadGitScmSshFailure;
 export const mapSaplingScmErrorCode: (stderr: string) => ScmOperationErrorCode =
     canonicalMapSaplingScmErrorCode;
 export const supportedCapability: () => ScmBackendCapabilityLeaf = canonicalSupportedCapability;

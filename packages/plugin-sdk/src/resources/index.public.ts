@@ -1,5 +1,5 @@
 export { projectArtifactFolderTreeV1 } from '../resources.js';
-export { hasResourceAccessLevelV1 } from './artifacts.js';
+export { hasResourceAccessLevelV1, readArtifactRevisionDisplayAuthorV1 } from './artifacts.js';
 export { readIconifyJsonV1 } from './iconifyJson.js';
 export { openZipEntriesV1, writeZipEntriesV1 } from './zipEntries.js';
 export { readTarGzipEntriesV1 } from './tarEntries.js';

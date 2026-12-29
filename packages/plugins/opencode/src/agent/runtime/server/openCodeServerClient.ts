@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { readOpenCodeNativeChildOutcome, type OpenCodeNativeChildStatus } from './nativeChildOutcome.js';
 import { formatOpenCodeServerPromptErrorMessage } from './formatOpenCodeServerPromptErrorMessage.js';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/plugin-sdk/fs';
 import type { HttpMethod } from '@happier-dev/plugin-sdk/http';
 import { projectAgentSessionRollbackReceipt, type AgentSessionConversationRollbackControl } from '@happier-dev/plugin-sdk/agents/runtime';
 import {

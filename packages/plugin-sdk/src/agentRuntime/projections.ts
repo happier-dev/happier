@@ -492,6 +492,8 @@ export { formatMcpToolWireNameV1, parseMcpToolWireNameV1 } from '@happier-dev/pr
 export type { McpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 export {
   AGENT_STARTUP_FAILURE_PREVIEWS,
+  GEMINI_ACP_CREDENTIALS_UNAVAILABLE,
+  GEMINI_ACP_VERTEX_CONFIGURATION_INCOMPLETE,
   readAgentStartupFailureCode,
   type AgentStartupFailureCode,
 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -914,3 +916,5 @@ export const TERMINAL_BRACKETED_PASTE_END: string = canonicalTerminalBracketedPa
 
 export { extractShellCommand } from '@happier-dev/protocol/activity/shellCommand';
 export type { ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
+export { readCodexSpendLimitCode } from '@happier-dev/protocol/agents/codex/spendLimit';
+export { STEER_REQUIRES_OWN_TURN } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';

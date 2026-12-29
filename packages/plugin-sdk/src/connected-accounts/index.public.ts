@@ -212,3 +212,4 @@ export {
 export { resolveConnectedAccountPlanLabel, resolveConnectedAccountUsageModelFamily } from '../connectedAccounts.js';
 export { ConnectedServiceLimitCategoryV1Schema } from '../connectedAccounts.js';
 export type { ConnectedAccountRequestAuthUseV1 } from '../connectedAccounts.js';
+export { ConnectedServiceCredentialRevisionV1Schema } from '../connectedAccounts.js';

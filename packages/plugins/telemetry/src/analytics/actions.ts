@@ -2,8 +2,8 @@ import { PluginError, type JsonValue, type PluginInvocationContext } from '@happ
 import { databaseActionMetadata, type PluginActionDefinition, type PluginActionInputById, type PluginActionReadInvalidation } from '@happier-dev/plugin-sdk/actions';
 import { projectNativeJsonValueForTransport, type ProtocolComposableSchema } from '@happier-dev/plugin-sdk/protocol';
 import * as database from '@happier-dev/database-protocol';
-import { TELEMETRY_EVENTS_BOT_TRAFFIC_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
-import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { TELEMETRY_EVENTS_BOT_TRAFFIC_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/database';
+import { parseQualifiedPluginActionId } from '@happier-dev/plugin-sdk/actions';
 import { localCaptureBackground } from '../background.js';
 import { readCapturedBotTraffic } from '../store/botTraffic.js';
 import type { CaptureSourceAdmission } from '../actions.js';

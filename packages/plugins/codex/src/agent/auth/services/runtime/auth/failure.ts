@@ -1,4 +1,4 @@
-import { readCodexSpendLimitCode } from '@happier-dev/protocol/agents/codex/spendLimit';
+import { readCodexSpendLimitCode } from '@happier-dev/plugin-sdk/agents/runtime';
 import { parseTimestampMs } from '@happier-dev/plugin-sdk';
 import { classifyProviderLimitEvidence, CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/plugin-sdk/connected-accounts';
 import { readCodexAppServerErrorPayload } from '../../../../runtime/appServer/turns/errorPayload.js';

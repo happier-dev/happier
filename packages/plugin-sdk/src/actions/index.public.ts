@@ -20,7 +20,7 @@ export {
     type PromptInvocationAvailabilityV1,
 } from './promptInvocations.js';
 export { SIDE_CHAT_ACTION_IDS, SideChatListResultSchema } from './sideChat.js';
-export { measureApprovalPostLength, parseQualifiedPluginActionId } from './socialPosting.js';
+export { formatQualifiedPluginActionId, measureApprovalPostLength, parseQualifiedPluginActionId } from './socialPosting.js';
 export { TEAM_LIST_ACTION_ID_V1, TeamsPageV1Schema } from './teamDirectory.js';
 export {
     CanvasCommentAskAgentInputV1Schema,

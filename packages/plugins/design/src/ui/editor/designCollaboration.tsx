@@ -16,7 +16,7 @@ import { isRecord } from '@happier-dev/plugin-sdk';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import type { DesignFeedbackDraftDevice } from './designMarkupDrafts.js';
 import { buildComposerExpressionAttachmentV1, DISCUSSION_QUICK_REACTIONS, formatExpressionFallbackV1, pluginJsonValuesEqual, readDiscussionMessageExpressionV1, type DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
-import { messageReactionKey } from '@happier-dev/plugin-ui/presentation';
+import { messageReactionKey } from '@happier-dev/plugin-ui/data';
 import { resolveMessageReactionToggle, summarizeMessageReactions, usePostedGif, type PostedGifResolution } from '@happier-dev/plugin-ui/data';
 
 import { designLayerLocation, editDesignWorkLayers, type DesignLayerEditV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';

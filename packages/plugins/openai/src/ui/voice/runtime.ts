@@ -8,11 +8,13 @@ import type {
   VoiceRealtimeJsonValue,
   VoiceRuntimePlatform,
 } from '@happier-dev/plugin-sdk/voice/client';
-import type { VoiceRealtimeToolDelivery } from '@happier-dev/protocol/voice/realtime/events';
-import type { VoiceMediaImagePart } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
-import { COMPUTER_NORMALIZED_COORDINATE_SPACE_V1 } from '@happier-dev/protocol/computer/v1';
-import { NORMALIZED_IMAGE_SIZE_V1, resizeImageMark } from '@happier-dev/protocol/sessions/media/imageMarksV1';
-import { createOpenAiHostTextPlayback } from '@happier-dev/plugin-sdk/voice/client';
+import type { VoiceMediaImagePart, VoiceRealtimeToolDelivery } from '@happier-dev/plugin-sdk/voice/client';
+import {
+  COMPUTER_NORMALIZED_COORDINATE_SPACE_V1,
+  NORMALIZED_IMAGE_SIZE_V1,
+  createOpenAiHostTextPlayback,
+  resizeImageMark,
+} from '@happier-dev/plugin-sdk/voice/client';
 import { HAPPIER_HOSTED_VOICE_IDENTITY, OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1 } from '@happier-dev/plugin-sdk/voice';
 
 import { OpenAiRealtimeSettingsV1Schema } from '../../protocol/voice/settings.js';

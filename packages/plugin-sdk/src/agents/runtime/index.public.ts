@@ -13,6 +13,10 @@ export type {
 export { canPublishSessionResumeIdentity, readDistinctNativeForkChildSessionId } from '../../agentRuntime/projections.js';
 export {
   AGENT_STARTUP_FAILURE_PREVIEWS,
+  GEMINI_ACP_CREDENTIALS_UNAVAILABLE,
+  GEMINI_ACP_VERTEX_CONFIGURATION_INCOMPLETE,
+  STEER_REQUIRES_OWN_TURN,
+  readCodexSpendLimitCode,
   estimateUsageModelCost,
   isSessionModeSelectionUnavailable,
   listHappierToolAutoApprovedNamesV1,

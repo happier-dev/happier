@@ -1,12 +1,11 @@
-import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/plugin-sdk/fs';
+import { createHappierTempDir, removeHappierTempDirAsync, reportTempDirCleanupFailure } from '@happier-dev/plugin-sdk/fs';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { existsSync, rmSync } from 'node:fs';
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { reportTempDirCleanupFailure } from '@happier-dev/cli-common/tempDirOwnership';
-import { readOpenSshSignInFailure } from '@happier-dev/cli-common/ssh';
+import { readOpenSshSignInFailure } from '@happier-dev/plugin-sdk/machine-provisioners/ssh';
 import { PluginError, type MachineProvisionersService, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import {

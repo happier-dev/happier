@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 import { createSecureTempDirectorySync, type SecureTempDirectory } from '@happier-dev/plugin-sdk/fs';
 import { agentSessionMcpStreamableHttp, type AgentSessionMcpLaunchConfig } from '@happier-dev/plugin-sdk/agents/runtime';
-import { countClaudeCliOptionValues } from '@happier-dev/agents/cli/claude-argv';
+import { countClaudeCliOptionValues } from '@happier-dev/plugin-sdk/agents';
 
 export type MaterializedClaudeMcpConfigArgs = Readonly<{
     args: string[];

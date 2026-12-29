@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import { createSecureTempDirectorySync } from '@happier-dev/plugin-sdk/fs';
 import type { ConnectedAccountAuthenticationContext, ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
-import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/plugin-sdk/sessions';
 import { readCodeRabbitAuthStatus } from './agent/authStatus.js';
 import { CODERABBIT_SYSTEM_TOOL_ID } from './agent/reviews/systemTool.js';
 import { CODERABBIT_AUTH_FILE } from './connectedAccountDeclarations.js';

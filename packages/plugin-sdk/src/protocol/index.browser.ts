@@ -132,7 +132,7 @@ export type { GrowthSpeedResult } from './growth.js';
 export { HAPPIER_CLOUD_TERMS_VERSION } from './hostedTerms.js';
 export { HostedDataViewDeliveryBindingV1ProtocolSchema } from './hostedDataViews.js';
 export { HostedDataViewPublishInputV1ProtocolSchema } from './hostedDataViews.js';
-export { INTERNAL_TASK_SOURCE_V1 } from './triageEntryRef.js';
+export { INTERNAL_TASK_SOURCE_V1, TRIAGE_INTERNAL_TASK_GET_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1 } from './triageEntryRef.js';
 export type { LaunchProfileCheckoutPreferenceV1 } from './launchProfilePreferences.js';
 export type { LaunchProfilePlacementPreferenceV1 } from './launchProfilePreferences.js';
 export { MAX_CONVERSATION_CHANNEL_RELATION_ID_ASCII_BYTES } from './channelsPullRequestWatch.js';

@@ -1,3 +1,7 @@
+export {
+    TRIAGE_INTERNAL_TASK_GET_ACTION_LOCAL_ID_V1,
+    TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1,
+} from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import * as canonical from '@happier-dev/protocol/tasks/entryRefV1';
 
 import type { PluginContributionIdentity } from '../identity.js';

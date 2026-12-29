@@ -925,6 +925,7 @@ export {
     ScmBackendContributionSchema,
     createScmCapabilitiesFromBackendCapabilities,
     mapGitScmErrorCode,
+    readGitScmSshFailure,
     mapSaplingScmErrorCode,
     supportedCapability,
     unsupportedCapability,

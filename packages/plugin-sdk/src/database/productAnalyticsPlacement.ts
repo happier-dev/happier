@@ -97,3 +97,4 @@ export function deploymentProductAnalyticsReader(
         return result;
     };
 }
+export { TELEMETRY_EVENTS_BOT_TRAFFIC_ACTION_ID_V1 };

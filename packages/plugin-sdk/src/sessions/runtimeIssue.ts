@@ -16,3 +16,4 @@ export {
     type AgentStartupFailureDetails,
     type SessionRuntimeIssueV1,
 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+export { readContextCompactionFailurePreview } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';

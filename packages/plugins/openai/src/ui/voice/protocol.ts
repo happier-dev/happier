@@ -8,8 +8,7 @@ import {
   VoiceRealtimeToolResultV1Schema,
   type VoiceRealtimeJsonValue,
 } from '@happier-dev/plugin-sdk/voice/client';
-import type { VoiceRealtimeToolDelivery } from '@happier-dev/protocol/voice/realtime/events';
-import type { VoiceMediaImagePart } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
+import type { VoiceMediaImagePart, VoiceRealtimeToolDelivery } from '@happier-dev/plugin-sdk/voice/client';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import {
   createVoiceRecordSchema,

@@ -68,3 +68,5 @@ export { isVoiceSdkSafeActionSpec } from '../client.js';
 export { listVoiceSdkSafeToolActionSpecs } from '../client.js';
 export { normalizeVoiceFailureCode } from '../client.js';
 export { projectVoiceRealtimeToolResultOutput } from '../client.js';
+export { COMPUTER_NORMALIZED_COORDINATE_SPACE_V1, NORMALIZED_IMAGE_SIZE_V1, resizeImageMark } from './media.js';
+export type { VoiceMediaImagePart, VoiceRealtimeToolDelivery } from './media.js';

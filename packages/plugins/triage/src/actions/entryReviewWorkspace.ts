@@ -3,9 +3,13 @@ import type { ActionHandler } from '@happier-dev/plugin-sdk/actions';
 import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import { pluginJsonValuesEqual, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { produceScmPullRequestReviewScope, type ScmPullRequestReviewScopeV1 } from '@happier-dev/plugin-sdk/reviews';
-import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity, type ScmComparisonSource } from '@happier-dev/plugin-sdk/scm';
-import { ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
-import { readScmHostingRepositoryIdentityFromWebUrl } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import {
+    normalizeScmHostingRepositoryIdentity,
+    readScmHostingRepositoryIdentityFromWebUrl,
+    sameScmHostingRepositoryIdentity,
+    ScmComparisonCaptureOutputSchema,
+    type ScmComparisonSource,
+} from '@happier-dev/plugin-sdk/scm';
 import { projectTriagePrepareReviewWorkspaceInputV1, projectTriageReviewSkipRulesV1, TriagePullRequestReviewTargetV1Schema, type TriagePrepareReviewWorkspaceInputV1, type TriageVerifyReviewWorkspaceInputV1, type TriageVerifyReviewWorkspaceResultV1 } from '@happier-dev/triage-protocol/v1';
 import { projectTriageNewSessionFailureV1 } from '../ui/header/newSessionSeedCommand.js';
 import { renderSourceQualifiedId } from '../corpus/identity/components.js';

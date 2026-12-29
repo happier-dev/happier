@@ -5,7 +5,7 @@ import {
   AGENT_STARTUP_FAILURE_PREVIEWS,
   GEMINI_ACP_CREDENTIALS_UNAVAILABLE,
   GEMINI_ACP_VERTEX_CONFIGURATION_INCOMPLETE,
-} from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+} from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 
 export const GEMINI_ACP_AUTH_METHOD_ENV = 'HAPPIER_GEMINI_ACP_AUTH_METHOD';

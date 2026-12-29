@@ -47,3 +47,4 @@ export type {
     RegistryAssetPackPayloadV1,
 } from '@happier-dev/protocol/registries/registryAssetPackV1';
 export type { CloudDesignPreviewDestinationV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
+export { readArtifactRevisionDisplayAuthorV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';

@@ -2,6 +2,7 @@ export { observeMachineProvisionerSshHost, resolveMachineProvisionerSshBootstrap
 export {
     buildOpenScpCommand,
     buildOpenSshCommand,
+    readOpenSshSignInFailure,
     parseRemoteHostWorkspaceBindingV1,
     REMOTE_HOST_SSH_PROVISIONER,
     SSH_PASSWORD_ENV,

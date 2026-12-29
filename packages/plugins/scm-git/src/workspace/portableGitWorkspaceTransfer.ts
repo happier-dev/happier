@@ -1,6 +1,6 @@
 import { isAbsolute, join, relative, sep } from 'node:path';
 
-import { ScmCommitOidSchema } from '@happier-dev/protocol/scm';
+import { ScmCommitOidSchema } from '@happier-dev/plugin-sdk/scm';
 
 import {
     createScmWorkspaceIntegrationWorkspaceTransferEntry,

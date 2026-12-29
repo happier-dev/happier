@@ -1,4 +1,4 @@
-import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/plugin-sdk/fs';
 
 import { asRecord, normalizeString, readNonBlankOpaqueIdentifier } from './openCodeParsing.js';
 import type { OpenCodeToolPart } from './foregroundToolTracker.js';
