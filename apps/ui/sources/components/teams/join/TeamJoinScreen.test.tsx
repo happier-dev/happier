@@ -1269,7 +1269,7 @@ describe('certificate browser return with a held Team invitation', () => {
         const invitationToken = mintTeamInvitationToken();
         const invitation = await db.teamInvitation.create({ data: {
             teamId: team.id, recipientEmailNormalized: recipientEmail, role: 'member',
-            historyAccess: 'from_membership', tokenHash: digestTeamInvitationToken(invitationToken), expiresAt,
+            historyAccess: 'from_membership', tokenHash: Uint8Array.from(digestTeamInvitationToken(invitationToken)), expiresAt,
         } });
         const reference = `oauth_pending_${crypto.randomUUID()}`;
         const pendingValue = JSON.stringify({ purpose: 'team_admission' });
