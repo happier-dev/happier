@@ -754,6 +754,18 @@ test('tests that were stopped are named and not green', async t => {
   assert.match(page, /not run: tests of packages\/a[^\n]*no such setup[^\n]*: src\/one\.test\.ts/u);
 });
 
+test('when the preparation of all tests breaks off, their files are tried again and not called left out', async t => {
+  const { write, commit, file, tests } = await repositoryWithTests(t);
+  write('packages/a/prepare.mjs', "export default () => { throw new Error('the build broke off'); };\n");
+  write('packages/a/one.config.ts', "export default { test: { include: ['src/one.*'], globalSetup: ['./prepare.mjs'] } };\n");
+  write('packages/a/package.json', JSON.stringify({ name: 'a', scripts: { 'test:integration:local': 'vitest run -c one.config.ts' } }));
+  file('one.integration', "it('is one', () => expect(value).toBe(1));");
+  commit('test: add one', 'TWO');
+  const { open, page } = await tests();
+  assert.equal(open['packages/a/src/one.integration.test.ts']?.next, 'round');
+  assert.match(page, /not run: tests of packages\/a: no test ran[^\n]*the build broke off/u);
+});
+
 test('only a file that ran and passed is green: skipped ones and those the configuration leaves out are named', async t => {
   const { repo, commit, file, tests } = await repositoryWithTests(t);
   file('one', "it('is one', () => expect(value).toBe(2));");

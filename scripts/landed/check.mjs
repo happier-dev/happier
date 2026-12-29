@@ -700,9 +700,9 @@ export async function tests({ entry, sha, tell, only, patience = 30 }) {
       const unassigned = strays.filter(stray => !group.some(file => belongsTo(stray, file)));
       entry.notRun = entry.notRun.filter(line => !line.startsWith(`tests of ${folder}: `));
       if (unassigned.length) entry.notRun.push(`tests of ${folder}: ${unassigned.map(({ text }) => cause(text)).join(' | ')}`);
-      const healthy = code === 0 || kind === 'node' && code === 1 && report.numFailedTests > 0 || suites.some(suite => suite.status === 'failed') || strays.length > 0;
+      const healthy = code === 0 || kind === 'node' && code === 1 && report.numFailedTests > 0 || suites.some(suite => suite.status === 'failed') || suites.length > 0 && strays.length > 0;
       // What failed did fail. Nothing else is known, not even that an earlier failure is gone.
-      const lost = code === 137 ? `a part of the run was killed: ${reason}` : code === 124 ? reason : healthy ? '' : `no test failed, but the run did: ${reason}`;
+      const lost = code === 137 ? `a part of the run was killed: ${reason}` : code === 124 ? reason : healthy ? '' : !suites.length && strays.length ? `no test ran: ${strays.map(({ text }) => cause(text)).join(' | ')}` : `no test failed, but the run did: ${reason}`;
       // A copy of the sources has no built packages. A case that starts a program from one didn't run; GitHub, which builds them, answers.
       const unbuilt = /(?:Cannot find module '[^']*\/|entrypoint modules: )dist\/|require native preparation of the target artifacts/u.test(output);
       for (const file of group) {
