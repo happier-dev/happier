@@ -69,6 +69,38 @@ describe('native occurrences through the generalized Claude dialog owner', () =>
     } finally { await h.handler.dispose(); }
   });
 
+  it('applies the visible one-time refusal from the App to a web fetch prompt', async () => {
+    const no = 'No, and tell Claude what to do differently';
+    const screen = [
+      '──────────────────', ' Fetch', ' Claude wants to fetch content from example.com',
+      ' Do you want to proceed?', ' ❯ 1. Yes', "   2. Yes, and don't ask again for example.com",
+      '   3. ' + no, '', ' Esc to cancel · Tab to amend',
+    ].join('\n');
+    const second = screen.replace('❯ 1. Yes', '  1. Yes').replace('   2. Yes', ' ❯ 2. Yes');
+    const third = screen.replace('❯ 1. Yes', '  1. Yes').replace('   3. No', ' ❯ 3. No');
+    const h = createHarness([screen, second, third, IDLE]);
+    try {
+      await h.handler.observeSessionHook({ hook_event_name: 'ClaudeNativePrompt', session_id: 'native',
+        tool_use_id: 'fetch-1', tool_name: 'WebFetch', tool_input: { url: 'https://example.com', prompt: 'What is it?' },
+        happierResponseLocation: 'app_and_terminal' });
+      await h.handler.handle(parseClaudeScreenState(screen));
+      const pending = h.pending[0]!;
+      const offer = pending.request.nativeChoices;
+      expect(offer?.choices).toMatchObject([
+        { id: 'option_1', scope: 'once', decision: 'approved' },
+        { id: 'option_3', label: no, scope: 'once', decision: 'denied', response: { approved: false } },
+      ]);
+      const choice = offer!.choices[1]!;
+      const result = { ...choice.response, decision: choice.decision, nativeChoice: {
+        requirementId: offer!.requirementId, choiceId: choice.id,
+      } };
+      await pending.options!.acknowledgeDecisionApplication!(result);
+      pending.resolve(result);
+      await vi.waitFor(() => expect(h.handler.hasPendingUserAction()).toBe(false));
+      expect(h.port.sentKeys).toEqual(['ArrowDown', 'ArrowDown', 'Enter']);
+    } finally { await h.handler.dispose(); }
+  });
+
   it('selects accept edits when the app chooses the displayed session-wide terminal edit approval', async () => {
     const screen = [
       '──────────────────', ' Create file', ' draft.txt', '  1 Draft',

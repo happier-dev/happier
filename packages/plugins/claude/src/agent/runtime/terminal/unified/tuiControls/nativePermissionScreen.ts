@@ -29,6 +29,10 @@ const READ_OUTSIDE_CHOICES = [
     'Yes, but ask again next time',
 ];
 
+export function isClaudeNativeOneTimePermissionDenial(label: string | undefined): boolean {
+    return label === 'No' || label === 'No, and tell Claude what to do differently';
+}
+
 /** Native permission UI, characterized with Bash/Write on Claude 2.1.304 and Read on 2.1.310. */
 export function parseClaudeNativePermissionScreen(text: string): ClaudeNativePermissionPresentation | null {
     const lines = readClaudeNativeDialogScreenLines(text);
@@ -108,7 +112,7 @@ export function parseClaudeNativePermissionScreen(text: string): ClaudeNativePer
     if (readOutside) {
         if (options.length !== READ_OUTSIDE_CHOICES.length
             || options.some((option, index) => option.label !== READ_OUTSIDE_CHOICES[index])) return null;
-    } else if (options.at(-1)?.label !== 'No' && options.at(-1)?.label !== 'No, and tell Claude what to do differently') return null;
+    } else if (!isClaudeNativeOneTimePermissionDenial(options.at(-1)?.label)) return null;
     // Scope focus hides the amendment hint, and a long preview can push the heading
     // off-screen. Recognize the complete question/choices/footer independently of it.
     if (!TOOL_PERMISSION_AMEND_HINT.test(lines[footer]!)

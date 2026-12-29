@@ -7,7 +7,7 @@ import type { NativePermissionChoicesV1 } from '@happier-dev/plugin-sdk/sessions
 import { isAskUserQuestionToolName, normalizeAskUserQuestionInputForPublication, buildAskUserQuestionAnswersForClaude, normalizeNativeAskUserQuestionAnswers } from '../../../../permissions/askUserQuestion.js';
 import { isSidechainSessionHook, isClaudeSidechainRuntimeEvidence } from '../../../../hooks/sidechain.js';
 import { answerClaudeNativeQuestion, resolveClaudeNativeQuestionWithAnswerState, type ClaudeNativeQuestionAnswerState } from '../tuiControls/nativeQuestion.js';
-import { parseClaudeNativePermissionScreen } from '../tuiControls/nativePermissionScreen.js';
+import { isClaudeNativeOneTimePermissionDenial, parseClaudeNativePermissionScreen } from '../tuiControls/nativePermissionScreen.js';
 import { DEFAULT_CLAUDE_TUI_CONTROL_TIMINGS } from '../tuiControls/types.js';
 
 import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE, NATIVE_TOOL_APPROVAL_REQUEST_SOURCE } from '@happier-dev/plugin-sdk/sessions';
@@ -138,7 +138,7 @@ function buildNativeTerminalPermissionChoices(
     const persistent = projectBash || /^Yes, and don[\u2019']t ask again for: .+$/u.test(option.label)
       || option.label === 'Yes, and keep allowing any reads outside the working directories'
       || option.label === 'No, and block reads outside the working directories from now on';
-    const once = option.label === 'Yes' || option.label === 'No' || /ask again next time/u.test(option.label);
+    const once = option.label === 'Yes' || isClaudeNativeOneTimePermissionDenial(option.label) || /ask again next time/u.test(option.label);
     const mode = /^Yes, and (?:use|switch to) auto mode\b/u.test(option.label) ? 'auto'
       : /^Yes, and switch to BYPASS PERMISSIONS\b/u.test(option.label) ? 'bypassPermissions'
         : option.label === 'Yes, manually approve edits' ? 'default'
