@@ -2416,6 +2416,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.connect.deleteTeamLoginCopy": "L’équipe garde une copie de cet identifiant jusqu’à ce que tu le supprimes dans Secrets enregistrés.",
   "plugins.database.connect.description": "Choisissez le secret enregistré d’un serveur de base de données ou un fichier SQLite de ce checkout. Happier le teste, puis l’ouvre.",
   "plugins.database.connect.endLoginStatement": "Pour y mettre fin, exécute ceci dans la base de données avec un identifiant autorisé à modifier les rôles :",
+  "plugins.database.connect.enginePluginUnavailable": "Dans Paramètres → Extensions, installez ou réactivez l’extension {plugin} sur cet ordinateur.",
   "plugins.database.connect.fileOutsideCheckout": "Ce fichier est en dehors de ce checkout",
   "plugins.database.connect.filePath": "Chemin du fichier SQLite",
   "plugins.database.connect.filePathPlaceholder": "Chemin relatif à la copie de travail",

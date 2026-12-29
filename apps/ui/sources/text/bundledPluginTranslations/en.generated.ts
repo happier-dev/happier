@@ -2416,6 +2416,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.connect.deleteTeamLoginCopy": "The Team keeps a copy of this login until you delete it in Saved Secrets.",
   "plugins.database.connect.description": "Choose a database server’s Saved Secret or a SQLite file in this checkout. Happier tests it, then opens it.",
   "plugins.database.connect.endLoginStatement": "To end it, run this in the database with a login that may change roles:",
+  "plugins.database.connect.enginePluginUnavailable": "In Settings → Plugins, install or re-enable the {plugin} plugin on this computer.",
   "plugins.database.connect.fileOutsideCheckout": "That file is outside this checkout",
   "plugins.database.connect.filePath": "SQLite file path",
   "plugins.database.connect.filePathPlaceholder": "Path relative to the checkout",

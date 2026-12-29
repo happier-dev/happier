@@ -2416,6 +2416,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.connect.deleteTeamLoginCopy": "保存済みシークレットから削除するまで、チームはこのログインのコピーを保持します。",
   "plugins.database.connect.description": "データベースサーバーの保存済みシークレットか、このチェックアウト内の SQLite ファイルを選びます。Happier がテストしてから開きます。",
   "plugins.database.connect.endLoginStatement": "無効にするには、ロールを変更できるログインでデータベースから次を実行してください：",
+  "plugins.database.connect.enginePluginUnavailable": "このコンピューターの「設定」→「プラグイン」で、{plugin} プラグインをインストールするか、再度有効にしてください。",
   "plugins.database.connect.fileOutsideCheckout": "そのファイルはこのチェックアウトの外にあります",
   "plugins.database.connect.filePath": "SQLite ファイルのパス",
   "plugins.database.connect.filePathPlaceholder": "チェックアウトからの相対パス",

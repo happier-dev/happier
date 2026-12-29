@@ -2416,6 +2416,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.connect.deleteTeamLoginCopy": "У Команды остаётся копия этого логина, пока вы не удалите его в Сохранённых секретах.",
   "plugins.database.connect.description": "Выберите сохранённый секрет сервера базы данных или файл SQLite в этой рабочей копии. Happier проверит его, а затем откроет.",
   "plugins.database.connect.endLoginStatement": "Чтобы отключить его, выполните это в базе данных под логином, который может изменять роли:",
+  "plugins.database.connect.enginePluginUnavailable": "В разделе «Настройки» → «Плагины» установите или снова включите плагин {plugin} на этом компьютере.",
   "plugins.database.connect.fileOutsideCheckout": "Этот файл находится вне этого checkout",
   "plugins.database.connect.filePath": "Путь к файлу SQLite",
   "plugins.database.connect.filePathPlaceholder": "Путь относительно рабочей копии",
