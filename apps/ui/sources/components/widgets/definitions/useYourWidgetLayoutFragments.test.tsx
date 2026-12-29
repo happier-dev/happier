@@ -325,6 +325,38 @@ describe('saved-group Gallery management', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('shows Retry for failed saved widgets while saved groups are still loading', async () => {
+        const { screen, reopen, serverId } = await renderGallery();
+        let release!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        let widgetsFailed = false;
+        let groupsPending = false;
+        let failWidgets = true;
+        harness.answer(serverId, 'GET /v1/artifacts', { select: async (_input, request) => {
+            const url = new URL(request.url);
+            const kind = url.searchParams.get('kind');
+            if (kind === 'widget_definition' && failWidgets) {
+                widgetsFailed = true;
+                return { status: 503, body: { error: 'unavailable' } };
+            }
+            const result = await harness.artifacts(serverId).handle(`${url.pathname}${url.search}`, request.init);
+            if (!result) throw new Error('Expected the canonical Artifact inventory boundary');
+            if (kind === 'widget_layout_fragment') groupsPending = true;
+            return { body: await result.json(), ...(kind === 'widget_layout_fragment' ? { respondAfter: held } : {}) };
+        } });
+        try {
+            await reopen();
+            await vi.waitFor(() => expect(widgetsFailed && groupsPending).toBe(true));
+            await vi.waitFor(() => expect(screen.findByTestId('gallery.pending.yours.failed')).not.toBeNull());
+
+            failWidgets = false;
+            await screen.pressByTestIdAsync('gallery.pending.yours.retry');
+            await act(async () => { release(); });
+            await vi.waitFor(() => expect(screen.findByTestId('gallery.entry.group-saved')).not.toBeNull());
+            await vi.waitFor(() => expect(screen.findByTestId('gallery.pending.yours')).toBeNull());
+        } finally { release(); await screen.unmount(); }
+    });
+
     it('shows the Project display name saved by Keep in the Gallery detail', async () => {
         const { account, screen: gallery, reopen, serverId } = await renderGallery({ usage: { periodAvailable: true } });
         const projectKey = 'release';

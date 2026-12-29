@@ -289,6 +289,6 @@ export function useAccountWidgetAddSections(input: Readonly<{
         if (yoursStatus === 'failed') retryYours();
         if (fragmentsStatus === 'failed') retryFragments();
     }, [fragmentsStatus, retryFragments, retryYours, yoursStatus]);
-    const pendingSections = useYourWidgetPendingSections(loading ? 'loading' : failed ? 'failed' : 'ready', retry);
+    const pendingSections = useYourWidgetPendingSections(failed ? 'failed' : loading ? 'loading' : 'ready', retry);
     return { sections, loading, pendingSections };
 }
