@@ -11,7 +11,8 @@ import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRe
 import { uiRequestOrigin } from '@/sync/http/requestOrigin';
 import { dispatchDemoRpc } from '@/sync/runtime/demoDispatchSlots';
 import { callSocketRpc, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SessionHandoffRecapFrameV1Schema, type SessionHandoffRecapFrameV1, type SessionHandoffRecapReplyV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { createEphemeralServerSocketClient } from '@/sync/runtime/orchestration/serverScopedRpc/createEphemeralServerSocketClient';
 import { createScopedSocketConnectParams } from '@/sync/runtime/orchestration/serverScopedRpc/createScopedSocketConnectParams';
@@ -720,6 +721,9 @@ export function readCurrentOwnActionMachine(account: LazyActionAccountContext, m
 type ApprovedAskForForeignMachine = CarriedAskV1['approvedAsk'];
 
 /** A scoped start that moves this person's own Session and keeps its id and, when encrypted, its key. */
+export type HandoffRecapReceiver = (frame: SessionHandoffRecapFrameV1,
+    root: ExternalActionExecutionAuthorizationV1) => Promise<SessionHandoffRecapReplyV1>;
+
 export type MovedSessionStart = Readonly<{
     sessionId: string;
     dataKey: Uint8Array | null;
@@ -727,6 +731,7 @@ export type MovedSessionStart = Readonly<{
     /** The source the App will stop when Home confirms it still holds the Session. */
     sourceMachineId: string;
     leave(): Promise<ActionExecuteFailure | number>;
+    handoff?: NonNullable<ExternalActionExecutionAuthorizationRequestV1['handoffContinuation']>;
     /** The Saved Secrets this start sends. The Session's own record names them once it runs there. */
     onSecretsSent?(secrets: SessionSentSecretsV1): void;
 }>;
@@ -789,6 +794,7 @@ type OriginalAccountActionTransportParams = DeploymentReviewTransport & ScopedSe
     agreedWorkflowFiles?: Readonly<Record<string, string>>;
     onTransportIssued?: () => void;
     onHostResourceFrame?: HostResourceFrameReceiver;
+    onHandoffRecapFrame?: HandoffRecapReceiver;
 }>;
 
 /** Reuses the external Action codecs; caller admission and result schemas stay with their owners. */
@@ -1564,9 +1570,15 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         ...(!encryptedRestrictedSpawn && restrictedStartValues ? { startValues: restrictedStartValues } : {}),
         ...plainWorkflowMaterial,
         ...(restrictedWorkflowSources?.length ? { workflowRunSources: restrictedWorkflowSources } : {}) });
-    const envelope = { ...sealed, ...(params.handoffAdmission ? { handoffAdmission: params.handoffAdmission } : {}),
+    const rootHandoff = params.movesSession?.handoff?.authorization.binding.handoffAdmission;
+    const handoffAdmission = rootHandoff?.recap
+        ? { recap: true as const, sessionId: rootHandoff.sessionId, sourceMachineId: rootHandoff.sourceMachineId,
+            targetMachineId: rootHandoff.targetMachineId }
+        : params.handoffAdmission;
+    const envelope = { ...sealed, ...(handoffAdmission ? { handoffAdmission } : {}),
         ...(telemetryRead && sealed.v === 2 ? { telemetryCollectorCodec: true as const } : {}) };
     let request: unknown = envelope;
+    let recapAuthorization: ExternalActionExecutionAuthorizationV1 | undefined;
     if (custody || telemetryRead || deploymentReadCarrier) {
         if (!receivingMachineId || !('authentication' in binding)) return failure('admission_unavailable');
         // The confirmed disclosure binds the exact Run relayed here (GUARDS 16:09); the Home checks it against admission.
@@ -1603,6 +1615,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             ...(runTeamSelection ? { requesterRunTeamCredential: runTeamSelection } : {}),
             ...(encryptedRestrictedSpawn ? { restrictedSpawnBeforeActionSelection: params.restrictedSpawnBeforeActionSelection } : {}),
             ...(params.movesSession ? { movesSessionId: params.movesSession.sessionId } : {}),
+            ...(params.movesSession?.handoff ? { handoffContinuation: params.movesSession.handoff } : {}),
             ...(params.startsWithoutSignIn || plainRecapMove ? { startsWithoutSignIn: true as const } : {}),
             ...(params.managedContinuation ? { managedContinuation: params.managedContinuation } : {}) });
         // Runs beside the Home's admission, so an own computer waits for no extra round trip.
@@ -1682,6 +1695,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         if (writeRefusal) return { ...writeRefusal, effectAttempted: false };
         if (Boolean(root.restrictedSessionSpawnCodec) !== encryptedRestrictedSpawn
             || root.movesSession?.sessionId !== params.movesSession?.sessionId
+            || root.movesSession?.recapHandoff !== params.movesSession?.handoff?.authorization.binding.requestEnvelopeDigest
+            || params.movesSession?.handoff && root.sealsRequesterSignIn
             || plainRecapMove && root.restrictedTarget !== true
             || Boolean(root.restrictedReviewStartCodec) !== encryptedForeignReview
             || (reviewRun !== null || resumeReceipt || foreignGuest && custody.accountMode === 'e2ee' && startsSessionRunOnPersonsAccountV1(binding.actionId, input))
@@ -1699,6 +1714,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             const leftAtSeq = await params.movesSession.leave();
             if (typeof leftAtSeq !== 'number') return leftAtSeq;
             if (leftAtSeq > move.atSeq) {
+                if (params.movesSession.handoff) return { ...failure('admission_unavailable'), effectAttempted: false };
                 // An answer written during Stop belongs to the source's recap, before this Machine starts.
                 const signedAfterStop = await signStart();
                 const body: unknown = await signedAfterStop.json().catch(() => null);
@@ -2312,11 +2328,18 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         }
         // Relay only the admitted envelope and authorization. Mint-only operands have already
         // served their request and would be rejected if carried into the relay.
+        if (params.onHandoffRecapFrame) {
+            if (!executionAuthorization.binding.handoffAdmission?.recap) return failure('admission_unavailable');
+            recapAuthorization = signedAuthorization;
+        }
         request = { v: 1, machineId: mintRequest.machineId, envelope: mintRequest.envelope, executionAuthorization } satisfies ExternalActionExecutionAuthorizationRequestV1;
         account.assertCurrent();
         params.signal?.throwIfAborted();
     }
-    if (params.onHostResourceFrame && binding.target.kind === 'machine') {
+    if (params.onHandoffRecapFrame && !recapAuthorization) return failure('admission_unavailable');
+    const recapReceiver = recapAuthorization && params.onHandoffRecapFrame
+        ? { authorization: recapAuthorization, receive: params.onHandoffRecapFrame } : undefined;
+    if ((params.onHostResourceFrame || recapReceiver) && binding.target.kind === 'machine') {
         const receive = params.onHostResourceFrame;
         const machineId = binding.target.machineId;
         return await withActionAccountRequestSignal(account, params.signal, signal =>
@@ -2328,14 +2351,17 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 try {
                     account.assertCurrent();
                     const final = await callSocketRpc<unknown>({ origin: uiRequestOrigin(ACTION_REQUEST_ORIGIN, binding.requestId), socket, randomBytes: getRandomBytes,
-                        target: { kind: 'machine', id: machineId }, method: RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW,
+                        target: { kind: 'machine', id: machineId },
+                        method: recapReceiver ? EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 : RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW,
                         params: request, content: { mode: 'plain' }, timeoutMs: null, signal,
                         onContinuation: async raw => {
                             account.assertCurrent();
                             signal?.throwIfAborted();
                             const result = readSuccessfulResponse(raw);
                             if (!result.ok) throw new Error(result.errorCode);
-                            receive(result.result);
+                            if (recapReceiver) return await recapReceiver.receive(
+                                SessionHandoffRecapFrameV1Schema.parse(result.result), recapReceiver.authorization);
+                            receive?.(result.result);
                             return null;
                         } });
                     return readSuccessfulResponse(final);
@@ -2593,6 +2619,7 @@ type OriginalAccountMachineActionParams = DeploymentReviewTransport & ScopedSess
     agreedWorkflowFiles?: Readonly<Record<string, string>>;
     onTransportIssued?: () => void;
     onHostResourceFrame?: HostResourceFrameReceiver;
+    onHandoffRecapFrame?: HandoffRecapReceiver;
 }>;
 
 /** Every original Account Machine ingress carries the same mounted plugin provenance. */
@@ -2850,7 +2877,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         : undefined;
     const sharedCopySource = sourceOwner !== undefined && sourceOwner !== account.accountId;
     const needsCustody = Boolean(telemetryRead || deploymentCarrierDispatch || workflowPlacement) || foreignCustody || foreignHandoffTarget
-        || sharedCopySource || restrictedSpawn || restrictedWorkflow || finite
+        || sharedCopySource || params.onHandoffRecapFrame || restrictedSpawn || restrictedWorkflow || finite
         || custody?.managed && (runtimeDemand || readRequesterProviderMachineActionRoleV1(params.actionId))
         || reviewedInvocation || retainedResource || target.kind === 'session';
     // Ordinary own targets retain their incumbent transport. Managed runtime
@@ -2898,6 +2925,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         ...(params.onDeploymentCandidateAuthorized ? { onDeploymentCandidateAuthorized: params.onDeploymentCandidateAuthorized } : {}),
         ...(params.onTransportIssued ? { onTransportIssued: params.onTransportIssued } : {}),
         ...(params.onHostResourceFrame ? { onHostResourceFrame: params.onHostResourceFrame } : {}),
+        ...(params.onHandoffRecapFrame ? { onHandoffRecapFrame: params.onHandoffRecapFrame } : {}),
         ...(params.timeoutMs === undefined ? {} : { timeoutMs: params.timeoutMs }),
         ...(pluginInvocation ? { pluginInvocation } : {}),
         ...(params.invocation ? { invocation: params.invocation } : {}),

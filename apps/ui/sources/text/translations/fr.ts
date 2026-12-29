@@ -9698,6 +9698,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
   sessionHandoff: {
     sheetSubtitle: ({ session, machine }: { session: string; machine: string }) => `${session} · actuellement sur ${machine}`,
     goesOnFromRecap: ({ machine }: { machine: string }) => `L’agent continue sur ${machine} à partir d’un résumé. Tous les messages restent dans cette session ; les fichiers ne sont pas copiés.`,
+    goesOnFromRecapWithFiles: ({ machine }: { machine: string }) => `L’agent continue sur ${machine} à partir d’un résumé. Tous les messages restent dans cette session.`,
     route: ({ session, source, machine }: { session: string; source: string; machine: string }) => `${session} · ${source} → ${machine}`,
     routeToNewMachine: ({ session, source, machine }: { session: string; source: string; machine: string }) => `${session} · ${source} → ${machine} (nouvelle)`,
     managedTarget: {

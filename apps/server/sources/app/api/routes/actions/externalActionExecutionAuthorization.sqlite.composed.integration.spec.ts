@@ -4108,7 +4108,7 @@ describe("external Action execution authorization", () => {
         if (harness) await harness.close();
     });
 
-    it('returns the typed PQ foreign Machine refusal before handoff dispatch', async () => {
+    it.each(['native', 'credential-free recap'] as const)('admits only the scoped handoff on a PQ foreign Machine (%s)', async kind => {
         const actionId = 'session.handoff';
         const fixture = await createFixture({ qualifiedPat: false });
         const { createRotatedE2eeAccount } = await import('@/testkit/rotatedAccount');
@@ -4118,12 +4118,23 @@ describe("external Action execution authorization", () => {
         const contentKeys = tweetnacl.box.keyPair();
         const actor = await db.account.create({ data: { encryptionMode: 'e2ee',
             ...createSignedAccountContentBinding(contentKeys.publicKey) } });
+        const peerDataKey = randomBytes(32);
+        if (kind === 'credential-free recap') {
+            const peerKeys = tweetnacl.box.keyPair();
+            await db.account.update({ where: { id: fixture.account.id }, data: { encryptionMode: 'e2ee',
+                ...createSignedAccountContentBinding(peerKeys.publicKey) } });
+            await db.machine.update({ where: { id: fixture.machine.id }, data: { active: true, metadata: 'encrypted',
+                dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy',
+                    dataKey: peerDataKey, recipientPublicKey: peerKeys.publicKey, randomBytes })) } });
+        }
         expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: fixture.account.id,
-            machineId: fixture.machine.id, principal: { kind: 'account', accountId: actor.id }, level: 'view' })))
+            machineId: fixture.machine.id, principal: { kind: 'account', accountId: actor.id },
+            ...(kind === 'credential-free recap' ? { level: 'admin', accessClass: 'full' } : { level: 'view' }) })))
             .toMatchObject({ kind: 'saved' });
+        const sourceKeys = tweetnacl.sign.keyPair();
         const source = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: actor.id,
             installationId: 'pq-source', metadata: 'encrypted', daemonState: 'encrypted', active: true,
-            installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(tweetnacl.sign.keyPair().publicKey),
+            installationPublicKey: new Uint8Array(sourceKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(sourceKeys.publicKey),
             dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy',
                 dataKey: randomBytes(32), recipientPublicKey: contentKeys.publicKey, randomBytes })) } });
         await db.machine.update({ where: { id: fixture.machine.id }, data: {
@@ -4163,6 +4174,76 @@ describe("external Action execution authorization", () => {
                 error: "This Machine belongs to another person and can't open this Account's encrypted data. Start on one of your own Machines.",
                 failureCause: { phase: 'execution_authorization', errorClass: 'Error', httpStatus: null,
                     errorCode: 'pq_account_foreign_machine' } });
+            if (kind === 'credential-free recap') {
+                const { commitMachineRecipientKeyEnvelopesInTx, readMachineRecipientCensusInTx } = await import('@/app/machines/machineAccess');
+                const { sealResourceRecipientKeyEnvelopesV1 } = await import('@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1');
+                const custodian = { actorAccountId: fixture.account.id, machineId: fixture.machine.id };
+                const census = await inTx(tx => readMachineRecipientCensusInTx(tx, custodian));
+                if ('kind' in census || !census.machineOwnerEnvelopeFingerprint || !census.callerDataEncryptionKey) {
+                    throw new Error('Expected the Machine custodian’s recipient census');
+                }
+                const recipientKeyEnvelopes = await sealResourceRecipientKeyEnvelopesV1({
+                    purpose: 'machine', dataKey: peerDataKey, homeId: await getOrCreateServerIdentityId(),
+                    randomBytes, actor: { accountId: fixture.account.id }, admits: () => true,
+                    recipients: census.recipients.filter(recipient => recipient.recipientAccountId === actor.id),
+                });
+                expect(await inTx(tx => commitMachineRecipientKeyEnvelopesInTx(tx, { ...custodian,
+                    expectedMachineOwnerEnvelopeFingerprint: census.machineOwnerEnvelopeFingerprint!,
+                    expectedCallerDataEncryptionKey: census.callerDataEncryptionKey!,
+                    expectedMetadataVersion: census.content.metadataVersion, expectedDaemonStateVersion: census.content.daemonStateVersion,
+                    recipientKeyEnvelopes }))).toMatchObject({ appliedRecipientAccountIds: [actor.id] });
+                expect(await resolveMachineAccess({ actorAccountId: actor.id, machineId: fixture.machine.id }))
+                    .toMatchObject({ owned: false, role: 'manage', encryptionMode: 'e2ee', accessState: 'ready' });
+                const scoped = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                    headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId, envelope: { ...envelope,
+                        handoffAdmission: { ...envelope.handoffAdmission, recap: true } } } });
+                expect(scoped.statusCode, scoped.body).toBe(200);
+                const authorized = ExternalActionExecutionAuthorizationV1Schema.parse(scoped.json());
+                expect(authorized.binding).toMatchObject({ machineId: source.id, custodianAccountId: actor.id,
+                    handoffAdmission: { recap: true, sourceMachineId: source.id, targetMachineId: fixture.machine.id,
+                        targetInstallationId: fixture.machine.installationId, targetCustodianAccountId: fixture.account.id, targetMachineRole: 'manage' } });
+                await db.accessKey.updateMany({ where: { accountId: actor.id, sessionId: session.id },
+                    data: { machineId: fixture.machine.id } });
+                const returned = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                    headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId, envelope: { ...envelope,
+                        requestId: crypto.randomUUID(), handoffAdmission: { sessionId: session.id, recap: true,
+                            sourceMachineId: fixture.machine.id, targetMachineId: source.id } } } });
+                expect(returned.statusCode, returned.body).toBe(200);
+                const returnRoot = ExternalActionExecutionAuthorizationV1Schema.parse(returned.json());
+                expect(returnRoot.binding).toMatchObject({
+                    machineId: source.id, installationId: source.installationId, custodianAccountId: actor.id,
+                    handoffAdmission: { recap: true, controllerMachineId: source.id,
+                        sourceMachineId: fixture.machine.id, sourceInstallationId: fixture.machine.installationId,
+                        sourceCustodianAccountId: fixture.account.id, targetMachineId: source.id,
+                        targetInstallationId: source.installationId, targetCustodianAccountId: actor.id },
+                });
+                const { verifyExternalActionDomainExecutionRequest } = await import('@/app/auth/externalActionExecutionAuthorization');
+                const topologyPath = '/v1/account/project-rows/list';
+                const topology = { kinds: ['workspace-ref', 'relationship-graph'], serverId: returnRoot.binding.serverIdentityId };
+                const verifyTopology = (key: Uint8Array, body = topology) => verifyExternalActionDomainExecutionRequest({
+                    authorizationToken: returnRoot.token, effectActionId: actionId,
+                    encodedTarget: encodeExternalActionResolvedTargetV1(returnRoot.binding.target), method: 'POST', path: topologyPath, body,
+                    machineSignature: signExternalActionMachineRequestV1({ authorizationToken: returnRoot.token, effectActionId: actionId,
+                        target: returnRoot.binding.target, installationId: returnRoot.binding.installationId,
+                        requestId: returnRoot.binding.requestId, method: 'POST', path: topologyPath, body, privateKey: key }),
+                });
+                expect(await verifyTopology(sourceKeys.secretKey)).not.toBeNull();
+                expect(await verifyTopology(fixture.keyPair.secretKey)).toBeNull();
+                expect(await verifyTopology(sourceKeys.secretKey, { ...topology, kinds: [] })).toBeNull();
+                const verifySourceMachine = (machineId: string, key: Uint8Array) => {
+                    const path = `/v1/machines/${machineId}`;
+                    return verifyExternalActionDomainExecutionRequest({
+                        authorizationToken: returnRoot.token, effectActionId: actionId,
+                        encodedTarget: encodeExternalActionResolvedTargetV1(returnRoot.binding.target), method: 'GET', path,
+                        machineSignature: signExternalActionMachineRequestV1({ authorizationToken: returnRoot.token, effectActionId: actionId,
+                            target: returnRoot.binding.target, installationId: returnRoot.binding.installationId,
+                            requestId: returnRoot.binding.requestId, method: 'GET', path, privateKey: key }),
+                    });
+                };
+                expect(await verifySourceMachine(fixture.machine.id, sourceKeys.secretKey)).not.toBeNull();
+                expect(await verifySourceMachine(fixture.machine.id, fixture.keyPair.secretKey)).toBeNull();
+                expect(await verifySourceMachine(crypto.randomUUID(), sourceKeys.secretKey)).toBeNull();
+            }
             expect(dispatch).not.toHaveBeenCalled();
         } finally { await app.close(); }
     });

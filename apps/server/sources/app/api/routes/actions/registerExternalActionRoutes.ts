@@ -1,5 +1,6 @@
 import { isSessionShellTargetV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
 import { readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { readExternalActionHandoffControllerV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readCurrentCommittedSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { projectMachineInstallationRecipient, readStoredEnrolledInstallationBinding } from "@/app/machines/installationProof";
@@ -538,6 +539,8 @@ async function readAdmittedRootRelay(app: Fastify, request: FastifyRequest, acti
     }
     const admission = root.handoffAdmission
         ? await readAdmittedExternalActionHandoffMachineInTx(db, root)
+        : root.movesSession?.recapHandoff
+        ? await readAdmittedExternalActionMachineInTx(db, root, root.machineId, root.installationId)
         : await resolveExternalActionExecutionMachineAdmissionInTx(db, { actorAccountId: root.accountId,
             machineId: root.machineId, actionId: root.actionId, executionBinding: root, envelope: body.envelope,
             retainDisconnectedDiagnostic: true,
@@ -645,7 +648,8 @@ async function readHandoffPreflight(request: FastifyRequest, actionId: string,
     const handoff = root?.handoffAdmission;
     if (!root || !handoff || !sameManagedInput(root, preflight.authorization.binding) || root.accountId !== request.userId
         || root.actionId !== actionId || root.handoffContinuation || root.handoffPreflight
-        || root.machineId !== handoff.sourceMachineId || root.installationId !== handoff.sourceInstallationId
+        || root.machineId !== readExternalActionHandoffControllerV1(handoff).machineId
+        || root.installationId !== readExternalActionHandoffControllerV1(handoff).installationId
         || !sameManagedInput(body.envelope.handoffAdmission, { sessionId: handoff.sessionId,
             sourceMachineId: handoff.sourceMachineId, targetMachineId: handoff.targetMachineId })
         || body.envelope.requestId !== root.requestId || body.envelope.target?.kind !== 'machine'
@@ -973,6 +977,7 @@ export function registerExternalActionRoutes(
             }
             let continuation: Awaited<ReturnType<typeof readManagedGuestContinuation>> = null;
             let handoffContinuation: Awaited<ReturnType<typeof readHandoffContinuation>> = null;
+            let recapRoot: ExternalActionExecutionAuthorizationBindingV1 | undefined;
             let handoffPreflight: Awaited<ReturnType<typeof readHandoffPreflight>> = null;
             let nativeCredentialSpawnChild: ExternalActionExecutionAuthorizationBindingV1['nativeCredentialSpawnChild'];
             if (actionId.success && body.success && body.data.nativeCredentialSpawnChild) {
@@ -1011,10 +1016,32 @@ export function registerExternalActionRoutes(
                 principal = verified && binding ? projectExternalActionBoundPrincipal(binding, verified) : null;
             }
             if (actionId.success && body.success && body.data.handoffContinuation) {
-                handoffContinuation = await readHandoffContinuation(request, actionId.data, body.data);
-                const verified = handoffContinuation?.principal;
-                const binding = handoffContinuation?.binding;
-                principal = verified && binding ? projectExternalActionBoundPrincipal(binding, verified) : null;
+                if (actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 && body.data.envelope.handoffAdmission?.recap
+                    && body.data.startsWithoutSignIn) {
+                    const presented = body.data.handoffContinuation;
+                    const root = await auth.verifyExternalActionExecutionAuthorization(presented.authorization.token);
+                    const handoff = root?.handoffAdmission;
+                    if (!principal || principal !== requestPrincipal || principal.authority !== 'present_user'
+                        || !('authentication' in principal) || principal.authentication.kind !== 'account'
+                        || request.authOtherComputer || !isVerifiedPresentPersonRequest(request)
+                        || !root || !sameManagedInput(root, presented.authorization.binding)
+                        || !('authentication' in root) || root.authentication.kind !== 'account'
+                        || root.authentication.tokenEpoch !== principal.authentication.tokenEpoch
+                        || root.accountId !== principal.accountId || root.custodianAccountId !== principal.accountId
+                        || root.serverIdentityId !== await getOrCreateServerIdentityId() || root.accountEncryptionMode !== 'e2ee'
+                        || !handoff?.recap || root.machineId !== handoff.sourceMachineId
+                        || handoff.targetMachineId !== body.data.machineId || handoff.sessionId !== body.data.movesSessionId
+                        || body.data.envelope.v !== 2 || presented.holdTarget || presented.targetCapturePreflight) {
+                        return sendExternalActionCredentialScopeRefusal(reply, request, 'credential_action_admission',
+                            body.data.envelope.requestId, 'mint');
+                    }
+                    recapRoot = root;
+                } else {
+                    handoffContinuation = await readHandoffContinuation(request, actionId.data, body.data);
+                    const verified = handoffContinuation?.principal;
+                    const binding = handoffContinuation?.binding;
+                    principal = verified && binding ? projectExternalActionBoundPrincipal(binding, verified) : null;
+                }
             }
             if (actionId.success && body.success && body.data.managedContinuation) {
                 try { continuation = await readManagedGuestContinuation(request, actionId.data, body.data, principal); }
@@ -1144,7 +1171,7 @@ export function registerExternalActionRoutes(
                 return sendExternalActionHttpError(reply, 'present_user_required', body.data.envelope.requestId);
             }
             let handoffAdmission: ExternalActionExecutionAuthorizationBindingV1['handoffAdmission'];
-            if (body.data.envelope.handoffAdmission) {
+            if (body.data.envelope.handoffAdmission && !recapRoot) {
                 if (!isOriginalAccountHandoffAction(actionId.data) && !(actionId.data === 'session.spawn_new' && handoffContinuation)) {
                     return sendExternalActionHttpError(reply, 'invalid_envelope');
                 }
@@ -1159,7 +1186,7 @@ export function registerExternalActionRoutes(
                         undefined, undefined, undefined, undefined, failure.failureCause);
                 }
                 if (!handoffAdmission || (!handoffContinuation && !handoffPreflight && (actionId.data !== 'session.handoff'
-                    || body.data.machineId !== handoffAdmission.sourceMachineId
+                    || body.data.machineId !== (handoffAdmission.controllerMachineId ?? handoffAdmission.sourceMachineId)
                     || body.data.sessionActionSource && body.data.sessionActionSource.machineId !== handoffAdmission.sourceMachineId))) {
                     return sendExternalActionCredentialScopeRefusal(reply, request, 'resolved_target',
                         body.data.envelope.requestId, 'mint');
@@ -1295,7 +1322,13 @@ export function registerExternalActionRoutes(
                             || signIn === 'terminal' && isMachineCliSignIn(request)))
                     ? { kind: 'background_run' as const }
                     : undefined;
-            const admission: Awaited<ReturnType<typeof resolveExternalActionExecutionMachineAdmissionInTx>> | null = enrolledWorkflowRunStep?.pressed && pressedRun
+            const recapPeer = recapRoot && await readAdmittedExternalActionHandoffMachineInTx(db, recapRoot, receivingMachineId);
+            const admission: Awaited<ReturnType<typeof resolveExternalActionExecutionMachineAdmissionInTx>> | null = recapRoot
+                ? recapPeer && recapPeer.custodianAccountId !== principal.accountId
+                    ? { ...recapPeer, requesterStart: { placement: 'scoped', startsWithoutSignIn: true,
+                        effectiveAccessClass: recapPeer.accessClass } }
+                    : null
+                : enrolledWorkflowRunStep?.pressed && pressedRun
                 ? await readAdmittedExternalActionMachineInTx(db, pressedRun.binding, receivingMachineId, pressedRun.binding.installationId)
                 : handoffContinuation
                 ? await readAdmittedExternalActionHandoffMachineInTx(db, handoffContinuation.binding)
@@ -1456,12 +1489,18 @@ export function registerExternalActionRoutes(
                     && requestPrincipal === principal && !request.authOtherComputer && isVerifiedPresentPersonRequest(request);
                 const plainScopedMove = requesterMode?.mode === 'plain' && principal.accountId !== admission.custodianAccountId
                     && admission.requesterStart?.placement === 'scoped';
-                const movesSession = body.data.movesSessionId === undefined ? undefined
+                const movedSession = body.data.movesSessionId === undefined ? undefined
                     : pressesMove && installationRecipient && (restrictedSessionSpawnCodec || plainScopedMove)
                         ? await readMovedSession(principal.accountId, body.data.movesSessionId,
                             { machineId: receivingMachineId, installationId: installationRecipient.installationId }, plainScopedMove ? 'plain' : 'e2ee')
                         : null;
-                if (movesSession === null) return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId);
+                if (movedSession === null || recapRoot && (!movedSession
+                    || movedSession.fromMachineId !== recapRoot.handoffAdmission?.sourceMachineId
+                    || movedSession.fromInstallationId !== recapRoot.handoffAdmission?.sourceInstallationId)) {
+                    return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId);
+                }
+                const movesSession = movedSession && recapRoot
+                    ? { ...movedSession, recapHandoff: recapRoot.requestEnvelopeDigest } : movedSession;
                 const { authority: _authority, ...provenance } = principal;
                 const machineRuntimeDemand = readExternalActionMachineRuntimeDemandV1(actionId.data, body.data.envelope);
                 const terminalSession = projectExternalActionTerminalSessionBindingV1({ actionId: actionId.data,
@@ -1586,7 +1625,7 @@ export function registerExternalActionRoutes(
                         ...(restrictedWorkflowStart ? { restrictedWorkflowStart } : {}),
                         ...(enrolledWorkflowRunStep?.pressed ? { pressedWorkflowStep: true } : {}),
                         // Fresh work can get its own sign-in after the mint checks the verified starting sign-in.
-                        ...(freshPersonStart && !body.data.sessionActionOrigin && requestPrincipal === principal
+                        ...(!recapRoot && freshPersonStart && !body.data.sessionActionOrigin && requestPrincipal === principal
                             && !requesterOperationRead && !workflowAdmission && !admission.sessionPresetAcquisition
                             && request.authSignInId ? { startingSignInId: request.authSignInId } : {}),
                         ...(requesterMode?.accountId === principal.accountId ? { accountMode: requesterMode.mode } : {}) },

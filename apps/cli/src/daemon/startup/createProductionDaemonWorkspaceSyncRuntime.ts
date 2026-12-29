@@ -19,7 +19,7 @@ import { readPublishedMachineRow } from '@/api/machine/readPublishedMachineRow';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
-import { type ExternalActionExecutionAuthorizationV1, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { type ExternalActionExecutionAuthorizationV1, ExternalActionExecutionAuthorizationV1Schema, readExternalActionHandoffControllerV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import * as z from 'zod/mini';
 import { isProjectWorkspaceSyncPreparationActionV1, isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { isWorkspaceSyncRelationshipWriteActionId, readWorkspaceSyncSeedProofKindV1 } from '@happier-dev/protocol/actions/actionIds';
@@ -2097,6 +2097,16 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         release: custody.release,
       } });
   };
+  const handoffSourceRouting = (
+    request: Readonly<{ sourceRootPath: string }>,
+    context: RpcHandlerContext,
+    binding: NonNullable<RpcHandlerContext['callerInputAuthorization']>['binding'],
+    handoff: NonNullable<NonNullable<RpcHandlerContext['callerInputAuthorization']>['binding']['handoffAdmission']>,
+  ) => WorkspaceSyncSourceRoutingV1Schema.parse({ v: 1, phase: 'prepare',
+    operationId: binding.requestId, accountServerId: semanticServerId,
+    sourceMachineId: handoff.sourceMachineId, sourceRootPath: request.sourceRootPath, sourceSessionId: handoff.sessionId,
+    originalActionEnvelope: context.localActionContext?.originalActionEnvelope,
+    sourceContext: projectWorkspaceSyncPhysicalContextFromActionContext(buildActionExecutorContextForRpc(context)) });
   const resolveHandoffExecutionInput: NonNullable<DaemonWorkspaceSyncRuntimeDependencies['resolveHandoffExecutionInput']> = async (request, authority, context) => {
     // A person's handoff to another Account's SOURCE: the link, or the one-time copy, is the person's,
     // never this installed Account's (rulings 2026-11-24 23:16Z (a), 2026-11-25 05:41Z). The coordinator's
@@ -2137,11 +2147,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         sessionCustody: { serverId: semanticServerId, accountId: handoffRoot.binding.accountId,
           serverHttpBaseUrl: requester.serverHttpBaseUrl, isCurrent: requester.isCurrent },
         serverId: semanticServerId, signal: request.signal });
-      const workspaceSyncSourceRouting = WorkspaceSyncSourceRoutingV1Schema.parse({ v: 1, phase: 'prepare',
-        operationId: handoffRoot.binding.requestId, accountServerId: semanticServerId,
-        sourceMachineId: handoff.sourceMachineId, sourceRootPath: request.sourceRootPath, sourceSessionId: handoff.sessionId,
-        ...(originalActionEnvelope ? { originalActionEnvelope } : {}),
-        sourceContext: projectWorkspaceSyncPhysicalContextFromActionContext(buildActionExecutorContextForRpc(context)) });
+      const workspaceSyncSourceRouting = handoffSourceRouting(request, context, handoffRoot.binding, handoff);
       retainRequesterSyncExecution(request, snapshot, requester, handoffRoot.binding.accountId, context.machineAdmission,
         { ...context, callerInputAuthorization: handoffRoot, workspaceSyncSourceRouting },
         installation ? { machineId: input.localMachineId, installationId: installation.installationId } : undefined);
@@ -2549,14 +2555,15 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         // The coordinator carries an admitted local source root without a
         // requester bootstrap when the requester already owns this installation.
         const binding = context?.localActionContext?.externalActionExecutionAuthorization?.binding;
+        const handoffController = binding?.handoffAdmission && readExternalActionHandoffControllerV1(binding.handoffAdmission);
         const ownLocalHandoff = binding?.actionId === 'session.handoff'
           && !binding.handoffContinuation && !binding.handoffPreflight
           && !context?.signal.aborted && !context?.callerInputAuthorization && !context?.requesterSessionBootstrap
           && binding.accountId === installedAccountId && binding.custodianAccountId === installedAccountId
           && binding.serverIdentityId === semanticServerId && binding.machineId === input.localMachineId
           && binding.installationId === installation?.installationId
-          && binding.handoffAdmission?.sourceMachineId === binding.machineId
-          && binding.handoffAdmission.sourceInstallationId === binding.installationId;
+          && handoffController?.machineId === binding.machineId
+          && handoffController.installationId === binding.installationId;
         if (context && !ownLocalHandoff && !canUseInstalledRelationshipOwner(context)) {
           const code = resolveMachineAgentExecutionPlacementV1({ policy: input.agentIsolation?.read() ?? { enabled: false },
             platform: process.platform }) === 'member' ? 'agent_isolation_unavailable' : 'workspace_sync_requester_link_unavailable';
@@ -2868,6 +2875,31 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       // going back there has nothing to prepare. The flush that follows asks that computer whether the link is ready.
       if (prepareRequest.owner.kind === 'relationship' && resolveRelationshipBootstrapTarget(snapshot,
         resolveRelationship(snapshot, prepareRequest.owner.relationshipId), semanticServerId).workspaceRefId !== prepareRequest.targetWorkspaceRefId) {
+        return { release: async () => undefined };
+      }
+      const root = context?.localActionContext?.externalActionExecutionAuthorization;
+      const handoff = root?.binding.handoffAdmission;
+      if (bootstrapInput.action.kind === 'relationship' && context?.localActionContext?.originalActionEnvelope
+        && !context.callerInputAuthorization && root?.binding.actionId === 'session.handoff'
+        && !root.binding.handoffContinuation && !root.binding.handoffPreflight && handoff
+        && handoff.sourceMachineId === input.localMachineId && root.binding.machineId === input.localMachineId
+        && handoff.targetMachineId === bootstrapInput.targetMachineId && handoff.targetMachineId !== input.localMachineId
+        && handoff.targetCustodianAccountId !== undefined && handoff.targetCustodianAccountId !== root.binding.accountId
+        && root.binding.requestId === bootstrapInput.operationId && !bootstrapInput.targetManaged) {
+        const callTargetPhase = input.callWorkspaceTargetPhase;
+        if (!callTargetPhase) {
+          throw compositionError('workspace_sync_update_required', 'The admitted original target transport is unavailable');
+        }
+        const { targetMachineId, signal, ...wire } = prepareRequest;
+        WorkspaceSyncTargetBootstrapPrepareResultV1Schema.parse(await callTargetPhase({
+          machineId: targetMachineId, method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE,
+          request: { ...wire, seedRequestKey: createWorkspaceSyncSeedRequestKey() },
+          routing: { v: 1, phase: 'prepare', operationId: bootstrapInput.operationId, accountServerId: semanticServerId,
+            targetMachineId, targetRootPath: bootstrapInput.targetRootPath },
+          ...(signal ? { signal } : {}),
+        }, { ...context, callerInputAuthorization: root,
+          workspaceSyncSourceRouting: handoffSourceRouting(bootstrapInput, context, root.binding, handoff) }));
+        // This read of the prepared endpoint does not take a second loan.
         return { release: async () => undefined };
       }
       let sourceOwnership: WorkspaceRootOwnershipHandle | null = null;

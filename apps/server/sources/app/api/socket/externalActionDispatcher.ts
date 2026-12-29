@@ -1092,7 +1092,8 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 ...(executionAuthorization && capturedMachineAdmission
                     ? { admittedDelivery: true as const } : {}),
                 ...(!request.executionAuthorization ? { envelope: request.envelope } : {}),
-                ...((executionAuthorization?.binding.handoffAdmission ?? request.envelope.handoffAdmission)
+                ...(!executionAuthorization?.binding.movesSession?.recapHandoff
+                    && (executionAuthorization?.binding.handoffAdmission ?? request.envelope.handoffAdmission)
                     ? { handoffAdmission: executionAuthorization?.binding.handoffAdmission ?? request.envelope.handoffAdmission } : {}),
                 requiredExternalActionExecutionAuthorization: true,
                 ...(requiredSessionInputAdmissionProtocolVersion === undefined
@@ -1314,7 +1315,8 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
             io: params.io,
             targetUserId: currentAuthorization.binding.custodianAccountId,
             method: `${machineId}:${apiTokenStop ? RPC_METHODS.STOP_SESSION
-                : options.continuation ? RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW : EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`,
+                : options.continuation && !currentAuthorization.binding.handoffAdmission?.recap
+                    ? RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW : EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`,
             timeoutMs: null,
             authorization: apiTokenStop ? { kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_WRITE,
                 sessionId: apiTokenStop.params.sessionId, authority: 'sessionOwner' as const } : ACTION_API_SERVER_ORIGIN,

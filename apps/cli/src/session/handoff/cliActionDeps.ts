@@ -7,6 +7,7 @@ import type { ActionExecuteFailure, ActionExecutorDeps, ActionExecutorContext } 
 import { HandoffTargetReplacementPreflightResultV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { WORKSPACE_SYNC_CLIENT_REQUIRED_CODE_V1, WORKSPACE_SYNC_CLIENT_REQUIRED_MESSAGE_V1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import type { resolveSessionHandoffSourceAuthority } from '@/session/handoff/resolveSessionHandoffSourceAuthority';
+import { readExternalActionHandoffControllerV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { projectActionFailureCauseV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -214,11 +215,21 @@ export function createCliSessionHandoffActionDeps(
         return { ok: false, errorCode: source.errorCode, error: source.error };
       }
       const sourceMachineId = source.sourceMachineId;
+      const controller = handoff?.admission.controllerMachineId
+        ? readExternalActionHandoffControllerV1(handoff.admission)
+        : undefined;
+      if (controller && (!handoff?.admission.recap || !context?.continueHandoffRecap
+        || handoff.admission.sourceMachineId !== sourceMachineId || handoff.admission.targetMachineId !== targetMachineId
+        || handoff.root.binding.machineId !== controller.machineId || handoff.root.binding.installationId !== controller.installationId
+        || params.externalActionMachineInstallationId !== controller.installationId
+        || params.machineActionDirectTargetTransport?.machineId !== controller.machineId)) {
+        return { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' };
+      }
       // Workspace endpoints bind to the admitted Home identity (as destination
       // preflight does); the local profile label is only the fallback.
       const accountServerId = context?.serverIdentityId?.trim() || serverId;
       return await callMachineAction({
-        machineId: sourceMachineId,
+        machineId: controller?.machineId ?? sourceMachineId,
         method: RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3,
         context,
         authority: context?.authority,

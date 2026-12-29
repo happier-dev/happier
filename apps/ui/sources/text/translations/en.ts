@@ -10306,6 +10306,7 @@ const enSessionHistory = {
 const enSessionHandoff = {
   sheetSubtitle: ({ session, machine }: { session: string; machine: string }) => `${session} · now on ${machine}`,
   goesOnFromRecap: ({ machine }: { machine: string }) => `The agent goes on from a recap on ${machine}. All messages stay in this session; files aren’t copied.`,
+  goesOnFromRecapWithFiles: ({ machine }: { machine: string }) => `The agent goes on from a recap on ${machine}. All messages stay in this session.`,
   route: ({ session, source, machine }: { session: string; source: string; machine: string }) => `${session} · ${source} → ${machine}`,
   routeToNewMachine: ({ session, source, machine }: { session: string; source: string; machine: string }) => `${session} · ${source} → new ${machine}`,
   managedTarget: {

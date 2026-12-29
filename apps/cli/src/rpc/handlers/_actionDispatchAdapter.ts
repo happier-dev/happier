@@ -220,6 +220,9 @@ export function buildActionExecutorContextForRpc(
                 ...(localActionContext?.externalActionExecutionAuthorization === externalActionExecutionAuthorization
                     && localActionContext.signExternalActionApprovalInput
                     ? { signExternalActionApprovalInput: localActionContext.signExternalActionApprovalInput } : {}) } : {}),
+        ...(params.actionId === 'session.handoff' && effectiveAuthorization?.binding.handoffAdmission?.recap
+            && localActionContext?.continueHandoffRecap
+            ? { continueHandoffRecap: localActionContext.continueHandoffRecap } : {}),
         ...(localActionContext?.presentUserConfirmation
             ? { presentUserConfirmation: localActionContext.presentUserConfirmation } : {}),
         ...(params.signal ? { signal: params.signal } : {}),

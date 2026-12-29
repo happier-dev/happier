@@ -1,5 +1,6 @@
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
-import { ActionOperationAcceptedResultSchema, type ActionExecuteFailure, type ActionExecuteResult, type ActionOperationAcceptedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionOperationAcceptedResultSchema, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure, type ActionExecuteResult, type ActionOperationAcceptedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { projectExternalActionRequesterInvocationV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -22,10 +23,11 @@ import {
     readSessionTargetOwnerMetadataFromState,
     resolveMachineControlTargetForSessionFromState,
 } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
-import { captureLazyActionAccountContext } from './actions/actionAccountContext';
+import { observeActionOperationByRequestId } from '@/sync/domains/actionOperations/observeActionOperationByRequestId';
+import { captureLazyActionAccountContext, withActionAccountRequestSignal } from './actions/actionAccountContext';
 import { readCarriedReview } from './actions/executeMachineActionAtDaemon';
 import { bindPresentUserActionConfirmation } from './actions/presentUserConfirmation';
-import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
+import { executeOriginalAccountMachineAction, type HandoffRecapReceiver } from '@/sync/api/externalActionAccountTransport';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
 
 /** UI-side request/status adapter. The daemon owns all handoff phases, retries and recovery. */
@@ -43,6 +45,8 @@ export type StartSessionHandoffOptions = Readonly<{
     workspaceAction?: HandoffWorkspaceActionV1;
     actionRequestId?: string | null;
     observeAdmission?: true;
+    onHandoffRecapFrame?: HandoffRecapReceiver;
+    routeWorkspaceHandoffToTarget?: true;
     handoffTargetReplacementApproval?: HandoffTargetReplacementApprovalV1 | null;
     handoffTargetReplacementApprovalReceiptId?: string | null;
     handoffTargetReplacementApprovalActionInput?: unknown;
@@ -116,7 +120,8 @@ async function requestCoordinator(options: StartSessionHandoffOptions): Promise<
     const source = resolveSessionHandoffSourceMachine(readSessionTargetOwnerMetadataFromState(state, target), () =>
         normalizeId(options.sourceMachineId) || resolveMachineControlTargetForSessionFromState(state, target)?.machineId || null);
     if (!source.ok) return { ok: false, errorCode: source.error, error: `${source.error}:${source.reason}` };
-    const machineId = source.sourceMachineId;
+    const machineId = options.onHandoffRecapFrame && options.routeWorkspaceHandoffToTarget
+        ? normalizeId(options.targetMachineId) : source.sourceMachineId;
     if (!machineId) return { ok: false, errorCode: 'machine_not_found', error: 'No reachable source machine target found for session handoff' };
     const requestId = normalizeId(options.actionRequestId) || uuidv4();
     try {
@@ -141,11 +146,30 @@ async function requestCoordinator(options: StartSessionHandoffOptions): Promise<
             ...(normalizeId(options.serverId) ? { accountServerId: normalizeId(options.serverId) } : {}),
         };
         const account = await captureLazyActionAccountContext(normalizeId(options.serverId) || getActiveServerSnapshot().serverId, options.signal);
+        const recoverLostWorkspaceMove = async (result: unknown) => {
+            if (!options.workspaceAction || options.workspaceAction.kind === 'none'
+                || !isActionOutcomeUnknownErrorCodeV1(readError(result)?.errorCode)) return result;
+            const operation = await withActionAccountRequestSignal(account, options.signal, signal => observeActionOperationByRequestId({
+                serverId: account.serverId, accountId: account.accountId, machineId, signal,
+                requestIdentity: { actionId: 'session.handoff', requestId },
+                waitForPublication: false,
+            }));
+            account.assertCurrent();
+            return operation ? readActionOperationTerminalResultV1(operation) ?? result : result;
+        };
         try {
+            const handoffAdmission = projectExternalActionHandoffAdmissionV1({
+                actionId: 'session.handoff', input: payload, sourceMachineId: source.sourceMachineId,
+            });
+            if (options.onHandoffRecapFrame && !handoffAdmission) {
+                return { ok: false, errorCode: 'invalid_parameters', error: 'The workspace handoff inputs are invalid.' };
+            }
             const send = (invocation?: ExternalActionRequesterInvocationV1) => executeOriginalAccountMachineAction({ account,
-                actionId: 'session.handoff', machineId, requestId,
-                input: payload, handoffAdmission: projectExternalActionHandoffAdmissionV1({
-                    actionId: 'session.handoff', input: payload, sourceMachineId: machineId }),
+                actionId: 'session.handoff', machineId, requestId, input: payload,
+                ...(handoffAdmission ? { handoffAdmission: {
+                    ...handoffAdmission, ...(options.onHandoffRecapFrame ? { recap: true as const } : {}),
+                } } : {}),
+                ...(options.onHandoffRecapFrame ? { onHandoffRecapFrame: options.onHandoffRecapFrame } : {}),
                 foreignTargetOnly: true, ...(invocation ? { invocation } : {}), ...(options.signal ? { signal: options.signal } : {}),
             });
             const requesterResult = await send();
@@ -153,16 +177,17 @@ async function requestCoordinator(options: StartSessionHandoffOptions): Promise<
                 const input = getActionSpec('session.handoff').inputSchema.safeParse(payload);
                 const reviewDigest = input.success
                     ? readAlreadyConfirmedReplacementReview(requesterResult, input.data, options.handoffTargetReplacementApproval) : null;
-                if (!reviewDigest) return requesterResult;
+                if (!reviewDigest) return await recoverLostWorkspaceMove(requesterResult);
                 const context: ActionExecutorContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
                     runtimeAccountId: account.accountId, serverId: account.serverId, serverIdentityId: account.serverIdentityId,
                     actionRequestId: requestId, externalActionTarget: { kind: 'machine', machineId } };
                 const invocation = projectExternalActionRequesterInvocationV1({ actionId: 'session.handoff', account,
                     target: { kind: 'machine', machineId },
                     context: bindPresentUserActionConfirmation('session.handoff', input.data, context, reviewDigest) });
-                return invocation ? await send(invocation) ?? requesterResult : requesterResult;
+                return invocation ? await recoverLostWorkspaceMove(await send(invocation) ?? requesterResult) : requesterResult;
             }
-            return await machineRpcWithServerScope<unknown, unknown>({
+            if (options.onHandoffRecapFrame) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable', effectAttempted: false };
+            const result = await machineRpcWithServerScope<unknown, unknown>({
                 machineId, method: RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3, requestId,
                 payload: options.observeAdmission ? { ...payload, observeAdmission: true, actionRequestId: requestId } : payload,
                 serverId: normalizeId(options.serverId) || null,
@@ -185,6 +210,10 @@ async function requestCoordinator(options: StartSessionHandoffOptions): Promise<
                     return { sourceWorkspaceRefId: source.id, targetWorkspaceRefId: target.id } satisfies SessionHandoffWorkspaceEndpointsSettledV1;
                 } } : {}),
             });
+            return await recoverLostWorkspaceMove(result);
+        } catch (error) {
+            if (isActionOutcomeUnknownErrorCodeV1(readRpcErrorCode(error))) return await recoverLostWorkspaceMove(error);
+            throw error;
         } finally { account.dispose(); }
     } catch (error) {
         if (options.stateTransfer === 'existing'

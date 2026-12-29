@@ -451,6 +451,29 @@ it('carries closed handoff admission through sealed root and exact Home-root con
     } } }).success).toBe(false);
 });
 
+it('only accepts the requester’s target installation as a signed recap handoff controller', () => {
+  const admission = { sessionId: 'session', sourceMachineId: 'friend', targetMachineId: 'own', recap: true };
+  const schema = externalActionApi.ExternalActionExecutionAuthorizationBindingV1Schema;
+  const root = {
+    accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 7 }, serverIdentityId: 'srv_home',
+    machineId: 'own', custodianAccountId: 'requester', installationId: 'own-installation',
+    actionId: 'session.handoff', requestId: 'root-request', requestEnvelopeDigest: 'a'.repeat(43),
+    target: { kind: 'machine', machineId: 'own' }, accountEncryptionMode: 'e2ee',
+    handoffAdmission: { ...admission, sourceInstallationId: 'friend-installation',
+      targetInstallationId: 'own-installation', controllerMachineId: 'own' },
+  };
+  expect(schema.safeParse(root).success).toBe(true);
+  for (const controllerMachineId of ['third', 'friend']) {
+    expect(schema.safeParse({ ...root, handoffAdmission: { ...root.handoffAdmission, controllerMachineId } }).success).toBe(false);
+  }
+  expect(schema.safeParse({ ...root, custodianAccountId: 'someone-else' }).success).toBe(false);
+  expect(schema.safeParse({ ...root, installationId: 'replaced-installation' }).success).toBe(false);
+  expect(externalActionApi.ExternalActionRequestEnvelopeSchema.safeParse({
+    v: 2, requestId: 'root-request', target: root.target, payload: { t: 'encrypted', c: 'opaque' },
+    handoffAdmission: { ...admission, controllerMachineId: 'own' },
+  }).success).toBe(false);
+});
+
 it('retains authenticated Session origin as automation authority and requires its paired installation proof at initial mint', () => {
   const origin = SessionActionRpcOriginV1Schema.parse({ v: 1,
     caller: { kind: 'session', sessionId: 'source', starterDepth: 1, turnDepth: 2 }, sourceTurnId: 'turn',

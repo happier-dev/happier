@@ -208,7 +208,7 @@ import { MachineSetupPlanInputV1Schema, ManagedEnrollmentInstallationV1Schema, r
 import { projectManagedMachineSetupCreationSourcesV1 } from '@happier-dev/cli-common/machines/managed';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, rebindRequesterAccountActionContext, requesterAccountEncryptionMode, requesterTelemetryArtifact, type RequesterAccountAuthorizationHeaders, type TelemetryArtifactAuthorization } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { isExternalActionRequestAbort, refuseExternalActionPhase, traceExternalActionInnerStage, runTracedExternalActionInnerStage, readSessionInputAdmissionDiagnostic } from '@/daemon/externalActions/externalActionPhase';
-import { projectExternalActionHandoffAdmissionV1, projectExternalActionRunNowIdempotencyKeyV1, projectExternalSessionCloudActionScopeV1, readExternalActionHandoffWorkspaceTargetAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectExternalActionHandoffAdmissionV1, projectExternalActionRunNowIdempotencyKeyV1, projectExternalSessionCloudActionScopeV1, readExternalActionHandoffControllerV1, readExternalActionHandoffWorkspaceTargetAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { recordRequesterCurrentnessRefusal, rethrowRequesterHomeReadFailure,
   type RequesterCurrentnessRefusalBranch } from "@/daemon/sessionEncryption/requesterCurrentness";
 import { createAuthenticationHttpStatusError, createHttpStatusError } from '@/api/client/httpStatusError';
@@ -4888,9 +4888,10 @@ async function prepareExternalActionHandoffAuthorization(input: Omit<
     const root = ExternalActionExecutionAuthorizationV1Schema.parse(input.authorization);
     const binding = root.binding;
     const admission = binding.handoffAdmission;
-    if (binding.actionId !== 'session.handoff' || binding.handoffContinuation || binding.handoffPreflight || !admission
+    const controller = admission && readExternalActionHandoffControllerV1(admission);
+    if (binding.actionId !== 'session.handoff' || binding.handoffContinuation || binding.handoffPreflight || !admission || !controller
       || binding.machineId !== input.sourceMachineId || binding.installationId !== input.sourceInstallationId
-      || admission.sourceMachineId !== input.sourceMachineId || admission.sourceInstallationId !== input.sourceInstallationId
+      || controller.machineId !== input.sourceMachineId || controller.installationId !== input.sourceInstallationId
       || ![admission.sourceMachineId, admission.targetMachineId].includes(input.machineId)) return refused('root_binding');
     const target = { kind: 'machine' as const, machineId: input.machineId };
     const actionId = ExternalActionActionIdV1Schema.parse(input.actionId);

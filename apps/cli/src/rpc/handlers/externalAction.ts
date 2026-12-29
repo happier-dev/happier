@@ -233,6 +233,7 @@ export function registerExternalActionRpcHandler(
       ...(request.observeSessionBirth ? { observeSessionBirth: true } : {}),
       invokeResource: options.invokeResource,
       ...(sender ? { sendHostResourceWatchFrame: sender } : {}),
+      ...(context?.sendHandoffRecapFrame ? { sendHandoffRecapFrame: context.sendHandoffRecapFrame } : {}),
       acquirePluginRuntimeRegistryLease: options.acquirePluginRuntimeRegistryLease,
       resolvePluginExecutionOriginContext: options.resolvePluginExecutionOriginContext,
       resolveAccountPluginExecutionSelection: options.resolveAccountPluginExecutionSelection,

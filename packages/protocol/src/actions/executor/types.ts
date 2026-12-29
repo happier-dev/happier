@@ -1114,6 +1114,9 @@ export type ActionExecutorContext = Readonly<{
   externalActionContinuation?: true;
   /** Exact admitted public envelope retained locally for closed Project SOURCE routing. */
   originalActionEnvelope?: import('../externalActionApi.js').ExternalActionRequestEnvelope;
+  /** Encrypted App continuation of this admitted recap handoff. */
+  continueHandoffRecap?: (frame: import('../../sessions/control/handoff/workspaceSyncSchemas.js').SessionHandoffRecapFrameV1)
+    => Promise<import('../../sessions/control/handoff/workspaceSyncSchemas.js').SessionHandoffRecapReplyV1>;
   /** Host-only decoded setup root, retained only for this invocation's finite child purposes. */
   projectSetupSetRootInput?: import('../../projects/projectSetupSetV1.js').ProjectSetupSetInputV1;
   /** A host child projecting protected content reads without publishing or preparing recipient keys. */

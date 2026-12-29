@@ -886,6 +886,7 @@ export const ExternalActionHandoffAdmissionV1Schema = lazyZodSchema(() => z.stri
   sessionId: ExternalActionTargetIdV1Schema,
   sourceMachineId: ExternalActionTargetIdV1Schema,
   targetMachineId: ExternalActionTargetIdV1Schema,
+  recap: z.optional(z.literal(true)),
 }));
 export type ExternalActionHandoffAdmissionV1 = z.infer<typeof ExternalActionHandoffAdmissionV1Schema>;
 /**
@@ -924,6 +925,9 @@ export type ExternalActionHandoffWorkspaceTargetAdmissionV1 = z.infer<typeof Ext
 /** Both installations are issuer-observed, not inferred from a caller's Machine id. */
 export const ExternalActionHandoffBindingV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ExternalActionHandoffAdmissionV1Schema, {
   sourceInstallationId: ExternalActionTargetIdV1Schema,
+  /** Home assigns this only when the requester owns the destination of a recap. */
+  controllerMachineId: z.optional(ExternalActionTargetIdV1Schema),
+  sourceCustodianAccountId: z.optional(ExternalActionTargetIdV1Schema),
   targetInstallationId: ExternalActionTargetIdV1Schema,
   /** Custody bound at root admission, before the receiver requests the export. */
   targetCustodianAccountId: z.optional(ExternalActionTargetIdV1Schema),
@@ -931,6 +935,12 @@ export const ExternalActionHandoffBindingV1Schema = lazyZodSchema(() => (<T exte
   targetMachineRole: z.optional(MachineAccessRoleV1Schema),
   targetMachineTeamIds: z.optional(z.array(ExternalActionTargetIdV1Schema)),
 })));
+export function readExternalActionHandoffControllerV1(handoff: z.infer<typeof ExternalActionHandoffBindingV1Schema>) {
+  return handoff.controllerMachineId
+    ? { machineId: handoff.controllerMachineId, installationId: handoff.targetInstallationId }
+    : { machineId: handoff.sourceMachineId, installationId: handoff.sourceInstallationId };
+}
+
 export const ExternalActionHandoffContinuationV1Schema = lazyZodSchema(() => z.strictObject({
   rootRequestId: ExternalActionRequestIdV1Schema,
   rootRequestEnvelopeDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
@@ -2020,6 +2030,7 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
       fromInstallationId: ExternalActionTargetIdV1Schema,
       /** The Session's last message at this moment. A later one of the Agent was written after the move. */
       atSeq: z.number().check(z.int(), z.nonnegative()),
+      recapHandoff: z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u))),
     })),
     /** Home admitted this effect for the Run assigned to this installation. */
     enrolledWorkflowRunStep: z.optional(z.strictObject({ ...EnrolledWorkflowRunStepV1Schema.shape, pressed: z.optional(z.literal(true)) })),
@@ -2096,6 +2107,10 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   }
   if (value.sealsRequesterSignIn && !value.restrictedSessionSpawnCodec) {
     context.addIssue({ code: 'custom', path: ['sealsRequesterSignIn'], message: 'Only a sealed foreign Session start carries a sign-in' });
+  }
+  if (value.movesSession?.recapHandoff && (!value.restrictedSessionSpawnCodec || value.sealsRequesterSignIn
+    || value.movesSession.fromMachineId === value.machineId)) {
+    context.addIssue({ code: 'custom', path: ['movesSession', 'recapHandoff'], message: 'A recap handoff Start uses only the scoped Session key' });
   }
   if (value.restrictedSpawnBeforeActionSelection !== undefined && !value.restrictedSessionSpawnCodec) {
     context.addIssue({ code: 'custom', path: ['restrictedSpawnBeforeActionSelection'], message: 'Before-Action selection requires a Restricted E2EE spawn' });
@@ -2424,6 +2439,16 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     || value.machineId !== value.handoffAdmission.targetMachineId
     || value.installationId !== value.handoffAdmission.targetInstallationId)) {
     context.addIssue({ code: 'custom', path: ['handoffContinuation'], message: 'A held handoff continuation names the exact target installation' });
+  }
+  const controller = value.handoffAdmission?.controllerMachineId;
+  if (controller && value.handoffAdmission && (!value.handoffAdmission.recap
+    || controller !== value.handoffAdmission.targetMachineId || controller === value.handoffAdmission.sourceMachineId
+    || value.handoffAdmission.targetCustodianAccountId !== undefined && value.handoffAdmission.targetCustodianAccountId !== value.accountId
+    || !value.handoffContinuation && !value.handoffPreflight && (value.actionId !== 'session.handoff'
+      || value.machineId !== controller || value.installationId !== value.handoffAdmission.targetInstallationId
+      || value.custodianAccountId !== value.accountId || value.accountEncryptionMode !== 'e2ee' || value.sessionActionOrigin))) {
+    context.addIssue({ code: 'custom', path: ['handoffAdmission', 'controllerMachineId'],
+      message: 'A recap controller is the requester’s admitted target installation' });
   }
   if (value.handoffPreflight && (!value.handoffAdmission || value.managedContinuation || value.handoffContinuation
     || value.actionId !== 'session.handoff' || value.handoffPreflight.rootRequestId !== value.requestId
@@ -2918,7 +2943,8 @@ function externalActionExecutionAuthorizationRequestSchemaV1(sessionTarget?: Ret
     if (root.actionId !== 'session.handoff' || !root.handoffAdmission || root.handoffContinuation || root.handoffPreflight
       || value.managedContinuation || value.handoffContinuation || value.envelope.requestId !== root.requestId
       || value.sessionActionOrigin || value.sessionActionSource || value.installationProof
-      || root.machineId !== root.handoffAdmission.sourceMachineId || root.installationId !== root.handoffAdmission.sourceInstallationId
+      || root.machineId !== readExternalActionHandoffControllerV1(root.handoffAdmission).machineId
+      || root.installationId !== readExternalActionHandoffControllerV1(root.handoffAdmission).installationId
       || !handoff || handoff.sessionId !== root.handoffAdmission.sessionId
       || handoff.sourceMachineId !== root.handoffAdmission.sourceMachineId || handoff.targetMachineId !== root.handoffAdmission.targetMachineId
       || value.envelope.target?.kind !== 'machine' || value.envelope.target.machineId !== value.machineId

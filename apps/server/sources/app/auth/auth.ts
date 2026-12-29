@@ -1081,6 +1081,10 @@ class AuthModule {
         // The same decision, kept for a sealed start: only Full on both sides takes the person's sign-in, and only for a start of their own.
         const sealsRequesterSignIn = input.restrictedSessionSpawnCodec && !admitted?.requesterStart?.startsWithoutSignIn
             && !readRestrictedTargetForAccountCustody(effectiveAccessClass, machine.accessClass);
+        if (input.movesSession?.recapHandoff && (!input.restrictedSessionSpawnCodec || sealsRequesterSignIn
+            || !admitted?.requesterStart?.startsWithoutSignIn || input.accountId === machine.accountId)) {
+            throw refuse('handoff_recap_start', 'invalid_envelope');
+        }
         const bindingIdentity = { custodianAccountId: machine.accountId, installationId: machine.installationId, accountEncryptionMode,
             ...(custodianDisplayName ? { custodianDisplayName } : {}),
             ...(restrictedTarget ? { restrictedTarget } : {}),

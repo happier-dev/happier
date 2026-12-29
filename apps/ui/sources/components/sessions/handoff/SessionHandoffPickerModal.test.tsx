@@ -2130,14 +2130,18 @@ describe('SessionHandoffPickerModal', () => {
             sessionsState = [{ id: 'sess_1', encryptionMode: 'e2ee', metadata }];
         });
 
-        it('says before the move that the Agent goes on from a recap, and offers only what this move does', async () => {
+        it('offers file selection separately from continuing the Agent from a recap', async () => {
             shareMachine('machine_target');
             const { screen, onResolve, choose, start } = await open();
             expect(screen.findByTestId('session-handoff-goes-on-from-recap')).toBeNull();
             await choose('machine_target');
             expect(screen.findByTestId('session-handoff-goes-on-from-recap')).toBeTruthy();
             expect(screen.findByTestId('session-handoff-transfer-session-data')).toBeNull();
-            expect(screen.findByTestId('session-handoff-workspace-sync-mode-trigger')).toBeNull();
+            expect(screen.findByTestId('session-handoff-workspace-sync-mode-trigger')).toBeTruthy();
+            const menu = screen.tree.findAllByType(DropdownMenu)
+                .find(node => node.props.itemTrigger?.itemProps?.testID === 'session-handoff-workspace-sync-mode-trigger');
+            if (!menu) throw new Error('Expected the workspace mode control');
+            await act(async () => { invokeTestInstanceHandler(menu, 'onSelect', 'none'); });
             await start();
             expect(onResolve).toHaveBeenCalledWith(expect.objectContaining({ targetMachineId: 'machine_target', targetPath: '/home/there/happier',
                 stateTransfer: 'transfer', workspaceAction: { kind: 'none' } }));

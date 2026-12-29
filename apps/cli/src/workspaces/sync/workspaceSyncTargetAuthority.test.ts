@@ -953,6 +953,48 @@ function snapshot(
   });
 }
 
+describe('an admitted recap copy with a separate controller', () => {
+  it.each([
+    { controller: 'machine-b', operationController: 'machine-b', expectedCode: null },
+    { controller: 'machine-b', operationController: 'machine-a', expectedCode: 'bootstrap_definition_conflict' },
+    { controller: undefined, operationController: 'machine-b', expectedCode: 'bootstrap_definition_conflict' },
+  ])('uses the admitted controller for the copy ($controller, $operationController)', async ({ controller, operationController, expectedCode }) => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-recap-copy-controller-'));
+    const targetRoot = join(root, 'target');
+    await mkdir(targetRoot);
+    const getProjectSnapshot = () => snapshot(join(root, 'source'), targetRoot, { includeRelationship: false });
+    const harness = createAuthorityHarness({ getProjectSnapshot, localAccountId: 'requester' });
+    onTestFinished(async () => {
+      await harness.authority.releaseAllRetainedBootstraps();
+      await harness.cleanup();
+      await rm(root, { force: true, recursive: true });
+    });
+    const requestId = 'recap-copy';
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-handoff-proof', binding: {
+      accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: 'server-1',
+      machineId: 'machine-b', custodianAccountId: 'requester', installationId: 'target-installation', actionId: 'session.handoff',
+      requestId, requestEnvelopeDigest: 'A'.repeat(43), target: { kind: 'machine', machineId: 'machine-b' }, accountEncryptionMode: 'e2ee',
+      handoffAdmission: { recap: true, sessionId: 'session-1', sourceMachineId: 'machine-a', sourceInstallationId: 'source-installation',
+        sourceCustodianAccountId: 'friend', targetMachineId: 'machine-b', targetInstallationId: 'target-installation',
+        targetCustodianAccountId: 'requester', ...(controller ? { controllerMachineId: controller } : {}) },
+    } });
+    const context: RpcHandlerContext = { signal: new AbortController().signal,
+      machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'requester', machineId: 'machine-b',
+        installationId: 'target-installation', role: 'manage', encryptionMode: 'e2ee' },
+      localActionContext: { externalActionExecutionAuthorization: authorization } };
+    const prepare = harness.authority.prepareBootstrapHere({
+      v: 1, bootstrapOperationId: requestId, owner: { kind: 'copy_once', operation: {
+        v: 1, operationId: requestId, controllerMachineId: operationController, alphaWorkspaceRefId: 'workspace-alpha',
+        betaWorkspaceRefId: 'workspace-beta', contentPolicy,
+      } },
+      endpointRole: 'beta', targetWorkspaceRefId: 'workspace-beta', policyDigest: contentPolicy.policyDigest,
+      targetBootstrap: 'use_existing', createIfMissing: true, seedRequestKey: 'a'.repeat(64),
+    }, context.signal, context);
+    if (expectedCode) await expect(prepare).rejects.toMatchObject({ code: expectedCode });
+    else expect(await prepare).toMatchObject({ state: 'ready', targetWorkspaceRefId: 'workspace-beta' });
+  });
+});
+
 type AuthorityHarness = Readonly<{
   authority: ReturnType<typeof createWorkspaceSyncTargetAuthority>;
   rootOwnershipManager: WorkspaceRootOwnershipManager;

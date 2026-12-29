@@ -21,6 +21,7 @@ import type {
   SessionAgentSpawnPolicyV1,
 } from '@happier-dev/protocol';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
+import { readExternalActionHandoffControllerV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { assertNonEscalatingPermissionMode, resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 import { deriveWorkflowSessionInputAskRequestIdV1, deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -747,7 +748,7 @@ export function createDaemonExternalActionTargetResolver(input: Readonly<{
   /** Whether this Machine keeps the person's own sign-in for that Session. A sealed Account's Session names its Machine only to its person. */
   keepsRequesterSession?: (sessionId: string) => Promise<boolean>;
 }>): ResolveExternalActionTarget {
-  return async ({ actionId, actionInput, target, currentMachineId, context, onAdmittedSessionMachine, onSharedSession, signal }) => {
+  return async ({ actionId, actionInput, target, currentMachineId, context, admittedHandoff, onAdmittedSessionMachine, onSharedSession, signal }) => {
     if (!target) {
       return { kind: 'machine', machineId: currentMachineId };
     }
@@ -791,6 +792,16 @@ export function createDaemonExternalActionTargetResolver(input: Readonly<{
     if (!localityRecord?.machineId) {
       if (isSharedSession) onSharedSession();
       return null;
+    }
+
+    if (admittedHandoff?.controllerMachineId) {
+      if (actionId !== 'session.handoff' || !admittedHandoff.recap
+        || readExternalActionHandoffControllerV1(admittedHandoff).machineId !== currentMachineId
+        || admittedHandoff.sessionId !== target.sessionId || admittedHandoff.sourceMachineId !== localityRecord.machineId) {
+        return null;
+      }
+      onAdmittedSessionMachine?.(localityRecord.machineId);
+      return target;
     }
 
     const locality = await resolveMachineControlLocalityProof({

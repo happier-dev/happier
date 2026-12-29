@@ -1477,7 +1477,9 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 callback?.({ ok: true, result: forwarded.result, ...(workspaceSyncSeedCarrier ? { workspaceSyncSeedCarrier } : {}) });
                 return;
             }
-            if (method?.endsWith(`:${RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW}`)
+            const followsHostResource = method?.endsWith(`:${RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW}`);
+            const followsHandoffRecap = method?.endsWith(`:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`);
+            if ((followsHostResource || followsHandoffRecap)
                 && (data as { continuation?: unknown })?.continuation === true) {
                 const forward = params.forwardExternalActionToMachine;
                 if (!callerRequestId || !cancellation || !forward || params.ephemeralRunnerAdmission != null || timeoutMs !== null) {
@@ -1488,7 +1490,9 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 const requestId = callerRequestId;
                 const response = await forwardHostResourceWatch({
                     actorAccountId: params.userId, socket: params.socket, forward,
-                    machineId: method.slice(0, -RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW.length - 1), request: callParams,
+                    machineId: method!.slice(0, -(followsHandoffRecap ? EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1
+                        : RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW).length - 1), request: callParams,
+                    ...(followsHandoffRecap ? { handoffRecap: true } : {}),
                     sharedServiceWatchAccess: params.sharedServiceWatchAccess,
                     cancel: () => cancelActiveSocketRpcCall({ io: params.io, active, retireAck: true }),
                     continuation: { returnTo: { socketId: params.socket.id, requestId },

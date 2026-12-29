@@ -1360,7 +1360,7 @@ function deferActionPort<T>(create: () => T): () => T {
       if (disposition?.kind === 'refused' && 'failure' in disposition) return disposition.failure;
       accountContext.assertCurrent();
       if (disposition?.kind === 'refused') return disposition.result;
-      let startsWithoutSignIn = (context as UiActionExecutorContext).startsWithoutSignIn;
+      let startsWithoutSignIn = movesSession?.handoff ? true as const : (context as UiActionExecutorContext).startsWithoutSignIn;
       let startsScoped = startsWithoutSignIn === true || disposition?.sessionStart === 'scoped';
       const approval = context.presentUserApproval;
       const approvedAsk = approval?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && approval.artifactId
@@ -1964,6 +1964,7 @@ function deferActionPort<T>(create: () => T): () => T {
   const moveOwnSessionByRecap = async (account: LazyActionAccountContext, input: Readonly<{
     sessionId: string; targetMachineId: string; targetPath?: string; workspaceAction?: HandoffWorkspaceActionV1; requestId: string; signal?: AbortSignal;
     opened: Awaited<ReturnType<typeof readAccountSessionControlTarget>>; copy?: CopiedConversation; maxSeedChars?: number;
+    runWorkspaceHandoff?: Parameters<typeof import('@/sync/domains/sessionHandoff/moveSessionByRecap').moveSessionByRecap>[0]['runWorkspaceHandoff'];
   }>, context: ActionExecutorContext) => {
     const { sessionId, targetMachineId, signal, opened: { session: openedSession, target: openedTarget } } = input;
     const { serverId, accountLifetime } = account;
@@ -2005,7 +2006,10 @@ function deferActionPort<T>(create: () => T): () => T {
       startThere: async (moved, from) => {
         const { executeSessionSpawnNewAction } = await import('./sessionSpawnNewAction');
         const { executionTarget, agentTarget } = moved.start;
-        const startContext: ActionExecutorContext = { ...context, ...moved.context, actionRequestId: randomUUID(),
+        const handoff = 'movesSession' in from ? from.movesSession.handoff : undefined;
+        const startContext: ActionExecutorContext = { ...context, ...moved.context,
+          actionRequestId: handoff?.authorization.binding.requestId ?? randomUUID(),
+          ...(handoff ? { externalActionTarget: { kind: 'machine', machineId: targetMachineId } } : {}),
           presentUserConfirmation: undefined, presentUserApproval: undefined, actionAutomationAdmission: undefined,
           // Its settings were chosen when it began; today's defaults for new Sessions don't change them.
           sessionCreationDefaults: { context: buildManagedSessionDefaultsContext({}), authoredChoices: { executionTarget, agentTarget }, multiProviderPool: null } };
@@ -4765,12 +4769,30 @@ function deferActionPort<T>(create: () => T): () => T {
       const tid = String(targetMachineId ?? '').trim();
       if (!sid || !tid) return { ok: false, errorCode: 'invalid_parameters', errorMessage: 'invalid_parameters' };
 
+      const operation = {
+        sessionId: sid,
+        targetMachineId: tid,
+        targetPath,
+        targetSessionStorageMode,
+        stateTransfer,
+        workspaceAction,
+        serverId,
+        handoffTargetReplacementApproval,
+        handoffTargetReplacementApprovalActionInput,
+        handoffTargetReplacementApprovalReceiptId,
+        signal,
+      };
       let opened: Awaited<ReturnType<typeof readAccountSessionControlTarget>> | undefined;
       if (accountContext) {
         try {
           opened = await readAccountSessionControlTarget(accountContext, sid, signal);
+          const requestId = actionRequestId ?? randomUUID();
           const movedByRecap = await moveOwnSessionByRecap(accountContext, { sessionId: sid, targetMachineId: tid, opened,
-            targetPath, workspaceAction, requestId: actionRequestId ?? randomUUID(), signal }, context ?? {});
+            targetPath, workspaceAction, requestId, signal,
+            runWorkspaceHandoff: (sourceMachineId, onHandoffRecapFrame, routeToTarget) => startSessionHandoffOp({
+              ...operation, sourceMachineId, actionRequestId: requestId, onHandoffRecapFrame,
+              ...(routeToTarget ? { routeWorkspaceHandoffToTarget: true as const } : {}),
+            }) }, context ?? {});
           if (movedByRecap) return movedByRecap;
         } catch (error) {
           if (!(error instanceof SessionSnapshotReadError)) throw error;
@@ -4780,19 +4802,10 @@ function deferActionPort<T>(create: () => T): () => T {
       // What this device kept of the Session may not name its computer; the Home's answer just now does.
       const sourceMachineId = opened?.target?.machineId;
       const result = await startSessionHandoffOp({
-        sessionId: sid,
-        ...(sourceMachineId ? { sourceMachineId } : {}),
+        ...operation,
+        sourceMachineId,
+        actionRequestId,
         ...(context?.surface === 'ui' && workspaceAction?.kind === 'copy_once' ? { observeAdmission: true as const } : {}),
-        targetMachineId: tid,
-        ...(targetPath ? { targetPath } : {}),
-        ...(targetSessionStorageMode ? { targetSessionStorageMode } : {}),
-        ...(stateTransfer ? { stateTransfer } : {}),
-        ...(workspaceAction ? { workspaceAction } : {}),
-        serverId,
-        ...(actionRequestId ? { actionRequestId } : {}),
-        ...(handoffTargetReplacementApproval ? { handoffTargetReplacementApproval, handoffTargetReplacementApprovalActionInput } : {}),
-        ...(handoffTargetReplacementApprovalReceiptId ? { handoffTargetReplacementApprovalReceiptId } : {}),
-        ...(signal ? { signal } : {}),
       });
       if (result.ok || result.errorCode !== SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING || !accountContext || !opened?.target) return result;
       const { handoffRecovery, ...details } = readRecord(result.details);

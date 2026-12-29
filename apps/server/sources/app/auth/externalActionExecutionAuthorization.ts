@@ -77,6 +77,7 @@ import { isManagedCreationContinuationRootV1 } from '@happier-dev/protocol/machi
 import { isSessionOrganizationTagDisplayActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { isAccountEncryptionCurrentnessHttpRead } from './accountEncryptionCurrentnessHttpRead';
+import { readExternalActionHandoffControllerV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isHomeKeptRunStartV1, isOwnSessionTargetRootV1, isProtectedForeignApiTokenSessionSendV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusRequestV1Schema }
@@ -1230,14 +1231,22 @@ export async function readCurrentExternalActionHandoffBindingInTx(reader: Tx, in
     admitSessionHandoff?: true;
     requireSourceOnline?: true;
     handoffAdmission: NonNullable<ExternalActionExecutionAuthorizationBindingV1['handoffAdmission']>
-        | Pick<NonNullable<ExternalActionExecutionAuthorizationBindingV1['handoffAdmission']>, 'sessionId' | 'sourceMachineId' | 'targetMachineId'>;
+        | Pick<NonNullable<ExternalActionExecutionAuthorizationBindingV1['handoffAdmission']>, 'sessionId' | 'sourceMachineId' | 'targetMachineId' | 'recap'>;
 }> & Partial<MachineOperationRequesterContext>): Promise<NonNullable<ExternalActionExecutionAuthorizationBindingV1['handoffAdmission']> | null> {
     const { handoffAdmission: handoff } = input;
+    const recapAdmission = {
+        actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
+        requiredRole: 'manage',
+        requesterStart: { kind: 'session', signIn: 'account', startsWithoutSignIn: true },
+    } as const;
     const source = await resolveMachineAdmissionInTx(reader, { actorAccountId: input.accountId,
-        machineId: handoff.sourceMachineId, ...(input.requireSourceOnline ? { requireOnline: true } : {}) });
+        machineId: handoff.sourceMachineId, ...(input.requireSourceOnline ? { requireOnline: true } : {}),
+        ...(handoff.recap ? { ...recapAdmission, callerAuthority: input.callerAuthority,
+            sessionActionOrigin: input.sessionActionOrigin } : {}) });
     const target = await resolveMachineAdmissionInTx(reader, { actorAccountId: input.accountId,
         callerAuthority: input.callerAuthority, sessionActionOrigin: input.sessionActionOrigin,
-        machineId: handoff.targetMachineId, actionId: input.admitSessionHandoff ? SESSION_HANDOFF_ACTION_ID_V1 : 'session.open' });
+        machineId: handoff.targetMachineId,
+        ...(handoff.recap ? recapAdmission : { actionId: input.admitSessionHandoff ? SESSION_HANDOFF_ACTION_ID_V1 : 'session.open' }) });
     if (source.kind === 'admitted' && target.kind === 'denied' && target.code === PQ_ACCOUNT_FOREIGN_MACHINE) {
         throw createActionExecuteFailureError(target.accountUpgradeRequired
             ? createAccountUpgradeRequiredFailure() : createPqAccountForeignMachineFailure());
@@ -1250,12 +1259,25 @@ export async function readCurrentExternalActionHandoffBindingInTx(reader: Tx, in
         || !await hasCurrentSessionActionRpcSourceBindingInTx(reader, { accountId: input.accountId,
             machineId: handoff.sourceMachineId, installationId: source.installationId,
             sourceSessionId: handoff.sessionId })) return null;
+    const returnsToOwner = handoff.recap === true && source.custodianAccountId !== input.accountId;
+    const ownEndpoint = returnsToOwner ? target : source;
+    const foreignEndpoint = returnsToOwner ? source : target;
+    if (handoff.recap && (ownEndpoint.custodianAccountId !== input.accountId || foreignEndpoint.custodianAccountId === input.accountId
+        || source.encryptionMode !== 'e2ee' || target.encryptionMode !== 'e2ee'
+        || foreignEndpoint.role !== 'manage' || foreignEndpoint.requesterStart?.placement !== 'scoped'
+        || foreignEndpoint.requesterStart.effectiveAccessClass !== 'full'
+        || ('controllerMachineId' in handoff && handoff.controllerMachineId !== undefined
+            && (!returnsToOwner || handoff.controllerMachineId !== target.machineId))
+        || ('sourceCustodianAccountId' in handoff && handoff.sourceCustodianAccountId !== undefined
+            && handoff.sourceCustodianAccountId !== source.custodianAccountId))) return null;
     // The source daemon reads this signed root as well, so it has to know the target's Team facts too.
     const targetMachineTeamIds = target.admittedTeamIds && supportsMachineOperationProtocolCapabilityV1(
         (await reader.machine.findUnique({ where: { id: handoff.sourceMachineId }, select: { operationProtocolCapabilities: true } }))
             ?.operationProtocolCapabilities, 'ownerShareAdmission') ? target.admittedTeamIds : undefined;
     return { sessionId: handoff.sessionId, sourceMachineId: handoff.sourceMachineId,
         targetMachineId: handoff.targetMachineId, sourceInstallationId: source.installationId,
+        ...(handoff.recap ? { recap: true as const } : {}),
+        ...(returnsToOwner ? { controllerMachineId: target.machineId, sourceCustodianAccountId: source.custodianAccountId } : {}),
         targetInstallationId: target.installationId, targetMachineRole: target.role,
         targetCustodianAccountId: target.custodianAccountId,
         ...(targetMachineTeamIds ? { targetMachineTeamIds } : {}) };
@@ -2193,7 +2215,7 @@ async function readCurrentExternalActionSourceSigningPublicKey(
     if (binding.handoffContinuation || binding.handoffPreflight) {
         const handoff = binding.handoffAdmission;
         if (!handoff || !hasAdmittedExternalActionHandoffScope(binding)) return null;
-        source = { machineId: handoff.sourceMachineId, installationId: handoff.sourceInstallationId };
+        source = readExternalActionHandoffControllerV1(handoff);
     } else if ('authentication' in binding && binding.sessionActionOrigin && binding.sessionActionSource) {
         source = binding.sessionActionSource;
         if (!await hasCurrentSessionActionRpcSourceBindingInTx(db, { accountId: binding.accountId,
@@ -7731,12 +7753,16 @@ export async function verifyExternalActionDomainExecutionRequest(
         // The route keeps the requester's own access.
         const sourceSessionRead = handoff && isExactSessionDetailHttpRead(proof, handoff.sessionId)
             && await isSessionReadFromItsMachine(verified, proof, handoff.sessionId);
-        const workspaceTopologyRead = handoff && verified.boundMachineSigned && verified.binding.machineId === handoff.sourceMachineId
+        const workspaceTopologyRead = handoff && verified.boundMachineSigned
+            && verified.binding.machineId === readExternalActionHandoffControllerV1(handoff).machineId
             && proof.method.toUpperCase() === 'POST' && proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`
             && sameManagedInput(proof.body, { kinds: ['workspace-ref', 'relationship-graph'], serverId: verified.binding.serverIdentityId });
-        const child = managedWakeRead || handoffDestinationHostFacts || sourceSessionRead || workspaceTopologyRead ? null
+        const returnSourceRead = handoff?.controllerMachineId && isRequesterOwnMachineRequest(verified)
+            && handoff.controllerMachineId === verified.binding.machineId
+            && isExactExecutionMachineLookup(handoff.sourceMachineId, proof);
+        const child = managedWakeRead || handoffDestinationHostFacts || sourceSessionRead || workspaceTopologyRead || returnSourceRead ? null
             : ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(proof.body);
-        if (!managedWakeRead && !handoffDestinationHostFacts && !sourceSessionRead && !workspaceTopologyRead
+        if (!managedWakeRead && !handoffDestinationHostFacts && !sourceSessionRead && !workspaceTopologyRead && !returnSourceRead
             && (verified.binding.actionId !== 'session.handoff' || !verified.binding.handoffAdmission
                 || verified.binding.handoffPreflight
                 || proof.method.toUpperCase() !== 'POST' || !child?.success

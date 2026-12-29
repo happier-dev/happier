@@ -6,7 +6,7 @@ import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machi
 import { readHostAdmittedReviewedChildV1, readHostReviewedChildOriginalAuthorizationV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { projectReviewNewRoundRunInvocationV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import type { CliActionDepsParams } from './types';
-import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { readExternalActionHandoffControllerV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { ACTION_ID_FAMILIES_V1, ActionIdSchema, ACTION_INVOKE_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, isWorkspaceSyncRelationshipWriteActionId, isLocalServiceStopActionIdV1, isReviewScmPreparationEffectV1, isCodeIntelligenceQueryKindForAction } from '@happier-dev/protocol/actions/actionIds';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1, ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
@@ -489,12 +489,21 @@ export function createCliMachineActionTransport(
     }
     const admittedLocalSessionShell = managedBinding && readRestrictedSessionShellTargetV1(managedBinding)
       && effectSpec?.success && getActionSpec(effectSpec.data).bindings?.rpcMethod === input.method;
+    const admittedRecapController = managedBinding?.handoffAdmission?.recap
+      ? readExternalActionHandoffControllerV1(managedBinding.handoffAdmission)
+      : undefined;
+    const admittedLocalRecap = input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3
+      && managedBinding?.actionId === 'session.handoff' && !managedBinding.handoffPreflight && !managedBinding.handoffContinuation
+      && managedBinding.accountId === managedBinding.custodianAccountId
+      && admittedRecapController?.machineId === input.machineId
+      && admittedRecapController.installationId === managedBinding.installationId
+      && Boolean(input.context?.continueHandoffRecap);
     const admittedLocalAction = Boolean(boundToThisMachine && managedBinding
       && managedBinding.installationId === params.externalActionMachineInstallationId
       && (guardUndoWayBack || (managedBinding.actionId === input.effectActionId
         || readSessionAgentReadinessChildActionV1(managedBinding, reviewedChild) === input.effectActionId)
       && (managedBinding.requesterOperationRead ? admittedRequesterOperation
-        : admittedLocalSessionShell || admittedMoveStatusRead || admittedConnectedAccountControl || admittedRollbackWake || admittedIssuedSessionRoot || admittedLocalResume
+        : admittedLocalSessionShell || admittedMoveStatusRead || admittedConnectedAccountControl || admittedRollbackWake || admittedIssuedSessionRoot || admittedLocalResume || admittedLocalRecap
           || resolveMachineRpcExternalActionEffectV1(input.method, managedBinding, undefined, reviewedChild) === input.effectActionId)));
     // This in-process admission was installed only after opening the exact
     // controller codec at Home. Reuse it for the two scoped reads; serializing
@@ -629,6 +638,9 @@ export function createCliMachineActionTransport(
         || authenticatedLocalRequester || (!externalRequest && host?.machineAdmission?.machineId === input.machineId);
       const localActionContext: RpcLocalActionContext = {
         ...(input.context?.presentUserApproval ? { presentUserApproval: input.context.presentUserApproval } : {}),
+        ...(admittedLocalAction && input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3
+          && managedBinding?.handoffAdmission?.recap && host?.continueHandoffRecap
+          ? { continueHandoffRecap: host.continueHandoffRecap } : {}),
         ...(input.context?.handoffTargetReplacementApproval
           ? { handoffTargetReplacementApproval: input.context.handoffTargetReplacementApproval } : {}),
         ...(input.context?.originalActionEnvelope

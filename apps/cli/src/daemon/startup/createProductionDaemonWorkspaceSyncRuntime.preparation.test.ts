@@ -561,6 +561,7 @@ describe('signed Project clean preparation', () => {
     // Whether Home still admits the person to both computers. Home's own decision is tested on the Server.
     let personAdmitted = true;
     const operationId = 'person-handoff-link';
+    let admittedHandoffRequestId = operationId;
     const targetInstallation = { machineId: 'target-parent', installationId: 'target-parent-installation',
       installationPublicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('base64url') };
     const homeRefusal = () => createRpcCallError({ error: 'Forbidden', errorCode: RPC_ERROR_CODES.FORBIDDEN });
@@ -579,6 +580,11 @@ describe('signed Project clean preparation', () => {
         readInstallation: () => ({ installationId: 'parent-installation', privateKey: writerKeys.secretKey }) },
       readAdditionalHttpResponse: async (url, config) => {
         const accountId = accountOf(config);
+        if (url.endsWith('/v1/machines/source-parent') && accountId === person && admittedHandoffRequestId !== operationId) {
+          return { status: 200, data: { machine: { id: 'source-parent', installationId: 'parent-installation',
+            metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+            access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } } } };
+        }
         if (confirmation && url.endsWith(`/v1/artifacts/${confirmation.id}`)) return { status: 200, data: confirmation };
         if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: accountId } };
         if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
@@ -635,7 +641,7 @@ describe('signed Project clean preparation', () => {
           || claimed.custodianAccountId !== presented.binding.custodianAccountId
           || claimed.actorAccountId !== presented.binding.accountId
           || descriptor.routing.targetMachineId !== handoff.targetMachineId || descriptor.machineId !== handoff.targetMachineId
-          || presented.binding.requestId !== operationId) {
+          || presented.binding.requestId !== admittedHandoffRequestId) {
           signed.push({ phase, refused: true });
           throw homeRefusal();
         }
@@ -814,6 +820,29 @@ describe('signed Project clean preparation', () => {
       expect(await recover!({ relationshipId, targetMachineId: fixture.targetRef.machineId,
         targetWorkspaceRefId: (targetResults[0] as { request: { targetWorkspaceRefId: string } }).request.targetWorkspaceRefId },
       { signal: new AbortController().signal })).toEqual({ status: 'settled' });
+      if (scenario === 'shared TARGET, link from own SOURCE, folder unlisted') {
+        await runWithServerHttpBaseUrl('https://bind-child-home.invalid', async () => {
+          await fixture.parent.handoffAdapter.finalize({ operationId, prepared: settled.value });
+          await fixture.parent.handoffAdapter.commit({ operationId, prepared: settled.value });
+        });
+        const relationshipAction = { kind: 'relationship' as const, relationshipId, flushBeforeCommit: true as const };
+        const retainedRequestId = 'retained-link-handoff';
+        admittedHandoffRequestId = retainedRequestId;
+        const retainedEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ ...originalActionEnvelope,
+          requestId: retainedRequestId, input: { ...originalActionEnvelope.input as object, workspaceAction: relationshipAction } });
+        root = ExternalActionExecutionAuthorizationV1Schema.parse({ ...root, token: 'verified-retained-handoff', binding: {
+          ...root.binding, requestId: retainedRequestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(retainedEnvelope),
+          handoffAdmission: { ...root.binding.handoffAdmission!, targetCustodianAccountId: targetCustodian },
+        } });
+        const reused = await runWithServerHttpBaseUrl('https://bind-child-home.invalid',
+          () => fixture.parent.handoffAdapter.prepare({ ...input, operationId: retainedRequestId, action: relationshipAction,
+            targetWorkspaceRefId: (targetResults[0] as { request: { targetWorkspaceRefId: string } }).request.targetWorkspaceRefId },
+            undefined, { ...context, localActionContext: { externalActionExecutionAuthorization: root, originalActionEnvelope: retainedEnvelope } }))
+          .then(value => ({ value }), (error: unknown) => ({ error: { code: Reflect.get(error as object, 'code'), message: String(error) } }));
+        expect(reused, JSON.stringify({ reused, signed, lastTarget: targetResults.at(-1) })).toHaveProperty('value');
+        expect(targetResults.at(-1)).toMatchObject({ phase: 'prepare', routing: { operationId: retainedRequestId },
+          request: { owner: { kind: 'relationship', relationshipId } }, result: { created: false } });
+      }
       // The link is the person's: it is known at the shared TARGET under them and ends with their access.
       expect(graphWriters.length, evidence).toBeGreaterThan(0);
       expect(target.readRequesterAccountIds()).toEqual([person]);

@@ -56,6 +56,7 @@ import { assertExternalActionResponseSealMaterialV2, openExternalActionRequestV2
 import { SIGNED_ROOT_ACTION_OUTPUT_SCHEMAS, PublicActionIdSchema, SignedRootActionIdSchema, isPluginProvenanceOnlyActionId } from '@happier-dev/protocol/actions/actionSpecs';
 import { projectSessionActionOriginContextV1 } from '@happier-dev/protocol/actions';
 import type { ActionExecuteResult, ActionExecutorContext, ExternalActionRequestEnvelope, ExternalActionResponseEnvelopeV1, ExternalActionTargetV1, PreparedExternalActionResponseEnvelope, ExternalActionEncryptionBindingV2, ExternalActionExecutionAuthorizationV1, ExternalActionServerPrincipalV1, SignedRootActionId } from '@happier-dev/protocol/actions';
+import { SessionHandoffRecapReplyV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { ExternalActionPreOpenFailureCode } from '@happier-dev/protocol/actions/externalActionHttpError';
 import type { ActionStartDiagnosticV1 } from '@happier-dev/protocol/actions/executor/actionStartDiagnostics';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -159,6 +160,7 @@ export type ResolveExternalActionTarget = (input: Readonly<{
   target: ExternalActionTargetV1 | undefined;
   currentMachineId: string;
   context?: Pick<ActionExecutorContext, 'actionCaller' | 'surface'>;
+  admittedHandoff?: NonNullable<ExternalActionExecutionAuthorizationV1['binding']['handoffAdmission']>;
   onAdmittedSessionMachine?: (machineId: string) => void;
   /** The requester can read this Session, but another person owns it. */
   onSharedSession?: () => void;
@@ -311,6 +313,7 @@ type ExecuteExternalActionInput = Readonly<{
   ownerShareUnlisted?: true;
   /** Exact installed Resource dispatcher; only the verified original logs invocation reaches it. */
   sendHostResourceWatchFrame?: RpcHandlerContext['sendHostResourceWatchFrame'];
+  sendHandoffRecapFrame?: RpcHandlerContext['sendHandoffRecapFrame'];
   invokeResource?: (method: string, params: unknown, context: RpcHandlerContext) => Promise<unknown>;
   signal?: AbortSignal;
   /** Receiving host progress sink; never accepted from an Action envelope. */
@@ -1171,6 +1174,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       target: reconciliation.target,
       currentMachineId: input.currentMachineId,
       context: placementContext,
+      ...(actionId.data === 'session.handoff' && !root?.handoffContinuation && !root?.handoffPreflight
+        && root?.handoffAdmission?.controllerMachineId ? { admittedHandoff: root.handoffAdmission } : {}),
       onAdmittedSessionMachine: machineId => { expectedSessionMachineId = machineId; },
       onSharedSession: () => { sharedSession = true; },
       ...(input.signal ? { signal: input.signal } : {}),
@@ -1717,6 +1722,17 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       ? { externalRequesterPolicy: admittedSessionCollectorPolicy }
       : requesterPolicy ? { externalRequesterPolicy: requesterPolicy } : {}),
     ...(admittedAuthorization ? projectExternalActionWorkflowSessionLeafContextV1(admittedAuthorization) : {}),
+    ...(actionId.data === 'session.handoff' && admittedAuthorization?.binding.handoffAdmission?.recap
+        && !admittedAuthorization.binding.handoffContinuation && !admittedAuthorization.binding.handoffPreflight
+        && admittedAuthorization.binding.custodianAccountId === admittedAuthorization.binding.accountId
+        && envelope.data.v === 2 && input.sendHandoffRecapFrame ? {
+          continueHandoffRecap: async (frame: Parameters<NonNullable<ActionExecutorContext['continueHandoffRecap']>>[0]) => {
+            const response = prepare({ v: 1, actionId: actionId.data, requestId: envelope.data.requestId,
+              execution: { ok: true, result: frame } });
+            if (response.kind !== 'response') throw new Error('Session handoff continuation unavailable');
+            return SessionHandoffRecapReplyV1Schema.parse(await input.sendHandoffRecapFrame!(response.prepared.response));
+          },
+        } : {}),
     ...(sessionActionOrigin ? projectSessionActionOriginContextV1(sessionActionOrigin) : {}),
     ...(registryThemeContent ? { registryThemeContent } : {}),
     ...(apiTokenPrincipal && tokenGrant

@@ -13,6 +13,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 import { auth } from '@/app/auth/auth';
 import { projectExternalActionBoundPrincipal, resolveExternalActionExecutionMachineAdmissionInTx } from '@/app/auth/externalActionExecutionAuthorization';
+import { readAdmittedExternalActionHandoffMachineInTx } from '@/app/auth/externalActionHandoffAdmission';
 import { readCurrentDeploymentRootEnvironmentAdmissionInTx } from '@/app/deployments/deploymentRootEnvironmentAdmission';
 import { readActiveMachineAdmissionInTx } from '@/app/machines/machineAccess';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -36,6 +37,7 @@ export async function forwardHostResourceWatch(input: Readonly<{
     request: unknown;
     forward: ExternalActionDaemonDispatcher;
     continuation: Continuation;
+    handoffRecap?: true;
     sharedServiceWatchAccess?: ReturnType<typeof createMachineServiceWatchAccess>['open'];
     cancel?: () => void;
 }>) {
@@ -52,7 +54,12 @@ export async function forwardHostResourceWatch(input: Readonly<{
     if (!root || !('authentication' in root) || root.authentication.kind !== 'account'
         || root.authentication.tokenEpoch !== credential.tokenEpoch || root.accountId !== input.actorAccountId
         || root.serverIdentityId !== await getOrCreateServerIdentityId() || root.sessionActionOrigin || root.workflowActionOrigin
-        || !sameStrictJsonValue(root, executionAuthorization.binding) || !nativeResourceActionIds.has(root.actionId)
+        || !sameStrictJsonValue(root, executionAuthorization.binding)
+        || (input.handoffRecap
+            ? root.actionId !== 'session.handoff' || root.handoffAdmission?.recap !== true
+                || root.handoffPreflight || root.handoffContinuation
+                || root.accountId !== root.custodianAccountId || envelope.v !== 2
+            : !nativeResourceActionIds.has(root.actionId))
         || !isExternalActionAuthorizationBoundToEnvelope(root, { actionId: root.actionId, machineId, envelope })
         || (envelope.v === 1 && envelope.resourceContinuation?.method !== RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN)) {
         return refused(RPC_ERROR_CODES.FORBIDDEN);
@@ -61,12 +68,13 @@ export async function forwardHostResourceWatch(input: Readonly<{
         accountId: input.actorAccountId, authority, authentication: root.authentication,
     }, authority);
     if (!principal) return refused(RPC_ERROR_CODES.FORBIDDEN);
-    const shared = isSharedMachineServiceWatchRoot(root);
+    const shared = !input.handoffRecap && isSharedMachineServiceWatchRoot(root);
     const release = shared && input.cancel ? input.sharedServiceWatchAccess?.(root, input.cancel) : undefined;
     if (shared && !release) return refused(RPC_ERROR_CODES.FORBIDDEN);
     try {
         const admittedMachine = await inReadSnapshot(async tx => {
             if (!await auth.isSignedCredentialCurrent(tx, { accountId: root.accountId, tokenEpoch: credential.tokenEpoch, signInId: credential.signIn?.id, legacySignIn: credential.legacySignIn })) return null;
+            if (input.handoffRecap) return readAdmittedExternalActionHandoffMachineInTx(tx, root);
             const deploymentRead = root.deploymentReadAdmission;
             const isEnvironmentResource = isExactDeploymentBuildLogCarrierAdmissionV1(deploymentRead, machineId)
                 || (isSelectedDeploymentDatabaseReadV1(deploymentRead)
