@@ -5159,6 +5159,7 @@ export function useSessionComposerController({
     // "Stopped by you"; the banner cannot say why, so the true reason is presented here.
     const presentSubmitWakeFailure = React.useCallback((result: Readonly<{
         errorCode?: string; errorMessage?: string; errorDetail?: unknown; details?: unknown; stopHoldResumeFailed?: true;
+        failureCause?: SubmitSessionUserMessageResult['failureCause'];
     }>) => {
         if (showCloudConsent(result.errorCode, result.errorMessage)) return;
         const presentation = resolveResumeFailurePresentation(result, t('session.resumeFailed'));
@@ -5168,11 +5169,12 @@ export function useSessionComposerController({
             return;
         }
         const replacement = readResumeReplacementContinuation(result.details);
-        if (presentResumeFailureRecovery(presentation, false, undefined, undefined, undefined, undefined, replacement)
+        const diagnostic = { failureCause: result.failureCause };
+        if (presentResumeFailureRecovery(presentation, false, undefined, undefined, undefined, diagnostic, replacement)
             || (!result.stopHoldResumeFailed && !replacement)
             || presentation.kind !== 'alert' || readSessionAutoResumeRefusalV1(result.errorDetail) === 'held_by_person') return;
         const code = replacement ? presentation.errorCode ?? null : null;
-        alertActionFailure({ ...resumeFailureTitle(presentation.message, code), reason: presentation.message, code });
+        alertActionFailure({ ...diagnostic, ...resumeFailureTitle(presentation.message, code), reason: presentation.message, code });
     }, [presentResumeFailureRecovery, showCloudConsent]);
 
     // Handle resuming an inactive session

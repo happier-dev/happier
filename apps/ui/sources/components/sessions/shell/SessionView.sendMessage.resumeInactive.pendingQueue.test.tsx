@@ -3454,6 +3454,12 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         resumeResponse = async () => {
             if (recovery === 'daemon unavailable') return {
                 type: 'error', errorCode: 'DAEMON_RPC_UNAVAILABLE', errorMessage: 'Daemon RPC is not available',
+                errorDetail: {
+                    kind: 'launch_error', code: 'DAEMON_RPC_UNAVAILABLE', message: 'Daemon RPC is not available',
+                    failureCause: { phase: 'client_start', failureReason: 'unknown', actionCause: {
+                        phase: 'rpc.session_runner', errorClass: 'RpcError', errorCode: 'session_runner_unavailable', httpStatus: null,
+                    } },
+                },
             };
             if (!replacementAgentInstalled) return {
                 type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING, errorMessage: 'Agent executable is missing',
@@ -3503,7 +3509,10 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
                 const details = alert?.[2]?.find(button => button.text === 'approvals.technicalDetails');
                 expect(details?.onPress).toBeTypeOf('function');
                 await act(async () => { details?.onPress?.(); });
-                expect(alerts.mock.calls.at(-1)?.[1]).toContain('DAEMON_RPC_UNAVAILABLE');
+                expect(readActionFailureDetails(alerts.mock.calls.at(-1)?.[1])).toMatchObject({
+                    code: 'DAEMON_RPC_UNAVAILABLE', phase: 'rpc.session_runner',
+                    errorClass: 'RpcError', causeCode: 'session_runner_unavailable',
+                });
                 expect(admittedIds).toEqual([localId]);
                 expect(readPending().map(row => row.localId)).toEqual([localId]);
                 expect(resumeCalls()).toHaveLength(1);

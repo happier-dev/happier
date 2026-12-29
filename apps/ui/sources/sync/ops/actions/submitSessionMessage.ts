@@ -120,18 +120,22 @@ export async function submitUiSessionMessage(port: SessionSubmitPort, options: S
         },
         sessionSendMessage: async (args, delivery) => {
             const { permissionModeOverride, context } = args;
-            let startRefusalDetails: unknown;
-            // The Action receipt carries custody. The local composer also needs the actual start target for recovery.
+            let startRefusal: ActionExecuteFailure | undefined;
+            // The Action receipt carries custody. The local composer also needs the start refusal for recovery and diagnostics.
             const submitPort = delivery ? createHomeDeliverySubmitPort(port, args, delivery, refusal => {
-                startRefusalDetails = refusal.details;
+                startRefusal = refusal;
             }) : port;
             submitted = await submitSessionUserMessage(submitPort, { ...options, actionContext: context,
                 metaOverrides: permissionModeOverride
                     ? { ...options.metaOverrides, permissionMode: permissionModeOverride }
                     : options.metaOverrides,
             });
-            if (submitted.type === 'wake_failed' && startRefusalDetails !== undefined) {
-                submitted = { ...submitted, details: startRefusalDetails };
+            if (submitted.type === 'wake_failed' && startRefusal) {
+                submitted = {
+                    ...submitted,
+                    ...(startRefusal.details !== undefined ? { details: startRefusal.details } : {}),
+                    ...(startRefusal.failureCause !== undefined ? { failureCause: startRefusal.failureCause } : {}),
+                };
             }
             if (submitted.wakeFailureReceipt) return submitted.wakeFailureReceipt;
             if (submitted.type === 'send_failed' || submitted.type === 'wake_failed' || submitted.type === 'rejected') {
