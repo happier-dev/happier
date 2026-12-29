@@ -1017,6 +1017,8 @@ async function loadCredentialCatalogWave(
                 break;
             }
             for (const refusal of refusals) {
+                // An Account-share refusal is scoped to one resource, so it cannot fail this catalog.
+                if (refusal.teamId === null) continue;
                 failures.set(refusal.teamId, homeDomainFailureFromActionFailure({ errorCode: refusal.error },
                     'teams.credentials.entitled.list'));
             }

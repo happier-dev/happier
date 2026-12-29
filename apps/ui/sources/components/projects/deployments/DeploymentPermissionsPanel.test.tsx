@@ -191,7 +191,9 @@ describe('Environment → Permissions: approvals', () => {
     try {
       const deploy = `${prefix}.approvals.deployments.deploy`;
       expect(screen.findByTestId(`${deploy}:mode:ask_first`)?.props.accessibilityState.checked).toBe(true);
-      expect(screen.findByTestId(`${deploy}:mode:allowed`)?.props.accessibilityState.checked).toBe(false);
+      const allowed = screen.findByTestId(`${deploy}:mode:allowed`);
+      if (parent === 'required') expect(allowed).toBeNull();
+      else expect(allowed?.props.accessibilityState.checked).toBe(false);
       expect(screen.findByTestId(`${deploy}.loosening`)).toBeNull();
     } finally { await screen.unmount(); }
   });

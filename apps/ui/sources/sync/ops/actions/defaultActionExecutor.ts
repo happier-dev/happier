@@ -5034,8 +5034,7 @@ function deferActionPort<T>(create: () => T): () => T {
     approvalRequestOutcomePublication: async ({ artifactId, request, context }) => {
       if (!accountContext || accountContext.credentialAuthorityKind !== 'account'
         || context.externalActionCredential || context.rpcSessionAuthorization) return null;
-      if (request.v === 2 && isRequesterAppSessionAccessV1(request)) return null;
-      if (isHistoricalPublishApprovalRequestV2(request)) return null;
+      if (request.v === 2 && (isRequesterAppSessionAccessV1(request) || isHistoricalPublishApprovalRequestV2(request))) return null;
       const { executionOriginV1: origin } = request;
       const route = resolveAppApprovalResultPublicationRouteV1(origin);
       if (!route) return null;

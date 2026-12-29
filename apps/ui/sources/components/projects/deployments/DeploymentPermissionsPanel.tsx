@@ -246,6 +246,7 @@ function EnvironmentApprovals(props: Readonly<{
   const prefix = 'project-deployments.environment.permissions.approvals';
   const rows = React.useMemo(() => ENVIRONMENT_APPROVAL_ACTION_IDS.map((actionId) => {
     const state = resolveActionSettingsTargetControlState({ settings, scope, approvalScope, actionId, targetId: AUDIENCE });
+    const approvalWaivable = state.kind === 'approval' && state.approvalWaivable;
     const value: ActionScopedApprovalMode = state.kind === 'approval' && (state.value === 'ask_first' || state.value === 'allowed')
       ? state.value : 'default';
     return {
@@ -253,7 +254,8 @@ function EnvironmentApprovals(props: Readonly<{
       label: approvalLabel(actionId),
       value,
       // An Action that always asks (irreversible) has no choice to offer here.
-      fixed: !admitted || state.kind === 'approval' && !state.approvalWaivable,
+      fixed: !admitted || state.kind === 'approval' && !approvalWaivable,
+      approvalWaivable,
       notice: state.kind === 'approval' && value === 'allowed' ? state.approvalLooseningNotice : undefined,
     };
   }), [scope, settings, approvalScope, admitted]);
@@ -284,6 +286,7 @@ function EnvironmentApprovals(props: Readonly<{
           subtitle={row.label.hint}
           value={row.fixed ? 'ask_first' : row.value}
           disabled={row.fixed}
+          approvalWaivable={row.approvalWaivable}
           onChange={(mode) => { void executeActionPolicyWrite(execute, { actionId: row.actionId, audience: AUDIENCE, scope, mode }); }}
         />
       ))}

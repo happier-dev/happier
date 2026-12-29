@@ -317,6 +317,7 @@ const SessionAllowedActionRow = React.memo(function SessionAllowedActionRow(
       subtitle={where}
       value={props.mode}
       disabled={props.disabled}
+      approvalWaivable={isSessionApprovalConsentEligibleV1(target.actionId)}
       onChange={(mode) => onChange(target, mode)}
       showDivider={props.showDivider}
     />

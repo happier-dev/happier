@@ -695,7 +695,8 @@ describe('SessionBoardSurface', () => {
                 const scope = { serverId: target.surface.serverId, accountId: target.surface.accountId };
                 const release = drag.runtime.registerTarget({
                     id: 'companion', scope, acceptedKinds: ['session-board-item'], getBounds: () => null,
-                    listDestinations: () => [{ group: t('sessionBoard.companion.title'), destination: null }],
+                    listDestinations: () => [{ destination: { keep: true }, label: t('sessionCompanion.drop.keepBesideChat'),
+                        group: t('sessionBoard.companion.title') }],
                     resolve: ({ item }) => resolveSessionCompanionEntityDrop({
                         item, scope, address: { serverId, sessionId: 'session-1' }, board, items: [], ready: true,
                         preview: { verb: t('sessionCompanion.drop.keepBesideChat'), target: t('sessionBoard.companion.title') },

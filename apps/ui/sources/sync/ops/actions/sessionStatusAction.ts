@@ -234,7 +234,9 @@ export async function readUiSessionStatus(
             if (outcome.kind !== 'succeeded') { resourcesCurrent = false; break; }
             includeAccountShares = outcome.includeAccountShares;
             if (!cursor && includeAccountShares) resourcesCurrent = true;
-            for (const { teamId } of outcome.value.failures) failedTeams.add(teamId);
+            for (const { teamId } of outcome.value.failures) {
+              if (teamId !== null) failedTeams.add(teamId);
+            }
             for (const resource of outcome.value.resources) {
               if (!resourceIds.has(resource.id) || (resource.teamId !== null && !candidateTeamIds.has(resource.teamId))) continue;
               const audienceResources = resourcesByAudience.get(resource.teamId) ?? [];
