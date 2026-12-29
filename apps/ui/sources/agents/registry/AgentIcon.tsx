@@ -53,11 +53,7 @@ export const AgentIcon = React.memo(function AgentIcon(props: AgentIconProps) {
     // Raw SVG XML is resolved in JS, so subscribe it to adaptive appearance changes explicitly.
     void rt.colorScheme;
 
-    if (agentId === null) {
-        return <Icon name="stack-simple" size={size} color={color ?? theme.colors.text.secondary} style={style} testID={testID} />;
-    }
-
-    const svgXml = getAgentIconSvgXml(agentId, theme);
+    const svgXml = agentId === null ? null : getAgentIconSvgXml(agentId, theme);
     if (svgXml) {
         const resolvedSvgXml = color ? applySvgIconColor(svgXml, color) : svgXml;
         const SvgXml = (ReactNativeSvg as unknown as { SvgXml?: React.ComponentType<any> }).SvgXml;
@@ -103,9 +99,9 @@ export const AgentIcon = React.memo(function AgentIcon(props: AgentIconProps) {
         );
     }
 
-    const source = getAgentIconSource(agentId);
-    if (!source) {
-        return null;
+    const source = agentId === null ? null : getAgentIconSource(agentId);
+    if (!source || agentId === null) {
+        return <Icon name="stack-simple" size={size} color={color ?? theme.colors.text.secondary} style={style} testID={testID} />;
     }
 
     return (
