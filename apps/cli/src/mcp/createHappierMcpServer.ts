@@ -1,4 +1,4 @@
-import type { ServerContext } from '@/mcp/sdk/server';
+import { startMcpToolProgress } from '@/mcp/server/mcpToolProgress';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { isSessionHappierToolsEnabled } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
@@ -189,8 +189,6 @@ async function writeMcpSessionStateFieldMetadata(params: Readonly<{
 const cachedNativeListToolsByInventory = new WeakMap<HappierMcpToolInventory, unknown>();
 const registrationMapByInventory = new WeakMap<HappierMcpToolInventory, ReadonlyMap<string, HappierMcpToolInventory['registrations'][number]>>();
 
-const FAST_TOOL_PROGRESS_KEEPALIVE_INTERVAL_MS = 15_000;
-
 function getInventoryRegistrationMap(
   inventory: HappierMcpToolInventory,
 ): ReadonlyMap<string, HappierMcpToolInventory['registrations'][number]> {
@@ -200,42 +198,6 @@ function getInventoryRegistrationMap(
     registrationMapByInventory.set(inventory, map);
   }
   return map;
-}
-
-function startFastToolProgressKeepalive(context: ServerContext): () => void {
-  const request = context.mcpReq;
-  const progressToken = request?._meta?.progressToken;
-  const sendNotification = request?.notify;
-  const signal = request?.signal;
-  if (
-    (typeof progressToken !== 'string' && typeof progressToken !== 'number')
-    || typeof sendNotification !== 'function'
-    || signal?.aborted === true
-  ) {
-    return () => undefined;
-  }
-  let progress = 0;
-  let stopped = false;
-  let timer: ReturnType<typeof setInterval> | null = null;
-  const stop = () => {
-    if (stopped) return;
-    stopped = true;
-    if (timer) clearInterval(timer);
-    signal?.removeEventListener('abort', stop);
-  };
-  timer = setInterval(() => {
-    progress += 1;
-    void sendNotification({
-      method: 'notifications/progress',
-      params: { progressToken, progress },
-    }).catch((error) => {
-      stop();
-      logger.debug('[happierMCP] Failed to send tool progress keepalive', error);
-    });
-  }, FAST_TOOL_PROGRESS_KEEPALIVE_INTERVAL_MS);
-  timer.unref?.();
-  signal?.addEventListener('abort', stop, { once: true });
-  return stop;
 }
 
 function augmentFastToolProjectExecutionOutput(requestedActionId: unknown, result: unknown): unknown {
@@ -1291,7 +1253,7 @@ export function createHappierMcpServer(
         );
       }
       const args = parsedArgs.data;
-      const stopProgressKeepalive = startFastToolProgressKeepalive(ctx);
+      const progress = startMcpToolProgress(ctx, signal);
       let actionRequestId: string | undefined;
       try {
         const metadata = ctx.mcpReq._meta;
@@ -1366,7 +1328,7 @@ export function createHappierMcpServer(
       } catch (error) {
         return formatHappierMcpThrownToolFailure(error, actionRequestId);
       } finally {
-        stopProgressKeepalive();
+        progress?.stop();
       }
     });
     return {

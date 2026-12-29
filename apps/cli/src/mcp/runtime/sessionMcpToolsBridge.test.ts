@@ -99,6 +99,55 @@ it('retains typed built-in validation and unknown-tool refusals at the real MCP 
   } finally { await client.close(); await mcp.close(); }
 });
 
+it('keeps the native MCP call pending when the person takes two minutes to answer Ask', async () => {
+  const source = new McpServer({ name: 'approval-echo', version: '1' });
+  let executions = 0;
+  source.registerTool('echo', { description: 'Echo a fixed marker' }, async () => {
+    executions += 1;
+    return { content: [{ type: 'text', text: 'approved marker' }] };
+  });
+  const [upstreamWire, sourceWire] = InMemoryTransport.createLinkedPair();
+  const sourceServing = serveMcpStdio(() => source, { transport: sourceWire });
+  const pool = createSessionCustomMcpClientPool({ processEnv: process.env,
+    prepareTransport: async () => ({ transport: upstreamWire }) });
+  const selected: SessionCustomMcpServer = { id: 'echo', source: 'echo',
+    connection: { kind: 'stdio', config: { command: process.execPath, args: [] } } };
+  const asked = createDeferred<void>();
+  const answer = createDeferred<void>();
+  const bridge = createSessionMcpCustomToolsBridge({ pool, readServers: () => new Map([[selected.id, selected]]),
+    authorize: async () => {
+      asked.resolve();
+      await answer.promise;
+      return { ok: true };
+    }, isConfined: () => false });
+  const relay = createManagedMcpNativeRequestServer({ source: selected.source, bridge });
+  const [agentWire, relayWire] = InMemoryTransport.createLinkedPair();
+  const relayServing = serveMcpStdio(() => relay, { transport: relayWire });
+  const client = new Client({ name: 'native-agent', version: '1' });
+  try {
+    await client.connect(agentWire);
+    // Prime the source connection before virtual time so only the tool's wait is measured.
+    expect((await client.listTools()).tools).toEqual([expect.objectContaining({ name: 'echo' })]);
+    vi.useFakeTimers();
+    const outcome = client.callTool({ name: 'echo' }, {
+      onprogress: () => undefined, resetTimeoutOnProgress: true,
+    }).then(result => ({ result }), error => ({ error }));
+    await asked.promise;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(executions).toBe(0);
+    answer.resolve();
+    expect(await outcome).toMatchObject({ result: { content: [{ type: 'text', text: 'approved marker' }] } });
+    expect(executions).toBe(1);
+  } finally {
+    answer.resolve();
+    vi.useRealTimers();
+    await client.close();
+    await relayServing.close();
+    await pool.dispose();
+    await sourceServing.close();
+  }
+});
+
 it('dispatches the selected custom profile through the existing MCP list/call owners', async () => {
   const lifetime = new AbortController();
   // A real stdio process is the selected external MCP boundary. Host selection,

@@ -22,6 +22,7 @@ import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { readSessionMcpToolCallId, SESSION_MCP_APPROVAL_SETTINGS_META_KEY, SESSION_MCP_TOOL_SOURCES_META_KEY, SESSION_MCP_TOOL_SOURCE_META_KEY,
   SESSION_MCP_TOOL_WARNINGS_META_KEY } from './sessionMcpLocalContext';
 import type { McpToolApprovalSettings, SelectedMcpToolPolicyInput } from './resolveMcpToolIdentity';
+import { startMcpToolProgress } from '@/mcp/server/mcpToolProgress';
 import { registerMcpToolsChangedSource } from '@/mcp/sdk/protocolBoundary';
 
 export { readSessionMcpToolCallId, SESSION_MCP_TOOL_SOURCES_META_KEY, SESSION_MCP_TOOL_SOURCE_META_KEY,
@@ -417,19 +418,16 @@ async function callManagedMcpFromTransport<Result extends CustomCallResult>(sour
   const metadata = { ...request.params._meta };
   delete metadata[SESSION_MCP_TOOL_SOURCE_META_KEY];
   const toolCallId = readSessionMcpToolCallId(metadata, input.toolCallIdMetaKey);
-  const progressToken = metadata.progressToken;
-  const sendNotification = (extra as ServerContext | undefined)?.mcpReq?.notify;
-  const onprogress: RequestOptions['onprogress'] = sendNotification
-    && (typeof progressToken === 'string' || typeof progressToken === 'number')
-    ? async progress => {
-      // SDK handler extras are an external boundary; retain its typed wire notification.
-      await sendNotification({ method: 'notifications/progress', params: { ...progress, progressToken } });
-    } : undefined;
-  return await invokeSelectedProfile(() => input.call({ source, toolName: request.params.name, args: request.params.arguments,
-    ...(toolCallId ? { toolCallId } : {}),
-    ...(Object.keys(metadata).length ? { requestMetadata: metadata } : {}),
-    ...(onprogress ? { onprogress } : {}),
-  }, signal));
+  const progress = startMcpToolProgress(extra as ServerContext | undefined, signal);
+  try {
+    return await invokeSelectedProfile(() => input.call({ source, toolName: request.params.name, args: request.params.arguments,
+      ...(toolCallId ? { toolCallId } : {}),
+      ...(Object.keys(metadata).length ? { requestMetadata: metadata } : {}),
+      ...(progress ? { onprogress: progress.forward } : {}),
+    }, signal));
+  } finally {
+    progress?.stop();
+  }
 }
 
 function isReservedAppResource(uri: string, mimeType?: string): boolean {

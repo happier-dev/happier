@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { readSessionMcpToolCallId, SESSION_MCP_ACTION_REQUEST_ID_META_KEY } from '../runtime/sessionMcpLocalContext';
-import type { RegisteredTool, CallToolResult, ProgressNotification, ToolAnnotations, ServerContext } from "@/mcp/sdk/server";
+import type { RegisteredTool, CallToolResult, ToolAnnotations, ServerContext } from "@/mcp/sdk/server";
 import { createHappierToolInventory, type HappierToolInventory, type BuiltInHappierToolsSurface } from '@/agent/tools/happierTools/listBuiltInHappierTools';
 import { dispatchBuiltInHappierTool } from '@/agent/tools/happierTools/dispatchBuiltInHappierTool';
 import type { ActionExecutorContext, ActionId, ActionsSettingsV1, ApprovalRequestOriginV1 } from '@happier-dev/protocol';
@@ -21,7 +21,7 @@ import { HappierMcpStructuredContentSchema, toMcpToolInputSchema } from './toolS
 import { SessionMediaUnavailableError } from '@/session/attachments/resolveTrustedSessionAttachmentLocalImagePaths';
 import { projectActionResultImages } from './projectActionResultImages';
 
-const MCP_TOOL_PROGRESS_KEEPALIVE_INTERVAL_MS = 15_000;
+import { startMcpToolProgress } from './mcpToolProgress';
 
 type McpToolRegistrationMetadata = Pick<RegisteredTool, 'title' | 'description' | 'annotations' | '_meta'> & Readonly<{
     inputSchema: z.ZodType;
@@ -44,44 +44,6 @@ export type HappierMcpToolInventory = HappierToolInventory & Readonly<{
 }>;
 
 type DispatchDeps = Parameters<typeof dispatchBuiltInHappierTool>[0]['deps'];
-
-function startMcpToolProgress(context: ServerContext | undefined) {
-    const request = context?.mcpReq;
-    const progressToken = request?._meta?.progressToken;
-    const sendNotification = request?.notify;
-    const signal = request?.signal;
-    if (
-        (typeof progressToken !== 'string' && typeof progressToken !== 'number')
-        || typeof sendNotification !== 'function'
-        || signal?.aborted === true
-    ) {
-        return;
-    }
-
-    let progress = 0;
-    let stopped = false;
-    let timer: ReturnType<typeof setInterval> | null = null;
-    const stop = () => {
-        if (stopped) return;
-        stopped = true;
-        if (timer) clearInterval(timer);
-        signal?.removeEventListener('abort', stop);
-    };
-    const send = (metadata?: ProgressNotification['params']['_meta']) => {
-        if (stopped) return;
-        void sendNotification({
-            method: 'notifications/progress',
-            params: { progressToken, progress: ++progress, ...(metadata ? { _meta: metadata } : {}) },
-        }).catch((error) => {
-            stop();
-            logger.debug('[happierMCP] Failed to send tool progress', error);
-        });
-    };
-    timer = setInterval(send, MCP_TOOL_PROGRESS_KEEPALIVE_INTERVAL_MS);
-    timer.unref?.();
-    signal?.addEventListener('abort', stop, { once: true });
-    return { send, stop };
-}
 
 function buildSessionAgentApprovalOrigin(params: Readonly<{
     surface: BuiltInHappierToolsSurface;
