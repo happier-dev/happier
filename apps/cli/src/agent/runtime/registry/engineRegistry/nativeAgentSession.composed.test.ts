@@ -6142,6 +6142,11 @@ describe('native Agent session host adapter', () => {
             } finally {
                 await created.operations.resetOrDisposeRuntime();
             }
+        }, {
+            turnStartsOnNotification: true,
+            onTurnStart({ params, turnId, emitNotification }) {
+                emitNotification('turn/started', { threadId: params.threadId, turn: { id: turnId } });
+            },
         });
     });
 
