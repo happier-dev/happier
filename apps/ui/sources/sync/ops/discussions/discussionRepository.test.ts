@@ -342,6 +342,56 @@ it.each(['remove', 'add'] as const)('reopens a Discussion after a reply and an o
     }
 });
 
+it.each(['add', 'remove'] as const)('keeps an accepted reaction %s when an older exact read settles', async operation => {
+    const id = 'discussion-a';
+    const target = storedMessage(id, 2);
+    const reaction = { kind: 'unicode', emoji: '👍' } as const;
+    const identity = { targetKind: 'discussion_message', targetId: target.id, actorId: scope.accountId } as const;
+    const token = deriveMessageReactionEqualityTokenV1(identity, reaction, null);
+    const fact = { ...identity, equalityToken: token, encryptedPayload: { t: 'plain', v: reaction } } as const;
+    const before = operation === 'remove' ? [fact] : [];
+    const after = operation === 'add' ? [fact] : [];
+    const held = createDeferred<Response>();
+    const discussion = { ...storedSummary(id), messageSeq: 2 };
+    const { titleContent, keyReadiness, encryptionMode, dataEncryptionKey, taskKey } = discussion;
+    const exact = (reactions: typeof before, text: string) => response({ discussions: [{
+        discussionId: id, titleContent, keyContext: { keyReadiness, encryptionMode, dataEncryptionKey, taskKey },
+        messages: [{ ...target, ...(reactions.length ? { reactions } : {}), content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text }] } } }],
+    }] });
+    let reads = 0;
+    const repository = createDiscussionRepository({ scope, address, client: httpClient(async (path, init) => {
+        if (path === `/v1/discussions/${id}`) return response({ discussion });
+        if (path === '/v1/discussions/messages/read') return ++reads === 1 ? held.promise : exact([], 'Second edit');
+        if (path.endsWith('/reactions')) return response({ facts: after });
+        return messagePageResponse(init, discussion, { messages: [storedMessage(id, 1), { ...target, reactions: before }],
+            hasMoreOlder: false, messageSeq: 2 });
+    }) });
+    const leave = repository.mount({ discussionId: id });
+    const readTarget = () => repository.getSnapshot().threads[id]?.messages.find(row => row.id === target.id);
+    const publish = (cursor: number) => publishMountedDiscussionChanges({ ...scope, afterCursor: cursor - 1, changes: [{
+        cursor, kind: 'discussion', entityId: id, changedAt: cursor,
+        hint: { v: 1, discussions: true, changes: { resource: true },
+            messageChanges: { latestSeq: 2, previous: [], previousResourceCursor: cursor - 1 } },
+    }] });
+    try {
+        await repository.refreshDiscussion(id);
+        publish(2);
+        await vi.waitFor(() => expect(reads).toBe(1));
+        expect((await repository.mutateReaction(id, target.id, operation === 'add'
+            ? { operation, reaction } : { operation, equalityToken: token })).kind).toBe('succeeded');
+        expect((readTarget()?.reactions ?? []).map(row => row.equalityToken)).toEqual(after.map(row => row.equalityToken));
+        held.resolve(exact(before, 'First edit'));
+        await vi.waitFor(() => expect(readTarget()?.content).toMatchObject({ parts: [{ t: 'text', text: 'First edit' }] }));
+        expect.soft((readTarget()?.reactions ?? []).map(row => row.equalityToken)).toEqual(after.map(row => row.equalityToken));
+        publish(3);
+        await vi.waitFor(() => expect(readTarget()?.content).toMatchObject({ parts: [{ t: 'text', text: 'Second edit' }] }));
+        expect(readTarget()?.reactions ?? []).toEqual([]);
+    } finally {
+        leave();
+        repository.clear();
+    }
+});
+
 it('reuses the opened summary root when the ordinary history tail starts later', async () => {
     const id = 'discussion-a';
     const requests: string[] = [];

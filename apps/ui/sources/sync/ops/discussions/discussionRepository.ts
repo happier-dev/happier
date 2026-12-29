@@ -35,6 +35,7 @@ import type { PreparedAttachmentSource } from '@/sync/domains/attachments/prepar
 import { DISCUSSION_RECENT_AUTHOR_AVATAR_STACK_V1, type DiscussionPublicReviewLinkV1 } from '@happier-dev/protocol/discussions/models';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 
 export type DiscussionRepositoryClient = Readonly<Pick<ReturnType<typeof createDiscussionClient>,
     'participants' | 'setParticipantPolicy' | 'invite' | 'inviteExecutableParticipant' | 'removeParticipant' | 'leave' | 'transferOwner' | 'listGrants' | 'setGrant' | 'removeGrant' | 'getSettings' | 'setSettings' | 'mutateReaction'> & {
@@ -352,9 +353,11 @@ function hasUnreadableSummaryContent(rows: readonly DiscussionOpenedSummaryV1[])
 export function mergeDiscussionMessages(
     previous: readonly DiscussionOpenedMessageV1[],
     incoming: readonly DiscussionOpenedMessageV1[],
+    atReadStart?: readonly DiscussionOpenedMessageV1[],
 ): readonly DiscussionOpenedMessageV1[] {
     if (incoming.length === 0) return previous;
     const byId = new Map(previous.map((row) => [row.id, row]));
+    const before = atReadStart && atReadStart !== previous ? new Map(atReadStart.map(row => [row.id, row.reactions])) : undefined;
     let changed = false;
     for (const row of incoming) {
         const current = byId.get(row.id);
@@ -370,6 +373,15 @@ export function mergeDiscussionMessages(
             const newRemovals = row.removedAttachments?.filter(removal =>
                 !retainedRemovals.some(retained => retained.blobId === removal.blobId));
             reconciled = { ...reconciled, removedAttachments: newRemovals?.length ? [...retainedRemovals, ...newRemovals] : retainedRemovals };
+        }
+        if (current && reconciled.content !== null) {
+            // Partial rows omit reactions. An authoritative read may clear them
+            // unless another response changed the target while it was in flight.
+            const preserve = atReadStart === undefined
+                ? reconciled.reactions === undefined
+                : before !== undefined && current.reactions !== before.get(row.id);
+            const reactions = preserve ? current.reactions : retainDeep(current.reactions, reconciled.reactions);
+            if (reactions !== reconciled.reactions) reconciled = { ...reconciled, reactions };
         }
         // Overlapping history pages can repeat immutable messages, and their
         // mutable admission/disposition projection can change without a new seq.
@@ -1061,6 +1073,7 @@ export function createDiscussionRepository(options: Readonly<{
                 const failed = mergeDiscussionMessages(
                     (snapshot.threads[discussionId] ?? retained).messages,
                     received,
+                    messages,
                 );
                 const status = statusForFailure(code);
                 updateThread(discussionId, {
@@ -1090,7 +1103,7 @@ export function createDiscussionRepository(options: Readonly<{
         // flight, so the response reconciles against the current thread instead of
         // the snapshot it captured before awaiting.
         const current = snapshot.threads[discussionId] ?? retained;
-        const merged = mergeDiscussionMessages(current.messages, received);
+        const merged = mergeDiscussionMessages(current.messages, received, messages);
         const incomplete = merged.some((row) => row.content === null);
         updateThread(discussionId, {
             ...current,
@@ -1268,7 +1281,7 @@ export function createDiscussionRepository(options: Readonly<{
     const settleMessageRead = (discussionId: string, outcome: DiscussionClientOutcome<Readonly<{
         messages: readonly DiscussionOpenedMessageV1[];
         messageSeq?: number;
-    }>>): readonly DiscussionOpenedMessageV1[] | null => {
+    }>>, atReadStart: readonly DiscussionOpenedMessageV1[] | undefined): readonly DiscussionOpenedMessageV1[] | null => {
         const current = snapshot.threads[discussionId] ?? emptyThread();
         if (outcome.kind !== 'succeeded') {
             const code = outcome.kind === 'failed' ? outcome.errorCode : outcome.kind;
@@ -1276,9 +1289,9 @@ export function createDiscussionRepository(options: Readonly<{
             else updateThread(discussionId, { ...current, status: statusForFailure(code), errorCode: code });
             return null;
         }
-        const messages = mergeDiscussionMessages(current.messages, outcome.value.messages);
+        const messages = mergeDiscussionMessages(current.messages, outcome.value.messages, atReadStart);
         const incomplete = messages.some(row => row.content === null);
-        const root = outcome.value.messages.find(message => message.seq === 1);
+        const root = outcome.value.messages.some(message => message.seq === 1) ? messages.find(message => message.seq === 1) : undefined;
         const summary = root && current.summary ? { ...current.summary, firstMessage: root } : current.summary;
         updateThread(discussionId, { ...current, summary, messages, messageSeq: Math.max(current.messageSeq, outcome.value.messageSeq ?? current.messageSeq),
             status: incomplete ? 'locked' : 'ready', errorCode: null, incomplete });
@@ -1288,10 +1301,11 @@ export function createDiscussionRepository(options: Readonly<{
     /** Isolated message demand shares the history owner without moving its paging cursors. */
     const readMessagePage = async (discussionId: string, query: Parameters<DiscussionRepositoryClient['read']>[1], signal?: AbortSignal): Promise<readonly DiscussionOpenedMessageV1[] | null> => {
         const operationEpoch = captureOperation(discussionId);
+        const atReadStart = snapshot.threads[discussionId]?.messages ?? [];
         const outcome = await client.read(discussionId, query, signal);
         // A read that its caller gave up says nothing about the retained thread.
         if (!isCurrentOperation(operationEpoch) || signal?.aborted && outcome.kind !== 'succeeded') return null;
-        return settleMessageRead(discussionId, outcome);
+        return settleMessageRead(discussionId, outcome, atReadStart);
     };
 
     const readExactMessage = async (discussionId: string, messageId: string, signal?: AbortSignal): Promise<DiscussionOpenedMessageV1 | null> => {
@@ -1304,11 +1318,12 @@ export function createDiscussionRepository(options: Readonly<{
         signal?: AbortSignal): Promise<readonly DiscussionOpenedMessageV1[] | null> => {
         if (rows.length === 0 || signal?.aborted) return null;
         const operation = captureOperation(discussionId);
+        const atReadStart = snapshot.threads[discussionId]?.messages ?? [];
         const outcome = await client.exactMessages(rows.map(row => ({ discussionId, messageId: row.id })), signal, { includeReactions: true });
         if (!isCurrentOperation(operation)) return null;
-        if (outcome.kind !== 'succeeded') return settleMessageRead(discussionId, outcome);
+        if (outcome.kind !== 'succeeded') return settleMessageRead(discussionId, outcome, atReadStart);
         const group = outcome.value.discussions.find(row => row.discussionId === discussionId);
-        return group ? settleMessageRead(discussionId, { kind: 'succeeded', value: group }) : [];
+        return group ? settleMessageRead(discussionId, { kind: 'succeeded', value: group }, atReadStart) : [];
     };
 
     const loadOlderMessages = async (discussionId: string, signal?: AbortSignal): Promise<void> => {
@@ -1330,7 +1345,7 @@ export function createDiscussionRepository(options: Readonly<{
             return;
         }
         const current = snapshot.threads[discussionId] ?? retained;
-        const merged = mergeDiscussionMessages(current.messages, outcome.value.messages);
+        const merged = mergeDiscussionMessages(current.messages, outcome.value.messages, retained.messages);
         const incomplete = merged.some((row) => row.content === null);
         updateThread(discussionId, {
             ...current,
