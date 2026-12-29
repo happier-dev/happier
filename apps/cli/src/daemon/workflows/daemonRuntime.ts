@@ -1,3 +1,4 @@
+import { readGithubPullRequestForAdmission } from '@/scm/hostingProviders/readGithubPullRequestForAdmission';
 import { prepareWorkflowDataCreationResultCapture } from '@/deployments/targets/workflowDataCreationResult';
 import { prepareWorkflowDeploymentResultCapture } from '@/deployments/targets/workflowDeploymentResult';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -594,6 +595,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           }) } : {}),
         ...(input.copyScheduledProjectFiles ? { copyScheduledProjectFiles: input.copyScheduledProjectFiles } : {}),
         ...(input.invokeProjectFilesSource ? { openTriggeredRepository: input.invokeProjectFilesSource } : {}),
+        ...(params.machineOwnRuntime && !pressed && !input.homeMadeOwnComputer ? { readGithubPullRequestForAdmission } : {}),
         mayStrangersWriteEvent: async ({ pluginId, localId }) => {
           const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
           try {

@@ -41,6 +41,10 @@ import type { WorkflowClaimForCoordination } from './worker';
 import { AutomationRunPluginEventTriggerEvidenceV1Schema } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { normalizeGithubWebhookDelivery } from '../../../../../packages/plugins/scm-github/src/observations/githubWebhookNormalization';
+import { createGithubRestAdapter } from '../../../../../packages/plugins/scm-github/src/pullRequests/restAdapter';
+import { GITHUB_SCM_HOSTING_PROVIDER_ID } from '../../../../../packages/plugins/scm-github/src/adapter';
+import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS } from '@happier-dev/plugins-scm-github';
+import { capturedRepositoryPullRequestEvent } from '../../../../../packages/plugins/scm-github/src/observations/testkit/githubRepositoryPullRequestEvent.fixture';
 import { requireLiveDeploymentEnvironmentForHost } from '@/deployments/readEnvironmentForHost';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { resolvePreviewWorkflowForHost } from '@/deployments/previewWorkflowForHost';
@@ -118,6 +122,7 @@ function admissionHarness(prepareWorkspace: typeof prepareWorkflowAcceptedWorksp
     restoreManagedWorkspaceSource: () => Promise<WorkspaceSource | null>;
   }>,
   mayStrangersWriteEvent?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['mayStrangersWriteEvent'],
+  readGithubPullRequestForAdmission?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['readGithubPullRequestForAdmission'],
 ) {
   const snapshots: unknown[] = [];
   const acceptedEnvelopes: string[] = [];
@@ -130,6 +135,7 @@ function admissionHarness(prepareWorkspace: typeof prepareWorkflowAcceptedWorksp
     prepareAcceptedWorkspaceTarget: prepareWorkspace,
     ...workspaceTransport,
     ...(mayStrangersWriteEvent ? { mayStrangersWriteEvent } : {}),
+    ...(readGithubPullRequestForAdmission ? { readGithubPullRequestForAdmission } : {}),
     ...(resolveDeploymentPreviewWorkflow ? { resolveDeploymentPreviewWorkflow } : {}),
     resolveMaterializationHost: async ({ runId: id, workDepth, directory }) => ({
       effects: { resolveTargetAvailability: async () => true,
@@ -842,6 +848,83 @@ describe('scoped workflow claim admission', () => {
     expect(enrollmentsRead).toEqual([{ automationId: pending.automationId, triggerId, triggerRevision: 1, sourceSelectorId: base.sourceSelectorId }]);
     expect(harness.effects).toEqual(['invocations.get', 'invocations.record_admission']);
   });
+
+  it.each(['current', 'advanced', 'merged', 'unmerged', 'unsigned', 'unavailable', 'fork'] as const)(
+    'uses the %s pull request before admitting the workflow', async state => {
+    const capturedPull = capturedRepositoryPullRequestEvent.payload.pull_request;
+    const merged = state === 'unmerged' || state === 'merged';
+    const mergeCommitSha = 'c'.repeat(40);
+    const repository = { id: 77, full_name: 'acme/widgets' };
+    const rawPull = { ...capturedPull, state: 'open', html_url: 'https://github.com/acme/widgets/pull/33', title: 'Update widgets',
+      created_at: capturedRepositoryPullRequestEvent.created_at,
+      base: { ...capturedPull.base, repo: repository }, head: { ...capturedPull.head, repo: repository },
+      user: { id: 99, login: 'fixture-actor', type: 'User' } };
+    const events = normalizeGithubWebhookDelivery({ eventType: 'pull_request', providerDeliveryId: 'delivery-1', receivedAtMs: 1,
+      rawBody: new TextEncoder().encode(JSON.stringify({ repository, number: rawPull.number, action: merged ? 'closed' : 'opened',
+        pull_request: merged ? { ...rawPull, state: 'closed', merged: true, merge_commit_sha: mergeCommitSha,
+          merged_at: capturedRepositoryPullRequestEvent.created_at } : rawPull })),
+    }).automationEvents;
+    const event = events.find(observation => observation.eventRef.localId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle);
+    if (!event) throw new Error('Expected normalized pull request lifecycle event');
+    const evidence = { v: 1 as const, kind: 'pluginEvent' as const, eventRef: event.eventRef,
+      sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('9d5af559-2c82-4c22-b6a0-ecabce38a631'),
+      occurrenceId: event.occurrenceId, occurredAt: event.occurredAtMs, payload: PluginJsonValueV2Schema.parse(event.payload) };
+    const fetcher = vi.fn(async () => state === 'unavailable'
+      ? Response.json({ message: 'Resource not accessible by integration' }, { status: 403 })
+      : Response.json({
+        ...rawPull, head: { ...rawPull.head, sha: state === 'advanced' ? 'f'.repeat(40) : rawPull.head.sha,
+          repo: state === 'fork' ? { id: 78, full_name: 'contributor/widgets' } : repository },
+        ...(state === 'merged' ? { state: 'closed', merged: true, merge_commit_sha: mergeCommitSha } : {}),
+      }));
+    const adapter = createGithubRestAdapter({ fetcher, resolveToken: async () => ({ kind: 'available', token: 'fixture' }) });
+    const workspace = vi.fn<typeof prepareWorkflowAcceptedWorkspaceTarget>(async () => ({ ok: false, code: 'workspace_unavailable' }));
+    const harness = admissionHarness(workspace, undefined, undefined, undefined, async ({ repository, number, signal }) =>
+      state === 'unsigned' ? undefined : await adapter.getPullRequest({ provider: { id: GITHUB_SCM_HOSTING_PROVIDER_ID, kind: 'github', baseUrl: repository.deployment,
+        nameWithOwner: repository.repository }, reference: { number }, ...(signal ? { signal } : {}) }));
+    const triggerId = AutomationTriggerIdSchema.parse('github-pr-trigger');
+    const pending = { ...claim(definition), automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }),
+      automationCause: AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId, triggerRevision: 0, triggerKind: 'pluginEvent',
+        occurredAt: evidence.occurredAt, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }),
+        evidence: { eventRef: evidence.eventRef, sourceSelectorId: evidence.sourceSelectorId } }) };
+    const resume = () => harness.coordinate({ ...pending, expectedRevision: harness.admission.run().revision });
+    if (state === 'unavailable' || state === 'fork') {
+      await expect(harness.coordinate(pending)).resolves.toMatchObject({ state: 'waiting_for_review' });
+      await expect(resume()).resolves.toMatchObject({ state: 'waiting_for_review' });
+      expect(workspace).not.toHaveBeenCalled();
+      expect(harness.admission.rows()).toHaveLength(1);
+      const held = harness.admission.rows()[0]!;
+      if (state === 'unavailable') {
+        const reader = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => accountId,
+          resolveEncryption: async () => ({ kind: 'available', witness }), normalizeAbsolutePath: path => path,
+          randomBytes: () => { throw new Error('Plain Account needs no keys'); },
+          definitions: { get: async () => { throw new Error('Review needs no definition'); } }, storage: harness.admission });
+        await reader.execute({ actionId: 'workflow.run.invocations.complete_review', input: { runId,
+          invocation: { recordId: held.index.id }, expectedContentRevision: held.index.contentRevision, mode: 'use_result' },
+          context: { surface: 'ui', authority: 'present_user' } });
+        await expect(resume()).resolves.toMatchObject({ state: 'failed', reason: 'workspace_unavailable' });
+      } else {
+        await harness.admission.execute({ operation: 'invocations.complete_review', runId, invocationId: held.index.id,
+          invocationAttempt: held.index.attempt, expectedContentRevision: held.index.contentRevision,
+          contentEnvelope: held.contentEnvelope, mode: 'use_result' });
+        await expect(resume()).resolves.toMatchObject({ state: 'failed', reason: 'content_unavailable' });
+        expect(workspace).not.toHaveBeenCalled();
+      }
+    } else if (state === 'current' || state === 'merged' || state === 'unsigned') {
+      await expect(harness.coordinate(pending)).resolves.toMatchObject({ state: 'failed', reason: 'workspace_unavailable' });
+      await expect(resume()).resolves.toMatchObject({ state: 'failed', reason: 'workspace_unavailable' });
+      expect(harness.admission.rows()).toHaveLength(1);
+    } else {
+      await expect(harness.coordinate(pending)).resolves.toMatchObject({ state: 'failed', reason: 'pull_request_head_unavailable' });
+      expect(workspace).not.toHaveBeenCalled();
+      expect(harness.admission.rows()).toHaveLength(0);
+    }
+    if (state === 'unsigned') {
+      expect(fetcher).not.toHaveBeenCalled();
+    } else {
+      expect(fetcher).toHaveBeenCalledExactlyOnceWith('https://api.github.com/repos/acme/widgets/pulls/33', expect.anything());
+    }
+  });
+
   it('settles normalized wrong-branch and deleted pushes before Environment, Source, SCM or snapshot effects', async () => {
     const harness = admissionHarness();
     const triggerId = AutomationTriggerIdSchema.parse('deployment-trigger');

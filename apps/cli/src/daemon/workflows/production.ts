@@ -57,7 +57,8 @@ import { readAdmittedEventTriageEntryV1 } from '@happier-dev/protocol/automation
 import { AutomationPullRequestTriggerSchema } from '@happier-dev/protocol/automations/pullRequestTrigger';
 import { AutomationConversationOccurrenceEvidenceV1Schema, AutomationPluginEventOccurrenceEvidenceV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { ScmHostingPullRequestLifecycleV1Schema, type ScmHostingPullRequestLifecycleV1 } from '@happier-dev/protocol/scm/pullRequestLifecycleV1';
-import { sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import { convertLegacyAutomationRecipeToInlineWorkflowV1 } from '@happier-dev/protocol/automations/automationLegacyWorkflowV1';
 import { isWorkflowRunStartedByOriginAgentV1, WorkflowAcceptedSnapshotV1Schema, WorkflowResolvedInputsV1Schema, type WorkflowAcceptedSnapshotV1, type WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { materializeWorkflowAcceptedSnapshotV1, workflowRequiresMachineStartCapacityV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
@@ -2310,6 +2311,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
    */
   workspaceScm?: Parameters<typeof createCoordinatorWorkspaceResolver>[0]['scm'];
   resolveCurrentWorkspaceRefs?: (signal?: AbortSignal) => Promise<readonly import('@happier-dev/protocol').WorkspaceRefV1[]>;
+  readGithubPullRequestForAdmission?: typeof import('@/scm/hostingProviders/readGithubPullRequestForAdmission').readGithubPullRequestForAdmission;
   /** The preview owner derives this occurrence's Workflow from current private template intent. */
   resolveDeploymentPreviewWorkflow?: (input: Readonly<{
     templateRef: Readonly<{ serverId: string; environmentId: string }>;
@@ -2622,18 +2624,16 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             number: pr.data.number, author: pr.data.author.login ?? pr.data.author.id,
           } : null);
           const options = claim.signal ? { signal: claim.signal } : undefined;
-          // Only somebody with write access can push a branch of the repository itself. A source the forge doesn't name waits like a fork.
-          const park = !mergeCommitSha && !checksEvent && (!pr.success
-            || !sameScmHostingRepositoryIdentity(pr.data.headRepository, pr.data.baseRepository));
           const claimIdentity = { runId: claim.runId, parentAttempt: claim.attempt,
             expectedRevision: claim.expectedRevision, occurrenceKey: cause.occurrenceKey };
-          if (!admissionFacts.success) {
+          const refuseMissingPullRequestHead = async () => {
             if (restricted) await storage.execute({ operation: 'invocations.record_admission',
               ...claimIdentity, ...startAuthorization, accountCurrentness: accountWitness,
               decision: WORKFLOW_PR_HEAD_UNAVAILABLE_V1,
             }, options);
             return refuse('pull_request_admission', WORKFLOW_PR_HEAD_UNAVAILABLE_V1);
-          }
+          };
+          if (!admissionFacts.success) return await refuseMissingPullRequestHead();
           const { headSha } = admissionFacts.data;
           const invocationId = workflowAdmissionReviewIdV1(claim.runId);
           const binding = { v: 1 as const, purpose: 'invocation_progress' as const, accountId: params.accountId,
@@ -2665,17 +2665,48 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             }
             const opened = openWorkflowProgressStoredEnvelopeV1({ ...openMode(encryption), binding,
               envelope: parseWorkflowStoredContentEnvelopeV1(invocation.contentEnvelope) });
-            const facts = WorkflowPrAdmissionReviewFactsV1Schema.safeParse(opened.kind === 'available' ? opened.content.input : undefined);
+            if (opened.kind !== 'available') return refuse('pull_request_admission', 'content_unavailable');
+            const facts = WorkflowPrAdmissionReviewFactsV1Schema.safeParse(opened.content.input);
             if (!facts.success || facts.data.occurrenceKey !== cause.occurrenceKey || facts.data.headSha !== headSha)
               return refuse('pull_request_admission', 'content_unavailable');
             if (row.lifecycle === 'waiting_for_review') return { state: 'waiting_for_review' };
             if (row.lifecycle !== 'completed') return refuse('pull_request_admission', 'ineligible_state');
             // The Home can't reopen a completed row, so one without the person's kept decision ends the start.
-            if (park && !(opened.kind === 'available' && isWorkflowHoldAnsweredV1(opened.content.review)))
+            if (opened.content.review && !isWorkflowHoldAnsweredV1(opened.content.review))
               return refuse('pull_request_admission', 'content_unavailable');
             approvedRunCrypto = encryption.runCrypto;
             expectedHeadSha = facts.data.headSha.toLowerCase();
           } else {
+            // Only somebody with write access can push a branch of the repository itself. A source the forge doesn't name waits like a fork.
+            let park = !mergeCommitSha && !checksEvent && (!pr.success
+              || !sameScmHostingRepositoryIdentity(pr.data.headRepository, pr.data.baseRepository));
+            if (!park && !restricted && params.readGithubPullRequestForAdmission
+              && cause.evidence.eventRef.pluginId === GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId) {
+              const githubRepository = normalizeScmHostingRepositoryIdentity({
+                kind: 'github', deployment: pr.success ? pr.data.baseRepository.deployment : 'https://github.com',
+                repository: admissionFacts.data.repository,
+              });
+              if (!githubRepository || (pr.success && pr.data.baseRepository.kind !== 'github')) {
+                return await refuseMissingPullRequestHead();
+              }
+              const current = await params.readGithubPullRequestForAdmission({
+                repository: githubRepository, number: admissionFacts.data.number, ...(claim.signal ? { signal: claim.signal } : {}),
+              }).catch(() => {
+                claim.signal?.throwIfAborted();
+                return null;
+              });
+              claim.signal?.throwIfAborted();
+              if (current === null) {
+                park = true;
+              } else if (current !== undefined) {
+                const commitMatches = mergeCommitSha
+                  ? current.state === 'merged' && current.mergeCommitSha?.toLowerCase() === headSha.toLowerCase()
+                  : current.headSha?.toLowerCase() === headSha.toLowerCase();
+                if (!commitMatches) return await refuseMissingPullRequestHead();
+                park = current.isCrossRepository === true
+                  || (!mergeCommitSha && !checksEvent && current.isCrossRepository !== false);
+              }
+            }
             const census = !restricted && accountWitness.mode === 'e2ee'
               ? WorkflowRunRecipientCensusResponseV1Schema.parse(await storage.execute({ operation: 'run-key.census', runId: claim.runId }, options))
               : undefined;
@@ -2697,6 +2728,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               logicalInvocationRecordId: invocationId,
               wait: { waitKind: WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1 },
               input: admissionFacts.data,
+              // Retain that the hold needs the person's answer in the same content as the eventual decision.
+              ...(park ? { review: {} } : {}),
             };
             const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
               ...sealMode({ witness: accountWitness, runCrypto: prepared.runCrypto }), binding, progress,
