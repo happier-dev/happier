@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { DiscussionCreateResultV1Schema, DiscussionPostResultV1Schema, isPluginActionApprovalRequestCreated,
-  prepareCanvasDiscussionMutationV1, SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
+  prepareCanvasDiscussionMutationV1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, type CanvasDiscussionNoteV1 } from '@happier-dev/plugin-sdk/actions';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { ArtifactRevisionV1, CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
@@ -67,10 +67,10 @@ export async function tellDesignAgent(executeAction: ExecuteAction, feedback: Re
 
 /** One comment, prepared once per draft so that posting it again is the same comment. */
 export function prepareDesignComment(target: CanvasNodeRefV1, draft: DesignCommentInput, parent: unknown,
-  serverId: string, itemEncryptionMode?: 'plain' | 'e2ee'): ReturnType<typeof prepareCanvasDiscussionMutationV1> {
+  serverId: string, localId: string, itemEncryptionMode?: 'plain' | 'e2ee'): ReturnType<typeof prepareCanvasDiscussionMutationV1> {
   return prepareCanvasDiscussionMutationV1({
-    target, localId: globalThis.crypto.randomUUID(),
-    content: { v: 1, parts: buildDesignCommentParts(draft) },
+    target, localId,
+    content: { v: 1, parts: buildDesignCommentParts(draft, localId) },
     ...(parent ? { parentMessageRef: parent } : itemEncryptionMode ? { expectedItemEncryptionMode: itemEncryptionMode } : {}),
   }, serverId);
 }
@@ -132,11 +132,12 @@ export function DesignFeedbackSheet(props: Readonly<{
         outcome: await failureText(error, say('plugins.design.ui.theFeedbackWasNotSent', 'The feedback was not sent.'), props.presentFailure, signal) } };
     }
   }
-  async function comment(draft: DesignCommentInput, itemEncryptionMode?: 'plain' | 'e2ee'): Promise<DesignCommentSubmissionResult> {
+  async function comment(draft: DesignCommentInput, itemEncryptionMode: 'plain' | 'e2ee' | undefined, _linkReplyTo: string | undefined,
+    localId: string, commentTarget?: CanvasDiscussionNoteV1['target']): Promise<DesignCommentSubmissionResult> {
     setPosted(undefined);
     try {
-      const key = JSON.stringify([target, draft, itemEncryptionMode]);
-      if (prepared.current?.key !== key) prepared.current = { key, action: prepareDesignComment(target, draft, null, target.ref.serverId, itemEncryptionMode) };
+      const key = JSON.stringify([localId, itemEncryptionMode]);
+      if (prepared.current?.key !== key) prepared.current = { key, action: prepareDesignComment(commentTarget && 'frameId' in commentTarget ? commentTarget : target, draft, null, target.ref.serverId, localId, itemEncryptionMode) };
       const result = await postDesignComment(props.executeAction, prepared.current.action, null, { signal });
       if (result.kind === 'approval') {
         setPosted({ tone: 'waiting', text: say('plugins.design.ui.approveTheRequestToPost', 'Approve the request to post this comment.') });
@@ -160,7 +161,7 @@ export function DesignFeedbackSheet(props: Readonly<{
             expressionHost={props.presentation.expressionHost}
             itemEncryptionMode={subject.storageMode} accountEncryptionMode={props.presentation.surface.accountEncryptionMode}
             draftDevice={draftRequest && designFeedbackDraftTarget({ request: draftRequest, key: designFeedbackDraftKey(subject.ref) }, target, null)}
-            onAskAgent={tell} onReply={comment} onCommentSettled={close} onClose={close} />
+            readCommentTarget={() => target} onAskAgent={tell} onReply={comment} onCommentSettled={close} onClose={close} />
           {posted ? <div className="dce-thread sheet"><p className={`tell ${posted.tone}`} role={posted.tone === 'failed' ? 'alert' : 'status'}>
             <DesignIcon name="alert" size={13} /><span>{posted.text}</span></p></div> : null}
         </div>

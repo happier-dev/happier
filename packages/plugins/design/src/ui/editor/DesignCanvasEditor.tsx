@@ -302,12 +302,12 @@ export type DesignCanvasEditorProps = Readonly<{
   comments?: readonly DesignCommentThread[];
   /** Shared expression/pack/GIF resolution and picker host for rich comments. */
   expressionHost?: DesignCommentExpressionHost;
+  readCommentTarget?: (target: Readonly<{ frameId: string; nodeId: string }>) => CanvasNodeRefV1;
   /** Post a comment on a layer (a new thread, or a reply when `parent` is set). */
-  onComment?: (target: Readonly<{ frameId: string; nodeId: string }>, draft: DesignCommentInput, parent: unknown, itemEncryptionMode?: 'plain' | 'e2ee', linkReplyTo?: string) => Promise<DesignCommentSubmissionResult | undefined>;
+  onComment?: (target: Readonly<{ frameId: string; nodeId: string }>, draft: DesignCommentInput, parent: unknown, itemEncryptionMode: 'plain' | 'e2ee' | undefined, linkReplyTo: string | undefined, localId: string, commentTarget?: CanvasNodeRefV1) => Promise<DesignCommentSubmissionResult | undefined>;
   commentDraftDevice?: DesignDraftDevice;
   commentItemEncryptionMode?: 'plain' | 'e2ee';
   commentAccountEncryptionMode?: 'plain' | 'e2ee';
-  onCommentDraftChange?: (target: Readonly<{ frameId: string; nodeId: string }>, parent: unknown) => void;
   /** Tell the agent: the note, or the open thread, goes to a Session and never to the Discussion. */
   onRefineNote?: (thread: DesignCommentThread) => void;
   onAskAgent?: (target: Readonly<{ frameId: string; nodeId: string }>, draft: DesignCommentInput, parent: unknown) => Promise<DesignCommentSubmissionResult | undefined>;
@@ -1752,13 +1752,12 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       expressionHost={props.expressionHost}
       itemEncryptionMode={props.commentItemEncryptionMode} accountEncryptionMode={props.commentAccountEncryptionMode}
       draftDevice={props.commentDraftDevice && designFeedbackDraftTarget(props.commentDraftDevice, thread, thread.threadId)}
-      onDraftChange={() => props.onCommentDraftChange?.({ frameId: thread.frameId, nodeId: thread.nodeId }, openedThread?.parent ?? null)}
-      onReply={async (draft, itemEncryptionMode, linkReplyTo) => {
+      readCommentTarget={() => props.readCommentTarget?.({ frameId: thread.frameId, nodeId: thread.nodeId })}
+      onReply={async (draft, itemEncryptionMode, linkReplyTo, localId, commentTarget) => {
         const target = { frameId: thread.frameId, nodeId: thread.nodeId };
         const parent = openedThread?.parent ?? null;
-        return linkReplyTo !== undefined ? commentOnThread?.(target, draft, parent, undefined, linkReplyTo)
-          : itemEncryptionMode === undefined ? commentOnThread?.(target, draft, parent)
-          : commentOnThread?.(target, draft, parent, itemEncryptionMode);
+        return commentOnThread?.(target, draft, parent, itemEncryptionMode, linkReplyTo, localId,
+          ...(commentTarget && 'frameId' in commentTarget ? [commentTarget] as const : []));
       }}
       onThreadCreated={threadId => setThread(current => current === thread ? { ...current, threadId } : current)}
       {...(openedThread?.reviewNote && props.onRefineNote ? { onRefineNote: () => props.onRefineNote?.(openedThread) } : {})}

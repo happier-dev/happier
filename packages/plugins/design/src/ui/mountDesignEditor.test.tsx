@@ -19,7 +19,7 @@ import { createInMemoryAccountCollection, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1
 import { SOCIAL_ACTIONS } from '../../../social/src/actionIds.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginUiContextEnrichmentV1, PluginUiDeviceStateRequestV1 } from '@happier-dev/plugin-sdk/ui';
-import { CanvasEditProposeInputV1Schema, DiscussionReplyInputV1Schema, SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type DiscussionOpenedMessageV1, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { CanvasEditProposeInputV1Schema, DiscussionCreateInputV1Schema, DiscussionReplyInputV1Schema, SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type DiscussionOpenedMessageV1, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { createPluginTestkit, createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -2480,6 +2480,7 @@ describe('hosted Design editor mounted observation', () => {
         const refused = new PluginError({ code: 'plugin_operation_aborted', message: 'Not posted.' });
         let replyOutcome: 'refused' | 'approval' | 'lost' | 'posted' | 'directed' = 'refused';
         let acknowledgeReply: (() => void) | undefined;
+        const storedReplies = new Map<string, { id: string }>();
         const presentFailure = vi.fn(async () => 'Please try posting again.');
         const openSideChat = vi.fn(async () => { throw refused; });
         const savedDrafts = new Map<string, JsonValue>();
@@ -2512,16 +2513,17 @@ describe('hosted Design editor mounted observation', () => {
             if (id === 'artifact.public_link.comments.reply') {
                 if (replyOutcome === 'refused') throw refused;
                 if (replyOutcome === 'approval') return { kind: 'approval_request_created', artifactId: 'pending-reply', actionId: id };
-                if (replyOutcome === 'lost') {
-                    comments = [guest, { id: 'r1', replyTo: 'c1', createdAt: 2, hidden: false, author: 'owner',
-                        content: { v: 1, parts: [{ t: 'text', text: 'Adding a toggle.' }], publicReview: { name: 'Mika Tanaka' } } }];
-                    throw new PluginError({ code: 'network_error', message: 'The posted reply response was lost.' });
-                }
-                if (replyOutcome === 'directed') return { comment: { id: 'r2' } };
-                await new Promise<void>(resolve => { acknowledgeReply = resolve; });
-                comments = [guest, { id: 'r1', replyTo: 'c1', createdAt: 2, hidden: false, author: 'owner',
-                    content: { v: 1, parts: [{ t: 'text', text: 'Adding a toggle.' }], publicReview: { name: 'Mika Tanaka' } } }];
-                return { comment: { id: 'r1' } };
+                if (replyOutcome === 'directed') return { comment: { id: 'directed-reply' } };
+                const { comment } = input as { comment: { localId: string; replyTo: string; content: { v: JsonValue } } };
+                const stored = storedReplies.get(comment.localId);
+                if (stored) return { comment: stored };
+                if (replyOutcome === 'posted') await new Promise<void>(resolve => { acknowledgeReply = resolve; });
+                const row = { id: `r${storedReplies.size + 1}`, replyTo: comment.replyTo, createdAt: 3 + storedReplies.size,
+                    hidden: false, author: 'owner', content: comment.content.v };
+                storedReplies.set(comment.localId, row);
+                comments = [...comments, row];
+                if (replyOutcome === 'lost') throw new PluginError({ code: 'network_error', message: 'The posted reply response was lost.' });
+                return { comment: row };
             }
             if (id === 'artifact.public_link.comments.set_hidden') {
                 comments = comments.map(comment => ({ ...(comment as object), hidden: (input as { hidden: boolean }).hidden }));
@@ -2539,7 +2541,7 @@ describe('hosted Design editor mounted observation', () => {
             host.remove();
             vi.unstubAllGlobals();
         });
-        await act(async () => { detach = mountDesignEditor({
+        const mount = () => act(async () => { detach = mountDesignEditor({
             element: host, executeAction, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
             opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Pricing', work }, canEdit: true,
             selfAccountId: 'mika', expressionHost: { mutateDiscussionReaction, openExpressionPicker: async () => sticker },
@@ -2553,6 +2555,7 @@ describe('hosted Design editor mounted observation', () => {
             },
             onStatus: message => { host.dataset.status = message; },
         }); });
+        await mount();
         // Mounting reads only the Work's Discussions; the link review is read when the person opens Comments.
         expect(executeAction.mock.calls.map(([id]) => id)).toEqual(['discussion.list']);
         await act(async () => [...host.querySelectorAll('button')].find(button => (button.getAttribute('aria-label') ?? button.textContent)?.includes('Comments'))!.click());
@@ -2697,7 +2700,8 @@ describe('hosted Design editor mounted observation', () => {
         replyOutcome = 'lost';
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
         assertDraft();
-        expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.public_link.comments.reply')[2]![1]).toEqual(firstReply);
+        const lostReply = executeAction.mock.calls.filter(([id]) => id === 'artifact.public_link.comments.reply')[2]![1];
+        expect(storedReplies.size).toBe(1);
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Close"]')!.click());
         expect(host.querySelector('.dce-thread')).toBeNull();
         const otherThreadRow = [...host.querySelectorAll<HTMLButtonElement>('.dce-cms .dce-cm')]
@@ -2711,6 +2715,9 @@ describe('hosted Design editor mounted observation', () => {
         });
         expect(otherComposer.value).toBe('A separate reply.');
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Close"]')!.click());
+        await act(async () => detach?.());
+        await mount();
+        await act(async () => [...host.querySelectorAll('button')].find(button => (button.getAttribute('aria-label') ?? button.textContent)?.includes('Comments'))!.click());
         const threadRow = [...host.querySelectorAll<HTMLButtonElement>('.dce-cms .dce-cm')]
             .find(button => button.textContent?.includes('Jules Roche'));
         expect(threadRow).toBeDefined();
@@ -2721,20 +2728,22 @@ describe('hosted Design editor mounted observation', () => {
         expect(reopened.value).toBe('Adding a toggle.');
         expect(host.querySelector('[aria-label="Attached expressions"]')?.textContent).toContain('Ship it');
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
-        expect(reopened.value).toBe('Adding a toggle.');
-        expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.public_link.comments.reply')[3]![1]).toEqual(firstReply);
+        expect(storedReplies.size).toBe(1);
+        expect(reopened.value).toBe('');
+        expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.public_link.comments.reply')[3]![1]).toEqual(lostReply);
         expect(openSideChat).toHaveBeenCalledTimes(1);
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Add expression"]')!.click());
         await act(async () => {
-            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(reopened, 'Adding a toggle. ');
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(reopened, 'Adding a toggle.');
             reopened.dispatchEvent(new Event('input', { bubbles: true }));
         });
         replyOutcome = 'posted';
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
         const changedReply = executeAction.mock.calls.filter(([id]) => id === 'artifact.public_link.comments.reply')[4]![1];
         // Hosted Action operands are unknown at this transport boundary.
-        const originalReply = firstReply as { comment: { localId: string } };
+        const originalReply = lostReply as { comment: { localId: string } };
         expect(changedReply).not.toMatchObject({ comment: { localId: originalReply.comment.localId } });
-        expect(reopened.value).toBe('Adding a toggle. ');
+        expect(reopened.value).toBe('Adding a toggle.');
         expect(host.querySelector('[aria-label="Attached expressions"]')?.textContent).toContain('Ship it');
         expect(reopened.readOnly).toBe(true);
         const callsBeforeReplySettled = executeAction.mock.calls.length;
@@ -2750,6 +2759,7 @@ describe('hosted Design editor mounted observation', () => {
         expect(executeAction.mock.calls.slice(callsBeforeReplySettled).map(([id]) => id)).toEqual([
             'artifact.public_link.comments.list',
         ]);
+        expect(storedReplies.size).toBe(2);
         const callsBeforeModeration = executeAction.mock.calls.length;
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Hide from guests"]')!.click());
         expect(executeAction).toHaveBeenCalledWith('artifact.public_link.comments.set_hidden',
@@ -3567,6 +3577,7 @@ describe('hosted Studio parity', () => {
             },
         });
         let createAttempt = 0;
+        const postedComments = new Map<string, { id: string; input: unknown }>();
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
@@ -3577,6 +3588,8 @@ describe('hosted Studio parity', () => {
         const frameId = 'pricing-page';
         const nodeId = layerIdByName(work, frameId, 'Start a Team');
         const revision = { headerVersion: 1, bodyVersion: 2 };
+        const nextRevision = { ...revision, bodyVersion: revision.bodyVersion + 1 };
+        let openedRevision = revision;
         const ref = { serverId: 'home', artifactId: 'work' };
         const discussionId = 'thread';
         const publishCurrentUiContext = vi.fn<NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['publishCurrentUiContext']>>();
@@ -3611,6 +3624,8 @@ describe('hosted Studio parity', () => {
                 restore: true, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
             latestMessage: { id: 'root', seq: 1, localId: null, authorAccountId: 'designer', accountActor: null, producerV1: null, createdAt: 1 },
         };
+        const storedReplies = new Map<string, { firstMessage: typeof firstMessage; messageSeq: number; input: unknown }>();
+        let storeReply = false;
         const secondDiscussionId = 'another-design-thread';
         const secondTarget = { ...target, nodeId: layerIdByName(work, frameId, 'Hero') };
         const secondMessage = { ...firstMessage, id: 'another-root', discussionId: secondDiscussionId,
@@ -3627,13 +3642,22 @@ describe('hosted Studio parity', () => {
             }
             if (id === DESIGN_ACTION_IDS.edit && saveBlocked) throw new PluginError({ code: 'network_error', message: 'Home unavailable.' });
             if (id === 'discussion.create') {
-                const { DISCUSSION_ACTION_INPUT_SCHEMAS_V1 } = await import('@happier-dev/protocol/discussions/actions');
-                const written = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.create'].parse(_input);
-                expect(written.expectedItemEncryptionMode).toBe(storageMode);
-                if (createAttempt++ === 0) throw modeMismatch(id);
-                sharedComments.push(written.firstMessage.content);
-                return { v: 1, serverId: 'home', discussion: { ...discussion, anchor: written.anchor },
-                    firstMessage: { ...firstMessage, content: written.firstMessage.content } };
+                const attempt = createAttempt++;
+                if (attempt === 0) throw modeMismatch(id);
+                const written = DiscussionCreateInputV1Schema.parse(_input);
+                const localId = written.creationLocalId;
+                if (!localId) throw new Error('Expected the mounted composer to send a retry ID.');
+                const stored = postedComments.get(localId);
+                if (stored) expect(written).toEqual(stored.input);
+                const postedId = stored?.id ?? `posted-${postedComments.size + 1}`;
+                if (!stored) {
+                    postedComments.set(localId, { id: postedId, input: written });
+                    sharedComments.push(written.firstMessage.content);
+                }
+                if (attempt === 1) throw new PluginError({ code: 'network_error', message: 'The stored comment response was lost.' });
+                return { v: 1, serverId: 'home', discussion: { ...discussion, id: postedId, anchor: written.anchor },
+                    firstMessage: { ...firstMessage, discussionId: postedId, messageRef: { ...parentMessageRef,
+                        discussion: { serverId: 'home', discussionId: postedId } }, content: written.firstMessage.content } };
             }
             if (id === 'discussion.list') return hasThread
                 ? { ...emptyDiscussions, discussions: [{ ...discussion, firstMessage }, { ...discussion, id: secondDiscussionId,
@@ -3643,6 +3667,19 @@ describe('hosted Studio parity', () => {
             if (id === 'discussion.read') return { v: 1, serverId: 'home', discussionId, messages: [firstMessage],
                 hasMoreOlder: false, messageSeq: 1, incomplete: false };
             if (id === 'discussion.reply') {
+                if (storeReply) {
+                    const written = DiscussionReplyInputV1Schema.parse(_input);
+                    if (!written.localId) throw new Error('Expected the mounted composer to send a retry ID.');
+                    const stored = storedReplies.get(written.localId);
+                    if (stored) {
+                        expect(written).toEqual(stored.input);
+                        return { v: 1, serverId: 'home', message: stored.firstMessage, messageSeq: stored.messageSeq };
+                    }
+                    const id = `reply-${storedReplies.size + 1}`;
+                    storedReplies.set(written.localId, { firstMessage: { ...firstMessage, id,
+                        localId: written.localId, seq: 2, messageRef: { ...parentMessageRef, messageId: id } }, messageSeq: 2, input: written });
+                    throw new PluginError({ code: 'network_error', message: 'The stored reply response was lost.' });
+                }
                 replyAttempt++;
                 if (replyAttempt === 1) throw modeMismatch(id);
                 if (replyAttempt === 2) return { kind: 'approval_request_created', artifactId: 'pending-native-reply', actionId: id };
@@ -3653,12 +3690,13 @@ describe('hosted Studio parity', () => {
         });
         let detach: (() => void) | undefined;
         onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); vi.unstubAllGlobals(); });
-        await act(async () => { detach = mountDesignEditor({ element: host, executeAction, signal: lifetime.signal,
-            serverId: 'home', sessionId: 'design-session', chrome: 'touch', ...(saveBlocked ? { canEdit: true } : {}), opened: { artifactId: 'work', revision, title: 'Pricing', work, projectKey, storageMode },
+        const mount = () => act(async () => { detach = mountDesignEditor({ element: host, executeAction, signal: lifetime.signal,
+            serverId: 'home', sessionId: 'design-session', chrome: 'touch', ...(saveBlocked ? { canEdit: true } : {}), opened: { artifactId: 'work', revision: openedRevision, title: 'Pricing', work, projectKey, storageMode },
             hostApi: { openSideChat, publishCurrentUiContext, deviceState },
             expressionHost: { openExpressionPicker: async () => sticker },
             editorOptions: { initialSelection: { frameId, layerId: nodeId } }, onStatus,
         }); });
+        await mount();
         expect(publishCurrentUiContext.mock.lastCall?.[0]?.detail?.projectKey).toBe(projectKey);
         const ask = (parent: Element) => [...parent.querySelectorAll('button')].find(item => item.textContent?.trim() === 'Ask agent')!;
         await act(async () => ask(host.querySelector('[aria-label=Selection]')!).click());
@@ -3756,10 +3794,21 @@ describe('hosted Studio parity', () => {
             await typeFeedback('This can be shared.');
             await postComment(thread);
             expect(attempts('discussion.create')).toHaveLength(1);
+            expect(DiscussionCreateInputV1Schema.parse(attempts('discussion.create')[0]![1]).expectedItemEncryptionMode).toBe(storageMode);
             expect(onStatus).toHaveBeenLastCalledWith('This item’s encryption changed. Reopen it and start a new comment; your text is kept.');
             expect(thread.querySelector<HTMLTextAreaElement>('textarea')!.value).toBe('This can be shared.');
             await postComment(thread);
             expect(attempts('discussion.create')).toHaveLength(2);
+            await act(async () => detach?.());
+            openedRevision = nextRevision;
+            await mount();
+            await act(async () => ask(host.querySelector('[aria-label=Selection]')!).click());
+            const reopened = host.querySelector('[aria-label="Comment thread"]')!;
+            expect(reopened.querySelector('textarea')?.value).toBe('This can be shared.');
+            await postComment(reopened);
+            expect(postedComments.size).toBe(1);
+            expect(attempts('discussion.create')).toHaveLength(3);
+            expect(host.querySelector<HTMLTextAreaElement>('[aria-label="Comment thread"] textarea')?.value ?? '').toBe('');
             expect(sharedComments).toEqual([expect.objectContaining({ kind: 'canvas_node_comment', node: expect.objectContaining(target),
                 content: { v: 1, parts: [{ t: 'text', text: 'This can be shared.' }] } })]);
             expect(privateNotes).toEqual([expect.stringContaining('Raise contrast.')]);
@@ -3777,7 +3826,9 @@ describe('hosted Studio parity', () => {
             const current = host.querySelector('[aria-label="Comment thread"]')!;
             await chooseAudience(current, 'comment');
             await typeDraft(current);
+            storeReply = true;
             await postComment(current);
+            storeReply = false;
             const previous = DiscussionReplyInputV1Schema.parse(executeAction.mock.calls.filter(([id]) => id === 'discussion.reply').at(-1)![1]);
             await act(async () => current.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
             const nextPin = [...host.querySelectorAll<HTMLButtonElement>('.dce-pin')]
@@ -3794,15 +3845,21 @@ describe('hosted Studio parity', () => {
                 content: { kind: 'canvas_node_comment', node: { nodeId: secondTarget.nodeId } } });
             expect(changed.localId).not.toBe(previous.localId);
             await act(async () => next.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
+            await act(async () => detach?.());
+            openedRevision = nextRevision;
+            await mount();
             const firstPin = [...host.querySelectorAll<HTMLButtonElement>('.dce-pin')]
                 .find(button => button.getAttribute('aria-label')?.endsWith(' › Start a Team'))!;
             await act(async () => firstPin.click());
             const returned = host.querySelector('[aria-label="Comment thread"]')!;
             await chooseAudience(returned, 'comment');
             expect(returned.querySelector('textarea')?.value).toBe('Raise contrast.');
+            storeReply = true;
             await postComment(returned);
             const retried = DiscussionReplyInputV1Schema.parse(executeAction.mock.calls.filter(([id]) => id === 'discussion.reply').at(-1)![1]);
             expect(retried).toEqual(previous);
+            expect(storedReplies.size).toBe(1);
+            expect(returned.querySelector('textarea')?.value ?? '').toBe('');
         }
 
     });

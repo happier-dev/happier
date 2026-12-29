@@ -217,7 +217,7 @@ describe('Design collaboration', () => {
         expect(sheet.getAttribute('aria-labelledby')).toBe(title?.id);
         await writeNote(sheet, 'The call to action needs more space.');
         await act(async () => editor.button('Post comment')!.click());
-        expect(onComment).toHaveBeenCalledWith({ frameId: 'pricing-page', nodeId: layerId }, 'The call to action needs more space.', null);
+        expect(onComment).toHaveBeenCalledWith({ frameId: 'pricing-page', nodeId: layerId }, 'The call to action needs more space.', null, undefined, undefined, expect.any(String));
         await act(async () => editor.button('Cancel')!.click());
         expect(editor.container.querySelector('.dce-sheet[role=dialog]')).toBeNull();
     });
@@ -274,7 +274,8 @@ describe('Design collaboration', () => {
         expect(composer().querySelector('textarea')?.value).toBe(text);
         expect(composer().querySelector('[role=radio][aria-checked=true]')?.textContent).toBe(recipient);
         await act(async () => editor.button(writingToAgent ? 'Send' : 'Post comment')!.click());
-        expect(writingToAgent ? onAskAgent : onComment).toHaveBeenCalledWith({ frameId, nodeId: layerId }, text, null);
+        if (writingToAgent) expect(onAskAgent).toHaveBeenCalledWith({ frameId, nodeId: layerId }, text, null);
+        else expect(onComment).toHaveBeenCalledWith({ frameId, nodeId: layerId }, text, null, undefined, undefined, expect.any(String));
         expect(writingToAgent ? onComment : onAskAgent).not.toHaveBeenCalled();
     });
 
@@ -304,7 +305,8 @@ describe('Design collaboration', () => {
         expect(composer.querySelector('[role=radio][aria-checked=true]')?.textContent)
             .toBe(reopening ? 'Comment on design' : 'Tell the agent');
         await act(async () => editor.button('Send')!.click());
-        expect(reopening ? onComment : onAskAgent).toHaveBeenCalledExactlyOnceWith({ frameId, nodeId }, text, parent);
+        if (reopening) expect(onComment).toHaveBeenCalledExactlyOnceWith({ frameId, nodeId }, text, parent, undefined, undefined, expect.any(String));
+        else expect(onAskAgent).toHaveBeenCalledExactlyOnceWith({ frameId, nodeId }, text, parent);
         expect(reopening ? onAskAgent : onComment).not.toHaveBeenCalled();
     });
 
@@ -402,7 +404,7 @@ describe('Design collaboration', () => {
         expect(document.activeElement).toBe(chosen());
         await writeNote(editor.container.querySelector('.dce-thread')!, 'Love the picker.');
         await act(async () => editor.button('Post comment')!.click());
-        expect(onComment).toHaveBeenLastCalledWith(target, 'Love the picker.', null);
+        expect(onComment).toHaveBeenLastCalledWith(target, 'Love the picker.', null, undefined, undefined, expect.any(String));
         expect(onAskAgent).toHaveBeenCalledTimes(2);
         await act(async () => { note().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
         await open();
@@ -495,7 +497,7 @@ describe('Design collaboration', () => {
                 if (text) await writeNote(first.container.querySelector('.dce-thread')!, text);
                 await act(async () => first.button('Add expression')!.click());
                 expect(onComment).toHaveBeenCalledExactlyOnceWith({ frameId, nodeId: layerId },
-                    { text: '', expressions: [expect.objectContaining(choice)] }, null);
+                    { text: '', expressions: [expect.objectContaining(choice)] }, null, undefined, undefined, expect.any(String));
                 expect(posted).toHaveLength(0);
                 expect(first.container.querySelector('.dce-expr-tray')?.textContent ?? '').toContain(choice.label);
             } finally { await first.unmount(); }
@@ -507,7 +509,7 @@ describe('Design collaboration', () => {
             await act(async () => reopened.button('Send')!.click());
             expect(onComment).toHaveBeenCalledTimes(2);
             expect(onComment).toHaveBeenLastCalledWith({ frameId, nodeId: layerId },
-                { text, expressions: [expect.objectContaining(choice)] }, null);
+                { text, expressions: [expect.objectContaining(choice)] }, null, undefined, undefined, expect.any(String));
             expect(posted).toHaveLength(1);
             expect(reopened.container.querySelector('.dce-expr-tray')).toBeNull();
         });
@@ -530,30 +532,38 @@ describe('Design collaboration', () => {
         const field = (editor: Awaited<ReturnType<typeof open>>) => editor.container.querySelector('.dce-thread')!;
         await writeNote(field(first), 'Keep this draft.');
         await act(async () => first.button('Post comment')!.click());
-        expect(onComment).toHaveBeenLastCalledWith(target, 'Keep this draft.', null, 'plain');
+        expect(onComment).toHaveBeenLastCalledWith(target, 'Keep this draft.', null, 'plain', undefined, expect.any(String));
         await first.unmount();
 
         const reopened = await open('e2ee');
         onTestFinished(reopened.unmount);
         expect(field(reopened).querySelector('textarea')?.value).toBe('Keep this draft.');
         await act(async () => reopened.button('Post comment')!.click());
-        expect(onComment).toHaveBeenLastCalledWith(target, 'Keep this draft.', null, 'plain');
+        expect(onComment).toHaveBeenLastCalledWith(target, 'Keep this draft.', null, 'plain', undefined, expect.any(String));
 
         await writeNote(field(reopened), '');
         await writeNote(field(reopened), 'A new comment here.');
         await act(async () => reopened.button('Post comment')!.click());
-        expect(onComment).toHaveBeenLastCalledWith(target, 'A new comment here.', null, 'e2ee');
+        expect(onComment).toHaveBeenLastCalledWith(target, 'A new comment here.', null, 'e2ee', undefined, expect.any(String));
     });
 
-    it.each(['same note', 'newer note'] as const)('settles a posted note after dismissal with the %s on the device', async scenario => {
+    it.each(['same note', 'newer note', 'unsaved send identity'] as const)(
+        'settles a posted note after dismissal with the %s on the device', async scenario => {
         const work = createPricingWork();
         const frameId = 'pricing-page';
         const layerId = layerIdByName(work, frameId, 'Start a Team');
         const posted = Promise.withResolvers<{ accepted: true }>();
         const onComment = vi.fn(() => posted.promise);
         let stored = { text: '' };
+        let failIdentityWrite = scenario === 'unsaved send identity';
         const request: NonNullable<PluginUiHostApi['deviceState']> = async mutation => {
-            if (mutation.operation === 'update') stored = { ...stored, ...mutation.set };
+            if (mutation.operation === 'update') {
+                if (failIdentityWrite && typeof mutation.set.localId === 'string') {
+                    failIdentityWrite = false;
+                    throw new Error('Device write failed');
+                }
+                stored = { ...stored, ...mutation.set };
+            }
             return { status: 'ready', value: stored };
         };
         const editor = await mount({ work, chrome: 'touch', initialSelection: { frameId, layerId },
@@ -637,7 +647,7 @@ describe('Design collaboration', () => {
         await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-pin')!.click());
         await writeNote(editor.container.querySelector('.dce-thread')!, 'Yes please.');
         await act(async () => editor.button('Send')!.click());
-        expect(onComment).toHaveBeenCalledWith({ frameId: 'pricing-page', nodeId: cta }, 'Yes please.', { messageId: 'm1' });
+        expect(onComment).toHaveBeenCalledWith({ frameId: 'pricing-page', nodeId: cta }, 'Yes please.', { messageId: 'm1' }, undefined, undefined, expect.any(String));
         expect(onAskAgent).not.toHaveBeenCalled();
         await editor.unmount();
 
@@ -669,7 +679,7 @@ describe('Design collaboration', () => {
         await act(async () => shared.button('Comment on design')!.click());
         await writeNote(shared.container.querySelector('.dce-thread')!, 'Leave this here for the team.');
         await act(async () => shared.button('Send')!.click());
-        expect(onComment).toHaveBeenCalledExactlyOnceWith(target, 'Leave this here for the team.', null);
+        expect(onComment).toHaveBeenCalledExactlyOnceWith(target, 'Leave this here for the team.', null, undefined, undefined, expect.any(String));
         expect(onAskAgent).toHaveBeenCalledOnce();
         await shared.unmount();
     });
@@ -703,7 +713,7 @@ describe('Design collaboration', () => {
         await act(async () => editor.button('Comment on design')!.click());
         await writeNote(popover, 'Agreed, raise it.');
         await act(async () => editor.button('Send')!.click());
-        expect(onComment).toHaveBeenCalledWith({ frameId: 'pricing-page', nodeId: cta }, 'Agreed, raise it.', { messageId: 'm1' });
+        expect(onComment).toHaveBeenCalledWith({ frameId: 'pricing-page', nodeId: cta }, 'Agreed, raise it.', { messageId: 'm1' }, undefined, undefined, expect.any(String));
         expect(onAskAgent).toHaveBeenCalledOnce();
         await act(async () => editor.button('Comments')!.click());
         expect(editor.container.querySelector('.dce-cms')?.textContent).toContain('Jules Ortega');
@@ -1325,7 +1335,7 @@ describe('Design collaboration', () => {
         expect(onComment).toHaveBeenCalledWith(
             { frameId: 'pricing-page', nodeId: cta },
             { text: '', expressions: [admittedSticker] },
-            { messageId: 'm1' },
+            { messageId: 'm1' }, undefined, undefined, expect.any(String),
         );
 
         // The same attached sticker must pass the native canvas Discussion write before it can reopen.

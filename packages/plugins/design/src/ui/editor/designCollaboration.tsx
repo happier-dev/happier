@@ -10,7 +10,7 @@ import type { ArtifactRevisionV1, CanvasNodeRefV1 } from '@happier-dev/plugin-sd
  */
 import { flushSync } from 'react-dom';
 import { Fragment, createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { CanvasCommentReplyInputV1Schema, type DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
+import { CanvasCommentReplyInputV1Schema, CanvasDiscussionNoteV1Schema, type CanvasDiscussionNoteV1, type DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
@@ -143,7 +143,7 @@ export type DesignCommentExpressionHost = Readonly<{
 }>;
 
 /** Builds canonical Discussion message parts from either plain text or a rich draft with expressions. */
-export function buildDesignCommentParts(draft: DesignCommentInput): readonly DiscussionMessagePartV1[] {
+export function buildDesignCommentParts(draft: DesignCommentInput, localId?: string): readonly DiscussionMessagePartV1[] {
     if (typeof draft === 'string') {
         const trimmed = draft.trim();
         return trimmed ? [{ t: 'text', text: trimmed }] : [];
@@ -156,7 +156,7 @@ export function buildDesignCommentParts(draft: DesignCommentInput): readonly Dis
         const typeLabel = expression.kind === 'linked_gif' ? 'GIF' : say('plugins.design.ui.expression', 'Expression');
         parts.push({
             t: 'expression',
-            attachment: buildComposerExpressionAttachmentV1(expression, `expr-${index}-${globalThis.crypto.randomUUID()}`, typeLabel, expressionItemType),
+            attachment: buildComposerExpressionAttachmentV1(expression, `expr-${index}-${localId ?? globalThis.crypto.randomUUID()}`, typeLabel, expressionItemType),
         });
     }
     return parts;
@@ -559,7 +559,12 @@ function DesignCommentReactions({ reactions, viewerAccountId, people, expression
 export type DesignCommentSubmissionResult = Readonly<{ accepted: boolean; threadId?: string; handoff?: DesignHandoff }>;
 
 type DesignFeedbackTarget = 'agent' | 'comment';
-type FeedbackDraft = DesignCommentDraft & Readonly<{ audience?: DesignFeedbackTarget }>;
+type CommentTarget = CanvasDiscussionNoteV1['target'];
+type FeedbackDraft = DesignCommentDraft & Readonly<{
+    audience?: DesignFeedbackTarget;
+    localId?: string;
+    commentTarget?: CommentTarget;
+}>;
 
 function readFeedbackDraft(stored: Record<string, unknown> | undefined, linkThread: boolean): FeedbackDraft {
     const text = typeof stored?.text === 'string' ? stored.text : '';
@@ -572,7 +577,10 @@ function readFeedbackDraft(stored: Record<string, unknown> | undefined, linkThre
         else if (stored?.audience == null) audience = linkThread ? 'comment' : undefined;
         else audience = 'agent';
     }
-    return { text, expressions, linkReplyTo, audience };
+    const localId = audience === 'comment' && typeof stored?.localId === 'string' ? stored.localId : undefined;
+    const commentTarget = localId && !linkThread
+        ? CanvasDiscussionNoteV1Schema.shape.target.safeParse(stored?.commentTarget).data : undefined;
+    return { text, expressions, linkReplyTo, audience, localId, commentTarget };
 }
 /** Who reads it, always true and read from nowhere: no share list, no counts. */
 function designFeedbackAudience(target: DesignFeedbackTarget, inSession: boolean, thread: DesignCommentThread | null) {
@@ -621,8 +629,8 @@ export function DesignCommentPopover(props: {
     onCommentSettled?: () => void;
     itemEncryptionMode?: 'plain' | 'e2ee';
     accountEncryptionMode?: 'plain' | 'e2ee';
-    onDraftChange?: () => void;
-    onReply: (draft: DesignCommentInput, itemEncryptionMode?: 'plain' | 'e2ee', linkReplyTo?: string) => Promise<DesignCommentSubmissionResult | undefined>;
+    readCommentTarget?: () => CommentTarget | undefined;
+    onReply: (draft: DesignCommentInput, itemEncryptionMode: 'plain' | 'e2ee' | undefined, linkReplyTo: string | undefined, localId: string, commentTarget?: CommentTarget) => Promise<DesignCommentSubmissionResult | undefined>;
     onAskAgent: (draft: DesignCommentInput) => Promise<DesignCommentSubmissionResult | undefined>;
     /** Resolve the thread; offered only for an existing thread when the host can close it. */
     onResolve?: () => void;
@@ -691,18 +699,22 @@ export function DesignCommentPopover(props: {
         if (!draftDevice || !draftKey) return;
         return draftDevice({ operation: 'update', scope: 'plugin', key: draftKey, initial: emptyDraft,
             set: { text: next.text, expressions: draftParts(next), audience: next.audience ?? null,
+                localId: next.localId ?? null, commentTarget: next.commentTarget ?? null,
                 ...(!props.thread ? { itemEncryptionMode: hasContent ? itemEncryptionMode ?? null : null } : {}),
                 ...(linkThread ? { linkReplyTo: next.linkReplyTo ?? null } : {}),
             },
         });
     }
     function updateDraft(change: DesignCommentDraft, destination: DesignFeedbackTarget = target) {
-        const next: FeedbackDraft = change.text || change.expressions?.length
-            ? { ...change, audience: destination } : { ...change, audience: undefined };
-        retrySettlement.current = undefined;
         const previous = latestDraft.current;
-        if (previous.text !== next.text || previous.linkReplyTo !== next.linkReplyTo
-            || !pluginJsonValuesEqual(previous.expressions ?? [], next.expressions ?? [])) props.onDraftChange?.();
+        const audience = change.text || change.expressions?.length ? destination : undefined;
+        const unchanged = previous.text === change.text && previous.linkReplyTo === change.linkReplyTo
+            && previous.audience === audience && pluginJsonValuesEqual(previous.expressions ?? [], change.expressions ?? []);
+        const next: FeedbackDraft = { ...change, audience,
+            localId: unchanged ? previous.localId : undefined,
+            commentTarget: unchanged ? previous.commentTarget : undefined,
+        };
+        retrySettlement.current = undefined;
         showDraft(next);
         void writeDraft(next)?.then(
             result => { if (latestDraft.current === next) setDraftSaveFailed(result.status !== 'ready'); },
@@ -710,12 +722,13 @@ export function DesignCommentPopover(props: {
         );
     }
     // A dismissed composer can settle after its replacement writes to the same device key.
-    async function readSubmittedDraft(submitted: FeedbackDraft) {
+    async function readSubmittedDraft(submitted: FeedbackDraft, allowUnstoredId = false) {
         if (!draftDevice || !draftKey) return { same: true, draft: submitted };
         const kept = await draftDevice({ operation: 'read', scope: 'plugin', key: draftKey });
         if (kept.status !== 'ready') throw new Error('Cannot read the draft');
         const draft = readFeedbackDraft(isRecord(kept.value) ? kept.value : undefined, linkThread);
         return { same: draft.text === submitted.text && draft.linkReplyTo === submitted.linkReplyTo && draft.audience === submitted.audience
+            && (draft.localId === submitted.localId || (allowUnstoredId && draft.localId === undefined))
             && pluginJsonValuesEqual(draft.expressions, readStoredDraftExpressions(draftParts(submitted))), draft };
     }
     async function settleDraft(operation: () => Promise<boolean>, afterRetry?: () => void) {
@@ -781,14 +794,35 @@ export function DesignCommentPopover(props: {
         setSubmitting(true);
         setStatus(telling ? { tone: 'busy', text: threadId ? say('plugins.design.ui.openingASideChat', 'Opening a Side Chat…') : inSession ? say('plugins.design.ui.sendingToThisSession', 'Sending to this session…') : say('plugins.design.ui.openingADraft', 'Opening a draft…') } : null);
         let result: DesignCommentSubmissionResult | undefined;
-        const submitted = latestDraft.current;
+        let submitted = latestDraft.current;
+        if (standalone && !submitted.text && !submitted.expressions?.length) {
+            submitted = { ...submitted, expressions: [standalone], audience: 'comment' };
+            standalone = undefined;
+        }
         try {
+            const localId = (!standalone && submitted.localId) || globalThis.crypto.randomUUID();
+            const commentTarget = telling || linkThread ? undefined
+                : (!standalone ? submitted.commentTarget : undefined) ?? props.readCommentTarget?.();
+            if (!telling) {
+                if (!standalone) {
+                    const alreadyStored = submitted.localId === localId && submitted.commentTarget === commentTarget;
+                    submitted = { ...submitted, audience: 'comment', localId, commentTarget };
+                    latestDraft.current = submitted;
+                    if (!alreadyStored || draftSaveFailed) {
+                        try {
+                            const saved = await writeDraft(submitted);
+                            setDraftSaveFailed(saved !== undefined && saved.status !== 'ready');
+                        } catch {
+                            setDraftSaveFailed(true);
+                        }
+                    }
+                    setValue(submitted);
+                }
+            }
             const comment = standalone ? { text: '', expressions: [standalone] }
-                : pendingExpressions.length > 0 ? { text: draft, expressions: pendingExpressions } : draft;
+                : submitted.expressions?.length ? { text: submitted.text, expressions: submitted.expressions } : submitted.text;
             result = await (telling ? props.onAskAgent(draft)
-                : linkReplyTo !== undefined ? props.onReply(comment, undefined, linkReplyTo)
-                : props.thread || itemEncryptionMode === undefined ? props.onReply(comment)
-                : props.onReply(comment, itemEncryptionMode));
+                : props.onReply(comment, props.thread ? undefined : itemEncryptionMode, linkReplyTo, localId, commentTarget));
         } catch {
             // The host presents submission failures; a rejected callback also keeps the draft.
         }
@@ -800,7 +834,7 @@ export function DesignCommentPopover(props: {
                     if (composer.current) props.onCommentSettled?.();
                 };
                 const settled = await settleDraft(async () => {
-                    const { same } = await readSubmittedDraft(submitted);
+                    const { same } = await readSubmittedDraft(submitted, !standalone);
                     if (!same) return true;
                     if (standalone && !threadId && created && props.onThreadCreated
                         && draftDevice && props.draftDevice && (submitted.text || submitted.expressions?.length)) {
@@ -818,14 +852,14 @@ export function DesignCommentPopover(props: {
                 if (composer.current && created) props.onThreadCreated?.(created);
                 if (settled) commentSettled();
             } else if (!telling && standalone) {
-                const restored: FeedbackDraft = { ...submitted, expressions: [...(submitted.expressions ?? []), standalone], audience: 'comment' };
+                const restored: FeedbackDraft = { ...submitted, expressions: [...(submitted.expressions ?? []), standalone], audience: 'comment', localId: undefined, commentTarget: undefined };
                 showDraft(restored);
                 await settleDraft(async () => {
                     const { same, draft: kept } = await readSubmittedDraft(submitted);
-                    const next = same ? restored : { ...kept, expressions: [...(kept.expressions ?? []), standalone] };
+                    const next = same ? restored : { ...kept, expressions: [...(kept.expressions ?? []), standalone], localId: undefined, commentTarget: undefined };
                     const saved = same ? await writeDraft(next) : draftDevice && draftKey
                         ? await draftDevice({ operation: 'update', scope: 'plugin', key: draftKey,
-                            initial: emptyDraft, set: { expressions: draftParts(next) },
+                            initial: emptyDraft, set: { expressions: draftParts(next), localId: null, commentTarget: null },
                         }) : undefined;
                     if (saved && saved.status !== 'ready') return false;
                     if (!same) showDraft(next);

@@ -1221,28 +1221,25 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     | { kind: 'discussion'; key: string; action: ReturnType<typeof prepareDesignComment> }
     | { kind: 'link'; key: string; action: Promise<JsonValue> };
   const preparedPosts = new Map<string, PreparedPost>();
-  function clearPreparedComment(target: CommentTarget, parent: unknown) {
-    preparedPosts.delete(commentSlot(target, parent));
-  }
-  async function prepareLinkReply(parent: DesignLinkReviewParent, draft: DesignCommentInput): Promise<JsonValue> {
+  async function prepareLinkReply(parent: DesignLinkReviewParent, draft: DesignCommentInput, localId: string): Promise<JsonValue> {
     // Guests see the name a reply carries; the owner's profile name, else "Owner".
     const profile = await input.executeAction('account.profile.get', {}, options);
     const name = !isPluginActionApprovalRequestCreated(profile) && isRecord(profile) && typeof profile.name === 'string' && profile.name.trim()
       ? profile.name.trim() : say('plugins.design.ui.owner', 'Owner');
-    const parts = buildDesignCommentParts(draft);
+    const parts = buildDesignCommentParts(draft, localId);
     return {
       artifactId: parent.artifactId, shareId: parent.shareId,
       ...(parent.cloudDestination ? { cloudDestination: parent.cloudDestination } : {}),
-      comment: { localId: globalThis.crypto.randomUUID(), replyTo: parent.commentId,
+      comment: { localId, replyTo: parent.commentId,
         content: { t: 'plain', v: { v: 1, parts, publicReview: { name } } } },
     } as unknown as JsonValue;
   }
-  async function replyOnLink(slot: string, parent: DesignLinkReviewParent, draft: DesignCommentInput): Promise<DesignCommentSubmissionResult | undefined> {
+  async function replyOnLink(slot: string, parent: DesignLinkReviewParent, draft: DesignCommentInput, localId: string): Promise<DesignCommentSubmissionResult | undefined> {
     try {
-      const key = JSON.stringify([parent, draft]);
+      const key = localId;
       let prepared = preparedPosts.get(slot);
       if (prepared?.kind !== 'link' || prepared.key !== key) {
-        const action = prepareLinkReply(parent, draft).catch(error => {
+        const action = prepareLinkReply(parent, draft, localId).catch(error => {
           if (preparedPosts.get(slot)?.action === action) preparedPosts.delete(slot);
           throw error;
         });
@@ -1388,14 +1385,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return applyPostedMessage(receipt);
   }
 
-  async function comment(target: Readonly<{ frameId: string; nodeId: string }>, draft: DesignCommentInput, parent: unknown, itemEncryptionMode?: 'plain' | 'e2ee') {
+  async function comment(target: Readonly<{ frameId: string; nodeId: string }>, draft: DesignCommentInput, parent: unknown, localId: string,
+    itemEncryptionMode: 'plain' | 'e2ee' | undefined, commentTarget?: CanvasNodeRefV1) {
     let itemComment: Parameters<typeof failureText>[4];
     try {
       const slot = commentSlot(target, parent);
-      const key = JSON.stringify([draft, itemEncryptionMode]);
+      const key = JSON.stringify([localId, itemEncryptionMode]);
       let prepared = preparedPosts.get(slot);
       if (prepared?.kind !== 'discussion' || prepared.key !== key) {
-        prepared = { kind: 'discussion', key, action: prepareDesignComment(nodeRef(target), draft, parent, input.serverId, itemEncryptionMode) };
+        prepared = { kind: 'discussion', key, action: prepareDesignComment(commentTarget ?? nodeRef(target), draft, parent, input.serverId, localId, itemEncryptionMode) };
         preparedPosts.set(slot, prepared);
       }
       const { action } = prepared;
@@ -2913,7 +2911,6 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           } : {})}
           commentItemEncryptionMode={artifact?.storageMode}
           commentAccountEncryptionMode={input.accountEncryptionMode}
-          onCommentDraftChange={clearPreparedComment}
           comments={discussionProjection.comments}
           proposals={discussionProjection.proposals}
           {...(shareChoices.length && !repo?.failure ? { share: shareChoices } : {})}
@@ -3014,12 +3011,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             } : {}),
           } : {})}
           {...(input.expressionHost ? { expressionHost: input.expressionHost } : {})}
+          {...(artifact ? { readCommentTarget: nodeRef } : {})}
           {...(artifact || linkReviewDemand.openLinkReview ? {
-            onComment: async (target: Parameters<typeof nodeRef>[0], draft: DesignCommentInput, parent: unknown, itemEncryptionMode?: 'plain' | 'e2ee', linkReplyTo?: string) => {
+            onComment: async (target: Parameters<typeof nodeRef>[0], draft: DesignCommentInput, parent: unknown,
+              itemEncryptionMode: 'plain' | 'e2ee' | undefined, linkReplyTo: string | undefined, localId: string, commentTarget?: CanvasNodeRefV1) => {
               if (isDesignLinkReviewParent(parent)) {
-                return replyOnLink(commentSlot(target, parent), linkReplyTo === undefined ? parent : { ...parent, commentId: linkReplyTo }, draft);
+                return replyOnLink(commentSlot(target, parent), linkReplyTo === undefined ? parent : { ...parent, commentId: linkReplyTo }, draft, localId);
               }
-              if (artifact) return comment(target, draft, parent, itemEncryptionMode);
+              if (artifact) return comment(target, draft, parent, localId, itemEncryptionMode, commentTarget);
             },
           } : {})}
           {...(linkReviewDemand.openLinkReview ? { onModerateComment: moderateLinkComment } : {})}

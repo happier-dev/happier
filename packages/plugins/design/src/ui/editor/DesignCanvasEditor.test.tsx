@@ -1844,7 +1844,7 @@ describe('Studio canvas tools', () => {
     const recipient = () => editor.container.querySelector('.dce-thread [role=radio][aria-checked=true]')?.textContent;
     await write('Start a new discussion.');
     await act(async () => editor.button('Send')!.click());
-    expect(onComment).toHaveBeenCalledExactlyOnceWith(target, 'Start a new discussion.', null);
+    expect(onComment).toHaveBeenCalledExactlyOnceWith(target, 'Start a new discussion.', null, undefined, undefined, expect.any(String));
     await editor.render({ comments: [{ id: 't1', ...target, where: 'Start a Team', resolved: false, parent,
       messages: [{ id: 'message-1', author: { name: 'Jules', initials: 'J', color: '#888', agent: false },
         text: 'Start a new discussion.', at: '10:14' }],
@@ -1867,7 +1867,7 @@ describe('Studio canvas tools', () => {
     await write('A separate new comment.');
     await act(async () => editor.button('Send')!.click());
     expect(onComment).toHaveBeenCalledTimes(2);
-    expect(onComment).toHaveBeenLastCalledWith(target, 'A separate new comment.', null);
+    expect(onComment).toHaveBeenLastCalledWith(target, 'A separate new comment.', null, undefined, undefined, expect.any(String));
     expect(onAskAgent).not.toHaveBeenCalled();
   });
 
@@ -1930,7 +1930,7 @@ describe('Studio canvas tools', () => {
         field.dispatchEvent(new Event('input', { bubbles: true }));
       });
       await act(async () => editor.button(pointerType === 'touch' ? 'Post comment' : 'Send')!.click());
-      expect(onComment).toHaveBeenCalledWith({ frameId: 'pricing-page', nodeId: work.frames['pricing-page']!.layerTree.roots[0] }, 'More room here?', null);
+      expect(onComment).toHaveBeenCalledWith({ frameId: 'pricing-page', nodeId: work.frames['pricing-page']!.layerTree.roots[0] }, 'More room here?', null, undefined, undefined, expect.any(String));
     } finally { await editor.unmount(); }
   });
 
@@ -2016,7 +2016,7 @@ describe('Studio canvas tools', () => {
       expect(thread().querySelector('[role="alert"]')?.textContent).toContain('Not saved');
       expect.soft(thread().textContent).toContain('More space?');
       await post('Above the heading.');
-      expect(onComment.mock.lastCall?.slice(1)).toEqual(['Above the heading.', parent]);
+      expect(onComment.mock.lastCall?.slice(1, 3)).toEqual(['Above the heading.', parent]);
     } finally { await editor.unmount(); }
   });
 
