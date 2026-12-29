@@ -202,7 +202,17 @@ const actions = {
     [ids.siteMove]: { ...global, title: { key: 'bundledPlugins.seo.text.moveAnSeoSite', fallback: 'Move an SEO site' }, dangerLevel: 'writesRemote' as const, changesAccount: true,
         execution,
         confirmationWhen: { presentUserUi: { op: 'not' as const, predicate: { op: 'eq' as const, path: 'destination', value: null } } },
-        confirmation: { title: { key: 'bundledPlugins.seo.text.moveSeoSite', fallback: 'Move SEO site' }, body: { key: 'bundledPlugins.seo.text.transferRetainedCrawlAndSearchConsoleHistory', fallback: 'Transfer retained crawl and Search Console history and update the daily schedule. When moving to Happier Cloud, its workers can read this history and the site inputs they use, including the public IndexNow key.' } },
+        confirmation: {
+            title: { key: 'bundledPlugins.seo.text.moveToHappierCloud', fallback: 'Move to Happier Cloud' },
+            body: { key: 'bundledPlugins.seo.text.transferRetainedCrawlAndSearchConsoleHistory', fallback: 'Transfer retained crawl and Search Console history and update the daily schedule. When moving to Happier Cloud, its workers can read this history and the site inputs they use, including the public IndexNow key.' },
+            confirmLabel: { key: 'bundledPlugins.seo.text.moveToHappierCloud', fallback: 'Move to Happier Cloud' },
+            variant: {
+                when: { op: 'eq' as const, path: 'destination.kind', value: 'machine' },
+                title: { key: 'bundledPlugins.seo.text.moveToComputer', fallback: 'Move to computer' },
+                body: { key: 'bundledPlugins.seo.text.transferSeoHistoryToComputer', fallback: 'Transfer retained crawl and Search Console history to your computer and update the daily schedule.' },
+                confirmLabel: { key: 'bundledPlugins.seo.text.moveToComputer', fallback: 'Move to computer' },
+            },
+        },
         cli: { path: ['seo', 'site', 'move'] }, tool: { name: 'seo_site_move' },
         inputSchema: moveSiteInput, run: moveSite },
     [ids.sitePlacement]: { ...safe, title: { key: 'bundledPlugins.seo.text.readSeoSitePlacement', fallback: 'Read SEO site placement' }, inputSchema: siteInput,

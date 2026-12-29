@@ -91,10 +91,10 @@ it('opens Sites and Posts using the Site inventory and Social Action results', a
   await mounted.pressByName('docs.fathom.dev, Weekly crawl');
   await mounted.pressByName('Queue, 2 need you');
   await mounted.pressByName('Replies');
-  expect(openSurface.mock.calls.map(([request]) => ({ view: request.view, input: request.input }))).toEqual([
-    { view: { pluginId: SEO_PLUGIN_ID, localId: 'growth' }, input: { siteId: SITES[1].id } },
-    { view: { pluginId: 'happier.social', localId: 'posts' }, input: { view: 'queue' } },
-    { view: { pluginId: 'happier.social', localId: 'posts' }, input: { view: 'replies' } },
+  expect(openSurface.mock.calls.map(([request]) => request)).toEqual([
+    expect.objectContaining({ view: { pluginId: SEO_PLUGIN_ID, localId: 'growth' }, input: { siteId: SITES[1].id } }),
+    expect.objectContaining({ view: { pluginId: 'happier.social', localId: 'posts' }, subPath: 'queue' }),
+    expect.objectContaining({ view: { pluginId: 'happier.social', localId: 'posts' }, subPath: 'replies' }),
   ]);
   expect(socialInputs).toEqual([{ summary: true }]);
 });
@@ -176,8 +176,10 @@ it('keeps the Social views reachable when the post history cannot be read', asyn
     openSurface,
   });
   expect(mounted.text()).toContain('Social');
-  await mounted.pressByName('Published');
-  expect(openSurface).toHaveBeenCalledWith(expect.objectContaining({ input: { view: 'published' } }));
+  for (const [label, subPath] of [['Published', 'published'], ['Replies', 'replies'], ['Campaigns', 'campaigns'], ['Queue', 'queue']] as const) {
+    await mounted.pressByName(label);
+    expect(openSurface).toHaveBeenLastCalledWith(expect.objectContaining({ subPath }));
+  }
 });
 
 it.each([['column', renderSurface], ['page', renderGrowthPage]] as const)(

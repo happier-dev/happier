@@ -19,6 +19,13 @@ export const errorCode = (error: unknown) =>
     : 'seo_read_failed';
 export function seoFailure(error: unknown, text: SeoWords['text']): SeoFailure {
   const settled = projectPluginActionRejectionV1(error, text);
+  const code = errorCode(error);
+  if (code === 'seo_read_failed' || code === 'internal_error') {
+    if (settled.status === 'error' || settled.status === 'outcomeUnknown') {
+      const message = text('plugins.seo.ui.theReadFailed', 'The read failed.');
+      return { ...settled, message, authoredMessage: message };
+    }
+  }
   return settled.status === 'error' || settled.status === 'outcomeUnknown' ? settled
     : seoSentence(errorCode(error), text('plugins.seo.ui.theReadFailed', 'The read failed.'));
 }

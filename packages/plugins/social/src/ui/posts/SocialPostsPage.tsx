@@ -99,6 +99,7 @@ export type SocialPostsPageProps = Readonly<{
   /** The network's mark, from the plugin's declared service marks; absent, cards name the network in words. */
   networkMark: SocialNetworkMark;
   initialTab?: SocialPostsTab;
+  tab?: SocialPostsTab;
   initialPublicationKey?: string;
   onTabChange?: (tab: SocialPostsTab) => void;
   historyState?: ReactNode;
@@ -1057,7 +1058,8 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
     const { width, height } = event.nativeEvent.layout;
     setSize(previous => previous?.width === width && previous.height === height ? previous : { width, height });
   }, []);
-  const [tab, setTab] = useState<SocialPostsTab>(props.initialTab ?? 'queue');
+  const [localTab, setLocalTab] = useState<SocialPostsTab>(props.initialTab ?? 'queue');
+  const tab = props.tab ?? localTab;
   // What the open Composer started from; null while it is closed.
   const [composing, setComposing] = useState<Pick<SocialComposerProps, 'initialMedia' | 'initialText' | 'initialDraft' | 'slot'> | null>(() =>
     props.initialCompose === true && props.composer !== undefined ? {
@@ -1077,17 +1079,22 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
   const [conditions, setConditions] = useState<readonly SocialCondition[]>(
     props.initialConditions ?? NO_CONDITIONS,
   );
-  const onTabChange = props.onTabChange;
-  const onTab = useCallback((next: string) => {
-    const chosen = SOCIAL_POSTS_TABS.find((candidate) => candidate === next);
-    if (chosen === undefined) return;
-    setTab(chosen);
+  const [previousTab, setPreviousTab] = useState(tab);
+  if (previousTab !== tab) {
+    // A filter belongs to the list it narrows.
+    setPreviousTab(tab);
     setPosted(null);
-    onTabChange?.(chosen);
-    // A filter belongs to the list it narrows: each tab opens on its own whole list.
     setConditions(NO_CONDITIONS);
     setQuery('');
-  }, [onTabChange]);
+  }
+  const onTabChange = props.onTabChange;
+  const controlled = props.tab !== undefined;
+  const onTab = useCallback((next: string) => {
+    const chosen = SOCIAL_POSTS_TABS.find(candidate => candidate === next);
+    if (chosen === undefined) return;
+    if (!controlled) setLocalTab(chosen);
+    onTabChange?.(chosen);
+  }, [controlled, onTabChange]);
   const header = (
     <PageHeader
       title={t('plugins.social.title', 'Social')}

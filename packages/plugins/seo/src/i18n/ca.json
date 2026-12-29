@@ -283,6 +283,7 @@
   "plugins.seo.ui.monthlyOnTheFirst": "El dia 1 de cada mes",
   "plugins.seo.ui.enableDeployReviews": "Activa les revisions de desplegaments",
   "plugins.seo.ui.scheduleDeployReviews": "Programa les revisions de desplegaments",
+  "plugins.seo.ui.deployReviewsCouldNotBeRead": "No s’han pogut llegir les revisions de desplegaments",
   "plugins.seo.ui.toCountConversionsYourHome": "Per comptar conversions, el teu Home pot llegir l’entorn d’Analytics i l’esdeveniment objectiu d’aquest lloc. Si canvies l’objectiu, desactiva i torna a activar les revisions de desplegaments.",
   "plugins.seo.ui.period": "Període",
   "plugins.seo.ui.7d": "7 d",

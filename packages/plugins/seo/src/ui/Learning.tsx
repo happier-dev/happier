@@ -114,7 +114,7 @@ export type SeoLearningProps = Readonly<{
   seatLine: string | null;
   machineName: string;
   takeaways: Readonly<{ title: string; onOpen: () => void }> | null;
-  result: SeoLearningResult;
+  result: SeoLearningResult | null;
 }>;
 
 export function SeoLearning(props: SeoLearningProps) {
@@ -150,7 +150,7 @@ export function SeoLearning(props: SeoLearningProps) {
         <ContentInset>
           <Stack gap="small">
             {props.reviewAction}
-            {result.kind === 'none' ? (
+            {result === null ? null : result.kind === 'none' ? (
               props.takeaways ? null : <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.noRunYet', 'No run yet.')} />
             ) : result.kind === 'noEligibleDeploys' ? (
               <Text
@@ -287,10 +287,13 @@ export function SeoSiteLearning({ site, machineName, connectedAccount, placement
   }
 
   const hostedResult: HostedDeployLearningResult | undefined = hostedRead.kind === 'ready' ? hostedRead.value : undefined;
-  const result: SeoLearningResult = manualResult.kind !== 'none' ? manualResult
+  const result: SeoLearningResult | null = manualResult.kind !== 'none' ? manualResult
     : hostedResult?.status === 'written' ? { ...hostedResult, kind: 'written' }
-      : hostedResult?.status === 'no_eligible_deploys' ? { kind: 'noEligibleDeploys' } : { kind: 'none' };
-  const artifactId = (result.kind === 'written' ? result.artifactId : undefined) ?? hostedResult?.artifactId ?? latestLearningArtifactId;
+      : hostedResult?.status === 'no_eligible_deploys' ? { kind: 'noEligibleDeploys' }
+        : schedulesRead.kind === 'ready' && hostedRead.kind === 'ready' && !latestLearningArtifactId ? { kind: 'none' } : null;
+  const artifactId = (result?.kind === 'written' ? result.artifactId : undefined) ?? hostedResult?.artifactId ?? latestLearningArtifactId;
+  const reviewReadFailure = schedulesRead.kind === 'failed' ? { failure: schedulesRead.failure, retry: retrySchedules }
+    : hostedRead.kind === 'failed' ? { failure: hostedRead.failure, retry: retryHostedRead } : null;
   return (
     <SeoLearning
       offer={offer}
@@ -319,11 +322,13 @@ export function SeoSiteLearning({ site, machineName, connectedAccount, placement
             </Stack> : <Button title={text('plugins.seo.ui.scheduleDeployReviews', 'Schedule deploy reviews')} variant="secondary" onPress={() => setChoosingCadence(true)} /> : null}
           {conversionGoal && (savedSchedule || choosingCadence) ? <Text variant="meta" tone="secondary"
             value={text('plugins.seo.ui.toCountConversionsYourHome', "To count conversions, your Home can read this Site's Analytics environment and goal event. If you change the goal, turn deploy reviews off and on.")} /> : null}
-          {schedulesRead.kind === 'failed' ? <Action.Failure layout="centered" execution={schedulesRead.failure} onRetry={retrySchedules} /> : null}
+          {reviewReadFailure ? <Action.Failure layout="centered" execution={reviewReadFailure.failure}
+            title={text('plugins.seo.ui.deployReviewsCouldNotBeRead', 'Deploy reviews could not be read')}
+            onRetry={reviewReadFailure.retry} /> : null}
           {schedules && !savedSchedule && placementRead.kind === 'failed'
-            ? <Action.Failure layout="centered" execution={placementRead.failure} onRetry={retryPlacement} /> : null}
+            ? <Action.Failure layout="centered" execution={placementRead.failure}
+                title={text('plugins.seo.ui.sitePlacementCouldNotBe', 'Site placement could not be read')} onRetry={retryPlacement} /> : null}
           {scheduleFailure ? <Action.Failure layout="centered" execution={scheduleFailure} /> : null}
-          {hostedRead.kind === 'failed' ? <Action.Failure layout="centered" execution={hostedRead.failure} onRetry={retryHostedRead} /> : null}
           {review.execution.status === 'error' || review.execution.status === 'outcomeUnknown'
             ? <Action.Failure layout="centered" execution={review.execution} />
             : null}

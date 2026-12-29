@@ -283,6 +283,7 @@
   "plugins.seo.ui.monthlyOnTheFirst": "Pierwszego dnia miesiąca",
   "plugins.seo.ui.enableDeployReviews": "Włącz przeglądy wdrożeń",
   "plugins.seo.ui.scheduleDeployReviews": "Zaplanuj przeglądy wdrożeń",
+  "plugins.seo.ui.deployReviewsCouldNotBeRead": "Nie udało się odczytać przeglądów wdrożeń",
   "plugins.seo.ui.toCountConversionsYourHome": "Aby liczyć konwersje, twój Home może odczytywać środowisko Analytics i zdarzenie celu tej witryny. Po zmianie celu wyłącz i ponownie włącz przeglądy wdrożeń.",
   "plugins.seo.ui.period": "Okres",
   "plugins.seo.ui.7d": "7 d",

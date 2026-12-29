@@ -119,20 +119,24 @@ function ScheduledPostContext({ hostApi, row, reload, undo }: Readonly<{
     }} />;
 }
 
-/** The tab a launch names (`{ view: 'replies' }`, as the Growth column opens it); any other launch opens the Queue. */
+/** Older callers can still select a tab with launch input. */
 function launchTab(launchInput: unknown): SocialPostsTab | undefined {
   const view = launchInput && typeof launchInput === 'object' && 'view' in launchInput ? launchInput.view : undefined;
   return SOCIAL_POSTS_TABS.find(tab => tab === view);
 }
 
-export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface(function SocialPostsSurface({ hostApi, launchInput }) {
+export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface(function SocialPostsSurface({ hostApi, launchInput, subPath }) {
   const t = usePluginTranslation();
   const { locale, accountScope } = useSurfaceContext();
   const { active } = usePluginSurfaceActivity();
   const publicationKey = launchInput && typeof launchInput === 'object' && 'publicationKey' in launchInput
     && typeof launchInput.publicationKey === 'string' ? launchInput.publicationKey : undefined;
-  const initialTab = publicationKey ? 'published' : launchTab(launchInput);
-  const [activeTab, setActiveTab] = useState(initialTab);
+  const routeTab = SOCIAL_POSTS_TABS.find(tab => tab === subPath);
+  const canReplaceLocation = hostApi.version().methods.includes('replacePageLocation');
+  const legacyTab = publicationKey ? 'published' : launchTab(launchInput);
+  const [localSelection, setLocalSelection] = useState<{ subPath: typeof subPath; tab: SocialPostsTab }>();
+  const activeTab = !canReplaceLocation && localSelection && localSelection.subPath === subPath
+    ? localSelection.tab : routeTab ?? (subPath ? undefined : legacyTab) ?? 'queue';
   const [composerOpen, setComposerOpen] = useState(false);
   const [inbox, setInbox] = useState(INITIAL_INBOX_STATE);
   // Happier Design's Send to Social: the Composer opens with the handed-over images.
@@ -141,7 +145,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     retryFailedReads, reloadAccounts, reloadHistory } =
     useSocialData(hostApi, activeTab !== 'replies' || composerOpen || handoff !== null || inbox.needsHistory);
   const plugins = useOptionalPlugins(hostApi, accounts.length > 0 || composerOpen || handoff !== null);
-  const drafts = useSocialDrafts(hostApi, (activeTab ?? 'queue') === 'queue');
+  const drafts = useSocialDrafts(hostApi, activeTab === 'queue');
   const resolvedHandoff = handoff === null || handoff === 'preparing' || 'retry' in handoff ? null : handoff;
   const analytics = plugins?.analytics ?? 'unavailable';
   const inboxControllerRef = useRef<AbortController | null>(null);
@@ -496,10 +500,11 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     onComposerChange={setComposerOpen}
     clock={clock}
     networkMark={renderNetworkMark}
-    {...(initialTab ? { initialTab } : {})}
+    tab={activeTab}
     {...(publicationKey ? { initialPublicationKey: publicationKey } : {})}
-    onTabChange={next => {
-      setActiveTab(next);
+    onTabChange={tab => {
+      if (canReplaceLocation) void hostApi.replacePageLocation(tab).catch(() => undefined);
+      else setLocalSelection({ subPath, tab });
     }}
     historyState={hasHistorySnapshot ? null : historyState}
     repliesPaging={{ hasMore: inbox.nextCursor !== null,

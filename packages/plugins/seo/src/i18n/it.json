@@ -283,6 +283,7 @@
   "plugins.seo.ui.monthlyOnTheFirst": "Il primo di ogni mese",
   "plugins.seo.ui.enableDeployReviews": "Attiva le revisioni dei deploy",
   "plugins.seo.ui.scheduleDeployReviews": "Pianifica le revisioni dei deploy",
+  "plugins.seo.ui.deployReviewsCouldNotBeRead": "Impossibile leggere le revisioni dei deploy",
   "plugins.seo.ui.toCountConversionsYourHome": "Per contare le conversioni, la tua Home può leggere l’ambiente Analytics e l’evento obiettivo di questo sito. Se cambi l’obiettivo, disattiva e riattiva le revisioni dei deploy.",
   "plugins.seo.ui.period": "Periodo",
   "plugins.seo.ui.7d": "7 g",

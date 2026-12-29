@@ -283,6 +283,7 @@
   "plugins.seo.ui.monthlyOnTheFirst": "Tous les mois, le premier",
   "plugins.seo.ui.enableDeployReviews": "Activer les bilans des déploiements",
   "plugins.seo.ui.scheduleDeployReviews": "Planifier les bilans des déploiements",
+  "plugins.seo.ui.deployReviewsCouldNotBeRead": "Les bilans des déploiements n’ont pas pu être lus",
   "plugins.seo.ui.toCountConversionsYourHome": "Pour compter les conversions, ton Home peut lire l’environnement Analytics et l’événement objectif de ce site. Si tu changes l’objectif, désactive puis réactive les bilans des déploiements.",
   "plugins.seo.ui.period": "Période",
   "plugins.seo.ui.7d": "7 j",

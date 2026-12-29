@@ -155,6 +155,7 @@ async function mountNative(
   launchInput?: JsonValue,
   adapterOptions?: Parameters<typeof createPluginUiRnwSemanticSurfaceAdapter>[0],
   surfaceContext = createSurfaceContextFixture({ locale: 'en-US', platform: 'web' }),
+  subPath?: string,
 ) {
   let fixture!: PluginUiTestkit;
   await act(async () => {
@@ -163,6 +164,7 @@ async function mountNative(
       authorPlugin: { id: 'happier.social', version: '0.0.0' },
       surface: context => surface({ ...context, activity: { active: true } }),
       ...(launchInput === undefined ? {} : { launchInput }),
+      ...(subPath === undefined ? {} : { subPath }),
       surfaceContext,
       adapter: createPluginUiRnwSemanticSurfaceAdapter(adapterOptions),
       handlers,
@@ -3600,7 +3602,7 @@ describe('Growth: Social live published posts', () => {
 
   async function livePublished(actions: Readonly<Record<string, (input: unknown) => unknown>>, analytics = false, launchInput?: JsonValue,
     openSideChat?: PluginUiTestkitHostHandlers['openSideChat'],
-    recoveryHandlers?: Pick<PluginUiTestkitHostHandlers, 'openConnectedAccounts' | 'openExternalLink'>) {
+    recoveryHandlers?: Pick<PluginUiTestkitHostHandlers, 'openConnectedAccounts' | 'openExternalLink' | 'replacePageLocation'>, subPath?: string) {
     const { default: surface } = await import('./SocialPostsSurface.js');
     return mountNative(surface, {
       executeAction: ({ action, input }) => {
@@ -3622,8 +3624,25 @@ describe('Growth: Social live published posts', () => {
       ...recoveryHandlers,
     }, launchInput, undefined, createSurfaceContextFixture({
       locale: 'en-US', platform: 'web', accountScope: { serverId: 'social-test-home', accountId: nativeAccount.accountId },
-    }));
+    }), subPath);
   }
+
+  it('selects the routed tab on mount and follows host location changes in both directions', async () => {
+    const replacePageLocation = vi.fn(async ({ subPath }: { subPath: string }): Promise<string> => {
+      await page.updatePageLocation(subPath);
+      return subPath;
+    });
+    const page = await livePublished({}, false, undefined, undefined, { replacePageLocation }, 'published');
+    expect((await page.getByRole('tab', { name: 'Published' })).state?.selected).toBe(true);
+    await page.press(await page.getByRole('tab', { name: 'Campaigns' }));
+    await vi.waitFor(() => expect(replacePageLocation).toHaveBeenLastCalledWith(expect.objectContaining({ subPath: 'campaigns' })));
+    await vi.waitFor(async () => expect((await page.getByRole('tab', { name: 'Campaigns' })).state?.selected).toBe(true));
+    for (const [location, label] of [['published', 'Published'], ['replies', 'Replies'], ['campaigns', 'Campaigns'], ['replies', 'Replies'],
+      ['published', 'Published'], ['replies', 'Replies'], ['', 'Queue']] as const) {
+      await act(async () => page.updatePageLocation(location));
+      expect((await page.getByRole('tab', { name: label })).state?.selected).toBe(true);
+    }
+  });
 
   it.each(['same project', 'mixed projects', 'no project'] as const)(
     'seeds a campaign draft from its own history (%s)', async (scenario) => {
@@ -3899,7 +3918,8 @@ describe('Growth: Social live published posts', () => {
     const page = await livePublished({
       'scheduled-list': history,
       'published-metrics': metrics,
-    }, true, { publicationKey });
+      // A page in a column starts on an empty location.
+    }, true, { publicationKey }, undefined, undefined, '');
     await page.getByRole('tab', { name: 'Published', state: { selected: true } });
     await vi.waitFor(() => expect(byTestId('social.metric.siteClicks')?.textContent).toContain('42'));
     expect(history).toHaveBeenCalledOnce();

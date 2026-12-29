@@ -400,6 +400,8 @@ export function SeoSiteSurface(
   const audit = React.useMemo(() => baselineAudit?.crawl && extensions?.crawl?.crawlId === baselineAudit.crawl.crawlId
     ? { ...baselineAudit, extensions: extensions.extensions, sourceErrors: extensions.sourceErrors }
     : baselineAudit, [baselineAudit, extensions]);
+  const finishedCrawl = audit?.crawl ?? latest;
+  const confirmedNoFinishedCrawl = baselineAudit !== null && finishedCrawl === null;
   const issues = React.useMemo(() => audit ? auditIssues(audit, words) : [], [audit, words]);
   const openCard = issues.find(issue => issue.id === openIssueId && issue.code === 'missing_og_card');
   const auditedCrawlId = audit?.crawl?.crawlId;
@@ -544,9 +546,10 @@ export function SeoSiteSurface(
           : auditRead.kind === 'loading' ? { healthRead: { kind: 'loading' as const } } : {}),
         crawlsAfterDeploy: Boolean(site.environmentId && savedTrigger('deploy')),
         ...(offline ? { offlineCrawlMachine: machineName } : {}),
-        healthLine: latest ? text('plugins.seo.ui.fromTheCrawlOf', 'From the crawl of {time}. {pages}.', {
-          time: inSentence(formatMoment(latest.startedAt, now, words), words.locale), pages: pagesText(latest.pagesTotal, words) })
-          : offline ? '' : text('plugins.seo.ui.healthShowsAfterTheFirst', 'No finished crawl yet. Health shows after the first crawl.'),
+        healthLine: finishedCrawl ? text('plugins.seo.ui.fromTheCrawlOf', 'From the crawl of {time}. {pages}.', {
+          time: inSentence(formatMoment(finishedCrawl.startedAt, now, words), words.locale), pages: pagesText(finishedCrawl.pagesTotal, words) })
+          : confirmedNoFinishedCrawl && !offline
+            ? text('plugins.seo.ui.healthShowsAfterTheFirst', 'No finished crawl yet. Health shows after the first crawl.') : '',
         crawls: crawlRows(crawls?.items ?? [], { now, labels: deployLabels }, words),
       }
     : offline
@@ -570,7 +573,7 @@ export function SeoSiteSurface(
   const counts = issueCounts(issues);
   const diff = diffRead.kind === 'ready' && diffRead.value.crawlId === activeDiffCrawlId ? diffRead.value : null;
   const diffCrawl = diff ? crawls?.items.find((item) => item.crawlId === diff.crawlId) : undefined;
-  const auditViewCrawl = auditMode === 'diff' ? diffCrawl : audit !== null ? audit.crawl : latest;
+  const auditViewCrawl = auditMode === 'diff' ? diffCrawl : finishedCrawl;
   const refused = ({ execution }: { execution: PluginActionExecution }) =>
     execution.status === 'error' || execution.status === 'outcomeUnknown' ? execution : undefined;
   const bingFailure = refused(syncBing);
@@ -820,14 +823,15 @@ export function SeoSiteSurface(
           crawledLine={
             auditViewCrawl
               ? `${text('plugins.seo.ui.crawled', 'Crawled {time}', { time: inSentence(formatMoment(auditViewCrawl.startedAt, now, words), words.locale) })} · ${pagesText(auditViewCrawl.pagesTotal, words)}`
-              : auditMode === 'audit' ? text('plugins.seo.ui.notCrawledYet', 'Not crawled yet') : null
+              : auditMode === 'audit' && confirmedNoFinishedCrawl
+                ? text('plugins.seo.ui.notCrawledYet', 'Not crawled yet') : null
           }
           issues={issues}
           noIssues={audit?.crawl ? <Text tone="secondary" value={text('plugins.seo.ui.noIssuesEveryPageReads', 'No issues. Every page reads well.')} />
             : auditRead.kind === 'loading' ? <LoadingState title={text('plugins.seo.ui.readingTheLatestCrawl', 'Reading the latest crawl')} rows={3} />
             : auditRead.kind === 'failed' ? <Action.Failure layout="centered" execution={auditRead.failure}
                 title={text('plugins.seo.ui.theLatestCrawlCouldNot', 'The latest crawl could not be read')} onRetry={retryAudit} />
-            : <Text tone="secondary" value={text('plugins.seo.ui.noFinishedCrawlYet2', 'No finished crawl yet.')} />}
+            : confirmedNoFinishedCrawl ? <Text tone="secondary" value={text('plugins.seo.ui.noFinishedCrawlYet2', 'No finished crawl yet.')} /> : null}
           openIssueId={openIssueId}
           onOpenIssue={setOpenIssueId}
           search={auditSearch}

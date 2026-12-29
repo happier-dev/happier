@@ -283,6 +283,7 @@
   "plugins.seo.ui.monthlyOnTheFirst": "Monatlich am Ersten",
   "plugins.seo.ui.enableDeployReviews": "Deployment-Auswertungen einschalten",
   "plugins.seo.ui.scheduleDeployReviews": "Deployment-Auswertungen planen",
+  "plugins.seo.ui.deployReviewsCouldNotBeRead": "Die Deployment-Auswertungen konnten nicht gelesen werden",
   "plugins.seo.ui.toCountConversionsYourHome": "Um Conversions zu zählen, darf dein Home die Analytics-Umgebung und das Zielereignis dieser Website lesen. Wenn du das Ziel änderst, schalte die Deployment-Auswertungen aus und wieder ein.",
   "plugins.seo.ui.period": "Zeitraum",
   "plugins.seo.ui.7d": "7 T",

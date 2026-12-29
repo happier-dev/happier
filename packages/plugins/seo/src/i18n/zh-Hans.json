@@ -283,6 +283,7 @@
   "plugins.seo.ui.monthlyOnTheFirst": "每月 1 日",
   "plugins.seo.ui.enableDeployReviews": "启用部署回顾",
   "plugins.seo.ui.scheduleDeployReviews": "安排部署回顾",
+  "plugins.seo.ui.deployReviewsCouldNotBeRead": "无法读取部署回顾",
   "plugins.seo.ui.toCountConversionsYourHome": "为了统计转化，你的 Home 可以读取此站点的 Analytics 环境和目标事件。如果更改目标，请先关闭再重新开启部署回顾。",
   "plugins.seo.ui.period": "周期",
   "plugins.seo.ui.7d": "7 天",

@@ -2,6 +2,9 @@
 import { act, cloneElement, useState, type ReactElement } from 'react';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { PluginActionConfirmationV2Schema } from '@happier-dev/protocol';
+import { projectTargetActionApprovalInput, resolveTargetActionConfirmationPresentation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { accountDefinition } from '../accountActions.js';
 import { definePlugin, type JsonValue } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit, createSurfaceContextFixture, type PluginTestServicesFixture, type PluginUiTestkitExecuteActionInput } from '@happier-dev/plugin-sdk/testing';
 import { dataForSeoAccountRef, dataForSeoBrokenBacklinksRef, dataForSeoKeywordGapRef, seoChecksProtocol } from '@happier-dev/seo-protocol/v1';
@@ -2290,25 +2293,37 @@ describe('the site surface', () => {
     });
     mounted = await mountSeo(
       () => <SeoSiteSurface siteId="site-fathom" now={NOW} />,
-      { ...boundary, executeAction: async (call: { action: unknown }) => {
-        if ((call.action as { localId?: string }).localId === SEO_ACTION_IDS.audit && !recovered) return firstRead;
-        return boundary.executeAction(call);
-      } } as never,
+      {
+        ...boundary,
+        // The local snapshot has no cached crawl. Audit is the first read that can confirm the finished crawl.
+        readResource: () => ({ ...history, bytes: new TextEncoder().encode(JSON.stringify({ items: [], searchSyncedAt: NOW })) }),
+        executeAction: async (call: { action: unknown }) => {
+          if ((call.action as { localId?: string }).localId === SEO_ACTION_IDS.audit && !recovered) return firstRead;
+          return boundary.executeAction(call);
+        },
+      } as never,
     );
     await settle(mounted, 'Site health');
     const health = () => mounted!.byTestId('seo-site-health')?.textContent;
     expect(mounted.byTestId('seo-site-health')?.querySelector('[aria-label="Reading the latest crawl"]')).not.toBeNull();
-    expect(health()).not.toContain('No finished crawl yet');
+    const loadingHealth = health();
     // This site has no Environment, so no deploy starts a crawl.
     expect(mounted.byTestId('seo-crawls')?.textContent).not.toContain('Set to crawl after each deploy.');
 
     await act(async () => failAudit());
     await settle(mounted, 'The latest crawl could not be read');
-    expect(health()).toContain('The latest crawl could not be read');
-    expect(health()).not.toContain('No finished crawl yet');
+    const failedHealth = health();
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Audit' })));
+    await settle(mounted, 'The latest crawl could not be read');
+    expect(mounted.text()).not.toContain('Not crawled yet');
+    expect(loadingHealth).not.toContain('No finished crawl yet');
+    expect(failedHealth).toContain('The latest crawl could not be read');
+    expect(failedHealth).not.toContain('No finished crawl yet');
     recovered = true;
     await mounted.pressByName('Retry');
-    await settle(mounted, 'indexable');
+    await settle(mounted, 'Crawled ');
+    expect(mounted.text()).not.toContain('Not crawled yet');
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Overview' })));
     expect(health()).toContain('indexable');
   });
 
@@ -2840,6 +2855,35 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     expect(openResource).toHaveBeenCalledWith(expect.objectContaining({
       resource: { kind: 'artifact', artifactId: 'new-review' },
     }));
+  });
+
+  it('shows a retryable Learning read failure and confirms an empty history after recovery', async () => {
+    const boundary = handlers(false, []);
+    let recovered = false;
+    mounted = await mountSeoSurface(renderSeoSurface, {
+      ...boundary,
+      executeAction: async (call: { action: unknown }) => {
+        if (call.action === 'workflow.trigger.list') {
+          if (!recovered) throw new PluginError({ code: 'internal_error', message: 'Failed to fetch' });
+          return json({ sets: [] });
+        }
+        if ((call.action as { localId?: string }).localId === SEO_ACTION_IDS.sitePlacement) {
+          return json({ placement: null, rebindPending: false });
+        }
+        return boundary.executeAction(call);
+      },
+    }, { siteId: SITES[0]!.id });
+    await settle(mounted, '11.7k');
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Learning' })));
+    await mounted.getByRole('button', { name: 'Retry' });
+    expect(mounted.text()).not.toContain('No run yet.');
+    expect(mounted.text()).not.toContain('Failed to fetch');
+    expect(mounted.text()).toContain('Deploy reviews could not be read');
+    recovered = true;
+    await mounted.pressByName('Retry');
+    await settle(mounted, 'No run yet.');
+    expect(mounted.text()).toContain('No run yet.');
+    expect(mounted.text()).not.toContain('Deploy reviews could not be read');
   });
 
   it('opens Learning and reads the Always-On offer from the Home', async () => {
@@ -4384,4 +4428,19 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       expect.soft(mounted.text()).toContain(fact);
     }
   });
+});
+
+it.each([
+  { destination: { kind: 'cloud' }, label: 'Move to Happier Cloud', disclosure: 'its workers can read' },
+  { destination: { kind: 'machine', machineId: 'machine-1' }, label: 'Move to computer', disclosure: 'to your computer' },
+])('confirms the actual destination of a Site move ($destination.kind)', ({ destination, label, disclosure }) => {
+  const declaration = PluginActionConfirmationV2Schema.parse(accountDefinition.actions[SEO_ACTION_IDS.siteMove].confirmation);
+  const input = projectTargetActionApprovalInput({ siteId: SITES[0]!.id, destination }, []);
+  const confirmation = resolveTargetActionConfirmationPresentation(declaration, input);
+  expect(confirmation?.title).toMatchObject({ fallback: label });
+  expect(confirmation?.confirmLabel).toMatchObject({ fallback: label });
+  expect(confirmation?.body).toMatchObject({ fallback: expect.stringContaining(disclosure) });
+  if (destination.kind === 'machine') {
+    expect(confirmation?.body).not.toMatchObject({ fallback: expect.stringContaining('its workers can read') });
+  }
 });

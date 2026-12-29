@@ -283,6 +283,7 @@
   "plugins.seo.ui.monthlyOnTheFirst": "每月 1 日",
   "plugins.seo.ui.enableDeployReviews": "啟用部署回顧",
   "plugins.seo.ui.scheduleDeployReviews": "排定部署回顧",
+  "plugins.seo.ui.deployReviewsCouldNotBeRead": "無法讀取部署回顧",
   "plugins.seo.ui.toCountConversionsYourHome": "為了計算轉換，你的 Home 可以讀取此網站的 Analytics 環境和目標事件。如果變更目標，請先關閉再重新開啟部署回顧。",
   "plugins.seo.ui.period": "期間",
   "plugins.seo.ui.7d": "7 天",

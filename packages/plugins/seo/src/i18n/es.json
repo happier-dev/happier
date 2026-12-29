@@ -283,6 +283,7 @@
   "plugins.seo.ui.monthlyOnTheFirst": "El primer día de cada mes",
   "plugins.seo.ui.enableDeployReviews": "Activar los repasos de despliegues",
   "plugins.seo.ui.scheduleDeployReviews": "Programar los repasos de despliegues",
+  "plugins.seo.ui.deployReviewsCouldNotBeRead": "No se pudieron leer los repasos de despliegues",
   "plugins.seo.ui.toCountConversionsYourHome": "Para contar las conversiones, tu Home puede leer el entorno de Analytics y el evento objetivo de este sitio. Si cambias el objetivo, desactiva y vuelve a activar los repasos de despliegues.",
   "plugins.seo.ui.period": "Periodo",
   "plugins.seo.ui.7d": "7 d",

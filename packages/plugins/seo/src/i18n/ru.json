@@ -283,6 +283,7 @@
   "plugins.seo.ui.monthlyOnTheFirst": "Первого числа каждого месяца",
   "plugins.seo.ui.enableDeployReviews": "Включить обзоры деплоев",
   "plugins.seo.ui.scheduleDeployReviews": "Запланировать обзоры деплоев",
+  "plugins.seo.ui.deployReviewsCouldNotBeRead": "Не удалось прочитать обзоры деплоев",
   "plugins.seo.ui.toCountConversionsYourHome": "Чтобы считать конверсии, Ваш Home может читать среду Analytics и целевое событие этого сайта. Если Вы измените цель, выключите и снова включите обзоры деплоев.",
   "plugins.seo.ui.period": "Период",
   "plugins.seo.ui.7d": "7 дн.",

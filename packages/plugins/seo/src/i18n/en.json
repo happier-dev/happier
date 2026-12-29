@@ -283,6 +283,7 @@
   "plugins.seo.ui.monthlyOnTheFirst": "Monthly on the first",
   "plugins.seo.ui.enableDeployReviews": "Enable deploy reviews",
   "plugins.seo.ui.scheduleDeployReviews": "Schedule deploy reviews",
+  "plugins.seo.ui.deployReviewsCouldNotBeRead": "Deploy reviews could not be read",
   "plugins.seo.ui.toCountConversionsYourHome": "To count conversions, your Home can read this Site's Analytics environment and goal event. If you change the goal, turn deploy reviews off and on.",
   "plugins.seo.ui.period": "Period",
   "plugins.seo.ui.7d": "7d",

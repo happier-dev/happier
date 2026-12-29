@@ -77,7 +77,7 @@ function GrowthColumnSurface({ selectedId, keywordListId }: Readonly<{ selectedI
         rows: SOCIAL_VIEWS.map((view) => ({ ...view, title: socialTitles[view.id],
           ...(view.id === 'queue' && social.needYou ? { attention: text('plugins.seo.ui.needYou', '{count} need you', { count: social.needYou }) } : {}) })),
         selectedId: null,
-        onSelect: (view) => void host.openSurface(socialPostsView, { view }).catch(() => undefined),
+        onSelect: (view) => void host.openSurface(socialPostsView, undefined, { subPath: view }).catch(() => undefined),
       }}
     />
     {adding ? <SeoSiteForm

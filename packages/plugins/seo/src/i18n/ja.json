@@ -283,6 +283,7 @@
   "plugins.seo.ui.monthlyOnTheFirst": "毎月 1 日",
   "plugins.seo.ui.enableDeployReviews": "デプロイの振り返りをオンにする",
   "plugins.seo.ui.scheduleDeployReviews": "デプロイの振り返りを予約",
+  "plugins.seo.ui.deployReviewsCouldNotBeRead": "デプロイの振り返りを読み取れませんでした",
   "plugins.seo.ui.toCountConversionsYourHome": "コンバージョンを数えるために、Home はこのサイトの Analytics 環境と目標イベントを読み取れます。目標を変更したら、デプロイの振り返りを一度オフにしてからオンにしてください。",
   "plugins.seo.ui.period": "期間",
   "plugins.seo.ui.7d": "7日",
