@@ -595,6 +595,13 @@ export function matchesSessionAttentionTriggerTarget(
   return true;
 }
 
+/** An answer to the request that started this Run. Its turn may be left out; a turn that is named must match. */
+function answersTriggeringAttentionRequest(evidence: SessionAttentionTriggerTarget, actionInput: unknown,
+  context: Pick<ActionExecutorContext, 'defaultSessionId'>): boolean {
+  const record = readRecord(actionInput);
+  return matchesSessionAttentionTriggerTarget(evidence, { ...record, turnId: record.turnId ?? evidence.sourceTurnId }, context);
+}
+
 /** Reuse the admitted occurrence when a Workflow answers its triggering request. */
 export function readTriggeredSessionAttentionCreatedAt(
   actionInput: unknown,
@@ -603,7 +610,7 @@ export function readTriggeredSessionAttentionCreatedAt(
 ): number | undefined {
   const cause = readSessionAttentionTriggerCause(context);
   if (cause?.evidence.requestKind !== requestKind ||
-      !matchesSessionAttentionTriggerTarget(cause.evidence, actionInput, context)) return undefined;
+      !answersTriggeringAttentionRequest(cause.evidence, actionInput, context)) return undefined;
   return cause.occurredAt;
 }
 
@@ -890,8 +897,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
       // A waiting Session started this Run. The ordinary rules decide for that question only (its turn may be left out),
       // and a waiver never gives a dangerous answer: that takes `allowDanger`.
       effectiveRequiredByPolicy = requiredByPolicy || effectiveSafety === 'danger'
-        || !attentionTriggerEvidence || !matchesSessionAttentionTriggerTarget(attentionTriggerEvidence,
-          { turnId: attentionTriggerEvidence.sourceTurnId, ...readRecord(args.input) }, args.context ?? {});
+        || !attentionTriggerEvidence || !answersTriggeringAttentionRequest(attentionTriggerEvidence, args.input, args.context ?? {});
     } else if (
       !attentionTriggerEvidence ||
       attentionKind === undefined ||

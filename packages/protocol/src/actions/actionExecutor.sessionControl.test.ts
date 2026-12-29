@@ -3959,7 +3959,7 @@ describe('createActionExecutor (session control)', () => {
         : { ok: false, errorCode: 'permission_request_not_found' },
     });
     const reply = { sessionId: 's1', requestId: 'q1', turnId: 'turn-1', answers: [{ question: 'Continue?', values: ['Yes'] }] };
-    const run = (occurredAt: number, input: typeof reply & { requestCreatedAt?: number } = reply) => executor.execute('session.user_action.answer', input, {
+    const run = (occurredAt: number, input: Omit<typeof reply, 'turnId'> & { turnId?: string; requestCreatedAt?: number } = reply) => executor.execute('session.user_action.answer', input, {
       surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
       workflowAutomationCause: {
         kind: 'trigger', triggerKind: 'sessionLifecycle', triggerId: 'trigger-1', triggerRevision: 1,
@@ -3972,6 +3972,10 @@ describe('createActionExecutor (session control)', () => {
     expect(await run(100)).toMatchObject({ ok: false, errorCode: 'permission_request_not_found' });
     expect(await run(100, { ...reply, requestCreatedAt: activeOccurrence }))
       .toMatchObject({ ok: false, errorCode: 'permission_request_not_found' });
+    // "Answer the question" may leave out the turn; the answer still belongs to the question that started the Run.
+    const { turnId: _turnId, ...withoutTurn } = reply;
+    expect(await run(activeOccurrence, withoutTurn)).toMatchObject({ ok: true, result: { ok: true } });
+    expect(await run(100, withoutTurn)).toMatchObject({ ok: false, errorCode: 'permission_request_not_found' });
   });
 
   it('does not delegate answers from descriptive, missing or bypassed Session proof', async () => {
