@@ -1242,7 +1242,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
               : location ? t('reviewWalkthrough.detail.findingNoDetailsAt', { location }) : t('reviewWalkthrough.detail.findingNoDetails');
           const action = redacted ? undefined
             : words === undefined ? { label: t('common.retry'), testID: `${testID}:action`, onPress: () => void comments.refresh() }
-              : location && scope ? { label: t('reviewWalkthrough.detail.showInChanges'), testID: `${testID}:action`,
+              // Only the Review's own page has Changes to go to.
+              : location && scope && !embedded ? { label: t('reviewWalkthrough.detail.showInChanges'), testID: `${testID}:action`,
                 onPress: () => { void viewCommands.invoke('review.detail.tab', { tab: 'changes' }); } } : undefined;
           return <SurfaceStateCard key={comment.id} testID={testID} kind="warning" size="line" title={title}
             {...(words ? { reason: words } : {})} {...(action ? { action } : {})} />;

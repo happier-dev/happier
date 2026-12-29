@@ -44,7 +44,7 @@ afterEach(async () => {
 });
 
 async function setupBoundRound(namedReviewer = false, card?: Readonly<{
-  onSettled: () => void; comments: Readonly<{ answered: Promise<void>; status: number }> }>) {
+  onSettled: () => void; comments: Readonly<{ answered: Promise<void>; status: number }> }>, detailless = false) {
   vi.stubGlobal('matchMedia', (query: string) => ({
     matches: query === '(pointer: fine)' || query === '(hover: hover)',
     addEventListener() {}, removeEventListener() {},
@@ -74,13 +74,13 @@ async function setupBoundRound(namedReviewer = false, card?: Readonly<{
     state: 'open',
     roundOrdinal: 2,
     findingIdentity: '7'.repeat(64),
-    finding: {
+    ...(detailless ? { anchor: { kind: 'line' as const, filePath: 'src/retry.ts', line: 3 }, body: 'Saved without its details' } : { finding: {
       id: 'round-2',
       title: 'Later round finding',
       summary: 'Only in round 2',
       severity: 'low',
       category: 'correctness',
-    },
+    } }),
   });
   const requests: string[] = [];
   let storedRow: ReturnType<typeof createPlainArtifactHttpFixture> | undefined;
@@ -214,6 +214,19 @@ it("embeds the bound round's findings with the Review page's decisions, paging a
       { timeout: 10_000 });
   } finally {
     await page.unmount();
+  }
+});
+
+it('offers no way to Changes inside another page, which has no Changes to show', async () => {
+  const { view, embedded, second } = await setupBoundRound(false, undefined, true);
+  const screen = await view.render(embedded);
+  const testID = `review-detail:unavailable-finding:${second.id}`;
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId(testID)).not.toBeNull(), { timeout: 10_000 });
+    expect(screen.getTextContent()).toContain('Saved without its details');
+    expect(screen.findByTestId(`${testID}:action`)).toBeNull();
+  } finally {
+    await screen.unmount();
   }
 });
 
