@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform } from 'react-native';
+import { Platform, type GestureResponderEvent } from 'react-native';
 
 /**
  * Which transcript message has its timestamp and actions opened on a touch host (a phone or a
@@ -115,23 +115,43 @@ export function isTranscriptRowBodyTap(
  * Native: a tap on the message itself toggles its actions; a tap that a control inside the message takes (a link,
  * a chip, a button) only presses that control. React Native asks this host whether it wants the touch only when no
  * view inside it claimed the touch first. The host answers no, so it never holds the responder and child scrolling
- * stays free, and it remembers that the touch was its own. The gesture-handler Tap then toggles only such a touch.
+ * stays free, and remembers that the touch was its own. Android observes the release so a native child can
+ * take the touch stream and cancel JS delivery. On iOS the non-cancelling gesture-handler Tap observes it.
  */
 export function useTranscriptRowNativeTap(key: string | null) {
   const bodyTouch = React.useRef(false);
-  const hostProps = React.useMemo(() => ({
-    onStartShouldSetResponderCapture: () => {
-      bodyTouch.current = false;
-      return false;
-    },
-    onStartShouldSetResponder: () => {
-      bodyTouch.current = true;
-      return false;
-    },
-  }), []);
+  const startedAt = React.useRef<number | null>(null);
   const onTapEnd = React.useCallback((success: boolean) => {
     if (success && key !== null && bodyTouch.current) toggleTranscriptRowTouchActions(key);
     bodyTouch.current = false;
   }, [key]);
+  const hostProps = React.useMemo(() => {
+    if (key === null) return {};
+    return {
+      onStartShouldSetResponderCapture: () => {
+        bodyTouch.current = false;
+        return false;
+      },
+      onStartShouldSetResponder: () => {
+        bodyTouch.current = true;
+        return false;
+      },
+      ...(Platform.OS === 'android' ? {
+        onTouchStart: ({ nativeEvent }: GestureResponderEvent) => {
+          startedAt.current = nativeEvent.touches.length === 1 ? nativeEvent.timestamp : null;
+        },
+        onTouchEnd: ({ nativeEvent }: GestureResponderEvent) => {
+          const start = startedAt.current;
+          startedAt.current = null;
+          // Keep RNGH Tap's 500ms maximum. A native scroll, hold or link cancels the JS touch.
+          onTapEnd(start !== null && nativeEvent.timestamp - start < 500);
+        },
+        onTouchCancel: () => {
+          startedAt.current = null;
+          onTapEnd(false);
+        },
+      } : {}),
+    };
+  }, [key, onTapEnd]);
   return { hostProps, onTapEnd };
 }

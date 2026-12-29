@@ -99,6 +99,8 @@ function MessageBody(props: Readonly<{ row: React.ReactNode }>) {
         <View testID="message-text" />
         {/* A link, as React Native's pressable Text is: it claims the touch responder and presses on release. */}
         <View testID="message-link" onStartShouldSetResponder={() => true} onResponderRelease={() => { linkPresses += 1; }} />
+        {/* Android Markdown exposes the span as a native child. It cancels the JS touch stream on down. */}
+        <View testID="markdown-link" onTouchEnd={() => { linkPresses += 1; }} />
         {props.row}
     </View>;
 }
@@ -133,6 +135,38 @@ async function nativeTap(target: TestNode) {
             if (node.type !== 'GestureDetector') continue;
             const tap = findGestureByKind(node.props.gesture as TestGestureChain, 'tap');
             if (tap?.__config.enabled !== false) tap?.__handlers.onEnd?.({}, true);
+        }
+    });
+}
+
+async function androidRowTouch(target: TestNode, kind: 'body' | 'markdown-link' | 'scroll') {
+    let detector = target.parent;
+    while (detector && detector.type !== 'GestureDetector') detector = detector.parent;
+    if (!detector) throw new Error('Missing native message detector');
+    let host = target.parent;
+    while (host && !host.props.onStartShouldSetResponderCapture) host = host.parent;
+    if (!host) throw new Error('Missing native message host');
+    const tap = findGestureByKind(detector.props.gesture as TestGestureChain, 'tap');
+    const pointer = { pageX: 35, pageY: 28 };
+    const down = { nativeEvent: { ...pointer, touches: [pointer], timestamp: 100 } };
+    const up = { nativeEvent: { ...pointer, touches: [], timestamp: 160 } };
+
+    await act(async () => {
+        host.props.onStartShouldSetResponderCapture(down);
+        host.props.onStartShouldSetResponder(down);
+        host.props.onTouchStart?.(down);
+        if (kind !== 'body') host.props.onTouchCancel?.(down);
+        if (kind === 'scroll') return;
+
+        // Android RNGH intercepts the native UP when its row Tap activates, even with the iOS
+        // cancelsTouchesInView option. The native span only clicks if it receives that UP.
+        if (tap && tap.__config.enabled !== false) {
+            host.props.onTouchCancel?.(up);
+            tap.__handlers.onEnd?.({}, true);
+        } else if (kind === 'markdown-link') {
+            target.props.onTouchEnd(up);
+        } else {
+            host.props.onTouchEnd?.(up);
         }
     });
 }
@@ -626,6 +660,29 @@ describe('Committed row and native menu availability', () => {
             linkPresses = 0;
             await nativeTap(screen.findHostByTestId('message-link') as unknown as TestNode);
             expect(linkPresses).toBe(1);
+            expect(opened.getCurrent()).toBe(false);
+        } finally { await screen.unmount(); }
+    });
+
+    it('lets a physical Android tap open an embedded Markdown link without opening message actions', async () => {
+        platformState.os = 'android';
+        const { renderHook } = await import('@/dev/testkit');
+        const { useTranscriptRowTouchOpened } = await import('./transcriptRowTouchReveal');
+        const opened = await renderHook(() => useTranscriptRowTouchOpened('m1'));
+        const screen = await renderScreen(element('user-text', { transcriptMessageMakeRepeatableActionEnabled: false }, false,
+            'm1', false, 'Begin link after', false, false, undefined, undefined, 'm1', false));
+        try {
+            linkPresses = 0;
+            const link = screen.findHostByTestId('markdown-link') as unknown as TestNode;
+            const body = screen.findHostByTestId('message-text') as unknown as TestNode;
+            await androidRowTouch(link, 'markdown-link');
+            expect(linkPresses).toBe(1);
+            expect(opened.getCurrent()).toBe(false);
+            await androidRowTouch(body, 'scroll');
+            expect(opened.getCurrent()).toBe(false);
+            await androidRowTouch(body, 'body');
+            expect(opened.getCurrent()).toBe(true);
+            await androidRowTouch(body, 'body');
             expect(opened.getCurrent()).toBe(false);
         } finally { await screen.unmount(); }
     });

@@ -129,15 +129,19 @@ export function CommittedMessageActions(props: Props) {
     const neighbourGapPx = resolveMessageActionNeighbourGapPx(theme);
     const hasNativeMenu = Platform.OS !== 'web' && items.length > 0;
     const touchRevealKey = props.touchRevealKey;
-    // Native: a tap on the message itself opens its timestamp and actions (a link or control inside only presses
-    // itself); a hold opens the same actions as a menu. The Tap never cancels the touches of views inside.
+    // On Android an activating RNGH Tap intercepts the UP even with cancelsTouchesInView(false).
+    // Observe the RN touch stream there so native Markdown links can receive their release.
     const nativeTap = useTranscriptRowNativeTap(Platform.OS === 'web' ? null : touchRevealKey);
     const onNativeTapEnd = nativeTap.onTapEnd;
-    const nativeGesture = React.useMemo(() => Gesture.Exclusive(
-        Gesture.LongPress().enabled(hasNativeMenu).runOnJS(true).onStart(() => setMenuOpen(true)),
-        Gesture.Tap().enabled(touchRevealKey !== null).cancelsTouchesInView(false).runOnJS(true)
-            .onEnd((_event, success) => onNativeTapEnd(success)),
-    ), [hasNativeMenu, touchRevealKey, onNativeTapEnd]);
+    const nativeGesture = React.useMemo(() => {
+        const hold = Gesture.LongPress().enabled(hasNativeMenu).runOnJS(true).onStart(() => setMenuOpen(true));
+        if (Platform.OS === 'android') return hold;
+        return Gesture.Exclusive(
+            hold,
+            Gesture.Tap().enabled(touchRevealKey !== null).cancelsTouchesInView(false).runOnJS(true)
+                .onEnd((_event, success) => onNativeTapEnd(success)),
+        );
+    }, [hasNativeMenu, touchRevealKey, onNativeTapEnd]);
     // Coarse-pointer web: a tap on the message body toggles it, a long-press (contextmenu) opens it.
     const webTouchProps = Platform.OS === 'web' && touchRevealKey !== null ? {
         onClick: (event: { target: unknown }) => {
