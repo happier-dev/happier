@@ -1186,7 +1186,7 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         } finally { dispose(); }
     });
 
-    it('can opt in to existing labelled Tasks when the only matching Task is blocked', async () => {
+    it('keeps unsaved labelled Task Event settings when the inspector resizes', async () => {
         const { LABELLED_TASK_EVENT_SEED_V1 } = await import('@happier-dev/protocol/workflows/builtins/taskWorkExamples');
         const { TaskResourcesListResponseV1Schema } = await import('@happier-dev/protocol/actions/internalTaskActions');
         const { createPluginTestkit } = await import('@happier-dev/plugin-sdk/testing');
@@ -1245,17 +1245,62 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
             filter: LABELLED_TASK_EVENT_SEED_V1.initialFilter ?? null,
         };
         try {
-            const hook = await renderHook(() => usePluginEventAutomationComposer({
-                machineId: WATCHER_MACHINE_ID, serverId, projectionPhase: 'ready', projectionInputs: inputs, initialEditSeed: seed,
-            }));
+            const { WorkflowTriggerInspector } = await import('@/components/workflows/triggers/WorkflowTriggerSentenceLines');
+            const { InlinePluginEventEditor } = await import('./PluginEventAutomationEditor');
+            const { Switch } = await import('@/components/ui/forms/Switch');
+            const completed = vi.fn();
+            function TaskEventForm() {
+                const model = usePluginEventAutomationComposer({
+                    machineId: WATCHER_MACHINE_ID, serverId, projectionPhase: 'ready',
+                    projectionInputs: inputs, initialEditSeed: seed,
+                });
+                return <InlinePluginEventEditor model={model} presentation="inFlow"
+                    onComplete={completed} onCancel={() => {}} />;
+            }
+            const screen = await renderScreen(<WorkflowTriggerInspector testID="task-trigger" title="Labelled Task"
+                glyph="lightning" compact={false} anchorRef={{ current: null }} onClose={() => {}}
+                renderRows={() => <TaskEventForm />} readInputSchema={() => event.event.payloadSchema} />);
+            const overlay = 'task-trigger-step-io';
+            const measure = (width: number) => act(async () => {
+                screen.findAll(node => node.props.testID === overlay && typeof node.props.onLayout === 'function')[0]!
+                    .props.onLayout({ nativeEvent: { layout: { width } } });
+            });
+            await measure(1440);
+            expect(screen.findByTestId(`${overlay}-centre`)).not.toBeNull();
+            const done = () => screen.findByTestId('automation-plugin-event-done');
+            const filter = 'automation-event-filter-clause-persisted-0-value';
+            const readFilter = () => screen.findByTestId(filter)?.props.value;
+            const toggle = () => screen.findAllByType(Switch).find(node => node.props.testID === 'automation-event-include-existing-tasks');
             await waitForHomeGovernance(() => {
-                expect(hook.getCurrent().createDraft).not.toBeNull();
+                expect(done()?.props.disabled).toBe(false);
                 expect(harness.requestsFor('/v1/tasks').length).toBeGreaterThan(0);
             });
-            expect(hook.getCurrent().labelledTaskQueue).toMatchObject({ matches: null, includeExisting: false });
-            await act(async () => hook.getCurrent().labelledTaskQueue?.setIncludeExisting(true));
-            expect(hook.getCurrent().createDraft?.draft.source.sourceConfig).toMatchObject({ v: 1, serverId: scope.serverId, observingSince: expect.any(Number), includeExisting: true });
-            expect(hook.getCurrent().createDraft?.draft.source.sourceInstanceId).toBe(source.sourceInstanceId);
+            expect(screen.findByTestId('automation-event-open-matching-tasks')).toBeNull();
+            expect(toggle()?.props.value).toBe(false);
+            expect(readFilter()).toBe(label);
+            await act(async () => screen.changeTextByTestId(filter, 'ready-for-review'));
+            await act(async () => toggle()!.props.onValueChange(true));
+            expect({ filter: readFilter(), includeExisting: toggle()?.props.value, doneDisabled: done()?.props.disabled })
+                .toEqual({ filter: 'ready-for-review', includeExisting: true, doneDisabled: false });
+
+            await measure(390);
+            expect(screen.findByTestId(`${overlay}-tabs:settings`)).not.toBeNull();
+            await waitForHomeGovernance(() => expect(done()?.props.disabled).toBe(false));
+            expect({ filter: readFilter(), includeExisting: toggle()?.props.value })
+                .toEqual({ filter: 'ready-for-review', includeExisting: true });
+
+            await measure(1440);
+            expect(screen.findByTestId(`${overlay}-centre`)).not.toBeNull();
+            await screen.pressByTestIdAsync('automation-plugin-event-done');
+            await waitForHomeGovernance(() => expect(completed).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    eventRef, sourceInstanceId: source.sourceInstanceId,
+                    sourceConfig: expect.objectContaining({ v: 1, serverId: scope.serverId,
+                        observingSince: expect.any(Number), includeExisting: true }),
+                    filter: { v: 1, all: [{ op: 'contains', field: '/labels', value: 'ready-for-review' }] },
+                }),
+                expect.anything(),
+            ));
         } finally { dispose(); }
     });
 

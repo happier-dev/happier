@@ -709,35 +709,29 @@ export function WorkflowStepIoFrame(props: Readonly<{
     </View>
   ) : null;
 
-  const body = tabs ? (
-    <View style={[styles.fill, chromeClearance > 0 ? { paddingBottom: chromeClearance } : null]}>
-      <View style={[styles.centreTabs, props.compact ? styles.pageTabs : null]}>
-        <SegmentedTabBar<WorkflowStepIoTab>
-          tabs={[
-            ...(hasInput ? [{ id: 'input' as const, label: t('workflows.run.stepIo.input') }] : []),
-            ...(hasStepTab
-              ? [{ id: 'step' as const, label: t('workflows.run.stepIo.step') }]
-              : []),
-            { id: 'settings', label: t('workflows.run.stepIo.settings') },
-            { id: 'output', label: t('workflows.run.stepIo.output') },
-          ]}
-          activeTabId={compactTab}
-          onSelectTab={setSelectedTab}
-          accessibilityLabel={label}
-          testIDPrefix={`${id}-tabs`}
-        />
-      </View>
-      {compactTab === 'step' || compactTab === 'settings' ? (
-        <View style={styles.fill}>{centre}</View>
-      ) : (
-        <ScrollView style={styles.fill} keyboardShouldPersistTaps="handled">
-          {compactTab === 'input' ? inputPane : outputPane}
-        </ScrollView>
-      )}
-    </View>
-  ) : (
-    <View style={styles.columns}>
-      {hasInput ? <ResizableDockedPane
+  const showsCentre = !tabs || compactTab === 'step' || compactTab === 'settings';
+  // Keep the active editor mounted as the frame crosses the column breakpoint.
+  const body = (
+    <View style={tabs ? [styles.fill, chromeClearance > 0 ? { paddingBottom: chromeClearance } : null] : styles.columns}>
+      {tabs ? (
+        <View style={[styles.centreTabs, props.compact ? styles.pageTabs : null]}>
+          <SegmentedTabBar<WorkflowStepIoTab>
+            tabs={[
+              ...(hasInput ? [{ id: 'input' as const, label: t('workflows.run.stepIo.input') }] : []),
+              ...(hasStepTab
+                ? [{ id: 'step' as const, label: t('workflows.run.stepIo.step') }]
+                : []),
+              { id: 'settings', label: t('workflows.run.stepIo.settings') },
+              { id: 'output', label: t('workflows.run.stepIo.output') },
+            ]}
+            activeTabId={compactTab}
+            onSelectTab={setSelectedTab}
+            accessibilityLabel={label}
+            testIDPrefix={`${id}-tabs`}
+          />
+        </View>
+      ) : null}
+      {!tabs && hasInput ? <ResizableDockedPane
         widthPx={fitted.input}
         minWidthPx={WORKFLOW_STEP_IO_SIDE_MIN_PX}
         maxWidthPx={
@@ -758,34 +752,42 @@ export function WorkflowStepIoFrame(props: Readonly<{
           </ScrollView>
         </View>
       </ResizableDockedPane> : null}
-      <View style={styles.centre} testID={`${id}-centre`}>
-        <WorkflowStepIoPaneHeading title={t('workflows.run.stepIo.settings')} />
-        {centreTabs}
-        <View style={styles.fill}>{centre}</View>
-      </View>
-      <ResizableDockedPane
-        widthPx={fitted.output}
-        minWidthPx={WORKFLOW_STEP_IO_SIDE_MIN_PX}
-        maxWidthPx={
-          overlayWidth === null
-            ? fitted.output
-            : maxWorkflowStepIoSideWidth(overlayWidth, hasInput ? fitted.input : 0)
-        }
-        onCommitWidthPx={(width) =>
-          hasInput
-            ? rememberWorkflowStepIoPaneWidths({ input: fitted.input, output: width })
-            : rememberWorkflowStepIoPaneWidth('output', width)
-        }
-        onResetRequest={() => rememberWorkflowStepIoPaneWidth('output', null)}
-        resizeEdge="left"
-        testID={`${id}-output-pane`}
-      >
-        <View style={[styles.fill, styles.outputPaneFrame]}>
-          <ScrollView ref={outputScrollRef} style={styles.fill} keyboardShouldPersistTaps="handled">
-            {outputPane}
-          </ScrollView>
+      {showsCentre ? (
+        <View style={tabs ? styles.fill : styles.centre} testID={tabs ? undefined : `${id}-centre`}>
+          {tabs ? null : <WorkflowStepIoPaneHeading title={t('workflows.run.stepIo.settings')} />}
+          {tabs ? null : centreTabs}
+          <View style={styles.fill}>{centre}</View>
         </View>
-      </ResizableDockedPane>
+      ) : (
+        <ScrollView style={styles.fill} keyboardShouldPersistTaps="handled">
+          {compactTab === 'input' ? inputPane : outputPane}
+        </ScrollView>
+      )}
+      {!tabs ? (
+        <ResizableDockedPane
+          widthPx={fitted.output}
+          minWidthPx={WORKFLOW_STEP_IO_SIDE_MIN_PX}
+          maxWidthPx={
+            overlayWidth === null
+              ? fitted.output
+              : maxWorkflowStepIoSideWidth(overlayWidth, hasInput ? fitted.input : 0)
+          }
+          onCommitWidthPx={(width) =>
+            hasInput
+              ? rememberWorkflowStepIoPaneWidths({ input: fitted.input, output: width })
+              : rememberWorkflowStepIoPaneWidth('output', width)
+          }
+          onResetRequest={() => rememberWorkflowStepIoPaneWidth('output', null)}
+          resizeEdge="left"
+          testID={`${id}-output-pane`}
+        >
+          <View style={[styles.fill, styles.outputPaneFrame]}>
+            <ScrollView ref={outputScrollRef} style={styles.fill} keyboardShouldPersistTaps="handled">
+              {outputPane}
+            </ScrollView>
+          </View>
+        </ResizableDockedPane>
+      ) : null}
     </View>
   );
 
