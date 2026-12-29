@@ -1,4 +1,4 @@
-import { useSegments } from "expo-router";
+import { useCurrentRouteSegments } from '@/components/appShell/workspace/currentRouteLocation';
 import { recordBugReportUserAction } from '@/utils/system/bugReportActionTrail';
 import { tracking } from "./tracking";
 import React from "react";
@@ -6,7 +6,7 @@ import React from "react";
 import { projectParameterFreeRoute } from './parameterFreeRouteProjection';
 
 export function useTrackScreens() {
-    const segments = useSegments();
+    const segments = useCurrentRouteSegments();
     const route = projectParameterFreeRoute(segments).route;
     // No segments yet means the router has not resolved a route: that is not a screen view. The
     // root route still has its group segments and is sent as `home`.

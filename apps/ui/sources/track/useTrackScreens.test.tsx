@@ -30,6 +30,7 @@ vi.mock('./tracking', () => ({
     },
 }));
 
+import { CurrentRouteLocationProvider, readCurrentRouteLocation } from '@/components/appShell/workspace/currentRouteLocation';
 import { useTrackScreens } from './useTrackScreens';
 import { renderScreen } from '@/dev/testkit';
 
@@ -67,6 +68,26 @@ describe('useTrackScreens', () => {
 
         expect(screenMock).toHaveBeenCalledWith('settings');
         expect(recordActionMock).toHaveBeenCalledWith('screen.navigate', { route: 'settings' });
+    });
+
+    it('tracks the visible workspace screen even while Expo stays on the Session route', async () => {
+        trackingState.value = { screen: screenMock };
+        useSegmentsMock.mockReturnValue(['(app)', 'session', '[id]']);
+
+        const renderWorkspace = (href: string, params: Record<string, string>) => <>
+            <HookProbe />
+            <CurrentRouteLocationProvider value={readCurrentRouteLocation(href, params)} />
+        </>;
+        const screen = await renderScreen(renderWorkspace('/session/private-session', { id: 'private-session' }));
+        try {
+            await screen.update(renderWorkspace('/machines?serverId=private-home', {}));
+            await screen.update(renderWorkspace('/machines?serverId=different-home', {}));
+
+            expect(screenMock.mock.calls).toEqual([['session/:id'], ['machines']]);
+            expect(recordActionMock).toHaveBeenLastCalledWith('screen.navigate', { route: 'machines' });
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('sends the root route as one home screen', async () => {
