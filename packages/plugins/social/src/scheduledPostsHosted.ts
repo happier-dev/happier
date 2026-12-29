@@ -10,7 +10,10 @@ export {
     connectedAccounts, invokeHostedSocialCredential, readHostedSocialCredentialLifecycle,
     readHostedSocialOAuthAuthorizationOrigin, socialHostedOAuth,
 } from './accounts.js';
-export { historyError, retainedScheduledPublication, scheduledPosts, selectedScheduledDraft, selectedScheduledOutcome, withScheduledOutcome } from './postRecords.js';
+export {
+    historyError, recordedPublicationTime, retainedScheduledPublication,
+    scheduledPosts, selectedScheduledDraft, selectedScheduledOutcome, withScheduledOutcome,
+} from './postRecords.js';
 export { detectSocialMediaType } from './media.js';
 export { readHostedSocialGrantFreshness, readHostedSocialGrantAccountId } from './providers.js';
 export type { HostedSocialProvider } from './providerRegistry.js';

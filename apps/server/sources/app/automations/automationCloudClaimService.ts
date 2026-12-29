@@ -16,7 +16,7 @@ import { AutomationCloudGscTargetSchema, type AutomationCloudGrowthTarget } from
 import { createHostedGrowthStore, readGrowthPlacementForAdmissionInTx, readScheduledSocialPostInTx,
     hasActiveScheduledSocialRunInTx, repairScheduledSocialPostReceiptInTx, type GscSnapshot } from '@/app/growth/growthStore';
 import { decryptString, encryptString } from '@/modules/encrypt';
-import { retainedScheduledPublication, selectedScheduledDraft, selectedScheduledOutcome } from '@happier-dev/plugins-social/scheduled-posts';
+import { recordedPublicationTime, retainedScheduledPublication, selectedScheduledDraft, selectedScheduledOutcome } from '@happier-dev/plugins-social/scheduled-posts';
 import { HOSTED_SQL_CONCURRENCY_UNAVAILABLE, readHostedSqlConcurrency } from './automationValidation';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -219,6 +219,7 @@ async function settleCloudRunInTx(params: {
     errorCode: string | null; now: Date; revision: number;
     run?: Readonly<{ automationId: string | null; causeKind: string | null; cloudJobKind: string | null; cloudGrowthTarget: unknown }>;
     deliveryOutcome?: HostedDataViewDeliveryOutcome;
+    confirmedHomeSocialPublication?: boolean;
     projection?: Readonly<{ ciphertext: Uint8Array; rowCount: number }>;
     workflowOutput?: Awaited<ReturnType<typeof settleCloudWorkflowTemplateOutputInTx>> & { ok: true };
 }) {
@@ -234,7 +235,8 @@ async function settleCloudRunInTx(params: {
     });
     if (updated.count !== 1) return false;
     await applyAutomationRunTerminalEffectsTx({ tx: params.tx, accountId: params.accountId,
-        runId: params.runId, previousState: params.previousState, state: params.state, now: params.now });
+        runId: params.runId, previousState: params.previousState, state: params.state, now: params.now,
+        confirmedHomeSocialPublication: params.confirmedHomeSocialPublication });
     if (params.run?.automationId && retiresManualSocialSchedule(params)) {
         await disableAutomationInTx(params.tx, { accountId: params.accountId,
             automationId: params.run.automationId });
@@ -1090,17 +1092,58 @@ export async function invalidateCloudAutomationRunsInTx(tx: Tx, input: {
     });
 }
 
+async function readHomeSocialPublicationAtStopInTx(tx: Tx, runId: string, run: Readonly<{
+    accountId: string; automationId: string | null; cloudSiteId: string | null; cloudTeamId: string | null;
+    cloudScheduledPostId: string | null; cloudGrowthTarget: unknown; causeKind: string | null;
+    causeTriggerRevision: number | null; startedAt: Date | null; admittedPresetPlacement: unknown;
+}>): Promise<boolean> {
+    const target = readCloudSocialRunTarget(run);
+    if (!target || target.press || !run.automationId || !run.cloudSiteId || !run.startedAt) return false;
+    const startedAt = run.startedAt.getTime();
+    const grouped = target.postIds.length > 1;
+    let confirmed = false;
+    for (const id of target.postIds) {
+        const saved = (await readScheduledSocialPostInTx(tx, run.accountId, id))?.value;
+        const revision = run.causeTriggerRevision ?? saved?.activeDraftRevision;
+        const draft = saved && (revision === undefined ? saved : selectedScheduledDraft(saved, revision));
+        if (draft?.brokerPublication) continue;
+        if (saved && draft && saved.automationId === run.automationId && saved.siteId === run.cloudSiteId
+            && (saved.teamId ?? null) === run.cloudTeamId) {
+            const publishedAt = recordedPublicationTime(selectedScheduledOutcome(saved, revision));
+            if (publishedAt !== undefined && publishedAt >= startedAt) {
+                confirmed = true;
+                continue;
+            }
+        }
+
+        const receipt = await readCloudSocialPublicationReceiptInTx(tx, run.accountId, runId, grouped ? id : undefined);
+        if (!receipt || 'brokerOperationId' in receipt.outcome
+            || receipt.outcome.posts.length === 0 || receipt.publishedAt < startedAt) continue;
+        confirmed = true;
+        await repairScheduledSocialPostReceiptInTx(tx, run.accountId, {
+            id, automationId: run.automationId, siteId: run.cloudSiteId, teamId: run.cloudTeamId,
+            triggerRevision: run.causeTriggerRevision, outcome: { ...receipt.outcome, publishedAt: receipt.publishedAt },
+        });
+    }
+    return confirmed;
+}
+
 export async function cancelCloudAutomationRunInTx(tx: Tx, input: {
     accountId: string; runId: string; now: Date;
 }): Promise<boolean> {
     const run = await tx.automationRun.findFirst({ where: { id: input.runId,
         accountId: input.accountId, cloudJobKind: { not: null } },
-        select: { state: true, cloudJobKind: true, revision: true } });
+        select: { accountId: true, state: true, cloudJobKind: true, revision: true, cloudGrowthUsageReservation: true,
+            startedAt: true, automationId: true, causeKind: true, causeTriggerRevision: true, cloudSiteId: true,
+            cloudTeamId: true, cloudScheduledPostId: true, cloudGrowthTarget: true, admittedPresetPlacement: true } });
     if (!run || (run.state !== 'queued' && run.state !== 'claimed' && run.state !== 'running')) return false;
     const uncertain = run.state === 'running' && run.cloudJobKind === 'social_publish';
+    const confirmedHomeSocialPublication = uncertain && run.cloudGrowthUsageReservation !== null
+        && await readHomeSocialPublicationAtStopInTx(tx, input.runId, run);
     const cancelled = await settleCloudRunInTx({ tx, runId: input.runId, accountId: input.accountId,
         previousState: run.state, state: uncertain ? 'outcome_uncertain' : 'cancelled',
-        errorCode: uncertain ? 'cloud_effect_outcome_unknown' : null, now: input.now, revision: run.revision });
+        errorCode: uncertain ? 'cloud_effect_outcome_unknown' : null, now: input.now, revision: run.revision,
+        confirmedHomeSocialPublication });
     if (cancelled) afterTx(tx, () => publishHomeWorkerWake('growth', input.runId));
     return cancelled;
 }

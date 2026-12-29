@@ -1953,9 +1953,10 @@ describe('Growth worker SQLite execution', () => {
 
     it.each([
         'due', 'due_saved_history_recovery', 'due_staged', 'due_history_write_failure', 'due_history_recovery',
-        'manual', 'manual_partial', 'manual_edited_history_write_failure', 'manual_edited_history_recovery',
+        'manual', 'manual_partial', 'manual_partial_stop', 'manual_edited_history_write_failure', 'manual_edited_history_recovery',
     ] as const)('publishes a %s Cloud Social post from one sealed row with zero Machine assignments', async mode => {
         const scheduled = mode.startsWith('due');
+        const partial = mode === 'manual_partial' || mode === 'manual_partial_stop';
         const manualEdited = mode === 'manual_edited_history_write_failure' || mode === 'manual_edited_history_recovery';
         const recoverReceipt = mode === 'due_history_recovery' || mode === 'manual_edited_history_recovery';
         const owner = await account('pro');
@@ -2001,7 +2002,7 @@ describe('Growth worker SQLite execution', () => {
         expect(await store.createScheduledSocialPost({ id: scheduledPostId, siteId, teamId: selectedTeam.id,
             account: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'pub-1' },
             parts: manualEdited ? editedDraft.parts
-                : mode === 'manual_partial' ? [{ text: 'First post' }, { text: 'Remaining post' }]
+                : partial ? [{ text: 'First post' }, { text: 'Remaining post' }]
                     : [{ text: 'Hello from hosted growth worker' }], scheduledAt: due.getTime(),
             ...(manualEdited ? { activeDraftRevision: 1, approvedDrafts: [editedDraft] } : {}),
             ...(mode === 'due_staged' ? { activeDraftRevision: 0, approvedDrafts: [
@@ -2013,9 +2014,18 @@ describe('Growth worker SQLite execution', () => {
             automationId: automation.id, outcome: null, cloudCredential: { resourceId, revision: 1 },
         })).toMatchObject({ ok: true });
         let providerCalls = 0;
-        const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+        const continuation = deferred<AbortSignal>();
+        const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_request, init) => {
             providerCalls += 1;
-            return mode === 'manual_partial' && providerCalls === 2
+            if (mode === 'manual_partial_stop' && providerCalls === 3) {
+                const signal = init?.signal;
+                if (!signal) throw new Error('Missing continuation signal');
+                continuation.resolve(signal);
+                return await new Promise<Response>((_, reject) => {
+                    signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+                });
+            }
+            return partial && providerCalls === 2
                 ? new Response(JSON.stringify({ error: 'rate_limited' }),
                     { status: 429, headers: { 'content-type': 'application/json' } })
                 : new Response(JSON.stringify({ data: { id: `tweet-${providerCalls}` } }),
@@ -2057,18 +2067,32 @@ describe('Growth worker SQLite execution', () => {
         }
         await vi.waitFor(async () => {
             expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id },
-                select: { state: true, errorCode: true } })).toEqual(mode === 'manual_partial'
+                select: { state: true, errorCode: true } })).toEqual(partial
                 ? { state: 'outcome_uncertain', errorCode: 'social_partial' }
                 : { state: 'succeeded', errorCode: null });
         }, { timeout: 3_000 });
-        if (mode === 'manual_partial') {
+        if (partial) {
             await worker.stop();
             expect((await store.readScheduledSocialPost(scheduledPostId))?.value.outcome).toMatchObject({ status: 'partial' });
             expect(await db.automation.findUniqueOrThrow({ where: { id: automation.id }, select: { enabled: true } }))
                 .toEqual({ enabled: true });
             worker = execution.startGrowthWorker({ env });
-            expect(await runAutomationNow({ accountId: owner.id, automationId: automation.id,
-                idempotencyKey: randomUUID() })).toMatchObject({ state: 'queued' });
+            const continued = await runAutomationNow({ accountId: owner.id, automationId: automation.id,
+                idempotencyKey: randomUUID() });
+            expect(continued).toMatchObject({ state: 'queued' });
+            if (mode === 'manual_partial_stop') {
+                const signal = await continuation.promise;
+                await withAuthenticatedTestApp(automationRoutes, async app => {
+                    const stop = await app.inject({ method: 'POST', url: `/v3/automations/runs/${continued!.id}/cancel`,
+                        headers: { 'x-test-user-id': owner.id } });
+                    expect(stop.statusCode, stop.body).toBe(200);
+                });
+                await vi.waitFor(() => expect(signal.aborted).toBe(true), { timeout: 3_000 });
+                expect(await waitSeoRun(continued!.id)).toMatchObject({ state: 'outcome_uncertain' });
+                expect(await usage(selectedTeam.id, 'growth_social_jobs')).toMatchObject({ reserved: 0, settled: 1 });
+                expect(fetch).toHaveBeenCalledTimes(3);
+                return;
+            }
             await vi.waitFor(async () => expect((await store.readScheduledSocialPost(scheduledPostId))?.value.outcome)
                 .toMatchObject({ status: 'published', posts: [{ id: 'tweet-1' }, { id: 'tweet-3' }] }),
             { timeout: 3_000 });
@@ -2217,6 +2241,9 @@ describe('Growth worker SQLite execution', () => {
     });
 
     it.each([
+        { mode: 'stop', behavior: 'charges only the confirmed job when stopped during the next send' },
+        { mode: 'stop-after-receipt', behavior: 'keeps the confirmed post when its history repair is pending at Stop' },
+        { mode: 'stop-after-manual', behavior: 'does not charge a stopped due Run for a destination sent in an earlier Run' },
         { mode: 'due', behavior: 'repairs its first provider receipt' },
         { mode: 'manual', behavior: 'publishes only the chosen target early' },
         { mode: 'cancel-one', behavior: 'cancels only the selected destination' },
@@ -2224,6 +2251,8 @@ describe('Growth worker SQLite execution', () => {
     ] as const)('settles an entitled two-target Cloud Social occurrence once and $behavior', async ({ mode }) => {
         const owner = await account('pro');
         const { store, siteId } = await cloudSite(owner.id);
+        const manualFirst = mode === 'manual' || mode === 'stop-after-manual';
+        const stopDuringSend = mode === 'stop' || mode === 'stop-after-receipt' || mode === 'stop-after-manual';
         const due = new Date(Date.now() + (mode === 'manual' ? 60_000 : -1_000));
         const firstId = randomUUID();
         const secondId = randomUUID();
@@ -2252,13 +2281,22 @@ describe('Growth worker SQLite execution', () => {
                 cloudCredential: { resourceId, revision: 1 },
             })).toMatchObject({ ok: true });
         }
+        const entered = deferred<AbortSignal>();
         const provider = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_request, init) => {
             const { text } = JSON.parse(String(init?.body));
+            if (stopDuringSend && text === (manualFirst ? 'Approved Alice' : 'Approved Bob')) {
+                const signal = init?.signal;
+                if (!signal) throw new Error('Missing signal');
+                entered.resolve(signal);
+                return await new Promise<Response>((_, reject) => {
+                    signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+                });
+            }
             const ok = mode !== 'due' || text === 'Approved Alice';
-            return new Response(JSON.stringify(ok ? { data: { id: 'provider-id' } } : { title: 'Bad Request' }),
+            return new Response(JSON.stringify(ok ? { data: { id: text === 'Approved Bob' ? 'bob-post' : 'alice-post' } } : { title: 'Bad Request' }),
                 { status: ok ? 201 : 400 });
         });
-        if (mode === 'manual') {
+        if (manualFirst) {
             await withAuthenticatedTestApp(automationRoutes, async app => {
                 const key = randomUUID();
                 const start = (scheduledSocialPostId: string) => app.inject({
@@ -2281,6 +2319,37 @@ describe('Growth worker SQLite execution', () => {
             expect((await store.readScheduledSocialPost(firstId))?.value.outcome).toBeNull();
             expect(await db.automation.findUniqueOrThrow({ where: { id: rule.id }, select: { enabled: true } }))
                 .toEqual({ enabled: true });
+            if (mode === 'manual') return;
+        }
+        if (stopDuringSend) {
+            failSocialHistoryWrite = mode === 'stop-after-receipt';
+            await runAutomationScheduleWorkerPass({ now: new Date() });
+            const run = await db.automationRun.findFirstOrThrow({ where: { automationId: rule.id, causeKind: 'trigger' } });
+            const signal = await entered.promise;
+            const confirmedId = manualFirst ? secondId : firstId;
+            const pendingId = manualFirst ? firstId : secondId;
+            const receipt = { status: 'published', posts: [{ id: manualFirst ? 'bob-post' : 'alice-post' }] };
+            const before = (await store.readScheduledSocialPost(confirmedId))?.value.outcome;
+            if (failSocialHistoryWrite) {
+                expect(before).toMatchObject({ status: 'outcome_unknown', code: 'publish_in_progress' });
+            } else {
+                expect(before).toMatchObject(receipt);
+            }
+            await withAuthenticatedTestApp(automationRoutes, async app => {
+                const stop = await app.inject({ method: 'POST', url: `/v3/automations/runs/${run.id}/cancel`,
+                    headers: { 'x-test-user-id': owner.id } });
+                expect(stop.statusCode, stop.body).toBe(200);
+            });
+            await vi.waitFor(() => expect(signal.aborted).toBe(true), { timeout: 3_000 });
+            expect(await waitSeoRun(run.id)).toMatchObject({
+                state: 'outcome_uncertain', errorCode: 'cloud_effect_outcome_unknown',
+            });
+            expect((await store.readScheduledSocialPost(confirmedId))?.value.outcome).toMatchObject(receipt);
+            expect((await store.readScheduledSocialPost(pendingId))?.value.outcome)
+                .toMatchObject({ status: 'outcome_unknown' });
+            expect(provider.mock.calls.map(([, request]) => JSON.parse(String(request?.body)).text))
+                .toEqual(manualFirst ? ['Approved Bob', 'Approved Alice'] : ['Approved Alice', 'Approved Bob']);
+            expect(await usage(owner.id, 'growth_social_jobs')).toMatchObject({ reserved: 0, settled: 1 });
             return;
         }
         if (mode === 'cancel-one' || mode === 'cancel-last') {
@@ -2341,7 +2410,7 @@ describe('Growth worker SQLite execution', () => {
         const settled = await waitSeoRun(run.id);
         expect(settled).toMatchObject({ state: 'outcome_uncertain', errorCode: 'social_partial' });
         expect((await store.readScheduledSocialPost(firstId))?.value.outcome)
-            .toMatchObject({ status: 'published', posts: [{ id: 'provider-id' }] });
+            .toMatchObject({ status: 'published', posts: [{ id: 'alice-post' }] });
         expect((await store.readScheduledSocialPost(secondId))?.value.outcome)
             .toMatchObject({ status: 'failed', code: 'provider_rejected' });
         expect(await db.automationRunEvent.findFirst({ where: { runId: run.id, type: `social_publication_receipt:${firstId}` } }))
@@ -2404,6 +2473,7 @@ describe('Growth worker SQLite execution', () => {
                 .toMatchObject({ state: 'outcome_uncertain' });
             expect((await store.readScheduledSocialPost(scheduledPostId))?.value.outcome).not.toMatchObject({ status: 'published' });
             expect(fetch).toHaveBeenCalledTimes(1);
+            expect(await usage(owner.id, 'growth_social_jobs')).toMatchObject({ reserved: 0, settled: 0 });
         } finally { await app.close(); }
     });
 

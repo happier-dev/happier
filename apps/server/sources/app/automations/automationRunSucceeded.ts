@@ -117,6 +117,7 @@ export async function applyAutomationRunTerminalEffectsTx(params: Readonly<{
     state: AutomationTerminalState;
     now: Date;
     eventPayload?: Readonly<Record<string, unknown>>;
+    confirmedHomeSocialPublication?: boolean;
     prepareWorkflowReplyHandoff?: boolean;
     transitionCause?: Parameters<typeof emitAutomationRunTransition>[0]["transitionCause"];
     prefetchedRun?: AutomationRunItem | null;
@@ -143,7 +144,8 @@ export async function applyAutomationRunTerminalEffectsTx(params: Readonly<{
     if (run.cloudJobKind === 'gsc_sync' || run.cloudJobKind === 'social_publish' || run.cloudJobKind === 'seo_crawl') {
         const used = params.state === 'succeeded' || (run.cloudJobKind === 'social_publish'
             && params.state === 'outcome_uncertain'
-            && (run.errorCode === 'social_partial' || run.errorCode === 'social_outcome_unknown'));
+            && (params.confirmedHomeSocialPublication === true
+                || run.errorCode === 'social_partial' || run.errorCode === 'social_outcome_unknown'));
         await settleCloudGrowthOccurrenceUsageInTx(params.tx, run.id, run.accountId, used);
     }
 
