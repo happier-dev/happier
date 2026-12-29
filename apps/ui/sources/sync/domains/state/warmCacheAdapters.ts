@@ -195,6 +195,7 @@ function areSessionListCacheEntriesEqual(
         && nextEntry.hiddenSystemSession === previousEntry.hiddenSystemSession
         && nextEntry.systemSessionKind === previousEntry.systemSessionKind
         && nextEntry.bot === previousEntry.bot
+        && (nextEntry.botPausedAt ?? null) === (previousEntry.botPausedAt ?? null)
         && nextEntry.managedSessionDirectory === previousEntry.managedSessionDirectory
         && nextEntry.keepVisibleWhenInactive === previousEntry.keepVisibleWhenInactive
         && nextEntry.hasPendingPermissionRequests === previousEntry.hasPendingPermissionRequests
@@ -245,6 +246,7 @@ export function buildSessionListRenderableFromCacheEntry(entry: SessionListCache
         active: entry.active,
         activeAt: entry.activeAt,
         archivedAt: entry.archivedAt,
+        botPausedAt: entry.botPausedAt ?? null,
         pendingCount: entry.pendingCount,
         pendingBlockedCount: entry.pendingBlockedCount,
         pendingFromOthersCount: entry.pendingFromOthersCount,
@@ -427,6 +429,7 @@ export function buildSessionListCacheEntryFromRenderable(
         active: session.active,
         activeAt: session.activeAt,
         archivedAt: session.archivedAt ?? null,
+        botPausedAt: session.botPausedAt ?? null,
         lastViewedSessionSeq: preserveReadState
             ? previousEntry.lastViewedSessionSeq ?? null
             : normalizeNonNegativeInteger(session.lastViewedSessionSeq),

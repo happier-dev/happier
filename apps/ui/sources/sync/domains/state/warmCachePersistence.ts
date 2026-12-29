@@ -549,6 +549,7 @@ export const SessionListCacheEntryV1Schema = z.object({
     // The Bot marker (`metadata.bot`), flattened like the fields above. Without it a cold-restored
     // Bot reads as an ordinary Session until its metadata changes, so the Bots roster loses it.
     bot: z.optional(z.boolean()),
+    botPausedAt: z.optional(z.nullable(z.number())),
     // The no-folder marker (`sessionDirectoryV1.kind === 'managed'`), flattened like the fields above.
     // Without it a cold-restored row reads its private folder as a workspace to show.
     managedSessionDirectory: z.optional(z.boolean()),
