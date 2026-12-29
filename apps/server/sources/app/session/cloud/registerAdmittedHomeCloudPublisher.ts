@@ -61,15 +61,22 @@ export async function registerAdmittedHomeCloudPublisher(params: Omit<Parameters
         let closing: Promise<Awaited<ReturnType<Presence['closeHomePublisher']>>> | undefined;
         function close(
             reason: Parameters<typeof opened.runtime.resetOrDisposeRuntime>[0], mutationId: string, publisherDisconnected?: true,
+            finishCancellation?: Promise<void>,
         ) {
             closing ??= Promise.resolve().then(async () => {
-                lifetime.abort();
+                if (!finishCancellation) lifetime.abort();
                 try {
                     return await presence.closeHomePublisher(publisher, mutationId, publisherDisconnected);
                 } finally {
                     await Promise.resolve().then(() => opened.publication.dispose()).catch(reportCleanupFailure);
                     await Promise.resolve().then(() => opened.publications.dispose()).catch(reportCleanupFailure);
-                    await opened.runtime.resetOrDisposeRuntime(reason).catch(reportCleanupFailure);
+                    const dispose = async () => {
+                        lifetime.abort();
+                        await opened.runtime.resetOrDisposeRuntime(reason).catch(reportCleanupFailure);
+                    };
+                    // Retire publication now. An already dispatched Stop may finish under the Home's lifetime.
+                    if (finishCancellation) void finishCancellation.finally(dispose).catch(reportCleanupFailure);
+                    else await dispose();
                 }
             });
             return closing;
@@ -78,7 +85,7 @@ export async function registerAdmittedHomeCloudPublisher(params: Omit<Parameters
         let pendingWake = false;
         let drainingPending = false;
         function wakePending() {
-            if (signal.aborted) return;
+            if (closing || signal.aborted) return;
             pendingWake = true;
             if (drainingPending) return;
             drainingPending = true;
@@ -90,7 +97,7 @@ export async function registerAdmittedHomeCloudPublisher(params: Omit<Parameters
                     if (takesUp) await opened.takeUpTurn(takesUp).catch(error => {
                         if (!signal.aborted) reportCleanupFailure(error);
                     });
-                    while (pendingWake && !signal.aborted) {
+                    while (pendingWake && !closing && !signal.aborted) {
                         pendingWake = false;
                         await drainHomeCloudPendingInputs({
                             publisher, signal,

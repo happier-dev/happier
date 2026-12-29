@@ -109,7 +109,7 @@ import { inTx } from '@/storage/inTx';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { createAccountTokenForTests } from '@/testkit/lightSqliteHarness';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
-import { observeSqliteRequests, selectsField } from '@/testkit/observeSqliteRequests';
+import { observeSqliteRequests, pauseSqliteRequest, selectsField } from '@/testkit/observeSqliteRequests';
 import { prepareCurrentE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { createSavedSecretWriteRecipient, SAVED_SECRET_FIXTURE_DATA_KEY } from '@/testkit/savedSecretWriteRecipient';
@@ -458,6 +458,16 @@ describe('External Home-domain reads on an encrypted Account', () => {
         origin: 'https://api.devin.ai', refusal: undefined,
     } as const;
 
+    const droidControl = {
+        agent: 'droid', service: 'factory-cloud', environment: 'environment:env-one',
+        origin: 'https://api.factory.ai', refusal: undefined,
+    } as const;
+
+    it('shares the Home Cloud Stop from two clients while Factory has not answered', () =>
+        exerciseHomeCloudRuntime({ ...droidControl, heldStop: 'two clients' }), 300_000);
+    it('sends after Resume only after Factory observes the end of an accepted Home Cloud Stop', () =>
+        exerciseHomeCloudRuntime({ ...droidControl, heldStop: 'resume' }), 300_000);
+
     it('publishes Stop for a running Home cloud turn with Broker deployment custody', async () => {
         vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.invalid');
         vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', 'broker');
@@ -481,7 +491,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         agent, service, environment, origin, refusal, ...delivery
     }: (typeof homeCloudRuntimeCases)[number] | (typeof devinControl & (
         { control: 'capability' | 'unsupported' | 'abort' | 'terminal stop' } | { answerSaveFails: true }
-    ))) {
+    )) | (typeof droidControl & { heldStop: 'two clients' | 'resume' })) {
         const startAnswer = 'start' in delivery ? delivery.start : undefined;
         const modelGrant = 'modelGrant' in delivery ? delivery.modelGrant : undefined;
         const sendThrows = 'sendThrows' in delivery && delivery.sendThrows;
@@ -499,7 +509,10 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const replyCase = 'replyCase' in delivery ? delivery.replyCase : undefined;
         const answerSaveFails = 'answerSaveFails' in delivery;
         const readsDevinTurn = answerSaveFails || replyCase || firstFollowUp || restartingDevin || (stopReopen !== undefined && agent === 'devin');
-        const readsDroidTurn = restartingDroid || (stopReopen !== undefined && agent === 'droid');
+        const heldStop = 'heldStop' in delivery ? delivery.heldStop : undefined;
+        const readsDroidTurn = restartingDroid || heldStop !== undefined || (stopReopen !== undefined && agent === 'droid');
+        const releaseVendorStop = Promise.withResolvers<void>();
+        const stopAndSendOrder: string[] = [];
         let beforeObservation: ((vendorPath: string) => Promise<void>) | undefined;
         // Devin's own state of its Session. Its answer to a message still carries the state from before that message.
         let devinState: Readonly<Record<string, string>> = startAnswer?.answer ?? { status: 'running' };
@@ -613,6 +626,11 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     }
                     return Response.json({ ...devin, ...responseState, ...(recovery ? { session_id: vendorId + '-' + i } : {}) });
                 }
+                if (heldStop === 'resume' && i === 1) {
+                    if (stopAndSendOrder.includes('idle observed')) droidReplies[1] = 'Answer to the resumed message';
+                    stopAndSendOrder.push('send');
+                    droidStatus = 'running';
+                }
                 return Response.json({ sessionId: vendorId, computerId: 'factory-computer', messageId: `prompt-${i + 1}` }, { status: 202 });
             }
             if (method === 'POST' && url.pathname === vendorPath + '/sleep') {
@@ -621,7 +639,11 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 return devinStops ? Response.json({ ...devin, status: 'suspended' }) : new Response(null, { status: 403 });
             }
             if (readsDroidTurn && method === 'POST' && url.pathname === vendorPath + '/interrupt') {
-                return Response.json({ status: stopReopen ? 'running' : 'idle' });
+                if (heldStop) {
+                    await releaseVendorStop.promise;
+                    stopAndSendOrder.push('cancel accepted');
+                }
+                return Response.json({ status: stopReopen || heldStop === 'resume' ? 'running' : 'idle' });
             }
             if (!devinAnswers) return new Response(null, { status: 503 });
             if (recovery && [vendorPath + '-0', vendorPath + '-1'].includes(url.pathname)) {
@@ -632,6 +654,9 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 return Response.json({ items: [], has_next_page: false });
             }
             if (readsDroidTurn && url.pathname === vendorPath) {
+                if (heldStop === 'resume' && droidStatus === 'idle' && i === 1 && !stopAndSendOrder.includes('idle observed')) {
+                    stopAndSendOrder.push('idle observed');
+                }
                 return Response.json({ sessionId: vendorId, computerId: 'factory-computer', status: droidStatus });
             }
             if (readsDroidTurn && url.pathname === vendorPath + '/messages') {
@@ -1338,6 +1363,85 @@ describe('External Home-domain reads on an encrypted Account', () => {
             }
             const texts = () => submissions.map(body => Object.values(body as Record<string, unknown>)[0]);
             const droidPrompts = () => submissions.map(body => (body as { prompt?: unknown }).prompt);
+            if (heldStop) {
+                await vi.waitFor(async () => expect(await readTurns()).toEqual(['in_progress']), { timeout: 30_000 });
+                await refresh();
+                const cancelRequests = () => requests.filter(request => request === `POST ${vendorPath}/interrupt`);
+                const expectStopped = (response: Awaited<ReturnType<typeof stop>>) =>
+                    expect(response.json(), response.body).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                if (heldStop === 'two clients') {
+                    const otherHeaders = { authorization: `Bearer ${await createAccountTokenForTests(owner.id, {
+                        kind: 'account', authority: 'present_user', signIn: 'new',
+                    })}` };
+                    const secondAdmitted = Promise.withResolvers<void>();
+                    const stopPublisher = app.stopHomeCloudPublisher;
+                    let admitted = 0;
+                    app.stopHomeCloudPublisher = input => {
+                        const stopping = stopPublisher(input);
+                        if (++admitted === 2) secondAdmitted.resolve();
+                        return stopping;
+                    };
+                    // Hold Home retirement after Factory has received the first interrupt.
+                    const pause = pauseSqliteRequest(request => cancelRequests().length === 1
+                        && request.model === 'Session' && request.action === 'findUnique'
+                        && selectsField(request, 'ownerMetadata') && selectsField(request, 'publisherGeneration'));
+                    const first = stop();
+                    let second: ReturnType<typeof stop> | undefined;
+                    try {
+                        await pause.reached;
+                        second = invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, otherHeaders);
+                        await secondAdmitted.promise;
+                        pause.release();
+                        const results = await Promise.all([first, second]);
+                        expect(cancelRequests()).toHaveLength(1);
+                        results.forEach(expectStopped);
+                        expect(stopAndSendOrder).toEqual([]);
+                    } finally {
+                        pause.restore();
+                        releaseVendorStop.resolve();
+                        app.stopHomeCloudPublisher = stopPublisher;
+                        await Promise.allSettled([first, second]);
+                    }
+                    return;
+                }
+                const resumedAnswer = 'Answer to the resumed message';
+                const readMessages = () => db.sessionMessage.findMany({ where: { sessionId }, select: { content: true } });
+                const stopping = stop();
+                try {
+                    await vi.waitFor(() => expect(cancelRequests()).toHaveLength(1));
+                    expectStopped(await stopping);
+                    await expect(db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { active: true } }))
+                        .resolves.toEqual({ active: false });
+                    releaseVendorStop.resolve();
+                    await vi.waitFor(() => expect(stopAndSendOrder).toContain('cancel accepted'));
+                    const reopened = await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, headers);
+                    expect(reopened.json(), reopened.body).toMatchObject({ execution: { ok: true, result: { status: 'opened' } } });
+                    const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'next prompt' }, headers);
+                    expect(sent.json(), sent.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted', localId: expect.any(String) } } });
+                    const localId = sent.json().execution.result.localId as string;
+                    await refresh();
+                    expect(droidPrompts()).toEqual(['first prompt']);
+                    expect(await db.sessionPendingMessage.findUnique({
+                        where: { sessionId_localId: { sessionId, localId } },
+                    })).not.toBeNull();
+                } finally {
+                    releaseVendorStop.resolve();
+                    await stopping;
+                }
+                droidSays('Factory finished the first answer');
+                droidStatus = 'idle';
+                await refresh();
+                await vi.waitFor(() => expect(droidPrompts()).toEqual(['first prompt', 'next prompt']), { timeout: 30_000 });
+                expect(stopAndSendOrder).toEqual(['cancel accepted', 'idle observed', 'send']);
+                droidStatus = 'idle';
+                await refresh();
+                await vi.waitFor(async () => expect(await readTurns()).toEqual(['completed', 'completed']), { timeout: 30_000 });
+                const messages = (await readMessages()).map(({ content }) => JSON.stringify(content));
+                expect(messages.filter(content => content.includes('Factory finished the first answer'))).toHaveLength(1);
+                expect(messages.filter(content => content.includes(resumedAnswer))).toHaveLength(1);
+                expect(droidPrompts()).toEqual(['first prompt', 'next prompt']);
+                return;
+            }
             if ('concurrentRename' in delivery) {
                 await vi.waitFor(async () => expect(await readTurns()).toEqual(['in_progress']), { timeout: 30_000 });
                 await refresh();
@@ -1994,6 +2098,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'reports a Cursor conversation id write failure and still saves the answer', branch: 'conversation_id_write' },
     ] as const;
     it.each(cursorRuntimeCases)('$name', exerciseCursorRuntime, 300_000);
+    it('closes and resumes the Home Session while Cursor cancellation is unanswered', () => exerciseCursorRuntime({ branch: 'cancel_silent' }), 300_000);
     it('uses a replacement Cursor key during an open Home Session', () => exerciseCursorRuntime({ branch: 'read_refused' }), 300_000);
     it('uses a renewed encrypted Account key when a Cursor stream finishes', () => exerciseCursorRuntime({ branch: 'encrypted_rotation' }), 300_000);
     for (const testCase of cursorPublicationFailureCases) {
@@ -2095,7 +2200,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         }
     });
 
-    async function exerciseCursorRuntime({ branch }: (typeof cursorRuntimeCases | typeof cursorPublicationFailureCases)[number] | { branch: 'read_refused' | 'encrypted_rotation' }) {
+    async function exerciseCursorRuntime({ branch }: (typeof cursorRuntimeCases | typeof cursorPublicationFailureCases)[number] | { branch: 'cancel_silent' | 'read_refused' | 'encrypted_rotation' }) {
         const losesFirst = branch === 'lost_first' || branch === 'lost_first_encrypted' || branch === 'interrupted_first';
         const answersQueued = branch === 'answer_queue';
         const reopenLostAnswer = branch === 'answer_reopen' || branch === 'answer_reopen_restart';
@@ -2119,7 +2224,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const readsCursor = branch === 'read_refused';
         const watchesCursorUsage = branch === 'usage_sender';
         const rotatesDuringStream = branch === 'encrypted_rotation';
-        const stopsCursor = branch === 'cancel' || branch === 'cancel_refused' || branch === 'cancel_removed';
+        const stopsCursor = branch === 'cancel' || branch === 'cancel_refused' || branch === 'cancel_removed' || branch === 'cancel_silent';
         const takesUp = branch === 'take_up' || branch === 'take_up_withdrawn' || takeUpFails;
         const pullRequestUrl = 'https://example.test/repo/pull/42';
         const turnsEncryptionOn = branch === 'encryption_turned_on' ? await createSavedSecretWriteRecipient(57) : null;
@@ -2157,6 +2262,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const requesterCanary = 'cursor-requester-fake-boundary-key';
         const installedCanary = 'cursor-installed-fake-boundary-key';
         const vendorRequests: string[] = [];
+        const finishCursorCancellation = Promise.withResolvers<void>();
         const usedOwnerCredential: boolean[] = [];
         const vendorSubmissions: Array<{ path: string; input: unknown }> = [];
         const submissionsWithRotatedKey: boolean[] = [];
@@ -2222,6 +2328,10 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 return Response.json({ id: 'run-2' }, { status: 202 });
             }
             if (init?.method === 'POST' && url.pathname === agentPath + '/runs/run-1/cancel') {
+                if (branch === 'cancel_silent') {
+                    await finishCursorCancellation.promise;
+                    return Response.json({ error: { code: 'UNAUTHORIZED' } }, { status: 401 });
+                }
                 if (branch === 'cancel_refused') return Response.json({ error: { code: 'UNAUTHORIZED' } }, { status: 401 });
                 return Response.json({ id: 'run-1' }, { status: 202 });
             }
@@ -2821,6 +2931,34 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     expect(await readProgress()).toBeUndefined();
                     return;
                 }
+                async function resumeAndExpectNextPrompt() {
+                    const resumed = await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, startHeaders);
+                    expect(resumed.json(), resumed.body).toMatchObject({ execution: { ok: true, result: { status: 'opened' } } });
+                    const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'next prompt' }, startHeaders);
+                    expect(sent.json(), sent.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                    await vi.waitFor(() => expect(vendorSubmissions).toMatchObject([
+                        {}, { path: agentPath + '/runs', input: { prompt: { text: 'next prompt' } } },
+                    ]), { timeout: 5000 });
+                }
+                if (branch === 'cancel_silent') {
+                    const beforeFailures = reportCloudFailure.mock.calls.length;
+                    const stopping = invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, startHeaders);
+                    try {
+                        await vi.waitFor(() => expect(cancelRequests()).toHaveLength(1));
+                        await vi.waitFor(async () => expect(await readSession()).toMatchObject({ active: false }), { timeout: 5000 });
+                        expect((await stopping).json()).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                        await expect(readTurns()).resolves.toMatchObject([{
+                            status: 'cancelled', lastRuntimeIssue: { code: SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE },
+                        }]);
+                        await resumeAndExpectNextPrompt();
+                    } finally {
+                        finishCursorCancellation.resolve();
+                        await stopping;
+                    }
+                    await vi.waitFor(() => expect(reportCloudFailure.mock.calls.slice(beforeFailures))
+                        .toContainEqual([expect.objectContaining({ code: 'credential_unavailable' })]));
+                    return;
+                }
                 const isRefused = branch !== 'cancel';
                 if (isRefused) {
                     const outsiderStop = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, outsiderHeaders);
@@ -2855,6 +2993,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     expect(turns).toMatchObject([{ status: 'in_progress' }]);
                     const { ownerEnvelope } = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId: owner.id });
                     expect(ownerEnvelope.v.runtime?.cloudStopAcceptedTurnId).toBe(turns[0].turnId);
+                    await resumeAndExpectNextPrompt();
                     return;
                 }
                 const cancellation = {

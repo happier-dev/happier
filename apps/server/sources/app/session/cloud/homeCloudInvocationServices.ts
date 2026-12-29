@@ -47,6 +47,11 @@ type InvocationSeed = PluginHttpInvocationSeed & Readonly<{
 type InvocationBinding = Readonly<{ networkRevocationSignal: AbortSignal }>;
 
 /** Bind the shared plugin HTTP transport to the effect that Home already admitted. */
+export type HomeCloudStopObservation = Readonly<{
+    onHttpDispatch(): void;
+    onProviderStopAccepted(): void;
+}>;
+
 export function createHomeCloudInvocationServices(params: Readonly<{
     plugin: Readonly<{ id: string; version: string }>;
     contribution: Readonly<{ id: string; qualifiedId: string }>;
@@ -59,7 +64,8 @@ export function createHomeCloudInvocationServices(params: Readonly<{
     readInvocation(): InvocationFacts | undefined;
     readAdmittedRequester(): HomeCloudRequester | undefined;
     bindTurnUsage(read: () => Promise<void>): (() => Promise<void>) | undefined;
-    run<T>(invocation: HomeCloudInvocation, effect: () => T | Promise<T>): Promise<T>;
+    notifyProviderStopAccepted(): void;
+    run<T>(invocation: HomeCloudInvocation, effect: () => T | Promise<T>, stop?: HomeCloudStopObservation): Promise<T>;
 }> {
     const execution = new AsyncLocalStorage<Readonly<{
         http: HttpService;
@@ -70,6 +76,7 @@ export function createHomeCloudInvocationServices(params: Readonly<{
         requester: HomeCloudRequester;
         invocation: HomeCloudInvocation;
         signal: AbortSignal;
+        stop?: HomeCloudStopObservation;
     }>>();
     const purposeHost = createConnectedAccountHttpPurposeHost<InvocationSeed, InvocationBinding>({
         bind: ({ seed }) => ({
@@ -78,8 +85,13 @@ export function createHomeCloudInvocationServices(params: Readonly<{
             }),
         }),
     });
+    const fetch = globalThis.fetch;
     const host = createStablePluginHttpHost<InvocationSeed, InvocationBinding>({
-        adapter: createFetchPluginHttpRuntime(globalThis.fetch),
+        adapter: createFetchPluginHttpRuntime((url, init) => {
+            const response = fetch(url, init);
+            execution.getStore()?.stop?.onHttpDispatch();
+            return response;
+        }),
         purposeHost,
         containsRegisteredSecret: ({ seed, value }) => seed.redactor.containsRegisteredValue(seed.redactionScope, value),
     });
@@ -136,7 +148,10 @@ export function createHomeCloudInvocationServices(params: Readonly<{
             }
             return redactSessionMessageContentSecrets(content, active.mask);
         },
-        async run(invocation, effect) {
+        notifyProviderStopAccepted() {
+            execution.getStore()?.stop?.onProviderStopAccepted();
+        },
+        async run(invocation, effect, stop) {
             const { requester } = invocation;
             const completion = new AbortController();
             const signal = AbortSignal.any([params.signal, invocation.signal, completion.signal]);
@@ -164,6 +179,7 @@ export function createHomeCloudInvocationServices(params: Readonly<{
                 return await execution.run({
                     requester,
                     invocation,
+                    stop,
                     http: host.bind(seed, { networkRevocationSignal: params.signal }),
                     materialize(purpose, request, options) {
                         if (options?.nativeService || request.kind !== 'httpHeaders') {

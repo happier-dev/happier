@@ -936,6 +936,8 @@ export interface AgentSessionRuntime extends Disposable {
   readonly inFlightSteerSupported?: boolean;
   /** False withdraws manifest-declared explicit turn cancellation for this opened runtime. */
   readonly explicitTurnCancellationSupported?: false;
+  /** Cloud cancellation targets only its current run, so a new run may start before cancellation settles. */
+  readonly cloudStopTargetsRun?: true;
   /** Per-open active goal support; false suppresses manifest-declared live goal controls. */
   readonly nativeGoalControlsSupported?: boolean;
   /** Declared live Goals use this opened runtime's native connection before factory controls. */

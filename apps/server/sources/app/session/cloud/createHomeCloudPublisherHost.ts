@@ -26,6 +26,7 @@ export function createHomeCloudPublisherHost(
 ) {
     const lifetime = new AbortController();
     const active = new Map<string, Publisher>();
+    const stops = new WeakMap<Publisher, Promise<SessionStopResult>>();
     const opening = new Set<Promise<void>>();
     const unsubscribePending = replyChanges.onSessionInputReplyChange(change => {
         if (change === null) {
@@ -36,9 +37,9 @@ export function createHomeCloudPublisherHost(
     });
 
     async function release(publisher: Publisher, mutationId: string,
-        reason: Parameters<Publisher['close']>[0] = 'runtime_recovery', publisherDisconnected?: true) {
+        reason: Parameters<Publisher['close']>[0] = 'runtime_recovery', publisherDisconnected?: true, finishCancellation?: Promise<void>) {
         try {
-            return await publisher.close(reason, mutationId, publisherDisconnected);
+            return await publisher.close(reason, mutationId, publisherDisconnected, finishCancellation);
         } finally {
             const { sessionId } = publisher.authority;
             if (active.get(sessionId) === publisher) active.delete(sessionId);
@@ -80,14 +81,63 @@ export function createHomeCloudPublisherHost(
         return pending.finally(() => opening.delete(pending));
     };
 
-    async function readActive(placement: HomeSessionRuntimePlacement, signal?: AbortSignal): Promise<Publisher | undefined> {
+    function readLocalPublisher(placement: HomeSessionRuntimePlacement): Publisher | undefined {
         const publisher = active.get(placement.sessionId);
-        if (!publisher || publisher.signal.aborted || signal?.aborted || publisher.authority.homeId !== placement.homeId
-            || publisher.authority.accountId !== placement.accountId) return undefined;
+        if (publisher?.authority.homeId === placement.homeId && publisher.authority.accountId === placement.accountId) {
+            return publisher;
+        }
+    }
+
+    async function readActive(placement: HomeSessionRuntimePlacement, signal?: AbortSignal,
+        publisher = readLocalPublisher(placement)): Promise<Publisher | undefined> {
+        if (!publisher || publisher.signal.aborted || signal?.aborted) return undefined;
         const current = await inReadSnapshot(tx => hasExactCurrentPublisherAuthorityInTx(
             tx, publisher.authority, placement.accountId, placement.sessionId, undefined, { admittedWork: true },
         ), { signal, transactionClass: 'home-cloud-active-publisher' });
         return current && !publisher.signal.aborted ? publisher : undefined;
+    }
+
+    async function stopAndClose(publisher: Publisher, requester: HomeCloudRequester, stop?: SessionExplicitStopV1): Promise<SessionStopResult> {
+        if (stop) await publisher.opened.recordStopHold(stop);
+        const dispatched = Promise.withResolvers<void>();
+        const { opened } = publisher;
+        const { sessionId } = publisher.authority;
+        let providerStopAccepted = false;
+        const cancellation = opened.runAdmittedEffect(requester, publisher.signal,
+            () => opened.runtime.cancelTurn('user'), {
+                onHttpDispatch: dispatched.resolve,
+                onProviderStopAccepted: () => { providerStopAccepted = true; },
+            }).then(
+            () => ({ status: 'answered' }) as const,
+            (error: unknown) => ({ status: 'failed', error }) as const,
+        );
+        // Credential use needs the current publisher. Retire only once Stop has reached the transport or ended.
+        await Promise.race([dispatched.promise, cancellation]);
+        await opened.publishTurnProgress(null);
+        await opened.publication.drain().catch(params.reportCleanupFailure);
+        // Once the vendor has accepted, finish the local receipt write before retiring its publisher.
+        const outcome = providerStopAccepted ? await cancellation
+            : await Promise.race([cancellation, { status: 'pending' } as const]);
+        if (outcome.status === 'failed') {
+            const { error } = outcome;
+            // Losing the publisher fence still bars the close.
+            if (publisher.signal.aborted || !isPluginError(error) || error.code === 'session_publisher_authority_lost') throw error;
+            params.reportCleanupFailure(error);
+        }
+        const finishCancellation = outcome.status === 'pending' ? cancellation.then(result => {
+            if (result.status === 'failed') params.reportCleanupFailure(result.error);
+        }) : undefined;
+        // A session-wide Stop may still be ending this turn. Leave it for the next publisher to observe.
+        const disconnected = outcome.status === 'failed' || (finishCancellation && opened.stopTargetsRun);
+        const closed = await release(publisher, requester.requestId, 'session_closed',
+            disconnected ? true : undefined, finishCancellation);
+        if (closed.status === 'closed' || closed.status === 'closed_replay') return { sessionId, stopped: true };
+        if (closed.status === 'already_inactive') {
+            return { sessionId, stopped: false, stopOutcome: { status: 'already_stopped', reason: 'no_runtime_session_inactive' } };
+        }
+        return { sessionId, stopped: false, stopOutcome: {
+            status: 'stopped_projection_unconfirmed', reason: 'relay_inactive_not_observed',
+        } };
     }
 
     return {
@@ -105,34 +155,27 @@ export function createHomeCloudPublisherHost(
             const { placement, requester, signal, stop } = input;
             const { sessionId } = placement;
             signal.throwIfAborted();
-            const publisher = await readActive(placement, signal);
+            const observedPublisher = readLocalPublisher(placement);
+            const underway = observedPublisher && stops.get(observedPublisher);
+            if (underway) return await underway;
+
+            const publisher = observedPublisher && await readActive(placement, signal, observedPublisher);
+            // The checked generation may have closed while its concurrent Stop was underway.
+            const joined = observedPublisher && stops.get(observedPublisher);
+            if (joined) return await joined;
             if (!publisher) {
                 const metadata = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId: placement.accountId });
                 if (metadata.active) throw new PluginError({ code: 'target_unavailable', effectAttempted: false });
                 return { sessionId, stopped: false, stopOutcome: { status: 'already_stopped', reason: 'no_runtime_session_inactive' } };
             }
-            if (stop) await publisher.opened.recordStopHold(stop);
-            let publisherDisconnected: true | undefined;
+            const operation = Promise.resolve().then(() => stopAndClose(publisher, requester, stop));
+            stops.set(publisher, operation);
             try {
-                await publisher.opened.runAdmittedEffect(requester, signal, () => publisher.opened.runtime.cancelTurn('user'));
+                return await operation;
             } catch (error) {
-                // Requester admission has already succeeded. Losing the publisher fence still bars the close.
-                if (signal.aborted || publisher.signal.aborted || !isPluginError(error)
-                    || error.code === 'session_publisher_authority_lost') throw error;
-                publisherDisconnected = true;
-                params.reportCleanupFailure(error);
+                stops.delete(publisher);
+                throw error;
             }
-            // The vendor's end no longer comes here, so nothing else would take back "Can't reach".
-            await publisher.opened.publishTurnProgress(null);
-            await publisher.opened.publication.drain().catch(params.reportCleanupFailure);
-            const closed = await release(publisher, requester.requestId, 'session_closed', publisherDisconnected);
-            if (closed.status === 'closed' || closed.status === 'closed_replay') return { sessionId, stopped: true };
-            if (closed.status === 'already_inactive') {
-                return { sessionId, stopped: false, stopOutcome: { status: 'already_stopped', reason: 'no_runtime_session_inactive' } };
-            }
-            return { sessionId, stopped: false, stopOutcome: {
-                status: 'stopped_projection_unconfirmed', reason: 'relay_inactive_not_observed',
-            } };
         },
         async cancelAdmittedTurn(input: Readonly<{
             placement: HomeSessionRuntimePlacement;

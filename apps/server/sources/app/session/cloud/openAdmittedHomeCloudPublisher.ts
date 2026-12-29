@@ -9,7 +9,7 @@ import { createEmptyUsageCost } from '@happier-dev/protocol/usage/usageAggregati
 import { usageAccountingProjectionKey } from '@/app/usage/query/usageAccountingProjectionKey';
 
 import { createAdmittedHomeCloudInvocation } from './createAdmittedHomeCloudInvocation';
-import { createHomeCloudInvocationServices } from './homeCloudInvocationServices';
+import { createHomeCloudInvocationServices, type HomeCloudStopObservation } from './homeCloudInvocationServices';
 import { bindHomeCloudMetadataPublication, type readAdmittedHomeCloudOwnerMetadata } from './homeCloudOwnerMetadata';
 import { createHomeCloudPublication } from './homeCloudPublication';
 import type { HomeCloudRequester } from './homeCloudRequester';
@@ -51,13 +51,14 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
         signal,
         logSink: params.logSink,
     });
-    const runAdmittedEffect = <T>(requester: HomeCloudRequester, effectSignal: AbortSignal, effect: () => T | Promise<T>): Promise<T> =>
+    const runAdmittedEffect = <T>(requester: HomeCloudRequester, effectSignal: AbortSignal,
+        effect: () => T | Promise<T>, stop?: HomeCloudStopObservation): Promise<T> =>
         invocationServices.run(createAdmittedHomeCloudInvocation({
             agent, publisher: authority, credentialSelection, requester, occurrenceId,
             onCredentialRenewed: (pin) => { credentialSelection = { ...credentialSelection, ...pin }; },
             signal: AbortSignal.any([signal, effectSignal]),
             logger: invocationServices.services.logger,
-        }), effect);
+        }), effect, stop);
     const metadataPublication = bindHomeCloudMetadataPublication({
         publisher: authority, agentId: identity.agentId, reportPublicationFailure: params.reportCleanupFailure,
     });
@@ -109,7 +110,10 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
                 features: params.features,
                 operations: {
                     ...params.operations,
-                    onProviderStopAccepted: metadataPublication.recordProviderStopAccepted,
+                    onProviderStopAccepted(turnId) {
+                        invocationServices.notifyProviderStopAccepted();
+                        return metadataPublication.recordProviderStopAccepted(turnId);
+                    },
                     usagePublisher: {
                         observe: isCurrent => (event, attribution) => {
                             if (!isCurrent() || event.scope !== 'turn_delta' || !event.turnId || !event.tokens) return;
@@ -144,7 +148,7 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
             binding = publication.bind(runtime);
             await binding.confirmOpened();
             await binding.drain();
-            const { explicitTurnCancellationSupported } = opened;
+            const { explicitTurnCancellationSupported, stopTargetsRun } = opened;
             await metadataPublication.updateAgentStateBestEffort(state => {
                 const capabilities = state.capabilities ?? {};
                 if ('explicitTurnCancellationSupported' in capabilities
@@ -158,11 +162,13 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
             const openedPublication = binding;
             return {
                 runtime: openedRuntime, publication: openedPublication, publications, runAdmittedEffect,
-                explicitTurnCancellationSupported,
+                explicitTurnCancellationSupported, stopTargetsRun,
                 recordStopHold: metadataPublication.recordStopHold,
                 publishTurnProgress: metadataPublication.publishTurnProgressBestEffort,
                 /** Reads a turn on that an ended process started, with the rights of the person who opened this for it. */
                 async takeUpTurn(turn: Readonly<{ turnId: string; agentTurnId: string }>) {
+                    // A run-scoped Stop cannot cancel the next run.
+                    if (params.resumedStopRequestId && stopTargetsRun) return;
                     const takeUp = openedRuntime.takeUpCloudTurn;
                     // A vendor with a live path of its own isn't read by Home: leave the Session as it was.
                     if (!takeUp) return params.onRuntimeEnded();

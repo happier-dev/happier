@@ -329,6 +329,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
   return {
     ...(request.runtimeDescriptorV1 ? { runtimeDescriptorV1: request.runtimeDescriptorV1 } : {}),
     ...runtime,
+    cloudStopTargetsRun: true,
     // Cursor documents no fallback interval. A quiet stream still needs the exact run status.
     cloudTranscriptReadingIntervalMs: 10_000,
     async dispose() {

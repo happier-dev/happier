@@ -1101,6 +1101,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     let sending: ReturnType<typeof send> | undefined;
     try {
       expect(session.explicitTurnCancellationSupported).toBeUndefined();
+      expect(session.cloudStopTargetsRun).toBe(true);
       expect(session.inFlightSteerSupported).toBe(false);
       expect(session.cancel).toBeTypeOf('function');
       const cancel = session.cancel!.bind(session);

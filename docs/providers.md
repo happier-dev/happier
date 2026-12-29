@@ -531,10 +531,14 @@ A turn ends only with its own end:
 
 Stop reaches the vendor where it documents one: Cursor's run cancel, Devin's
 `sleep` and Factory's `interrupt` (which Factory enables for some organizations
-only). The turn ends when the vendor reports it. When Devin or Factory doesn't
-confirm, the Session says so and names where to check, and closing the Session
-still works. Kilo and Codex Cloud offer no stop: closing the Session only
-disconnects Happier, and the vendor goes on. When a person closes such a Session
+only). Concurrent Stop requests share one publisher operation. The Home Session
+can close while the vendor request is in flight. On Resume, Devin and Factory
+take up any unfinished turn and hold new messages until the vendor reports
+that turn has ended. Cursor cancels one run at a time, so Resume can send to
+a new run while the old one is ending. When Happier disconnects a turn whose
+Stop could not be confirmed, it warns that work may still be running.
+Kilo and Codex Cloud offer no stop: closing the Session only disconnects
+Happier, and the vendor goes on. When a person closes such a Session
 while its turn runs, the Session says so. `settleExplicitlyStoppedTurn` in the
 CLI's `session/loop/lifecycle.ts` writes that line for every runtime that
 declares `explicitTurnCancellationSupported: false`; the close doesn't wait for it.
