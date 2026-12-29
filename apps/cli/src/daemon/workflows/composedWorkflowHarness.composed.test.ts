@@ -5523,6 +5523,8 @@ it.each(['shared', 'private', 'withdrawn'] as const)('starts a Workflow Run with
 
 it.each([
   ['retained failures', undefined, ['setup-step', 'first', 'cleanup']],
+  // The App sends the reviewed steps themselves, bound to the saved suite they come from.
+  ['retained failures of an App start', undefined, ['setup-step', 'first', 'cleanup']],
   ['explicit', { kind: 'exact', tests: [{ blockId: 'second' }] }, ['setup-step', 'second', 'cleanup']],
   ['loop row', { kind: 'exact', tests: [{ blockId: 'second', scope: [{ kind: 'iteration', blockId: 'matrix', index: 1 }] }] },
     ['setup-step', 'second', 'cleanup']],
@@ -5551,6 +5553,9 @@ it.each([
     blocks: [{ kind: 'group', id: 'setup', purpose: 'setup', body: [step('setup-step')] }, ...testBlocks], alwaysAtEnd: [step('cleanup')] };
   const saved = structuredClone(definition);
   let currentDefinition = definition;
+  const retainedFailures = testSelection === undefined;
+  const source = () => scenario === 'retained failures of an App start'
+    ? { kind: 'inline', sourceArtifactId: definitionId, definition: currentDefinition } : { kind: 'saved', definitionId, revision };
   const nextRunId = randomUUID();
   const next = createWorkflowRunStorageTestkit({ runId: nextRunId, machineId, origin: { kind: 'direct' } });
   const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' } });
@@ -5573,20 +5578,20 @@ it.each([
     externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } } as const;
   await owner.execute({
     actionId: 'workflow.run.start',
-    input: WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'saved', definitionId, revision }, testSelection }),
+    input: WorkflowRunStartRequestV1Schema.parse({ runId, source: source(), testSelection }),
     context,
   });
-  const sessionInput = sessionInputBoundary(scenario === 'retained failures' ? { first: 'failed', second: 'failed' } : {});
+  const sessionInput = sessionInputBoundary(retainedFailures ? { first: 'failed', second: 'failed' } : {});
   const result = await workflowDaemonProcess({ directory, storage, sessionInput })({
     runId, attempt: 0, expectedRevision: storage.run().revision, accountCurrentness: currentness,
     acceptedEnvelope: storage.acceptedEnvelope()!,
   });
-  if (scenario === 'retained failures') {
+  if (retainedFailures) {
     expect(result).toMatchObject({ state: 'failed' });
     currentDefinition = { ...definition, blocks: definition.blocks.filter(block => block.id !== 'second') };
     const start = () => owner.execute({
       actionId: 'workflow.run.start',
-      input: WorkflowRunStartRequestV1Schema.parse({ runId: nextRunId, source: { kind: 'saved', definitionId, revision },
+      input: WorkflowRunStartRequestV1Schema.parse({ runId: nextRunId, source: source(),
         testSelection: { kind: 'failed_in_run', runId } }),
       context,
     });

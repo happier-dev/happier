@@ -1683,7 +1683,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       ? { kind: 'replay', ...seedAddress, ...(occurrenceReplay.targetRevision ? { targetRevision: occurrenceReplay.targetRevision } : {}) }
       : testStep ? { kind: 'test_step', ...(seedAddress ? { seed: seedAddress } : {}) } : undefined;
     if (input.testSelection?.kind === 'failed_in_run'
-      && (input.testSelection.runId === input.runId || (rawSource.kind !== 'saved' && rawSource.kind !== 'repo'))) {
+      && (input.testSelection.runId === input.runId || (readSuiteDefinitionId(rawSource) === undefined && rawSource.kind !== 'repo'))) {
       throw workflowError('invalid_input');
     }
     if (replayRequest && input.subject !== undefined || replayRequest?.runId === input.runId || seedAddress?.seededFromRunId === input.runId
@@ -3072,6 +3072,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     return invocationIds.map(id => rows.get(id)!);
   };
 
+  /** The saved suite a start or an accepted Run comes from. The App sends the reviewed steps bound to it. */
+  const readSuiteDefinitionId = (source: Readonly<{ kind: string; definitionId?: string; sourceArtifactId?: string }>) =>
+    source.kind === 'inline' ? source.sourceArtifactId
+      : source.kind === 'saved' || source.kind === 'automation' ? source.definitionId : undefined;
+
   const readPriorSuiteFailures = async (
     runId: string,
     source: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['context']['source'],
@@ -3084,8 +3089,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     });
     const earlier = prior.accepted.source;
     const earlierProject = prior.accepted.workspaceTarget?.project;
-    const sameSuite = source.kind === 'saved' && (earlier.kind === 'saved' || earlier.kind === 'automation')
-      ? source.definitionId === earlier.definitionId
+    const definitionId = readSuiteDefinitionId(source);
+    const sameSuite = definitionId !== undefined ? definitionId === readSuiteDefinitionId(earlier)
       : source.kind === 'repo' && earlier.kind === 'repo' && source.workflow === earlier.workflow
         && earlierProject !== undefined
         && (project.workspaceRefId !== undefined ? project.workspaceRefId === earlierProject.workspaceRefId
