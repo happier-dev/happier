@@ -257,12 +257,16 @@ describe('Cloud computers', () => {
     });
 
     it('says what a provider costs and how often it failed, and nothing a Home does not report', async () => {
-        const billing = { location: 'cloud', stoppedBilling: 'unknown', storageCharges: [
-            { amount: '0.1', currency: 'USD', unit: 'gb-month', source: 'boat', observedAt: 1 }] } as const;
         const running = { managedId: 'm1', accountId: 'mia', profile: accountDisplayProfileFixture('Mia Chen'), providerId: 'first', size: 'small',
             status: 'running', canStop: true, since: Date.now() } as const;
         const home = await openHome({ read: { providers: twoProviders(), operatorDetails: {
-            first: { sizeRates: [{ size: 'small', estimatedHourUsd: 0.06 }], billing, failedLeaseCount: 2 },
+            first: {
+                sizeRates: [{ size: 'small', estimatedHourUsd: 0.06 }],
+                billing: { location: 'cloud', stoppedBilling: 'unknown', storageCharges: [
+                    { amount: '0.1', currency: 'USD', unit: 'gb-month', source: 'boat', observedAt: 1 },
+                ] },
+                failedLeaseCount: 2,
+            },
             second: { sizeRates: [], failedLeaseCount: 0 } } }, machines: [running, { ...running, managedId: 'm2', providerId: 'second' }] });
         const page = await renderScreen(<HomeAdministrationComputeProviderScreen serverId={home.serverId} providerId="first" />);
         await appears(page, 'home-compute-failed-starts');

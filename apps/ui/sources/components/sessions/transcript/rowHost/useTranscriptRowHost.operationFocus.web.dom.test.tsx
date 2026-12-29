@@ -5,6 +5,8 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+
 import type { ChatTranscriptListItem } from '../chatListTypes';
 import {
     focusRegisteredWebTranscriptKeyboardViewport,
@@ -40,7 +42,7 @@ it.each(['action', 'composer'] as const)(
         };
         const items = [item];
         const store = createTranscriptCellStore<ChatTranscriptListItem>();
-        const retry = Promise.withResolvers<void>();
+        const retry = createDeferred<void>();
         let scroller: HTMLDivElement | null = null;
         const deps = createRendererDeps(createRendererProps());
         const unregisterKeyboardOwner = registerWebTranscriptKeyboardOwner({
