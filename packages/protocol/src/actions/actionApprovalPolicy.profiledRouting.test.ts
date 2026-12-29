@@ -5,6 +5,7 @@ import { bindApprovalProfileV1 } from './approvalProfileArtifactV1.js';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
+import { describeApprovalActionFields } from './actionApprovalPresentation.js';
 import { normalizeActionsSettingsV1, setScopedActionApprovalPreference } from './actionSettings.js';
 import { getActionSpec } from './actionSpecs.js';
 import { ACTION_IDS, type ActionId } from './actionIds.js';
@@ -342,6 +343,49 @@ describe('profile and admitted target inputs at the approval router', () => {
     saved = null;
     expect(await update(defaults({ approvalProfileId: 'permissive' }, 'absent'))).toBe('held:person:0');
     expect(await update(defaults({ modelByAgentTargetKey: {} }, 'absent'))).toBe('ran:1');
+  });
+
+  it.each([
+    ['projects.sources.update', { permissionModeByAgentTargetKey: { 'agent:happier.agent.codex/codex': 'yolo' } }, 'yolo'],
+    ['projects.organization.update', { permissionModeByAgentTargetKey: { 'agent:happier.agent.codex/codex': 'yolo' } }, 'yolo'],
+    ['projects.sources.update', { startAsPresetId: 'auto-edit' }, 'auto-edit'],
+    ['projects.organization.update', { startAsPresetId: 'auto-edit' }, 'auto-edit'],
+  ] as const)('shows changed Project defaults for %s with baseline Ask waived (%j)', async (actionId, change, reviewedValue) => {
+    const source = { id: 'source', name: 'Repository', revision: 1, owner: { kind: 'account' as const, accountId: 'owner' },
+      createdByAccountId: 'owner', audience: [], attachments: [] };
+    const row = { revision: 1, defaults: { startAsPresetId: 'read-first',
+      permissionModeByAgentTargetKey: { 'agent:happier.agent.codex/codex': 'read-only' as const } } };
+    const defaults = { ...row.defaults, ...change };
+    const requests: ApprovalRequestV2[] = [];
+    const writes: unknown[] = [];
+    const currentSource = { ok: true as const, canManage: true, canManageSessionDefaults: true, source, sessionDefaults: row };
+    const executor = createActionExecutor({
+      readActionsSettings: () => normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } }),
+      approvalsCreate: async ({ request }) => { requests.push(ApprovalRequestV2Schema.parse(request)); return { artifactId: 'request' }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+      projectSourcesRead: async () => currentSource,
+      projectSourcesUpdate: async input => { writes.push(input); return currentSource; },
+      projectsSessionDefaultsGet: async () => ({ context: { memberDefaults: null, teamDefaults: null, groupDefaults: [] } as never,
+        personalDefaultsRow: row, sourceDefaultsRow: null, source: null, canManageSource: false, repairRequired: false }),
+      projectsOrganizationUpdate: async input => { writes.push(input); return { ok: true, sessionDefaults: row }; },
+    });
+    const sessionDefaults = { expectedRevision: 1, defaults };
+    const input = actionId === 'projects.sources.update'
+      ? { serverId: 'home', sourceId: source.id, expectedRevision: 1, patch: { sessionDefaults } }
+      : { projectRef: { serverId: 'home', projectKey: 'project' }, expectedRevision: 1, sessionDefaults };
+    const result = await executor.execute(actionId, input, { ...context, serverId: 'home', serverIdentityId: 'home',
+      runtimeAccountId: 'owner', expectedAccountId: 'owner' });
+
+    expect(writes, result.ok ? undefined : result.errorCode).toHaveLength(0);
+    expect(requests).toHaveLength(1);
+    const request = requests[0]!;
+    expect(request.deciderRequirement).toBe('person');
+    const review = describeApprovalActionFields({ actionId, actionArgs: request.actionArgs, preview: request.preview });
+    expect(review.unrepresentable).toBeNull();
+    const visibleFacts = review.rows.flatMap(row =>
+      row.kind === 'value' && !row.technical ? [row, ...(row.entries ?? []).filter(entry => !entry.technical)] : []);
+    expect(visibleFacts).toContainEqual(expect.objectContaining('startAsPresetId' in change
+      ? { reference: { kind: 'launchProfile', id: reviewedValue } } : { value: reviewedValue }));
   });
 
   it('allows an admitted no-approval target to waive the default but preserves the person\'s scoped Ask', () => {

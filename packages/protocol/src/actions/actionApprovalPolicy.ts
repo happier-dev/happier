@@ -209,7 +209,7 @@ export type ResolveActionApprovalRoutingArgs = Readonly<{
   approvalScope?: ActionApprovalPolicyScopeV1;
   /** Already admitted by the target owner; identity and scope come from this invocation. */
   targetApproval?: Pick<ActionTargetApprovalV1, 'databaseAgentLevel'>;
-  context?: ApprovalInvocationContext & Pick<ActionExecutorContext, 'actionRequestAttributionV1' | 'runtimeAccountId' | 'bypassApprovals' | 'defaultSessionId' | 'isPluginSettingsIntentCurrent' | 'machineServiceLogsResource' | 'approvalProfileId' | 'approvalProfile' | 'workflowApprovalProfileSource' | 'approvalProfileTeamOrGroupDerived' | 'approvalProfileChange' | 'workflowTriggerMutationAdmission' | 'workflowAutomationCause' | 'actionsSettings' | 'sessionApprovalConsents' | 'sessionAttentionProjectId' | 'reviewVerification' | 'causalPermissionAuthority' | 'requesterReviewRequired'> | null;
+  context?: ApprovalInvocationContext & Pick<ActionExecutorContext, 'actionRequestAttributionV1' | 'runtimeAccountId' | 'bypassApprovals' | 'defaultSessionId' | 'isPluginSettingsIntentCurrent' | 'machineServiceLogsResource' | 'approvalProfileId' | 'approvalProfile' | 'workflowApprovalProfileSource' | 'approvalProfileTeamOrGroupDerived' | 'approvalProfileChange' | 'projectSessionDefaultsPermissionChange' | 'workflowTriggerMutationAdmission' | 'workflowAutomationCause' | 'actionsSettings' | 'sessionApprovalConsents' | 'sessionAttentionProjectId' | 'reviewVerification' | 'causalPermissionAuthority' | 'requesterReviewRequired'> | null;
   /** Availability and Account policy were already resolved by the authenticated requester. */
   externalRequesterPolicy?: Pick<NonNullable<ActionExecutorContext['externalRequesterPolicy']>, 'approvalRequired' | 'actionChoices'>;
   requiredByPolicy?: boolean;
@@ -683,6 +683,10 @@ function requiresPermissionChangePersonDecision(args: ResolveActionApprovalRouti
   const surface = resolveApprovalSurface(args.context);
   if (!sharesAgentApprovalDefault(surface) || inheritsPersonDecisionV1(args.approvedOperation, args.actionId, args.input)) return false;
   const changingActionIds: ActionSettingsActionId[] = [];
+  if (!args.reviewAdmitted && args.context?.bypassApprovals !== true && args.context?.projectSessionDefaultsPermissionChange
+    && (args.actionId === PROJECT_SOURCE_UPDATE_ACTION_ID_V1 || args.actionId === 'projects.organization.update')) {
+    changingActionIds.push(args.actionId);
+  }
   if (resolveActionPermissionChangingV1(args.spec, args.input, args.profileActionId)) {
     changingActionIds.push(args.profileActionId ?? args.actionId);
   }

@@ -1528,6 +1528,8 @@ export type ActionExecutorContext = Readonly<{
   sessionApprovalConsents?: import('../sessionApprovalConsentsV1.js').BoundSessionApprovalConsentsV1 | null;
   /** Host-derived change to the selected profile established at Action admission. */
   approvalProfileChange?: boolean;
+  /** Change to a Project's saved permission defaults or Start as preset, established at admission. */
+  projectSessionDefaultsPermissionChange?: boolean;
   /** Incumbent row opened by the trigger mutation owner at this invocation's admission. */
   workflowTriggerMutationAdmission?: Readonly<{ actionId: 'workflow.trigger.add'; changesProfile: boolean }>
     | Readonly<{ actionId: 'workflow.trigger.update' | 'workflow.trigger.remove';

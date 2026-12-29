@@ -63,7 +63,7 @@ import { COMPUTER_RECORDING_ACTION_IDS_V1 } from './recordingActionIds.js';
 import { isSessionAgentReadinessRootActionIdV1, readSessionAgentReadinessRoleV1, type SessionAgentReadinessActionIdV1 } from '../machines/managed/actionIdsV1.js';
 import { dispatchSessionOrganizationAppearance } from './executor/session/organizationAppearance.js';
 import type { SessionSpaceMembershipSetInputV1 } from './sessionSpaceMembership.js';
-import { dispatchProjectsDispatch1, dispatchProjectsDispatch2, dispatchProjectsDispatch3, projectStarterChildContext, readProjectOrganizationProfileChange, readProjectSourceProfileChange } from './executor/projects/dispatch.js';
+import { dispatchProjectsDispatch1, dispatchProjectsDispatch2, dispatchProjectsDispatch3, projectStarterChildContext, readProjectOrganizationDefaultsApprovalFacts, readProjectSourceDefaultsApprovalFacts } from './executor/projects/dispatch.js';
 import { nameRequesterCommitV1, readActionAccountChangeRefusalV1, readActionAccountReadRefusalV1 } from './executor/accountChangeRefusal.js';
 import { readForeignPageRefusalV1 } from './executor/foreignPageRefusal.js';
 import { prepareTypedArtifactWriteV1, refuseGenericTypedArtifactWriteV1, restoresTypedArtifactV1 } from './executor/typedArtifactWrite.js';
@@ -1470,14 +1470,13 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     return deps.runtimeActionExecute({ actionId, input, context: ctx, hostInternal: true });
   };
 
-  /** Whether a saved Project default or trigger changes its approval profile: only its stored row can tell. */
-  async function readApprovalProfileChangeFacts(actionId: ActionId, input: unknown, ctx: ActionExecutorContext): Promise<ActionExecuteFailure
-    | Pick<ActionExecutorContext, 'approvalProfileChange' | 'workflowTriggerMutationAdmission'>> {
+  /** The saved row owns the review consequences of a Project default, Preset or trigger replacement. */
+  async function readSavedApprovalChangeFacts(actionId: ActionId, input: unknown, ctx: ActionExecutorContext): Promise<ActionExecuteFailure
+    | Pick<ActionExecutorContext, 'approvalProfileChange' | 'projectSessionDefaultsPermissionChange' | 'workflowTriggerMutationAdmission'>> {
     if (actionId === PROJECT_SOURCE_UPDATE_ACTION_ID_V1 || actionId === 'projects.organization.update') {
-      const projectProfile = actionId === PROJECT_SOURCE_UPDATE_ACTION_ID_V1
-        ? await readProjectSourceProfileChange(input as AdmittedActionInputById[typeof PROJECT_SOURCE_UPDATE_ACTION_ID_V1], deps.projectSourcesRead, ctx)
-        : await readProjectOrganizationProfileChange(input as AdmittedActionInputById['projects.organization.update'], deps.projectsSessionDefaultsGet, ctx);
-      return 'ok' in projectProfile || projectProfile.approvalProfileChange ? projectProfile : {};
+      return actionId === PROJECT_SOURCE_UPDATE_ACTION_ID_V1
+        ? await readProjectSourceDefaultsApprovalFacts(input as AdmittedActionInputById[typeof PROJECT_SOURCE_UPDATE_ACTION_ID_V1], deps.projectSourcesRead, ctx)
+        : await readProjectOrganizationDefaultsApprovalFacts(input as AdmittedActionInputById['projects.organization.update'], deps.projectsSessionDefaultsGet, ctx);
     }
     if (actionId === 'launch_profiles.save') {
       return await savesOtherLaunchProfileApprovalV1(input as AdmittedActionInputById['launch_profiles.save'], deps.profileActionExecute, ctx)
@@ -5516,9 +5515,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     }
     if (ctx.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
     if (!existingAdmission) {
-      const profileChange = await readApprovalProfileChangeFacts(actionId, admittedInput, ctx);
-      if ('ok' in profileChange) return profileChange;
-      ctx = { ...ctx, ...profileChange };
+      const approvalChange = await readSavedApprovalChangeFacts(actionId, admittedInput, ctx);
+      if ('ok' in approvalChange) return approvalChange;
+      ctx = { ...ctx, ...approvalChange };
     }
     const scopeAdmission = existingAdmission ? { approvalScope: existingAdmission.approvalScope,
       globalEnvironmentScope: existingAdmission.globalEnvironmentScope,
@@ -10319,14 +10318,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         // The routing owner defers durable input even when the target result
         // is live-only, so its deciding person can receive the fresh result.
         // A request an Agent files itself needs the same person as its direct call would.
-        const profileChange = await readApprovalProfileChangeFacts(targetActionId, approvalActionArgs, ctx);
-        if ('ok' in profileChange) return profileChange;
+        const approvalChange = await readSavedApprovalChangeFacts(targetActionId, approvalActionArgs, ctx);
+        if ('ok' in approvalChange) return approvalChange;
         const approvalRouting = resolveActionApprovalRouting({
           actionId: targetActionId,
           spec: targetSpec,
           input: approvalActionArgs,
           context: { surface: ctx.surface, authority: resolveHostStampedAuthority(ctx), actionCaller: ctx.actionCaller,
-            approvalProfileId: ctx.approvalProfileId, approvalProfileTeamOrGroupDerived: ctx.approvalProfileTeamOrGroupDerived, ...profileChange },
+            approvalProfileId: ctx.approvalProfileId, approvalProfileTeamOrGroupDerived: ctx.approvalProfileTeamOrGroupDerived, ...approvalChange },
           requiredByPolicy: true,
           explicitApprovalRequest: true,
           deciderRequirement: creatorDeciderRequirement,

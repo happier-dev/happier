@@ -177,6 +177,7 @@ function createProjectContextActionSpecs() {
       referenceForField: (path, value, _input, parent) => path === 'projectRef' && typeof value === 'object' && value !== null
         && 'projectKey' in value && typeof value.projectKey === 'string' ? { kind: 'project', id: value.projectKey }
         : path === 'sessionDefaults.defaults.[]' ? readReplacedDefaultsApprovalReference(value, parent)
+        : path === 'sessionDefaults.defaults.startAsPresetId' && typeof value === 'string' ? { kind: 'launchProfile', id: value }
         : path !== 'sessionDefaults.defaults.approvalProfileId' ? undefined
         : value === undefined ? { kind: 'approvalProfile', id: null, unset: 'notSet' }
         : value === null || typeof value === 'string' && value.trim() ? { kind: 'approvalProfile', id: value, unset: 'accountSettings' } : undefined,
@@ -189,6 +190,7 @@ function createProjectContextActionSpecs() {
         { path: 'environmentBinding', title: 'Environment binding name and Saved Secret reference (null to remove)', widget: 'json' },
         { path: 'sessionDefaults', title: 'projects.pages.defaults', widget: 'json' },
         { path: 'sessionDefaults.defaults', title: 'approvals.projectFields.yourDefaults', widget: 'json' },
+        { path: 'sessionDefaults.defaults.startAsPresetId', title: 'newSession.wizardSection.startAs', widget: 'text' },
         { path: 'sessionDefaults.defaults.preferredLocalCheckout', title: 'approvals.projectFields.checkout', widget: 'text' },
       ] },
     },

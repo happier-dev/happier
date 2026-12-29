@@ -215,6 +215,7 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
     approvalPresentation: {
       referenceForField: (path, value, _input, parent) => path === 'patch.sessionDefaults.defaults.[]'
         ? readReplacedDefaultsApprovalReference(value, parent)
+        : path === 'patch.sessionDefaults.defaults.startAsPresetId' && typeof value === 'string' ? { kind: 'launchProfile', id: value }
         : path !== 'patch.sessionDefaults.defaults.approvalProfileId' ? undefined
         : value === undefined ? { kind: 'approvalProfile', id: null, unset: 'notSet' }
         : value === null || typeof value === 'string' && value.trim() ? { kind: 'approvalProfile', id: value, unset: 'eachAccountSettings' } : undefined,
@@ -226,6 +227,7 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
         { path: 'patch', title: 'Metadata or attachment intent', widget: 'json', required: true },
         { path: 'patch.sessionDefaults', title: 'projects.pages.defaults', widget: 'json' },
         { path: 'patch.sessionDefaults.defaults', title: 'approvals.projectFields.sharedDefaults', widget: 'json' },
+        { path: 'patch.sessionDefaults.defaults.startAsPresetId', title: 'newSession.wizardSection.startAs', widget: 'text' },
         { path: 'patch.sessionDefaults.defaults.preferredLocalCheckout', title: 'approvals.projectFields.checkout', widget: 'text' }] },
     },
   },
