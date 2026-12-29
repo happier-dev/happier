@@ -2,7 +2,7 @@ import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/pr
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { MachineStorageDeleteNowInputV1Schema, MachineStorageTrashMoveInputV1Schema, type PileApplyResultV1 } from '@happier-dev/protocol/storage/storageV1';
-import { MachineProcessesStartAgainResultV1Schema, type MachineProcessesActionResultV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
+import { MachineProcessesStartAgainResultV1Schema, type MachineProcessesActionResultV1, type MachineProcessesStartAgainResultV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import { MACHINE_PROCESSES_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineProcesses';
 
 import { captureLazyActionAccountContext, withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
@@ -109,7 +109,7 @@ export async function runResourceProposalFromUi(
 export async function startResourceProposalProcessAgain(
   machineId: string, ref: string, serverId: string,
   reviewEffect: (review: LocalServiceEffectReview) => Promise<boolean>,
-): Promise<boolean> {
+): Promise<MachineProcessesStartAgainResultV1 | null> {
   try {
     const account = await captureLazyActionAccountContext(serverId);
     try {
@@ -118,14 +118,14 @@ export async function startResourceProposalProcessAgain(
           { serverId, expectedAccountId: account.accountId, signal },
           { runtimeActionExecute: createFrontDoorRuntimeActionExecutor(), reviewEffect }),
       );
-      if (!outcome.processAction.ok) return false;
+      if (!outcome.processAction.ok) return null;
       const parsed = MachineProcessesStartAgainResultV1Schema.safeParse(outcome.processAction.result);
-      return parsed.success && (parsed.data.status === 'started' || parsed.data.status === 'already_wakes_on_next_message');
+      return parsed.success ? parsed.data : null;
     } finally {
       account.dispose();
     }
   } catch {
     Modal.alert(t('common.error'), t('approvals.decisionError'));
-    return false;
+    return null;
   }
 }

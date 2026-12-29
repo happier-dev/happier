@@ -12,7 +12,7 @@ import { fetchMachineGuardViewViaAction } from '@/sync/domains/machines/guard/ma
 import { useTrashReceiptSources } from '@/sync/domains/machines/storage/useTrashReceiptSources';
 import type { StoragePileBar } from '@/components/machines/storage/storagePileModel';
 import { checkMachineStorageItemsViaAction } from '@/sync/domains/machines/storage/machineRpc';
-import { MachineProcessesCheckResultV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
+import { MachineProcessesCheckResultV1Schema, type MachineProcessesStartAgainResultV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 
 import {
   readResourceProposalApproval,
@@ -88,9 +88,9 @@ export type ResourceProposalController = Readonly<{
   retryItem: ((key: string, confirmedRow?: ResourceProposalRow) => Promise<'confirm_keep' | void>) | null;
   retried: ReadonlyMap<string, ResourceProposalOutcome>;
   /** After a stop: the process owner's Start again. */
-  startAgain: ((key: string) => Promise<boolean>) | null;
+  startAgain: ((key: string) => Promise<MachineProcessesStartAgainResultV1 | null>) | null;
   startAgainReview: React.ReactElement | null;
-  startedAgain: ReadonlySet<string>;
+  startAgainResults: ReadonlyMap<string, MachineProcessesStartAgainResultV1>;
   /** One receipt per retry that moved something: its own batch, with Undo and Empty now. */
   retryReceipts: readonly ResourceProposalRetryReceipt[];
 }>;
@@ -361,7 +361,7 @@ export function useResourceProposalCheck(
     }
     return outcomes;
   }, [retried, retryReceipts]);
-  const [startedAgain, setStartedAgain] = React.useState<ReadonlySet<string>>(() => new Set());
+  const [startAgainResults, setStartAgainResults] = React.useState<ReadonlyMap<string, MachineProcessesStartAgainResultV1>>(() => new Map());
   const runRef = React.useRef<AbortController | null>(null);
   const pileResult = React.useMemo(() => model?.kind === 'storage' && approval?.status === 'executed'
     ? readResourceProposalPileResult(approval.execution?.result) : null,
@@ -630,12 +630,12 @@ export function useResourceProposalCheck(
     retried: retriedOutcomes,
     startAgain: model.actionId === 'machines.processes.stop' && endedKeys.length > 0 && serverId
       ? async (key: string) => {
-          const started = await startResourceProposalProcessAgain(model.machineId, key, serverId, reviewEffect);
-          if (started) setStartedAgain((current) => new Set(current).add(key));
-          return started;
+          const result = await startResourceProposalProcessAgain(model.machineId, key, serverId, reviewEffect);
+          if (result) setStartAgainResults((current) => new Map(current).set(key, result));
+          return result;
         }
       : null,
-    startedAgain,
+    startAgainResults,
     startAgainReview,
     retryReceipts: retryReceipts.map((receipt): ResourceProposalRetryReceipt => {
       const current = trashReceipts.get(receipt.result.batchId);

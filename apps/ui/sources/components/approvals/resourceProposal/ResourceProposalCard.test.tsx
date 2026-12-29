@@ -1603,7 +1603,12 @@ describe('resource proposal card', () => {
     expect(screen.getTextContent()).not.toContain('Foreground Home job');
   });
 
-  it('starts a stopped process again through the process owner’s Start again', async () => {
+  it.each([
+    { status: 'started', message: 'resourceProposal.startedAgain' },
+    { status: 'already_wakes_on_next_message', message: 'machineProcesses.results.resumesOnMessage' },
+    { status: 'refused', message: 'machineProcesses.results.startAgainFailed' },
+    { status: 'failed', message: 'machineProcesses.results.startAgainFailed' },
+  ] as const)('shows the Start again result $status in the receipt', async ({ status, message }) => {
     const stopArgs = { machineId: MACHINE, targets: [{ ref: 'cHJvYzox', expect: { level: 'proven' as const, owner: { kind: 'browser_sidecar' as const } } }] };
     const base = proposal();
     const actionId = 'machines.processes.stop';
@@ -1612,9 +1617,13 @@ describe('resource proposal card', () => {
       executionOriginV1: { ...base.executionOriginV1, actionId },
     }));
     const boundary = daemonRpc.getMockImplementation()!;
-    daemonRpc.mockImplementation(async call => call.method === RPC_METHODS.MACHINES_PROCESSES_CHECK
-      ? { checks: [{ ref: stopArgs.targets[0].ref, ...stopArgs.targets[0].expect, present: true, identityEqual: true, memoryBytes: GB }] }
-      : boundary(call));
+    daemonRpc.mockImplementation(async call => {
+      if (call.method === RPC_METHODS.MACHINES_PROCESSES_START_AGAIN) return { status };
+      if (call.method === RPC_METHODS.MACHINES_PROCESSES_CHECK) {
+        return { checks: [{ ref: stopArgs.targets[0].ref, ...stopArgs.targets[0].expect, present: true, identityEqual: true, memoryBytes: GB }] };
+      }
+      return boundary(call);
+    });
     const review = await render(request);
     await vi.waitFor(() => expect(review.findByTestId('approval-prompt-approve')?.props.disabled).toBe(false));
     await review.pressByTestIdAsync('approval-prompt-approve');
@@ -1637,7 +1646,13 @@ describe('resource proposal card', () => {
     await screen.pressByTestIdAsync('resource-proposal-start-again-cHJvYzox');
     await vi.waitFor(() => expect(calls(RPC_METHODS.MACHINES_PROCESSES_START_AGAIN)).toHaveLength(1));
     expect(calls(RPC_METHODS.MACHINES_PROCESSES_START_AGAIN)[0]!.payload).toMatchObject({ machineId: MACHINE, ref: 'cHJvYzox' });
-    await vi.waitFor(() => expect(screen.getTextContent()).toContain('resourceProposal.startedAgain'));
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(message));
+    if (status === 'refused' || status === 'failed') {
+      expect(screen.getTextContent()).not.toContain('resourceProposal.startedAgain');
+      expect(screen.findByTestId('resource-proposal-start-again-cHJvYzox')).toBeTruthy();
+    } else {
+      expect(screen.findByTestId('resource-proposal-start-again-cHJvYzox')).toBeNull();
+    }
   });
 
   it('reviews a changed service before Start again from the approval receipt', async () => {
@@ -1697,15 +1712,15 @@ describe('resource proposal card', () => {
     await TokenStorage.removeCredentialsForServerUrl('https://proposal-home.example', { serverId: homeId });
     vi.mocked(Modal.alert).mockClear();
     try {
-      await act(async () => { await expect(hook.getCurrent()!.startAgain!('cHJvYzox')).resolves.toBe(false); });
+      await act(async () => { await expect(hook.getCurrent()!.startAgain!('cHJvYzox')).resolves.toBeNull(); });
     } finally {
       await TokenStorage.setCredentialsForServerUrl('https://proposal-home.example', { serverId: homeId }, credentials);
     }
     expect(Modal.alert).toHaveBeenCalledWith(t('common.error'), t('approvals.decisionError'));
-    expect(hook.getCurrent()!.startedAgain.has('cHJvYzox')).toBe(false);
+    expect(hook.getCurrent()!.startAgainResults.has('cHJvYzox')).toBe(false);
     expect(calls(RPC_METHODS.MACHINES_PROCESSES_START_AGAIN)).toHaveLength(0);
-    await act(async () => { expect(await hook.getCurrent()!.startAgain!('cHJvYzox')).toBe(true); });
-    expect(hook.getCurrent()!.startedAgain.has('cHJvYzox')).toBe(true);
+    await act(async () => { expect(await hook.getCurrent()!.startAgain!('cHJvYzox')).toEqual({ status: 'started' }); });
+    expect(hook.getCurrent()!.startAgainResults.get('cHJvYzox')).toEqual({ status: 'started' });
   });
 
   it.each(['machines.processes.stop', 'machines.processes.kill', 'machines.processes.leftBehind.cleanUp'] as const)('checks and approves only the selected %s references', async (actionId) => {
