@@ -7,6 +7,10 @@ export function readReactionGlyph(reaction: MessageReactionV1): string {
     return reaction.kind === 'unicode' ? reaction.emoji : formatExpressionFallbackV1(reaction);
 }
 
+export function reactorVerificationBadge(person: PublicShareGuestReactor): string | undefined {
+    return person.author === 'guest' ? 'Guest (unverified)' : undefined;
+}
+
 function monogram(name: string): string {
     return name.split(/\s+/u).filter(Boolean).slice(0, 2).map(word => [...word][0]!.toUpperCase()).join('');
 }
@@ -52,7 +56,8 @@ export function openPublicShareReactorList(host: HTMLElement, input: Readonly<{
         const node = element('li', { 'data-reactor': '' });
         const label = element('span', { 'data-reactor-name': '' });
         label.append(element('b', {}, name));
-        if (person.author === 'guest') label.append(element('span', { 'data-guest-badge': '' }, 'Guest (unverified)'));
+        const badge = reactorVerificationBadge(person);
+        if (badge) label.append(element('span', { 'data-guest-badge': '' }, badge));
         const glyphs = element('span', { 'data-reactor-glyphs': '' });
         for (const reaction of reactions) {
             const glyph = readReactionGlyph(reaction.reaction);

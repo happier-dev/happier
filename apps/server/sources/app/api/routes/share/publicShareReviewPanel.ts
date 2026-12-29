@@ -2,7 +2,7 @@
 
 import type { ArtifactReviewAnchorsV1, ArtifactReviewLayerV1, ArtifactReviewPinV1 } from '@happier-dev/plugin-sdk/ui';
 import { DISCUSSION_QUICK_REACTIONS, type MessageReactionV1, type PublicShareReviewOpenV1 } from '@happier-dev/protocol/sharing/public-viewer';
-import { openPublicShareReactorList, readReactionGlyph } from './publicShareReactorList';
+import { openPublicShareReactorList, readReactionGlyph, reactorVerificationBadge } from './publicShareReactorList';
 import type { PublicShareGuestComment, PublicShareGuestCommentReaction, PublicShareGuestReactionChange, PublicShareGuestReactor, PublicShareReviewClient, PublicShareReviewFailure, PublicShareReviewPage, PublicShareReviewPin } from './publicShareReviewClient';
 
 const GUEST_NAME_KEY = 'happier.publicShare.guestName';
@@ -298,33 +298,52 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             return true;
         });
     }
-    /** The name a reactor signed their comments with; someone who only reacted has none. */
-    function reactorName(person: PublicShareGuestReactor): string {
-        if (person.mine) return 'You';
-        if (person.author === 'account') return 'Signed-in person';
-        const signed = comments.find(comment => comment.opened && (person.author === 'owner'
-            ? comment.author === 'owner' : comment.guestActorId === person.actorId));
-        return signed?.opened?.name ?? (person.author === 'owner' ? 'Owner' : 'Guest');
+    /** The names signed on admitted comments, indexed once for the pills and dialog in this render. */
+    function indexReactorNames() {
+        let ownerName: string | undefined;
+        const guestNames = new Map<string, string>();
+        for (const comment of comments) {
+            if (!comment.opened) continue;
+            if (comment.author === 'owner') ownerName ??= comment.opened.name;
+            if (comment.guestActorId && !guestNames.has(comment.guestActorId)) {
+                guestNames.set(comment.guestActorId, comment.opened.name);
+            }
+        }
+        return function reactorName(person: PublicShareGuestReactor): string {
+            if (person.mine) return 'You';
+            if (person.author === 'account') return 'Signed-in person';
+            return person.author === 'owner' ? ownerName ?? 'Owner' : guestNames.get(person.actorId) ?? 'Guest';
+        };
     }
-    function showReactors(comment: PublicShareGuestComment, anchor: Element, key?: string) {
+    type ReactorName = ReturnType<typeof indexReactorNames>;
+    function showReactors(comment: PublicShareGuestComment, anchor: Element, reactorName: ReactorName, key?: string) {
         openPublicShareReactorList(panel, { anchor, reactions: comment.reactions, selected: key, nameOf: reactorName, signal,
             ...(canPost() && !writing ? { remove: (reaction: PublicShareGuestCommentReaction) => {
                 if (reaction.viewerToken) toggleReaction(comment, { operation: 'remove', equalityToken: reaction.viewerToken });
             } } : {}) });
     }
     /** A pill toggles an available guest reaction or opens its reactor list. */
-    function reactionPills(comment: PublicShareGuestComment): HTMLElement | null {
+    function reactionPills(comment: PublicShareGuestComment, reactorName: ReactorName): HTMLElement | null {
         if (comment.reactions.length === 0) return null;
         const pills = element('div', { 'data-comment-reactions': '' });
         for (const pill of comment.reactions) {
             const change = canPost() ? guestReactionChange(pill.reaction, pill) : null;
             const pillButton = change ? writeButton : listButton;
+            const description = pill.people.map(person => {
+                const name = reactorName(person);
+                const badge = reactorVerificationBadge(person);
+                return badge ? `${name} — ${badge}` : name;
+            }).join(', ');
             const node = pillButton(readReactionGlyph(pill.reaction), () => {
                 if (change) toggleReaction(comment, change);
-                else showReactors(comment, node, pill.key);
-            }, { 'data-reaction-pill': pill.key, ...(change ? { 'aria-pressed': String(pill.mine) } : { 'aria-haspopup': 'dialog' }) });
+                else showReactors(comment, node, reactorName, pill.key);
+            }, {
+                'data-reaction-pill': pill.key,
+                ...(description ? { title: description, 'aria-description': description } : {}),
+                ...(change ? { 'aria-pressed': String(pill.mine) } : { 'aria-haspopup': 'dialog' }),
+            });
             if (pill.count > 1) node.append(element('em', {}, String(pill.count)));
-            onList(node, 'contextmenu', event => { event.preventDefault(); showReactors(comment, node, pill.key); });
+            onList(node, 'contextmenu', event => { event.preventDefault(); showReactors(comment, node, reactorName, pill.key); });
             pills.append(node);
         }
         return pills;
@@ -393,7 +412,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         area?.nextElementSibling?.scrollIntoView?.({ block: 'nearest' });
     }
 
-    function line(comment: PublicShareGuestComment, root: boolean, now: number): HTMLElement {
+    function line(comment: PublicShareGuestComment, root: boolean, now: number, reactorName: ReactorName): HTMLElement {
         const node = element('div', { 'data-comment': '' });
         const top = element('div', { 'data-comment-head': '' });
         top.append(element('b', {}, comment.opened?.name ?? 'Unreadable comment'));
@@ -429,7 +448,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             const where = anchors?.describe(comment.opened.pin);
             node.append(element('p', { 'data-comment-where': '' }, where ?? (anchors ? 'On an earlier version' : '')));
         }
-        const reactions = reactionPills(comment);
+        const reactions = reactionPills(comment, reactorName);
         if (reactions) node.append(reactions);
         if (deleting === comment.id) {
             const row = element('div', { 'data-comment-actions': '' });
@@ -453,7 +472,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             node.append(row);
             if (reacting === comment.id) return node;
             if (comment.reactions.length > 0) {
-                const people = listButton('Reactions', () => showReactors(comment, people), { 'aria-haspopup': 'dialog' });
+                const people = listButton('Reactions', () => showReactors(comment, people, reactorName), { 'aria-haspopup': 'dialog' });
                 row.append(people);
             }
             if (root || replyDrafts.has(comment.id)) row.append(listButton('Reply', () => {
@@ -539,17 +558,18 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         mode.textContent = review ? modeLine(review) : '';
         shortMode.textContent = review ? modeLabel(review) : '';
         list.setAttribute('aria-busy', String(!loaded));
+        const reactorName = indexReactorNames();
         list.replaceChildren(...(!loaded && all.length === 0 ? [element('p', { 'data-comments-empty': '' }, 'Loading comments…')]
             : all.length === 0 ? [element('p', { 'data-comments-empty': '' }, canPost() ? 'No comments yet. Add the first one.' : 'No comments yet.')]
             : all.map(({ root, number, replies }) => {
                 const item = element('div', { role: 'listitem', 'data-comment-thread': root.id, tabindex: '0' });
                 if (root.id === selected) item.setAttribute('aria-current', 'true');
                 const marker = element('span', { 'data-comment-number': '', 'aria-hidden': 'true' }, String(number));
-                const body = line(root, true, now);
+                const body = line(root, true, now, reactorName);
                 body.querySelector('[data-comment-head]')?.prepend(marker);
                 item.append(body);
                 for (const reply of replies) {
-                    const nested = line(reply, false, now);
+                    const nested = line(reply, false, now, reactorName);
                     nested.setAttribute('data-comment-reply', '');
                     item.append(nested);
                 }

@@ -651,6 +651,11 @@ it("lists who reacted by the names people signed with, and lets only the guest's
     mountPublicShareReviewPanel(panel, { client, review, encrypted: false, storage: null, signal: controller.signal });
     const people = () => [...panel.querySelectorAll("button")].find(button => button.textContent === "Reactions");
     await vi.waitFor(() => expect(people()).toBeDefined());
+    const reaction = panel.querySelector<HTMLButtonElement>('[data-reaction-pill="u:🎉"]')!;
+    expect(reaction.title).toBe("Guest — Guest (unverified), You — Guest (unverified)");
+    expect(reaction.getAttribute("aria-description")).toBe(reaction.title);
+    expect(reaction.textContent).toBe("🎉2");
+    expect(reaction.getAttribute("aria-pressed")).toBe("true");
     people()!.click();
     const names = () => [...panel.querySelectorAll<HTMLElement>("[data-reactor]:not([hidden]) b")].map(node => node.textContent);
     expect(names()).toEqual(["You", "Mika", "Ben Li", "Guest", "Signed-in person", "Signed-in person"]);
