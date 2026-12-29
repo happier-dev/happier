@@ -218,7 +218,7 @@ export type CollectionField<Item> = Readonly<{
 type CollectionBylineLayout = Readonly<{
   fieldColumns: boolean;
   shownColumnKeys?: ReadonlySet<string>;
-  /** Column keys explicitly hidden by the person at any width. */
+  /** Column keys the person hid. Only wide rows receive them: a phone's summary keeps every fact. */
   hiddenColumnKeys?: ReadonlySet<string>;
 }>;
 
@@ -350,7 +350,7 @@ export type CollectionAnatomy<Item> = Readonly<{
    * Oduya"). Defaults to `where`. `layout.fieldColumns` says whether the row also draws its `listColumn`
    * fields as columns; when it doesn't (a phone), the byline is where those facts go. The optional
    * `layout.shownColumnKeys` carries the keys actually drawn after the person's choice and the width fit.
-   * `layout.hiddenColumnKeys` keeps explicitly hidden facts out of the byline at every width.
+   * `layout.hiddenColumnKeys` keeps explicitly hidden facts out of wide bylines. A phone's summary ignores that choice.
    */
   byline?: (item: Item, layout?: CollectionBylineLayout) => ReactNode;
   /**
@@ -3272,11 +3272,12 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     });
     return shown.length === 0 ? NO_FIELDS : shown;
   }, [anatomy.fields, anatomy.titleMinWidth, columnsShown, hiddenColumns, rowAccessoryWidth, rowWidth, textScale]);
+  const bylineHiddenColumnKeys = narrowRowWidth ? undefined : hiddenColumnKeys;
   const bylineLayout = useMemo<CollectionBylineLayout>(() => ({
     fieldColumns: listColumns.length > 0,
     shownColumnKeys: new Set(listColumns.map((field) => field.key)),
-    ...(hiddenColumnKeys === undefined ? {} : { hiddenColumnKeys: hiddenColumnKeys }),
-  }), [hiddenColumnKeys, listColumns]);
+    ...(bylineHiddenColumnKeys === undefined ? {} : { hiddenColumnKeys: bylineHiddenColumnKeys }),
+  }), [bylineHiddenColumnKeys, listColumns]);
   const catalogList = rowRole === 'catalogRow' && rowGeometry === 'list' && !pageSections;
   const catalogSideList = catalogList && !wrapTitles;
   // Peeks exist in the resting table; while the table fades out (reduced motion) they stay and fade with it.

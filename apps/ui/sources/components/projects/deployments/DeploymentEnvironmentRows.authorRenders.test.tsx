@@ -96,7 +96,7 @@ it('draws Services Apps columns in the saved order', async () => {
   expect(columns.map(node => node.props.testID.slice(prefix.length))).toEqual(['state', 'lastDeploy', 'runsOn']);
 });
 
-it('hides a contributed phone byline only when its column was explicitly hidden', async () => {
+it('keeps a contributed phone byline while its desktop column is hidden', async () => {
   const serverId = await homes.addHome({ name: 'Services', serverUrl: 'https://services-byline.test', accountId: 'viewer' });
   storage.setState({ profileScope: { serverId, accountId: 'viewer' } });
   homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
@@ -161,9 +161,9 @@ it('hides a contributed phone byline only when its column was explicitly hidden'
   const preference = storage.getState().settings.collectionColumnPreferencesV1;
   expect(column()).toBeNull();
   await resize(390);
-  expect(byline()).toHaveLength(0);
+  expect(byline()).toHaveLength(1);
   await act(async () => storage.getState().applyLocalSettings({ uiFontScale: 1.5 }, { persist: false }));
-  expect(byline()).toHaveLength(0);
+  expect(byline()).toHaveLength(1);
   await resize(1440);
   expect(column()).toBeNull();
   expect(byline()).toHaveLength(0);
@@ -185,7 +185,7 @@ it('hides a contributed phone byline only when its column was explicitly hidden'
   expect(byline()).toHaveLength(0);
 });
 
-it.each([true, false])('keeps the failure cause visible and respects built-in column choices on phones (hide all: %s)', async hideAll => {
+it.each([true, false])('keeps the built-in phone summary and restores desktop column choices (hide all: %s)', async hideAll => {
   const machineName = 'Studio';
   storage.getState().applyMachines([createMachineFixture({
     id: 'machine-a', installationId: 'installation-a', metadata: createMachineMetadataFixture({ displayName: machineName }),
@@ -230,14 +230,14 @@ it.each([true, false])('keeps the failure cause visible and respects built-in co
   const preference = storage.getState().settings.collectionColumnPreferencesV1;
   await resize(390);
   expect(lastDeploy()).toBeNull();
-  expect(screen.getTextContent()).not.toContain(machineName);
+  expect(phoneRowText()).toBe(defaultPhoneByline);
   expect(screen.getTextContent()).toContain(cause);
-  expect(state()).toBeNull();
+  expect(state()).not.toBeNull();
   await act(async () => storage.getState().applyLocalSettings({ uiFontScale: 1.5 }, { persist: false }));
   expect(lastDeploy()).toBeNull();
-  expect(screen.getTextContent()).not.toContain(machineName);
+  expect(phoneRowText()).toBe(defaultPhoneByline);
   expect(screen.getTextContent()).toContain(cause);
-  expect(state()).toBeNull();
+  expect(state()).not.toBeNull();
   await resize(1440);
   expect(lastDeploy() !== null).toBe(!hideAll);
   expect(state()).toBeNull();
@@ -245,7 +245,7 @@ it.each([true, false])('keeps the failure cause visible and respects built-in co
   expect(screen.getTextContent()).not.toContain(machineName);
   await resize(390);
   expect(screen.getTextContent()).toContain(cause);
-  expect(state()).toBeNull();
+  expect(state()).not.toBeNull();
   expect(storage.getState().settings.collectionColumnPreferencesV1).toEqual(preference);
 
   await screen.pressByTestIdAsync(base);
