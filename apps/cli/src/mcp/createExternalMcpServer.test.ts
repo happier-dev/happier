@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse, FeaturesResponseSchema } from '@happier-dev/protocol';
-import { once } from 'node:events';
 import { randomBytes } from 'node:crypto';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PLANS_RESET_REDEEM_ACTION_ID, SESSION_TRANSCRIPT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -198,9 +197,9 @@ describe('createExternalMcpServer', () => {
         try {
           await mcp.connect(serverTransport);
           await client.connect(clientTransport);
-          if (updates.server.sockets.sockets.size === 0) await once(updates.server, 'connection');
+          if (updates.server.sockets.sockets.size === 0) await new Promise<void>(resolve => updates.server.once('connection', () => resolve()));
           for (const socket of updates.clients) {
-            if (!socket.connected) await once(socket, 'connect');
+            if (!socket.connected) await new Promise<void>(resolve => socket.once('connect', () => resolve()));
           }
           const call = () => client.callTool({ name: 'session_transcript_get', arguments: { limit: 10 } });
           const disabled = { isError: true, content: [{ type: 'text', text: expect.stringContaining('"action_disabled"') }] };
