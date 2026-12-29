@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema,
   ExternalActionExecutionAuthorizationRequestV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1,
@@ -284,8 +285,8 @@ describe('Repair over SSH on a server the Home looks after', () => {
     await view.settle(() => expect(view.has(`${ROW}.restart`)).toBe(true));
     const get = '/v1/machines/repair/get';
     const initialReads = view.sent(get).length;
-    const pressRead = Promise.withResolvers<Reply>();
-    const machineRead = Promise.withResolvers<Reply>();
+    const pressRead = createDeferred<Reply>();
+    const machineRead = createDeferred<Reply>();
     homes.answer(view.serverId, '/v1/machines/repair/restart', { body: { outcome: 'uncertain', cleanupWarning: true } });
     homes.answer(view.serverId, get, { select: () => pressRead.promise });
     await view.screen.pressByTestIdAsync(`${ROW}.restart`);
