@@ -6413,9 +6413,8 @@ export async function startDaemonSessionControlRuntime(
   const waitForSessionRunnerChildTurns = async (
     sessionId: string,
     signal: AbortSignal,
-    observingActionId?: string,
-    holdInput?: () => Promise<void>,
-    acknowledgeBoundary?: () => void,
+    options: Readonly<{ observingActionId?: string }> & Pick<Parameters<typeof observeSessionRunnerChildTurns>[0],
+      'admission' | 'holdInput' | 'acknowledgeBoundary'> = {},
   ): Promise<PlannedRunnerRestartSignalGateResult> => {
     const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);
     if (!tracked) return 'activity_observation_unavailable';
@@ -6432,9 +6431,8 @@ export async function startDaemonSessionControlRuntime(
             readRuns: async request => await callSessionRpc({ token: credentials.token, sessionId,
               method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_LIST}`, request, timeoutMs: null, signal, ...encryption }),
             assertSessionProcessCurrent: async () => { await assertSessionProcessCurrent(sessionId, accountContext); },
-            readForegroundActivity: () => resolveSessionRunnerActivityDisabledReason(sessionId, observingActionId),
-            ...(holdInput ? { holdInput } : {}),
-            ...(acknowledgeBoundary ? { acknowledgeBoundary } : {}),
+            readForegroundActivity: () => resolveSessionRunnerActivityDisabledReason(sessionId, options.observingActionId),
+            ...options,
           });
         }), undefined, signal);
     } catch {
@@ -6598,13 +6596,15 @@ export async function startDaemonSessionControlRuntime(
         isShuttingDown: isRuntimePublicationQuiescing,
         observeRunnerRetirement: observeSessionRunnerRetirement,
         captureRunnerRemainder: captureSessionRunnerRemainder,
-        canSignal: async (signal, acknowledgeBoundary) => {
+        canSignal: async () => {
           await assertSessionAccountCurrent(input.sessionId, accountContext);
-          const observingActionId = input.source === 'manual' ? SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 : undefined;
-          return resolveSessionRunnerActivityDisabledReason(input.sessionId, observingActionId)
-            ?? await waitForSessionRunnerChildTurns(input.sessionId,
-              AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal]), observingActionId, holdInput, acknowledgeBoundary ?? input.acknowledgeTurnBoundary);
+          return resolveSessionRunnerActivityDisabledReason(input.sessionId,
+            input.source === 'manual' ? SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 : undefined) ?? true;
         },
+        waitForChildTurns: (signal, admission, acknowledgeBoundary) => waitForSessionRunnerChildTurns(input.sessionId,
+          AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal]),
+          { observingActionId: input.source === 'manual' ? SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 : undefined,
+            holdInput, acknowledgeBoundary: acknowledgeBoundary ?? input.acknowledgeTurnBoundary, admission }),
         requestSignal: async (signalInput) => {
           // This raw SIGTERM is the gated restart primitive's signal. It
           // only fires inside the planned restart helper after the deferral policy allows it,
@@ -6696,17 +6696,13 @@ export async function startDaemonSessionControlRuntime(
       restartRequestedSessions: params.connectedServicesRestartRequestedSessions,
       trackedSessionsByKey: params.trackedSessionsByKey,
       isShuttingDown: isRuntimePublicationQuiescing,
-      canSignal: async signal => {
-        const allowed = input.canSignal ? await input.canSignal()
-          : resolveSessionRunnerActivityDisabledReason(input.sessionId) ?? true;
-        if (allowed !== true || input.requesterReason === 'request_auth_source_cutover') return allowed;
-        const childGate = await waitForSessionRunnerChildTurns(input.sessionId,
-          AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal]));
-        if (childGate !== true) return childGate;
-        // Native work and the exact restart context may change while child turns drain.
-        return input.canSignal ? await input.canSignal()
-          : resolveSessionRunnerActivityDisabledReason(input.sessionId) ?? true;
-      },
+      canSignal: () => input.canSignal ? input.canSignal()
+        : resolveSessionRunnerActivityDisabledReason(input.sessionId) ?? true,
+      ...(input.requesterReason === 'request_auth_source_cutover' ? {} : {
+        waitForChildTurns: (signal: AbortSignal, admission: Parameters<typeof observeSessionRunnerChildTurns>[0]['admission']) =>
+          waitForSessionRunnerChildTurns(input.sessionId, AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal]),
+            { admission }),
+      }),
       requestSignal: async (signalInput) => {
         // Session-runner version refresh uses the shared forced-respawn
         // signal primitive without a durable connected-service intent or startup re-drive.

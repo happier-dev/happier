@@ -49,6 +49,12 @@ export type PlannedRunnerRestartSignalGateResult =
   | 'runner_identity_changed'
   | SessionRunnerRestartDisabledReason;
 
+/** The Run gate acquires and rechecks under the receiving admission only at an idle boundary. */
+export type PlannedRunnerRestartSignalAdmission = Readonly<{
+  prepare: () => Promise<boolean>;
+  release: () => Promise<void>;
+}>;
+
 export type PlannedRunnerRestartSignalRequest = Readonly<{
   tracked: TrackedSession;
   shouldSignal: () => boolean | Promise<boolean>;

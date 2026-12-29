@@ -8,13 +8,15 @@ vi.mock('node:fs', async importOriginal => {
     return createBundledPluginPublicationFsFixture(actual);
 });
 
-import { ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, isExecutionRunActive, readBackendTargetRefV2 } from '@happier-dev/protocol';
+import { ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, ExecutionRunStartResponseSchema, isExecutionRunActive, readBackendTargetRefV2 } from '@happier-dev/protocol';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { createConnectedServicePredictiveSwitchGuard } from '@/daemon/connectedServices/accountGroups/switching/connectedServicePredictiveSwitchGuard';
 import { RuntimeAuthRecoveryScheduler } from '@/daemon/connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler';
+import { createConnectedServiceSwitchDeferralQueue } from '@/daemon/connectedServices/sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
+import { requestPlannedRunnerRestart } from '@/daemon/plannedRunnerRestart/requestPlannedRunnerRestart';
 import { waitForSessionRunnerChildTurns } from '@/daemon/plannedRunnerRestart/waitForSessionRunnerChildTurns';
 import { ConnectedServiceSpawnNoEligibleMemberError } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
 import { prepareSessionRunnerRestartAdmission } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
@@ -53,6 +55,16 @@ function createPool() {
 async function withIdleRun(pool: Pick<ReturnType<typeof createPool>, 'open' | 'isCurrent'>, act: (run: Readonly<{
     native: ReturnType<typeof createNativeSessionBoundary>;
     restingNative: ReturnType<typeof createNativeSessionBoundary>;
+    freshNative: ReturnType<typeof createNativeSessionBoundary>;
+    start(signal: AbortSignal): Promise<unknown>;
+    restart(input: Readonly<{
+        signal: AbortSignal;
+        accountSwitch?: true;
+        observedRuns: () => void;
+        beforeAdmission?: () => Promise<void>;
+        admissionReleased?: () => void;
+        beforeSignal: () => Promise<void>;
+    }>): ReturnType<typeof requestPlannedRunnerRestart>;
     write(text: string, requestedAction?: PendingRequestedActionV1, runId?: string): Promise<void>;
     rows(runId?: string): Promise<unknown>;
     activeRuns(forReplacement?: boolean): Promise<string[]>;
@@ -61,7 +73,7 @@ async function withIdleRun(pool: Pick<ReturnType<typeof createPool>, 'open' | 'i
     holdRestart(signal: AbortSignal): ReturnType<typeof prepareSessionRunnerRestartAdmission>;
     onPendingChange(notify: () => void): () => void;
     replaceSessionHost(): Promise<void>;
-    read(): Promise<ReturnType<typeof ExecutionRunGetResponseSchema.parse>['run']>;
+    read(runId?: string): Promise<ReturnType<typeof ExecutionRunGetResponseSchema.parse>['run']>;
 }>) => Promise<void>, options: Readonly<{
     secondRun?: true;
     afterCancel?: () => Promise<void>;
@@ -72,6 +84,8 @@ async function withIdleRun(pool: Pick<ReturnType<typeof createPool>, 'open' | 'i
 }> = {}) {
     const native = createNativeSessionBoundary(() => CONVERSATION, options.scheduleAcceptance);
     const restingNative = createNativeSessionBoundary(() => RESTING_RUN);
+    const freshNative = createNativeSessionBoundary();
+    let startingFreshRun = false;
     await withAdmittedSessionRun({ parentRuntime: true, resume: true, steer: true, verifiedRunPendingSender: 'authenticatedAccount',
         connectedAccounts: pool.open, connectedAccountsCurrent: pool.isCurrent,
         runInputLookupUnavailable: options.runInputLookupUnavailable,
@@ -80,6 +94,7 @@ async function withIdleRun(pool: Pick<ReturnType<typeof createPool>, 'open' | 'i
         },
         async beforeHostStart({ directory, agentIdentity, nativeOpen, leaveMessage }) {
             nativeOpen.mockImplementation(async request => {
+                if (startingFreshRun && request.kind !== 'resume') return await freshNative.open(request);
                 if (request.kind === 'resume' && request.providerSessionId === RESTING_RUN) return await restingNative.open(request);
                 if (native.opens.length === 1) await options.beforeBackupOpen?.();
                 const runtime = await native.open(request);
@@ -111,9 +126,60 @@ async function withIdleRun(pool: Pick<ReturnType<typeof createPool>, 'open' | 'i
         run: async fixture => {
             const url = (runId: string) => `${fixture.serverHttpBaseUrl}/v2/sessions/${fixture.session.sessionId}/execution-runs/${runId}/pending`;
             const headers = { authorization: `Bearer ${fixture.credentials.token}`, 'content-type': 'application/json' };
+            const holdRestart = (signal: AbortSignal) => prepareSessionRunnerRestartAdmission({ expectedPid: process.pid, signal,
+                onHold: attempt => { fixture.trackedSessions[0]!.plannedRestartAdmission = attempt; },
+                callRpc: (request, requestSignal) => fixture.rpc.invokeLocal(
+                    SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION, request, { signal: requestSignal }),
+            });
             await act({
                 native,
                 restingNative,
+                freshNative,
+                start: (signal) => {
+                    startingFreshRun = true;
+                    return fixture.rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
+                        sessionId: fixture.session.sessionId, intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
+                        instructions: 'Start on the running program.', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+                        runClass: 'bounded', ioMode: 'request_response', modelSelection: null, connectedServices: null,
+                    }, { signal, verifiedPeerAuthority: 'present_user' });
+                },
+                restart: input => {
+                    const tracked = fixture.trackedSessions[0]!;
+                    return requestPlannedRunnerRestart({
+                        sessionId: fixture.session.sessionId, tracked, reason: 'version_runtime_refresh',
+                        deferral: input.accountSwitch ? {
+                            kind: 'connected_service_switch', source: 'automatic', policy: 'defer_until_turn_boundary',
+                            target: { serviceId: 'happier.agent.codex/openai-codex', groupId: 'pool', profileId: 'backup account', generation: 2 },
+                            signal: input.signal, turnDeferralQueue: createConnectedServiceSwitchDeferralQueue({}),
+                        } : { kind: 'none' },
+                        restartRequestedSessions: new Set(),
+                        trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+                        isProcessSafeToSignal: async () => true,
+                        prepareSignal: async signal => {
+                            await input.beforeAdmission?.();
+                            const release = await holdRestart(AbortSignal.any([signal, input.signal]));
+                            release?.signal.addEventListener('abort', () => input.admissionReleased?.(), { once: true });
+                            return release;
+                        },
+                        waitForChildTurns: (signal, admission, acknowledgeBoundary) => waitForSessionRunnerChildTurns({
+                            signal: AbortSignal.any([signal, input.signal]), acknowledgeBoundary, admission,
+                            readRuns: async request => {
+                                const result = await fixture.rpc.invokeLocal(
+                                    SESSION_RPC_METHODS.EXECUTION_RUN_LIST, request, { signal: input.signal, verifiedPeerAuthority: 'present_user' });
+                                input.observedRuns();
+                                return result;
+                            },
+                            assertSessionProcessCurrent: async () => {},
+                            readForegroundActivity: () => null,
+                        }),
+                        requestSignal: async request => {
+                            if (!await request.shouldSignal()) return { status: 'skipped_stale_owner' };
+                            await input.beforeSignal();
+                            await fixture.replaceSessionHost();
+                            return { status: 'requested' };
+                        },
+                    });
+                },
                 async write(text, requestedAction = { v: 1, kind: 'enqueue' }, runId = RUN) {
                     const response = await fetch(url(runId), { method: 'POST', headers, body: JSON.stringify({ v: 1, localId: text,
                         targetMachineId: fixture.requesterWorkAttributionV1.machineId, requestedAction,
@@ -134,19 +200,15 @@ async function withIdleRun(pool: Pick<ReturnType<typeof createPool>, 'open' | 'i
                     assertSessionProcessCurrent: async () => {},
                     readForegroundActivity: () => null,
                 }),
-                holdRestart: (signal) => prepareSessionRunnerRestartAdmission({ expectedPid: process.pid, signal,
-                    onHold: attempt => { fixture.trackedSessions[0]!.plannedRestartAdmission = attempt; },
-                    callRpc: (request, requestSignal) => fixture.rpc.invokeLocal(
-                        SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION, request, { signal: requestSignal }),
-                }),
+                holdRestart,
                 onPendingChange: (notify) => fixture.session.subscribeExecutionRunPendingTarget(runId => {
                     if (runId === RUN) notify();
                 }),
                 replaceSessionHost: () => fixture.replaceSessionHost(),
                 resume: async () => await fixture.rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE,
                     { runId: RUN, resume: true }, { verifiedPeerAuthority: 'present_user' }),
-                read: async () => ExecutionRunGetResponseSchema.parse(await fixture.rpc.invokeLocal(
-                    SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: RUN }, { verifiedPeerAuthority: 'present_user' })).run,
+                read: async (runId = RUN) => ExecutionRunGetResponseSchema.parse(await fixture.rpc.invokeLocal(
+                    SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId }, { verifiedPeerAuthority: 'present_user' })).run,
             });
             for (const runId of options.secondRun ? [RUN, RESTING_RUN] : [RUN]) {
                 await fixture.rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId }, { verifiedPeerAuthority: 'present_user' });
@@ -236,6 +298,90 @@ it('interrupts a working Run while restart admission keeps a resting Run queued'
         restingNative.complete('Answer from the replacement');
         await vi.waitFor(async () => expect(await rows(RESTING_RUN)).toEqual([]));
         expect(handedOver(restingNative)).toEqual([['make B ready'], ['waiting for replacement']]);
+    }, { secondRun: true });
+});
+
+it('serves resting and new Runs on the old program while a working Run defers replacement', { timeout: 90_000 }, async () => {
+    const pool = createPool();
+    await withIdleRun(pool, async ({ native, restingNative, freshNative, write, rows, read, start, activeRuns, restart }) => {
+        await native.waitForInputs(1);
+        await answerFirst(restingNative, () => rows(RESTING_RUN));
+        await vi.waitFor(async () => expect(await activeRuns()).toEqual([RUN]), { timeout: 10_000 });
+        const lifetime = new AbortController();
+        const waiting = Promise.withResolvers<void>();
+        const signals: string[] = [];
+        const done = restart({ signal: lifetime.signal, observedRuns: waiting.resolve, beforeSignal: async () => {
+            signals.push('replacement');
+            await write('arrived after the last Run list');
+            expect(await rows()).toMatchObject([{ localId: 'arrived after the last Run list', deliveryStatus: { status: 'queued' } }]);
+            expect(handedOver(native)).toEqual([['before the change']]);
+            pool.change('backup account');
+        } });
+        try {
+            await waiting.promise;
+            const started = start(lifetime.signal);
+            void started.catch(() => undefined);
+            await write('answer while A works', undefined, RESTING_RUN);
+            await vi.waitFor(() => expect(handedOver(restingNative)).toEqual([
+                ['make B ready'], ['answer while A works'],
+            ]), { timeout: 10_000 });
+            restingNative.complete('Answer from the old program');
+            const { runId } = ExecutionRunStartResponseSchema.parse(await started);
+            await freshNative.waitForInputs(1);
+            expect(signals).toEqual([]);
+            expect(pool.used.every(account => account === 'first account')).toBe(true);
+            freshNative.complete(JSON.stringify({ summary: 'New Run also ran on the old program', deliverables: [] }));
+            await vi.waitFor(async () => expect(await read(runId)).toMatchObject({ status: 'succeeded' }), { timeout: 10_000 });
+            await vi.waitFor(async () => expect(await activeRuns()).toEqual([RUN]), { timeout: 10_000 });
+            native.complete('A finished on the old program');
+            await expect(done).resolves.toEqual({ signaled: true });
+            expect(signals).toEqual(['replacement']);
+            await native.waitForInputs(2);
+            expect(pool.used.at(-1)).toBe('backup account');
+            native.complete('Answer from the replacement');
+            await vi.waitFor(async () => expect(await read()).toMatchObject({ inputTurns: { last: {
+                state: 'completed', inputIds: ['arrived after the last Run list'],
+                result: { kind: 'text', value: 'Answer from the replacement' },
+            } } }));
+            expect(handedOver(native)).toEqual([['before the change'], ['arrived after the last Run list']]);
+        } finally {
+            lifetime.abort();
+            await done.catch(() => undefined);
+        }
+    }, { secondRun: true });
+});
+
+it('releases restart admission when work starts after the idle Run list', { timeout: 90_000 }, async () => {
+    await withIdleRun(createPool(), async ({ native, restingNative, write, rows, activeRuns, restart }) => {
+        await answerFirst(native, rows);
+        await answerFirst(restingNative, () => rows(RESTING_RUN));
+        await vi.waitFor(async () => expect(await activeRuns()).toEqual([]), { timeout: 10_000 });
+        const lifetime = new AbortController();
+        let released = false;
+        let preparations = 0;
+        let signals = 0;
+        const done = restart({ signal: lifetime.signal, accountSwitch: true, observedRuns: () => {}, beforeAdmission: async () => {
+            if (++preparations !== 1) return;
+            await write('work started during the idle observation');
+            await native.waitForInputs(2);
+        }, admissionReleased: () => { released = true; }, beforeSignal: async () => { signals += 1; } });
+        try {
+            await vi.waitFor(() => expect(released).toBe(true), { timeout: 10_000 });
+            await write('answer after admission was released', undefined, RESTING_RUN);
+            await vi.waitFor(() => expect(handedOver(restingNative)).toEqual([
+                ['make B ready'], ['answer after admission was released'],
+            ]), { timeout: 10_000 });
+            expect(preparations).toBe(1);
+            expect(signals).toBe(0);
+            restingNative.complete('Answer while replacement waits again');
+            native.complete('Work completed after the hold released');
+            await expect(done).resolves.toEqual({ signaled: true });
+            expect(preparations).toBe(2);
+            expect(signals).toBe(1);
+        } finally {
+            lifetime.abort();
+            await done.catch(() => undefined);
+        }
     }, { secondRun: true });
 });
 

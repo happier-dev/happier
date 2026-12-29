@@ -4,7 +4,7 @@ import { RUNNER_REPLACEMENT_RUN_LIST_REQUEST } from '@/agent/runtime/bridges/exe
 
 import { createExecutionRunLiveWorkProducer } from '../executionRunRegistry';
 import { waitForChangeOrDeadline } from '../lifecycle/waitForChangeOrDeadline';
-import type { PlannedRunnerRestartSignalGateResult } from './types';
+import type { PlannedRunnerRestartSignalAdmission, PlannedRunnerRestartSignalGateResult } from './types';
 
 /** The live Run host decides activity. Registry changes wake the gate to read it again. */
 export async function waitForSessionRunnerChildTurns(input: Readonly<{
@@ -12,10 +12,16 @@ export async function waitForSessionRunnerChildTurns(input: Readonly<{
   readRuns: (request: typeof RUNNER_REPLACEMENT_RUN_LIST_REQUEST) => Promise<unknown>;
   assertSessionProcessCurrent: () => Promise<void>;
   readForegroundActivity: () => SessionRunnerRestartDisabledReason | null;
+  admission?: PlannedRunnerRestartSignalAdmission;
   holdInput?: () => Promise<void>;
   acknowledgeBoundary?: () => void;
 }>): Promise<PlannedRunnerRestartSignalGateResult> {
-  const { signal, readRuns, assertSessionProcessCurrent, readForegroundActivity, holdInput, acknowledgeBoundary } = input;
+  const { signal, readRuns, assertSessionProcessCurrent, readForegroundActivity, admission, holdInput, acknowledgeBoundary } = input;
+  const readActive = async (): Promise<boolean> => {
+    const { runs } = ExecutionRunListResponseSchema.parse(await readRuns(RUNNER_REPLACEMENT_RUN_LIST_REQUEST));
+    await assertSessionProcessCurrent();
+    return runs.some(isExecutionRunActive);
+  };
   const activityChanges = createExecutionRunLiveWorkProducer();
   while (!signal.aborted) {
     const observation = new AbortController();
@@ -27,9 +33,14 @@ export async function waitForSessionRunnerChildTurns(input: Readonly<{
       }),
     });
     try {
-      const { runs } = ExecutionRunListResponseSchema.parse(await readRuns(RUNNER_REPLACEMENT_RUN_LIST_REQUEST));
-      await assertSessionProcessCurrent();
-      if (!runs.some(isExecutionRunActive)) {
+      let working = await readActive();
+      if (!working && admission) {
+        if (!await admission.prepare()) return false;
+        // A Run may have started before receiving admission closed.
+        working = await readActive();
+      }
+      if (working) await admission?.release();
+      if (!working) {
         // Leave foreground input on the old account until the Run settles.
         await holdInput?.();
         acknowledgeBoundary?.();

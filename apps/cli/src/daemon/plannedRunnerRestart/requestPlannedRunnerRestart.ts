@@ -5,6 +5,7 @@ import { isPidSafeHappySessionProcess } from '../pidSafety';
 import type {
   PlannedRunnerRestartDeferral,
   PlannedRunnerRestartNotSignaledReason,
+  PlannedRunnerRestartSignalAdmission,
   PlannedRunnerRestartSignalGateResult,
   PlannedRunnerRestartSignalRequest,
   PlannedRunnerRestartSignalResult,
@@ -44,7 +45,9 @@ export type RequestPlannedRunnerRestartParams = Readonly<{
   requestSignal: (request: PlannedRunnerRestartSignalRequest) => Promise<PlannedRunnerRestartSignalResult>;
   canSignal?: (signal: AbortSignal, acknowledgeBoundary?: () => void) =>
     PlannedRunnerRestartSignalGateResult | Promise<PlannedRunnerRestartSignalGateResult>;
-  /** Receiving creation admission remains closed through activity/capture checks and the signal. */
+  waitForChildTurns?: (signal: AbortSignal, admission: PlannedRunnerRestartSignalAdmission, acknowledgeBoundary?: () => void) =>
+    Promise<PlannedRunnerRestartSignalGateResult>;
+  /** Once ready, receiving admission remains closed through capture, the final check and the signal. */
   prepareSignal?: (signal: AbortSignal) => Promise<SessionRunnerRestartAdmissionRelease | null>;
   reason?: string;
   hasKnownRuntimeAuthRecovery?: () => boolean;
@@ -213,40 +216,65 @@ export async function requestPlannedRunnerRestart(
     };
     let signalResult: PlannedRunnerRestartSignalResult = { status: 'skipped_stale_owner' };
     let releaseSignalAdmission: SessionRunnerRestartAdmissionRelease | undefined;
+    let capturedRemainder: OwnerRemainderCapture | undefined;
+    const prepareReceivingAdmission = async (): Promise<boolean> => {
+      if (signal.aborted) {
+        notSignaledReason = 'activity_in_progress';
+        return false;
+      }
+      if (params.prepareSignal && !releaseSignalAdmission) {
+        const receivingPid = params.tracked.sessionRunnerPid ?? expectedPid;
+        let release: SessionRunnerRestartAdmissionRelease | null;
+        try { release = await params.prepareSignal(signal); }
+        catch (error) {
+          if (!(error instanceof SessionRunnerRestartAdmissionUnsupportedError)) throw error;
+          params.tracked.runnerRestartAdmissionUnsupportedPid = receivingPid;
+          notSignaledReason = 'restart_admission_unsupported';
+          return false;
+        }
+        if (!release) { notSignaledReason = 'activity_observation_unavailable'; return false; }
+        releaseSignalAdmission = release;
+      }
+      return true;
+    };
+    const captureRemainder = async (): Promise<boolean> => {
+      if (!params.captureRunnerRemainder) return true;
+      const captured = await params.captureRunnerRemainder(params.tracked, params.sessionId);
+      if (!captured || captured.processFailure) {
+        notSignaledReason = 'remainder_capture_unavailable';
+        return false;
+      }
+      capturedRemainder = captured;
+      return true;
+    };
+    const admission: PlannedRunnerRestartSignalAdmission = {
+      prepare: async () => await prepareReceivingAdmission() && await captureRemainder(),
+      release: async () => {
+        const release = releaseSignalAdmission;
+        releaseSignalAdmission = undefined;
+        capturedRemainder = undefined;
+        await release?.();
+      },
+    };
+    const allowsSignal = (allowed: PlannedRunnerRestartSignalGateResult): boolean => {
+      if (allowed === true) return true;
+      notSignaledReason ??= allowed === false ? 'activity_in_progress' : allowed;
+      return false;
+    };
+    const activityStillAllowsSignal = async (): Promise<boolean> =>
+      allowsSignal((await params.canSignal?.(signal, acknowledgeBoundary)) ?? true);
     try {
       signalResult = await params.requestSignal({
         tracked: params.tracked,
         shouldSignal: async () => {
           if (!await exactProcessWitnessIsCurrent()) return false;
-          if (params.prepareSignal && !releaseSignalAdmission) {
-            const receivingPid = params.tracked.sessionRunnerPid ?? expectedPid;
-            let release: SessionRunnerRestartAdmissionRelease | null;
-            try { release = await params.prepareSignal(signal); }
-            catch (error) {
-              if (!(error instanceof SessionRunnerRestartAdmissionUnsupportedError)) throw error;
-              params.tracked.runnerRestartAdmissionUnsupportedPid = receivingPid;
-              notSignaledReason = 'restart_admission_unsupported';
-              return false;
-            }
-            if (!release) { notSignaledReason = 'activity_observation_unavailable'; return false; }
-            releaseSignalAdmission = release;
-          }
-          const activityStillAllowsSignal = async (): Promise<boolean> => {
-            const allowed = (await params.canSignal?.(signal, acknowledgeBoundary)) ?? true;
-            if (allowed === true) return true;
-            notSignaledReason = allowed === false ? 'activity_in_progress' : allowed;
-            return false;
-          };
-          if (!await activityStillAllowsSignal()) return false;
-          if (params.captureRunnerRemainder) {
-            const captured = await params.captureRunnerRemainder(params.tracked, params.sessionId);
-            if (!captured || captured.processFailure) {
-              notSignaledReason = 'remainder_capture_unavailable';
-              return false;
-            }
-            params.tracked.ownerRemainderCapture = captured;
-            // OS capture can suspend while native work starts on this runner.
+          if (params.waitForChildTurns) {
             if (!await activityStillAllowsSignal()) return false;
+            if (!allowsSignal(await params.waitForChildTurns(signal, admission, acknowledgeBoundary))) return false;
+            if (!await activityStillAllowsSignal()) return false;
+          } else {
+            if (!await prepareReceivingAdmission() || !await activityStillAllowsSignal()) return false;
+            if (params.captureRunnerRemainder && (!await captureRemainder() || !await activityStillAllowsSignal())) return false;
           }
           if (!await exactProcessWitnessIsCurrent()) return false;
           if (signal.aborted || releaseSignalAdmission?.signal.aborted) {
@@ -272,6 +300,7 @@ export async function requestPlannedRunnerRestart(
             notSignaledReason = 'activity_in_progress';
             return false;
           }
+          if (capturedRemainder) params.tracked.ownerRemainderCapture = capturedRemainder;
           params.tracked.plannedRestartReason = plannedReason;
           completionState.waiter?.start();
           return true;

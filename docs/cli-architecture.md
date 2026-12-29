@@ -8181,6 +8181,13 @@ owner. An executable replacement reports `runner_identity_changed` with
 `retryable: false`: the captured attempt cannot safely be replayed. The refusal
 emits no signal and preserves the existing rollback of staged bindings.
 
+While a planned runner replacement waits for a working background Run, the old
+runner can still accept messages to resting Runs and start new Runs. At an idle
+boundary the daemon takes receiving admission and checks the live Run list once
+more. If work entered during the handover, it releases admission and waits for
+the existing activity notification. Otherwise it keeps admission through the
+signal, and the replacement can receive any messages still pending in the Home.
+
 `hdev daemon restart-session-runners --on-update on|off` changes the optional local
 `restartSessionRunnersOnUpdate` setting through the existing locked settings writer,
 without contacting the daemon. It defaults off. Once startup reattach and control
