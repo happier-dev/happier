@@ -1227,7 +1227,7 @@ if (trigger.kind === 'sessionLifecycle') {
       const hasSelectedStartContent = keepStartContent ? held?.hasSelectedStartContent
         : lent?.startContent?.kind === 'workflow' && lent.startContent.steps.some(({ content: selected, skillFileIndices }) =>
           skillFileIndices?.length || selected.startSkills?.length || selected.prompts?.inheritedBlocks.length
-          || selected.prompts?.sessionBlocks.length || selected.mcp?.servers.some(server => server.entry));
+          || selected.prompts?.sessionBlocks.length || selected.mcp?.servers.some(server => server.entry) || selected.project);
       left({ ...versions, holder, ...(hasSelectedStartContent ? { hasSelectedStartContent: true } : {}),
         ...(accounts.length > 0 ? { accounts } : {}), ...(ownAgents.length > 0 ? { ownAgents } : {}),
         ...(launchPresets?.length ? { launchPresets } : {}), ...(approvalProfileVersions?.length ? { approvalProfiles: approvalProfileVersions } : {}) });

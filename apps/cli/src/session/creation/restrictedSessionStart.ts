@@ -237,6 +237,10 @@ export function prepareCliKeptWorkflowStartContent(input: StartCapabilityContext
 ): ReturnType<typeof prepareRestrictedWorkflowStartContentV1> {
   return prepareRestrictedWorkflowStartContentV1(starts, input.machineId, {
     ...createCliStartOmissionPorts(input, requester.readOperation, true),
+    readStartProject: async directory => {
+      const { readStartProjectOnDevice } = await import('@/workspaces/activation/projectRequestDevice');
+      return await readStartProjectOnDevice(input, directory, requester.readSavedSecretValues);
+    },
     readProjectContent: async directory => {
       const { readStartProjectContentOnDevice } = await import('@/workspaces/activation/projectRequestDevice');
       return await readStartProjectContentOnDevice(input, directory);

@@ -526,7 +526,8 @@ export function readWorkflowStartContentProbesV1(input: Parameters<typeof readWo
       if (participant.kind === 'session') return;
       const directory = participant.kind === 'model' ? participant.launch.directory : participant.placement?.directory;
       addLeaf({ agentTarget: participant.kind === 'model' ? participant.launch.agentTarget : undefined,
-        cwd: directory?.kind === 'path' ? directory.path : input.cwd, session: true });
+        cwd: directory?.kind === 'path' ? directory.path : directory === undefined ? input.cwd : null,
+        ...(directory !== undefined && directory.kind !== 'path' ? { lateFolder: true } : {}), session: true });
       return;
     }
     try {
@@ -542,13 +543,17 @@ export function readWorkflowStartContentProbesV1(input: Parameters<typeof readWo
       const shape = SessionSpawnNewMachineActionInputV2Schema.shape;
       if (isSessionSpawnNewActionIdV1(choice.actionId)) {
         const directory = shape.directory.safeParse(fields.directory).data;
-        addLeaf({ agentTarget: shape.agentTarget.safeParse(fields.agentTarget).data, cwd: directory?.kind === 'path' ? directory.path : input.cwd,
+        addLeaf({ agentTarget: shape.agentTarget.safeParse(fields.agentTarget).data,
+          cwd: directory?.kind === 'path' ? directory.path : fields.directory === undefined ? input.cwd : null,
+          ...(fields.directory !== undefined && directory?.kind !== 'path' ? { lateFolder: true } : {}),
           capabilitySelection: shape.capabilitySelection.safeParse(fields.capabilitySelection).data,
           promptStack: shape.promptStack.safeParse(fields.promptStack).data, session: true });
       } else if (isExecutionRunStartActionIdV1(choice.actionId)) {
         const review = readRecord(fields.intentInput);
+        const directory = fields.cwd ?? review.cwd;
         addLeaf({ agentTarget: readBackgroundRunAgentTargetV1(fields)?.target ?? undefined,
-          cwd: typeof fields.cwd === 'string' ? fields.cwd : typeof review.cwd === 'string' ? review.cwd : input.cwd,
+          cwd: typeof directory === 'string' ? directory : directory === undefined ? input.cwd : null,
+          ...(directory !== undefined && typeof directory !== 'string' ? { lateFolder: true } : {}),
           capabilitySelection: shape.capabilitySelection.safeParse(fields.capabilitySelection).data });
       } else {
         addLeaf({ cwd: input.cwd });

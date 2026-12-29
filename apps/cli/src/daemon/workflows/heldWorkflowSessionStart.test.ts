@@ -580,8 +580,11 @@ describe('prepareHeldWorkflowSessionStart', () => {
       const savedKey = 'requester-tool-key-at-save';
       const savedPrompt = 'requester-prompt-at-save';
       const savedSkill = 'requester-skill-at-save';
+      const savedProject = { rows: { workspaceRefs: [{ id: 'guest-project', serverId: homeId, machineId,
+        rootPath: process.cwd(), createdAtMs: 1 }] }, secrets: { PROJECT_VALUE: 'guest-at-save' } };
       const startContentAtSave = (value: string) => ({
         kind: 'workflow' as const, steps: [{ leafPath: ['step'], content: {
+          project: { directory: process.cwd(), grant: savedProject },
           prompts: { inheritedBlocks: [savedPrompt + value], sessionBlocks: [] },
           skills: [{ skillId: 'deploy', name: 'deploy' }],
           startSkills: [{ skillId: 'deploy', files: [{ path: 'SKILL.md', contentKind: 'utf8' as const,
@@ -652,6 +655,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
           sessionCipher: createSessionDataKeyCipher(sessionKey),
         })));
         expect(opened).toEqual(expect.arrayContaining([
+          { kind: 'startProject', project: savedProject },
           { kind: 'startEnvironment', values: { HAPPIER_SESSION_TOOL_KEY_1: savedKey } },
           { kind: 'startSkills', skills: startContentAtSave('').steps[0]!.content.startSkills },
         ]));

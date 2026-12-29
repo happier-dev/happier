@@ -479,6 +479,7 @@ type StartContentProbeV1 = Readonly<{
   capabilitySelection?: SessionCapabilitySelectionV1 | undefined;
   promptStack?: readonly PromptStackEntryV1[] | undefined;
   session?: true;
+  lateFolder?: true;
 }>;
 
 type StartContentPortsV1 = RestrictedStartPromptPortsV1 & Readonly<{
@@ -523,7 +524,7 @@ export async function prepareRestrictedStartContentOmissionsV1(starts: readonly 
   let rules: ReturnType<typeof ports.readSkillRules> | undefined;
   let accountPrompts: ReturnType<typeof ports.readAccountPrompts> | undefined;
   const [results, gitUnreadable] = await Promise.all([
-    Promise.all(starts.map(async ({ agentTarget, cwd, capabilitySelection, promptStack, session }) => {
+    Promise.all(starts.map(async ({ agentTarget, cwd, capabilitySelection, promptStack, session, lateFolder }) => {
       const folder = cwd ? directories.get(cwd) ?? {} : undefined;
       if (cwd && folder) directories.set(cwd, folder);
       const readProjectKey = cwd && folder ? () => folder.key ??= ports.readProjectKey(cwd) : null;
@@ -540,7 +541,7 @@ export async function prepareRestrictedStartContentOmissionsV1(starts: readonly 
         }).then(result => result !== undefined, () => true),
         hasRestrictedRunStartToolServerOmissionV1(ports.toolServers(agentTarget), cwd ?? null,
           readProjectKey, capabilitySelection),
-        session && cwd && folder && ports.readProjectContent ? folder.content ??= ports.readProjectContent(cwd).catch(() => true) : false,
+        lateFolder || (session && cwd && folder && ports.readProjectContent ? folder.content ??= ports.readProjectContent(cwd).catch(() => true) : false),
       ]);
       return { skill: skills.incomplete || skills.selected.some(({ skillId }) => !FIRST_PARTY_SKILLS_V1.some(skill => skill.skillId === skillId)),
         prompts, tools, project };
@@ -578,7 +579,7 @@ export function prepareRestrictedRunStartContentV1(input: unknown, machineId: st
   return prepareSelectedRunStartContentV1(readRestrictedRunStartContentProbeV1(input), machineId, ports);
 }
 
-async function prepareSelectedRunStartContentV1({ agentTarget, cwd, capabilitySelection, promptStack }: StartContentProbeV1,
+async function prepareSelectedRunStartContentV1({ agentTarget, cwd, capabilitySelection, promptStack, lateFolder }: StartContentProbeV1,
   machineId: string, ports: StartContentPortsV1 & StartContentLendingPortsV1): Promise<Readonly<{
     content?: RestrictedRunStartContentV1; omissions?: RunStartContentOmissionsV1;
   }>> {
@@ -604,7 +605,7 @@ async function prepareSelectedRunStartContentV1({ agentTarget, cwd, capabilitySe
   if (prompts?.incomplete) omissions.push('prompt_library');
   if (tools.mcp && ('unreadable' in tools.mcp || tools.mcp.servers.some(server => !server.entry))) omissions.push('mcp_server');
   if (unreadableGit) omissions.push('git_identity');
-  if (preparedProject === null || preparedProject?.missingSecrets.length) omissions.push('project_setup');
+  if (lateFolder || preparedProject === null || preparedProject?.missingSecrets.length) omissions.push('project_setup');
   const startProject = cwd && preparedProject?.project.rows.workspaceRefs.length
     ? { directory: cwd, grant: preparedProject.project } : undefined;
   const content = skills.skills.length || skills.skillsIncomplete || prompts || tools.mcp || startProject
@@ -673,6 +674,7 @@ export async function prepareRestrictedWorkflowStartContentV1(
     renderPrompts: shareRead(ports.renderPrompts),
     readSkillArtifact: shareRead(ports.readSkillArtifact),
     ...(ports.readProjectContent ? { readProjectContent: shareRead(ports.readProjectContent) } : {}),
+    ...(ports.readStartProject ? { readStartProject: shareRead(ports.readStartProject) } : {}),
     readSavedSecretRevisions: shareReferences(ports.readSavedSecretRevisions),
     readSavedSecretValues: shareReferences(ports.readSavedSecretValues),
     toolServers: (target: AgentExecutionTargetV1 | undefined) => {

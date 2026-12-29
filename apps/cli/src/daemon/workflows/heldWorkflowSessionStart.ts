@@ -14,7 +14,7 @@ import { selectPromptStackSystemAppendEntriesV1 } from '@happier-dev/protocol/pr
 import { readLaunchValuesPresetIdV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { listStartToolKeysV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartToolServersV1';
-import { selectStartSkills } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { readRestrictedRunStartProjectV1, selectStartSkills } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { readWorkflowRunLaunchProfileV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { publishRestrictedSpawnSessionKeyV1, publishRestrictedSpawnSessionV1, verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
@@ -238,7 +238,10 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     const startKeys = { ...carried?.values, ...ownAgent?.secretEnvironment, ...named?.keys, ...toolKeys };
     const startKeyNames = Object.keys(startKeys);
     const startSkills = brought?.startSkills;
+    const project = directory.kind === 'path' ? readRestrictedRunStartProjectV1(brought, directory.path) : undefined;
     const selected = [...lent.selected,
+      ...(project ? [{ credential: { kind: 'startProject' as const },
+        open: async () => ({ kind: 'startProject' as const, project }) }] : []),
       ...(startKeyNames.length > 0 ? [{ credential: { kind: 'startEnvironment' as const },
         open: async () => ({ kind: 'startEnvironment' as const, values: startKeys }) }] : []),
       ...(startSkills?.length ? [{ credential: { kind: 'startSkills' as const },
@@ -254,13 +257,14 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     if (!authorization || !authority) throw new WorkflowSessionCompositionError('credential_scope_denied');
     const launchProfile = presetId ? readWorkflowRunLaunchProfileV1(heldWorkflowRun.birth, presetId) : null;
     const omissions = signIns?.startContentOmissions;
+    const projectLeftOut = Boolean(brought?.project && !project) || omissions?.includes('project_setup');
     // Action steps can choose content at runtime, after the requester prepares the Run.
     const hasChosenSkills = !omissions?.includes('skill') && sessionInput.capabilitySelection?.skills &&
       (await selectStartSkills({ spawnInput: sessionInput, readSkillRules: async () => null })).selected.length > 0;
     const hasChosenPrompts = !omissions?.includes('prompt_library') &&
       selectPromptStackSystemAppendEntriesV1({ surface: 'coding', sessionEntries: sessionInput.promptStack }).length > 0;
     const startContentItems = [
-      ...(omissions?.includes('project_setup') ? [{ kind: 'project_setup' as const, name: 'Project variables and setup', code: SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1 }] : []),
+      ...(projectLeftOut ? [{ kind: 'project_setup' as const, name: 'Project variables and setup', code: SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1 }] : []),
       ...(omissions?.includes('git_identity') ? [{ kind: 'git_identity' as const, name: 'Commit identity', code: 'content_unreadable' }] : []),
     ];
     const mcp = sessionInput.capabilitySelection?.mcp;
@@ -268,6 +272,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     const toolListUnreadable = !omissions?.includes('mcp_server') && (guestRecipient || pressed) && mcp && !areSessionMcpSelectionsEquivalent(mcp, { ...mcp, forceIncludeServerIds: [] });
     retainRestrictedSessionBirthCarrier(authorization, { birth,
       startValues: {
+        ...(project ? { project: true as const } : {}),
         ...(ownAgent ? { agent: ownAgent.definition } : {}),
         ...(launchProfile ? { launchProfile } : {}),
         ...(named ? { provider: named.provider } : {}),
