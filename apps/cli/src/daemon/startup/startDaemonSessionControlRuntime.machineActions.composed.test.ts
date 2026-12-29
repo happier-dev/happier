@@ -94,7 +94,6 @@ it('resolves Machine Action adapters after the daemon startup executor is publis
     resolveQualifiedConnectedAccountV4Support: () => 'advertised',
     getApiMachineForSessions: () => active,
     beforeStartup: async () => {
-      await writeStoredCredentialsForServerId(serverId, { token, encryption: null });
       const profile = await addServerProfile({ name: serverId, serverUrl: 'https://machine-actions.invalid',
         webappUrl: 'https://machine-actions.invalid' });
       expect(profile.id).toBe(serverId);
@@ -102,6 +101,7 @@ it('resolves Machine Action adapters after the daemon startup executor is publis
         v: 1, homeServerIdentityId: 'srv_machine_actions', canonicalServerUrl: profile.serverUrl, revision: 1,
         endpoints: [{ kind: 'https', url: profile.serverUrl }],
       } });
+      await writeStoredCredentialsForServerId(serverId, { token, encryption: null });
     },
     startup: {
       onLocalServicesRoutesReady: routes => { receiving.routes = routes; },
