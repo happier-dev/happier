@@ -19,7 +19,8 @@ describe('dropping a Session on Side Chat', () => {
             lifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
             presentation, isWindowPresented: () => true, open: target => presentation.openExisting(target, undefined, {
                 isCurrent: () => true, resolve: async () => targetAvailable ? null : 'not_found',
-                claim: async () => ({ status: 'applied' }),
+                claim: async ({ sessionId }) => sessionId === 'occupied'
+                    ? { status: 'unavailable', reason: 'route_claim_refused' } : { status: 'applied' },
             }), close: presentation.close,
         });
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({
@@ -48,6 +49,15 @@ describe('dropping a Session on Side Chat', () => {
             expect(await runtime.perform('row', 'side-chat')).toEqual({ status: 'applied' });
             expect(presentation.read().map(chat => chat.address.sessionId)).toEqual(['dragged', 'chosen']);
 
+            item = { kind: 'session', scope, address: { serverId: scope.serverId, sessionId: 'occupied' } };
+            const occupied = runtime.begin('row')!;
+            occupied.move({ x: 20, y: 20 });
+            const occupiedDrop = await occupied.release();
+            expect(presentation.read()).toContainEqual(expect.objectContaining({
+                address: item.address, routeClaim: { status: 'unavailable', reason: 'route_claim_refused' },
+            }));
+            expect(occupiedDrop).toEqual({ status: 'applied' });
+
             targetAvailable = false;
             item = { kind: 'session', scope, address: { serverId: scope.serverId, sessionId: 'deleted' } };
             expect(await runtime.perform('row', 'side-chat')).toMatchObject({ status: 'refused', reason: { code: 'not_found' } });
@@ -56,7 +66,7 @@ describe('dropping a Session on Side Chat', () => {
             runtime.registerSource({ id: 'foreign', scope: foreign, isCurrent: () => true,
                 getItem: () => ({ kind: 'session', scope: foreign, address: { serverId: foreign.serverId, sessionId: 'away' } }) });
             expect(await runtime.perform('foreign', 'side-chat')).toMatchObject({ status: 'refused' });
-            expect(presentation.read()).toHaveLength(2);
+            expect(presentation.read()).toHaveLength(3);
         } finally {
             release();
         }

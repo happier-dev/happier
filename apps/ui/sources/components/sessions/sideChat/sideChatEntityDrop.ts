@@ -9,6 +9,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { t } from '@/text';
 import { openSideChatFromUi } from './openSideChatFromUi';
 import type { SideChatTarget } from './SideChatProvider';
+import { isSideChatOpenPresented } from './sideChatPresentation';
 
 const SESSION_KINDS = Object.freeze(['session'] as const);
 const LAUNCHER_ACCEPTED_KINDS_WITH_TABS: readonly EntityDragKindV1[] = Object.freeze(['session', 'destination', 'workspace-tab'] as const);
@@ -90,8 +91,10 @@ export function createSideChatLauncherDropTarget(input: Readonly<{
             } catch {
                 return { status: 'unknown', reason: { code: 'action_failed', message: t('entityDragDrop.reasons.generic') } };
             }
-            if (result.status === 'applied') return { status: 'applied' };
-            return { status: 'refused', reason: unavailable(result.reason) };
+            if (result.status === 'unavailable' && !isSideChatOpenPresented(result)) {
+                return { status: 'refused', reason: unavailable(result.reason) };
+            }
+            return { status: 'applied' };
         },
     };
 }
