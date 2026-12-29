@@ -1,6 +1,6 @@
 import type { CurrentUiContextSnapshotV1, PluginUiTargetedContributionsV1 } from '@happier-dev/protocol/plugins/ui';
 import type { ActionResolvedSessionTargetsV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
-export { databaseActionMetadata, databaseActionOperationClass } from '@happier-dev/protocol/actions/databaseActionMetadata';
+export { databaseActionMetadata, databaseActionOperationClass, projectReturnedDatabaseFailureV1 } from '@happier-dev/protocol/actions/databaseActionMetadata';
 export { isDelegatedActionRequesterV1 } from '@happier-dev/protocol/actions/delegatedRequesterV1';
 
 import type {

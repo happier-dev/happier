@@ -31,14 +31,14 @@ const returnedDatabaseFailureSchema = z.looseObject({
     cause: z.optional(z.looseObject({ source: z.string(), code: z.string(), message: z.string() })),
 });
 
-/** The stored proof that an approved database change left nothing behind. */
+/** The stored proof that an approved database transaction did not commit. */
 export function readDatabaseChangeNotAppliedV1(details: unknown) {
     return databaseChangeNotAppliedDetailsSchema.safeParse(details).data;
 }
 
 /**
  * A database Action returns its refusal as a result, so its approval would read as done. This names that result as the
- * failure it is. Only a PostgreSQL SQLSTATE proves a refused change undone: MySQL commits some statements on their own,
+ * failure it is. A PostgreSQL SQLSTATE can establish a transaction did not commit: MySQL commits some statements on their own,
  * and what its triggers write to tables without transactions survives the rollback of a row edit.
  */
 export function projectReturnedDatabaseFailureV1(qualifiedActionId: string, input: unknown, value: unknown):

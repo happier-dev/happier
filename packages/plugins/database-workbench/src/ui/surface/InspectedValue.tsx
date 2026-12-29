@@ -48,10 +48,12 @@ export function InspectedValue(
     json: boolean;
     range?: DatabaseValueRangeV1;
     canInspect?: boolean;
+    initiallyOpen?: boolean;
+    renderComplete?: (value: string) => React.ReactNode;
   }>,
 ) {
   const { inspectCell } = props;
-  const [open, setOpen] = React.useState(false);
+  const [open, setOpen] = React.useState(props.initiallyOpen ?? false);
   const [shown, setShown] = React.useState<CellInspection | null>(null);
   const partial = props.range !== undefined;
   // An arbitrary SQL result has no addressable row. Its partial value can show only the bytes already returned.
@@ -86,7 +88,8 @@ export function InspectedValue(
         : props.translate('plugins.database.row.partial', 'Partial')} /> : null}
       {disclosed && canInspect ? <FullValueDisclosure column={props.column} translate={props.translate}
         open={open} returnedPreview={returnedPreview} onPress={() => { setShown(null); setOpen(!open); }} /> : null}
-      {partial && !canInspect ? <Text value={code} /> : <CodeBlock
+      {complete && props.renderComplete ? props.renderComplete(complete.value)
+        : partial && !canInspect ? <Text value={code} /> : <CodeBlock
         code={code}
         {...(formatJson ? { language: 'json' } : {})}
         copyLabel={usePreview || returnedPreview ? props.translate('plugins.database.row.copyPreview', 'Copy preview')

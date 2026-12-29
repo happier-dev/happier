@@ -28,8 +28,10 @@ it.skipIf(!binaries)('uses one write-role setup request and restores the session
             CREATE ROLE writer_login LOGIN NOINHERIT;
             CREATE ROLE "admitted writer";
             GRANT "admitted writer" TO writer_login;
-            CREATE TABLE writes (author text NOT NULL DEFAULT current_user);
+            CREATE SEQUENCE write_steps;
+            CREATE TABLE writes (author text NOT NULL DEFAULT current_user CHECK (author <> 'invalid'));
             GRANT INSERT, SELECT ON writes TO "admitted writer";
+            GRANT USAGE ON SEQUENCE write_steps TO "admitted writer";
         `);
         const connection = await openPostgresqlConnection(
             `postgresql://writer_login@localhost/postgres?host=${encodeURIComponent(directory)}`,
@@ -55,6 +57,15 @@ it.skipIf(!binaries)('uses one write-role setup request and restores the session
             const requests = writeLog.match(/LOG:\s+(?:statement:|execute [^:]+:)/gu);
             expect.soft(requests).toHaveLength(3);
             await assertLogin();
+
+            await expect(connection.execute({ ...write, statements: [
+                { sql: "INSERT INTO writes (author) VALUES (nextval('write_steps')::text)", parameters: [] },
+                { sql: "INSERT INTO writes (author) VALUES ('invalid')", parameters: [] },
+            ] })).resolves.toMatchObject({ ok: false, code: 'database_engine_error', cause: { code: '23514' } });
+            await assertLogin();
+            expect((await admin.query('SELECT author FROM writes')).rows).toEqual([{ author: 'admitted writer' }]);
+            expect((await admin.query('SELECT last_value, is_called FROM write_steps')).rows)
+                .toEqual([{ last_value: '1', is_called: true }]);
 
             await admin.query('REVOKE "admitted writer" FROM writer_login');
             await expect(connection.execute(write)).resolves.toMatchObject({

@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+import { projectReturnedDatabaseFailureV1 } from '@happier-dev/plugin-sdk/actions';
 import { isSavedConnectionTarget } from '../../targetIdentity.js';
 import type { DatabaseOperationResultV1, DatabaseStatementResultV1 } from '@happier-dev/plugin-sdk/database';
 import { formatUsageCost } from '@happier-dev/plugin-sdk/usage';
@@ -35,7 +37,7 @@ import {
 import { projectPluginActionRejectionV1, useHostDatabaseWorkbench, useHostPeopleDirectory, usePluginHostApi, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
 import { useDatabaseAccess, useDatabaseConsole, useDatabaseConsoleEditor, useDatabaseConsoleParameters, useDatabaseMachineDisplayName, useDatabaseSavedQuery, useWorkbenchInstance } from '../hooks.js';
 import { SaveQueryFlow, ShareSavedQuery, savedQueryBadgeWord, savedQueryRevisionLabel, useSavedQueryMenu } from './SavedQueries.js';
-import { savedQueryRowKey, type SavedQueryTeam } from '../savedQueries.js';
+import { savedQueryRowKey, type SavedQuery, type SavedQueryTeam } from '../savedQueries.js';
 import { hasPricedDatabaseStatements, type ConsoleExecution } from '../console.js';
 import type { ConsoleHistoryEntry } from '../consoleState.js';
 import { formatCount } from './sizes.js';
@@ -49,6 +51,8 @@ import { GRID_MIN_TABLE_WIDTH, gridRowKey, isIdentifierColumn, useGridAnatomy, t
 import { databaseWriteAccessReason } from './databaseAccessCopy.js';
 import { isDatabaseWritePolicyRefusal, renderWorkbenchWriteSetup } from './writeSetup.js';
 import { useWorkbenchReadRecovery } from './readRecovery.js';
+import { ConnectDatabaseSheet } from './DatabaseConnection.js';
+import type { WorktreeScope } from './oneTimeConnection.js';
 
 const EMPTY_SET: ReadonlySet<string> = new Set();
 const NO_PARAMETERS: readonly never[] = Object.freeze([]);
@@ -425,7 +429,7 @@ type SavedQueryFlow = Readonly<{
 }>;
 
 /** SQL against this database: read by default, write only by choice, Explain beside Run. */
-export function DatabaseConsole({ targetKey }: Readonly<{ targetKey: string }>) {
+export function DatabaseConsole({ targetKey, oneTimeOrigin }: Readonly<{ targetKey: string; oneTimeOrigin?: WorktreeScope }>) {
   const [flow, setFlow] = React.useState<SavedQueryFlow | null>(null);
   const close = React.useCallback(() => setFlow(null), []);
   const savedQuery = useDatabaseSavedQuery(targetKey);
@@ -442,10 +446,21 @@ export function DatabaseConsole({ targetKey }: Readonly<{ targetKey: string }>) 
   } else if (flow?.kind === 'share' && saved) {
     return <ShareSavedQuery query={saved} team={flow.retryTeam} step={flow.retryTeam !== undefined} onDone={close} onCancel={close} />;
   }
-  return <DatabaseConsoleBody targetKey={targetKey} savedQuery={savedQuery} onFlow={(kind) => setFlow({ kind, targetKey, queryKey })} />;
+  return <DatabaseConsoleBody targetKey={targetKey} savedQuery={savedQuery} oneTimeOrigin={oneTimeOrigin}
+    onFlow={(kind, query = saved ?? undefined) => setFlow({ kind, targetKey, queryKey: query ? savedQueryRowKey(query) : null })} />;
 }
 
-function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: ReturnType<typeof useDatabaseSavedQuery>; onFlow(flow: 'save' | 'share'): void }>) {
+function SaveOneTimeConnection({ scope, name }: Readonly<{ scope: WorktreeScope; name: string }>) {
+  const t = usePluginTranslation();
+  const [open, setOpen] = React.useState(false);
+  const close = () => setOpen(false);
+  return <>
+    <Button variant="secondary" title={t('plugins.database.connect.save', 'Save connection')} onPress={() => setOpen(true)} />
+    <ConnectDatabaseSheet open={open} scope={scope} save={{ name }} onConnected={close} onCancel={close} />
+  </>;
+}
+
+function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: ReturnType<typeof useDatabaseSavedQuery>; oneTimeOrigin?: WorktreeScope; onFlow(flow: 'save' | 'share', query?: SavedQuery): void }>) {
   const translate = usePluginTranslation();
   const instance = useWorkbenchInstance();
   const sql = useDatabaseConsole(props.targetKey);
@@ -453,6 +468,8 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
   const error = sql.error;
   const cause = error?.cause;
   const nativeErrorCode = cause?.code;
+  const transactionNotCommitted = error?.sentAsWrite &&
+    projectReturnedDatabaseFailureV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1, { mode: 'write' }, sql.result)?.details !== undefined;
   const descriptor = instance.target(props.targetKey);
   // The host stops waiting immediately. The provider may still be processing cancellation.
   const stoppedWaiting = (error?.code === 'aborted' && !error.sentAsWrite)
@@ -495,7 +512,7 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
   // name, never a second menu inside the first (as Browse's New row and Export…).
   const folded = useHappierPageChrome()?.showsTitle === true;
   const savedQueryMenu = useSavedQueryMenu({ targetKey: props.targetKey, savedQuery, onShare: () => props.onFlow('share'),
-    onEditDefaults: () => props.onFlow('save'), onNew: () => sql.setText(''), folded });
+    onEditDefaults: (query) => props.onFlow('save', query), onNew: () => sql.setText(''), folded });
   const dismissReadRefusal = () => {
     if (error) sql.dismissError(error);
   };
@@ -630,6 +647,7 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
                   ? translate('plugins.database.console.historyNone', 'No history yet')
                   : translate('plugins.database.console.history', 'History')} />
             ) : history}
+            {props.oneTimeOrigin ? <SaveOneTimeConnection scope={props.oneTimeOrigin} name={descriptor.label} /> : null}
             {isSavedConnectionTarget(descriptor.target) && (!savedQuery.saved || savedQuery.badge === 'edited') ? (
               <Button variant="secondary" title={translate('plugins.database.savedQuery.save', 'Save query')}
                 onPress={() => props.onFlow('save')} />
@@ -690,7 +708,7 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
               tone="secondary"
               value={sql.result?.ok === false && sql.result.status === 'cancelled' && sql.result.reason
                 ? sql.result.reason
-                : translate('plugins.database.console.stopped', 'Stopped. Nothing was changed.')}
+                : translate('plugins.database.console.stopped', 'Stopped.')}
             />
           </ContentInset>
         ) : writeSetup ?? readRecovery.render({ size: 'pane', retryLabel: translate('plugins.database.console.dismiss', 'Dismiss') }) ?? (sql.error?.refusal ? (
@@ -709,8 +727,10 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
               : errorMessage ?? sql.error.message}
             details={[sql.error.outcomeUnknown ? sql.error.message : undefined, sql.error.code, nativeErrorCode === sql.error.code ? undefined : nativeErrorCode,
               sql.error.phase, sql.error.requestId].filter(Boolean).join(' · ') || undefined}
-            description={[sql.error.hint, sql.error.outcomeUnknown || (sql.error.sentAsWrite && engineIsMysql) ? null
-              : translate('plugins.database.console.nothingChanged', 'Nothing was changed.')].filter(Boolean).join('\n') || undefined}
+            description={[sql.error.hint, transactionNotCommitted
+              ? translate('plugins.database.console.transactionNotCommitted', 'The transaction did not commit.') : null,
+              recoverWriteAccess ? translate('plugins.database.console.nothingChanged', 'Nothing was changed.') : null]
+              .filter(Boolean).join('\n') || undefined}
           />
         ) : null)}
         {recoverWriteAccess && access.status === 'ready' && access.environmentTarget && access.value?.setBy === 'environment'

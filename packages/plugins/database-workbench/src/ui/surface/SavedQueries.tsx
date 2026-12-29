@@ -528,7 +528,7 @@ export type SavedQueryMenu = Readonly<{
 const NO_SAVED_QUERY_MENU: SavedQueryMenu = { header: null, body: null };
 
 export function useSavedQueryMenu(
-  props: Readonly<{ targetKey: string; savedQuery: ReturnType<typeof useDatabaseSavedQuery>; onShare(): void; onEditDefaults(): void; onNew(): void;
+  props: Readonly<{ targetKey: string; savedQuery: ReturnType<typeof useDatabaseSavedQuery>; onShare(): void; onEditDefaults(query: SavedQuery): void; onNew(): void;
     /** A phone header folds its actions into "…": the actions are its rows, never a second menu inside it. */
     folded?: boolean }>,
 ): SavedQueryMenu {
@@ -617,7 +617,7 @@ export function useSavedQueryMenu(
           onPress={async () => {
             if (saved.parameters.length === 0) {
               setOpen(false);
-              props.onEditDefaults();
+              props.onEditDefaults(saved);
               return;
             }
             const console = instance.console(props.targetKey);
@@ -630,13 +630,14 @@ export function useSavedQueryMenu(
                 { signal },
               ) as SavedQuery;
               if (signal.aborted || console.saved.get('saved') !== saved || console.text.get().sql !== text) return;
-              if (latest.revision === saved.revision) {
-                props.onEditDefaults();
-              } else {
+              if (latest.revision !== saved.revision) {
                 if (latest.sql === undefined) throw new TypeError('The saved query has no SQL for this reader.');
-                await console.openSaved({ ...latest, sql: latest.sql });
+                const opened = { ...latest, sql: latest.sql };
+                await console.openSaved(opened);
+                if (signal.aborted || console.saved.get('saved') !== opened || console.text.get().sql !== opened.sql) return;
               }
               setOpen(false);
+              props.onEditDefaults(latest);
             } catch (error) {
               if (!signal.aborted) setExecution(projectPluginActionRejectionV1(error, t));
             }

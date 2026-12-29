@@ -4,10 +4,11 @@ import { once } from 'node:events';
 import { createServer, Socket } from 'node:net';
 import { act, cloneElement, type ReactElement, type ReactNode } from 'react';
 import { expect, it, vi } from 'vitest';
-import { DATABASE_CONNECTION_RESOURCE_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+import { DATABASE_CONNECTION_RESOURCE_ID_V1, DATABASE_TARGETS_CONNECT_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 import { computeSha256HexDigest, isPluginError, PluginError, type DatabaseEnginesServiceV1, type PluginEphemeralSharedScope, type PluginReference, type PluginServices } from '@happier-dev/plugin-sdk';
-import { DatabaseDescribeInputV1Schema, DatabaseOperationInputV1Schema, DatabaseOperationResultV1Schema, type DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
+import { DatabaseDescribeInputV1Schema, DatabaseDescriptorV1Schema, DatabaseOperationInputV1Schema, DatabaseOperationResultV1Schema, type DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
+import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginDynamicResourceInvocationOptionsV1, PluginDynamicResourceRuntime, ResourcesService } from '@happier-dev/plugin-sdk/resources';
@@ -18,6 +19,8 @@ import { PluginUiHostPresentationScope } from '@happier-dev/plugin-ui/advanced';
 import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { contributedActionFailureResult } from '../../../../../../apps/cli/src/plugins/runtime/invocation/actions/contributedActionFailure';
+import { createWorkbenchAccountCollectionFixture, resolveWorkbenchAccountCollectionFixture } from '../../accountCollections.testkit.js';
+import { databaseConnections } from '../../connectionRecords.js';
 import { createMemoryDaemonStorageFixture } from '../../daemonStorage.testkit.js';
 import { computerOwnerEngines } from '../../computerFiles.testkit.js';
 import { plugin } from '../../manifest.js';
@@ -36,7 +39,7 @@ const scope = { kind: 'worktree', accountId: 'person', installationId: chosenMac
 const authorPlugin = { id: plugin.manifest.id, version: plugin.manifest.version };
 const surfaceContext = createSurfaceContextFixture({
   mount: { kind: 'destination', destination: { pluginId: authorPlugin.id, localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' },
-  target: { kind: 'app' },
+  target: { kind: 'app' }, accountScope: { serverId: 'server', accountId: 'person' },
 });
 const sql = 'SELECT 73142 AS connect_once_result';
 const address = 'postgresql://fixture:synthetic@db.test/postgres';
@@ -225,7 +228,16 @@ it.each([
     const logger: PluginServices['logger'] = { debug: inspectOutput, info: inspectOutput, warn: inspectOutput,
       error: inspectOutput, diagnostic: inspectOutput };
     const refuseSecret = async (): Promise<never> => { throw new Error('Connect once does not use Saved Secrets'); };
-    const secrets: PluginServices['secrets'] = { readSavedSecret: refuseSecret, saveShared: refuseSecret, status: refuseSecret,
+    const savedSecretRef = 'secret_ref:connection-test';
+    const { collection } = createWorkbenchAccountCollectionFixture({ definition: databaseConnections, pluginId: authorPlugin.id });
+    const account: PluginAccountStorageScope = {
+      get kv(): never { throw new Error('The saved connection belongs in its Collection'); },
+      collection: declared => resolveWorkbenchAccountCollectionFixture(declared, databaseConnections, collection),
+    };
+    let enteredCredential = false;
+    const secrets: PluginServices['secrets'] = {
+      readSavedSecret: async ref => enteredCredential && ref === savedSecretRef ? address : refuseSecret(),
+      saveShared: refuseSecret, status: refuseSecret,
       get: refuseSecret, set: refuseSecret, delete: refuseSecret };
     const resourceServices = createTestResourceInvocationContext().resources;
     const resources: ResourcesService = {
@@ -240,7 +252,7 @@ it.each([
       },
     };
     const daemon = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
-      databaseEngines, resources, logger, storage: createMemoryDaemonStorageFixture().storage, secrets,
+      databaseEngines, resources, logger, storage: { ...createMemoryDaemonStorageFixture().storage, account }, secrets,
     } });
     const adapterScope = sharedScope();
     const adapter = () => createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: adapterScope });
@@ -248,6 +260,7 @@ it.each([
     let actionFailure = '';
     let actionNativeFailure: string | null | undefined;
     const results: DatabaseOperationResultV1[] = [];
+    let savedConnectionId: string | undefined;
     const execute = async (action: PluginReference, input: unknown, signal: AbortSignal) => {
       const operation = DatabaseOperationInputV1Schema.safeParse(input);
       if (operation.success && operation.data.oneTimeConnection) credentialHandoffs++;
@@ -266,6 +279,11 @@ it.each([
       });
       inspectOutput(result);
       if (operation.success) results.push(DatabaseOperationResultV1Schema.parse(result));
+      if ((typeof action === 'string' ? action : action.localId) === databaseActionLocalIdV1(DATABASE_TARGETS_CONNECT_ACTION_ID_V1)) {
+        const { target } = DatabaseDescriptorV1Schema.parse(result);
+        if (target.kind !== 'connection') throw new Error('Expected the new saved connection');
+        savedConnectionId = target.connectionId;
+      }
       return result;
     };
     const controls = createPluginUiActionControlTestHost(async ({ action, input, signal }) => {
@@ -326,6 +344,10 @@ it.each([
           return cloneElement(entry, undefined, <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)} presentationHost={{
             renderActionControl: ({ control, presentation }) => <Button title={presentation.title}
               disabled={!control || presentation.disabled} onPress={() => controls.press(presentation.title)} />,
+            renderSavedSecretChoiceList: ({ onSelect }) => <Button title="Choose my database Saved Secret" onPress={() => {
+              enteredCredential = true;
+              onSelect?.({ ref: savedSecretRef, resourceRevision: 1 });
+            }} />,
             renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null,
             renderPopover: popover => popover.open ? popover.content({ maxHeight: 800, requestClose: popover.onRequestClose }) : null,
           }}>{entry.props.children}</PluginUiHostPresentationScope>);
@@ -467,6 +489,27 @@ it.each([
         expect(selected, actionFailure).toBe(true);
       });
       expect(await page.queryByRole('button', { name: 'Save query' })).toBeUndefined();
+      if (initialMachine === 'ready' && mode === 'already enabled') {
+        const editor = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Code"]')!;
+        const draft = sql + ' -- keep this draft';
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor, draft);
+          editor.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await page.press(await page.getByRole('button', { name: 'Save connection' }));
+        expect(await page.getByRole('button', { name: 'Cancel' })).toBeTruthy();
+        await page.press(await page.getByRole('button', { name: 'Choose my database Saved Secret' }));
+        expect((document.querySelector<HTMLInputElement>('input[aria-label="Connection name"]')?.value ?? '').length).toBeGreaterThan(0);
+        await act(async () => controls.press('Save connection'));
+        await vi.waitFor(() => expect(savedConnectionId, actionFailure).toBeDefined());
+        expect((await collection.get(savedConnectionId!))?.value).toMatchObject({
+          ownerAccountId: 'person', originScope: scope, savedSecretRef, engine: 'postgresql',
+        });
+        expect(await page.queryByRole('button', { name: 'Cancel' })).toBeUndefined();
+        expect(document.querySelector('textarea[aria-label="Code"]')).toBe(editor);
+        expect(editor.value).toBe(draft);
+        expect(await page.getByRole('button', { name: 'Run' })).toBeTruthy();
+      }
       await page.dispose();
       await Promise.all(retired);
       expect(subscriptions.size).toBe(0);

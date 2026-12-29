@@ -4,6 +4,7 @@ import type {
   DatabaseTargetV1,
 } from '@happier-dev/plugin-sdk/database';
 import { workbenchTargetKey } from '../../targetIdentity.js';
+import type { WorkbenchLaunchInput } from './launch.js';
 
 export type OneTimeConnection = NonNullable<
   DatabaseDescribeInputV1['oneTimeConnection']
@@ -11,8 +12,10 @@ export type OneTimeConnection = NonNullable<
 /** The page holds no address for a database opened once, after a reload for example; only the person can give it again. */
 export const DATABASE_ONE_TIME_ADDRESS_FORGOTTEN = 'database_one_time_address_forgotten';
 
+export type WorktreeScope = Extract<WorkbenchLaunchInput['scope'], { kind: 'worktree' }>;
+type ConnectionHandoff = Readonly<{ connection: OneTimeConnection; scope: WorktreeScope }>;
 type Holder = {
-  connection?: OneTimeConnection;
+  source?: ConnectionHandoff;
   settled: Promise<{ error?: unknown }>;
   settle(result: { error?: unknown }): void;
 };
@@ -24,7 +27,7 @@ type Holder = {
 export function holdOneTimeConnection(
   scope: PluginEphemeralSharedScope | null | undefined,
   target: DatabaseTargetV1,
-  connection?: OneTimeConnection,
+  source?: ConnectionHandoff,
 ) {
   const lease = scope?.acquire<Holder>(
     `database.oneTimeConnection:${workbenchTargetKey(target)}`,
@@ -37,18 +40,19 @@ export function holdOneTimeConnection(
       return {
         value,
         dispose: () => {
-          delete value.connection;
+          delete value.source;
         },
       };
     },
   );
   if (!lease) return null;
-  if (connection) lease.value.connection = connection;
+  if (source) lease.value.source = source;
   return {
-    hasCredential: () => lease.value.connection !== undefined,
+    originScope: lease.value.source?.scope,
+    hasCredential: () => lease.value.source !== undefined,
     take() {
-      const credential = lease.value.connection;
-      delete lease.value.connection;
+      const credential = lease.value.source?.connection;
+      delete lease.value.source;
       return credential;
     },
     settled: lease.value.settled,

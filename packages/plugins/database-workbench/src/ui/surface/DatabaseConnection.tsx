@@ -25,7 +25,7 @@ import {
 import { databaseActionSettlement } from '../actionSettlement.js';
 import { useSomebodyElsesComputer } from '../hooks.js';
 import { WorkbenchOperationError } from '../operationError.js';
-import type { WorkbenchLaunchInput } from './mount.js';
+import type { WorktreeScope } from './oneTimeConnection.js';
 import { openWorkbenchPage } from './openWorkbenchPage.js';
 import { useReadAccessNotice } from './readAccessNotice.js';
 import { TeamField, useSavedQueryTeams } from './SavedQueries.js';
@@ -38,7 +38,6 @@ const DatabaseConnectionUnshareResultSchema = defineProtocolObject({
   sharedSecretRef: defineProtocolString({ minLength: 1 }).optional(),
   teamLogin: DatabaseTeamLoginRetirementV1Schema.optional(),
 }, { policy: 'closed' });
-type WorktreeScope = Extract<WorkbenchLaunchInput['scope'], { kind: 'worktree' }>;
 /** Without a checkout, the page's Machine reaches the database. */
 type MachineScope = Extract<DatabaseTargetsConnectInputV1['scope'], { kind: 'machine' }>;
 
@@ -46,22 +45,23 @@ type MachineScope = Extract<DatabaseTargetsConnectInputV1['scope'], { kind: 'mac
  * Connecting a database is one flow sheet, whichever page asks: the Databases page (its Machine reaches the server), a
  * Project's Databases section or the rail (which also offer a file of that checkout). A closed sheet holds no address.
  */
-export function ConnectDatabaseSheet({ open, scope, onConnected, onFileOpened, onCancel }: Readonly<{
+export function ConnectDatabaseSheet({ open, scope, onConnected, onFileOpened, onCancel, save }: Readonly<{
   open: boolean;
   scope: WorktreeScope | MachineScope;
   onConnected(descriptor: DatabaseDescriptorV1): void;
   onFileOpened?(): void;
+  save?: Readonly<{ name: string }>;
   onCancel(): void;
 }>) {
   const t = usePluginTranslation();
   return <FlowSheet open={open} onOpenChange={next => { if (!next) onCancel(); }} testID="database-connect"
-    title={t('plugins.database.connect.open', 'Connect a database')}
-    subtitle={scope.kind === 'worktree'
+    title={save ? t('plugins.database.connect.save', 'Save connection') : t('plugins.database.connect.open', 'Connect a database')}
+    subtitle={save ? undefined : scope.kind === 'worktree'
       ? t('plugins.database.connect.description', 'Choose a database server’s Saved Secret or a SQLite file in this checkout. Happier tests it, then opens it.')
       : t('plugins.database.connect.machineDescription', 'Choose or add the database’s address. The Machine chosen on this page connects to it.')}>
-    {!open ? null : scope.kind === 'worktree'
+    {!open ? null : !save && scope.kind === 'worktree'
       ? <CheckoutConnection scope={scope} onConnected={onConnected} onFileOpened={onFileOpened ?? onCancel} onCancel={onCancel} />
-      : <SavedSecretConnection scope={scope} onConnected={onConnected} onCancel={onCancel} />}
+      : <SavedSecretConnection scope={scope} onConnected={onConnected} onCancel={onCancel} save={save} />}
   </FlowSheet>;
 }
 
@@ -99,14 +99,15 @@ function ConnectActions(props: Readonly<{ children: React.ReactNode; onCancel():
   return <ModalCardFooterActions cancel={{ onPress: props.onCancel }} note={props.footnote}>{props.children}</ModalCardFooterActions>;
 }
 
-function SavedSecretConnection({ scope, onConnected, onCancel }: Readonly<{
+function SavedSecretConnection({ scope, onConnected, onCancel, save }: Readonly<{
   scope: WorktreeScope | MachineScope;
+  save?: Readonly<{ name: string }>;
   onConnected(descriptor: DatabaseDescriptorV1): void;
   onCancel(): void;
 }>) {
   const t = usePluginTranslation();
   const [ref, setRef] = React.useState<string | null>(null);
-  const [name, setName] = React.useState('');
+  const [name, setName] = React.useState(save?.name ?? '');
   const [execution, setExecution] = React.useState<PluginActionExecution>({ status: 'idle' });
   const awaitingApproval = execution.status === 'success' && isPluginActionApprovalRequestCreated(execution.result);
   const failed = execution.status === 'error' || execution.status === 'outcomeUnknown';
@@ -130,7 +131,8 @@ function SavedSecretConnection({ scope, onConnected, onCancel }: Readonly<{
       : t('plugins.database.connect.footnote', 'The address stays in your Saved Secrets.')}>
     <Action.Control action={connectAction}
       variant="primary"
-      title={failed ? t('plugins.database.retry', 'Try again') : t('plugins.database.connect.test', 'Connect')}
+      title={failed ? t('plugins.database.retry', 'Try again')
+        : save ? t('plugins.database.connect.save', 'Save connection') : t('plugins.database.connect.test', 'Connect')}
       disabled={!ref || awaitingApproval}
       controller={{
         prepare: () => ref ? { input: projectNativeJsonValueForTransport({
@@ -170,7 +172,7 @@ function OneTimeConnectionForm({ scope, onOpened, onCancel }: Readonly<{ scope: 
     const machine = scope.workspace.kind === 'managed' ? scope.workspace.controller : scope.workspace;
     const oneTimeConnection = { connectionString: address.trim(),
       placement: { accountId: scope.accountId, serverId: scope.workspace.serverId, machineId: machine.machineId, installationId: scope.installationId } };
-    const held = holdOneTimeConnection(sharedScope, target, oneTimeConnection);
+    const held = holdOneTimeConnection(sharedScope, target, { connection: oneTimeConnection, scope });
     if (!held) {
       setExecution(projectPluginActionRejectionV1(new PluginError({ code: 'database_target_unavailable' }), t));
       return;

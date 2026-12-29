@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { WorktreeScope } from './oneTimeConnection.js';
 import { DATABASE_CONNECTION_COLLECTION_ID_V1, DATABASE_WORKBENCH_CHART_EDITOR_V1, DatabaseWorkbenchChartEditLaunchV1Schema, SAVED_DATABASE_QUERY_COLLECTION_ID_V1 } from '@happier-dev/database-protocol/v1';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { DatabaseDescriptorV1, DatabaseTargetV1, DatabaseTargetsListResultV1 } from '@happier-dev/plugin-sdk/database';
@@ -133,6 +134,7 @@ function OverviewPane(props: Readonly<{ targetKey: string; onForgot?: () => void
 export function WorkbenchMain(props: Readonly<{
   targetKey: string;
   root?: boolean;
+  oneTimeOrigin?: WorktreeScope;
   /** The page's own Overview offers Forget database; a rail's details never do. */
   onForgot?: () => void;
 }>) {
@@ -157,7 +159,7 @@ export function WorkbenchMain(props: Readonly<{
   // database: the navigation bar shows its header's title, and the rail leaves the name to it.
   if (props.root && layout?.mode !== 'split') return <PageHeader title={label} />;
   if (mode === 'console')
-    return <DatabaseConsole targetKey={props.targetKey} />;
+    return <DatabaseConsole targetKey={props.targetKey} oneTimeOrigin={props.oneTimeOrigin} />;
   if (mode === 'insights')
     return <InsightsPane targetKey={props.targetKey} />;
   // The pane clips what it holds. A place made of blocks down the page (Overview, Structure) scrolls here; one with its
@@ -431,10 +433,10 @@ function LinkedWorkbenchPage({ context, target, display, place, root, filePrevie
   // says nothing about it.
   return <MountedWorkbenchPage context={context} place={place} root={root} filePreview={filePreview}
     launch={readWorkbenchLaunchInput(context, linked.descriptor)} client={linked.client} savedQuery={savedQuery}
-    readState={readState} openedAttempt={linked.openedAttempt} />;
+    readState={readState} openedAttempt={linked.openedAttempt} oneTimeOrigin={linked.originScope} />;
 }
 
-function MountedWorkbenchPage({ context, launch, place, root, client, filePreview = false, savedQuery, readState, openedAttempt }: Readonly<{
+function MountedWorkbenchPage({ context, launch, place, root, client, filePreview = false, savedQuery, readState, openedAttempt, oneTimeOrigin }: Readonly<{
   context: RenderContext;
   savedQuery?: WorkbenchSavedQueryIntent;
   launch: WorkbenchLaunchInput | null;
@@ -445,6 +447,7 @@ function MountedWorkbenchPage({ context, launch, place, root, client, filePrevie
   filePreview?: boolean;
   readState?: React.ReactNode;
   openedAttempt?: number;
+  oneTimeOrigin?: WorktreeScope;
 }>) {
   const translate = usePluginTranslation();
   const descriptor = launch?.descriptor;
@@ -501,7 +504,7 @@ function MountedWorkbenchPage({ context, launch, place, root, client, filePrevie
       {savedQuery ? <OpenSavedQueryIntent targetKey={targetKey} savedQuery={savedQuery} /> : null}
       {filePreview
         ? <FileWorkbenchLayout targetKey={targetKey} />
-        : <WorkbenchLayout targetKey={targetKey} root={root} place={place} />}
+        : <WorkbenchLayout targetKey={targetKey} root={root} place={place} oneTimeOrigin={oneTimeOrigin} />}
     </WorkbenchProvider>
   );
 }
@@ -600,7 +603,9 @@ function WorkbenchPageHistory({ root, place, targetKey }: Readonly<{ root: boole
   return null;
 }
 
-function WorkbenchLayout(props: Readonly<{ targetKey: string; root: boolean; filePreview?: boolean; place?: WorkbenchPlace }>) {
+function WorkbenchLayout(props: Readonly<{
+  targetKey: string; root: boolean; filePreview?: boolean; place?: WorkbenchPlace; oneTimeOrigin?: WorktreeScope;
+}>) {
   const translate = usePluginTranslation();
   const label = useWorkbenchInstance().target(props.targetKey).label;
   const [forgotten, setForgotten] = React.useState(false);
@@ -621,7 +626,7 @@ function WorkbenchLayout(props: Readonly<{ targetKey: string; root: boolean; fil
           </Stack>
         : <>
             {props.place ? <WorkbenchPageHistory root={props.root} place={props.place} targetKey={props.targetKey} /> : null}
-            <WorkbenchMain targetKey={props.targetKey} root={props.root} onForgot={forget} />
+            <WorkbenchMain targetKey={props.targetKey} root={props.root} onForgot={forget} oneTimeOrigin={props.oneTimeOrigin} />
           </>}
     />
   );

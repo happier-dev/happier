@@ -191,7 +191,7 @@ export { readActionInputOptionValue } from './inputHints.js';
 export { resolveEffectiveActionInputFields } from './inputHints.js';
 export { seedInputByFieldHints } from './inputHints.js';
 
-export { databaseActionMetadata, databaseActionOperationClass } from './contracts.js';
+export { databaseActionMetadata, databaseActionOperationClass, projectReturnedDatabaseFailureV1 } from './contracts.js';
 export { databaseActionLocalIdV1, isDatabaseActionIdV1 } from '../database/identities.js';
 
 export { readPluginActionFailureAuthorPayload } from './service.js';

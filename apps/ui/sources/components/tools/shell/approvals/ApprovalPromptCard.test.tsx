@@ -1835,12 +1835,12 @@ describe('ApprovalPromptCard', () => {
     it.each([
         { name: 'engine refusal', execution: { errorCode: 'database_engine_error', error: 'violates check constraint "orders_status_check"',
             details: { databaseChange: 'not_applied' } },
-            says: ['violates check constraint "orders_status_check"', 'plugins.database.console.nothingChanged'], never: [] },
-        // MySQL SQL may have committed part of its statements: the reason alone, never "Nothing was changed".
+            says: ['violates check constraint "orders_status_check"', 'plugins.database.console.transactionNotCommitted'], never: [] },
+        // MySQL SQL may have committed part of its statements: the reason alone, with no assurance about the transaction.
         { name: 'refusal without proof', execution: { errorCode: 'database_engine_error', error: 'Unknown column' },
-            says: ['Unknown column'], never: ['plugins.database.console.nothingChanged'] },
+            says: ['Unknown column'], never: ['plugins.database.console.transactionNotCommitted'] },
         { name: 'refusal by the Workbench', execution: { errorCode: 'database_edit_row_count', error: 'The edit did not affect exactly one row' },
-            says: ['The edit did not affect exactly one row'], never: ['plugins.database.console.nothingChanged', 'approvals.failureNoReason'] },
+            says: ['The edit did not affect exactly one row'], never: ['plugins.database.console.transactionNotCommitted', 'approvals.failureNoReason'] },
         { name: 'refusal by any plugin, in its own words', execution: { errorCode: 'design_invalid_edit', error: 'This design has no frame "home".' },
             says: ['This design has no frame "home".'], never: ['approvals.failureNoReason'] },
         { name: 'row conflict', execution: { errorCode: 'database_edit_conflict', error: 'row_changed' },

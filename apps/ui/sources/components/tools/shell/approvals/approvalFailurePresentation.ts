@@ -106,11 +106,11 @@ export function presentApprovalFailure(
     if (code === 'conflict') return { reason: t('approvals.conflictFailure'), code: null };
     if (code === 'review_comment_conflict') return { reason: t('approvals.conflictFailure'), code };
     if (code === 'database_edit_conflict') return { reason: t('approvals.databaseConflictFailure'), code };
-    // The database's own words, and that nothing changed only where the record proves it.
+    // The database's own words, with the recorded transaction outcome.
     if (typeof error === 'object' && error !== null && 'error' in error && typeof error.error === 'string'
         && !/^[a-z][a-z0-9_]*$/.test(error.error)) {
         const notApplied = 'details' in error && readDatabaseChangeNotAppliedV1(error.details) !== undefined;
-        if (notApplied) return { reason: `${error.error}\n${t('plugins.database.console.nothingChanged')}`, code: diagnosticCode };
+        if (notApplied) return { reason: `${error.error}\n${t('plugins.database.console.transactionNotCommitted')}`, code: diagnosticCode };
         if (code === 'database_engine_error' || code === 'database_transport_error') return { reason: error.error, code };
     }
     // The approved plugin change never reached the Machine's plugin service; the code stays in Technical details.

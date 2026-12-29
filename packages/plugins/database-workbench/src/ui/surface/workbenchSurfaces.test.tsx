@@ -5371,6 +5371,13 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByText('This needs Manage on this computer.')).toBeTruthy();
       expect(await fixture.getByText('Nothing was changed.')).toBeTruthy();
       expect(await fixture.queryByRole('button', { name: 'Open Environment settings' })).toBeUndefined();
+
+      write.mockResolvedValueOnce({ ok: true, result: { ok: false, status: 'failed', code: 'database_engine_error',
+        cause: { source: 'engine', code: '23514', message: 'violates check constraint' } } });
+      await act(async () => control.press('Run'));
+      await fixture.press(await fixture.getByRole('button', { name: 'Details' }));
+      expect(document.body.textContent).toContain('The transaction did not commit.');
+      expect(document.body.textContent).not.toContain('Nothing was changed.');
     } finally { await fixture.dispose(); }
   });
 
@@ -6171,7 +6178,7 @@ describe('Database workbench surfaces', () => {
       await act(async () => { run?.publish({ kind: 'prepare', requestId: 'run-stopped-waiting' }); });
       await settle();
       expect(await fixture.getByText('Stopped waiting. This query may still finish on Supabase.')).toBeTruthy();
-      expect(await fixture.queryByText('Stopped. Nothing was changed.')).toBeFalsy();
+      expect(await fixture.queryByText('Stopped.')).toBeFalsy();
 
       renderHeader.mockClear();
       for (const at of [2, 4, 6]) await act(async () => setSelection({ start: at, end: at }));
@@ -7234,14 +7241,15 @@ describe('Database workbench surfaces', () => {
   ])('keeps large assembled text out of Row Detail before opening it ($scenario)', async ({ editable, switchRows, size, scenario }) => {
     const makeValue = (label: string) => label + ' start ' + 'x'.repeat(size) + ' ' + label + ' end';
     const complete = makeValue('Description');
-    const partial = makeValue('Comments');
-    const fullComments = partial + ' complete';
+    const large = scenario === 'too long for a field';
+    const commentsType = large ? 'json' : 'text';
+    const partial = large ? `{"exact":9007199254740993,"marker":1,"payload":"${makeValue('Comments')}` : makeValue('Comments');
+    const fullComments = partial + (large ? '"}' : ' complete');
     const next = switchRows ? makeValue('Next description') : '';
     const nextKey = [{ column: 'id', value: { type: 'integer', value: '48213' } }];
     const key = [{ column: 'id', value: { type: 'integer', value: '48212' } }];
-    const copied = vi.fn((_value: string) => {});
     const readCell = vi.fn(async (_input: unknown) => projectNativeJsonValueForTransport({
-      ok: true, operation: 'cell.read', value: { type: 'text', value: fullComments },
+      ok: true, operation: 'cell.read', value: { type: commentsType, value: fullComments },
       completeness: { complete: true },
     }));
     const target = { ...descriptor, access: { canRead: true, canWrite: editable } };
@@ -7258,7 +7266,6 @@ describe('Database workbench surfaces', () => {
       adapter: createPluginUiRnwSemanticSurfaceAdapter(switchRows ? { detailsPane: { available: true } } : undefined),
       handlers: {
         ...connectionResourceHandlers(target),
-        writeClipboard: ({ value }) => { copied(value); },
         async executeAction(request) {
           if (request.action === databaseActionLocalIdV1(DATABASE_CELL_READ_ACTION_ID_V1)) return readCell(request.input);
           if (request.action !== databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1)) return execute(request);
@@ -7269,12 +7276,12 @@ describe('Database workbench surfaces', () => {
               columns: [
                 { name: 'id', nativeType: 'int8', semanticType: 'integer', nullable: false },
                 { name: 'description', nativeType: 'text', semanticType: 'text', nullable: scenario === 'too long for a field' },
-                { name: 'comments', nativeType: 'text', semanticType: 'text', nullable: false },
+                { name: 'comments', nativeType: large ? 'jsonb' : 'text', semanticType: commentsType, nullable: false },
               ],
               rows: [{ identity: { key }, cells: [
                 { type: 'integer', value: '48212' },
                 { type: 'text', value: complete },
-                { type: 'partial', valueType: 'text', value: partial, encoding: 'utf8',
+                { type: 'partial', valueType: commentsType, value: partial, encoding: 'utf8',
                   range: { offset: 0, length: partial.length, total: fullComments.length, unit: 'utf8_bytes' } },
               ] }, ...(switchRows ? [{ identity: { key: nextKey }, cells: [
                 { type: 'integer', value: '48213' },
@@ -7306,18 +7313,32 @@ describe('Database workbench surfaces', () => {
       expect(readCell).not.toHaveBeenCalled();
 
       await fixture.press(await fixture.getByRole('button', { name: 'Show full value for description' }));
-      if (scenario === 'too long for a field') {
-        // The page would freeze on every keystroke: the value is read and copied here, and the row says why.
-        expect(document.querySelectorAll('textarea')).toHaveLength(0);
-        expect(document.body.textContent).toContain('Too long to edit here, use the Console');
-        await fixture.press(await fixture.getByRole('button', { name: 'Copy value' }));
-        expect(copied).toHaveBeenCalledOnce();
-        expect(copied.mock.calls[0]?.[0] === complete).toBe(true);
-        // Only typing in it is slow, so the row can still clear it.
-        await fixture.press(await fixture.getByRole('button', { name: 'Set description to NULL' }));
+      if (large) {
+        const code = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Code"]');
+        expect(code?.value === complete).toBe(true);
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(code, complete + ' edited');
+          code!.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await fixture.press(await fixture.getByRole('button', { name: 'Stage row' }));
         expect(await fixture.findByRole('button', { name: 'Review' })).toBeTruthy();
         expect(document.body.textContent).toContain('Edited');
-        expect(document.body.textContent).not.toContain('Too long to edit here');
+        await fixture.press(await fixture.getByRole('button', { name: 'Set description to NULL' }));
+        expect(document.body.textContent).toContain('Edited');
+        await fixture.press(openComments);
+        const editorForJson = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Code"]');
+        await vi.waitFor(() => expect(editorForJson()?.value === fullComments).toBe(true));
+        const jsonDraft = fullComments.replace('"marker":1', '"marker":2');
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editorForJson(), jsonDraft);
+          editorForJson()!.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await fixture.press(await fixture.getByRole('button', { name: 'Stage row' }));
+        expect(readCell).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ key, column: 'comments' }));
+        await fixture.press(await fixture.getByRole('button', { name: 'Review' }));
+        const changes = [...document.querySelectorAll('[data-testid="database-workbench-review-change"]')];
+        expect(changes.some((change) => change.textContent === `description${complete}→NULL`)).toBe(true);
+        expect(changes.some((change) => change.textContent === `comments${fullComments}→${jsonDraft}`)).toBe(true);
         return;
       } else if (editable) expect(editor()?.value === complete).toBe(true);
       else expect(hasDetailsText('Description end')).toBe(true);
@@ -7335,7 +7356,9 @@ describe('Database workbench surfaces', () => {
       }
 
       await fixture.press(openComments);
-      await vi.waitFor(() => expect(hasDetailsText('Comments end complete')).toBe(true));
+      await vi.waitFor(() => expect(editable
+        ? document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Code"]')?.value === fullComments
+        : hasDetailsText('Comments end complete')).toBe(true));
       expect(readCell).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ key, column: 'comments' }));
     } finally { await fixture.dispose(); }
   });

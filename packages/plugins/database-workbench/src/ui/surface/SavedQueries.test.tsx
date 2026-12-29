@@ -824,11 +824,8 @@ describe('saved queries in the Console', () => {
     await settle();
     expect(console.saved.get('saved')).toMatchObject({ ...ref(draft), status: 'draft' });
     expect(console.text.get().sql).toBe(newerSql);
-    expect(await page.queryByText('Save this query')).toBeUndefined();
+    expect(await page.getByText('Save this query')).toBeTruthy();
 
-    await page.press(await page.getByRole('button', { name: 'More' }));
-    await page.press(await page.getByRole('button', { name: 'Edit parameter defaults' }));
-    await settle();
     await act(async () => typeInto('Value of ?1', 'quarterly'));
     await act(async () => control.press('Save query'));
     await settle();
