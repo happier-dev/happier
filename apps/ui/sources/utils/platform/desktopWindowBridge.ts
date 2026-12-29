@@ -22,6 +22,7 @@ export type DesktopWindowChromeStrategy =
 
 export interface DesktopWindowChromePolicy {
     strategy: DesktopWindowChromeStrategy;
+    readFailed?: true;
     canSetNativeTitleBar?: boolean;
     nativeTitleBarPersistenceError?: boolean;
     /** Saved choice when a host can apply the frame only on next window creation. */
@@ -151,12 +152,12 @@ async function resolveDesktopWindowChromePolicy(): Promise<DesktopWindowChromePo
             const resolved = normalizeDesktopWindowChromePolicy(
                 await invokeDesktopHost<DesktopWindowChromePolicy>(DESKTOP_WINDOW_CHROME_POLICY_COMMAND),
             );
-            if (chromePolicyListeners.size > 0) {
-                retainedChromePolicy ??= resolved;
+            if (retainedChromePolicy === null) {
+                publishDesktopWindowChromePolicy(resolved);
             }
             return retainedChromePolicy ?? resolved;
         } catch {
-            return DISABLED_DESKTOP_WINDOW_CHROME_POLICY;
+            return retainedChromePolicy ?? { strategy: 'none', readFailed: true };
         } finally {
             // Only one read is ever under way: a second caller joins it above.
             chromePolicyInFlight = null;

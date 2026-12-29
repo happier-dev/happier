@@ -31,13 +31,17 @@ const originalAuth = getCurrentAuth();
 
 describe('DesktopAppSettingsScreen', () => {
     let account: SecretSettingsTestHarness;
+    let rejectWindowControlsRead: boolean;
     beforeEach(async () => {
+        rejectWindowControlsRead = false;
         const secureStorage = createDesktopSecureStorageBoundary();
         let callbackId = 0;
         vi.stubGlobal('__TAURI_INTERNALS__', { invoke: (command: string, args?: Record<string, unknown>) => {
-            if (command === 'desktop_get_window_chrome_policy') return Promise.resolve({
-                strategy: 'native-windows-frame', canSetNativeTitleBar: true, useNativeTitleBar: true,
-            });
+            if (command === 'desktop_get_window_chrome_policy') {
+                return rejectWindowControlsRead ? Promise.reject(new Error('unavailable')) : Promise.resolve({
+                    strategy: 'native-windows-frame', canSetNativeTitleBar: true, useNativeTitleBar: true,
+                });
+            }
             if (command === 'desktop_host_get_availability') return Promise.resolve({
                 activity: { kind: 'available' }, pet: { kind: 'available' }, windows: { kind: 'available' },
             });
@@ -59,6 +63,23 @@ describe('DesktopAppSettingsScreen', () => {
     const render = () => renderSettingsView(<InjectedAuthProvider credentials={account.credentials}>
         <DesktopAppSettingsScreen />
     </InjectedAuthProvider>);
+
+    it('offers Retry after a window controls read fails and recovers the saved switch', async () => {
+        rejectWindowControlsRead = true;
+        const screen = await render();
+        await vi.waitFor(() => {
+            expect(screen.findRow('settings-desktop-native-title-bar')?.props.subtitle).toBe('common.requestFailed');
+        });
+        expect(screen.findByTestId('settings-desktop-native-title-bar-retry')).toBeTruthy();
+
+        rejectWindowControlsRead = false;
+        await screen.pressByTestIdAsync('settings-desktop-native-title-bar-retry');
+        await vi.waitFor(() => {
+            const row = screen.findRow('settings-desktop-native-title-bar');
+            expect(row?.props.subtitle).toBe('settingsDesktop.nativeTitleBarSubtitle');
+            expect(row?.props.rightElement.props.value).toBe(true);
+        });
+    });
 
     it('keeps native title-bar confirmation Cancel quiet with the saved value intact', async () => {
         account.replaceSettings(settingsParse({ actionsSettingsV1: { v: 1,

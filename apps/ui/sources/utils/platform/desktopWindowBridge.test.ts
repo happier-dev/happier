@@ -28,7 +28,7 @@ describe('desktopWindowBridge', () => {
         expect(invokeDesktopHostMock).not.toHaveBeenCalled();
     });
 
-    it('falls back to a disabled policy when the runtime policy lookup fails', async () => {
+    it('keeps controls disabled and reports a runtime policy read failure', async () => {
         isDesktopHostMock.mockReturnValue(true);
         invokeDesktopHostMock.mockRejectedValue(new Error('unavailable'));
 
@@ -36,6 +36,7 @@ describe('desktopWindowBridge', () => {
 
         await expect(getDesktopWindowChromePolicy()).resolves.toEqual({
             strategy: 'none',
+            readFailed: true,
         });
     });
 
