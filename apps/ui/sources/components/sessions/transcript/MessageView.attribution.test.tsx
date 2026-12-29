@@ -178,6 +178,49 @@ describe('MessageView Account attribution', () => {
         expect(screen.findByTestId('approvals.technical-details')).toBeTruthy();
     });
 
+    it('keeps the way back at the delivered result of a declined cleanup without a tool origin', async () => {
+        const { buildApprovalDecisionResult } = await import('@happier-dev/protocol/actions/executor/approvalResults');
+        const sessionId = 'garden';
+        const serverId = 'home';
+        const artifactId = 'old-build';
+        const actionId = 'machines.storage.trash.move';
+        const localId = `approval-result:${artifactId}`;
+        const approval = ApprovalRequestV2Schema.parse({
+            v: 2, status: 'rejected', createdAtMs: 1, updatedAtMs: 2, createdBy: { surface: 'agent', sessionId },
+            requestedSurface: 'agent', actionId, summary: 'Move storage items to Trash',
+            executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', actionId,
+                caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 }, serverId, requestId: 'cleanup' },
+            actionArgs: { machineId: 'machine', items: [{
+                ref: { itemId: 'old-build', path: '/garden/old-build', identity: { dev: '1', ino: '2', kind: 'directory' },
+                    collectedAt: 1, collectedBy: { accountId: 'account', kind: 'agent' } },
+                expect: 'claimed', claimedVerdict: 'safe', reason: { code: 'rebuilds' },
+            }] },
+            decision: { kind: 'reject', decidedAtMs: 2 },
+            delivery: { status: 'accepted', localId },
+        });
+        const observed = buildApprovalDecisionResult(approval);
+        if (!observed.ok) throw new Error('Expected a delivered decision result');
+        const { provenance, request } = buildTrustedHostSessionInputAdmissionV1('mcp');
+        const message: UserTextMessage = {
+            kind: 'user-text', id: 'cleanup-result', localId, createdAt: 4,
+            text: JSON.stringify({ artifactId, actionId, ...observed.result as object }),
+            meta: {
+                ...withSessionInputAuthorityV1({}, { ...request, permission: { admittedPermissionCeiling: 'read-only' } }),
+                [SESSION_MESSAGE_PROVENANCE_META_KEY]: provenance,
+            },
+        };
+        const requests = listTranscriptApprovalArtifactsForSession([{
+            id: artifactId, isDecrypted: true, header: buildApprovalRequestArtifactHeaderV1(approval), body: JSON.stringify(approval),
+            title: approval.summary, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 2,
+        }], { serverId, sessionId }, { settledPresentations: TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS });
+        const source = createReadOnlySessionTranscriptSource({ sessionId, serverId, messages: [message],
+            reducerState: null, metadata: null, agentState: null });
+        const screen = await renderBareScreen(<SessionTranscriptSourceProvider source={source}>
+            <MessageView sessionId={sessionId} serverId={serverId} metadata={null} message={message} approvalRequests={requests} />
+        </SessionTranscriptSourceProvider>);
+        expect(screen.findByTestId('resource-proposal-reopen')).toBeTruthy();
+    });
+
     it('reopens the saved Browser image for readers of the Session that captured it', async () => {
         const { buildApprovalDecisionResult } = await import('@happier-dev/protocol/actions/executor/approvalResults');
         const { deriveTranscriptInteractionFromSession } = await import('@/utils/sessions/deriveTranscriptInteraction');
