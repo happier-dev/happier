@@ -43,7 +43,7 @@ impl Bindings {
     pub(super) fn load(folder: Option<&Path>) -> Self {
         let path = folder.map(|folder| folder.join(FILE_NAME));
         let saved = path.as_deref().map_or_else(|| Ok(HashMap::new()), read).unwrap_or_else(|error| {
-            // The addresses then ask for a certificate again, which is also how a person repairs this.
+            // The addresses then ask for a certificate again. The file is read again before it is replaced.
             log::warn!("Could not read the saved Home certificate choices: {error}");
             HashMap::new()
         });
@@ -90,20 +90,39 @@ impl Bindings {
             self.trials.remove(attempt);
             return Ok(Commit::Unchanged);
         }
-        let mut next = self.saved.clone();
-        let previous = next.insert(origin.to_owned(), binding);
+        let mut next = self.choices_to_change()?;
+        next.insert(origin.to_owned(), binding);
+        let previous = self.saved.get(origin).cloned();
         self.save(next)?;
         self.trials.remove(attempt);
         Ok(Commit::Replaced(previous))
     }
 
     pub(super) fn remove(&mut self, origin: &str) -> io::Result<Option<Binding>> {
-        let mut next = self.saved.clone();
-        let previous = next.remove(origin);
+        let mut next = self.choices_to_change()?;
+        let removed = next.remove(origin);
+        let previous = self.saved.get(origin).cloned().or(removed);
         if previous.is_some() {
             self.save(next)?;
         }
         Ok(previous)
+    }
+
+    /// The file may hold choices this run could not read at its start, so a file that cannot be read stops the change.
+    /// Damaged content is kept beside it; the choices known to this run go on.
+    fn choices_to_change(&self) -> io::Result<HashMap<String, Binding>> {
+        let Some(path) = self.path.as_deref() else { return Ok(self.saved.clone()) };
+        match fs::read(path) {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(choices) => Ok(choices),
+                Err(_) => {
+                    fs::rename(path, path.with_extension("damaged.json"))?;
+                    Ok(self.saved.clone())
+                }
+            },
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(self.saved.clone()),
+            Err(error) => Err(error),
+        }
     }
 
     fn save(&mut self, next: HashMap<String, Binding>) -> io::Result<()> {
@@ -216,6 +235,59 @@ mod tests {
         };
         assert_eq!(previous.id, "first");
         assert_eq!(bindings.find(HOME, None).unwrap().id, "corrected");
+    }
+
+    fn save_two(folder: &Path) -> Bindings {
+        let mut bindings = Bindings::load(Some(folder));
+        bindings.stage(HOME, "first", identity("ana"));
+        bindings.commit(HOME, "first", |_| false).unwrap();
+        bindings.stage(OTHER, "second", identity("ben"));
+        bindings.commit(OTHER, "second", |_| false).unwrap();
+        bindings
+    }
+
+    #[test]
+    fn a_file_that_could_not_be_read_keeps_its_choices() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(FILE_NAME);
+        let away = folder.path().join("away");
+        save_two(folder.path());
+        // A folder in its place cannot be read as a file on any system.
+        fs::rename(&path, &away).unwrap();
+        fs::create_dir(&path).unwrap();
+        let mut restarted = Bindings::load(Some(folder.path()));
+        let third = "https://third.example.test";
+        restarted.stage(third, "third", identity("cam"));
+        assert!(restarted.commit(third, "third", |_| false).is_err());
+        assert!(restarted.remove(HOME).is_err());
+
+        fs::remove_dir(&path).unwrap();
+        fs::rename(&away, &path).unwrap();
+        assert_eq!(restarted.commit(third, "third", |_| false).unwrap(), Commit::Replaced(None));
+        assert_eq!(restarted.remove(HOME).unwrap().unwrap().id, "first");
+        let reopened = Bindings::load(Some(folder.path()));
+        assert!(reopened.find(HOME, None).is_none());
+        assert_eq!(reopened.find(OTHER, None).unwrap().id, "second");
+        assert_eq!(reopened.find(third, None).unwrap().id, "third");
+    }
+
+    #[test]
+    fn damaged_content_is_kept_aside_and_a_new_choice_can_be_saved() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(FILE_NAME);
+        let mut running = save_two(folder.path());
+        for damaged in [&b"!"[..], &b"{\"https"[..]] {
+            fs::write(&path, damaged).unwrap();
+            let mut restarted = Bindings::load(Some(folder.path()));
+            restarted.stage(HOME, "again", identity("cam"));
+            restarted.commit(HOME, "again", |_| false).unwrap();
+            assert_eq!(fs::read(path.with_extension("damaged.json")).unwrap(), damaged);
+            assert_eq!(Bindings::load(Some(folder.path())).find(HOME, None).unwrap().id, "again");
+        }
+
+        fs::write(&path, b"!").unwrap();
+        running.remove(HOME).unwrap();
+        assert_eq!(Bindings::load(Some(folder.path())).find(OTHER, None).unwrap().id, "second");
     }
 
     #[test]
