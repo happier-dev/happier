@@ -731,8 +731,7 @@ export function createExtensionController(chromeApi) {
     await persistAttachedTabs();
   }
 
-  async function reconcileAttachmentGroup(tabId, assignedGroupId, previousGroupId, source, attachment) {
-    if (attachment.groups !== sessionGroups) return;
+  async function rollBackNativeAttachmentGroup(tabId, assignedGroupId, previousGroupId, source, attachment) {
     let current = await chromeApi.tabs.get(tabId).catch(() => null);
     if (current && current.groupId === assignedGroupId && current.groupId !== previousGroupId) {
       try {
@@ -742,6 +741,12 @@ export function createExtensionController(chromeApi) {
       }
       current = await chromeApi.tabs.get(tabId).catch(() => null);
     }
+    return current;
+  }
+
+  async function reconcileAttachmentGroup(tabId, assignedGroupId, previousGroupId, source, attachment) {
+    if (attachment.groups !== sessionGroups) return;
+    const current = await rollBackNativeAttachmentGroup(tabId, assignedGroupId, previousGroupId, source, attachment);
     if (!source || attachedTabs.get(tabId) !== source) return;
     if (current?.groupId === source.groupId) {
       delete source.suspended;
@@ -1151,6 +1156,10 @@ export function createExtensionController(chromeApi) {
           });
           replyOk(describeAttachedTab(record));
         } catch (error) {
+          if (groups !== sessionGroups && assignedGroupId !== undefined) {
+            // A Chrome edit can finish after Detach all. Undo the move without restoring the attachment.
+            await rollBackNativeAttachmentGroup(tabId, assignedGroupId, previousGroupId, undefined, attachment);
+          }
           assertSessionTabGroupLifecycle(groups);
           if (hadExistingGroup !== undefined) pruneEmptySessionGroup(ownerSessionId, hadExistingGroup);
           if (source || (!(error instanceof EndedTabAttachment) && assignedGroupId !== undefined)) {

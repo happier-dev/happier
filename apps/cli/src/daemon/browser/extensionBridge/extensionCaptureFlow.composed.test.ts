@@ -281,7 +281,7 @@ it('withdraws a borrowed tab through the popup while its first group is being cr
       kind: 'bridge_reply', requestId: 'first-attach', ok: false, errorCode: 'user_revoked',
     })));
     expect(controller.getAttachedTabs().size).toBe(0);
-    expect(mock.tabs.get(tab.id)).toEqual(tab);
+    expect(mock.tabs.get(tab.id)).toMatchObject({ title: 'My tab', groupId: -1 });
   } finally { finishGrouping.resolve(); closePopup(); controller.disconnect(); }
 });
 
