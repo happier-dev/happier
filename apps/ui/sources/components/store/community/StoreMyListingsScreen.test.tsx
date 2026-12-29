@@ -61,7 +61,7 @@ const listing = (overrides: Record<string, unknown>) => ({
   license: 'CC BY 4.0',
   publisherByline: 'Ana Ruiz',
   versions: [
-    { version: '5', changelog: 'Pricing block.', createdAt: 1_700_000_000_000 },
+    { version: '5', changelog: 'Pricing block.' as string | null, createdAt: 1_700_000_000_000 },
     {
       version: '6',
       changelog: 'Warmer dark paper.',

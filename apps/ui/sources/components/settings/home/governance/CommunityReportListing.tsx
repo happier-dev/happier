@@ -55,7 +55,7 @@ function ListingPreview({ item, lifetime }: Readonly<{
 }
 
 export function useCommunityReportListing(
-  lifetime: ServerAccountScopeLifetime | null,
+  lifetime: ServerAccountScopeLifetime | null | undefined,
   reportId: string,
   readAt: number | null,
 ) {

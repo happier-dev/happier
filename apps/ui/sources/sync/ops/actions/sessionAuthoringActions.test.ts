@@ -204,11 +204,11 @@ describe('session.authoring.open: one owner reads and presents the result', () =
     }) : undefined;
     if (approval) await homes.requireUiApproval(scope.serverId, ['session.input.handoff']);
     const execute = createFrontDoorActionExecute(undefined, { presentUserActionConfirmation });
-    const input = {
+    const input: NonNullable<Parameters<typeof dispatchPluginSurfaceAction>[0]['input']> = {
       v: 1, sessionChoice: { kind: 'configured' }, delivery: 'configured',
       defaults: { destination: newDraft ? { kind: 'new', seed: {} } : { kind: 'existing', session: ref.sessionId }, delivery: 'compose' },
-      input: { text, ...(source === 'url' ? {} : { mediaSource: source === 'supplied'
-        ? { kind: 'suppliedImage', pngBase64: suppliedBase64, name: 'design-markup.png' } : source }) },
+      input: source === 'url' ? { text } : { text, mediaSource: source === 'supplied'
+        ? { kind: 'suppliedImage', pngBase64: suppliedBase64, name: 'design-markup.png' } : source },
       idempotencyKey: `redesign:${source}`,
     };
     const context = { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId } as const;

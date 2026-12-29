@@ -1259,7 +1259,7 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
             }
             const screen = await renderScreen(<WorkflowTriggerInspector testID="task-trigger" title="Labelled Task"
                 glyph="lightning" compact={false} anchorRef={{ current: null }} onClose={() => {}}
-                renderRows={() => <TaskEventForm />} readInputSchema={() => event.event.payloadSchema} />);
+                renderRows={() => <TaskEventForm />} readInputSchema={() => event.event.payloadSchema ?? null} />);
             const overlay = 'task-trigger-step-io';
             const measure = (width: number) => act(async () => {
                 screen.findAll(node => node.props.testID === overlay && typeof node.props.onLayout === 'function')[0]!
