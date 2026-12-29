@@ -15,7 +15,6 @@ import type {
   SystemTaskSshConnectionConfig,
 } from '@happier-dev/cli-common/systemTasks';
 import type { SshAuth } from '@/capabilities/systemTasks/ssh/sshTransport';
-import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 type RelayHostStatusJson = Readonly<{
   installed: boolean;
@@ -664,6 +663,7 @@ export async function runRelayHostSubcommand(
     }
     if (status.unfinishedUpdate) {
       const { previous } = status.unfinishedUpdate;
+      const { readCliToolName } = await import('@/cli/runtime/publicReleaseChannel');
       console.log(`  ${warn('The last update did not finish.')}`);
       console.log(`  Try again: ${readCliToolName()} relay host install`);
       if (previous) console.log(`  Go back to version ${previous.version} with the data from ${formatDataTime(previous.dataFrom)}: ${readCliToolName()} relay host install --go-back`);
@@ -939,7 +939,10 @@ export async function runRelayHostSubcommand(
         }
       }
       console.log(chalk.gray(`  Using ${reachable.url} as this Home’s address.`));
-      if (showCandidates) console.log(chalk.gray(`  Run \`${readCliToolName()} server add\` to use a different address.`));
+      if (showCandidates) {
+        const { readCliToolName } = await import('@/cli/runtime/publicReleaseChannel');
+        console.log(chalk.gray(`  Run \`${readCliToolName()} server add\` to use a different address.`));
+      }
     }
 
     const installedProfile = resolveInstalledRelayProfileTarget({
@@ -957,6 +960,7 @@ export async function runRelayHostSubcommand(
       ? await selectServerProfileByUrl({ ...installedProfile, use: !preserveActiveServer })
       : activeProfileBeforeInstall;
     if (!installedProfile && !json) {
+      const { readCliToolName } = await import('@/cli/runtime/publicReleaseChannel');
       console.log(chalk.yellow('  You can’t sign in to this Home at its plain HTTP address, so it was not selected.'));
       console.log(chalk.yellow(`  Run \`${readCliToolName()} server add\` with an HTTPS address or an address on your private network.`));
     }
