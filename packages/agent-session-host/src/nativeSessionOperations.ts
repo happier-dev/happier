@@ -2736,6 +2736,10 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                     reason: NATIVE_AGENT_RUNTIME_ENDED_CODE,
                 }, NATIVE_AGENT_RUNTIME_ENDED_CODE);
             }
+            const { sessionSelection } = update;
+            if (sessionSelection && configuration && isDeepStrictEqual(sessionSelection, {
+                mode: configuration.mode, model: configuration.model, options: configuration.options,
+            })) return reportOutcome({ status: 'applied', timing: 'current_window' });
             if (!directFacets?.configuration.declared || !configuration) {
                 const { permissionMode, configOption, ...otherUpdates } = update;
                 const permissionIntent = parsePermissionIntentAlias(permissionMode);
@@ -2773,7 +2777,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             } } : configuration;
             const nextConfiguration = applyNativeAgentConfigurationUpdate(currentConfiguration,
                 changedBinding ? update : controls, directFacets.getWorkspaceWrites, providerBinding);
-            if (isNativeAgentSessionModeUnavailable(nextConfiguration.snapshot, publications)) {
+            if (!sessionSelection && isNativeAgentSessionModeUnavailable(nextConfiguration.snapshot, publications)) {
                 return reportOutcome({ status: 'failed', reason: 'native_agent_session_mode_unavailable' }, 'native_agent_session_mode_unavailable');
             }
             if (nextConfiguration.snapshot.workspaceWrites === 'deny' && !supportsAgentWorkspaceWriteDenial(directFacets.capabilities)) {

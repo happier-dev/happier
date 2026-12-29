@@ -1,3 +1,5 @@
+import { projectSessionRuntimeModes } from '@happier-dev/agent-session-host/sessionControlsMetadata';
+import type { AgentSessionModesSnapshot } from '@happier-dev/plugin-sdk/agents/runtime';
 import { getAgentResumeConfig, type BundledAgentId } from '@happier-dev/agents';
 import { writeProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
 import { PluginError } from '@happier-dev/plugin-sdk';
@@ -144,6 +146,13 @@ export function bindHomeCloudMetadataPublication(params: Readonly<{
         });
     });
     return {
+        publishModeObservation(snapshot: AgentSessionModesSnapshot) {
+            if (snapshot.modes === null && !snapshot.currentModeId) return;
+            void updateRuntime(runtime => {
+                const sessionModesV2 = projectSessionRuntimeModes({ agentId, snapshot, previous: runtime.sessionModesV2 });
+                return !sessionModesV2 || sessionModesV2 === runtime.sessionModesV2 ? runtime : { ...runtime, sessionModesV2 };
+            }).catch(reportPublicationFailure);
+        },
         recordStopHold: (stop: SessionExplicitStopV1) => updateRuntime(runtime => recordSessionStopHoldV1(runtime, stop)),
         clearStopHold: (requestId: string) => updateRuntime(runtime => clearSessionExplicitStopV1FromMetadata(runtime, requestId)),
         recordProviderStopAccepted(turnId: string): Promise<void> {

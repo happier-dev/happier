@@ -405,17 +405,21 @@ export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'action
         if (actionId === SESSION_CONFIG_OPTION_SET_ACTION_ID_V1) {
           const sessionId = resolveSessionIdFromInput(parsed.data, ctx);
           if (!sessionId) return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' };
-          if (!deps.sessionConfigOptionSet) {
-            return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
-          }
-          const target = await resolveSessionControlTarget(deps, ctx, sessionId);
-          if (!target.ok) return target;
-          const { ok: _resolved, ...address } = target;
-          const result = await deps.sessionConfigOptionSet({
-            ...address,
-            configId: String(data.configId),
+          const request = {
+            sessionId, configId: String(data.configId),
             valueId: data.valueId === null ? null : String(data.valueId),
-          }, ctx);
+          };
+          const serverId = ctx.expectedSessionAddress?.serverId ?? resolveServerIdForSession(deps, ctx, sessionId);
+          let result: unknown = await deps.sessionConfigOptionIntentSet?.({ ...request, serverId: serverId ?? null }, ctx);
+          if (result == null) {
+            if (!deps.sessionConfigOptionSet) {
+              return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+            }
+            const target = await resolveSessionControlTarget(deps, ctx, sessionId);
+            if (!target.ok) return target;
+            const { machineId, serverId: targetServerId } = target;
+            result = await deps.sessionConfigOptionSet({ ...request, machineId, serverId: targetServerId }, ctx);
+          }
           const refusal = readActionFailureEnvelope(result);
           if (refusal) return refusal;
           const receipt = SessionConfigOptionWriteReceiptSchema.safeParse(result);

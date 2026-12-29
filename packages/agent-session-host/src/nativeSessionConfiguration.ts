@@ -117,21 +117,21 @@ export function applyNativeAgentConfigurationUpdate(
         ...(current.unlistedTools === undefined ? {} : { unlistedTools: current.unlistedTools }),
         ...(current.nativeSandbox === undefined ? {} : { nativeSandbox: current.nativeSandbox }),
         ...(workspaceWrites !== undefined ? { workspaceWrites } : {}),
-        mode: update.modeId !== undefined
+        mode: update.sessionSelection?.mode ?? (update.modeId !== undefined
             ? { value: update.modeId, updatedAtMs }
-            : current.mode,
-        model: typeof update.modelId === 'string'
+            : current.mode),
+        model: update.sessionSelection?.model ?? (typeof update.modelId === 'string'
             ? { value: update.modelId, updatedAtMs, selectionSource: update.modelSelectionSource ?? 'inherited' }
-            : current.model,
+            : current.model),
         permissionIntent: typeof update.permissionMode === 'string'
             ? { value: parsePermissionIntentAlias(update.permissionMode), updatedAtMs }
             : current.permissionIntent,
-        options: hasConfigOptionValue
+        options: update.sessionSelection?.options ?? (hasConfigOptionValue
             ? {
                 ...current.options,
                 [configOptionId]: { value: configOptionValue, updatedAtMs },
             }
-            : current.options,
+            : current.options),
     });
     const applied = resolveNativeAgentProviderBindingConfiguration(
         intent, update.providerBinding ?? currentProviderBinding, update.providerBinding ? 'existing' : 'current',

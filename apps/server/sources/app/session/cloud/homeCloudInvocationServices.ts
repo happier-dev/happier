@@ -95,7 +95,13 @@ export function createHomeCloudInvocationServices(params: Readonly<{
     const host = createStablePluginHttpHost<InvocationSeed, InvocationBinding>({
         adapter: params.httpAdapter ?? createFetchPluginHttpRuntime((url, init) => {
             const response = fetch(url, init);
-            execution.getStore()?.stop?.onHttpDispatch();
+            const stop = execution.getStore()?.stop;
+            if (stop) {
+                // A response already available at dispatch belongs to the cancellation result.
+                void Promise.race([response, undefined]).then(available => {
+                    if (available === undefined) stop.onHttpDispatch();
+                }, () => {});
+            }
             return response;
         }),
         purposeHost,

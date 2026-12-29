@@ -164,7 +164,7 @@ import type { ActionSessionAddress } from '@happier-dev/protocol/actions/executo
 import { SessionTargetPreviewV1Schema, type SessionTargetPreviewV1, type SessionTargetSelectorV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { readPluginInstallApprovalPendingReview } from '@happier-dev/protocol/actions/actionApprovalPresentation';
-import type { Machine } from '@/sync/domains/state/storageTypes';
+import type { Machine, Session } from '@/sync/domains/state/storageTypes';
 import type { CopiedConversation } from '@/sync/domains/sessionHandoff/moveSessionByRecap';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { isMachineRevoked } from '@/sync/domains/machines/identity/resolveReplacementAwareMachineRpcTarget';
@@ -1894,6 +1894,23 @@ function deferActionPort<T>(create: () => T): () => T {
     return session !== undefined && isSessionAccessOwner(session.access, session.accessLevel);
   };
   const modelNotSaved = { ok: false, errorCode: SESSION_MODEL_NOT_SAVED_V1, error: SESSION_MODEL_NOT_SAVED_V1 } as const;
+  const unsupportedSessionSelection = { ok: false, errorCode: 'unsupported', error: 'unsupported' } as const;
+  const isPrivateBrokerSession = (session: Session | undefined) =>
+    session?.[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadata.runtime?.cloudBrokerStartOperationId !== undefined;
+  const saveConfigOptionIntent: NonNullable<ActionExecutorDeps['sessionConfigOptionIntentSet']> = async ({ serverId, ...request }) => {
+    const committed: { metadataVersion?: number } = {};
+    await publishUiSessionStateFieldToMetadata({
+      sessionId: request.sessionId, fieldId: 'intent.acpConfigOption', reason: 'ui-session-config-option',
+      value: { v: 1, configId: request.configId, value: request.valueId, updatedAt: Date.now() },
+      updateSessionMetadataWithRetry: (sessionId, updater) => sync.patchSessionMetadataWithRetry(sessionId, updater, {
+        serverId, accountLifetime: accountContext?.accountLifetime,
+        onMetadataCommitted: revision => { committed.metadataVersion = revision; },
+      }),
+    });
+    return committed.metadataVersion === undefined
+      ? { ok: false, errorCode: 'superseded', error: 'superseded' }
+      : { ...request, metadataVersion: committed.metadataVersion };
+  };
   /** The Session runs where nobody can write this person's record. This device can, so it saves the model choice. */
   const saveModelIntentAsRequester = async (target: Readonly<{ sessionId: string; serverId?: string | null }>, ref: SessionModelRef, updatedAt: number) => {
     const nowMs = () => updatedAt;
@@ -1901,6 +1918,7 @@ function deferActionPort<T>(create: () => T): () => T {
       : createModelIntentMetadataCasCandidate({ selection: ref, nowMs });
     await sync.patchSessionMetadataWithRetry(target.sessionId, candidate.update, { serverId: target.serverId?.trim() || null,
       ...(accountContext ? { accountLifetime: accountContext.accountLifetime } : {}) });
+    return candidate.readState();
   };
   const crewSessionUnavailable = { ok: false, errorCode: 'session_crew_unavailable',
     error: 'session_crew_unavailable', effectAttempted: false } as const;
@@ -6279,29 +6297,30 @@ function deferActionPort<T>(create: () => T): () => T {
         return projectSessionInteractionRpcFailure(error);
       }
     },
-    sessionModeSet: async ({ sessionId, modeId }) => {
+    sessionModeSet: async ({ sessionId, modeId, context }) => {
+      if (isPrivateBrokerSession(storage.getState().sessions[sessionId])) return unsupportedSessionSelection;
       await publishAcpSessionModeOverrideToMetadata({
         sessionId,
         modeId,
         updatedAt: Date.now(),
-        updateSessionMetadataWithRetry: sync.patchSessionMetadataWithRetry,
+        updateSessionMetadataWithRetry: (targetSessionId, updater) => sync.patchSessionMetadataWithRetry(targetSessionId, updater, {
+          serverId: accountContext?.serverId ?? context?.serverId,
+          accountLifetime: accountContext?.accountLifetime,
+        }),
       });
       return { ok: true, sessionId, modeId };
+    },
+    sessionConfigOptionIntentSet: async (request, context) => {
+      const session = storage.getState().sessions[request.sessionId];
+      if (session?.runtimePlacement?.kind !== 'home' || request.configId === SESSION_CONTEXT_USAGE_REFRESH_OPTION_ID) return null;
+      if (isPrivateBrokerSession(session)) return unsupportedSessionSelection;
+      return saveConfigOptionIntent(request, context);
     },
     sessionConfigOptionSet: async ({ machineId, serverId, ...request }, context) => {
       // Another person's computer can't write this Session's settings: the app keeps the choice, and the next message carries it.
       if (accountContext && request.configId !== SESSION_CONTEXT_USAGE_REFRESH_OPTION_ID
         && isMachineStartedByWaitingInput(resolveServerScopedMachine(storage.getState(), accountContext.serverId, machineId))) {
-        const committed: { metadataVersion?: number } = {};
-        await publishUiSessionStateFieldToMetadata({
-          sessionId: request.sessionId, fieldId: 'intent.acpConfigOption', reason: 'ui-session-config-option',
-          value: { v: 1, configId: request.configId, value: request.valueId, updatedAt: Date.now() },
-          updateSessionMetadataWithRetry: (sessionId, updater) => sync.patchSessionMetadataWithRetry(sessionId, updater, {
-            serverId, accountLifetime: accountContext.accountLifetime,
-            onMetadataCommitted: revision => { committed.metadataVersion = revision; },
-          }),
-        });
-        return { ...request, ...committed };
+        return saveConfigOptionIntent({ ...request, serverId }, context);
       }
       return await actionMachineRpc({
         machineId, serverId, method: RPC_METHODS.DAEMON_SESSION_CONFIG_OPTION_SET, payload: request,
@@ -6355,6 +6374,7 @@ function deferActionPort<T>(create: () => T): () => T {
       if (!session) {
         return { ok: false, errorCode: 'session_not_found', error: 'session_not_found' };
       }
+      if (isPrivateBrokerSession(session)) return unsupportedSessionSelection;
       const target = resolveSessionModelActionTarget(session);
       if (target === SESSION_MODEL_CHOICE_BY_OWNER_V1) return sessionModelChoiceByOwnerRefusal;
 
@@ -6509,6 +6529,16 @@ function deferActionPort<T>(create: () => T): () => T {
         return { ok: false, errorCode: 'model_not_granted', error: 'model_not_granted' };
       }
       const requestedSelection = projectSessionModelTransitionRequestedSelectionV1(initialRequest.request.selection);
+      if (session.runtimePlacement?.kind === 'home') {
+        if (!ownsSession(normalizedSessionId)) return modelNotSaved;
+        // A choice can change between prompts on the admitted Cloud connection.
+        if (connectedAccountBinding || args.captureBefore || args.expected) return unsupportedSessionSelection;
+        const state = await saveModelIntentAsRequester({ sessionId: normalizedSessionId, serverId },
+          initialRequest.request.selection, Date.now());
+        if (!state.accepted || state.updatedAt === null) return { ok: false, errorCode: 'superseded', error: 'superseded' };
+        return { ok: true, status: 'intent_updated', sessionId: normalizedSessionId, modelId: requestedSelection.modelId,
+          selection: requestedSelection, updatedAt: state.updatedAt };
+      }
 
       const invokeActiveOwner = async (
         request: Extract<SessionModelTransitionRequestV1, { selection: unknown }>,

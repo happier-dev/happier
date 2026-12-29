@@ -104,38 +104,51 @@ export function createHomeCloudPublisherHost(
         return current && !publisher.signal.aborted ? publisher : undefined;
     }
 
+    function beginCancellation(publisher: Publisher, requester: HomeCloudRequester, signal: AbortSignal, waitForStart = false) {
+        const { opened } = publisher;
+        const dispatched = opened.canObserveStopDispatch ? Promise.withResolvers<void>() : undefined;
+        let providerStopAccepted = false;
+        let result: { status: 'answered' } | { status: 'failed'; error: unknown } | undefined;
+        const cancellation = opened.runAdmittedEffect(requester, signal,
+            () => opened.runtime.cancelTurn('user', { waitForStart }), dispatched && {
+                onHttpDispatch: dispatched.resolve,
+                onProviderStopAccepted: () => { providerStopAccepted = true; },
+            }).then(
+            () => (result = { status: 'answered' }),
+            (error: unknown) => (result = { status: 'failed', error }),
+        );
+        return {
+            // The direct transport reports when Stop reaches the vendor. The Broker reports its result.
+            dispatched: dispatched ? Promise.race([dispatched.promise, cancellation]) : cancellation,
+            async outcome() {
+                // Once accepted, finish the local receipt write.
+                return !dispatched || providerStopAccepted ? await cancellation : result ?? { status: 'pending' } as const;
+            },
+            async finish() {
+                const outcome = await cancellation;
+                if (outcome.status === 'failed') params.reportCleanupFailure(outcome.error);
+            },
+        };
+    }
+
     async function stopAndClose(publisher: Publisher, requester: HomeCloudRequester, stop?: SessionExplicitStopV1): Promise<SessionStopResult> {
         if (publisher.retainedTurnReady) await publisher.retainedTurnReady;
         if (stop) await publisher.opened.recordStopHold(stop);
         const { opened } = publisher;
-        const dispatched = opened.canObserveStopDispatch ? Promise.withResolvers<void>() : undefined;
         const { sessionId } = publisher.authority;
-        let providerStopAccepted = false;
-        const cancellation = opened.runAdmittedEffect(requester, publisher.signal,
-            // Closing the Session would lose a person's Stop that still waits for its turn to start.
-            () => opened.runtime.cancelTurn('user', { waitForStart: stop !== undefined }), dispatched && {
-                onHttpDispatch: dispatched.resolve,
-                onProviderStopAccepted: () => { providerStopAccepted = true; },
-            }).then(
-            () => ({ status: 'answered' }) as const,
-            (error: unknown) => ({ status: 'failed', error }) as const,
-        );
-        // The direct transport reports when Stop reaches the vendor. The Broker reports its result.
-        await (dispatched ? Promise.race([dispatched.promise, cancellation]) : cancellation);
+        // Closing the Session would lose a person's Stop that still waits for its turn to start.
+        const cancellation = beginCancellation(publisher, requester, publisher.signal, stop !== undefined);
+        await cancellation.dispatched;
         await opened.publishTurnProgress(null);
         await opened.publication.drain().catch(params.reportCleanupFailure);
-        // Once the vendor has accepted, finish the local receipt write before retiring its publisher.
-        const outcome = !dispatched || providerStopAccepted ? await cancellation
-            : await Promise.race([cancellation, { status: 'pending' } as const]);
+        const outcome = await cancellation.outcome();
         if (outcome.status === 'failed') {
             const { error } = outcome;
             // Losing the publisher fence still bars the close.
             if (publisher.signal.aborted || !isPluginError(error) || error.code === 'session_publisher_authority_lost') throw error;
             params.reportCleanupFailure(error);
         }
-        const finishCancellation = outcome.status === 'pending' ? cancellation.then(result => {
-            if (result.status === 'failed') params.reportCleanupFailure(result.error);
-        }) : undefined;
+        const finishCancellation = outcome.status === 'pending' ? cancellation.finish() : undefined;
         // A session-wide Stop may still be ending this turn. Leave it for the next publisher to observe.
         const disconnected = outcome.status === 'failed' || (finishCancellation && opened.stopTargetsRun);
         const closed = await release(publisher, requester.requestId, 'session_closed',
@@ -222,7 +235,12 @@ export function createHomeCloudPublisherHost(
                     });
                     await opened.publication.drain().catch(params.reportCleanupFailure);
                 } else {
-                    await opened.runAdmittedEffect(input.requester, input.signal ?? signal, () => opened.runtime.cancelTurn('user'));
+                    const cancellation = beginCancellation(publisher, input.requester, input.signal ?? signal);
+                    await cancellation.dispatched;
+                    await opened.publication.drain().catch(params.reportCleanupFailure);
+                    const outcome = await cancellation.outcome();
+                    if (outcome.status === 'failed') throw outcome.error;
+                    if (outcome.status === 'pending') void cancellation.finish();
                 }
             } catch (error) {
                 if (!isPluginError(error)) throw error;

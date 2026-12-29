@@ -84,9 +84,10 @@ export function prepareProtectedHomeCloudPendingTurn(
             organizationPolicy: { status: 'absent' },
         });
         if (!permission.ok) return { kind: 'reject', code: 'permission_mode_not_granted' };
-        if (receipt.callerInputConstraints && !isModelRefGrantedV1(receipt.callerInputConstraints, modelRef)) {
-            return { kind: 'reject', code: 'model_not_granted' };
-        }
+    }
+    // A retry preserves input admission, but can now target a different selected model.
+    if (receipt.callerInputConstraints && !isModelRefGrantedV1(receipt.callerInputConstraints, modelRef)) {
+        return { kind: 'reject', code: 'model_not_granted' };
     }
     const { workflowInvocation, ...sender } = requester;
     const retainWorkflowProvenance = matchesHomeCloudPendingWorkflowInvocation(meta, workflowInvocation);

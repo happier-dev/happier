@@ -1,5 +1,4 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
-import type { SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { AgentPermissionIntentV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 
 import type { HomeSessionPublisherAuthority } from '@/app/session/pending/hasExactCurrentPublisherAuthorityInTx';
@@ -17,17 +16,18 @@ import {
 import { publishSessionAfterCommit } from '@/app/session/publishSessionAfterCommit';
 
 import type { dispatchAdmittedHomeCloudPendingTurn } from './dispatchAdmittedHomeCloudPendingTurn';
+import type { openAdmittedHomeCloudPublisher } from './openAdmittedHomeCloudPublisher';
 import { prepareProtectedHomeCloudPendingTurn } from './prepareProtectedHomeCloudPendingTurn';
 
 type DispatchTurn = (params: Pick<Parameters<typeof dispatchAdmittedHomeCloudPendingTurn>[0],
-    'turn' | 'localId' | 'userMessageSeq'>) => Promise<void>;
+    'turn' | 'localId' | 'userMessageSeq' | 'sessionSelection'>) => Promise<void>;
 
 /** The active publisher alone drains its normal Pending queue, one vendor Turn at a time. */
 export async function drainHomeCloudPendingInputs(params: Readonly<{
     publisher: HomeSessionPublisherAuthority;
     dispatchTurn: DispatchTurn;
     readPermissionCeiling(): AgentPermissionIntentV1;
-    modelRef: SessionModelRef | 'automatic';
+    readDispatchSelection: Awaited<ReturnType<typeof openAdmittedHomeCloudPublisher>>['readDispatchSelection'];
     signal: AbortSignal;
     reportPublicationFailure(error: unknown): void;
 }>): Promise<void> {
@@ -55,7 +55,8 @@ export async function drainHomeCloudPendingInputs(params: Readonly<{
             if (!result.ok) throw new PluginError({ code: result.error, effectAttempted: false });
             continue;
         }
-        const turn = prepareProtectedHomeCloudPendingTurn(claim, params.readPermissionCeiling(), params.modelRef);
+        const { modelRef, sessionSelection } = await params.readDispatchSelection();
+        const turn = prepareProtectedHomeCloudPendingTurn(claim, params.readPermissionCeiling(), modelRef);
         const result = await settlePendingInputAdmission({
             ...target, localId, decision: turn.kind === 'admit'
                 ? { kind: 'admit', finalContent: turn.finalContent }
@@ -70,6 +71,6 @@ export async function drainHomeCloudPendingInputs(params: Readonly<{
             throw new PluginError({ code: 'session_input_unauthorized', effectAttempted: false });
         }
         if (signal.aborted) return;
-        await params.dispatchTurn({ turn, localId, userMessageSeq });
+        await params.dispatchTurn({ turn, localId, userMessageSeq, sessionSelection });
     }
 }

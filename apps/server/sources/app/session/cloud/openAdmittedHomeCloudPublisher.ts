@@ -12,7 +12,7 @@ import { usageAccountingProjectionKey } from '@/app/usage/query/usageAccountingP
 
 import { createAdmittedHomeCloudInvocation } from './createAdmittedHomeCloudInvocation';
 import { createHomeCloudInvocationServices, type HomeCloudStopObservation } from './homeCloudInvocationServices';
-import { bindHomeCloudMetadataPublication, type readAdmittedHomeCloudOwnerMetadata } from './homeCloudOwnerMetadata';
+import { bindHomeCloudMetadataPublication, readAdmittedHomeCloudOwnerMetadata } from './homeCloudOwnerMetadata';
 import { createHomeCloudPublication } from './homeCloudPublication';
 import type { HomeCloudRequester } from './homeCloudRequester';
 import { openHomeBrokerCloudRuntime, type ReadBrokerPictureBytes } from './openHomeBrokerCloudRuntime';
@@ -94,12 +94,13 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
         signal,
         supportsInFlightSteer: agent.capabilities.sessions.delivery.includes('steer'),
     });
+    if (!brokerStartOperationId) publications.modesSource.subscribe(metadataPublication.publishModeObservation);
     let openStarted = false;
     let runtime: Awaited<ReturnType<typeof openHomeCloudNativeSession>>['runtime'] | undefined;
     let binding: ReturnType<typeof publication.bind> | undefined;
     try {
         // The vendor owns this workspace. The Cloud request has no host filesystem path.
-        const { modelRef, ...configuration } = projectHomeCloudOpenConfiguration(
+        const { modelRef: _modelRef, ...configuration } = projectHomeCloudOpenConfiguration(
             metadata, contribution, agent.capabilities.cloudModels === true,
         );
         const options = {
@@ -186,8 +187,6 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
                 publishTurnProgress: metadataPublication.publishTurnProgressBestEffort,
                 /** Reads a turn on that an ended process started, with the rights of the person who opened this for it. */
                 async takeUpTurn(turn: Readonly<{ turnId: string; agentTurnId: string }>) {
-                    // A run-scoped Stop cannot cancel the next run.
-                    if (params.resumedStopRequestId && stopTargetsRun) return;
                     const takeUp = openedRuntime.takeUpCloudTurn;
                     // A vendor with a live path of its own isn't read by Home: leave the Session as it was.
                     if (!takeUp) return params.onRuntimeEnded();
@@ -207,7 +206,15 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
                     });
                 },
                 permissionCeiling: options.configuration.permissionIntent.value ?? 'default',
-                modelRef,
+                async readDispatchSelection() {
+                    const current = await readAdmittedHomeCloudOwnerMetadata({
+                        sessionId: authority.sessionId, ownerAccountId: authority.accountId,
+                    });
+                    const { mode, model, options, modelRef } = projectHomeCloudOpenConfiguration(
+                        current, contribution, agent.capabilities.cloudModels === true,
+                    );
+                    return { modelRef, sessionSelection: { mode, model, options } };
+                },
                 async observeAdmittedTranscript(requester: HomeCloudRequester, effectSignal: AbortSignal) {
                     const observe = openedRuntime.observeCloudTranscript;
                     if (!observe) return { status: 'unsupported', code: 'unsupported_operation' } as const;

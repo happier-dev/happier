@@ -3597,6 +3597,8 @@ export type ActionExecutorDeps = Readonly<{
     context: ActionExecutorContext;
     signal?: AbortSignal;
   }>) => Promise<unknown>;
+  sessionConfigOptionIntentSet?: (args: Readonly<import('../../sessions/control/sessionConfigOptionV1.js').SessionConfigOptionRequest & { serverId: string | null }>, context: ActionExecutorContext) =>
+    Promise<import('../../sessions/control/sessionConfigOptionV1.js').SessionConfigOptionWriteReceipt | ActionExecuteFailure | null>;
   sessionConfigOptionSet?: (args: Readonly<import('../../sessions/control/sessionConfigOptionV1.js').SessionConfigOptionRequest & { machineId: string; serverId: string | null }>, context: ActionExecutorContext) => Promise<unknown>;
   sessionConfigOptionChoices?: (args: Readonly<{ sessionId: string; machineId: string; serverId: string | null }>, context: ActionExecutorContext) => Promise<unknown>;
   sessionConnectedServicesAuthSet?: (args: SessionConnectedServiceAuthSwitchRpcParams & Readonly<{ machineId: string; serverId?: string | null }>, context: ActionExecutorContext) => Promise<unknown>;

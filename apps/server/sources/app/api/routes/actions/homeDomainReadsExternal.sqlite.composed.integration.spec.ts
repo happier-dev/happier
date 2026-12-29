@@ -2197,6 +2197,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'Cursor sends again after key and consent change', branch: 'renewed' },
         { name: 'asks for consent before Cursor uses a key after its owner turns encryption on', branch: 'encryption_turned_on' },
         { name: 'cancels a direct Cursor follow-up before reporting the Session stopped', branch: 'cancel_before_receipt' },
+        { name: 'sends a waiting Cursor message with the latest saved mode', branch: 'live_mode' },
+        { name: 'acknowledges Cursor turn Stop even when the vendor stays silent', branch: 'turn_stop_silent' },
         { name: 'confirms Cursor turn Stop in the App and publishes the stopped marker', branch: 'turn_stop' },
         { name: 'delivers a fresh Cursor prompt after Archive without a separate Resume', branch: 'archive_send' },
         { name: 'leaves Cursor Turn uncancelled on 202', branch: 'cancel' },
@@ -2234,7 +2236,9 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'reports a Cursor turn begin failure once', branch: 'turn_begin_write' },
         { name: 'reports a Cursor conversation id write failure and still saves the answer', branch: 'conversation_id_write' },
     ] as const;
-    it.each(cursorRuntimeCases)('$name', exerciseCursorRuntime, 300_000);
+    for (const testCase of cursorRuntimeCases) {
+        it(testCase.name, () => exerciseCursorRuntime(testCase), 300_000);
+    }
     it('closes and resumes the Home Session while Cursor cancellation is unanswered', () => exerciseCursorRuntime({ branch: 'cancel_silent' }), 300_000);
     it('uses a replacement Cursor key during an open Home Session', () => exerciseCursorRuntime({ branch: 'read_refused' }), 300_000);
     it('follows a Cursor answer after the owner reconnects and allows Home again', () => exerciseCursorRuntime({ branch: 'key_removed' }), 300_000);
@@ -2378,7 +2382,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const readsCursor = branch === 'read_refused' || removesKey;
         const watchesCursorUsage = branch === 'usage_sender';
         const rotatesDuringStream = branch === 'encrypted_rotation';
-        const stopsCursor = branch === 'turn_stop' || branch === 'archive_send' || branch === 'cancel' || branch === 'cancel_refused' || branch === 'cancel_removed' || branch === 'cancel_silent';
+        const stopsCursor = branch === 'live_mode' || branch === 'turn_stop_silent' || branch === 'turn_stop' || branch === 'archive_send' || branch === 'cancel' || branch === 'cancel_refused' || branch === 'cancel_removed' || branch === 'cancel_silent';
         const takesUp = pictures || branch === 'take_up' || branch === 'take_up_withdrawn' || takeUpFails;
         const pullRequestUrl = 'https://example.test/repo/pull/42';
         const turnsEncryptionOn = branch === 'encryption_turned_on' ? await createSavedSecretWriteRecipient(57) : null;
@@ -2430,6 +2434,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const cursorCancelAccepted = Promise.withResolvers<void>();
         let firstRunFinished = false;
         let lateReplyAvailable = false;
+        let cancelledRunVisible = false;
         let runReadStatus = 200;
         let holdTakeUpRead = false;
         const releaseTakeUpRead = Promise.withResolvers<void>();
@@ -2457,8 +2462,12 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 path: url.pathname,
                 usesReplacement: headers.get('authorization') === `Basic ${Buffer.from(`${rotatedVendorCanary}:`).toString('base64')}`,
             });
-            if (checksModels && url.pathname === '/v1/models') {
-                return Response.json({ items: [{ id: selectedModelId }, { id: 'another-hosted-model' }] });
+            if ((checksModels || branch === 'live_mode') && url.pathname === '/v1/models') {
+                return Response.json({ items: [{ id: selectedModelId, parameters: [
+                    { id: 'thinking', displayName: 'Thinking', values: [
+                        { value: 'low', displayName: 'Low' }, { value: 'high', displayName: 'High' },
+                    ] },
+                ] }, { id: 'another-hosted-model' }] });
             }
             if (url.pathname === `/v1/environments/${selectedEnvironment}`) {
                 if (branch === 'start_replay') await releaseReplayOpen.promise;
@@ -2489,7 +2498,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 return Response.json({ id: 'run-2' }, { status: 202 });
             }
             if (init?.method === 'POST' && url.pathname === agentPath + '/runs/run-1/cancel') {
-                if (branch === 'cancel_silent') {
+                if (branch === 'cancel_silent' || branch === 'turn_stop_silent') {
                     await finishCursorCancellation.promise;
                     return Response.json({ error: { code: 'UNAUTHORIZED' } }, { status: 401 });
                 }
@@ -2501,7 +2510,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
             if ((stopsCursor || readsCursor || rotatesDuringStream) && url.pathname === agentPath + '/runs/run-1') {
                 if (runReadStatus !== 200) return new Response(null, { status: runReadStatus });
                 return Response.json({ id: 'run-1', agentId: vendorAgentId,
-                    ...(lateReplyAvailable ? { status: 'FINISHED', result: 'late Cursor reply' } : { status: 'RUNNING' }) });
+                    ...(cancelledRunVisible ? { status: 'CANCELLED' } : lateReplyAvailable
+                        ? { status: 'FINISHED', result: 'late Cursor reply' } : { status: 'RUNNING' }) });
             }
             if (takesUp && url.pathname === agentPath + '/runs/run-1') {
                 if (holdTakeUpRead) await releaseTakeUpRead.promise;
@@ -2524,12 +2534,17 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 if (readsCursor && !replyAfterReopening) return Response.json({ id: 'run-2', agentId: vendorAgentId, status: 'RUNNING' });
                 return Response.json({ id: 'run-2', agentId: vendorAgentId, status: 'FINISHED', result: 'reply from run-2' });
             }
-            if (stream && ((stopsCursor && (branch !== 'archive_send' || stream[1] === 'run-1')) || readsCursor || (watchesCursorUsage && stream[1] === 'run-2') || rotatesDuringStream || (takesUp && stream[1] === 'run-1'))) {
+            if (stream?.[1] === 'run-1' && cancelledRunVisible) {
+                return new Response('event: result\ndata: {"runId":"run-1","status":"CANCELLED"}\n\n', {
+                    headers: { 'content-type': 'text/event-stream' },
+                });
+            }
+            if (stream && ((stopsCursor && (!['archive_send', 'cancel', 'live_mode'].includes(branch) || stream[1] === 'run-1')) || readsCursor || (watchesCursorUsage && stream[1] === 'run-2') || rotatesDuringStream || (takesUp && stream[1] === 'run-1'))) {
                 const signal = init?.signal;
                 const { readable, writable } = new TransformStream<Uint8Array>();
                 const writer = writable.getWriter();
                 const close = () => { void writer.close().catch(() => undefined); };
-                if ((readsCursor || rotatesDuringStream) && stream[1] === 'run-1') {
+                if ((readsCursor || rotatesDuringStream || branch === 'live_mode') && stream[1] === 'run-1') {
                     firstCursorStreamSignal = signal ?? undefined;
                     void releaseCursorStream.promise.then(close);
                 }
@@ -2703,7 +2718,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 agentTarget,
                 directory: { kind: 'managed' }, sessionPlacement: { kind: 'home' },
                 configuration: {
-                    mode: { value: null, updatedAtMs: 0 },
+                    mode: { value: branch === 'live_mode' ? 'plan' : null, updatedAtMs: 0 },
                     model: { value: checksModels ? selectedModelId : null, updatedAtMs: checksModels ? 1 : 0 },
                     permissionIntent: { value: branch === 'default' ? 'default' : 'yolo', updatedAtMs: 1 }, options: {},
                     providerEnvironment: { selection: { savedEnvironmentId: selectedEnvironment } },
@@ -3121,6 +3136,87 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     expect(JSON.stringify(messages[0]?.content)).toContain('reply from run-2');
                     return;
                 }
+                if (branch === 'live_mode') {
+                    const {
+                        applyAcpConfigOptionIntentSessionMetadata, applyAcpSessionModeIntentSessionMetadata, applyModelIntentSessionMetadata,
+                    } = await import('@happier-dev/agents/session/state/metadataWriters');
+                    const {
+                        createSessionOwnerMetadataV1, projectAdmittedSessionOwnerCompatibilityViewV1,
+                        createPlainSessionOwnerMetadataEnvelopeV1,
+                    } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1');
+                    const { updateAdmittedSessionMetadataEnvelopeTuple } = await import('@/app/session/sessionWriteService');
+                    const chooseConfiguration = async (modeId: string, updatedAt: number, thinking?: string) => {
+                        const now = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId: owner.id });
+                        const metadata = projectAdmittedSessionOwnerCompatibilityViewV1({
+                            sharedMetadata: now.admittedSharedMetadata, ownerMetadata: now.ownerEnvelope.v,
+                        });
+                        const modeIntent = applyAcpSessionModeIntentSessionMetadata(metadata, { v: 1, modeId, updatedAt });
+                        const next = createSessionOwnerMetadataV1({ metadata: !thinking ? modeIntent
+                            : applyAcpConfigOptionIntentSessionMetadata(applyModelIntentSessionMetadata(modeIntent, {
+                                v: 1, updatedAt, selection: {
+                                    agentTargetKey: buildBackendTargetKeyV2(agentTarget), providerConnectionId: null, modelId: selectedModelId,
+                                },
+                            }), { configId: 'thinking', value: thinking, updatedAt }),
+                        });
+                        if (!next.ok) throw new Error(JSON.stringify(next));
+                        const saved = await updateAdmittedSessionMetadataEnvelopeTuple({
+                            mode: 'owner', actorUserId: owner.id, sessionId, metadataLayoutVersion: 1,
+                            expectedOwnerMetadata: now.ownerEnvelope,
+                            ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(next.ownerMetadata),
+                            sharedMetadata: now.sharedMetadata, agentState: now.agentState,
+                        });
+                        expect(saved.ok).toBe(true);
+                    };
+                    const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'waiting prompt' }, startHeaders);
+                    expect(sent.json(), sent.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                    expect(vendorSubmissions).toHaveLength(1);
+                    const timestamp = Date.now();
+                    await chooseConfiguration('plan', timestamp, 'low');
+                    await chooseConfiguration('agent', timestamp + 1, 'high');
+                    lateReplyAvailable = true;
+                    releaseCursorStream.resolve();
+                    await vi.waitFor(() => expect(vendorSubmissions).toHaveLength(2), { timeout: 5000 });
+                    expect(vendorSubmissions).toMatchObject([
+                        { input: { mode: 'plan' } },
+                        { input: {
+                            mode: 'agent', prompt: { text: 'waiting prompt' },
+                            model: { id: selectedModelId, params: [{ id: 'thinking', value: 'high' }] },
+                        } },
+                    ]);
+                    await vi.waitFor(async () => {
+                        const { ownerEnvelope } = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId: owner.id });
+                        expect(ownerEnvelope.v).toMatchObject({ runtime: { sessionModesV2: { currentModeId: 'agent' } } });
+                    }, { timeout: 5000 });
+                    await chooseConfiguration('unavailable-fixture-mode', timestamp + 2);
+                    const refused = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'keep this prompt' }, startHeaders);
+                    expect(refused.json(), refused.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                    await vi.waitFor(async () => {
+                        const response = await targetApp.inject({ method: 'GET', url: `/v2/sessions/${sessionId}/pending`, headers: startHeaders });
+                        expect(response.statusCode, response.body).toBe(200);
+                        expect(response.json()).toMatchObject({ pending: [{ deliveryStatus: {
+                            status: 'blocked', reason: 'runtime_config_blocked', runtimeIssueV1: { code: 'cursor_cloud_mode_unavailable' },
+                        } }] });
+                    }, { timeout: 5000 });
+                    expect(vendorSubmissions).toHaveLength(2);
+                    return;
+                }
+                if (branch === 'turn_stop_silent') {
+                    const acknowledgement = vi.fn();
+                    const stopping = triggerSocketHandler(ownerSocket, SOCKET_RPC_EVENTS.CALL, {
+                        method: `${sessionId}:abort`, params: {},
+                    }, acknowledgement);
+                    try {
+                        await vi.waitFor(() => expect(cancelRequests()).toHaveLength(1));
+                        await vi.waitFor(() => expect(acknowledgement).toHaveBeenCalledExactlyOnceWith({
+                            ok: true, result: { requested: true },
+                        }));
+                        await expect(readTurns()).resolves.toMatchObject([{ status: 'in_progress' }]);
+                    } finally {
+                        finishCursorCancellation.resolve();
+                        await stopping;
+                    }
+                    return;
+                }
                 if (branch === 'turn_stop') {
                     const executor = createActionExecutor({
                         sessionTurnCancel: async ({ sessionId: targetId }) => {
@@ -3338,7 +3434,12 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     expect(turns).toMatchObject([{ status: 'in_progress' }]);
                     const { ownerEnvelope } = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId: owner.id });
                     expect(ownerEnvelope.v.runtime?.cloudStopAcceptedTurnId).toBe(turns[0].turnId);
+                    cancelledRunVisible = true;
                     await resumeAndExpectNextPrompt();
+                    await vi.waitFor(async () => expect(await readTurns()).toMatchObject([
+                        { agentTurnId: 'run-1', status: 'cancelled' },
+                        { agentTurnId: 'run-2', status: 'completed' },
+                    ]), { timeout: 5000 });
                     return;
                 }
                 const cancellation = {

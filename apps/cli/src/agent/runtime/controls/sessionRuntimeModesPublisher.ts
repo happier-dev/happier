@@ -1,34 +1,10 @@
-import { isDeepStrictEqual } from 'node:util';
+import { projectSessionRuntimeModes } from '@happier-dev/agent-session-host/sessionControlsMetadata';
 
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import type { Metadata } from '@/api/types';
 import { readSessionModesMetadata } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import type { SessionOwnerModeCatalogV2 } from '@happier-dev/protocol';
 import type { AgentSessionModesSnapshot, AgentSessionModesSource } from '@happier-dev/plugin-sdk/agents/runtime';
 import { applySessionControlsMetadata } from './publishSessionControlsMetadataBestEffort';
-
-type SessionModesState = SessionOwnerModeCatalogV2;
-
-/** Project observed inventory and accepted current facts; desired mode overrides are not evidence. */
-export function projectSessionRuntimeModes(params: Readonly<{
-  agentId: string;
-  snapshot: AgentSessionModesSnapshot;
-  previous?: SessionModesState | null;
-}>): SessionModesState | null {
-  const previous = params.previous?.agentId === params.agentId ? params.previous : null;
-  if (params.snapshot.modes === null && !params.snapshot.currentModeId) return previous;
-  const currentModeId = (params.snapshot.currentModeId || previous?.currentModeId) ?? null;
-  const modes = params.snapshot.modes ?? previous?.availableModes;
-  if (!modes) return null;
-  if (previous?.currentModeId === currentModeId && isDeepStrictEqual(previous.availableModes, modes)) return previous;
-  return {
-    v: 2,
-    agentId: params.agentId,
-    updatedAt: params.snapshot.observedAt ?? previous?.updatedAt ?? 0,
-    currentModeId,
-    availableModes: [...modes],
-  };
-}
 
 /** Apply native mode observations through the same metadata projection at startup and on push. */
 export function applySessionRuntimeModes(metadata: Metadata, agentId: string, snapshot: AgentSessionModesSnapshot): Metadata {

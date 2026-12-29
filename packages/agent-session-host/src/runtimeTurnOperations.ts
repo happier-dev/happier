@@ -9,6 +9,7 @@ import type {
 } from '@happier-dev/protocol';
 import type { RuntimeConfigUpdateOutcomeV1 } from '@happier-dev/agents';
 import type {
+  AgentSessionConfigurationSnapshot,
   AgentSessionProviderBinding,
   AgentSessionRuntime,
   AgentSessionInput,
@@ -58,6 +59,8 @@ export type RuntimeActiveTurnPermissionWitness = Readonly<{
 }>;
 
 export type RuntimeTurnConfigUpdate = Readonly<{
+  /** A host-projected Session selection to apply together immediately before dispatch. */
+  sessionSelection?: Pick<AgentSessionConfigurationSnapshot, 'mode' | 'model' | 'options'>;
   modeId?: string | null;
   modelId?: string | null;
   /** Host projection of deliberate model intent; omission retains unqualified semantics. */

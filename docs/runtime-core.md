@@ -1429,9 +1429,10 @@ owners. Reopen admits the current requester and restores the retained vendor
 Session and workspace. The App unarchives a Session before Resume. Archive's
 prerequisite Stop does not create an explicit Stop hold, so a fresh message
 can unarchive the Session and wake its publisher. Stop Turn acknowledges the
-request and the transcript records the stopped Turn when the runtime confirms
-cancellation. On refusal, Stop Turn reports the cause and leaves the Turn
-active. Stop Session retires the publisher after
+request once dispatched to the direct vendor. Its transcript records the
+stopped Turn when the runtime confirms cancellation, including when a reopened
+publisher takes up that run. An immediate refusal reports the cause and leaves
+the Turn active. Stop Session retires the publisher after
 admission, even if the vendor refuses cancellation or the connection is gone.
 When that happens, Home settles the Turn as cancelled and the transcript
 shows that the vendor may still be working. Reopening can recover a later
@@ -1442,6 +1443,13 @@ metadata and passes a saved acceptance back to the runtime when that Turn
 resumes. If saving fails, Home logs the error and continues retiring the
 publisher. When the vendor accepts the Stop, its final state still determines
 the Turn's terminal outcome.
+
+Before sending each waiting input, the ordinary Home publisher reads the
+Session owner's current mode, model, and option choices. It applies the
+choices under the input's requester and keeps the Session's admitted policy.
+The vendor runtime decides which changes it can apply. A refused change
+keeps the input waiting with the runtime's diagnostic. The mode picker marks
+the mode active when the runtime publishes the observed selection.
 
 When Home observes the end of an accepted native turn, it settles a waiting
 input using the last committed root assistant answer attributed to that turn.

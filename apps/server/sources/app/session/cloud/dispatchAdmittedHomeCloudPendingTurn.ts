@@ -58,6 +58,7 @@ export async function dispatchAdmittedHomeCloudPendingTurn(params: Readonly<{
     publisher: HomeSessionPublisherAuthority;
     opened: OpenedPublisher;
     turn: AdmittedTurn;
+    sessionSelection: Awaited<ReturnType<OpenedPublisher['readDispatchSelection']>>['sessionSelection'];
     localId: string;
     userMessageSeq: number;
     signal: AbortSignal;
@@ -80,6 +81,21 @@ export async function dispatchAdmittedHomeCloudPendingTurn(params: Readonly<{
             ? readCustodiedPicture(readAdmittedHomeSessionInputPicture, input.id, options?.signal)
             : Promise.resolve(null));
     await opened.runAdmittedEffect(turn.requester, signal, async () => {
+        signal.throwIfAborted();
+        const configuration = await runtime.updateSessionRuntimeConfig({ sessionSelection: params.sessionSelection });
+        if (configuration && configuration.status !== 'applied') {
+            await persistHomeCloudProviderInputOutcome({
+                publisher, reportPublicationFailure, awaitTurnBegin: async () => {},
+                outcome: {
+                    kind: 'rejected_before_effect', localId, userMessageSeq, sessionId: publisher.sessionId,
+                    reason: 'runtime_config_blocked', retryable: true,
+                    diagnostic: configuration.diagnostic ?? {
+                        code: configuration.reason ?? 'native_agent_configuration_unsupported', severity: 'error',
+                    },
+                },
+            });
+            return;
+        }
         const turnEnded = new AbortController();
         const publicationSignal = AbortSignal.any([signal, turnEnded.signal]);
         let settlementTail = Promise.resolve();
