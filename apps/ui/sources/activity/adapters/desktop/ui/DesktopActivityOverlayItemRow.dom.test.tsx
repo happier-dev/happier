@@ -138,7 +138,7 @@ const ITEMS = [
   }),
 ];
 
-async function renderList(onAction = vi.fn()) {
+async function renderList(onAction = vi.fn(), items: readonly DesktopActivityOverlayItemRowModel[] = ITEMS) {
   await act(async () =>
     harness.root.render(
       <DesktopActivityOverlayExpandedCards
@@ -149,7 +149,7 @@ async function renderList(onAction = vi.fn()) {
           expanded: {
             title: 'Sessions',
             rows: ROWS,
-            items: ITEMS,
+            items,
             cards: [
               {
                 id: 'multi-session-list',
@@ -202,6 +202,23 @@ describe('DesktopActivityOverlay item rows', () => {
     expect(query('desktop-activity-overlay-item-review-row')?.textContent).not.toContain('Needs your decision');
     // Its one amber besides the dot: how long it has waited on you.
     expect(query('desktop-activity-overlay-item-review-row-wait')?.textContent).toMatch(/^\d+:\d{2}$/);
+  });
+
+  it('distinguishes Runs with the same ask using the names their privacy permits', async () => {
+    const held = ITEMS[0]!;
+    await renderList(vi.fn(), [
+      held,
+      { ...held, key: 'other', title: 'Weekend release' },
+      { ...held, key: 'withheld', privacyMode: 'status_only', title: 'Waiting for review', askHeadline: undefined },
+    ]);
+    const label = (key: string) => harness.container
+      .querySelector(`[data-testid="desktop-activity-overlay-item-${key}-row"]`)
+      ?.getAttribute('aria-label');
+    expect(label('hold')).toContain('Nightly release');
+    expect(label('other')).toContain('Weekend release');
+    expect(label('hold')).toContain(held.askHeadline);
+    expect(label('other')).toContain(held.askHeadline);
+    expect(label('withheld')).toBe('A workflow is waiting for your review');
   });
 
   it('says what waits in the island\'s words when its content is withheld', async () => {
