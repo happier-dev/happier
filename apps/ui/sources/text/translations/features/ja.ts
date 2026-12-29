@@ -19345,6 +19345,7 @@ const ja: typeof en = {
     view: {
         a11y: '作業の表示',
         list: 'リスト',
+        board: 'ボード',
         map: 'マップ',
         expandMap: 'セッションの横にマップを開く',
     },
@@ -23852,6 +23853,16 @@ const ja: WorkStatusTranslations = {
         finished: '完了',
         idle: 'アイドル',
         offline: 'オフライン',
+    },
+    pieces: {
+        needs_you: '対応待ち',
+        can_start: '開始できます',
+        working: '作業中',
+        waiting: '待機中',
+        ready_for_review: 'レビュー待ち',
+        done: '完了',
+        stopped: '停止',
+        canceled: 'キャンセル',
     },
     words: {
         permission: '許可',

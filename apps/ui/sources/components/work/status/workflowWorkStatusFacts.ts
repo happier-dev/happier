@@ -57,6 +57,7 @@ export function readWorkflowRunWorkStatusFacts(
         state,
         failureUnseen: summary.failureUnseen,
         invocationAttentionRequired: summary.invocationAttentionRequired,
+        heldStep: summary.heldStep,
         inAttentionWindow,
         outcome,
         word: context.word ?? (outcome === 'completed_with_failures' ? t('workflows.runState.completed_with_failures') : undefined) ?? testWord ?? attentionWord

@@ -19400,6 +19400,7 @@ const ca: typeof en = {
     view: {
         a11y: 'Vista de la feina',
         list: 'Llista',
+        board: 'Tauler',
         map: 'Mapa',
         expandMap: 'Obre el mapa al costat de la sessió',
     },
@@ -23929,6 +23930,16 @@ const ca: WorkStatusTranslations = {
         finished: 'Acabat',
         idle: 'En repòs',
         offline: 'Sense connexió',
+    },
+    pieces: {
+        needs_you: 'Et necessita',
+        can_start: 'Pot començar',
+        working: 'Treballant',
+        waiting: 'En espera',
+        ready_for_review: 'A punt per revisar',
+        done: 'Fet',
+        stopped: 'Aturat',
+        canceled: 'Cancel·lat',
     },
     words: {
         permission: 'Permís',

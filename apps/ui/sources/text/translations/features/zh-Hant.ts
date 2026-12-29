@@ -19306,6 +19306,7 @@ const zhHant: typeof en = {
     view: {
         a11y: '工作檢視',
         list: '清單',
+        board: '看板',
         map: '地圖',
         expandMap: '在工作階段旁開啟地圖',
     },
@@ -23813,6 +23814,16 @@ const zhHant: WorkStatusTranslations = {
         finished: '已完成',
         idle: '閒置',
         offline: '離線',
+    },
+    pieces: {
+        needs_you: '需要你',
+        can_start: '可以開始',
+        working: '進行中',
+        waiting: '等待中',
+        ready_for_review: '待審閱',
+        done: '已完成',
+        stopped: '已停止',
+        canceled: '已取消',
     },
     words: {
         permission: '權限',

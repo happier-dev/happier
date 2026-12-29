@@ -19285,6 +19285,7 @@ const zhHans: typeof en = {
     view: {
         a11y: '工作视图',
         list: '列表',
+        board: '看板',
         map: '地图',
         expandMap: '在会话旁打开地图',
     },
@@ -23792,6 +23793,16 @@ const zhHans: WorkStatusTranslations = {
         finished: '已完成',
         idle: '空闲',
         offline: '离线',
+    },
+    pieces: {
+        needs_you: '需要你',
+        can_start: '可以开始',
+        working: '进行中',
+        waiting: '等待中',
+        ready_for_review: '待审阅',
+        done: '已完成',
+        stopped: '已停止',
+        canceled: '已取消',
     },
     words: {
         permission: '权限',

@@ -19442,6 +19442,7 @@ const ru: typeof en = {
     view: {
         a11y: 'Вид работы',
         list: 'Список',
+        board: 'Доска',
         map: 'Карта',
         expandMap: 'Открыть карту рядом с сессией',
     },
@@ -23955,6 +23956,16 @@ const ru: WorkStatusTranslations = {
         finished: 'Завершено',
         idle: 'Простаивает',
         offline: 'Не в сети',
+    },
+    pieces: {
+        needs_you: 'Ждут вас',
+        can_start: 'Можно начать',
+        working: 'В работе',
+        waiting: 'Ожидает',
+        ready_for_review: 'Готово к проверке',
+        done: 'Готово',
+        stopped: 'Остановлено',
+        canceled: 'Отменено',
     },
     words: {
         permission: 'Разрешение',

@@ -85,6 +85,7 @@ export const en = {
     view: {
         a11y: 'Work view',
         list: 'List',
+        board: 'Board',
         map: 'Map',
         expandMap: 'Open the map beside the session',
     },

@@ -1137,6 +1137,9 @@ describe('phone Work List → Map', () => {
             expect(await apply(workIntents.recent)).toEqual({ status: 'applied' });
             expect(screen.findByTestId('session-work-state-recent-more')).toBeNull();
             expect(await apply(workIntents.recent)).toEqual({ status: 'unchanged' });
+            await screen.pressByTestIdAsync('session-work-view:board');
+            expect(screen.findByTestId('session-work-board-card:session:mapped-child')).not.toBeNull();
+            expect(screen.findHostByTestId('session-work-scroll')).toBe(scroll);
             expect(await apply(workIntents.map)).toEqual({ status: 'applied' });
             // Finished leaves intentionally fold out of Map; the unfinished child's real node proves the view switched.
             expect(screen.findHostByTestId('session-work-map-node-session:mapped-child')).not.toBeNull();

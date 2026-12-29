@@ -19403,6 +19403,7 @@ const de: typeof en = {
     view: {
         a11y: 'Arbeitsansicht',
         list: 'Liste',
+        board: 'Board',
         map: 'Karte',
         expandMap: 'Karte neben der Session öffnen',
     },
@@ -23426,6 +23427,16 @@ const de: WorkStatusTranslations = {
         finished: 'Fertig',
         idle: 'Inaktiv',
         offline: 'Offline',
+    },
+    pieces: {
+        needs_you: 'Braucht dich',
+        can_start: 'Kann beginnen',
+        working: 'In Arbeit',
+        waiting: 'Wartet',
+        ready_for_review: 'Bereit zur Prüfung',
+        done: 'Erledigt',
+        stopped: 'Gestoppt',
+        canceled: 'Abgebrochen',
     },
     words: {
         permission: 'Berechtigung',

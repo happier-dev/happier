@@ -1,4 +1,4 @@
-import { HAPPIER_WORK_STATUS_BUCKETS } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_WORK_STATUS_BUCKETS, type PieceGroup } from '@happier-dev/plugin-ui/presentation';
 
 import { t } from '@/text';
 
@@ -13,4 +13,9 @@ export const WORK_STATUS_BUCKETS: readonly WorkStatusBucket[] = HAPPIER_WORK_STA
 /** The one label for a status bucket (Needs you · Working · Finished · Idle · Offline). */
 export function describeWorkStatusBucket(bucket: WorkStatusBucket): string {
     return t(`workStatus.buckets.${bucket}`);
+}
+
+/** The one label for where a piece of work stands (Needs you · Can start · Working · Waiting · Ready for review · Done). */
+export function describePieceGroup(group: PieceGroup): string {
+    return t(`workStatus.pieces.${group}`);
 }

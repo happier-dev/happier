@@ -1535,6 +1535,12 @@ export {
   type HappierWorkStatusTone,
 } from './work/workStatus.js';
 export {
+  PIECE_GROUP_ORDER,
+  resolvePieceGroup,
+  type PieceGroup,
+  type PieceGroupInput,
+} from './work/pieces/pieceGroup.js';
+export {
   HAPPIER_WORK_PANE_METRICS,
   HAPPIER_WORK_TEXT,
   resolveHappierWorkTextStep,

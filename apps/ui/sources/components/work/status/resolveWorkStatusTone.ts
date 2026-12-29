@@ -46,6 +46,8 @@ export type WorkStatusPresentation = HappierWorkStatusPresentation & Readonly<{
     informativeWord?: true;
     /** Owner-projected outcome when the displayed state alone cannot identify it. */
     failedOutcome?: boolean;
+    /** A current question or held step, independent of failure attention. */
+    hasCurrentRequest?: true;
 }>;
 
 /** Attention placement and navigation use the same admitted actionable item type. */
@@ -158,7 +160,12 @@ export type WorkStatusInput =
         /** A needs-you notice the transcript has moved past: told in the past tense, no longer asking. */
         earlier?: boolean;
     }> }>
-    | Readonly<{ kind: 'workflow_run'; facts: WorkflowFacts & Readonly<{ state: WorkStatusRunState; cancelRequested?: boolean; viewerCanAct?: boolean }> }>
+    | Readonly<{ kind: 'workflow_run'; facts: WorkflowFacts & Readonly<{
+        state: WorkStatusRunState;
+        cancelRequested?: boolean;
+        viewerCanAct?: boolean;
+        heldStep?: WorkflowRunSummaryV1['heldStep'];
+    }> }>
     | Readonly<{ kind: 'workflow_step'; facts: WorkflowFacts & Readonly<{ lifecycle: WorkStatusStepLifecycle; runStopPending?: boolean }> }>
     | Readonly<{ kind: 'session'; facts: Readonly<{
         word: string;
@@ -446,14 +453,17 @@ export function resolveWorkStatusTone(input: WorkStatusInput): WorkStatusPresent
             const status = presentWorkflow(facts.state, RUN_STATUS[facts.state], facts.state === 'cancelled'
                 ? { ...facts, inAttentionWindow: false } : facts);
             const outcome = facts.outcome === 'completed_with_failures' ? true : facts.outcome === 'not_set_up' ? false : undefined;
-            const outcomeFacts = outcome === undefined ? {} : { failedOutcome: outcome };
-            if (facts.viewerCanAct !== false || status.tone !== 'attention') return { ...status, ...outcomeFacts };
+            const additionalFacts = {
+                ...(outcome === undefined ? {} : { failedOutcome: outcome }),
+                ...(facts.state !== 'cancelled' && facts.heldStep && facts.viewerCanAct !== false ? { hasCurrentRequest: true as const } : {}),
+            };
+            if (facts.viewerCanAct !== false || status.tone !== 'attention') return { ...status, ...additionalFacts };
             const waiting = facts.state === 'waiting_for_review'
                 || (status.bucket === 'needs_you' && RUN_STATUS[facts.state].bucket === 'working');
             return {
                 ...workStatus(facts.state, { bucket: waiting ? 'idle' : RUN_STATUS[facts.state].bucket, tone: 'neutral' },
                     waiting ? t('workStatus.words.waiting') : status.word),
-                ...outcomeFacts,
+                ...additionalFacts,
             };
         }
         case 'workflow_step': {
@@ -465,21 +475,28 @@ export function resolveWorkStatusTone(input: WorkStatusInput): WorkStatusPresent
             return presentWorkflow(facts.lifecycle, STEP_STATUS[facts.lifecycle], facts);
         }
         case 'session': {
-            const { awareness, viewer, settled, word, archiving, requestFollowEvent, latestWorkerUpdate } = input.facts;
+            const { awareness, viewer, settled, word, archiving, requestFollowEvent, latestWorkerUpdate,
+                currentRequest, currentRequestRef } = input.facts;
             const attentionType = input.facts.attentionType ?? null;
             const status = readUiSessionAwarenessWorkStatus({ awareness: { ...awareness, viewer, archiving }, settled });
             const actionable = attentionType !== null && inboxItemViewV1(attentionType) === 'needs_you';
-            const outcome = latestWorkerUpdate?.ownerState === 'failed' ? { failedOutcome: true } : {};
+            // A retained report can belong to an earlier turn while the Session works or waits for its owner now.
+            const activeWork = status.bucket === 'working' || awareness.waitsForOwner
+                || status.bucket === 'offline' && awareness.operational.primary === 'working';
+            const outcome = !activeWork && latestWorkerUpdate?.ownerState === 'failed' ? { failedOutcome: true } : {};
             if (status.quietManualStanding && !actionable) {
                 return { ...workStatus(status.state, status, t('status.keptInAttention'), attentionType), ...outcome, quietManualStanding: true };
             }
             const quietRequest = requestFollowEvent && !resolveFollowDeliveryV1({ policies: [{ preset: 'important' }], event: requestFollowEvent }).person.push;
+            const hasCurrentRequest = actionable && (currentRequest || currentRequestRef
+                || status.actionRequiredReason === 'request' || viewer?.attention.reasons.includes('user_action_required'));
             return {
                 ...workStatus(status.state, {
                     bucket: actionable ? 'needs_you' : status.bucket === 'needs_you' ? 'idle' : status.bucket,
                     tone: status.tone === 'attention' && (!actionable || quietRequest) ? 'neutral' : status.tone,
                 }, word, attentionType),
                 ...outcome,
+                ...(hasCurrentRequest ? { hasCurrentRequest: true } : {}),
                 ...(awareness.turnRetry || awareness.waitsForOwner && !actionable ? { informativeWord: true } : {}),
             };
         }

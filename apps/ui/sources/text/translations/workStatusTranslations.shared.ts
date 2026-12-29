@@ -8,6 +8,17 @@ export type WorkStatusTranslations = Readonly<{
         idle: string;
         offline: string;
     }>;
+    /** Where a piece of work stands: the groups of a Work Board and of a job's parts. */
+    pieces: Readonly<{
+        needs_you: string;
+        can_start: string;
+        working: string;
+        waiting: string;
+        ready_for_review: string;
+        done: string;
+        stopped: string;
+        canceled: string;
+    }>;
     /** The short word a pending request shows in a row's status slot. */
     words: Readonly<{
         permission: string;
@@ -25,6 +36,16 @@ export const en: WorkStatusTranslations = {
         finished: 'Finished',
         idle: 'Idle',
         offline: 'Offline',
+    },
+    pieces: {
+        needs_you: 'Needs you',
+        can_start: 'Can start',
+        working: 'Working',
+        waiting: 'Waiting',
+        ready_for_review: 'Ready for review',
+        done: 'Done',
+        stopped: 'Stopped',
+        canceled: 'Canceled',
     },
     words: {
         permission: 'Permission',

@@ -19409,6 +19409,7 @@ const it: typeof en = {
     view: {
         a11y: 'Vista del lavoro',
         list: 'Elenco',
+        board: 'Bacheca',
         map: 'Mappa',
         expandMap: 'Apri la mappa accanto alla sessione',
     },
@@ -23916,6 +23917,16 @@ const it: WorkStatusTranslations = {
         finished: 'Concluso',
         idle: 'Inattivo',
         offline: 'Offline',
+    },
+    pieces: {
+        needs_you: 'Ha bisogno di te',
+        can_start: 'Può iniziare',
+        working: 'In corso',
+        waiting: 'In attesa',
+        ready_for_review: 'Pronto da rivedere',
+        done: 'Fatto',
+        stopped: 'Interrotto',
+        canceled: 'Annullato',
     },
     words: {
         permission: 'Permesso',
