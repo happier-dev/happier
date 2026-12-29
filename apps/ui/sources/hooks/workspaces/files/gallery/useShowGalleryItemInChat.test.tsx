@@ -75,7 +75,7 @@ it('closes a Details drawer that covers the chat on a desktop and keeps the dock
   const scopeId = createSessionPaneScopeId('session', home.serverId);
   // The Media tab is open in a Details drawer over the Session (1440 with Files docked beside it).
   const drawerOverChat: AppPaneScopeLayoutState = {
-    arrangement: 'session', mainHidden: false, mainDrawerOpen: false, effectiveDetailsOpen: true, detailsAvailable: false,
+    arrangement: 'session', mainHidden: false, mainCanHide: true, mainDrawerOpen: false, effectiveDetailsOpen: true, detailsAvailable: false,
     containerWidthPx: 1100, containerHeightPx: 860, mainRegionWidthPx: 700, mainRegionHeightPx: 860,
     multiPaneEnabled: true, deviceType: 'tablet', bottomPresentation: 'hidden',
     layout: { kind: 'twoPane', main: 'docked', right: 'docked', details: 'overlay' },

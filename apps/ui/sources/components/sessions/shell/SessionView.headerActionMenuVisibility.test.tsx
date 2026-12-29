@@ -1910,7 +1910,7 @@ describe('SessionView header action menu visibility', () => {
       const serverId = account.home.id;
       const paneScopeId = createSessionPaneScopeId(sessionId, serverId);
       paneGeometry.layout = {
-        arrangement: 'session', mainHidden: false, mainDrawerOpen: false, effectiveDetailsOpen: false, detailsAvailable: true,
+        arrangement: 'session', mainHidden: false, mainCanHide: false, mainDrawerOpen: false, effectiveDetailsOpen: false, detailsAvailable: true,
         containerWidthPx: 1440, containerHeightPx: 900, mainRegionHeightPx: 900, mainRegionWidthPx: 1200,
         multiPaneEnabled: true, deviceType: 'tablet', bottomPresentation: 'docked',
         layout: { main: 'docked', kind: 'single', right: 'hidden', details: 'hidden' },
@@ -1969,7 +1969,7 @@ describe('SessionView header action menu visibility', () => {
       sessionState.session = createSessionFixture({ id: sessionId, serverId, active: false, encryptionMode: 'plain' });
       windowDimensionsState.width = 3440;
       paneGeometry.layout = {
-        arrangement: 'session', mainHidden: false, mainDrawerOpen: false, effectiveDetailsOpen: false, detailsAvailable: true,
+        arrangement: 'session', mainHidden: false, mainCanHide: false, mainDrawerOpen: false, effectiveDetailsOpen: false, detailsAvailable: true,
         containerWidthPx: 3150, containerHeightPx: 1140, mainRegionHeightPx: 1140, mainRegionWidthPx: 1200,
         multiPaneEnabled: true, deviceType: 'tablet', bottomPresentation: 'docked',
         layout: { main: 'docked', kind: 'twoPane', right: 'docked', details: 'hidden' },

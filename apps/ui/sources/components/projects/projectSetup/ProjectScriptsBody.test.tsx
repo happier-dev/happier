@@ -658,7 +658,7 @@ async function render(
   const renderedBody = host.bottomPresentation ? (
       <AppPaneScopeLayoutProvider
         value={{
-          arrangement: 'session', mainHidden: false, mainDrawerOpen: false, effectiveDetailsOpen: false, detailsAvailable: true,
+          arrangement: 'session', mainHidden: false, mainCanHide: false, mainDrawerOpen: false, effectiveDetailsOpen: false, detailsAvailable: true,
           containerWidthPx: 1440,
           containerHeightPx: 600,
           mainRegionWidthPx: 1440,

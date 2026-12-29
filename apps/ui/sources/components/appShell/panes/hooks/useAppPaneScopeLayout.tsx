@@ -6,6 +6,7 @@ import type { ResolvedBottomPanePresentation } from '@/components/ui/panels/reso
 export type AppPaneScopeLayoutState = Readonly<{
     arrangement: PaneArrangement;
     mainHidden: boolean;
+    mainCanHide: boolean;
     mainDrawerOpen: boolean;
     effectiveDetailsOpen: boolean;
     detailsAvailable: boolean;

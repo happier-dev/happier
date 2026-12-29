@@ -10,7 +10,11 @@ let width = 1200;
 // Geometry and the disconnected network are system boundaries; pane/settings owners remain real.
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-    return createReactNativeWebMock({ View: 'View', useWindowDimensions: () => ({ width, height: 900, scale: 1, fontScale: 1 }) });
+    const windowDimensions = () => ({ width, height: 900, scale: 1, fontScale: 1 });
+    return createReactNativeWebMock({ View: 'View',
+        Dimensions: { get: windowDimensions, addEventListener: () => ({ remove() {} }) },
+        useWindowDimensions: windowDimensions,
+    });
 });
 installDisconnectedServerSocketBoundary();
 const { storage } = await import('@/sync/domains/state/storageStore');
@@ -149,6 +153,65 @@ describe('AppPaneScopeHost main column', () => {
         expect(layouts.at(-1)?.mainDrawerOpen).toBe(true);
         expect(paneRef.current?.scopeState?.mainHidden).toBe(false);
     });
+    it.each(['Session', 'Project', 'empty Details'] as const)(
+        'restores %s at phone width and reapplies the saved hide when wide again',
+        async pageKind => {
+            storage.getState().applyLocalSettings({ paneArrangement: 'editor' }, { source: 'ui' });
+            const mainColumn = { hideLabel: 'Hide page', showLabel: 'Show page', identity: { name: 'Page' } };
+            const details = <div />;
+            const detailsAdapter = { destinationIds: ['details'], defaultDestinationId: 'details', render: () => details };
+            const surfaceScope = pageKind === 'Project'
+                ? { targetKind: 'project', projectId: 'repo', projectionPhase: 'current' } as const
+                : undefined;
+            function Page() {
+                const pane = useAppPaneScope('app');
+                return <AppPaneScopeHost scopeId="app" arrangement="honour"
+                    mainColumn={mainColumn} main={<>
+                        <Main />
+                        <button onClick={() => pane.openDetailsTab({
+                            key: 'file:a.ts', kind: 'file', title: 'a.ts', resource: { kind: 'file', path: 'a.ts' },
+                        }, { intent: 'preview', origin: 'main' })} />
+                    </>}
+                    emptyEditorPane={<div />}
+                    surfaceScope={surfaceScope}
+                    detailsPaneBuiltinAdapter={detailsAdapter}
+                />;
+            }
+            const page = () => <AppPaneProvider><Page /></AppPaneProvider>;
+            const screen = await renderScreen(page());
+            const main = () => screen.root.findByType('MainStateProbe').props;
+            const mainRegion = () => screen.findByTestId('multi-pane-main-column')!.props;
+            const resize = async (nextWidth: number) => {
+                width = nextWidth;
+                await screen.update(page());
+                const host = screen.root.findAll(node => node.type === 'View' && typeof node.props.onLayout === 'function')[0];
+                await act(async () => host.props.onLayout({ nativeEvent: { layout: { width, height: 900 } } }));
+            };
+
+            if (pageKind !== 'empty Details') {
+                const button = screen.root.findByType('button');
+                await act(async () => button.props.onClick());
+            }
+            await act(async () => {
+                expect(await invokeScopeAction('shell.column.set', { column: 'main', visible: false })).toEqual({ ok: true });
+            });
+            expect(main().hidden).toBe(true);
+            expect(mainRegion()['aria-hidden']).toBe(true);
+
+            await resize(390);
+            expect(main().main.hidden).toBe(false);
+            expect(mainRegion()['aria-hidden']).toBeUndefined();
+            expect(main().main.canHide).toBe(false);
+            expect(readShellColumnActionOwner('main')?.available).toBe(false);
+            expect(screen.findByTestId('pane-main-restore-fallback')).toBeFalsy();
+            expect(main().hidden).toBe(true);
+
+            await resize(1200);
+            expect(main().hidden).toBe(true);
+            expect(mainRegion()['aria-hidden']).toBe(true);
+        },
+    );
+
     it('does not expose hiding for a host without a named main column', async () => {
         const screen = await renderScreen(<Harness detailsOpen unnamed />);
         expect(screen.root.findByType('MainStateProbe').props.main).toBeNull();

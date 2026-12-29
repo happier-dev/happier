@@ -35,7 +35,6 @@ import type { PaneMainColumnDescriptor, PaneMainColumnState } from './mainColumn
 import { AppPaneScopeControls } from './AppPaneScopeControls';
 import { RightSidebarActionsContext, type RightSidebarActions } from '@/components/appShell/rightSidebar/rightSidebarActions';
 import { RightPanePlacementReporterContext, type RightPanePresentation } from './rightPanePlacement';
-import type { ResolvedPaneLayout } from '@/components/ui/panels/paneBreakpoints';
 import { resolvePluginUiRuntimeFormFactor } from './layout/resolveMultiPaneDeviceType';
 import {
     resolveSelectedPaneDestination,
@@ -341,17 +340,16 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
         : detailsPaneEnabled ? detailsOpen : false));
     // The full-screen Terminal takes the phone page while Details keeps the open editor mounted.
     const effectiveDetailsOpen = keepDetailsMounted && (besidePage || !terminalPageActive);
-    const mainHiddenPreference = mainHidden;
-    const resolveMainHidden = React.useCallback((layout: ResolvedPaneLayout) => (
-        props.mainColumn !== undefined && mainHiddenPreference && layout.kind !== 'single'
-        && (rightOpen || effectiveDetailsOpen)
-    ), [effectiveDetailsOpen, mainHiddenPreference, props.mainColumn, rightOpen]);
-    React.useEffect(() => followSignal(recovery, (ownerShown) => {
-        // Route-owned details cannot be seen by the reducer.
-        if (props.selectedPaneTabKey === undefined && ownerShown && mainHiddenPreference && !rightOpen && !effectiveDetailsOpen) {
-            dispatch({ type: 'setMainHidden', scopeId: props.scopeId, hidden: false });
-        }
-    }), [dispatch, effectiveDetailsOpen, mainHiddenPreference, props.scopeId, props.selectedPaneTabKey, recovery, rightOpen]);
+    React.useEffect(() => {
+        // The narrow layout can temporarily drop the empty editor or put Terminal in its place.
+        if (!besidePage) return;
+        return followSignal(recovery, (ownerShown) => {
+            // Route-owned details cannot be seen by the reducer.
+            if (props.selectedPaneTabKey === undefined && ownerShown && mainHidden && !rightOpen && !effectiveDetailsOpen) {
+                dispatch({ type: 'setMainHidden', scopeId: props.scopeId, hidden: false });
+            }
+        });
+    }, [besidePage, dispatch, effectiveDetailsOpen, mainHidden, props.scopeId, props.selectedPaneTabKey, recovery, rightOpen]);
     const drawerControls = React.useRef<Readonly<{ open(): void; close(): void }> | null>(null);
     const receiveDrawerControls = React.useCallback((controls: typeof drawerControls.current) => {
         drawerControls.current = controls;
@@ -769,7 +767,6 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
                     surfaceScope={paneSurfaceScope}
                     descriptor={props.mainColumn}
                     rightOpen={presentedRightOpen}
-                    detailsOpen={effectiveDetailsOpen}
                     sideAvailable={besidePage && ((rightSidebarAdapter !== null && rightSidebarAdapter.available !== false) || rightPaneBuiltinAdapter !== null)}
                     arrangementHonoured={arrangementHonoured}
                     onControlsChange={props.onMainColumnControlsChange}
@@ -782,7 +779,7 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
             </RightPanePlacementReporterContext.Provider>
             </RightSidebarActionsContext.Provider>
         </PluginSurfaceDestinationNavigationBindingProvider>
-    ), [effectiveDetailsOpen, enclosingNavigationBinding, paneNavigationBinding, paneSurfaceScope, props.arrangement, props.mainColumn, props.onMainColumnControlsChange, props.scopeId,
+    ), [arrangementHonoured, besidePage, enclosingNavigationBinding, paneNavigationBinding, paneSurfaceScope, props.mainColumn, props.onMainColumnControlsChange, props.scopeId,
         presentedRightOpen, rightPaneBuiltinAdapter, rightSidebarAdapter, setMainHidden, setSideVisible, wrapScopeContent]);
 
     if (props.selectedPaneTabKey !== undefined) {
@@ -822,8 +819,7 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
             detailsOpenedFrom={destinationDetails?.companion === true ? 'main' : detailsOpenedFrom}
             bottomOpen={bottomOpen}
             arrangement={arrangement}
-            mainHidden={props.mainColumn !== undefined && mainHiddenPreference}
-            resolveMainHidden={resolveMainHidden}
+            mainHidden={props.mainColumn !== undefined && mainHidden}
             onSetMainHidden={setMainHidden}
             onMainDrawerControlsChange={receiveDrawerControls}
             onBeforeMainDrawerOpen={captureMainDrawerFocus}

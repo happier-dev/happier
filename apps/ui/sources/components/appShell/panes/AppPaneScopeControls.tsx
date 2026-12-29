@@ -19,7 +19,6 @@ export function AppPaneScopeControls(props: Readonly<{
     surfaceScope?: PaneSurfaceScope | null;
     descriptor?: PaneMainColumnDescriptor;
     rightOpen: boolean;
-    detailsOpen: boolean;
     sideAvailable: boolean;
     arrangementHonoured: boolean;
     onControlsChange?: (controls: PaneMainColumnState | null) => void;
@@ -32,8 +31,7 @@ export function AppPaneScopeControls(props: Readonly<{
     const detailNavigation = usePresentedDetailNavigationChrome();
     const folded = layout?.layout.main === 'overlay';
     const hidden = layout?.mainHidden === true || (folded && !layout?.mainDrawerOpen);
-    const canHide = props.descriptor !== undefined && layout != null
-        && layout.layout.kind !== 'single' && (props.rightOpen || layout.effectiveDetailsOpen || props.detailsOpen);
+    const canHide = props.descriptor !== undefined && layout?.mainCanHide === true;
     const labels = React.useMemo(() => ({
         hideLabel: props.descriptor?.hideLabel ?? '', showLabel: props.descriptor?.showLabel ?? '',
     }), [props.descriptor?.hideLabel, props.descriptor?.showLabel]);

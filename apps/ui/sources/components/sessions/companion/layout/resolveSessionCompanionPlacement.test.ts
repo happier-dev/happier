@@ -24,7 +24,7 @@ const shown: SessionCompanionPreferenceV1 = {
 
 function paneLayout(overrides: Partial<AppPaneScopeLayoutState> = {}): AppPaneScopeLayoutState {
     return {
-        arrangement: 'session', mainHidden: false, mainDrawerOpen: false, effectiveDetailsOpen: false, detailsAvailable: true,
+        arrangement: 'session', mainHidden: false, mainCanHide: false, mainDrawerOpen: false, effectiveDetailsOpen: false, detailsAvailable: true,
         containerWidthPx: 1440,
         containerHeightPx: 900,
         mainRegionHeightPx: 900,

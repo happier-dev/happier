@@ -42,7 +42,7 @@ it.each(['machine', 'managed'] as const)('keeps physical main arrangement, %s ch
         const [shown, setShown] = React.useState(false);
         const [hidden, setHidden] = React.useState(false);
         showDetail = setShown;
-        const layout: AppPaneScopeLayoutState = { arrangement: 'session', mainHidden: hidden, mainDrawerOpen: true,
+        const layout: AppPaneScopeLayoutState = { arrangement: 'session', mainHidden: hidden, mainCanHide: true, mainDrawerOpen: true,
             effectiveDetailsOpen: false, detailsAvailable: false, containerWidthPx: 1200, containerHeightPx: 900,
             mainRegionWidthPx: 800, mainRegionHeightPx: 900, multiPaneEnabled: true, deviceType: 'tablet',
             layout: { kind: 'twoPane', main: 'docked', right: 'docked', details: 'hidden' }, bottomPresentation: 'hidden' };
@@ -50,7 +50,7 @@ it.each(['machine', 'managed'] as const)('keeps physical main arrangement, %s ch
             descriptor={{ hideLabel: 'Hide Project', showLabel: 'Show Project', identity: { name: 'Project' } }}
             surfaceScope={{ targetKind: 'project', projectContext, projectionPhase: 'current', accountLifetime: {
                 scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }),
-            } }} rightOpen detailsOpen={false} sideAvailable arrangementHonoured setHidden={setHidden}
+            } }} rightOpen sideAvailable arrangementHonoured setHidden={setHidden}
             setSideVisible={() => {}} sideActions={{ current: null }}><Detail shown={shown} /></AppPaneScopeControls></AppPaneScopeLayoutProvider>;
     }
     const screen = await renderScreen(<PresentedDetailNavigationProvider><Fixture /></PresentedDetailNavigationProvider>);
@@ -98,13 +98,13 @@ it('releases previous detail pages across remounts under one chrome provider', a
     }
     function Page(props: Readonly<{ index: number }>) {
         const [page] = React.useState(() => { const value = { index: props.index }; pages.push(new WeakRef(value)); return value; });
-        const layout: AppPaneScopeLayoutState = { arrangement: 'session', mainHidden: false, mainDrawerOpen: true,
+        const layout: AppPaneScopeLayoutState = { arrangement: 'session', mainHidden: false, mainCanHide: true, mainDrawerOpen: true,
             effectiveDetailsOpen: false, detailsAvailable: false, containerWidthPx: 1200, containerHeightPx: 900,
             mainRegionWidthPx: 800, mainRegionHeightPx: 900, multiPaneEnabled: true, deviceType: 'tablet',
             layout: { kind: 'twoPane', main: 'docked', right: 'docked', details: 'hidden' }, bottomPresentation: 'hidden' };
         return <AppPaneScopeLayoutProvider value={layout}><AppPaneScopeControls scopeId={`session-${props.index}`}
             descriptor={{ hideLabel: 'Hide', showLabel: 'Show', identity: { name: 'Session' } }}
-            rightOpen detailsOpen={false} sideAvailable arrangementHonoured setHidden={() => {}}
+            rightOpen sideAvailable arrangementHonoured setHidden={() => {}}
             setSideVisible={() => {}} sideActions={{ current: null }}><Detail page={page} /></AppPaneScopeControls></AppPaneScopeLayoutProvider>;
     }
     let show = (_index: number) => {};
@@ -150,13 +150,13 @@ it.each([[true, false], [false, true]] as const)('offers column show/hide in the
         return null;
     }
     // On web the pane layout reports `tablet` at every width; the host's beside-page fact arrives as the props.
-    const layout: AppPaneScopeLayoutState = { arrangement: 'session', mainHidden: false, mainDrawerOpen: true,
+    const layout: AppPaneScopeLayoutState = { arrangement: 'session', mainHidden: false, mainCanHide: !phone, mainDrawerOpen: true,
         effectiveDetailsOpen: false, detailsAvailable: false, containerWidthPx: phone ? 390 : 1200, containerHeightPx: 844,
         mainRegionWidthPx: phone ? 390 : 800, mainRegionHeightPx: 844, multiPaneEnabled: true, deviceType: 'tablet',
         layout: { kind: 'twoPane', main: 'docked', right: 'docked', details: 'hidden' }, bottomPresentation: 'hidden' };
     const screen = await renderScreen(<PresentedDetailNavigationProvider><AppPaneScopeLayoutProvider value={layout}>
         <AppPaneScopeControls scopeId="environment" descriptor={{ hideLabel: 'Hide page', showLabel: 'Show page', identity: { name: 'Staging' } }}
-            rightOpen detailsOpen={false} sideAvailable={!phone} arrangementHonoured={!phone} setHidden={() => {}}
+            rightOpen sideAvailable={!phone} arrangementHonoured={!phone} setHidden={() => {}}
             setSideVisible={() => {}} sideActions={{ current: null }}><Detail /></AppPaneScopeControls>
     </AppPaneScopeLayoutProvider></PresentedDetailNavigationProvider>);
     try {
