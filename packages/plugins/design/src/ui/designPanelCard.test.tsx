@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { installHostedWebPluginUiHostApiClientBootstrap, type HostedWebPluginUiClientRealm } from '../../../../plugin-sdk/src/ui/hostedWebClientBootstrapCore.js';
 
 import { createFillTemplate } from '../testkit/fillTemplate.js';
 import { DESIGN_LAYER_ATTRIBUTE } from '../render/renderDesignFrame.js';
@@ -245,6 +248,89 @@ describe('Design panel card', () => {
         await card.press('Select this part');
         expect(card.calls.select).toHaveBeenLastCalledWith(expect.objectContaining({ layerId: root }));
         await card.unmount();
+    });
+
+    it('opens the sheet at 390px only with a coarse primary pointer', async () => {
+        const identity = { instanceId: 'panel-part', mountNonce: 'phone' };
+        vi.stubGlobal('parent', { postMessage() {} });
+        vi.stubGlobal('__HAPPIER_UI_FRAME_BOOTSTRAP_V1__', { identity, frameOrigin: window.location.origin, hostOrigin: 'https://host.test' });
+        expect(installHostedWebPluginUiHostApiClientBootstrap(window as unknown as HostedWebPluginUiClientRealm)).toBe(true);
+        let pointer: 'fine' | 'coarse' = 'fine';
+        vi.stubGlobal('matchMedia', (media: string) => ({
+            media,
+            matches: media === `(pointer: ${pointer})` || media === (pointer === 'coarse' ? '(hover: none)' : '(hover: hover)'),
+            addEventListener() {},
+            removeEventListener() {},
+        }));
+        const width = vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(390);
+        const height = vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(844);
+        window.dispatchEvent(new Event('resize'));
+        // jsdom has no dialog top layer. The production presenter still owns the modal.
+        const dialog = HTMLDialogElement.prototype;
+        const saved = ['showModal', 'close'].map(key => [key, Object.getOwnPropertyDescriptor(dialog, key)] as const);
+        Object.defineProperties(dialog, {
+            showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true; } },
+            close: { configurable: true, value(this: HTMLDialogElement) { this.open = false; } },
+        });
+        let cleanup = async () => {};
+        onTestFinished(async () => {
+            try { await cleanup(); }
+            finally {
+                width.mockRestore();
+                height.mockRestore();
+                window.dispatchEvent(new Event('resize'));
+                vi.unstubAllGlobals();
+                for (const [key, descriptor] of saved) {
+                    if (descriptor) Object.defineProperty(dialog, key, descriptor);
+                    else Reflect.deleteProperty(dialog, key);
+                }
+            }
+        });
+        const ui = await createPluginUiTestkit({
+            identity, authorPlugin: { id: 'happier.design', version: '0.0.0' }, surface: () => null,
+            surfaceContext: createSurfaceContextFixture({ reducedMotion: true }),
+            adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+        });
+        cleanup = () => ui.dispose();
+        const onLockPart = vi.fn();
+        const onFeedbackPart = vi.fn();
+        const props = { onLockPart, onFeedbackPart, partPresentation: ui.context };
+        const card = await mount(props);
+        cleanup = async () => {
+            try { await card.unmount(); }
+            finally { await ui.dispose(); }
+        };
+        const layerId = WORK.frames.f2!.layerTree.roots[0]!;
+        const layer = card.container.querySelector('.dpc-host')!.shadowRoot!.querySelector(`[${DESIGN_LAYER_ATTRIBUTE}="${layerId}"]`)!;
+        const pressPart = () => act(async () => layer.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true })));
+        await pressPart();
+        expect(card.container.querySelector('[role=menu]')).not.toBeNull();
+        expect(card.container.querySelector('dialog[open]')).toBeNull();
+        await card.press('Keep unchanged');
+        expect(onLockPart).toHaveBeenCalledWith('v2', expect.objectContaining({ frameId: 'f2', layerId }), true);
+        onLockPart.mockClear();
+        pointer = 'coarse';
+        const open = async () => {
+            await pressPart();
+            const sheet = card.container.querySelector<HTMLDialogElement>('dialog[open]');
+            expect(sheet).not.toBeNull();
+            expect(sheet!.style.alignItems).toBe('flex-end');
+            expect(card.container.querySelector('[role=menu]')).toBeNull();
+            return sheet!;
+        };
+        const sheet = await open();
+        expect(sheet.textContent).toContain('Ask the agent about this');
+        expect(sheet.textContent).toContain('Select this part');
+        expect(sheet.querySelector('[role=switch][aria-checked=false]')).not.toBeNull();
+        await act(async () => [...sheet.querySelectorAll<HTMLElement>('[role=button],button')].find(button => button.textContent === 'Done')!.click());
+        expect(card.container.querySelector('dialog[open]')).toBeNull();
+        expect(onLockPart).not.toHaveBeenCalled();
+        await open();
+        await card.press('Keep unchanged');
+        expect(onLockPart).toHaveBeenCalledWith('v2', expect.objectContaining({ frameId: 'f2', layerId }), true);
+        await open();
+        await card.press('Comment');
+        expect(onFeedbackPart).toHaveBeenCalledWith('v2', expect.objectContaining({ layerId }), 'discussion');
     });
 
     it('leaves the Mix preview when the person opens one of the designs', async () => {

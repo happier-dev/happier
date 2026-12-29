@@ -568,7 +568,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
 
     return <div className={inDetails ? 'dpc-pane' : undefined}>
         <DesignPanelCard inDetails={Boolean(inDetails)} title={improvement ? say('plugins.design.ui.keepImproving3', 'Keep improving {name}', { name: improvement.name }) : say('plugin.design.workflows.panel.title', 'Design panel')} variants={results.variants}
-            density="B" focusVariantId={focus}
+            density="B" focusVariantId={focus} partPresentation={input.feedbackPresentation}
             onFocusVariant={id => { setFocus(id); setStale(undefined); }}
             onOpenInDetails={id => { void actOn(find(id), details, true); }}
             onImplement={id => { void actOn(find(id), implement); }}

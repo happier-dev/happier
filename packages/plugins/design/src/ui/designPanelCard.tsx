@@ -11,6 +11,10 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type HTMLAttributes, type KeyboardEvent, type ReactNode } from 'react';
 
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
+import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
+import { Button, FlowSheet, ModalCardFooterActions, resolveHappierViewportClass } from '@happier-dev/plugin-ui';
+import { PluginUiProvider } from '@happier-dev/plugin-ui/advanced';
+import { isHappierCoarsePrimaryPointer } from '@happier-dev/plugin-ui/environment';
 
 import { DesignStylesheet } from './DesignStylesheet.js';
 import { designLayerLockFor, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
@@ -145,6 +149,7 @@ export type DesignPanelCardProps = Readonly<{
   onLockPart?: (variantId: string, part: DesignMixPart, locked: boolean) => void;
   /** Opens the design's comment composer at a part, addressed to the agent or to the discussion. */
   onFeedbackPart?: (variantId: string, part: DesignMixPart, audience: 'agent' | 'discussion') => void;
+  partPresentation?: Pick<RenderContext, 'hostApi' | 'surface'>;
   /** Feedback on the whole design, without a new round: the same composer, about the frame the card shows. */
   onFeedback?: (variantId: string) => void;
   selecting?: DesignPanelSelecting;
@@ -679,7 +684,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
     return { pickedHere, previousPicks };
   }, [props.mixParts, focus, focusWork]);
   // A press that swaps the foot keeps the keyboard where the person is working: the picker, the preview's tab, or back.
-  const [part, setPart] = useState<Readonly<{ variantId: string; part: DesignMixPart }> | null>(null);
+  const [part, setPart] = useState<Readonly<{ variantId: string; part: DesignMixPart; sheet: boolean }> | null>(null);
   // The review note whose part is shown, and whether a phone shows all the notes.
   const [shownNote, setShownNote] = useState<Readonly<{ variantId: string; noteId: string }> | null>(null);
   const [notesOpen, setNotesOpen] = useState(false);
@@ -977,13 +982,32 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
     const partOf = (layerId: string) =>
       focusWork && focus.frameId ? designMixPart(focusWork, focus.frameId, layerId, focus.index, focus.selectionPin) : null;
     const { onSelectToMix, onLockPart, onFeedbackPart } = props;
-    const pressed = !selecting && part?.variantId === focus.id ? part.part : null;
+    const pressed = !mix && !selecting && part?.variantId === focus.id ? part.part : null;
+    const sheetPresentation = part?.sheet ? props.partPresentation : undefined;
+    const closePart = () => setPart(null);
     const lockFrame = pressed ? focusWork?.frames[pressed.frameId] : undefined;
     const locked = Boolean(lockFrame && designLayerLockFor(lockFrame.layerTree, pressed!.layerId));
     const menuRow = (icon: DesignIconName, text: string, close: () => void, onPress: () => void) => (
-      <button type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); onPress(); }}>
+      <button type="button" role={sheetPresentation ? undefined : 'menuitem'} className="dce-mi2" onClick={() => { close(); onPress(); }}>
         <DesignIcon name={icon} size={16} /><span className="t">{text}</span>
       </button>
+    );
+    const partCommands = (pressed: DesignMixPart, close: () => void) => (
+      <>
+        {onFeedbackPart ? menuRow('sparkle', say('plugins.design.ui.askTheAgentAboutThis', 'Ask the agent about this'), close, () => onFeedbackPart(focus.id, pressed, 'agent')) : null}
+        {onSelectToMix ? menuRow('parts', say('plugins.design.ui.selectThisPart', 'Select this part'), close, () => onSelectToMix(pressed)) : null}
+        {onFeedbackPart ? menuRow('comment', say('plugins.design.ui.comment', 'Comment'), close, () => onFeedbackPart(focus.id, pressed, 'discussion')) : null}
+        {onLockPart ? (
+          <>
+            <i className="dce-hr" />
+            <div className="dpc-keep">
+              <DesignIcon name="lock" size={16} />
+              <span><b>{say('plugins.design.ui.keepUnchanged', 'Keep unchanged')}</b><em>{say('plugins.design.ui.directEditsAndAgentProposals', 'Direct edits and agent proposals can’t change it. Theme and token changes still flow through it.')}</em></span>
+              <DesignSwitch name={say('plugins.design.ui.keepUnchanged', 'Keep unchanged')} on={locked} onFlip={() => { close(); onLockPart(focus.id, pressed, !locked); }} />
+            </div>
+          </>
+        ) : null}
+      </>
     );
     const pick = selecting ? selecting.onToggle ? {
       label: say('plugins.design.ui.partsOfArrowKeysMove', 'Parts of {title}. Arrow keys move between parts, Space selects.', { title: focus.title }),
@@ -997,29 +1021,24 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
       selected: NOTHING_PICKED,
       onToggle: (layerId: string) => {
         const next = partOf(layerId);
-        if (next) setPart({ variantId: focus.id, part: next });
+        if (!next) return;
+        const document = cardRef.current?.ownerDocument;
+        const viewport = document?.documentElement;
+        const sheet = Boolean(props.partPresentation && viewport && isHappierCoarsePrimaryPointer() && resolveHappierViewportClass({
+          width: viewport.clientWidth || document.defaultView?.innerWidth || 0,
+          height: viewport.clientHeight || document.defaultView?.innerHeight || 0,
+        }) === 'compact');
+        setPart({ variantId: focus.id, part: next, sheet });
       },
-      ...(pressed ? { menu: {
+      ...(pressed && !sheetPresentation ? { menu: {
         layerId: pressed.layerId,
         name: pressed.name,
         locked,
-        onClose: () => setPart(null),
+        onClose: closePart,
         children: (close: () => void) => (
           <>
             <div className="dpc-pmh"><b>{pressed.name}</b><span>{focus.title}</span></div>
-            {onFeedbackPart ? menuRow('sparkle', say('plugins.design.ui.askTheAgentAboutThis', 'Ask the agent about this'), close, () => onFeedbackPart(focus.id, pressed, 'agent')) : null}
-            {onSelectToMix ? menuRow('parts', say('plugins.design.ui.selectThisPart', 'Select this part'), close, () => onSelectToMix(pressed)) : null}
-            {onFeedbackPart ? menuRow('comment', say('plugins.design.ui.comment', 'Comment'), close, () => onFeedbackPart(focus.id, pressed, 'discussion')) : null}
-            {onLockPart ? (
-              <>
-                <i className="dce-hr" />
-                <div className="dpc-keep">
-                  <DesignIcon name="lock" size={16} />
-                  <span><b>{say('plugins.design.ui.keepUnchanged', 'Keep unchanged')}</b><em>{say('plugins.design.ui.directEditsAndAgentProposals', 'Direct edits and agent proposals can’t change it. Theme and token changes still flow through it.')}</em></span>
-                  <DesignSwitch name={say('plugins.design.ui.keepUnchanged', 'Keep unchanged')} on={locked} onFlip={() => { close(); onLockPart(focus.id, pressed, !locked); }} />
-                </div>
-              </>
-            ) : null}
+            {partCommands(pressed, close)}
           </>
         ),
       } } : {}),
@@ -1166,8 +1185,17 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
                   resolveAsset={focus.resolveAsset ?? props.resolveAsset}
                   fonts={focus.fonts}
                   pick={pick}
-                  ring={shown ? { layerId: shown.layerId, label: shown.name } : undefined}
+                  ring={sheetPresentation && pressed ? { layerId: pressed.layerId, label: pressed.name }
+                    : shown ? { layerId: shown.layerId, label: shown.name } : undefined}
                 />
+                {pressed && sheetPresentation ? (
+                  <PluginUiProvider hostApi={sheetPresentation.hostApi} context={sheetPresentation.surface}>
+                    <FlowSheet open onOpenChange={open => { if (!open) closePart(); }} title={pressed.name} subtitle={focus.title}
+                      footer={<ModalCardFooterActions><Button title={say('plugins.design.ui.done', 'Done')} onPress={closePart} /></ModalCardFooterActions>}>
+                      <div className="dpc-part-sheet">{partCommands(pressed, closePart)}</div>
+                    </FlowSheet>
+                  </PluginUiProvider>
+                ) : null}
               </div>
             ) : historyNotice ? (
               <div className="dpc-state" role="status"><span>{historyNotice}</span></div>
@@ -1344,7 +1372,8 @@ export const DESIGN_PANEL_CARD_CSS = `
 .dpc-part em{right:0;border-radius:9px;background:var(--dce-text);color:var(--dce-base)}
 .dpc .dpc-pmenu{width:300px;max-width:calc(100vw - 16px);padding:6px}
 .dpc-pmenu .dce-mi2{height:34px;gap:10px;padding:0 8px;font-size:var(--dce-body-size)}
-.dpc-pmenu .dce-mi2 svg{color:var(--dce-text2)}
+.dpc-pmenu .dce-mi2 svg,.dpc-part-sheet .dce-mi2 svg{color:var(--dce-text2)}
+.dpc-part-sheet .dce-mi2{width:100%;min-height:44px;font-size:var(--dce-body-size)}
 .dpc-pmh{display:flex;align-items:baseline;gap:6px;min-width:0;padding:6px 8px 8px}
 /* The part's name is the menu's subject: the design's title gives way to it in a narrow Board column. */
 .dpc-pmh b{flex:none;max-width:100%;font-weight:var(--dce-semi);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
