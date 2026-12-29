@@ -676,6 +676,11 @@ const createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock = vi.h
     return vi.fn<(...args: Parameters<CreateQualifiedAuthGroupCoordinator>) =>
         ReturnType<CreateQualifiedAuthGroupCoordinator> | ReturnType<typeof stub>>(stub);
 });
+const emptyConnectedServicesProjection = {
+    connectedServicesV2: [],
+    connectedServiceCredentialRevisionsV1: [],
+    connectedAccountGroupsV4: [],
+};
 const CODEX_QUALIFIED_SERVICE = {
     pluginId: 'happier.agent.codex',
     localId: 'openai-codex',
@@ -21620,7 +21625,7 @@ describe('startDaemonSessionControlRuntime', () => {
             if (backgroundRun) {
                 const publishPool = () => runtime.reconcileConnectedServicesProjection({
                     source: 'changes', executionAuthority: 'runtime_recovery', signal: stopInput.signal,
-                    connectedServiceRefs: [service], connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [],
+                    connectedServiceRefs: [service], ...emptyConnectedServicesProjection,
                 });
                 // Home reoffers input after the actual runner retires.
                 const readInputOnPredecessor = async (message: string, seq: number) => {
@@ -21717,7 +21722,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 if (keyChanged) revisionA = rotatedRevisionA;
                 const reconciliation = runtime.reconcileConnectedServicesProjection({
                     source: 'changes', executionAuthority: 'runtime_recovery', signal: stopInput.signal,
-                    connectedServiceRefs: [service], connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [],
+                    connectedServiceRefs: [service], ...emptyConnectedServicesProjection,
                 });
                 const outcome = await Promise.race([
                     reconciliation.then(() => 'reconciled'), exit.promise.then(() => 'runner exit'),
@@ -21779,7 +21784,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 : scenario !== 'reattachment' && !duringReattachment && !claimedBeforeStartup && !piRecovery
                 ? runtime.reconcileConnectedServicesProjection({
                     source: 'changes', executionAuthority: 'runtime_recovery', signal: new AbortController().signal,
-                    connectedServiceRefs: [service], connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [],
+                    connectedServiceRefs: [service], ...emptyConnectedServicesProjection,
                 })
                 : runtime.initializeReattachedSessions().then(() => {
                     if (piRecovery) expect(registry.getBySessionId(sessionId)?.activeBindings).toEqual([
@@ -21887,7 +21892,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 pool = { accountId: accountA, generation: 3 };
                 await runtime.reconcileConnectedServicesProjection({
                     source: 'changes', executionAuthority: 'runtime_recovery', signal: stopInput.signal,
-                    connectedServiceRefs: [service], connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [],
+                    connectedServiceRefs: [service], ...emptyConnectedServicesProjection,
                 });
                 await sendQueued('cedar');
                 expect(piVendor.requests).toEqual([
@@ -21961,7 +21966,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 pool = { accountId: accountA, generation: 3 };
                 await runtime.reconcileConnectedServicesProjection({
                     source: 'changes', executionAuthority: 'runtime_recovery', signal: stopInput.signal,
-                    connectedServiceRefs: [service], connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [],
+                    connectedServiceRefs: [service], ...emptyConnectedServicesProjection,
                 });
                 await deliverQueued('cedar');
                 expect(vendor.mock.calls).toEqual(scenario === 'active turn'
@@ -22050,7 +22055,7 @@ describe('startDaemonSessionControlRuntime', () => {
                             const { reconcileConnectedServicesProjectionForPluginConsumers } = await import('../connectedServices/purposeBindings/reconcileConnectedServicesProjectionForPluginConsumers');
                             await reconcileConnectedServicesProjectionForPluginConsumers({
                                 notification: { source: 'startup' as const, executionAuthority: 'passive_projection' as const, signal: stopInput.signal,
-                                    connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [] },
+                                    ...emptyConnectedServicesProjection },
                                 reconcile: async notification => await runtime.reconcileConnectedServicesProjection(notification),
                                 invalidateConfiguredExternalSessionSources() {},
                                 invalidateConnectedAccounts() { for (const listener of projectionListeners) listener(); },
@@ -22263,11 +22268,11 @@ describe('startDaemonSessionControlRuntime', () => {
                 });
             const reconnect = () => runtime.reconcileConnectedServicesProjection({
                 source: 'reconnect', executionAuthority: 'passive_projection', signal: new AbortController().signal,
-                connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [],
+                ...emptyConnectedServicesProjection,
             });
             const notifyHome = () => runtime.reconcileConnectedServicesProjection({
                 source: 'changes', executionAuthority: 'runtime_recovery', signal: new AbortController().signal,
-                connectedServiceRefs: [service], connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [],
+                connectedServiceRefs: [service], ...emptyConnectedServicesProjection,
             });
             if (scenario === 'same account renewed') {
                 await expect(notifyHome()).resolves.toBeUndefined();
@@ -22489,6 +22494,7 @@ describe('startDaemonSessionControlRuntime', () => {
         updateSessionMetadataWithRetryMock.mockClear();
         vi.mocked(callSessionRpc).mockClear();
         const reconcileCurrentProjection = () => runtime.reconcileConnectedServicesProjection({
+            ...emptyConnectedServicesProjection,
             source: 'changes',
             executionAuthority,
             signal: new AbortController().signal,
@@ -23071,6 +23077,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect(readQualifiedCredential).toHaveBeenCalledTimes(2);
             } else {
                 const notification = {
+                    ...emptyConnectedServicesProjection,
                     source: 'reconnect' as const, executionAuthority: 'passive_projection' as const,
                     signal: new AbortController().signal,
                     connectedServicesV2: [{ serviceId, profiles: [{ profileId, status: 'connected' as const, kind: 'oauth' as const }], groups: [] }],
@@ -23215,6 +23222,7 @@ describe('startDaemonSessionControlRuntime', () => {
         onTestFinished(() => runtime.stopControlServer());
 
         await runtime.reconcileConnectedServicesProjection({
+            ...emptyConnectedServicesProjection,
             source: 'changes',
             executionAuthority: 'passive_projection',
             signal: new AbortController().signal,
@@ -23395,6 +23403,7 @@ describe('startDaemonSessionControlRuntime', () => {
 
         try {
             await runtime.reconcileConnectedServicesProjection({
+                ...emptyConnectedServicesProjection,
                 source: 'changes',
                 executionAuthority: 'passive_projection',
                 signal: new AbortController().signal,
@@ -23592,6 +23601,7 @@ describe('startDaemonSessionControlRuntime', () => {
         }) as typeof process.kill);
 
         const presentProjection = {
+            ...emptyConnectedServicesProjection,
             source: 'changes' as const,
             executionAuthority: 'passive_projection' as const,
             signal: new AbortController().signal,
@@ -23899,8 +23909,8 @@ describe('startDaemonSessionControlRuntime', () => {
                         { kind: 'profile', serviceId, profileId, credentialRevision },
                     ])! },
                 });
-                const projection = { source: 'changes' as const, executionAuthority: 'passive_projection' as const,
-                    signal: new AbortController().signal, connectedServicesV2: [{ serviceId: 'anthropic' as const,
+                const projection = { ...emptyConnectedServicesProjection,
+                    source: 'changes' as const, executionAuthority: 'passive_projection' as const, signal: new AbortController().signal, connectedServicesV2: [{ serviceId: 'anthropic' as const,
                         profiles: [{ profileId, status: 'connected' as const, kind: 'token' as const }], groups: [] }],
                     connectedServiceCredentialRevisionsV1: [{ serviceId: 'anthropic' as const, profileId, credentialRevision }] };
                 await expect(runtime.reconcileConnectedServicesProjection({ ...projection,

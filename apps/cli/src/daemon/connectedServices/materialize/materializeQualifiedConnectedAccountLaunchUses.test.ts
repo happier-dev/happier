@@ -265,7 +265,7 @@ describe('materializeQualifiedConnectedAccountLaunchUses', () => {
         expect(probeEnvironment.COPILOT_GITHUB_TOKEN).toBe('gho_fixture-selected');
         return { currentModelId: 'native-model', models: [{ modelId: 'native-model', name: 'Native' }], modes: null, configOptions: null };
       },
-    });
+    }, undefined);
     expect(models).toEqual([expect.objectContaining({ modelId: 'native-model' })]);
     const open = vi.fn(async (_request: unknown) => ({ dispose: async () => {} }));
     const context = { signal, services: { connectedAccounts: {

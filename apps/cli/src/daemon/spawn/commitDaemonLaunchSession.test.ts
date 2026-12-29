@@ -20,6 +20,7 @@ import { createBaseSessionForAttach } from '@/agent/runtime/createBaseSessionFor
 import type { SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
 import type { Metadata } from '@/api/types';
 import { createSessionAttachFile } from '@/daemon/sessionAttachFile';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { McpServerCatalogEntryV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
@@ -1056,7 +1057,7 @@ describe('commitDaemonLaunchSession', () => {
                     installationXWingPublicKey: decodeBase64(installed.installationXWingPk, 'base64url'),
                     content: { kind: 'teamCredential', payload: { v: 1, domain: 'happier.team-credential-direct-material',
                       homeServerIdentityId: homeId, teamId, resourceId, resourceRevision, recipientAccountId: accountId,
-                      sourceMember: { kind: 'provider_credential_slot', connectionId: 'pc_gateway', credentialSlotId: 'apiKey' },
+                      sourceMember: { kind: 'provider_credential_slot', connectionId: ProviderConnectionIdSchema.parse('pc_gateway'), credentialSlotId: 'apiKey' },
                       sourceVersion: value, material: { kind: 'provider_api_key', value, runtimeBinding: {
                         provider: { identity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' }, definitionRevision: 1 },
                         endpoints: [{ endpointTemplateId: 'responses', normalizedUrl: 'https://provider.test/v1',

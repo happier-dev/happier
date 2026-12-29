@@ -24,6 +24,7 @@ import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/e
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import type { AgentSessionConfigurationSnapshot, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createCopilotAgentRuntime } from '../../../../../../packages/plugins/copilot/src/agent/runtime/factory';
+import { AGENT_DEFINITION as copilotDefinition } from '../../../../../../packages/plugins/copilot/src/agent/definition';
 import { COPILOT_PLUGIN } from '../../../../../../packages/plugins/copilot/src/manifest';
 import { COPILOT_PREFLIGHT_SESSION_CONTROLS } from '../../../../../../packages/plugins/copilot/src/agent/acp/preflight';
 import { CURSOR_PREFLIGHT_SESSION_CONTROLS } from '../../../../../../packages/plugins/cursor/src/agent/preflight/models';
@@ -460,7 +461,14 @@ describe('Agent registration catalog projections', () => {
       });
       const acquireEnvironment = vi.fn(async () => ({ COPILOT_GITHUB_TOKEN: 'synthetic-picker-account' }));
       const result = await probeAgentModelsBestEffort({
-        agentId: 'copilot', catalogEntry: projected, cwd: toolRoot, timeoutMs: 10_000,
+        agentId: 'copilot',
+        catalogEntry: {
+          ...projected,
+          id: copilotDefinition.id,
+          cliSubcommand: copilotDefinition.core.cliSubcommand,
+          vendorResumeSupport: copilotDefinition.core.resume.vendorResume,
+        },
+        cwd: toolRoot, timeoutMs: 10_000,
         accountSettings: null, env: {}, acquireEnvironment,
       });
       const { availableModels: offered } = AgentModelsProbeObservationSchema.parse(result);
@@ -480,19 +488,22 @@ describe('Agent registration catalog projections', () => {
         permissionIntent: { value: null, updatedAtMs: 0 },
         options: {},
       });
+      const manifest = PluginManifestV2Schema.parse(COPILOT_PLUGIN.manifest);
+      const agent = manifest.contributes.agents?.[0];
+      if (!agent) throw new Error('Copilot Agent declaration is required');
       const first = configuration('Vendor Two', 1);
       const next = configuration('Vendor One', 2);
       const open = async (target: Pick<Extract<AgentSessionOpenRequest, { kind: 'resume' }>, 'kind' | 'providerSessionId'> | { kind: 'create' },
         selection: AgentSessionConfigurationSnapshot, check: (session: AgentSessionRuntime,
           currentModel: () => string | null | undefined) => Promise<void>) => {
         const signal = new AbortController().signal;
-        const pluginId = COPILOT_PLUGIN.manifest.id;
+        const pluginId = manifest.id;
         const publications = createNativeAgentSessionPublications({
           agentId: 'copilot', session: null, signal, isCurrent: () => true, supportsInFlightSteer: false,
         });
         const services = createUnavailablePluginServices();
         const context = createAcpSessionRuntimeContextFixture({
-          agent: COPILOT_PLUGIN.manifest.contributes.agents![0], pluginId, sessionId: 'session', directory: toolRoot,
+          agent, pluginId, sessionId: 'session', directory: toolRoot,
           publications, signal,
           services: { ...services, connectedAccounts: { ...services.connectedAccounts, async getBinding() { return null; } } },
           protocols: { acp: {
