@@ -80,15 +80,18 @@ function readPathToken(rest: string, stop: RegExp): string {
   return token.replace(/[:.,]+$/u, '');
 }
 
-type RootOccurrence = Readonly<{ rest: string }>;
-
-/** Every place `normalizedRoot` is named as a real path prefix inside one text. */
-function* readRootOccurrences(text: string, normalizedRoot: string): Generator<RootOccurrence> {
+/** Read complete path candidates that start with the project root. */
+function* readAbsolutePathCandidates(text: string, normalizedRoot: string): Generator<string> {
+  const urlPrefix = normalizedRoot.startsWith('/') ? 'file://' : 'file:///';
   let index = text.indexOf(normalizedRoot);
   while (index >= 0) {
     const after = text[index + normalizedRoot.length];
-    if (after === '/' || after === ':') {
-      yield { rest: text.slice(index + normalizedRoot.length) };
+    // Node stacks and missing-module errors can spell paths as file URLs.
+    const urlStart = index - urlPrefix.length;
+    const tokenStart = urlStart >= 0 && text.startsWith(urlPrefix, urlStart) ? urlStart : index;
+    if ((tokenStart === 0 || PATH_TOKEN_STOP.test(text.charAt(tokenStart - 1)))
+      && (after === '/' || after === ':')) {
+      yield text.slice(index);
     }
     index = text.indexOf(normalizedRoot, index + 1);
   }
@@ -111,16 +114,13 @@ function isProjectRelativeSourcePath(path: string): boolean {
 
 function resolveContainedLocation(params: Readonly<{
   sourceRoot: string;
-  normalizedRoot: string;
   path: string;
   line?: number;
   column?: number;
 }>): PluginDiagnosticSourceLocation | null {
   const trimmed = params.path.trim();
   if (!trimmed || !SOURCE_FILE_EXTENSION.test(trimmed)) return null;
-  const absolute = trimmed.startsWith('/')
-    ? resolve(`${params.normalizedRoot}${trimmed}`)
-    : resolve(params.sourceRoot, trimmed);
+  const absolute = resolve(params.sourceRoot, trimmed);
   const file = toContainedRelativeFile(params.sourceRoot, absolute);
   if (!file) return null;
   return Object.freeze({
@@ -159,12 +159,11 @@ export function findPluginDiagnosticSourceLocation(params: Readonly<{
       .map(toForwardSlashes);
 
     for (const text of normalizedTexts) {
-      for (const { rest } of readRootOccurrences(text, normalizedRoot)) {
-        const located = readLocatedSuffix(rest);
+      for (const candidate of readAbsolutePathCandidates(text, normalizedRoot)) {
+        const located = readLocatedSuffix(candidate);
         if (!located) continue;
         const location = resolveContainedLocation({
           sourceRoot,
-          normalizedRoot,
           path: located.path,
           line: located.line,
           column: located.column,
@@ -181,7 +180,6 @@ export function findPluginDiagnosticSourceLocation(params: Readonly<{
         if (!located || !isProjectRelativeSourcePath(located.path)) continue;
         const location = resolveContainedLocation({
           sourceRoot,
-          normalizedRoot,
           path: located.path,
           line: located.line,
           column: located.column,
@@ -191,11 +189,10 @@ export function findPluginDiagnosticSourceLocation(params: Readonly<{
     }
 
     for (const text of normalizedTexts) {
-      for (const { rest } of readRootOccurrences(text, normalizedRoot)) {
+      for (const candidate of readAbsolutePathCandidates(text, normalizedRoot)) {
         const location = resolveContainedLocation({
           sourceRoot,
-          normalizedRoot,
-          path: readPathToken(rest, PATH_TOKEN_STOP),
+          path: readPathToken(candidate, PATH_TOKEN_STOP),
         });
         if (location) return location;
       }

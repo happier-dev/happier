@@ -10,6 +10,10 @@ test proves the disposable-daemon path described by that command. None of
 those results proves that a client mounted a UI or completed an unrelated user
 flow.
 
+When an author diagnostic identifies a file inside your project, its source
+location is relative to the project root. Follow that location to the file and,
+when available, the line and column.
+
 ## Plugin errors
 
 Use `PluginError` for a stable failure that callers can handle by code. Catch

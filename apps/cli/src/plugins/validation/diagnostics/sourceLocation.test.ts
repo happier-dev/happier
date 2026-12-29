@@ -47,6 +47,23 @@ describe('findPluginDiagnosticSourceLocation', () => {
     })).toBeNull();
   });
 
+  it('prefers a real project frame over an outside frame with a mirrored path', () => {
+    expect(findPluginDiagnosticSourceLocation({
+      texts: [
+        `    at activate (/opt/runtime${SOURCE_ROOT}/src/daemon.ts:7:19)`,
+        `    at activate (file://${SOURCE_ROOT}/src/daemon.ts:32:4)`,
+      ],
+      sourceRoot: SOURCE_ROOT,
+    })).toEqual({ file: 'src/daemon.ts', line: 32, column: 4 });
+  });
+
+  it('ignores a bare outside path that mirrors the project path', () => {
+    expect(findPluginDiagnosticSourceLocation({
+      texts: [`Cannot find module imported from /opt/runtime${SOURCE_ROOT}/src/entry.ts`],
+      sourceRoot: SOURCE_ROOT,
+    })).toBeNull();
+  });
+
   it('refuses a relative candidate that escapes the project root', () => {
     expect(findPluginDiagnosticSourceLocation({
       texts: ['../../private/other-project/daemon.ts(7,19): error TS2307: nope.'],

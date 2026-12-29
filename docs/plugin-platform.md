@@ -15753,6 +15753,9 @@ dependency preparation may reclaim an empty workspace file or one whose first
 line identifies Happier's transient configuration; author-owned configurations
 remain protected.
 
+In 0.3 development source, author diagnostics check an absolute path token
+against the author project root before rendering a project-relative location.
+
 In 0.3 development source, module-load and activation diagnostics carry
 `details.cause`: `phase` (`resolve`, `transpile`, `evaluate`, or
 `activate`), `code`, and `retryable`. Recognized Node codes and JavaScript error
