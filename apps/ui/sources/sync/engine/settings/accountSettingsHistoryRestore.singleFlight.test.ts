@@ -1,3 +1,4 @@
+import { ACCOUNT_SETTINGS_V2_HISTORY_MUTATE_BATCH_PATH, AccountSettingsV2HistoryMutationBatchRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createDeferred } from '@/dev/testkit';
@@ -6,7 +7,7 @@ import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernance
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { encodeBase64 } from '@/encryption/base64';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { normalizeAccountSettingsHistoryAfterTransfer } from './accountSettingsHistoryRestore';
+import { normalizeAccountSettingsHistoryAfterTransfer, readNewestAccountSettingsHistory } from './accountSettingsHistoryRestore';
 import { createSocketAccountEncryptionObservation } from '@/sync/api/account/apiAccountEncryptionMode';
 import { bindAccountEncryptionObservation } from '@/sync/http/accountEncryptionObservationBinding';
 import { markAccountSettingsHeadUnverified, retainAccountSettingsRawSnapshot } from './accountSettingsRawSnapshot';
@@ -316,6 +317,78 @@ describe('Account Settings history maintenance requests', () => {
             expect(new Set(detailReads).size).toBe(versions.length);
             // The two waiting triggers share one later pass, so destination authority is captured twice, not three times.
             expect(authorityReads).toBe(2);
+        } finally {
+            release.resolve();
+            context.dispose();
+            await home.dispose();
+        }
+    });
+
+    it('re-reads batched versions before selecting an earlier Settings snapshot', async () => {
+        const entered = createDeferred<void>();
+        const release = createDeferred<void>();
+        const versions = [5, 6];
+        const old = { t: 'plain', v: { profiles: [{ id: 'legacy' }], preferredLanguage: 'de' } };
+        const written = { t: 'plain', v: { preferredLanguage: 'de' } };
+        const stored = new Map<number, typeof old | typeof written>(versions.map(version => [version, old]));
+        const reads: number[] = [];
+        const epoch = '2026-01-01T00:00:00.000Z';
+        let batchWrites = 0;
+        const home = await serveAccountHomes({
+            homes: [{ key: 'home', serverUrl: 'https://history-handoff-batch.test', accountId: 'alice', accountMode: 'plain',
+                encryptionCurrentness: () => ({ mode: 'plain', version: 1, settingsVersion: 7,
+                    signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }) }],
+            route: async request => {
+                if (request.path === '/v1/account/entity-rows/profiles/transfer') return Response.json({
+                    status: 'present', revision: 2, content: { t: 'plain', v: {
+                        v: 1, phase: 'active', sourceSettingsVersion: 6, migratedLogicalRevision: 1, inventory: [],
+                    } },
+                });
+                if (request.path.startsWith('/v1/account/entity-rows/')) return Response.json({ error: 'not_found' }, { status: 404 });
+                if (request.path === '/v2/account/settings/history') return Response.json({ snapshots: versions.map(version => ({
+                    version, createdAt: epoch, contentKind: 'plain', byteLength: 100,
+                })) });
+                if (request.path === ACCOUNT_SETTINGS_V2_HISTORY_MUTATE_BATCH_PATH) {
+                    batchWrites++;
+                    const { mutations } = AccountSettingsV2HistoryMutationBatchRequestSchema.parse(request.body);
+                    expect(mutations.map(mutation => mutation.version)).toEqual(versions);
+                    if (batchWrites === 1) {
+                        for (const version of versions) stored.set(version, written);
+                    }
+                    return Response.json({ results: versions.map(version => ({
+                        version, status: batchWrites === 1 ? 'applied' : 'conflict',
+                    })) });
+                }
+                const detail = /^\/v2\/account\/settings\/history\/(\d+)$/.exec(request.path);
+                if (!detail) return undefined;
+                const version = Number(detail[1]);
+                reads.push(version);
+                if (reads.length === 1) { entered.resolve(); await release.promise; }
+                return Response.json({ version, createdAt: epoch, content: stored.get(version) });
+            },
+        });
+        const context = await captureLazyActionAccountContext(home.homes.home!.id);
+        try {
+            const scan = (activeTransferredRoots: string[]) => normalizeAccountSettingsHistoryAfterTransfer({
+                credentials: context.credentials, encryption: null,
+                settingsScope: { serverId: context.serverId, accountId: context.accountId },
+                destinationAuthority: { activeTransferredRoots },
+                requestContext: { request: context.request, isCurrent: context.accountLifetime.isCurrent },
+            });
+            const first = scan(['profiles']);
+            await entered.promise;
+            const next = readNewestAccountSettingsHistory({
+                credentials: context.credentials, encryption: null,
+                settingsScope: { serverId: context.serverId, accountId: context.accountId },
+                request: context.request, isCurrent: context.accountLifetime.isCurrent,
+                matches: raw => Array.isArray(raw.profiles) && raw.profiles.length > 0,
+            });
+            release.resolve();
+            expect(await first).toEqual({ status: 'complete' });
+            expect(await next).toBeNull();
+            expect(batchWrites).toBe(1);
+            expect(reads.slice(0, 2)).toEqual(versions);
+            expect(reads.slice(2).sort((a, b) => a - b)).toEqual(versions);
         } finally {
             release.resolve();
             context.dispose();
