@@ -789,6 +789,44 @@ describe('Design collaboration', () => {
         }
     });
 
+    it('retries an unconfirmed root at its original destination after posting a sticker', async () => {
+        const work = createPricingWork();
+        const frameId = 'pricing-page';
+        const layerId = layerIdByName(work, frameId, 'Start a Team');
+        const thread: DesignCommentThread = {
+            id: 'wave-thread', frameId, nodeId: layerId, where: 'Pricing', resolved: false,
+            parent: { messageId: 'wave-message' }, messages: [],
+        };
+        type DraftValue = Extract<Parameters<PluginUiHostApi['deviceState']>[0], { operation: 'update' }>['initial'];
+        const drafts = new Map<string, DraftValue>();
+        const request: NonNullable<PluginUiHostApi['deviceState']> = async mutation => {
+            if (mutation.operation === 'update') drafts.set(mutation.key, { ...(drafts.get(mutation.key) ?? mutation.initial), ...mutation.set });
+            return { status: 'ready', value: drafts.get(mutation.key) ?? null };
+        };
+        const onComment = vi.fn<NonNullable<DesignCanvasEditorProps['onComment']>>()
+            .mockResolvedValueOnce({ accepted: false, outcomeUnknown: true })
+            .mockResolvedValueOnce({ accepted: true, threadId: thread.id })
+            .mockResolvedValueOnce({ accepted: true });
+        const props = { work, chrome: 'touch' as const, initialFeedback: { frameId, layerId, audience: 'discussion' as const },
+            comments: [thread], onComment, commentDraftDevice: { request, key: 'pricing-draft' },
+            expressionHost: { openExpressionPicker: async () => ({ kind: 'compose' as const, delivery: 'send' as const, choice: refusedMedia[0] }) } };
+        const editor = await mount(props);
+        try {
+            await writeNote(editor.container.querySelector('.dce-thread')!, 'Retry this root.');
+            await act(async () => editor.button('Post comment')!.click());
+            expect(onComment.mock.calls[0]?.[2]).toBeNull();
+            await act(async () => editor.button('Add expression')!.click());
+            expect(editor.container.querySelector('textarea')?.value).toBe('');
+        } finally {
+            await editor.unmount();
+        }
+        const reopened = await mount(props);
+        onTestFinished(reopened.unmount);
+        expect(reopened.container.querySelector('textarea')?.value).toBe('Retry this root.');
+        await act(async () => reopened.button('Post comment')!.click());
+        expect(onComment.mock.calls[2]).toEqual(onComment.mock.calls[0]);
+    });
+
     it('addresses the first note of someone who can only look to the design, and leaves the agent as their other choice', async () => {
         const work = createPricingWork();
         const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
