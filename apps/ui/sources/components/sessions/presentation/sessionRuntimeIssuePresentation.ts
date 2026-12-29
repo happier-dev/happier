@@ -646,7 +646,7 @@ const PROVIDER_REFUSAL_RECOVERIES: Readonly<Partial<Record<string, 'review_conne
     team_credential_provider_binding_unavailable: 'choose_model',
     provider_connection_not_found: 'choose_model',
     provider_model_not_found: 'choose_model',
-} satisfies Partial<Record<ProviderErrorCodeV1, 'review_connection' | 'choose_model'>>;
+} satisfies Partial<Record<ProviderErrorCodeV1 | 'team_credential_provider_binding_unavailable', 'review_connection' | 'choose_model'>>;
 
 export type SessionActivationFailurePresentation = Readonly<{
     message: string;
