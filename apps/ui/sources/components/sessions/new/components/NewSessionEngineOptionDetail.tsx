@@ -461,6 +461,7 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
     const connectedFavoriteModels = React.useMemo(() => getConnectedAccountFavoriteModels(props.favoriteModelSelections ?? [], agentTargetKey),
         [props.favoriteModelSelections, agentTargetKey]);
     const localProviderProjection = useProviderModelProjection({
+        mode: 'picker',
         enabled: !props.providerProjection && providersFeatureEnabled && (props.selectedMachineId !== null || readsAccountCatalog),
         machineId: props.selectedMachineId,
         serverId: props.capabilityServerId,

@@ -353,7 +353,10 @@ export function listAccountCustomProviderBearerConnectionsV1(catalog: ProviderCo
 
 export function describeAccountProviderConnectionV1(settings: ProviderSettingsV1, connection: ProviderConnectionV1,
   definitions: readonly AccountProviderDeclarationV1[],
-  options: Readonly<{ declarationsStatus?: 'loading' | 'ready' | 'unavailable';
+  options: Readonly<{
+    agents?: readonly Readonly<{ agentTargetKey: string; name?: string; requirements: AgentProviderRequirementsV1 }>[];
+    compatibilityMachineId?: string;
+    declarationsStatus?: 'loading' | 'ready' | 'unavailable';
     /** Another person's Machine this view is for. Consent for all Machines doesn't cover it. */
     notAsked?: ProviderMachineNotAskedV1 | undefined }> = {}): DaemonProviderConnectionViewV1 {
   const source = sourceFor(connection, definitions);
@@ -379,6 +382,21 @@ export function describeAccountProviderConnectionV1(settings: ProviderSettingsV1
   const catalogProbeAvailable = source !== null && connection.deployment.kind === 'external'
     && accountCatalogProbeCandidates(readProviderConnectionSourceFactsV1(source.definition).catalogProbes, endpoints)
       .some(({ probe }) => !probe.supplemental);
+  const compatibilityMachineId = options.compatibilityMachineId ?? options.notAsked?.machineId;
+  const compatibility = source && connection.deployment.kind === 'external' && options.agents?.length
+    ? options.agents.flatMap(({ agentTargetKey, name, requirements }) => {
+        if (!name) return [];
+        const { definition } = source;
+        const isBound = (slotId: string) => (compatibilityMachineId
+          ? resolveSavedSecretSlotBindingIdV1(bindings, compatibilityMachineId, slotId)
+          : readSavedSecretSlotBindingIdAtScopeV1(bindings, null, slotId)) !== null;
+        const { result } = resolveProviderBindingDeclarationCompatibilityV1({ agentTargetKey, agent: requirements,
+          endpoints: compatibilityEndpoints(connection, definition, compatibilityMachineId), credential,
+          runtimeCredentialConfigured: credential?.required === false && isBound(credential.slotId),
+          hasRuntimeCredentialCompanions: transport => (transport.additionalCredentials ?? []).every(extra => isBound(extra.slotId)),
+          ...('compatibilityOverrides' in definition ? { compatibilityOverrides: definition.compatibilityOverrides } : {}) });
+        return [{ agentTargetKey, agentName: name, ...projectProviderBindingCompatibilityForConnectionV1(result) }];
+      }) : [];
   return DaemonProviderConnectionViewV1Schema.parse({ connectionId: connection.id,
     contributionKey: connection.source.kind === 'contribution' ? connection.source.contributionKey : null,
     provenance: source?.provenance ?? 'external', displayName: connection.displayName,
@@ -386,7 +404,7 @@ export function describeAccountProviderConnectionV1(settings: ProviderSettingsV1
     ...(contribution?.websiteUrl ? { websiteUrl: contribution.websiteUrl } : {}), role: connection.role,
     displayNameMode: connection.displayNameMode, sourceStatus,
     probeCapability: catalogProbeAvailable ? 'catalog' : contribution?.discovery?.availabilityProbe ? 'availability' : 'none',
-    manualModelPolicy: source?.definition.catalog.manualModelPolicy ?? 'catalog-only', compatibility: [],
+    manualModelPolicy: source?.definition.catalog.manualModelPolicy ?? 'catalog-only', compatibility,
     grants: { accountEnabled: accountState === 'valid', accountState,
       // A consent for a former address or place counts no more. Without the declaration nobody can tell.
       enabledMachineIds: settings.machineGrants.filter(grant => grant.connectionId === connection.id

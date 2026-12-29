@@ -2409,6 +2409,13 @@ This includes migrated Anthropic address-only Profiles. Private Claude homes
 and other keyless connections keep the startup token. A connection with a
 selected API key uses that key.
 
+In 0.3 development, the OpenCode adapter supports keyless Chat Completions
+and Responses connections. Its Responses driver gets a placeholder bearer
+value in the configuration for the connection's base URL. Compatibility comes
+from the shared resolver. The New Session picker uses its reasons for unavailable
+saved models, and connection details can project reasons from the requesting
+Account's saved connection and Agent declarations.
+
 In 0.3 development, `providers/connections/effectiveEndpointV1.ts` is the
 canonical owner for endpoint address and public-policy inheritance. Template,
 Account and Machine headers merge in that order. A required endpoint override

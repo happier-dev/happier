@@ -91,7 +91,12 @@ export function projectProviderCatalogForPicker(input: Readonly<{
         const retained = exception(row);
         const compatible = row.presentation.compatibility !== null
           && row.presentation.compatibility.result.status !== 'incompatible';
-        if (((input.observationScope !== 'account' && !catalog.authorization.authorized) || !compatible) && !retained) continue;
+        const sourceAllowed = input.observationScope === 'account' || catalog.authorization.authorized;
+        // An explicit picker request can explain a shown model that cannot run.
+        // Folded sources and execution catalog readers keep their existing membership.
+        const explainIncompatibility = input.mode === 'picker' && !folded
+          && row.presentation.compatibility?.result.status === 'incompatible';
+        if ((!sourceAllowed || (!compatible && !explainIncompatibility)) && !retained) continue;
         if (hidden && !current && input.mode !== 'management') continue;
         const rowWithheld = folded && !retained;
         if (!rowWithheld || browsableRows) {

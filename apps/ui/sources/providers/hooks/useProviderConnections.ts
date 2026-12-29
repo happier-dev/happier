@@ -9,7 +9,7 @@ import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { providerErrorFromRpcFailure } from '@/providers/actions/client';
 import { useProviderActionClient, type ProviderPendingApproval } from '@/providers/actions/useProviderActionClient';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
-import { PROVIDER_DECLARATION_CONTEXT_SECTIONS, isAccountProviderDeclarationDisabled, readAccountProviderDeclarations, type ProviderDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
+import { PROVIDER_DECLARATION_CONTEXT_SECTIONS, isAccountProviderDeclarationDisabled, readAccountAgentProviderDeclarations, readAccountProviderDeclarations, type ProviderDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
 import { useAccountProviderDeclarationContext } from './useAccountProviderDeclarationContext';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import {
@@ -136,8 +136,14 @@ export function useProviderConnections(input: Readonly<{
             ? { ...current, catalog: catalogAdmission } : current);
     }, [accountLifetime, accountScopeKey, catalogAdmission]);
     const baseData = React.useMemo(() => catalog ? describeAccountProviderConnectionsV1(
-        catalog, readAccountProviderDeclarations(declarationContext), input.connectionId, { declarationsStatus },
-    ) : null, [catalog, declarationContext, declarationsStatus, input.connectionId]);
+        catalog, readAccountProviderDeclarations(declarationContext), input.connectionId, {
+            declarationsStatus,
+            ...(input.connectionId ? {
+                agents: readAccountAgentProviderDeclarations(declarationContext),
+                ...(input.machineId ? { compatibilityMachineId: input.machineId } : {}),
+            } : {}),
+        },
+    ) : null, [catalog, declarationContext, declarationsStatus, input.connectionId, input.machineId]);
     const data = React.useMemo(() => {
         if (!baseData) return baseData;
         const checks = new Map(cachedMachine?.connections.map(row => [row.connectionId, row]));
@@ -145,9 +151,11 @@ export function useProviderConnections(input: Readonly<{
             const checked = checks.get(row.connectionId);
             checks.delete(row.connectionId);
             if (!checked || isAccountProviderDeclarationDisabled(row.contributionKey, declarationContext)) return row;
+            const compatibility = checked.revision === row.revision && checked.compatibility.length > 0
+                ? checked.compatibility : row.compatibility;
             return checked.revision === row.revision && checked.displayName === row.displayName
-                && checked.displayNameMode === row.displayNameMode ? checked
-                : { ...checked, revision: row.revision, displayName: row.displayName, displayNameMode: row.displayNameMode };
+                && checked.displayNameMode === row.displayNameMode && compatibility === checked.compatibility ? checked
+                : { ...checked, revision: row.revision, displayName: row.displayName, displayNameMode: row.displayNameMode, compatibility };
         });
         // Preserve Machine-only rows whose IDs the Account has not deleted.
         const machineBasis = stateMatchesScope && state.accountAnswered ? state.data : cachedMachine;

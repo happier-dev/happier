@@ -1389,7 +1389,9 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
         ...(request.favoriteSelections ? { favoriteSelections: request.favoriteSelections } : {}),
         ...(settingsRead.settings.defaultsByAgentTargetKey[request.agentTargetKey]?.ref
           ? { defaultSelection: settingsRead.settings.defaultsByAgentTargetKey[request.agentTargetKey]!.ref } : {}),
-        mode: savedConnectionsRouteConsumer || request.mode === 'management' ? 'management' : 'picker',
+        mode: savedConnectionsRouteConsumer || request.mode === 'management' ? 'management'
+          : request.mode === 'picker' && !request.providerConnection && !request.application && !request.includeDirectMaterialization
+            ? 'picker' : undefined,
         ...(request.currentSelection ? { currentSelection: request.currentSelection } : {}),
       });
       const catalogByConnectionId = new Map(

@@ -188,11 +188,6 @@ export const OPENCODE_PLUGIN = definePlugin({
           credentialSupport: {
             supportsNoAuth: true,
             supportsAdditionalCredentials: OPENCODE_PROVIDER_COMPANION_CAPACITY,
-            // The Responses driver (`@ai-sdk/openai`) always renders an
-            // Authorization header from its configured key, so OpenCode can only
-            // honour a credential-free Provider over Chat Completions
-            // (`@ai-sdk/openai-compatible`, which omits the header entirely).
-            noAuthProtocols: ['openai-chat'],
             apiKeyTransports: [
               OPENAI_RESPONSES_BEARER_TRANSPORT_V1,
               {

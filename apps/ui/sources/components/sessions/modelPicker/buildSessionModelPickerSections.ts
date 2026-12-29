@@ -417,6 +417,7 @@ export function buildSessionModelPickerSections(input: Readonly<{
                 availability: presentation.selectionDisabled ? 'unavailable' : 'available',
                 unavailableReason: presentation.selectionDisabled
                     ? presentation.primaryStatus?.label ?? t('agentInput.model.unavailable') : null,
+                ...(presentation.compatibilityDetail ? { unavailableDetail: presentation.compatibilityDetail } : {}),
                 accessibilityLabel: `${source.label}, ${presentation.label}`,
             } }];
         });

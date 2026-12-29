@@ -123,13 +123,13 @@ function resolveCredentialOptions(input: AgentProviderBindingMaterializeInput): 
     if (input.binding.runtimeCredentialTransport !== null) {
       throw new Error('OpenCode provider binding credential does not match its selected transport');
     }
-    // `@ai-sdk/openai` renders `Authorization: Bearer <apiKey>` unconditionally,
-    // so there is no Responses configuration that genuinely sends no
-    // authorization. The manifest narrows no-auth support to Chat Completions;
-    // this refuses before launch rather than fabricating a placeholder bearer
-    // that contradicts the selected credential-free Provider.
-    if (input.binding.endpoint.protocol !== 'openai-chat') {
+    if (!isSupportedProtocol(input.binding.endpoint.protocol)) {
       throw new Error('OpenCode cannot drive this wire protocol without a credential');
+    }
+    // The Responses driver requires a bearer value. Keep the placeholder in
+    // this provider's options, which also specify its configured base URL.
+    if (input.binding.endpoint.protocol === 'openai-responses') {
+      return { secretValue: null, apiKey: 'happier-keyless' };
     }
     return { secretValue: null };
   }

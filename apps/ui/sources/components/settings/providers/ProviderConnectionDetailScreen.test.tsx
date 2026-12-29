@@ -3160,6 +3160,25 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(codex?.props.subtitle).toBe('settingsProviders.compatibility.reasons.evidenceMissing');
     });
 
+    it.each(['own', 'shared'] as const)('shows the saved connection compatibility reason on the %s computer', async scope => {
+        if (scope === 'shared') {
+            const shared = createMachineFixture({ ...machines.find(entry => entry.id === 'machine-a')!,
+                isShared: true, access: { custodian: { accountId: 'other-person', displayName: 'Machine owner' },
+                    role: 'use', resourceMode: 'plain', accessState: 'ready' } });
+            await account.restore({ serverIdentityId: 'srv_provider_detail', machines: [shared] });
+            await account.selectMachine(account.serverId, shared.id);
+        }
+        // The socket only reports operational status. Compatibility comes from
+        // the connection read over the Account boundary.
+        installDetailCatalog();
+        const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId="pc_a" />);
+        const disclosure = 'provider-connection-compatibility-incompatible.header';
+        await waitForHomeGovernance(() => expect(screen.findByTestId(disclosure)).not.toBeNull());
+        await screen.pressByTestIdAsync(disclosure);
+        expect(screen.findAllByType(Item).map(item => item.props.subtitle))
+            .toContain('settingsProviders.compatibility.reasons.noCompatibleProtocol');
+    });
+
     it('keeps unknown compatibility fallback coverage at the presentation boundary', () => {
         expect(presentProviderCompatibilityReasons(['future_reason_from_newer_daemon']))
             .toEqual([{ descriptionKey: 'settingsProviders.compatibility.reasons.unknown', known: false }]);

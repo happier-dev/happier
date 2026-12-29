@@ -110,7 +110,6 @@ describe('OpenCode provider-binding adapter V1', () => {
       credentialSupport: {
         supportsNoAuth: true,
         supportsAdditionalCredentials: 1,
-        noAuthProtocols: ['openai-chat'],
         apiKeyTransports: [
           {
             protocol: 'openai-responses',
@@ -198,7 +197,7 @@ describe('OpenCode provider-binding adapter V1', () => {
     },
   });
 
-  it('binds a credential-free Provider over Chat Completions rather than the Responses driver', () => {
+  it('selects an offered protocol for a credential-free Provider', () => {
     const support = PLUGIN_MANIFEST.contributes.agents[0]!.providerRequirements!;
     const resolution = resolveProviderBindingCompatibilityWithFingerprintV1({
       agentTargetKey: 'backend:opencode:built_in',
@@ -209,10 +208,10 @@ describe('OpenCode provider-binding adapter V1', () => {
       model: { id: 'gateway-model', name: 'Gateway model' },
     });
 
-    expect(resolution.result).toMatchObject({ selectedProtocol: 'openai-chat' });
+    expect(resolution.result).toMatchObject({ selectedProtocol: 'openai-responses' });
   });
 
-  it('refuses a credential-free Responses-only Provider before it can be selected', () => {
+  it('admits a credential-free Responses-only Provider', () => {
     const support = PLUGIN_MANIFEST.contributes.agents[0]!.providerRequirements!;
     const resolution = resolveProviderBindingCompatibilityWithFingerprintV1({
       agentTargetKey: 'backend:opencode:built_in',
@@ -224,23 +223,14 @@ describe('OpenCode provider-binding adapter V1', () => {
     });
 
     expect(resolution.result).toMatchObject({
-      status: 'incompatible',
-      reasons: ['no_auth_unsupported'],
+      status: 'experimental',
+      selectedProtocol: 'openai-responses',
     });
-  });
-
-  it('refuses a credential-free Responses binding instead of sending a placeholder bearer', async () => {
-    const base = materializeInput();
-    await expect(OPENCODE_PROVIDER_BINDING_ADAPTER_V1.materialize(materializeInput({
-      binding: {
-        ...base.binding,
-        endpoint: { ...base.binding.endpoint, protocol: 'openai-responses' },
-      },
-    }))).rejects.toThrow(/without a credential/u);
   });
 
   it.each([
     ['openai-chat', '@ai-sdk/openai-compatible', {}],
+    ['openai-responses', '@ai-sdk/openai', { apiKey: 'happier-keyless' }],
   ] as const)('owns the verified %s driver mapping and a session-only selected-model config', async (
     protocol,
     npm,

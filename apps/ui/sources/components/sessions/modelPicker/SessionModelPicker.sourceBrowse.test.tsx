@@ -1,3 +1,4 @@
+import { serializeModelVisibilityRefV1 } from '@happier-dev/protocol/providers/selection/v1';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -950,6 +951,39 @@ describe('SessionModelPicker source browsing', () => {
     expect(screen.findByTestId('model-picker-overlay-empty')).toBeNull();
     expect(screen.findByTestId('model-picker-source-scope-back')).not.toBeNull();
     expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it.each(['own', 'shared'] as const)('shows the resolver reason on a disabled saved model on the %s computer', async scope => {
+    const { projectAccountProviderModelsV1 } = await import('@happier-dev/protocol/providers/catalog/accountModelProjectionV1');
+    const { readAccountAgentProviderRequirements } = await import('@/providers/catalog/accountProviderDeclarations');
+    const connectionId = GATEWAY;
+    const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-chat'),
+      name: 'Chat gateway', baseUrl: 'https://models.example/v1', requiresApiKey: false });
+    const model = { agentTargetKey: AGENT, providerConnectionId: connectionId, modelId: 'chat-only' };
+    const catalog: ProviderConnectionsCatalogV1 = { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+      connections: [{ v: 1, id: connectionId, source: { kind: 'custom', template },
+        role: 'named', displayName: 'Chat gateway', displayNameMode: 'custom', deployment: { kind: 'external' },
+        revision: 1, createdAt: 1, updatedAt: 1 }],
+      manualModelsByConnectionId: { [connectionId]: [{ id: model.modelId, addedAt: 1 }, { id: 'hidden', addedAt: 1 }] },
+      modelVisibilityByRef: { [serializeModelVisibilityRefV1({ scope: 'allAgents', providerConnectionId: connectionId, modelId: 'hidden' })]: 'hidden' },
+    };
+    const declarationContext = { kind: 'account' } as const;
+    const projection = projectAccountProviderModelsV1({ catalog, definitions: [],
+      agent: readAccountAgentProviderRequirements(AGENT, declarationContext),
+      request: { agentTargetKey: AGENT, mode: 'picker' },
+      machine: { machineId: scope === 'own' ? 'own-machine' : CUSTOM_PROVIDER_MACHINE, readError: () => null },
+    });
+    if (projection.status !== 'success') throw new Error(projection.error.code);
+    const choose = vi.fn();
+    const screen = await renderScreen(<SessionModelPicker agentTargetKey={AGENT}
+      declarationContext={declarationContext} nativeModels={[]} providerGroups={projection.groups}
+      providerProjectionAuthoritative selected={null} onSelect={choose} />);
+    const row = `model-picker-overlay-option:${sessionModelSelectionKey(model)}`;
+    await screen.pressByTestIdAsync('selection-list-section-disclosure:unavailable');
+    expect(screen.findByTestId(row)?.props.disabled).toBe(true);
+    expect(screen.getTextContent()).toContain(t('settingsProviders.compatibility.reasons.noCompatibleProtocol'));
+    expect(screen.findByTestId(`model-picker-overlay-option:${sessionModelSelectionKey({ ...model, modelId: 'hidden' })}`)).toBeNull();
+    expect(choose).not.toHaveBeenCalled();
   });
 
   it('explains why an existing Provider cannot be used by the selected Agent', async () => {

@@ -185,7 +185,7 @@ export async function readProviderConnectionDiscoveryProjection(
   // authorization below remain independently fail-closed.
   let compatibilityProjection: ReturnType<NonNullable<typeof deps.acquireCompatibilityProjection>> = null;
   try {
-    if (!admission.scoped) compatibilityProjection = deps.acquireCompatibilityProjection?.() ?? null;
+    compatibilityProjection = deps.acquireCompatibilityProjection?.() ?? null;
   } catch {
     compatibilityProjection = null;
   }
