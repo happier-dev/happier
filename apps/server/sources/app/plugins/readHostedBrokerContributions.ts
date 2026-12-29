@@ -1,7 +1,11 @@
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import type { HttpService } from '@happier-dev/cli-common/plugins/http';
+import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
 import type { BrokerEntryHeaderV1, BrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 
 import type { BrokerHostedOperation, HostedBrokerContribution } from '@/app/deployments/privateBroker/privateBrokerJobs';
+import { openServerPluginWebSocket } from '@/app/net/openServerPluginWebSocket';
 import { warn } from '@/utils/logging/log';
 import { redactServerLogValue } from '@/utils/logging/redactServerLogValue';
 import { hostedBrokerPluginImports } from './hostedBrokerPluginImports';
@@ -9,14 +13,48 @@ import { hostedBrokerPluginImports } from './hostedBrokerPluginImports';
 type Declaration = Readonly<{
     actions: Readonly<Record<string, 'read' | 'write'>>;
     oauth: Readonly<Record<string, readonly string[]>>;
-    load: () => Promise<{ hostedBrokerContribution: HostedBrokerContribution }>;
+    operatorApp?: string;
+    load: () => Promise<
+        | { hostedBrokerContribution: HostedBrokerContribution }
+        | { createHostedBrokerContribution(settings: OperatorAppSettings, host: OperatorAppHost): HostedBrokerContribution }
+    >;
 }>;
+
+type OperatorAppSettings = Readonly<Record<string, string>>;
+type OperatorAppHost = Readonly<{
+    oauthRequest: typeof oauthRequest;
+    openWebSocket: HttpService['openWebSocket'];
+    reportUnavailable(reason: string): void;
+}>;
+export type HostedBrokerOperatorOptions = Readonly<{
+    operatorApps?: Readonly<Record<string, OperatorAppSettings>>;
+    openOperatorWebSocket?: HttpService['openWebSocket'];
+}>;
+
+/** Adapt the native exchanges to the Broker's shared HTTP transport. */
+function oauthRequest(http: Pick<HttpService, 'request'>, signal: AbortSignal): typeof fetch {
+    return async (url, init) => {
+        const headers = new Headers(init?.headers);
+        const { method, body } = init ?? {};
+        if ((method !== undefined && method !== 'GET' && method !== 'POST')
+            || (body != null && typeof body !== 'string' && !(body instanceof URLSearchParams))) {
+            throw new PluginError({ code: 'installation_conflict' });
+        }
+        const response = await http.request({
+            url: String(url), method,
+            headers: Object.fromEntries(headers),
+            ...(body == null ? {} : { body: Buffer.from(body.toString(), 'utf8') }), redirect: 'error',
+        }, { signal });
+        return new Response(response.status === 204 ? null : Buffer.from(response.body),
+            { status: response.status, headers: response.headers });
+    };
+}
 
 type CredentialMode = Pick<BrokerEntryHeaderV1, 'ref' | 'authenticationModeId'>;
 const bundled: Readonly<Record<string, Declaration>> = hostedBrokerPluginImports;
 
 /** Resolve a cold declaration by its qualified identity before loading its implementation. */
-export function readHostedBrokerContributions(configured: readonly HostedBrokerContribution[]) {
+export function readHostedBrokerContributions(configured: readonly HostedBrokerContribution[], options: HostedBrokerOperatorOptions = {}) {
     const plugins = new Map<string, HostedBrokerContribution>();
     const operations = new Map<string, { plugin: HostedBrokerContribution; operation: BrokerHostedOperation }>();
     for (const plugin of configured) {
@@ -31,12 +69,39 @@ export function readHostedBrokerContributions(configured: readonly HostedBrokerC
     }
 
     const reportedLoadFailures = new Set<string>();
+    const loaded = new Map<string, Promise<HostedBrokerContribution | undefined>>();
+    const readOperatorSettings = (pluginId: string) => Object.hasOwn(options.operatorApps ?? {}, pluginId)
+        ? options.operatorApps?.[pluginId] : undefined;
+
+    function readDeclaration(pluginId: string) {
+        const entry = Object.hasOwn(bundled, pluginId) ? bundled[pluginId] : undefined;
+        return entry?.operatorApp === undefined || readOperatorSettings(pluginId) ? entry : undefined;
+    }
 
     async function readBundled<T>(pluginId: string, entry: Declaration, read: (plugin: HostedBrokerContribution) => T) {
+        let plugin = loaded.get(pluginId);
+        if (!plugin) {
+            plugin = loadBundled(pluginId, entry);
+            loaded.set(pluginId, plugin);
+        }
+        const contribution = await plugin;
+        if (contribution) return read(contribution);
+    }
+
+    async function loadBundled(pluginId: string, entry: Declaration) {
         try {
-            const { hostedBrokerContribution: plugin } = await entry.load();
-            if (plugin.pluginId === pluginId) return read(plugin);
+            const module = await entry.load();
+            const settings = readOperatorSettings(pluginId);
+            const plugin = 'hostedBrokerContribution' in module ? module.hostedBrokerContribution
+                : settings && module.createHostedBrokerContribution(settings, {
+                    oauthRequest,
+                    openWebSocket: options.openOperatorWebSocket ?? openServerPluginWebSocket,
+                    reportUnavailable: reason => warn({ pluginId, reason }, 'Hosted Broker stream unavailable'),
+                });
+            if (plugin?.pluginId === pluginId) return plugin;
         } catch (cause) {
+            // Preserve lazy-load recovery on a later invocation.
+            loaded.delete(pluginId);
             if (reportedLoadFailures.has(pluginId)) return;
             reportedLoadFailures.add(pluginId);
             warn(redactServerLogValue({
@@ -49,9 +114,9 @@ export function readHostedBrokerContributions(configured: readonly HostedBrokerC
 
     function readBundledAction(actionId: string) {
         const action = parseQualifiedPluginActionId(actionId);
-        if (!action || !Object.hasOwn(bundled, action.pluginId)) return;
-        const entry = bundled[action.pluginId]!;
-        if (Object.hasOwn(entry.actions, action.localId)) return { action, entry, effect: entry.actions[action.localId] };
+        if (!action) return;
+        const entry = readDeclaration(action.pluginId);
+        if (entry && Object.hasOwn(entry.actions, action.localId)) return { action, entry, effect: entry.actions[action.localId] };
     }
 
     function readOAuthOwner({ ref, authenticationModeId }: CredentialMode) {
@@ -59,7 +124,7 @@ export function readHostedBrokerContributions(configured: readonly HostedBrokerC
         const { pluginId, localId } = ref.service;
         const configuredMode = plugins.get(pluginId)?.readOAuth?.(localId, authenticationModeId);
         if (configuredMode) return { configuredMode };
-        const entry = Object.hasOwn(bundled, pluginId) ? bundled[pluginId] : undefined;
+        const entry = readDeclaration(pluginId);
         if (entry && Object.hasOwn(entry.oauth, localId) && entry.oauth[localId]?.includes(authenticationModeId)) {
             return { entry, pluginId, localId, authenticationModeId };
         }
@@ -67,6 +132,21 @@ export function readHostedBrokerContributions(configured: readonly HostedBrokerC
 
     return {
         plugins,
+        operatorAppFacts: [
+            ...configured.flatMap(({ pluginId, operatorApp }) => operatorApp ? [{ pluginId, localId: operatorApp.localId }] : []),
+            ...Object.keys(bundled).flatMap(pluginId => {
+                const localId = readDeclaration(pluginId)?.operatorApp;
+                return localId ? [{ pluginId, localId }] : [];
+            }),
+        ],
+        readStream({ pluginId, localId }: PluginContributionIdentityV1) {
+            const configuredApp = plugins.get(pluginId)?.operatorApp;
+            if (configuredApp?.localId === localId) return configuredApp.stream;
+            const entry = readDeclaration(pluginId);
+            if (entry?.operatorApp === localId) {
+                return readBundled(pluginId, entry, plugin => plugin.operatorApp?.stream);
+            }
+        },
         supportsWrite: (actionId: string) =>
             (operations.get(actionId)?.operation.effect ?? readBundledAction(actionId)?.effect) === 'write',
         isOAuth: (scope: CredentialMode) => Boolean(readOAuthOwner(scope)),

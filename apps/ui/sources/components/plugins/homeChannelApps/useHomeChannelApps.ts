@@ -15,8 +15,10 @@ import { useServerFeaturesSnapshotForServerId } from '@/sync/domains/features/fe
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { runConnectedAccountAuthenticationAction } from '@/sync/ops/connectedAccounts/connectedAccountDaemon';
+import { loadAppConfig } from '@/sync/runtime/appConfig';
 import { t } from '@/text';
 
+import { connectBrokerHomeSlackApp } from './connectBrokerHomeSlackApp';
 import { homeAppRefusal, openHomeAppApproval, postToHome, readHomeAppRefusalCode } from './homeAppApproval';
 import {
     isHomeChannelAppReturnFor,
@@ -79,12 +81,16 @@ export function useHomeChannelApps(lifetime: ServerAccountScopeLifetime | null, 
     const features = useServerFeaturesSnapshotForServerId(lifetime?.scope.serverId ?? null, { enabled: lifetime !== null });
     const capabilities = features.status === 'ready' ? features.features.capabilities.plugins : undefined;
     const offered = capabilities?.homeChannelApps;
+    const brokerSlack = offered?.includes(SLACK) === true
+        && capabilities?.brokerOperatorChannelApps?.includes(SLACK) === true;
+    const installedPin = React.useMemo(() => brokerSlack ? loadAppConfig().happierCloudBrokerPin : undefined, [brokerSlack]);
     // A computer the Home runs can sleep, and only a webhook wakes it: polling is the computer asking for itself.
     const canSleep = useControllableManagedMachine(lifetime?.scope.serverId ?? null,
         capabilities?.publicWebhooks ? machineId : null).target !== null;
     const pathname = usePathname();
     const [progress, setProgress] = React.useState<Progress>(IDLE);
     const attempt = React.useRef(0);
+    const brokerAttempt = React.useRef<AbortController | null>(null);
     // A retry finishes on the computer selected when it is pressed.
     const selectedMachineId = React.useRef(machineId);
     React.useEffect(() => { selectedMachineId.current = machineId; }, [machineId]);
@@ -105,6 +111,7 @@ export function useHomeChannelApps(lifetime: ServerAccountScopeLifetime | null, 
     const unfinished = React.useRef<HomeChannelAppReturn | null>(null);
     React.useEffect(() => () => {
         attempt.current += 1;
+        brokerAttempt.current?.abort();
         const waiting = unfinished.current;
         unfinished.current = null;
         if (waiting && !readHomeChannelAppReturn()) recordHomeChannelAppReturn(waiting);
@@ -112,12 +119,27 @@ export function useHomeChannelApps(lifetime: ServerAccountScopeLifetime | null, 
 
     const add = React.useCallback<PluginUiHomeChannelApps['add']>((pluginId, place) => {
         const provider = pluginId === SLACK ? 'slack' : pluginId === DISCORD && place ? 'discord' : null;
-        if (!lifetime || !provider) return;
+        if (!lifetime || !provider || !offered?.includes(pluginId)) return;
         unfinished.current = null;
         const start = () => {
             if (!lifetime.isCurrent()) return;
+            brokerAttempt.current?.abort();
             run(pluginId, async (show) => {
                 show({ kind: 'opening', pluginId });
+                if (provider === 'slack' && brokerSlack) {
+                    const controller = new AbortController();
+                    brokerAttempt.current = controller;
+                    const retired = lifetime.onRetire(() => controller.abort());
+                    try {
+                        const added = await connectBrokerHomeSlackApp(lifetime, installedPin && 'callbackUrl' in installedPin
+                            ? installedPin : undefined, controller.signal, kind => show({ kind, pluginId }));
+                        show({ kind: 'added', pluginId, ...added });
+                    } finally {
+                        retired.dispose();
+                        if (brokerAttempt.current === controller) brokerAttempt.current = null;
+                    }
+                    return;
+                }
                 const answer = await postToHome(lifetime, provider === 'slack' ? SLACK_HOME_APP_INSTALLATION_V1.installPath
                     : DISCORD_HOME_BOT_INSTALL_PATH_V1, place ?? {}) as { authorizeUrl?: unknown } | null;
                 if (typeof answer?.authorizeUrl !== 'string') throw homeAppRefusal(null);
@@ -127,7 +149,7 @@ export function useHomeChannelApps(lifetime: ServerAccountScopeLifetime | null, 
             }, start);
         };
         start();
-    }, [lifetime, pathname, run]);
+    }, [brokerSlack, installedPin, lifetime, offered, pathname, run]);
 
     React.useEffect(() => {
         const pluginId = returned?.pluginId;
@@ -160,11 +182,16 @@ export function useHomeChannelApps(lifetime: ServerAccountScopeLifetime | null, 
         finish();
     }, [add, lifetime, machineId, returned, run]);
 
-    const reset = React.useCallback(() => { attempt.current += 1; unfinished.current = null; setProgress(IDLE); }, []);
+    const reset = React.useCallback(() => {
+        attempt.current += 1;
+        brokerAttempt.current?.abort();
+        unfinished.current = null;
+        setProgress(IDLE);
+    }, []);
 
     return React.useMemo(() => ({
         // Without a computer or cloud computer there is nowhere to keep the account yet.
-        pluginIds: machineId && offered ? offered.filter(id => id === SLACK || id === DISCORD) : NONE,
+        pluginIds: machineId ? (offered ?? NONE).filter(id => id === DISCORD || id === SLACK) : NONE,
         placePluginIds: PLACE_PLUGIN_IDS, webhookFirstPluginIds: canSleep ? WEBHOOK_CHOICE_PLUGIN_IDS : NONE,
         progress, add, readPlaceLink, reset,
     }), [add, canSleep, machineId, offered, progress, reset]);

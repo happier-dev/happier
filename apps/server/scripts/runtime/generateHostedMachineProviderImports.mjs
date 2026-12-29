@@ -71,15 +71,17 @@ export function renderHostedBrokerPluginImports(packages = readServerPluginManif
     for (const manifest of packages) {
         const hosted = manifest.happier?.hostedBroker;
         if (!hosted) continue;
-        const { pluginId, entry, actions = {}, oauth = {} } = hosted;
+        const { pluginId, entry, actions = {}, oauth = {}, operatorApp } = hosted;
         if (typeof pluginId !== 'string' || typeof entry !== 'string' || !entry.startsWith('./')
-            || !Object.hasOwn(manifest.exports ?? {}, entry) || imports.has(pluginId)) {
+            || !Object.hasOwn(manifest.exports ?? {}, entry) || imports.has(pluginId)
+            || (operatorApp !== undefined && (typeof operatorApp !== 'string' || !Object.hasOwn(oauth, operatorApp)))) {
             throw new Error(`${manifest.name} declares an invalid or duplicate hosted Broker entry`);
         }
         imports.set(pluginId, [
             `    ${JSON.stringify(pluginId)}: {`,
             `        actions: ${JSON.stringify(actions)},`,
             `        oauth: ${JSON.stringify(oauth)},`,
+            ...(operatorApp === undefined ? [] : [`        operatorApp: ${JSON.stringify(operatorApp)},`]),
             `        load: () => import(${JSON.stringify(manifest.name + entry.slice(1))}),`,
             '    },',
         ]);

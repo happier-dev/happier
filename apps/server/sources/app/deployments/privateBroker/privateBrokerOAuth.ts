@@ -152,11 +152,12 @@ function readSealedAttempt(value: string) {
 
 export async function readBrokerOAuthEntry(
     store: Awaited<ReturnType<typeof connectPrivateBrokerStore>>, entryDigest: string,
-    activation?: Readonly<{ scope: BrokerEntryHeaderV1; returnValue: string }>,
+    activation?: Readonly<{ scope: BrokerEntryHeaderV1; returnValue: string }>, onActivated?: () => Promise<void>,
 ) {
     const now = Date.now();
     const activated = activation && await store.activateEntryOAuth(activation.scope, entryDigest,
         computeBrokerOAuthReturnDigestV1(activation.returnValue), now);
+    if (activated) await onActivated?.();
     const attempt = await store.readEntryOAuth(entryDigest);
     if (!attempt) return brokerFailure('oauth_state_unavailable');
     const { target } = attempt;

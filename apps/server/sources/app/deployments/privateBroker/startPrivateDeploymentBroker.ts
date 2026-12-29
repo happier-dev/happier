@@ -8,6 +8,7 @@ import { DeploymentBrokerEnrollmentPackageV1Schema } from '@happier-dev/protocol
 import { PrivateWebhookEnrollmentPackageV1Schema } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { PrivateBrokerDataViewEnrollmentPackageV1Schema } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
+import { readHostedBrokerOperatorApps } from '@/app/plugins/webhooks/readHostedBrokerOperatorApps';
 import { readGscOAuthWebClient } from '@/app/growth/gscOAuth';
 import { awaitShutdown, onShutdown } from '@/utils/process/shutdown';
 import { connectPrivateBrokerStore } from './privateBrokerStore';
@@ -112,6 +113,8 @@ export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Prom
         }
         const oauthCallbackUrl = env.HAPPIER_PRIVATE_BROKER_OAUTH_CALLBACK_URL?.trim();
         const oauthAppCallbackUrl = env.HAPPIER_PRIVATE_BROKER_OAUTH_APP_CALLBACK_URL?.trim();
+        const operatorApps = proofLifetimeMs !== undefined && oauthCallbackUrl && oauthAppCallbackUrl
+            ? readHostedBrokerOperatorApps(env) : undefined;
         const broker = await createPrivateDeploymentBroker({
             databaseUrl, brokerId, key, previousKeys, submissionTokens: submissionTokens.data,
             analyticsEnv: {
@@ -124,7 +127,7 @@ export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Prom
                 HAPPIER_COMPUTE_PROVIDER_KEYS: env.HAPPIER_COMPUTE_PROVIDER_KEYS,
             },
             gscOAuth,
-            oauthCallbackUrl, oauthAppCallbackUrl, restoredAt, proofLifetimeMs,
+            operatorApps, oauthCallbackUrl, oauthAppCallbackUrl, restoredAt, proofLifetimeMs,
         });
         try {
             if (broker.gscOAuth) await broker.gscOAuth.callback.listen({ host: '127.0.0.1', port: gscCallbackPort });

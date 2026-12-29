@@ -72,10 +72,10 @@ afterEach(async () => {
     await home.reset();
 });
 
-function answerFeatures(homeChannelApps?: readonly string[], publicWebhooks?: true) {
+function answerFeatures(homeChannelApps?: readonly string[], publicWebhooks?: true, brokerOperatorChannelApps?: string[]) {
     const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: HOME_ID } } });
     features.capabilities.plugins = { uiArtifactHosting: { enabled: false }, ...(homeChannelApps ? { homeChannelApps: [...homeChannelApps] } : {}),
-        ...(publicWebhooks ? { publicWebhooks } : {}) };
+        ...(publicWebhooks ? { publicWebhooks } : {}), ...(brokerOperatorChannelApps ? { brokerOperatorChannelApps } : {}) };
     for (const id of ['plugins', 'plugins.webhooks'] as const) tryWriteServerEnabledBitInPlace(features, id, true);
     home.answer(serverId, '/v1/features', { body: features });
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
@@ -409,6 +409,13 @@ describe('connecting Slack with the app this Home runs', () => {
         await waitForHomeGovernance(() => expect(creations).toHaveLength(1));
         // The Action that saves the connection turns it on, for every caller; the page adds no second change.
         expect(roleChanges).toEqual([]);
+    });
+
+    it('keeps the Home app hidden when the Broker reports it configured without a Home offer', async () => {
+        answerFeatures([], undefined, [SLACK, DISCORD]);
+        const { screen } = await mountPage();
+        await waitForHomeGovernance(() => expect(screen.findByTestId(OWN_ROW)).not.toBeNull());
+        expect(screen.findByTestId(HOME_ROW)).toBeNull();
     });
 
     it('offers only the own-app way on a Home without its own Slack app', async () => {

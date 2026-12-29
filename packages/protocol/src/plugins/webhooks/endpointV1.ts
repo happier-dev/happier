@@ -215,6 +215,10 @@ const discordInstallationScopeV1 = lazyDefinition(() => defineProtocolUnion([
 ]));
 export const PluginWebhookDiscordGuildChannelScopeV1Schema = lazyZodSchema(() => asProtocolZod(discordGuildChannelScopeV1));
 export const PluginWebhookDiscordGuildChannelTargetV1Schema = lazyZodSchema(() => asProtocolZod(discordGuildChannelTargetV1));
+export const PluginWebhookDiscordInstallationTargetV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ kind: z.literal('directMessage') }),
+  PluginWebhookDiscordGuildChannelTargetV1Schema,
+]));
 export const PluginWebhookDiscordInstallationScopeV1Schema = lazyZodSchema(() => asProtocolZod(discordInstallationScopeV1));
 /** An approved place for the Home's Discord bot, as its approval returns it to the app. */
 export const DiscordHomeBotInstallationV1Schema = lazyZodSchema(() => z.strictObject({
@@ -223,6 +227,12 @@ export const DiscordHomeBotInstallationV1Schema = lazyZodSchema(() => z.strictOb
   installationAuthorizationRef: z.string(),
 }));
 export type PluginWebhookDiscordInstallationScopeV1 = z.infer<typeof PluginWebhookDiscordInstallationScopeV1Schema>;
+
+export const PluginWebhookDiscordBrokerInstallationV1Schema = lazyZodSchema(() => z.strictObject({
+    applicationId: z.string(),
+    scope: PluginWebhookDiscordInstallationScopeV1Schema,
+    installerUserId: z.string(),
+}));
 
 /** Asking for this Home's own GitHub App on one repository, whose events one computer then receives. */
 export const GithubHomeAppInstallInputV1Schema = lazyZodSchema(() => z.strictObject({

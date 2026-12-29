@@ -30,7 +30,12 @@ export { PluginWebhookEndpointIdV1JsonSchema };
 export { PluginWebhookConversationOriginV1Schema } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 
 export {
+  PluginWebhookDiscordBrokerInstallationV1Schema,
+  PluginWebhookDiscordInstallationTargetV1Schema,
+  PluginWebhookDiscordInstallationScopeV1Schema,
   PluginWebhookEndpointBindingV1ProtocolSchema,
+  PluginWebhookEndpointBindingV1Schema,
+  PluginWebhookEndpointDiscordRequestInputV1Schema,
   PluginWebhookEndpointSetupV1ProtocolSchema,
   PluginWebhookEndpointSetupV1Schema,
   PluginWebhookInstallationAuthorizationRefV1ProtocolSchema,
@@ -44,6 +49,7 @@ export type {
 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 export {
   DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1,
+  HOME_CHANNEL_APP_BROKER_OAUTH_MODE_V1,
   GITHUB_APP_WEBHOOK_CONTRIBUTION_V1,
   SLACK_APP_WEBHOOK_CONTRIBUTION_V1,
   SLACK_HOME_APP_INSTALLATION_V1,
@@ -57,6 +63,9 @@ export type {
 
 export type {
   PluginWebhookDiscordRequestV1,
+  PluginWebhookDiscordInstallationScopeV1,
+  PluginWebhookEndpointDiscordRequestInputV1,
+  PluginWebhookEndpointDiscordRequestResultV1,
   PluginWebhookEndpointBindingV1,
   PluginWebhookEndpointSetupV1,
 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';

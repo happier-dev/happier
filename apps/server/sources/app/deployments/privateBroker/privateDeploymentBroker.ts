@@ -30,6 +30,7 @@ import {
 import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 
+import type { HostedBrokerOperatorOptions } from '@/app/plugins/readHostedBrokerContributions';
 import { createHostedDeploymentHttp, prepareHostedDeploymentTargetRead } from '@/app/workers/hostedDeploymentTargetRead';
 import { DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1, DeploymentBrokerAccountCloseV1Schema,
     DeploymentBrokerGrantCloseV1Schema, DeploymentBrokerGrantEffectV1Schema,
@@ -76,6 +77,8 @@ type WorkerBrokerSettings = Readonly<{
     restoredAt?: number;
     proofLifetimeMs?: number;
     hostedContributions?: readonly HostedBrokerContribution[];
+    operatorApps?: HostedBrokerOperatorOptions['operatorApps'];
+    openOperatorWebSocket?: HostedBrokerOperatorOptions['openOperatorWebSocket'];
     analyticsEnv?: NodeJS.ProcessEnv;
     databaseEnv?: NodeJS.ProcessEnv;
     computeEnv?: NodeJS.ProcessEnv;
@@ -170,6 +173,7 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
     registerPrivateBrokerDataViewRoutes(app, store, { ...settings, authenticatedHome });
     try {
         const { proofLifetimeMs } = settings;
+        let entriesOfHomeChanged: ((homeId: string) => Promise<void>) | undefined;
         if (proofLifetimeMs !== undefined) {
             const deploymentSettings = { ...settings, proofLifetimeMs, authenticatedHome };
             const deployments = createPrivateDeploymentPress(store, deploymentSettings);
@@ -177,7 +181,7 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
                 if (request.method === 'POST' && request.routeOptions.url === BROKER_JOBS_PATH_V1) deployments.unwrapStop(request);
             });
             const savedSecretWithdrawal = createPrivateBrokerSavedSecretWithdrawal(store, deploymentSettings);
-            registerPrivateBrokerJobRoutes(app, store, {
+            entriesOfHomeChanged = registerPrivateBrokerJobRoutes(app, store, {
                 ...deploymentSettings,
                 runBuiltInPress: (job, request, reply, fetchProvider) => savedSecretWithdrawal(job, request, reply)
                     ?? deployments.press(job, request, reply, fetchProvider),
@@ -202,7 +206,9 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
                 await store.eraseAccountCredentials(client, homeId, accountId);
                 await provisionStore.eraseAccountForms(client, homeId, accountId);
             }).then(() => true, () => false);
-            return closed ? { ok: true as const } : reply.code(503).send(uncertain());
+            if (!closed) return reply.code(503).send(uncertain());
+            await entriesOfHomeChanged?.(homeId);
+            return { ok: true as const };
         });
     } catch (error) {
         await app.close().catch(() => undefined);

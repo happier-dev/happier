@@ -65,6 +65,7 @@ describe("plugins server feature resolver", () => {
             return payload.capabilities.plugins?.homeChannelApps;
         };
         expect(read(configured)).toEqual(["happier.channel.slack"]);
+        expect(read({ ...configured, HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: "https://broker.example.test" })).toBeUndefined();
         const { HAPPIER_ALWAYS_ON_SLACK_CLIENT_SECRET: _missing, ...incomplete } = configured;
         expect(read(incomplete)).toBeUndefined();
         expect(read({ ...configured, HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "0" })).toBeUndefined();
@@ -83,6 +84,7 @@ describe("plugins server feature resolver", () => {
             return payload.capabilities.plugins?.homeChannelApps;
         };
         expect(read(configured)).toEqual(["happier.channel.discord"]);
+        expect(read({ ...configured, HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: "https://broker.example.test" })).toBeUndefined();
         const { HAPPIER_ALWAYS_ON_DISCORD_CLIENT_SECRET: _missing, ...incomplete } = configured;
         expect(read(incomplete)).toBeUndefined();
     });

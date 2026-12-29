@@ -1,6 +1,8 @@
 import { Dispatcher1Wrapper, getGlobalDispatcher } from 'undici/index.js';
 
 import { isNodeTlsCertificateErrorCode } from '@happier-dev/protocol/connectivity/nodeTlsCertificateErrorCode';
+import type { BROKER_OPERATOR_APPS_PATH } from './privateBrokerOperatorAppFacts';
+import type { BROKER_STREAM_PATH } from './privateBrokerStream';
 import type { BROKER_SESSIONS_PATH } from './privateBrokerSessionContract';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, BROKER_WITHDRAW_ENTRY_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
@@ -94,6 +96,7 @@ type PrivateBrokerPath = typeof DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1 |
     | typeof PRIVATE_WEBHOOK_CREDENTIAL_PATH_V1 | typeof PRIVATE_WEBHOOK_VERIFICATION_PATH_V1
     | typeof PRIVATE_BROKER_GSC_RUN_PATH | typeof PRIVATE_BROKER_GSC_EFFECT_PATH
     | typeof BROKER_ENTRIES_PATH_V1 | typeof BROKER_JOBS_PATH_V1 | typeof BROKER_WITHDRAW_ENTRY_PATH_V1
+    | typeof BROKER_OPERATOR_APPS_PATH | typeof BROKER_STREAM_PATH
     | typeof BROKER_SESSIONS_PATH;
 
 /** Fixed private broker routes share origin pinning and typed transport outcomes. */
@@ -106,27 +109,37 @@ export async function submitPrivateBrokerRequest<T extends z.ZodMiniType>(
     return response.body;
 }
 
-/** A public relay keeps the status attached to the Broker's typed answer. */
+type PrivateBrokerAnswer<T> = {
+    status: number;
+    body: T | z.output<typeof ActionExecuteFailureSchema>;
+    cacheControl?: 'no-store';
+};
+
+/** A public relay keeps the status and no-store directive attached to the Broker's typed answer. */
 export async function submitPrivateBrokerRequestWithStatus<T extends z.ZodMiniType>(
     path: PrivateBrokerPath, input: unknown, resultSchema: T, signal: AbortSignal,
     env: NodeJS.ProcessEnv = process.env,
     query?: URLSearchParams,
-): Promise<{ status: number; body: z.output<T> | z.output<typeof ActionExecuteFailureSchema> }> {
+): Promise<PrivateBrokerAnswer<z.output<T>>> {
     const submitted = await openPinnedBrokerResponse(path, input, signal, env, query);
     return decodePrivateBrokerResponse(submitted, resultSchema);
 }
 
 async function decodePrivateBrokerResponse<T extends z.ZodMiniType>(
     submitted: Awaited<ReturnType<typeof openPinnedBrokerResponse>>, resultSchema: T,
-): Promise<{ status: number; body: z.output<T> | z.output<typeof ActionExecuteFailureSchema> }> {
+): Promise<PrivateBrokerAnswer<z.output<T>>> {
     if (!submitted.ok) return { status: submitted.status, body: submitted.body };
     const { response } = submitted;
+    const metadata = {
+        status: response.status,
+        ...(response.headers.get('cache-control') === 'no-store' ? { cacheControl: 'no-store' as const } : {}),
+    };
     try {
         const body: unknown = await response.json();
         const parsed = resultSchema.safeParse(body);
-        if (parsed.success) return { status: response.status, body: parsed.data as z.output<T> };
+        if (parsed.success) return { ...metadata, body: parsed.data as z.output<T> };
         const failure = ActionExecuteFailureSchema.safeParse(body);
-        if (failure.success) return { status: response.status, body: failure.data };
+        if (failure.success) return { ...metadata, body: failure.data };
     } catch {
         return { status: 409, body: uncertain };
     }

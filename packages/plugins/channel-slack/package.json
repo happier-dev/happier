@@ -5,7 +5,21 @@
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "happier": {
+    "hostedBroker": {
+      "pluginId": "happier.channel.slack",
+      "entry": "./hosted-broker",
+      "operatorApp": "slack-bot",
+      "actions": {},
+      "oauth": { "slack-bot": ["homeApp"] }
+    }
+  },
   "exports": {
+    "./hosted-broker": {
+      "happier-source": "./src/hostedBroker.ts",
+      "types": "./dist/hostedBroker.d.ts",
+      "default": "./dist/hostedBroker.js"
+    },
     "./happier-plugin-ui/connected-account-authentication": {
       "happier-source": "./src/auth/account.ts",
       "default": "./dist/auth/account.js"

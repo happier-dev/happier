@@ -13,7 +13,7 @@ import {
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isPluginError } from '@happier-dev/protocol/plugins/errorPredicate';
-import { readHostedBrokerContributions } from '@/app/plugins/readHostedBrokerContributions';
+import { readHostedBrokerContributions, type HostedBrokerOperatorOptions } from '@/app/plugins/readHostedBrokerContributions';
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import { createOutboundFetch, type OutboundIdentityFetch, type ResolveAddresses } from '@/app/net/outboundIdentityFetch';
 
@@ -24,6 +24,9 @@ import { createBrokerEntryRenewal, type HostedBrokerCredentialLifecycle } from '
 import { readBrokerOAuthEntry, registerBrokerOAuth, type HostedBrokerOAuth } from './privateBrokerOAuth';
 import type { BrokerPinnedEntryRow, connectPrivateBrokerStore } from './privateBrokerStore';
 import { brokerFailure, brokerUnavailable, brokerUncertain, runConsumedPrivateBrokerOperation } from './runPrivateBrokerOperation';
+
+import { registerPrivateBrokerOperatorAppFacts } from './privateBrokerOperatorAppFacts';
+import { registerPrivateBrokerStream, type BrokerStreamDeclaration } from './privateBrokerStream';
 
 type HostedCredential = Readonly<{ entryDigest: string; ref: BrokerEntryHeaderV1['ref']; grant: string; installation: JsonValue }>;
 type Invocation = Readonly<{
@@ -60,6 +63,7 @@ export function defineBrokerHostedOperation<Input>(operation: Omit<BrokerHostedO
 export type HostedBrokerContribution = Readonly<{
     pluginId: string;
     operations: readonly BrokerHostedOperation[];
+    operatorApp?: Readonly<{ localId: string; stream?: BrokerStreamDeclaration }>;
     readCredentialLifecycle(service: string, authenticationModeId: string): HostedBrokerCredentialLifecycle | undefined;
     /** Service and mode inventory for validating the cold declaration of a bundled entry. */
     oauthAuthenticationModeIds?: Readonly<Record<string, readonly string[]>>;
@@ -79,7 +83,7 @@ type BrokerJobSettings = Readonly<{
     proofLifetimeMs: number;
     hostedContributions: readonly HostedBrokerContribution[];
     runBuiltInPress?: (job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch']) => Promise<unknown> | undefined;
-}> & BrokerEntryKeyring;
+}> & BrokerEntryKeyring & HostedBrokerOperatorOptions;
 
 /** Match a lifecycle request to the exact press recorded at consumption. */
 export function readBrokerSignedPressDigest(job: BrokerJobV1): string | undefined {
@@ -146,7 +150,10 @@ export function registerPrivateBrokerJobRoutes(
     app.addHook('preClose', done => { closing.abort(); done(); });
     const http = createFetchPluginHttpRuntime(outbound.fetch);
     const materialize = createBrokerEntryRenewal(store, settings, http);
-    const { readAction, isOAuth: readOAuthMode, readOAuth } = readHostedBrokerContributions(settings.hostedContributions);
+    const { readAction, isOAuth: readOAuthMode, readOAuth, readStream, operatorAppFacts } =
+        readHostedBrokerContributions(settings.hostedContributions, settings);
+    registerPrivateBrokerOperatorAppFacts(app, operatorAppFacts);
+    const entriesOfHomeChanged = registerPrivateBrokerStream(app, store.pool, { ...settings, http, readStream, shutdown: closing });
     const beginOAuth = settings.oauthCallbackUrl && settings.oauthAppCallbackUrl && registerBrokerOAuth(app, store, {
         callbackUrl: settings.oauthCallbackUrl, appCallbackUrl: settings.oauthAppCallbackUrl,
         key: settings.key, previousKeys: settings.previousKeys, http, readContribution: readOAuth,
@@ -173,7 +180,8 @@ export function registerPrivateBrokerJobRoutes(
             reply.header('Cache-Control', 'no-store');
             const result = sealedSecret
                 ? beginOAuth ? await beginOAuth(entry, sealedSecret, entryDigest, createRequestAbortSignal(reply)) : brokerUnavailable()
-                : await readBrokerOAuthEntry(store, entryDigest, returnValue ? { scope: entry, returnValue } : undefined);
+                : await readBrokerOAuthEntry(store, entryDigest, returnValue ? { scope: entry, returnValue } : undefined,
+                    () => entriesOfHomeChanged(entry.homeId));
             return reply.code(result.ok ? 201 : 403).send(result);
         }
         if (!sealedSecret) return reply.code(403).send(brokerUnavailable());
@@ -193,6 +201,7 @@ export function registerPrivateBrokerJobRoutes(
         }
         if (!hasValidBrokerPressTime(withdrawal, Date.now(), settings)) return reply.code(403).send(brokerUnavailable());
         if (!await store.withdrawEntry(withdrawal)) return reply.code(409).send(withdrawn());
+        await entriesOfHomeChanged(withdrawal.homeId);
         return { ok: true, entryDigest: withdrawal.entryDigest };
     });
 
@@ -268,6 +277,8 @@ export function registerPrivateBrokerJobRoutes(
         });
         return reply.code(result.ok ? 200 : 409).send(result);
     });
+
+    return entriesOfHomeChanged;
 }
 
 function matchesWithdrawal(scope: BrokerEntryHeaderV1, input: BrokerWithdrawalV1): boolean {

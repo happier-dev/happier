@@ -22,6 +22,8 @@ import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSign
 import { brokerFailure, brokerUnavailable } from '@/app/deployments/privateBroker/runPrivateBrokerOperation';
 import { submitPrivateBrokerRequestWithStatus } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 
+import { admitHomeChannelAppInstallation, completeHomeChannelAppInstallation } from '@/app/plugins/webhooks/completeHomeChannelAppInstallation';
+
 function registerHomeBrokerRoute<TBody extends z.ZodMiniType, TAnswer extends z.ZodMiniType>(
     app: Fastify,
     route: {
@@ -30,7 +32,8 @@ function registerHomeBrokerRoute<TBody extends z.ZodMiniType, TAnswer extends z.
         body: TBody;
         answer: TAnswer;
         accountId: (body: z.output<TBody>) => string;
-        allow?: (body: z.output<TBody>) => boolean;
+        project?: (body: z.output<TBody>, response: { status: number; body: unknown }) => Promise<{ status: number; body: unknown }>;
+        admit?: (body: z.output<TBody>) => Promise<ReturnType<typeof brokerFailure> | undefined>;
     },
 ) {
     app.post<{ Body: z.output<TBody>; Reply: unknown }>(route.homePath, {
@@ -51,11 +54,14 @@ function registerHomeBrokerRoute<TBody extends z.ZodMiniType, TAnswer extends z.
         if (route.accountId(body) !== request.userId) {
             return reply.code(403).send(brokerFailure('broker_signer_unavailable'));
         }
-        if (route.allow && !route.allow(body)) return reply.code(403).send(brokerUnavailable());
+        const failure = await route.admit?.(body);
+        if (failure) return reply.code(403).send(failure);
         const response = await submitPrivateBrokerRequestWithStatus(
             route.privatePath, body, route.answer, createRequestAbortSignal(reply),
         );
-        return reply.code(response.status).send(response.body);
+        if (response.cacheControl) reply.header('Cache-Control', response.cacheControl);
+        const projected = route.project ? await route.project(body, response) : response;
+        return reply.code(projected.status).send(projected.body);
     });
 }
 
@@ -67,6 +73,8 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
         body: BrokerEntrySubmissionV1Schema,
         answer: z.union([BrokerEntrySuccessV1Schema, BrokerOAuthPendingAnswerV1Schema, BrokerOAuthSealedStartAnswerV1Schema, BrokerOAuthSealedCompletionAnswerV1Schema]),
         accountId: body => body.entry.accountId,
+        admit: admitHomeChannelAppInstallation,
+        project: completeHomeChannelAppInstallation,
     });
     registerHomeBrokerRoute(app, {
         homePath: HOME_BROKER_JOBS_PATH_V1,
@@ -74,10 +82,12 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
         body: BrokerJobV1Schema,
         answer: BrokerJobSuccessV1Schema,
         accountId: body => body.press.request.requester.accountId,
-        allow: body => !isDurableBrokerDeploymentAction(body.press.request.actionId)
-            && body.press.request.actionId !== DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1
-            && body.press.request.actionId !== DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1
-            && !isBrokerSavedSecretWithdrawalV1(body),
+        admit: async body => {
+            const { actionId } = body.press.request;
+            if (isDurableBrokerDeploymentAction(actionId) || actionId === DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1
+                || actionId === DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1
+                || isBrokerSavedSecretWithdrawalV1(body)) return brokerUnavailable();
+        },
     });
     registerHomeBrokerRoute(app, {
         homePath: HOME_BROKER_WITHDRAW_ENTRY_PATH_V1,

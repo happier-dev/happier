@@ -1,9 +1,6 @@
-import { createHash } from 'node:crypto';
-import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { createPluginWebhookIdentityFingerprintV1 } from '@happier-dev/protocol/plugins/webhooks/installationIdentityV1';
 
-export function createPluginWebhookIdentityFingerprintV1(value: unknown): string {
-    return createHash('sha256').update(createCanonicalJsonSigningInput(value), 'utf8').digest('hex');
-}
+export { createPluginWebhookIdentityFingerprintV1 };
 
 /** Index identity only; retain the exact checkId for correspondence and receipt hints. */
 export function createPluginWebhookCheckIdDigestV1(checkId: string): string {

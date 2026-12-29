@@ -1374,7 +1374,7 @@ describe("plugin webhook durable delivery admission", () => {
         }
     });
 
-    it.each(["github", "slack"] as const)("keeps the original %s connection delivering when the Home changes its signing secret", async (provider) => {
+    it.each(["github", "slack", "slack with a partial startup configuration"] as const)("keeps the original %s connection delivering when the Home changes its signing secret", async (provider) => {
         const github = provider === "github";
         const verifierKind = github ? "github_hmac_sha256_v1" : "slack_events_hmac_v1";
         const { account, route, endpoint } = await seedCurrentTarget(verifierKind);
@@ -1437,9 +1437,11 @@ describe("plugin webhook durable delivery admission", () => {
             expect(response.statusCode).toBe(200);
             return response.json().endpoints.find((row: { webhookEndpointId: string }) => row.webhookEndpointId === endpoint.id);
         };
-        const loadSlack = async (secret: string) => {
+        const loadSlack = async (secret: string, appClientSecret = env.HAPPIER_ALWAYS_ON_SLACK_CLIENT_SECRET) => {
             const loader = createAuthenticatedTestApp();
-            registerSlackSharedInstallationOAuthRoutes(loader, { env: { ...env, HAPPIER_ALWAYS_ON_SLACK_SIGNING_SECRET: secret } });
+            registerSlackSharedInstallationOAuthRoutes(loader, { env: { ...env,
+                HAPPIER_ALWAYS_ON_SLACK_SIGNING_SECRET: secret, HAPPIER_ALWAYS_ON_SLACK_CLIENT_SECRET: appClientSecret,
+            } });
             try { await loader.ready(); } finally { await loader.close(); }
         };
         try {
@@ -1462,9 +1464,14 @@ describe("plugin webhook durable delivery admission", () => {
                 await loadSlack(newSecret);
             }
             expect((await post("delivery-overlap", oldSecret)).statusCode).toBe(202);
-            const overlapStatus = await status();
+            expect(await status()).toMatchObject({ readiness: "providerConfirmationRequired" });
+            if (provider === "slack with a partial startup configuration") {
+                const partialSecret = randomBytes(32).toString("base64url");
+                await loadSlack(partialSecret, "");
+                expect(await status()).toMatchObject({ readiness: "providerConfirmationRequired" });
+                expect((await post("unconfigured-signing-secret", partialSecret)).statusCode).toBe(401);
+            }
             expect((await post("delivery-after", newSecret)).statusCode).toBe(202);
-            expect(overlapStatus).toMatchObject({ readiness: "providerConfirmationRequired" });
             expect(await status()).toMatchObject({ readiness: "ready" });
             const writes: string[] = [];
             const stopObserving = observeSqliteRequests({ before: ({ model, action }) => {

@@ -48,6 +48,8 @@ export const SLACK_APP_WEBHOOK_CONTRIBUTION_V1 = Object.freeze({
   pluginId: 'happier.channel.slack',
   localId: 'slack-events',
 });
+export const HOME_CHANNEL_APP_BROKER_OAUTH_MODE_V1 = 'homeApp';
+
 /**
  * Adding the Home's own Slack app to a workspace, shared by the Home that runs it and the app that finishes it:
  * the approval returns a one-shot installation, whose bot token the person then keeps as their own account.

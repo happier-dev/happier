@@ -238,7 +238,14 @@ it.each([
 it('checks every bundled Action and OAuth mode against its hosted implementation', async () => {
     const { hostedBrokerPluginImports } = await import('@/app/plugins/hostedBrokerPluginImports');
     for (const [pluginId, declaration] of Object.entries(hostedBrokerPluginImports)) {
-        const { hostedBrokerContribution }: { hostedBrokerContribution: HostedBrokerContribution } = await declaration.load();
+        const module = await declaration.load();
+        const hostedBrokerContribution: HostedBrokerContribution = 'hostedBrokerContribution' in module
+            ? module.hostedBrokerContribution
+            : module.createHostedBrokerContribution({}, {
+                oauthRequest: () => { throw new Error('Unexpected OAuth request'); },
+                openWebSocket: async () => { throw new Error('Unexpected WebSocket'); },
+                reportUnavailable() {},
+            });
         expect(hostedBrokerContribution.pluginId).toBe(pluginId);
         expect(hostedBrokerContribution.operations.map(({ actionId, effect }) => [actionId, effect]).sort()).toEqual(
             Object.entries(declaration.actions).map(([localId, effect]) =>

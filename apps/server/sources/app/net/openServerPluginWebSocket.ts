@@ -4,8 +4,8 @@ import type { Socket } from 'node:net';
 import type { HttpService, PluginWebSocketClose } from '@happier-dev/cli-common/plugins/http/contracts';
 import { Agent, buildConnector, WebSocket } from 'undici/index.js';
 
-/** Native byte transport for the one Home Discord connection. Discord owns framing and retry. */
-export const openDiscordGatewaySocket: HttpService['openWebSocket'] = async ({ url }, options) => {
+/** Native WebSocket byte transport for server plugin hosts. */
+export const openServerPluginWebSocket: HttpService['openWebSocket'] = async ({ url }, options) => {
     const signal = options?.signal;
     signal?.throwIfAborted();
     let transport: Socket | null = null;
@@ -43,7 +43,7 @@ export const openDiscordGatewaySocket: HttpService['openWebSocket'] = async ({ u
     try {
         await Promise.race([
             once(socket, 'open', { signal: signal ? AbortSignal.any([signal, opened.signal]) : opened.signal }),
-            closed.then(() => { throw new Error('Discord Gateway closed before opening'); }),
+            closed.then(() => { throw new Error('Plugin WebSocket closed before opening'); }),
         ]);
     } catch (error) {
         await dispatcher.destroy();
@@ -57,7 +57,7 @@ export const openDiscordGatewaySocket: HttpService['openWebSocket'] = async ({ u
         closed,
         async send(message, options) {
             options?.signal?.throwIfAborted();
-            if (socket.readyState !== WebSocket.OPEN) throw new Error('Discord Gateway is closed');
+            if (socket.readyState !== WebSocket.OPEN) throw new Error('Plugin WebSocket is closed');
             socket.send(message.kind === 'text' ? message.text : Uint8Array.from(message.data));
         },
         async receive(options) {
@@ -67,7 +67,7 @@ export const openDiscordGatewaySocket: HttpService['openWebSocket'] = async ({ u
             const event = message.value[0] as { data: unknown };
             if (typeof event.data === 'string') return { kind: 'text', text: event.data };
             if (event.data instanceof ArrayBuffer) return { kind: 'binary', data: new Uint8Array(event.data) };
-            throw new Error('Discord Gateway returned an unsupported message');
+            throw new Error('Plugin WebSocket returned an unsupported message');
         },
         close,
         async dispose() {
