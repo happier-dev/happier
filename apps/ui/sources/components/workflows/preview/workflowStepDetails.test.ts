@@ -97,21 +97,29 @@ describe('projectWorkflowPreview', () => {
         ]);
     });
 
-    it('reads each block a fixed number of times however long the Workflow is', () => {
+    it('resolves a chain of producer labels with work proportional to the Workflow length', () => {
         // Every block read is counted; a reader of N steps must cost N, not N × N.
         const reads = (count: number) => {
             let total = 0;
             const parsed = WorkflowDefinitionV1Schema.parse({
                 version: 1, inputs: [], defaults: { agentTarget: claude },
-                blocks: Array.from({ length: count }, (_, index) => ({
-                    kind: 'step', id: `s${index}`, name: `Step ${index}`,
-                    document: { text: 'Do it', references: [], attachments: [] }, input: [],
-                })),
+                blocks: [{
+                    kind: 'group', id: 'group',
+                    body: [{ kind: 'step', id: 'nested', name: 'Nested producer',
+                        document: { text: 'Produce', references: [], attachments: [] }, input: [] }],
+                }, ...Array.from({ length: count }, (_, index) => ({
+                    kind: 'action', id: `s${index}`, actionId: 'artifact.create',
+                    input: { title: { kind: 'result', producer: {
+                        blockId: index === 0 ? 'nested' : `s${index - 1}`, scope: { kind: 'current' },
+                    }, path: ['title'] } },
+                }))],
             });
             const counted = { ...parsed, blocks: parsed.blocks.map(block => new Proxy(block, {
                 get: (target, key, receiver) => { total += 1; return Reflect.get(target, key, receiver); },
             })) };
-            projectWorkflowPreview(counted);
+            const { details } = projectWorkflowPreview(counted);
+            expect(details.get('s0')?.sections.find(({ id }) => id === 'inputs')?.rows?.[0]?.value)
+                .toBe('Nested producer · Title');
             return total;
         };
         expect(reads(400) / reads(100)).toBeLessThan(6);

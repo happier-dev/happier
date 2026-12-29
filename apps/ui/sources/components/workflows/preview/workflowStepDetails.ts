@@ -20,7 +20,7 @@ import {
 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { findRoleDisplayName } from '@/sync/domains/roles/roleCatalog';
-import { workflowBlockKindLabel, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
+import { indexWorkflowProducerReferenceLabels, workflowBlockKindLabel, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { t } from '@/text';
 
 import { formatWorkflowConditionSentence } from '../presentation/workflowConditionPresentation';
@@ -281,6 +281,7 @@ export type WorkflowPreview = Readonly<{
 export function projectWorkflowPreview(definition: WorkflowDefinitionV1): WorkflowPreview {
     const blocks = workflowDefinitionInvocationBlocksV1(definition);
     const ordered = walkWorkflowBlocks(blocks, 'execution');
+    const presentation = { ...definition, producerLabels: indexWorkflowProducerReferenceLabels(ordered) };
     const ordinals = listWorkflowBlockOrdinalsV1(blocks);
     const enclosing = indexEnclosingTrails(blocks);
     const details = new Map<string, WorkflowStepDetails>();
@@ -295,8 +296,8 @@ export function projectWorkflowPreview(definition: WorkflowDefinitionV1): Workfl
             ordinal: ordinal === undefined ? null : Number(ordinal),
             count: ordinals.size,
             sections: [
-                ...ownSections(definition, block),
-                ...whenSection(definition, block, enclosing.get(block.id) ?? []),
+                ...ownSections(presentation, block),
+                ...whenSection(presentation, block, enclosing.get(block.id) ?? []),
                 ...failureSection(block),
                 ...('pauseForReview' in block && block.pauseForReview ? [{
                     id: 'choices' as const, title: t('workflows.page.inspector.reviewTitle'),

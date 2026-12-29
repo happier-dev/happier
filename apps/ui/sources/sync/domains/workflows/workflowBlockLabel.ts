@@ -40,14 +40,29 @@ export function workflowParallelBranchLabel(name: string | undefined, position: 
   return name?.trim() || t('workflows.page.inspector.lane', { position });
 }
 
+function* workflowProducerLabelReaders(blocks: readonly WorkflowBlock[]): Iterable<readonly [string, () => string]> {
+  for (const block of blocks) {
+    yield [block.id, () => workflowBlockReferenceLabel(block)];
+    if (block.kind !== 'parallel') continue;
+    for (const [index, branch] of block.branches.entries()) {
+      yield [branch.id, () => workflowParallelBranchLabel(branch.name, index + 1)];
+    }
+  }
+}
+
+export function indexWorkflowProducerReferenceLabels(ordered: readonly WorkflowBlock[]): ReadonlyMap<string, string> {
+  const labels = new Map<string, string>();
+  for (const [id, readLabel] of workflowProducerLabelReaders(ordered)) {
+    if (!labels.has(id)) labels.set(id, readLabel());
+  }
+  return labels;
+}
+
 export function workflowProducerReferenceLabel(
   draft: Parameters<typeof workflowDefinitionInvocationBlocksV1>[0], blockId: string,
 ): string | null {
-  for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(draft))) {
-    if (block.id === blockId) return workflowBlockReferenceLabel(block);
-    if (block.kind !== 'parallel') continue;
-    const index = block.branches.findIndex(branch => branch.id === blockId);
-    if (index !== -1) return workflowParallelBranchLabel(block.branches[index]!.name, index + 1);
+  for (const [id, readLabel] of workflowProducerLabelReaders(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(draft)))) {
+    if (id === blockId) return readLabel();
   }
   return null;
 }

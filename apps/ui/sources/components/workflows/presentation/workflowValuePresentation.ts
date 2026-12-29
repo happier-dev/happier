@@ -17,6 +17,7 @@ import { readOfflineTriggerEventName } from '@/components/workflows/triggers/rea
 export type WorkflowValueEventDeclaration = WorkflowTriggerEventDeclarationV1 & Readonly<{ title?: string }>;
 export type WorkflowValuePresentationContext = Pick<WorkflowDefinitionV1, 'blocks'> & Readonly<{
     triggerEvents?: readonly WorkflowValueEventDeclaration[];
+    producerLabels?: ReadonlyMap<string, string>;
 }>;
 
 export const metricSeriesSeasonalityLabels = {
@@ -70,7 +71,9 @@ export function formatWorkflowWorkspaceFieldLabel(field: 'directory' | 'checkout
  * ways.
  */
 export function formatWorkflowValueReference(draft: WorkflowValuePresentationContext, reference: WorkflowActionValueReferenceV1, fieldName?: string): string {
-    const blockLabel = (blockId: string) => workflowProducerReferenceLabel(draft, blockId) ?? t('workflows.contentUnavailable');
+    const blockLabel = (blockId: string) => (
+        draft.producerLabels ? draft.producerLabels.get(blockId) : workflowProducerReferenceLabel(draft, blockId)
+    ) ?? t('workflows.contentUnavailable');
     const withPath = (label: string, path: readonly (string | number)[] | undefined) => (
         path === undefined || path.length === 0 ? label : `${label} · ${path.map(part => typeof part === 'number' ? String(part) : formatWorkflowFieldLabel(part)).join(' · ')}`
     );
