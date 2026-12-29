@@ -256,6 +256,15 @@ describe('DirectorySourceDetailScreen through real Home governance', () => {
         await waitForHomeGovernance(() => expect(textOf(screen, 'directory-group:external-group-1')).toContain('identityAdministration.mappedTo: identityAdministration.mappedGroupNotVisible'));
         expect(textOf(screen, 'directory-group:external-group-1')).not.toContain('Retained hidden name');
     });
+    it('keeps projected Directory Group counts, including a known zero', async () => {
+        answerGroups([directoryGroup(), { ...directoryGroup('unknown-group'), memberCount: null, boundAccountCount: null, unboundPeopleCount: null }]);
+        const screen = await renderDetail('directory-group:external-group-1');
+        const known = textOf(screen, 'directory-group:external-group-1');
+        expect(known).toContain('teams.groups.memberCount(count=4)');
+        expect(known).toContain('teams.authentication.directory.people.boundAccountCount(count=4)');
+        expect(known).toContain('teams.authentication.directory.people.unboundPeopleCount(count=0)');
+        expect(textOf(screen, 'directory-group:unknown-group')).not.toContain('Count');
+    });
     it('opens a full directory page of mapping labels without point-reading every Group', async () => {
         answerGroups(Array.from({ length: 50 }, (_, index) => directoryGroup(`external-group-${index}`, { state: 'bound', mode: 'native_target', bindingId: `binding-${index}`, teamGroupId: `group-${index}`, teamGroupName: teamGroupFixture({ name: `Team Group ${index}` }).name })));
         const screen = await renderDetail();

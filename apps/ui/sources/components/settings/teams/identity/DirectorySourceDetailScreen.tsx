@@ -273,6 +273,17 @@ const DirectoryGroupMappings = React.memo(function DirectoryGroupMappings(props:
                 </ItemGroup>
             );
             directoryGroups.rows.forEach((group, index) => {
+                const mappingLabel = group.mapping.state === 'bound'
+                    ? `${t('identityAdministration.mappedTo')}: ${directoryGroupMappingTargetLabel(
+                        group.mapping,
+                        group.mapping.teamGroupName === null ? null : openedGroupDisplayNames.get(group.mapping.teamGroupId),
+                    )}`
+                    : t('identityAdministration.unmapped');
+                const groupSubtitle = [
+                    mappingLabel,
+                    group.boundAccountCount === null ? null : t('teams.authentication.directory.people.boundAccountCount', { count: group.boundAccountCount }),
+                    group.unboundPeopleCount === null ? null : t('teams.authentication.directory.people.unboundPeopleCount', { count: group.unboundPeopleCount }),
+                ].filter((line): line is string => line !== null).join('\n');
                 result.push({
                     key: `groups:${group.id}`,
                     element: (
@@ -281,14 +292,7 @@ const DirectoryGroupMappings = React.memo(function DirectoryGroupMappings(props:
                                 key={group.id}
                                 testID={`directory-group:${group.id}`}
                                 title={group.displayName}
-                                subtitle={group.mapping.state === 'bound'
-                                    ? `${t('identityAdministration.mappedTo')}: ${directoryGroupMappingTargetLabel(
-                                        group.mapping,
-                                        group.mapping.teamGroupName === null
-                                            ? null
-                                            : openedGroupDisplayNames.get(group.mapping.teamGroupId),
-                                    )}`
-                                    : t('identityAdministration.unmapped')}
+                                subtitle={groupSubtitle}
                                 detail={group.memberCount === null ? undefined : t('teams.groups.memberCount', { count: group.memberCount })}
                                 loading={pendingGroupId === group.id}
                                 pressableRef={choosingFor === group.id ? triggerRef : undefined}
