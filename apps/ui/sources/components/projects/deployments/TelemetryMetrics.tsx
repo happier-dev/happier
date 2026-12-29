@@ -82,10 +82,17 @@ export function TelemetryMetrics(props: Readonly<{
         title={t('deploymentTelemetry.metrics.reading')} />
     );
   }
+  const freshness = failure || snapshot?.freshness === 'stale' ? (
+    <SurfaceFreshnessLine reason={failure?.message ?? t('common.unavailable')}
+      action={{ label: t('common.retry'), onPress: retry, testID: 'project-deployments.telemetry.metrics.retry' }} />
+  ) : null;
   if (!read.metrics || !read.selected) {
     return (
-      <SurfaceStateCard testID="project-deployments.telemetry.metrics.empty" kind="empty" size="line"
-        title={t('deploymentTelemetry.metrics.noService')} />
+      <>
+        {freshness}
+        <SurfaceStateCard testID="project-deployments.telemetry.metrics.empty" kind="empty" size="line"
+          title={t('deploymentTelemetry.metrics.noService')} />
+      </>
     );
   }
   const { http, heap, gc, activeRequests } = read.metrics;
@@ -142,10 +149,7 @@ export function TelemetryMetrics(props: Readonly<{
     <View style={styles.body} testID="project-deployments.telemetry.metrics">
     <ItemGroup surface="none">
       <View style={styles.selection}>{serviceChoice}{versionChoice}</View>
-      {failure || snapshot?.freshness === 'stale' ? (
-        <SurfaceFreshnessLine reason={failure?.message ?? t('common.unavailable')}
-          action={{ label: t('common.retry'), onPress: retry }} />
-      ) : null}
+      {freshness}
     </ItemGroup>
     {/* The charts stand on one card, as the LLM calls tab's do (lab p7Flows-metrics). */}
     <TelemetryCard testID="project-deployments.telemetry.metrics.card" title={null}>

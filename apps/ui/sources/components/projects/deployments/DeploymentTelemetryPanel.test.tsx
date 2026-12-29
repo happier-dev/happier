@@ -2088,6 +2088,40 @@ describe('Environment Telemetry capability views', () => {
     return { ...detail, content: { ...detail.content, telemetry } };
   };
 
+  it('retries Metrics after a refresh fails with a retained empty read', async () => {
+    let result: 'empty' | 'failure' | 'populated' = 'empty';
+    const good = capabilityAnswers({ metrics: now, appLlmCost: null, exceptions: null });
+    const { invoke } = collector(call => {
+      if (call.actionId.endsWith('/capture/metrics/read')) {
+        if (result === 'failure') {
+          return { ok: false, errorCode: 'action_forbidden', error: 'Collector access is unavailable' };
+        }
+        if (result === 'empty') return { view: 'overview', services: [], selected: null, metrics: null };
+      }
+      return good(call);
+    });
+    const transport = createTelemetryCaptureFixtureTransport(invoke);
+    const screen = await renderScreen(panel(invoke, detailWith({ metrics: true, appLlmCost: false, exceptions: false }),
+      { initialTelemetryTab: 'metrics' }, transport));
+    const empty = 'project-deployments.telemetry.metrics.empty';
+    const retry = 'project-deployments.telemetry.metrics.retry';
+    try {
+      await settle();
+      expect(screen.findByTestId(empty)).not.toBeNull();
+      expect(screen.findByTestId(retry)).toBeNull();
+      result = 'failure';
+      await act(async () => transport.invalidate());
+      await settle();
+      expect(screen.findByTestId(empty)).not.toBeNull();
+      expect(screen.findByTestId(retry)).not.toBeNull();
+      result = 'populated';
+      await screen.pressByTestIdAsync(retry);
+      await settle();
+      expect(screen.findByTestId('project-deployments.telemetry.metrics.card')).not.toBeNull();
+      expect(screen.findByTestId(retry)).toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
   it('explains a withdrawn saved collector and opens its replacement picker', async () => {
     const home = { ...lifetime, scope: { ...lifetime.scope, serverId: 'collector-withdrawal-home' } };
     const shared = createMachineFixture({
