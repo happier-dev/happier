@@ -465,7 +465,7 @@ describe("local service preview HTTP adapter", () => {
         { context: "same-site iframe", host: "preview.example.test", dest: "iframe", site: "same-site", storage: undefined, embedded: false },
         { context: "cross-site iframe without a storage-access header", host: "preview.example.test", dest: "iframe", site: "cross-site", storage: undefined, embedded: false },
         { context: "plain HTTP localhost", host: "preview.localhost", dest: "document", site: "none", storage: undefined, embedded: false, externalProtocol: "http" as const },
-    ])("rewrites application cookie delivery for $context", async ({ host, dest, site, storage, embedded, externalProtocol = "https" }) => {
+    ])("rewrites application cookie delivery for $context", async ({ host, dest, site, storage, embedded, externalProtocol = "https" as const }) => {
         const mod = await loadHttpAdapterModule();
         expect(mod?.proxyLocalServicePreviewHttpRequest).toBeTypeOf("function");
         if (!mod?.proxyLocalServicePreviewHttpRequest) return;
