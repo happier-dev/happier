@@ -104,7 +104,7 @@ export function isUnreadContentAttentionReason(reason: SessionPersonalAttentionR
     return UNREAD_CONTENT_ATTENTION_REASONS_V1.has(reason);
 }
 
-export function hasUnreadActivityForSessionViewer(viewer: SessionViewerProjectionV1): boolean {
+export function hasUnreadActivityForSessionViewer(viewer: Pick<SessionViewerProjectionV1, 'readState' | 'attention'>): boolean {
     return viewer.readState.state === 'tracking'
         && viewer.attention.reasons.some(isUnreadContentAttentionReason);
 }
