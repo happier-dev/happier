@@ -4567,7 +4567,10 @@ mutations refused with HTTP 400 or 422 settle as
 an exact turn end with a matching, committed non-positive receipt settles through
 that same rejection path, preserving its decision and original mutation. Home
 replays that decision by mutation id, so timer, reconnect and restart recovery
-do not redeliver the deterministic refusal or report positive delivery. Unrelated queued
+do not redeliver the deterministic refusal or report positive delivery. When a lost
+host had saved its turn's start but Home had not confirmed it, the daemon sends that
+saved start before its exact end; the end then finds its turn, and the next host's
+repeat of the start is answered from Home's receipt. Unrelated queued
 mutations can continue, while explicit failed prerequisites retain the existing
 dependency-failure behavior. Authentication recovery, transient transport
 failures and unmatched receipts keep their existing custody. This does not

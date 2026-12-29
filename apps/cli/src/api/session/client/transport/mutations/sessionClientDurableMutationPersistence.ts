@@ -1292,9 +1292,35 @@ export function parseRuntimeSessionClientDurableMutation(
     };
 }
 
+/** The start of this turn that a Session host saved and Home has not confirmed yet. Reads only; the host owns its journal. */
+export async function readUnconfirmedRuntimeTurnBegin(params: Readonly<{
+    activeServerDir: string;
+    sessionId: string;
+    turnId: string;
+}>): Promise<SessionTurnMutationV1 | null> {
+    const contents = await readSessionMutationFile(resolveSessionClientDurableMutationJournalPaths({
+        activeServerDir: params.activeServerDir, sessionId: params.sessionId, custody: 'runtime',
+    }).queuePath);
+    if (contents === null) return null;
+    let file: unknown;
+    try {
+        file = JSON.parse(contents);
+    } catch {
+        // The journal loader owns reporting unreadable rows.
+        return null;
+    }
+    if (!isRecord(file) || file.v !== 1 || !Array.isArray(file.mutations)) return null;
+    for (const row of file.mutations) {
+        const mutation = parseRuntimeSessionClientDurableMutation(row, params.sessionId, true).mutations[0];
+        if (mutation?.kind === 'session_turn_mutation' && mutation.payload.action === 'begin'
+            && mutation.payload.turnId === params.turnId) return mutation.payload;
+    }
+    return null;
+}
+
 /**
  * Parsed daemon-custody admission. Daemon custody accepts only host-authored
- * exact-turn settlement, usage-limit recovery, and canonical transcript rows.
+ * exact-turn settlement with the start it ends, usage-limit recovery, and canonical transcript rows.
  */
 export function parseDaemonSessionClientDurableMutation(
     value: unknown,
@@ -1333,6 +1359,11 @@ export function parseDaemonSessionClientDurableMutation(
         && mutation.mutationId === exactTurnEnd.data.mutationId
         && mutation.dependsOn === undefined
         && mutation.paused === undefined;
+    const admittedTurnBegin = mutation.kind === 'session_turn_mutation'
+        && mutation.payload.action === 'begin'
+        && mutation.payload.sessionId === expectedSessionId
+        && mutation.dependsOn === undefined
+        && mutation.paused === undefined;
     const admittedDaemonField = mutation.kind === 'registered_session_state_field'
         && mutation.payload.sessionId === expectedSessionId
         && (mutation.payload.fieldId === 'runtime.usageLimitRecovery' || mutation.payload.fieldId === 'runtime.workState')
@@ -1346,7 +1377,7 @@ export function parseDaemonSessionClientDurableMutation(
         && mutation.mutationId === mutation.payload.mutationId
         && mutation.dependsOn === undefined
         && mutation.paused === undefined;
-    if (mutation.kind === 'daemon_session_stop_hold' || admittedExactTurnEnd || admittedDaemonField || admittedTranscriptMessage) return parsed;
+    if (mutation.kind === 'daemon_session_stop_hold' || admittedExactTurnEnd || admittedTurnBegin || admittedDaemonField || admittedTranscriptMessage) return parsed;
 
     const record = isRecord(value) ? value : null;
     return {

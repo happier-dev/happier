@@ -39,6 +39,7 @@ import {
     markAuthoritativeSessionClientDurableMutationDeadLettersRecovered,
     parseDaemonSessionClientDurableMutation,
     parseRuntimeSessionClientDurableMutation,
+    readUnconfirmedRuntimeTurnBegin,
     recoverAuthoritativeSessionClientDurableMutationDeadLetters,
     resolveSessionClientDurableMutationDeadLetterIdentity,
     resolveSessionClientDurableMutationReferencedPrerequisiteMaxEntries,
@@ -1439,6 +1440,12 @@ export function createDaemonSessionClientDurableMutationOutbox(params: Readonly<
             if (parseDaemonSessionClientDurableMutation(queued, params.sessionId).mutations.length !== 1) {
                 throw new Error('Daemon mutation custody accepts only an exact end for the expected session turn');
             }
+            // Home refuses the end of a turn it has not seen start. A host that died before its start was
+            // confirmed left it in its journal, and the next host would send it later: a turn without an end.
+            const begin = await readUnconfirmedRuntimeTurnBegin({
+                activeServerDir: configuration.activeServerDir, sessionId: params.sessionId, turnId: mutation.turnId,
+            });
+            if (begin) await journal.enqueueSessionTurnMutation(begin);
             await journal.enqueueSessionTurnMutation(mutation as SessionTurnMutationV1);
         },
         async enqueueUsageLimitRecovery(mutation, awaitDeliverySignal) {
