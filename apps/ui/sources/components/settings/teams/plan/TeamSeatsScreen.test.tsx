@@ -195,7 +195,12 @@ describe('Team › Seats', () => {
   });
 
   describe.each(['ios', 'android'] as const)('Team billing status on %s', (platform) => {
-    it.each(['pending', 'scheduled'] as const)('shows %s cancellation without billing controls', async (status) => {
+    it.each([
+      { scenario: 'payer still renews', available: true, pending: true, payerEnding: false },
+      { scenario: 'another subscription still renews after cancellation', available: true, pending: true, payerEnding: true },
+      { scenario: 'another subscription still renews without a pending cancellation', available: true, pending: false, payerEnding: true },
+      { scenario: 'all subscriptions are ending', available: false, pending: false, payerEnding: true },
+    ])('shows the billing status when $scenario', async ({ available, pending, payerEnding }) => {
       Platform.OS = platform;
       const serverId = await home({ viewRoster: true, manageOwners: true });
       const periodEndsAt = '2027-01-24T12:00:00.000Z';
@@ -204,17 +209,24 @@ describe('Team › Seats', () => {
         nextBillSeatCount: 6,
         billingActions: {
           ...billingActions, periodEndsAt,
-          cancellationAvailable: status === 'pending',
-          cancellationPending: status === 'pending',
-          cancellationScheduled: status === 'scheduled',
+          cancellationAvailable: available,
+          cancellationPending: pending,
+          cancellationScheduled: payerEnding,
         },
       }) });
       const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
       try {
         await vi.waitFor(() => expect(ids(screen)).toContain('team-seats-person:account-nora'));
         const copy = screen.getTextContent();
-        expect(copy).toContain(status === 'pending' ? 'teams.billing.cancellationPending' : 'teams.billing.cancellationScheduled');
-        if (status === 'scheduled') expect(copy).toContain(endsOn);
+        if (pending) expect(copy).toContain('teams.billing.cancellationPending');
+        else expect(copy).not.toContain('teams.billing.cancellationPending');
+        if (available) {
+          expect(copy).not.toContain('teams.billing.cancellationScheduled');
+          expect(copy).not.toContain(endsOn);
+        } else {
+          expect(copy).toContain('teams.billing.cancellationScheduled');
+          expect(copy).toContain(endsOn);
+        }
         expect(copy).not.toContain('$144');
         expect(ids(screen)).not.toContain('team-seats-sub');
         expect(ids(screen)).not.toContain('team-billing-portal');
@@ -447,12 +459,14 @@ describe('Team › Seats', () => {
     vi.mocked(Modal.confirm).mockResolvedValue(true);
     harness.answer(serverId, CANCEL_PATH, { select: () => {
       harness.answer(serverId, SEATS_PATH, {
-        body: seats({ billingActions: { ...billingActions, cancellationPending: true } }),
+        body: seats({ billingActions: { ...billingActions, cancellationPending: true, cancellationScheduled: true, periodEndsAt } }),
       });
       return { body: { status: 'pending' } };
     } });
     await screen.pressByTestIdAsync('team-billing-cancel');
-    await vi.waitFor(() => expect(JSON.stringify(screen.tree.toJSON())).toContain('teams.billing.cancellationPending'));
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('teams.billing.cancellationPending'));
+    expect(screen.getTextContent()).not.toContain('teams.billing.cancellationScheduled');
+    expect(screen.getTextContent()).not.toContain(endsOn);
 
     harness.answer(serverId, CANCEL_PATH, { select: () => {
       harness.answer(serverId, SEATS_PATH, {

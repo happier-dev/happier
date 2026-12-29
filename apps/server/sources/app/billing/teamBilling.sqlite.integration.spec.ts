@@ -20,7 +20,7 @@ import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { billingRoutes } from "./registerBillingRoutes";
 import { createPolarClient, type PolarUnitProration } from "./polarClient";
 import { confirmPendingTeamSeatRequest, readNextTeamSeatQuote, reconcileTeamBilling } from "./reconcileTeamBilling";
-import { TeamSeatsV1Schema } from "@happier-dev/protocol/teams/teamSeatsV1";
+import { readTeamSeatPurchaseTermsV1, TeamSeatsV1Schema } from "@happier-dev/protocol/teams/teamSeatsV1";
 import { ACCOUNT_PLAN_CHANGE_ENTITY_ID } from "@happier-dev/protocol/plans/accountPlanV1";
 import { registerTeamBillingRoutes } from "./registerTeamBillingRoutes";
 import { drainTeamBillingCancellationOutbox } from "./teamBillingCancellation";
@@ -201,8 +201,11 @@ describe("Team seats and checkout (database integration)", () => {
         });
     });
 
-    it("confines the Team portal to its own customer and retries an ambiguous cancellation through the same endpoint", async () => {
-        const team = await db.team.create({ data: { name: "Team billing owner", paidSeats: 2 } });
+    it.each(["lost response", "payer fails", "other subscription fails"] as const)("retries Team cancellation when %s", async (failure) => {
+        const payer = "team-polar-sub";
+        const sibling = "other-team-polar-sub";
+        const failedSubscription = failure === "payer fails" ? payer : sibling;
+        const team = await db.team.create({ data: { name: "Team billing owner", paidSeats: 2, planSubscriptionId: payer } });
         const [owner, member] = await Promise.all([0, 1].map(() => db.account.create({
             data: { publicKey: randomUUID(), encryptionMode: "plain" },
         })));
@@ -210,13 +213,22 @@ describe("Team seats and checkout (database integration)", () => {
             { teamId: team.id, accountId: owner.id, role: "owner" },
             { teamId: team.id, accountId: member.id, role: "member" },
         ] });
-        let scheduled = false;
-        let revoked = false;
+        let failFirstAttempt = true;
+        const scheduled = new Set<string>();
+        const revoked = new Set<string>();
         const portalCustomers: string[] = [];
         const cancellations: string[] = [];
+        const ownIds = failure === "lost response" ? [payer] : [payer, sibling];
+        const periodStart = new Date(Date.now() - 3_600_000).toISOString();
+        const periodEnd = new Date(Date.now() + 30 * 86_400_000).toISOString();
         const subscriptions = () => [
-            { id: "team-polar-sub", status: revoked ? "canceled" : "active", product_id: productId, cancel_at_period_end: scheduled,
-                metadata: { team_id: team.id }, product: { metadata: { happier_kind: "team" } } },
+            ...ownIds.map(id => ({
+                id, status: revoked.has(id) ? "canceled" : "active", product_id: productId,
+                units: id === payer ? 2 : 5, recurring_interval: "month", recurring_interval_count: 1,
+                current_period_start: periodStart, current_period_end: periodEnd,
+                cancel_at_period_end: scheduled.has(id),
+                metadata: { team_id: team.id }, product: { metadata: { happier_kind: "team" } },
+            })),
             { id: "foreign-team-sub", status: "active", product_id: productId,
                 metadata: { team_id: "another-team" }, product: { metadata: { happier_kind: "team" } } },
         ];
@@ -227,25 +239,32 @@ describe("Team seats and checkout (database integration)", () => {
                 return Response.json({ customer_portal_url: "https://polar.sh/team-portal" });
             }
             if (path === "/v1/subscriptions/") return Response.json({
-                items: subscriptions(), pagination: { max_page: 1, total_count: 2 },
+                items: subscriptions(), pagination: { max_page: 1, total_count: ownIds.length + 1 },
             });
+            const id = path.split("/").at(-1) ?? "";
             if (init?.method === "DELETE") {
-                revoked = true;
+                revoked.add(id);
                 return new Response(null, { status: 204 });
             }
             if (init?.method !== "PATCH") return new Response(null, { status: 404 });
             expect(JSON.parse(String(init.body))).toEqual({ cancel_at_period_end: true });
-            cancellations.push(path);
-            scheduled = true;
-            throw new Error("Polar scheduled cancellation and the response was lost");
+            cancellations.push(id);
+            if (failure !== "lost response" && id === failedSubscription && failFirstAttempt) {
+                failFirstAttempt = false;
+                return Response.json({}, { status: 503 });
+            }
+            scheduled.add(id);
+            if (failure === "lost response") throw new Error("Polar scheduled cancellation and the response was lost");
+            return Response.json({});
         };
         const app = createAuthenticatedTestApp();
         billingRoutes(app, { env: {
             POLAR_ACCESS_TOKEN: "polar_oat_team_fixture",
+            POLAR_WEBHOOK_SECRET: `whsec_${signingKey.toString("base64")}`,
             HAPPIER_FEATURE_PLANS__ENABLED: "true",
             HAPPIER_PLANS__CONFIG: JSON.stringify({
                 v: 1, graceDays: 90, plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans, supporter: null,
-                teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId, seatPrices: [] },
+                teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId, seatPrices: [monthlySeatPrice] },
             }),
         }, fetchImpl });
         try {
@@ -275,12 +294,22 @@ describe("Team seats and checkout (database integration)", () => {
                 payload: { v: 1, teamId: team.id },
             });
             expect((await post(owner.id, "cancel")).json()).toEqual({ status: "pending" });
-            expect((await seats()).json()).toMatchObject({ billingActions: { cancellationPending: true } });
+            const duringRetry = await seats();
+            expect(duringRetry.statusCode, duringRetry.body).toBe(200);
+            const duringRetrySeats = TeamSeatsV1Schema.parse(duringRetry.json());
+            expect(duringRetrySeats).toMatchObject({
+                paidSeats: 2, nextBillSeatCount: 2,
+                billingActions: {
+                    cancellationAvailable: true, cancellationPending: true, cancellationScheduled: failure !== "payer fails",
+                },
+            });
+            expect(readTeamSeatPurchaseTermsV1(duringRetrySeats.nextSeatPurchase)).toMatchObject({ subscriptionId: payer });
             expect((await post(owner.id, "cancel")).json()).toEqual({ status: "scheduled" });
-            expect((await seats()).json()).toMatchObject({ billingActions: {
+            expect(TeamSeatsV1Schema.parse((await seats()).json())).toMatchObject({ billingActions: {
                 portalAvailable: true, cancellationAvailable: false, cancellationPending: false, cancellationScheduled: true,
             } });
-            expect(cancellations).toEqual(["/v1/subscriptions/team-polar-sub"]);
+            expect(cancellations).toEqual(failure === "lost response" ? [payer] : [...ownIds, failedSubscription]);
+            expect(scheduled).toEqual(new Set(ownIds));
             await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({
                 planEndsAt: null, planCancellationScheduled: true,
             });
@@ -289,7 +318,7 @@ describe("Team seats and checkout (database integration)", () => {
             }))).resolves.toMatchObject({ ok: true });
             const polar = createPolarClient({ accessToken: "fixture", baseUrl: "https://api.polar.sh", webhookSecret: null }, fetchImpl);
             await expect(drainTeamBillingCancellationOutbox(polar)).resolves.toMatchObject({ completed: 1, pending: 0 });
-            expect(revoked).toBe(true);
+            expect(revoked).toEqual(new Set(ownIds));
             await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({
                 planEndsAt: expect.any(Date), planCancellationScheduled: true,
             });

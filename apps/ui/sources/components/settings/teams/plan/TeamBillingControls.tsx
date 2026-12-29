@@ -73,10 +73,12 @@ export function TeamBillingControls({ context, actions, disabled, reload }: Read
   const mounted = useMountedRef();
   const { portalAvailable, cancellationAvailable, cancellationPending, cancellationScheduled, paymentOverdue, periodEndsAt } = actions;
   const endsOn = periodEndsAt ? t('planSurface.planEndsLine', { date: formatPlanDate(Date.parse(periodEndsAt)) }) : null;
-  const cancellationStatus = cancellationScheduled
-    ? t('teams.billing.cancellationScheduled')
-    : cancellationPending ? t('teams.billing.cancellationPending') : null;
-  const cancellationEnd = cancellationScheduled ? endsOn : null;
+  // The payer can be ending while another Team subscription still renews.
+  const teamCancellationScheduled = !cancellationAvailable && cancellationScheduled;
+  const cancellationStatus = cancellationPending
+    ? t('teams.billing.cancellationPending')
+    : teamCancellationScheduled ? t('teams.billing.cancellationScheduled') : null;
+  const cancellationEnd = !cancellationPending && teamCancellationScheduled ? endsOn : null;
   if (!supportsHostedCheckout()) {
     return cancellationStatus ? (
       <ItemGroup surface="none">
