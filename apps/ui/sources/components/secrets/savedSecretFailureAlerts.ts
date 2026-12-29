@@ -1,4 +1,4 @@
-import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { savedSecretUsedByCopy } from '@/components/secrets/savedSecretRowCopy';
 import { Modal } from '@/modal';
 import { presentActionExecutionFailure, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -6,16 +6,21 @@ import type { SavedSecretResourceDeleteResult, SavedSecretResourceOperationResul
 import { t } from '@/text';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 
+export function presentSavedSecretActionFailure(failure: ActionExecuteFailure, fallback: string) {
+    const { reason, technicalDetails } = presentActionExecutionFailure(failure, fallback, { closedCodesOnly: true });
+    return { code: failure.errorCode, reason, context: Object.fromEntries(technicalDetails.map(({ key, value }) => [key, value])) };
+}
+
 export function alertSavedSecretOperationFailure(reason: string,
     failure?: Exclude<SavedSecretResourceOperationResult, Readonly<{ ok: true }>>['failure']) {
     const code = failure?.code ?? reason;
     const fallback = t('secrets.catalog.operationFailed');
     const presentation = failure?.actionFailure
-        ? presentActionExecutionFailure(failure.actionFailure, fallback, { closedCodesOnly: true })
+        ? presentSavedSecretActionFailure(failure.actionFailure, fallback)
         : null;
     alertActionFailure({ code, context: {
         ...failure?.context,
-        ...Object.fromEntries(presentation?.technicalDetails.map(({ key, value }) => [key, value]) ?? []),
+        ...presentation?.context,
     }, reason: reason === 'outcome_unknown' ? t('secrets.catalog.outcomeUnknown')
         : presentation?.reason ?? resolveActionExecutionErrorMessage({ code }, fallback) });
 }

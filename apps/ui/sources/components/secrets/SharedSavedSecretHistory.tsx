@@ -1,16 +1,17 @@
 import * as React from 'react';
 import type { SavedSecretDisclosureHistoryV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 
+import { presentSavedSecretActionFailure } from '@/components/secrets/savedSecretFailureAlerts';
 import { useSharedSavedSecretActivity } from '@/components/secrets/useSharedSavedSecretActivity';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { Item } from '@/components/ui/lists/Item';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
-import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getDeviceAnalyticsId } from '@/track/settingsAnalytics/deviceAnalyticsIdentity';
 import { t } from '@/text';
+import { showActionFailureDetails } from '@/utils/errors/alertActionFailure';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 
 type HistoryEntry = ReturnType<
@@ -55,12 +56,12 @@ export const SharedSavedSecretHistory = React.memo(
     const thisDevice = getDeviceAnalyticsId();
     if (!props.enabled) return null;
     const unavailable = t('secretsSettings.historyUnavailable');
-    const title = state.status === 'refused'
-      ? state.failure
-        ? presentActionExecutionFailure(homeDomainActionFailureFromDomainFailure(
-            'secrets.shared.disclosures.list', state.failure), unavailable, { closedCodesOnly: true }).reason
-        : unavailable
-      : t('common.loading');
+    const failure = state.status === 'refused' && state.failure
+      ? presentSavedSecretActionFailure(
+        homeDomainActionFailureFromDomainFailure('secrets.shared.disclosures.list', state.failure), unavailable,
+      )
+      : null;
+    const title = state.status === 'refused' ? failure?.reason ?? unavailable : t('common.loading');
     return (
       <>
         {state.status === 'ready' && state.entries.length === 0 ? (
@@ -73,6 +74,11 @@ export const SharedSavedSecretHistory = React.memo(
               kind={state.status === 'refused' ? 'warning' : 'loading'}
               size="line"
               title={title}
+              action={failure ? {
+                label: t('approvals.technicalDetails'),
+                testID: `${props.testID}:details`,
+                onPress: () => showActionFailureDetails(failure),
+              } : undefined}
               accessibilitySemantics="status"
             />
           </SectionContentRow>

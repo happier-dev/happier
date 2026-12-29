@@ -26,10 +26,12 @@ import { Text } from '@/components/ui/text/Text';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { createSavedSecretResource, projectSavedSecretResourceOperationError } from '@/sync/ops/settings/savedSecretResourceOperations';
-import { presentActionExecutionFailure, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { presentSavedSecretActionFailure } from './savedSecretFailureAlerts';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { t } from '@/text';
+import { showActionFailureDetails } from '@/utils/errors/alertActionFailure';
 import { HappyError } from '@/utils/errors/errors';
 import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
 
@@ -325,8 +327,7 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
         storage, storedSource, submitLink, submitPersonal, submitShared, vaultMode]);
 
     const actionFailure = failure?.cause ? projectSavedSecretResourceOperationError(failure.cause).failure?.actionFailure : undefined;
-    const failureDetail = actionFailure ? presentActionExecutionFailure(actionFailure).technicalDetails
-        .map(line => `${line.label}: ${line.value}`).join('\n') : undefined;
+    const failureDetails = actionFailure && failure ? presentSavedSecretActionFailure(actionFailure, failure.reason) : null;
 
     const busy = submitting || props.approvalPending;
     // A vault that lists its items has answered already; only a typed account needs a check of its own.
@@ -547,7 +548,11 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
             ) : null}
             {failure ? (
                 <SurfaceStateCard testID="saved-secret-create-failure" size="line" kind="error"
-                    title={failure.reason} accessibilitySemantics="alert" diagnosticDetail={failureDetail} />
+                    title={failure.reason} accessibilitySemantics="alert" action={failureDetails ? {
+                        label: t('approvals.technicalDetails'),
+                        testID: 'saved-secret-create-failure:details',
+                        onPress: () => showActionFailureDetails(failureDetails),
+                    } : undefined} />
             ) : null}
             {props.approvalId && props.onOpenApproval ? (
                 <ActionApprovalPendingNotice testID="saved-secret-create-approval"
