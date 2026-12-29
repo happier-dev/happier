@@ -15,6 +15,8 @@ vi.mock('react-native-unistyles', async () =>
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
 const { AskUserQuestionChoices } = await import('./AskUserQuestionChoices');
+const { QuestionFields } = await import('./QuestionFields');
+const { normalizeAskUserQuestionInput } = await import('./askUserQuestionContent');
 
 const CHOICES = [
   { label: 'Internal track', description: 'Covers the real install path.' },
@@ -155,6 +157,39 @@ describe('AskUserQuestionChoices from the keyboard', () => {
     expect(choice(1).getAttribute('aria-label')).toContain('What the testers get.');
     expect(choice(0).getAttribute('aria-label')).toBe('Internal track, Covers the real install path.');
     expect(choice(2).getAttribute('aria-label')).toBe('Sideload the APK');
+  });
+
+  it('reads a recorded choice together with the original typed answer without allowing edits', async () => {
+    const input = normalizeAskUserQuestionInput({
+      questions: [{ question: 'Which install track?', options: CHOICES, freeform: {} }],
+    });
+    if (!input) throw new Error('Invalid question fixture');
+    const onChange = vi.fn();
+    const onSubmitKey = vi.fn(() => true);
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => root!.render(
+      <QuestionFields
+        questions={input.questions}
+        form={{ selections: new Map([[0, new Set([1])]]), freeformAnswers: new Map(), notes: new Map(), busy: false, outcome: 'answered' }}
+        canInteract={false}
+        recorded
+        replaced={{ selections: new Map(), freeformAnswers: new Map([[0, 'Use the preview build']]), notes: new Map() }}
+        onChange={onChange}
+        onSubmitKey={onSubmitKey}
+      />,
+    ));
+
+    expect(choice(1).textContent).toContain('Closed beta track');
+    expect(choice(1).getAttribute('aria-checked')).toBe('true');
+    expect([0, 1, 2].map((index) => choice(index).getAttribute('aria-disabled'))).toEqual(['true', 'true', 'true']);
+    expect(container.querySelector('[data-testid="ask-user-question.replaced:0"]')?.textContent).toBe('Use the preview build');
+    expect(container.querySelector('[data-testid="ask-user-question.freeform:0"]')).toBeNull();
+    await act(async () => choice(0).click());
+    await key(choice(1), 'Enter');
+    expect(onChange).not.toHaveBeenCalled();
+    expect(onSubmitKey).not.toHaveBeenCalled();
   });
 
   it('lets each checkbox be toggled with Space and sends with Enter on a chosen one', async () => {

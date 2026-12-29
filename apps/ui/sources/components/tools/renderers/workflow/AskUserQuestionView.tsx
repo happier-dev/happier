@@ -10,7 +10,7 @@ import { ToolSectionView } from '../../shell/presentation/ToolSectionView';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import { Text, TextInput } from '@/components/ui/text/Text';
+import { Text } from '@/components/ui/text/Text';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import {
     useOpenAttachedSessionTerminal,
@@ -28,7 +28,7 @@ import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/
 import { matchesQuestionFormRequest, PresentedQuestionRequest, useQuestionForm, type QuestionFormState } from './useQuestionForm';
 import { ReadyQuestionEntry, useQuestionSendGroup, WaitingQuestionEntry, type GroupedQuestionResult } from './QuestionSendGroup';
 import { watchQuestionWithdrawal } from './watchQuestionWithdrawal';
-import { areAllQuestionsAnswered, buildQuestionFormAnswers, editFreeformAnswer, resolveFreeformAnswer } from './questionAnswers';
+import { areAllQuestionsAnswered, buildQuestionFormAnswers, resolveFreeformAnswer } from './questionAnswers';
 import { describeQuestionResponseFailure, readQuestionSendFailure, sendQuestionAnswer } from './sendQuestionAnswer';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
@@ -60,7 +60,7 @@ import { SaveMemoryDecisionSheet } from '@/components/memory/SaveMemoryDecisionS
 import type { SaveMemoryDecisionSeed } from '@/components/memory/memoryDecisionSeed';
 import { readAnsweringClientCategory } from '@/sync/ops/sessions';
 import { resolveAskUserQuestionFooterHint, resolveAskUserQuestionLead, resolveAskUserQuestionRecommendation, type AskUserQuestionFooterHint, type AskUserQuestionLead } from './askUserQuestionCardState';
-import { AskUserQuestionChoices } from './AskUserQuestionChoices';
+import { QuestionFields } from './QuestionFields';
 import { TellLeadNote } from './TellLeadNote';
 import { useAskUserQuestionAnsweredByLabel, useAskUserQuestionHandler } from './useAskUserQuestionHandler';
 import {
@@ -98,8 +98,6 @@ function resolveDeclaredAskUserQuestionSettingFieldId(
     return fieldId.trim().length > 0 ? fieldId : null;
 }
 
-
-const NO_SELECTION: ReadonlySet<number> = new Set();
 
 function readDialogId(value: unknown): string | null {
     if (!isRecord(value) || typeof value.dialogId !== 'string') return null;
@@ -331,9 +329,6 @@ const styles = StyleSheet.create((theme) => ({
         color: theme.colors.text.primary,
         marginBottom: theme.space.s8,
     },
-    optionsContainer: {
-        gap: theme.space.s4,
-    },
     optionButton: {
         flexDirection: 'row',
         alignItems: 'flex-start',
@@ -358,24 +353,6 @@ const styles = StyleSheet.create((theme) => ({
         fontSize: 13,
         color: theme.colors.text.secondary,
         marginTop: theme.space.s2,
-    },
-    freeformInput: {
-        borderWidth: 1,
-        borderColor: theme.colors.border.default,
-        borderRadius: 8,
-        paddingHorizontal: theme.space.s12,
-        paddingVertical: theme.space.s12,
-        fontSize: 14,
-        color: theme.colors.text.primary,
-        backgroundColor: theme.colors.surface.base,
-        // Lab `.q-field` (coordination-v3 c3-q.css): the field is 40 tall, a touch target is its hit area.
-        minHeight: 40,
-    },
-    freeformDescription: {
-        fontSize: 13,
-        color: theme.colors.text.secondary,
-        marginTop: theme.space.s6,
-        marginLeft: theme.space.s2,
     },
     // One line: what answering does, then the ways forward at its end; a narrow card wraps the actions beneath.
     footer: {
@@ -521,11 +498,6 @@ const styles = StyleSheet.create((theme) => ({
         color: theme.colors.text.secondary,
     },
 }));
-
-/** The name a question's controls carry, so each answer is reachable with its question. */
-function resolveQuestionAccessibilityLabel(question: Question): string {
-    return question.header ? `${question.header}: ${question.question}` : question.question;
-}
 
 export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId, sessionId, serverId: explicitServerId, session: suppliedSession, interaction, executionRun }) => {
     const source = useSessionTranscriptSource();
@@ -674,7 +646,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         accountScopeResolution.kind === 'bound' ? accountScopeResolution.scope : null,
         sessionId, request ?? tellLeadRequest, eligible, presentation,
     );
-    const { selections, freeformAnswers, notes, busy: isSubmitting, outcome: submissionOutcome } = form;
+    const { selections, freeformAnswers, busy: isSubmitting, outcome: submissionOutcome } = form;
     const sendFooter = useQuestionSendGroup();
     const grouped = sendFooter !== null && executionRun === undefined;
     const settleGroupedQuestion = sendFooter?.group.settle;
@@ -715,30 +687,9 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         && questions.length === 1 && firstQuestion?.freeform && firstQuestion.selection !== 'multiple'
         && !firstQuestion.isSecret ? firstQuestion : null;
 
-    const handleOptionToggle = React.useCallback((questionIndex: number, optionIndex: number, multiSelect: boolean) => {
+    const editForm = React.useCallback((produce: (current: QuestionFormState) => QuestionFormState) => {
         if (!canInteract || !isEditor()) return;
-
-        updateForm(current => {
-            const selections = new Map(current.selections);
-            const freeformAnswers = new Map(current.freeformAnswers);
-            const currentSet = selections.get(questionIndex) ?? new Set<number>();
-
-            if (multiSelect) {
-                // Toggle for multi-select
-                const newSet = new Set(currentSet);
-                if (newSet.has(optionIndex)) {
-                    newSet.delete(optionIndex);
-                } else {
-                    newSet.add(optionIndex);
-                }
-                selections.set(questionIndex, newSet);
-            } else {
-                // Replace for single-select
-                selections.set(questionIndex, new Set([optionIndex]));
-                freeformAnswers.delete(questionIndex);
-            }
-            return { ...current, selections, freeformAnswers };
-        });
+        updateForm(produce);
     }, [canInteract, isEditor, updateForm]);
 
     const watchWithdrawal = React.useMemo(() => {
@@ -1248,96 +1199,17 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                         ...(watchWithdrawal ? { watchWithdrawal, sendDetached: () => handleSubmit(undefined, true) } : {}),
                         ...(composerQuestion ? { replyFromComposer: handleSubmit } : {}),
                         moveOn: () => moveOnFromTranscriptAnswers(source) }} /> : null}
-                {questions.map((question, qIndex) => {
-                    const selectedOptions = selections.get(qIndex) ?? NO_SELECTION;
-                    const options = Array.isArray(question.options) ? question.options : [];
-                    const questionLabel = resolveQuestionAccessibilityLabel(question);
-
-                    return (
-                        <View
-                            key={`${question.answerKey}:${qIndex}`}
-                            testID={`ask-user-question.question:${qIndex}`}
-                            style={styles.questionSection}
-                            role="group"
-                            accessibilityLabel={questionLabel}
-                        >
-                            {question.header ? (
-                                <View style={styles.headerChip}>
-                                    <ToolFindText messageId={messageId} blockId={`tool-question-${qIndex}-header`} text={question.header} style={styles.headerText} />
-                                </View>
-                            ) : null}
-                            <ToolFindText messageId={messageId} blockId={`tool-question-${qIndex}-prompt`} text={question.question} style={styles.questionText} />
-                            {question.description ? (
-                                <ToolFindText messageId={messageId} blockId={`tool-question-${qIndex}-description`} text={question.description} style={styles.optionDescription} />
-                            ) : null}
-                            <View style={styles.optionsContainer}>
-                                {options.length > 0 ? (
-                                    <AskUserQuestionChoices
-                                        questionIndex={qIndex}
-                                        questionLabel={questionLabel}
-                                        choices={options}
-                                        multiSelect={question.multiSelect}
-                                        selected={selectedOptions}
-                                        recommendedIndex={recommendation?.kind === 'choice' && recommendation.questionIndex === qIndex ? recommendation.optionIndex : null}
-                                        canInteract={canInteract}
-                                        inTray={inTray}
-                                        messageId={messageId}
-                                        onToggle={(oIndex) => handleOptionToggle(qIndex, oIndex, question.multiSelect)}
-                                        onSubmitKey={submitFromKeyboard}
-                                        firstChoiceRef={qIndex === 0 && !question.freeform && canInteract ? primaryAnswerRef : undefined}
-                                    />
-                                ) : null}
-                                {/* The typed answer is the last choice, below the ones it stands in for. */}
-                                {options.length === 0 || question.freeform ? (
-                                    <View>
-                                        <TextInput
-                                            testID={`ask-user-question.freeform:${qIndex}`}
-                                            ref={qIndex === 0 && canInteract ? primaryAnswerRef : undefined}
-                                            style={styles.freeformInput}
-                                            value={freeformAnswers.get(qIndex) ?? question.freeform?.initialValue ?? ''}
-                                            onChangeText={(text) => {
-                                                if (!canInteract || !isEditor()) return;
-                                                updateForm(current => editFreeformAnswer(current, question, qIndex, text));
-                                            }}
-                                            onTouchStart={(event) => event.stopPropagation()}
-                                            placeholder={question.freeform?.placeholder ?? t('tools.askUserQuestion.otherPlaceholder')}
-                                            placeholderTextColor={theme.colors.text.secondary}
-                                            multiline={question.freeform?.inputMode === 'multiLine'}
-                                            onSubmitEditing={question.freeform?.inputMode === 'multiLine' ? undefined : () => { submitFromKeyboard(); }}
-                                            editable={canInteract}
-                                            accessibilityLabel={questionLabel}
-                                            accessibilityHint={question.freeform?.description ?? question.description}
-                                            accessibilityState={{ disabled: !canInteract }}
-                                            autoCapitalize="none"
-                                            autoCorrect={false}
-                                        />
-                                        {question.freeform?.description ? (
-                                            <ToolFindText messageId={messageId} blockId={`tool-question-${qIndex}-freeform-description`} text={question.freeform.description} style={styles.freeformDescription} />
-                                        ) : null}
-                                    </View>
-                                ) : null}
-                            </View>
-                            {question.canonical && question.allowNote ? (
-                                <TextInput
-                                    testID={`ask-user-question.note:${qIndex}`}
-                                    style={styles.freeformInput}
-                                    value={notes.get(qIndex) ?? ''}
-                                    onChangeText={(text) => {
-                                        if (!canInteract || !isEditor()) return;
-                                        updateForm(current => ({ ...current, notes: new Map(current.notes).set(qIndex, text) }));
-                                    }}
-                                    onTouchStart={(event) => event.stopPropagation()}
-                                    placeholder={t('tools.askUserQuestion.notePlaceholder')}
-                                    placeholderTextColor={theme.colors.text.secondary}
-                                    multiline
-                                    editable={canInteract}
-                                    accessibilityLabel={t('tools.askUserQuestion.notePlaceholder')}
-                                    accessibilityState={{ disabled: !canInteract }}
-                                />
-                            ) : null}
-                        </View>
-                    );
-                })}
+                <QuestionFields
+                    questions={questions}
+                    form={form}
+                    canInteract={canInteract}
+                    inTray={inTray}
+                    messageId={messageId}
+                    recommended={recommendation?.kind === 'choice' ? recommendation : null}
+                    onChange={editForm}
+                    onSubmitKey={submitFromKeyboard}
+                    primaryAnswerRef={primaryAnswerRef}
+                />
 
                 {answerUnconfirmed ? (
                     <PermissionAnswerUnconfirmedNotice

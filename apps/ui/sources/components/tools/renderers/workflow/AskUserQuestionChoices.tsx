@@ -26,6 +26,10 @@ type ChoicesProps = Readonly<{
   selected: ReadonlySet<number>;
   /** The choice the agent recommends, marked beside its label; never chosen for the person. */
   recommendedIndex: number | null;
+  /** An answer that was given: the chosen ones stand out, the others step back. */
+  recorded?: boolean;
+  /** The choices a correction replaces, struck through where they are no longer chosen. */
+  replaced?: ReadonlySet<number>;
   canInteract: boolean;
   inTray: boolean;
   messageId?: string;
@@ -43,6 +47,8 @@ type ChoiceProps = Readonly<{
   multiSelect: boolean;
   selected: boolean;
   recommended: boolean;
+  recorded: boolean;
+  replaced: boolean;
   canInteract: boolean;
   inTray: boolean;
   messageId?: string;
@@ -74,6 +80,8 @@ export function AskUserQuestionChoices(props: ChoicesProps) {
       multiSelect={multiSelect}
       selected={props.selected.has(choiceIndex)}
       recommended={props.recommendedIndex === choiceIndex}
+      recorded={props.recorded === true}
+      replaced={props.replaced?.has(choiceIndex) === true && !props.selected.has(choiceIndex)}
       canInteract={props.canInteract}
       inTray={props.inTray}
       messageId={props.messageId}
@@ -124,6 +132,7 @@ function AskUserQuestionChoiceRow(props: ChoiceProps) {
     return groupItem.onKeyDown(key);
   };
   const { selected, inTray } = props;
+  const dimmed = !props.canInteract && !(props.recorded && selected);
   return (
     <HappierPressable
       testID={`ask-user-question.option:${props.questionIndex}:${props.choiceIndex}`}
@@ -154,7 +163,7 @@ function AskUserQuestionChoiceRow(props: ChoiceProps) {
           (inTray
             ? styles.optionButtonSelectedInTray
             : styles.optionButtonSelected),
-        !props.canInteract && styles.optionButtonDisabled,
+        dimmed && styles.optionButtonDisabled,
         pressed && props.canInteract && styles.optionButtonPressed,
       ]}
     >
@@ -182,7 +191,7 @@ function AskUserQuestionChoiceRow(props: ChoiceProps) {
             messageId={props.messageId}
             blockId={`tool-question-${props.questionIndex}-option-${props.choiceIndex}-label`}
             text={props.choice.label}
-            style={styles.optionLabel}
+            style={[styles.optionLabel, props.replaced && styles.optionLabelReplaced]}
           />
           {props.recommended ? (
             <Text
@@ -289,6 +298,10 @@ const styles = StyleSheet.create((theme) => ({
   optionLabel: {
     ...Typography.variant('label'),
     color: theme.colors.text.primary,
+  },
+  optionLabelReplaced: {
+    color: theme.colors.text.secondary,
+    textDecorationLine: 'line-through',
   },
   recommendedTag: {
     ...Typography.variant('micro'),
