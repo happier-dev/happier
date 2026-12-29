@@ -42,7 +42,7 @@ export function relativeDirectory(value: unknown): value is string {
 }
 
 export const pagesPrepareInput = { type: 'object', additionalProperties: false, properties: { ...base.properties, product: targetProductSchema,
-    repository: ScmHostingRepositoryIdentityV1ProtocolSchema.jsonSchema }, required: [...base.required ?? [], 'preparedNative', 'repository'],
+    repository: ScmHostingRepositoryIdentityV1ProtocolSchema.jsonSchema }, required: [...base.required ?? [], 'preparedNative'],
   // The sheet selects native coordinates (account + project name); reinspection passes the complete identity.
   oneOf: [{ required: ['providerAccountId'] }, { required: ['providerIdentity'] }] } satisfies PluginJsonSchema;
 
@@ -52,8 +52,11 @@ export const pagesPrepare: PreparationAction = { ...pagesCommon, title: 'Adopt t
   resultSchema: pagesLinkSchema,
   async run(value: JsonValue, context: CloudflareAccountIo) {
     const input = value as unknown as CloudflareRoleInput<DeploymentTargetPreparationBaseV1, PagesSelection> & {
-      repository: ReturnType<typeof ScmHostingRepositoryIdentityV1ProtocolSchema.parse>;
+      repository?: ReturnType<typeof ScmHostingRepositoryIdentityV1ProtocolSchema.parse>;
     };
+    const repository = input.repository;
+    if (input.sourceMethod !== 'upload' && !repository) throw new PluginError({ code: 'repository_required',
+      details: { phase: 'link' } });
     const accountId = input.providerIdentity?.providerAccountId ?? input.providerAccountId;
     if (!accountId || !input.preparedNative) {
       throw new PluginError({ code: 'unsupported_action' });
@@ -82,7 +85,7 @@ export const pagesPrepare: PreparationAction = { ...pagesCommon, title: 'Adopt t
         : `preview:${branch}` },
       providerEnvironment: input.providerEnvironment,
       ...(input.sourceMethod !== undefined ? { sourceMethod: input.sourceMethod } : {}),
-      ...(input.sourceMethod === 'upload' ? {} : { repositoryAccess: pagesRepositoryAccess(source, input.repository, accountId) }),
+      ...(input.sourceMethod !== 'upload' && repository ? { repositoryAccess: pagesRepositoryAccess(source, repository, accountId) } : {}),
       preparedNative: { projectName: project.name,
         reviewNotice: cloudflareReviewNotice('pages', input.sourceMethod ?? (projectMode === 'gitIntegration' ? 'gitIntegration' : 'upload')),
         pages: { projectMode, productionBranch: project.production_branch,

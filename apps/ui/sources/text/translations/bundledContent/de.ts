@@ -117,7 +117,7 @@ export const bundledContentDe = {
                 linkThePreparedCloudflarePagesProject: "Vorbereitetes Cloudflare-Pages-Projekt verknüpfen",
                 linkThisExistingCloudflarePagesProjectQuestion: "Dieses vorhandene Cloudflare-Pages-Projekt verknüpfen?",
                 uploadTheReviewedPreparedCloudflarePagesOutput: "Geprüfte, vorbereitete Ausgabe zu Cloudflare Pages hochladen",
-                buildAndUploadThisReviewedCommitToQuestion: "Diesen geprüften Commit bauen und zu Cloudflare Pages hochladen?",
+                buildAndUploadThisReviewedCommitToQuestion: "Diesen geprüften Quellcode erstellen und zu Cloudflare Pages hochladen?",
                 readWorkersDomainZones: "Domain-Zonen für Workers abrufen",
                 readNamedCloudflareTunnelChoices: "Benannte Cloudflare-Tunnel zur Auswahl abrufen",
                 readCloudflareTargetChoices: "Cloudflare-Ziele zur Auswahl abrufen",

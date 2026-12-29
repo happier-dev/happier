@@ -20,15 +20,15 @@ export async function createPagesDeployment(input: CloudflareRoleInput<Deploymen
   const pages = input.preparedNative?.pages;
   const branch = pages ? pagesBranch(input.providerEnvironment.selection, pages.productionBranch) : null;
   const source = input.sourceIntent;
-  if (!branch || (source.kind !== 'repository' && source.kind !== 'repositoryRef')
+  if (!branch || (source.kind !== 'repository' && source.kind !== 'repositoryRef'
+    && !(source.kind === 'folder' && input.sourceMethod === 'upload'))
     || (source.kind === 'repositoryRef' && (source.commitSha || (source.branch && source.branch !== branch)))) {
     return failure('unsupported_action', 'admission');
   }
   form.set('branch', branch);
   // Git builds branch HEAD; commit_hash only labels the deployment. Uploads
   // contain the exact reviewed checkout and can truthfully carry that label.
-  if (input.sourceMethod === 'upload') {
-    if (source.kind !== 'repository') return failure('unsupported_action', 'admission');
+  if (input.sourceMethod === 'upload' && source.kind === 'repository') {
     form.set('commit_hash', source.sha);
     form.set('commit_dirty', 'false');
   }

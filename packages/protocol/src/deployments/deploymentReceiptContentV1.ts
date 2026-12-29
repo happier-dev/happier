@@ -224,7 +224,7 @@ export const DeploymentPlatformProvenanceV1Schema = z.extend(DeploymentTargetLin
 export type DeploymentPlatformProvenanceV1 = z.infer<typeof DeploymentPlatformProvenanceV1Schema>;
 export const DeploymentPlatformContentV1Schema = z.strictObject({
     actor: z.optional(ActionActorV1Schema),
-    sourceIntent: DeploymentGitIntegrationSourceIntentV1Schema, sourceMethod: DeploymentSourceMethodV1Schema,
+    sourceIntent: z.union([DeploymentGitIntegrationSourceIntentV1Schema, DeploymentFolderSourceIntentV1Schema]), sourceMethod: DeploymentSourceMethodV1Schema,
     reason: z.optional(z.string()),
     commitSubject: z.optional(z.string()), failure: z.optional(DeploymentReceiptFailureV1Schema),
     correlations: z.optional(z.array(DeploymentCorrelationV1Schema)),

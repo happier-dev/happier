@@ -217,18 +217,15 @@ export const DeploymentFolderSourceIntentV1Schema = lazyZodSchema(() => z.extend
 export const DeploymentPlatformSourceIntentV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
     DeploymentRepositorySourceIntentV1Schema,
     DeploymentStoredDefinitionV1Schema,
+    DeploymentFolderSourceIntentV1Schema,
 ]));
 
 export const DeploymentGitIntegrationSourceIntentV1Schema = lazyZodSchema(() => z.union([
-    DeploymentPlatformSourceIntentV1Schema, DeploymentHostedRepositorySourceIntentV1Schema,
+    DeploymentRepositorySourceIntentV1Schema, DeploymentStoredDefinitionV1Schema, DeploymentHostedRepositorySourceIntentV1Schema,
 ]));
 
 /** One exact source contract for the receipt, approval and protected pending transport. */
-export const DeploymentSourceIntentV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-    DeploymentRepositorySourceIntentV1Schema,
-    DeploymentStoredDefinitionV1Schema,
-    DeploymentFolderSourceIntentV1Schema,
-]));
+export const DeploymentSourceIntentV1Schema = DeploymentPlatformSourceIntentV1Schema;
 export type DeploymentSourceIntentV1 = z.infer<typeof DeploymentSourceIntentV1Schema>;
 export const DeploymentSourceIntentV1ProtocolSchema = projectZodProtocolSchema(DeploymentSourceIntentV1Schema);
 /**

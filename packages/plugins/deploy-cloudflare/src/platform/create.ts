@@ -135,15 +135,13 @@ async function create(input: CreateInput, context: PluginAccountActionContext, p
   const existing = input.existingResource === true;
   const repository = sourceMethod === 'gitIntegration' ? input.repository : undefined;
   const git = repository ? cloudflareGitRepository(repository) : null;
-  const branch = input.productionBranch;
+  const branch = input.productionBranch ?? (product === 'pages' && sourceMethod === 'upload' ? 'main' : undefined);
   if (sourceMethod === 'gitIntegration' && (!git || !branch)) throw new PluginError({ code: 'unsupported_action',
     details: { phase: 'source', reason: 'cloudflare_git_repository_and_branch_required' } });
   const source = product === 'pages' && git && branch ? pagesCreateSource(git, branch) : null;
   if (product === 'pages' && input.providerEnvironment.selection.kind !== 'production') {
     throw new PluginError({ code: 'unsupported_action', details: { phase: 'link', reason: 'pages_create_requires_production' } });
   }
-  if (product === 'pages' && !input.productionBranch) throw new PluginError({ code: 'invalid_parameters',
-    details: { phase: 'link', requiredDraftPath: 'productionBranch' } });
   if (product === 'workers' && input.providerEnvironment.selection.kind !== 'script') throw new PluginError({ code: 'unsupported_action',
     details: { phase: 'link', reason: 'worker_create_requires_script' } });
   const selection = input.providerEnvironment.selection;

@@ -9,6 +9,7 @@ import type { ExecService, PluginExecSpawnRequest, PluginProcessResult } from '@
 import * as entry from '../index.js';
 import { CLOUDFLARE_BUILD_IMAGE, CLOUDFLARE_WRANGLER_VERSION } from './pagesBuild.js';
 
+const manifestFingerprint = 'sha256:' + 'a'.repeat(64);
 const credentialRef = { service: { pluginId: entry.manifest.id, localId: 'cloudflare' }, accountId: 'recorded-profile' };
 const input = { v: 1, serverId: 'home', environmentId: 'environment', expectedRevision: 1, credentialRef,
   credentialPrincipal: { kind: 'account', accountId: 'owner', purpose: { consumer: { pluginId: entry.manifest.id,
@@ -77,7 +78,7 @@ async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lostCreate
     systemTools: { async resolve() { return { executable: { kind: 'systemTool', id: 'docker' }, executablePath: '/native/docker' }; } },
     clients: { spawn: unsupported, connectJsonRpc: unsupported } };
   const materialize = vi.fn(async () => ({ environmentId: 'environment', environmentInstanceId: 'instance', deploymentId: 'receipt',
-    machineId: 'controller', installationId: 'installation', rootPath: sourceRoot, manifestFingerprint: 'approved-source',
+    machineId: 'controller', installationId: 'installation', rootPath: sourceRoot, manifestFingerprint: manifestFingerprint,
     assertCurrent: async () => {}, commit: unsupported, abort: async () => {} }));
   const http = createPluginHttpFixture({ async request(request) {
     requests.push(request);
@@ -120,7 +121,7 @@ it('uploads only pinned-container output with project JWT missing-assets/hash ma
   const h = await fixture();
   try {
     expect(await h.invoke()).toMatchObject({ state: 'succeeded', providerDeploymentId: 'deployment-exact',
-      uploadProvenance: { sourceManifestFingerprint: 'approved-source', build: { location: 'controller',
+      uploadProvenance: { sourceManifestFingerprint: manifestFingerprint, build: { location: 'controller',
         image: CLOUDFLARE_BUILD_IMAGE, toolchain: { name: 'wrangler', version: CLOUDFLARE_WRANGLER_VERSION },
         outputManifestFingerprint: expect.stringMatching(/^sha256:[a-f0-9]{64}$/) } } });
     expect(h.materialize).toHaveBeenCalledExactlyOnceWith({ environmentId: 'environment', deploymentId: 'receipt' }, { signal: expect.any(AbortSignal) });
@@ -348,5 +349,23 @@ it('publishes the pinned upload to the named Pages preview branch', async () => 
     const publication = h.requests.filter(request => request.url.endsWith('/deployments'));
     expect(publication).toHaveLength(1);
     expect(new TextDecoder().decode(publication[0]?.body)).toContain('name="branch"\r\n\r\nfeature/site\r\n');
+  } finally { await h.dispose(); }
+});
+
+it('publishes a reviewed folder as Pages Production without synthetic commit metadata', async () => {
+  const h = await fixture();
+  try {
+    expect(await h.invoke({ sourceIntent: { kind: 'folder', workspaceId: 'ws',
+      manifestFingerprint: manifestFingerprint, fileCount: 1, totalBytes: 10, excludedPaths: [] } })).toMatchObject({
+      providerDeploymentId: 'deployment-exact', uploadProvenance: { sourceManifestFingerprint: manifestFingerprint },
+    });
+    const creation = h.requests.find(request => request.method === 'POST' && request.url.endsWith('/deployments'))!;
+    const form = await new Response(new Uint8Array(creation.body as Uint8Array), { headers: {
+      'content-type': creation.headers!['content-type']!,
+    } }).formData();
+    expect(form.get('branch')).toBe('main');
+    expect(form.has('commit_hash')).toBe(false);
+    expect(form.has('commit_dirty')).toBe(false);
+    expect(form.get('manifest')).toBe(JSON.stringify({ '/binary.bin': 'pinned-vendor-hash' }));
   } finally { await h.dispose(); }
 });

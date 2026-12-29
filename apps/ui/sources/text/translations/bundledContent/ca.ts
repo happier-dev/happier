@@ -117,7 +117,7 @@ export const bundledContentCa = {
                 linkThePreparedCloudflarePagesProject: "Vincula el projecte de Cloudflare Pages preparat",
                 linkThisExistingCloudflarePagesProjectQuestion: "Vols vincular aquest projecte existent de Cloudflare Pages?",
                 uploadTheReviewedPreparedCloudflarePagesOutput: "Puja la sortida preparada i revisada de Cloudflare Pages",
-                buildAndUploadThisReviewedCommitToQuestion: "Vols compilar i pujar aquest commit revisat a Cloudflare Pages?",
+                buildAndUploadThisReviewedCommitToQuestion: "Vols compilar i pujar aquest codi font revisat a Cloudflare Pages?",
                 readWorkersDomainZones: "Llegeix les zones de domini de Workers",
                 readNamedCloudflareTunnelChoices: "Llegeix les opcions de túnels amb nom de Cloudflare",
                 readCloudflareTargetChoices: "Llegeix les opcions de destinació de Cloudflare",

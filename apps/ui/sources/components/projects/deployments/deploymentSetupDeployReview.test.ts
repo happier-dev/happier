@@ -311,3 +311,12 @@ describe('the platform deploy confirmation headline (R10 D11)', () => {
     expect(readPlatformDeploySubject({ actionId: 'deployments.rollback', preview: platformPreview() })).toBeNull();
   });
 });
+
+it('asks before uploading the exact reviewed folder even when Setup named the destination', () => {
+  const sourceIntent = { kind: 'folder', workspaceId: 'ws', manifestFingerprint: 'sha256:' + 'a'.repeat(64),
+    fileCount: 2, totalBytes: 240, excludedPaths: ['.env'] };
+  const preview = platformPreview({ review: { sourceIntent } });
+  expect(readDeployReviewNews({ actionId: 'deployments.deploy', input, preview }, SHOWN)).toContainEqual({ kind: 'folder' });
+  expect(readPlatformDeploySubject({ actionId: 'deployments.deploy', preview })?.revision)
+    .toMatchObject({ kind: 'folder', fileCount: 2, excludedPaths: ['.env'] });
+});

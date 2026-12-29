@@ -144,7 +144,7 @@ type MachineTargetCheck = Extract<DeploymentTargetCheckInputV1, { credentialRef:
 export async function checkDeploymentTargetV1(input: MachineTargetCheck, host: Readonly<{
     accountId: string;
     assertCurrent(): void | Promise<void>;
-    readSource(): Promise<ProjectSourcesReadOutputV1 | ActionExecuteFailure>;
+    readSource(sourceId: string): Promise<ProjectSourcesReadOutputV1 | ActionExecuteFailure>;
     readEnvironment(environmentId: string): Promise<DeploymentEnvironmentGetResultV1 | ActionExecuteFailure>;
     readTarget(): Promise<Readonly<{ target: DeploymentTargetV1 | undefined | null;
         manifests: readonly Readonly<{ manifest: PluginPortableReleaseManifestV1 }>[] }>>;
@@ -156,17 +156,17 @@ export async function checkDeploymentTargetV1(input: MachineTargetCheck, host: R
     const failure = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
     await host.assertCurrent();
     const [sourceOutcome, environmentOutcome, targetOutcome] = await Promise.allSettled([
-        host.readSource(),
+        input.projectSourceId === undefined ? Promise.resolve(undefined) : host.readSource(input.projectSourceId),
         input.environmentId === undefined ? Promise.resolve(undefined) : host.readEnvironment(input.environmentId),
         host.readTarget(),
     ]);
     if (sourceOutcome.status === 'rejected') throw sourceOutcome.reason;
     const source = sourceOutcome.value;
-    if (!source.ok) return failure('deployment_content_unavailable');
+    if (source && !source.ok) return failure('deployment_content_unavailable');
     if (environmentOutcome.status === 'rejected') throw environmentOutcome.reason;
     const environment = environmentOutcome.value;
     if (environment && !environment.ok) return 'errorCode' in environment ? environment : failure(environment.error);
-    if (environment && environment.environment.projectSourceId !== source.source.id) return failure('deployment_unavailable');
+    if (environment && environment.environment.projectSourceId !== source?.source.id) return failure('deployment_unavailable');
     if (targetOutcome.status === 'rejected') throw targetOutcome.reason;
     const { target, manifests } = targetOutcome.value;
     if (target?.role !== 'runtime' || target.source.kind !== 'plugin') return failure('target_unavailable');
@@ -200,7 +200,7 @@ export async function checkDeploymentTargetV1(input: MachineTargetCheck, host: R
             target: { kind: 'account', account: input.credentialRef },
         };
     }
-    const repositoryIdentity = readProjectSourceRepositoryIdentityV1(source.source.repository);
+    const repositoryIdentity = readProjectSourceRepositoryIdentityV1(source?.source.repository);
     const { repository: _repository, environmentId: _environmentId, expectedRevision: _expectedRevision, ...fields } = input.fields;
     const inspected = await host.inspect(action, { ...fields, v: 1, serverId: input.serverId,
         ...(repositoryIdentity ? { repository: repositoryIdentity } : {}),
@@ -212,10 +212,11 @@ export async function checkDeploymentTargetV1(input: MachineTargetCheck, host: R
     const inspection = readDeploymentTargetInspectionV1(inspected.result);
     if (!('kind' in inspection) || inspection.kind !== 'ready') return inspection;
     const { provider } = inspection;
+    const owner = source?.source.owner ?? { kind: 'account' as const, accountId: host.accountId };
     const association = await findExistingDeploymentTargetLinkV1({ serverId: input.serverId,
         ...(input.environmentId === undefined ? {} : { environmentId: input.environmentId }),
         source: target.source, targetKind: target.targetKind, provider,
-    }, { list: (selection, cursor) => host.list(source.source.owner, selection, cursor),
+    }, { list: (selection, cursor) => host.list(owner, selection, cursor),
         artifact: host.artifact, ...(host.artifacts ? { artifacts: host.artifacts } : {}) });
     await host.assertCurrent();
     return association ? { kind: 'alreadyLinked', association } : inspection;

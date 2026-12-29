@@ -43,9 +43,7 @@ export const projectPrepareAction: ProjectAccountAction = {
       repository?: ReturnType<typeof ScmHostingRepositoryIdentityV1ProtocolSchema.parse>;
     } & ({ providerIdentity: NonNullable<DeploymentTargetPreparationBaseV1['providerIdentity']> }
       | { providerAccountId: string; projectId: string });
-    // Both native Git and upload deploys consume a reviewed repository commit.
-    // Missing Source configuration is a prerequisite, not malformed Action input.
-    if (!request.repository) throw new PluginError({ code: 'repository_required', retryable: false,
+    if (request.sourceMethod !== 'upload' && !request.repository) throw new PluginError({ code: 'repository_required', retryable: false,
       details: { phase: 'link' } });
     if (!context.services.http) throw new PluginError({ code: 'client_required' });
     const providerIdentity = readVercelProjectCoordinates(request);

@@ -709,9 +709,12 @@ const deploymentTargetCheckFields = lazyZodSchema(() => z.strictObject({
   fields: withStrictJsonInput(z.record(z.string(), z.json())),
 }));
 const machineDeploymentTargetCheck = lazyZodSchema(() => z.extend(deploymentTargetCheckFields, {
+  projectSourceId: z.optional(DeploymentIdentifierV1Schema),
   controllerMachineId: z.optional(DeploymentIdentifierV1Schema),
   credentialRef: ConnectedAccountActionFormSelectionV1Schema,
-}));
+}).check(z.refine(input => input.projectSourceId !== undefined || (
+    input.environmentId === undefined && input.controllerMachineId !== undefined && input.fields.sourceMethod === 'upload'
+  ), { message: 'Select a Project or check an Upload target on a Machine.' })));
 const deploymentTargetHostedCheckBaseFields = lazyZodSchema(() => z.strictObject({
   serverId: DeploymentIdentifierV1Schema,
   projectSourceId: z.optional(DeploymentIdentifierV1Schema),

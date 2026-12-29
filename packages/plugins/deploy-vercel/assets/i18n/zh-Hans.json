@@ -40,7 +40,7 @@
   "plugins.deployVercel.text.linkThisVercelProjectQuestion": "关联此 Vercel 项目？",
   "plugins.deployVercel.text.readTheSelectedVercelRuntimeLogs": "读取所选 Vercel 的运行时日志",
   "plugins.deployVercel.text.uploadTheReviewedVercelSource": "上传已审核的 Vercel 源码",
-  "plugins.deployVercel.text.uploadThisReviewedCommitToVercelQuestion": "将此已审核的提交上传到 Vercel？",
+  "plugins.deployVercel.text.uploadThisReviewedCommitToVercelQuestion": "将已审阅的源码上传到 Vercel？",
   "plugins.deployVercel.text.readVercelVariableMetadata": "读取 Vercel 变量元数据",
   "plugins.deployVercel.text.synchronizeTheReviewedVercelVariables": "同步已审核的 Vercel 变量",
   "plugins.deployVercel.text.saveTheseVariablesToVercelQuestion": "将这些变量保存到 Vercel？",

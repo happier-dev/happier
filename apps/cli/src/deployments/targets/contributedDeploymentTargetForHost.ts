@@ -268,10 +268,11 @@ export function createContributedDeploymentTargetForHost(host: Host) {
         } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.contributed_target.cleanup'); }
     }
 
-    function readSource(request: Omit<Parameters<typeof readDeploymentSourceIntentForHost>[0]['request'], 'retainFolderExport'>, scope: SourceScope,
+    async function readSource(request: Omit<Parameters<typeof readDeploymentSourceIntentForHost>[0]['request'], 'retainFolderExport'>, scope: SourceScope,
         sourceMethod: 'gitIntegration' | 'upload') {
         const gitSource = sourceMethod === 'gitIntegration' ? scope.gitSource : undefined;
-        return readDeploymentSourceIntentForHost({ request: { ...request, requireWorkspace: sourceMethod === 'upload',
+        const source = await readDeploymentSourceIntentForHost({ request: { ...request, requireWorkspace: sourceMethod === 'upload',
+            ...(sourceMethod === 'upload' ? { retainFolderExport: true as const } : {}),
             ...(gitSource ? { gitRepository: { access: scope.common.repositoryAccess } } : {}),
             publishedGitProviders: gitSource?.guarantee === 'exactCommit' && gitSource.requiresPublishedCheckout
                 ? scope.gitProviders ?? [] : undefined },
@@ -279,6 +280,13 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 resolveRepositoryRef: (repository, ref, context) => resolveScmHostingRefForHost({ repository, ref, context,
                     acquireRuntimeRegistryLease: host.acquirePluginRuntimeRegistryLease,
                     executeSourceReadAction: host.executeSourceReadAction }) } });
+        const folderExport = source.folderExport;
+        try {
+            await source.assertSourceCurrent();
+            return source.sourceIntent;
+        } finally {
+            if (folderExport) await settleDeploymentCleanup('folder_export', () => folderExport.dispose(), 'deployment.contributed_target.cleanup');
+        }
     }
 
     async function prepareCandidate(request: DaemonDeploymentCandidateRequest & { targetLinkId: string },
@@ -291,9 +299,9 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             if (link.targetLink.contentArtifactId === null) return failure('deployment_content_unavailable');
             await scope.admit(scope.common, 'preparation');
             const assertCurrent = scope.assertCurrent;
-            const source = await readSource({ environment, context: request.context, sourceIntent: request.sourceIntent,
+            const sourceIntent = await readSource({ environment, context: request.context, sourceIntent: request.sourceIntent,
                 sha: request.sha }, scope, sourceMethod);
-            const content = DeploymentPlatformContentV1Schema.parse({ sourceIntent: source.sourceIntent, sourceMethod,
+            const content = DeploymentPlatformContentV1Schema.parse({ sourceIntent, sourceMethod,
                 machines: [], images: [], machineResults: [], steps: [], platform: {
                     targetLinkRevision: scope.common.expectedTargetLinkRevision,
                     credentialPrincipal: scope.common.credentialPrincipal, providerIdentity: scope.common.providerIdentity,
@@ -302,7 +310,6 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                     ...(scope.common.preparedNative ? { preparedNative: scope.common.preparedNative } : {}),
                     observation: { v: 1, state: 'queued', observedAtMs: Date.now() },
                 } });
-            await source.assertSourceCurrent();
             const reference = await host.createCandidate({ environment, content, context: request.context, targetLinkArtifactId: link.targetLink.contentArtifactId, assertCurrent });
             return { ok: true, content, input: DeploymentDeployInputV1Schema.parse({ serverId: host.serverId,
                 environmentId: request.environmentId, targetLinkId: request.targetLinkId,
@@ -332,9 +339,8 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             if (request.actionId === 'deployments.deploy'
                 && !(candidate.sourceMethod === 'gitIntegration' && scope.gitSource && sourceAdmitted)) {
                 if (candidate.sourceIntent.kind === 'repositoryRef') return failure('unsupported_action');
-                const source = await readSource({ environment: openedEnvironment, context: request.context, sourceIntent: candidate.sourceIntent,
+                await readSource({ environment: openedEnvironment, context: request.context, sourceIntent: candidate.sourceIntent,
                     actionId: request.actionId }, scope, candidate.sourceMethod);
-                await source.assertSourceCurrent();
             }
             const summary = [request.actionId === 'deployments.deploy' && candidate.sourceIntent.kind === 'repository'
                 && openedEnvironment.content.definition.kind === 'repository'
@@ -799,7 +805,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                     const current = receipt!;
                     const now = Date.now();
                     const steps: ContributedReceiptContent['steps'] = phase === 'source'
-                        ? [{ id: 'source', label: 'Clone', state: 'running', startedAtMs: now },
+                        ? [{ id: 'source', label: content.sourceIntent?.kind === 'folder' ? 'Copy' : 'Clone', state: 'running', startedAtMs: now },
                             { id: 'build', label: 'Build', state: 'pending' }]
                         : content.steps.map(step => step.id === 'source'
                             ? { ...step, state: 'succeeded', settledAtMs: now }

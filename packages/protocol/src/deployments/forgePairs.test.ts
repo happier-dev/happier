@@ -23,3 +23,15 @@ it('uses all known publishing forges before the person chooses one, and keeps an
     expect(resolvePublishTargetRecommendation(input).compatibleTargetIds).toEqual(['gitlab-only']);
     expect(resolvePublishTargetRecommendation({ ...input, publishProviderKinds: [] }).offeredTargetIds).toEqual([]);
 });
+
+it('offers a folder-upload provider and My server for a folder, while preserving the repository requirement for other providers', () => {
+    const ownServer = { id: 'own', targetClass: 'ownServer', availability: 'available', accepts: ['compose'] } as const;
+    const upload = { id: 'upload', targetClass: 'platform', availability: 'available', accepts: ['static'],
+        needs: ['stateless'], sources: { upload: true, gitIntegration: [] } } as const;
+    const git = { id: 'git', targetClass: 'platform', availability: 'available', accepts: ['static'],
+        needs: ['repository'], sources: { upload: false, gitIntegration: ['github'] } } as const;
+    expect(resolvePublishTargetRecommendation({ definition: { from: 'folder' }, targets: [ownServer, upload, git] }).offeredTargetIds)
+        .toEqual(['own', 'upload']);
+    expect(resolvePublishTargetRecommendation({ definition: { from: 'compose' }, targets: [ownServer, upload, git] }).offeredTargetIds)
+        .toEqual(['own']);
+});

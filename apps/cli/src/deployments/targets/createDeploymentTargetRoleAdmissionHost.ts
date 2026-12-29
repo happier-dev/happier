@@ -410,13 +410,13 @@ export function createDeploymentTargetRoleSourceAdmissionForHost(admission: Depl
         if (receipt.content.sourceIntent?.kind === 'repositoryRef') {
             throw createActionExecuteFailureError({ ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' });
         }
+        const identity = await resolveOwnServerDeploymentIdentityForHost({ happierHomeDir: configuration.happyHomeDir,
+            serverId: host.serverId, environmentId: environment.environment.id });
         const source = await readDeploymentSourceIntentForHost({ request: { environment, sourceIntent: receipt.content.sourceIntent,
-            context, requireWorkspace: true }, host: { credentials: host.credentials, serverId: host.serverId,
+            context, requireWorkspace: true, retainFolderExport: true }, host: { credentials: host.credentials, serverId: host.serverId,
             serverHttpBaseUrl: host.serverHttpBaseUrl, machineId: controller.machineId,
             resolveRequesterIdentity: host.resolveRequesterIdentity,
             signal, assertAuthority: assertCurrent } });
-        const identity = await resolveOwnServerDeploymentIdentityForHost({ happierHomeDir: configuration.happyHomeDir,
-            serverId: host.serverId, environmentId: environment.environment.id });
         return { environmentId: environment.environment.id, environmentInstanceId: identity.environmentInstanceId,
             deploymentId: receipt.deployment.id, machineId: controller.machineId, installationId: controller.installationId,
             deploymentRoot: identity.deploymentRoot, artifactDirectory: join(configuration.happyHomeDir, 'tmp', 'deployment-source'),

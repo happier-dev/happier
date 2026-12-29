@@ -9,6 +9,7 @@ import { DeploymentTargetRoleResultV1ProtocolSchema } from '@happier-dev/plugin-
 import * as entry from '../index.js';
 
 const account = { service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: 'connected-project-pat' };
+const manifestFingerprint = 'sha256:' + 'a'.repeat(64);
 const input = { v: 1, serverId: 'home', environmentId: 'environment', expectedRevision: 1, credentialRef: account,
   credentialPrincipal: { kind: 'account', accountId: 'owner', purpose: { consumer: { pluginId: 'happier.deploy.vercel',
     localId: 'deploy-upload-v1' }, purpose: 'deploy.manage' }, target: { kind: 'account', account } },
@@ -37,7 +38,7 @@ async function fixture(effect?: (request: HttpRequest, controller: AbortControll
   const abort = vi.fn(async () => undefined);
   const materialize = vi.fn(async () => ({ environmentId: input.environmentId, environmentInstanceId: 'instance',
     deploymentId: input.deploymentId, machineId: 'controller', installationId: 'installation',
-    rootPath: sourceRoot, manifestFingerprint: 'reviewed-manifest', assertCurrent: async () => undefined, commit, abort }));
+    rootPath: sourceRoot, manifestFingerprint: manifestFingerprint, assertCurrent: async () => undefined, commit, abort }));
   const http = createPluginHttpFixture({ async request(request, options) {
     expect(options?.signal).toBeInstanceOf(AbortSignal);
     requests.push(request);
@@ -57,7 +58,7 @@ async function fixture(effect?: (request: HttpRequest, controller: AbortControll
 }
 
 describe('Vercel activated controller upload', () => {
-  it('inspects a non-GitHub upload source without provider Git access and links its exact project', async () => {
+  it('inspects a folder upload without a repository or provider Git access and links its exact project', async () => {
     const requests: HttpRequest[] = [];
     const http = createPluginHttpFixture({ async request(request) {
       requests.push(request);
@@ -71,7 +72,7 @@ describe('Vercel activated controller upload', () => {
       const { sourceIntent, deploymentId, expectedDeploymentRevision, actionOperationId, targetLinkId,
         expectedTargetLinkRevision, ...selection } = input;
       const prepared = await kit.invokeAction('targets-inspect-v1', {
-        ...selection, repository: input.repositoryAccess.repository,
+        ...selection,
       });
       expect(prepared).toMatchObject({ sourceMethod: 'upload', providerIdentity: input.providerIdentity, preparedNative: { projectName: 'example', reviewNotice: expect.stringContaining('Vercel builds uploaded source remotely') } });
       expect(prepared).not.toHaveProperty('repositoryAccess');
@@ -81,6 +82,20 @@ describe('Vercel activated controller upload', () => {
       expect(await kit.invokeAction('project-link', { ...withoutGitObservation, ...prepared })).toEqual(prepared);
       expect(requests.map(request => [request.method, new URL(request.url).pathname])).toEqual([['GET', '/v9/projects/prj_exact']]);
     } finally { await kit.dispose(); }
+  });
+
+  it('publishes the admitted folder files without Git metadata', async () => {
+    const h = await fixture();
+    try {
+      const result = await h.invoke({ sourceIntent: { kind: 'folder', workspaceId: 'ws',
+        manifestFingerprint: manifestFingerprint, fileCount: 3, totalBytes: 78, excludedPaths: [] } });
+      expect(result).toMatchObject({ providerDeploymentId: 'dpl_exact',
+        uploadProvenance: { sourceManifestFingerprint: manifestFingerprint } });
+      const request = h.requests.find(request => new URL(request.url).pathname === '/v13/deployments')!;
+      const body = JSON.parse(new TextDecoder().decode(request.body));
+      expect(body.files.map((file: { file: string }) => file.file)).toEqual(['build.sh', 'package.json', 'public/binary.bin']);
+      expect(body).not.toHaveProperty('gitMetadata');
+    } finally { await h.dispose(); }
   });
 
   it('uploads the admitted exact source bytes without a Git grant or controller build and returns remote build progress', async () => {
@@ -93,7 +108,7 @@ describe('Vercel activated controller upload', () => {
       await chmod(join(h.sourceRoot, 'public', 'build-copy.sh'), 0o644);
       const outcome = await h.invoke();
       expect(DeploymentTargetRoleResultV1ProtocolSchema.parse(outcome)).toMatchObject({ state: 'running', providerDeploymentId: 'dpl_exact',
-        uploadProvenance: { sourceManifestFingerprint: 'reviewed-manifest', build: { location: 'provider' } } });
+        uploadProvenance: { sourceManifestFingerprint: manifestFingerprint, build: { location: 'provider' } } });
       expect(h.materialize).toHaveBeenCalledExactlyOnceWith({ environmentId: 'environment', deploymentId: 'receipt' }, { signal: expect.any(AbortSignal) });
       const creation = h.requests.find(request => new URL(request.url).pathname === '/v13/deployments');
       expect(creation).toBeDefined();

@@ -149,6 +149,7 @@ type PlatformEditorEnvironment = Readonly<{
   repositoryBranch?: string | null;
 }> & (
   | (PlatformLinkEnvironment & Readonly<{ id?: string; revision?: number; newProject?: never }>)
+  | Readonly<{ projectSourceId?: string; controllerMachineId: string; id?: never; revision?: never; newProject?: never }>
   | Readonly<{ newProject: DeploymentNewProjectV1; controllerMachineId: string | null; projectSourceId?: never; id?: never; revision?: never }>
 );
 
@@ -447,7 +448,9 @@ export function DeploymentPlatformTargetEditor(
   const form = React.useMemo(() => create && target
     ? { ...target, ...create, inspectLocalId: create.localId, inspectActionId: create.actionId } : target, [target, create]);
   const [selectedMethod, setSourceMethod] = React.useState<DeploymentSourceMethodV1>('gitIntegration');
-  const hostMethod = props.sourceMethod !== undefined && target?.sourceMethods.includes(props.sourceMethod) ? props.sourceMethod : undefined;
+  const folderSource = sourceKind === 'folder';
+  const desiredMethod = folderSource ? 'upload' : props.sourceMethod;
+  const hostMethod = desiredMethod !== undefined && target?.sourceMethods.includes(desiredMethod) ? desiredMethod : undefined;
   const sourceMethod = hostMethod ?? (target?.sourceMethods.includes(selectedMethod) ? selectedMethod : target?.sourceMethods[0]);
   const [platformMenuOpen, setPlatformMenuOpen] = React.useState(false);
   const [account, setAccount] =
@@ -502,7 +505,7 @@ export function DeploymentPlatformTargetEditor(
   const connectionNeeded = needsConnect || connectionPending || firstConnection.awaitingPublication || firstConnection.unavailable;
   const sourceRead = useProjectSource(props.lifetime, projectSourceId ?? null);
   const source = sourceRead.source?.source ?? null;
-  const repositorySelector = newProject?.repository ?? source?.repository;
+  const repositorySelector = folderSource ? undefined : newProject?.repository ?? source?.repository;
   const repository = React.useMemo(
     () => readProjectSourceRepositoryIdentityV1(repositorySelector),
     [repositorySelector],
@@ -548,8 +551,9 @@ export function DeploymentPlatformTargetEditor(
       ...(takesRepositoryBranch && (usesDraftBranch || staged.productionBranch === undefined)
         ? { productionBranch: draftBranch } : {}),
       ...(hostMethod && form?.fields.some(field => field.path === 'sourceMethod') ? { sourceMethod: hostMethod } : {}),
+      ...(folderSource ? { providerEnvironment: { kind: 'native', selection: { kind: 'production' } } } : {}),
     }, repository);
-  }, [draftBranch, enteredValues, form?.fields, repository, suggestedName, takesRepositoryBranch, usesDraftBranch, hostMethod, newParent]);
+  }, [draftBranch, enteredValues, form?.fields, repository, suggestedName, takesRepositoryBranch, usesDraftBranch, hostMethod, newParent, folderSource]);
   const inspectsOutput = seededValues.sourceMethod === 'upload'
     && create?.fields.some(field => field.path === deploymentCreateOutputDirectoryPath) === true;
   const checkout = useOwnSourceCheckout(inspectsOutput ? projectSourceId ?? '' : '', props.lifetime.scope.serverId, 'machine');
@@ -600,8 +604,8 @@ export function DeploymentPlatformTargetEditor(
   );
   const effectiveFields = React.useMemo(() => form
     ? resolveEffectiveActionInputFields(
-      { inputHints: { fields: [...form.fields] } }, draft ?? values, { includeHidden: true },
-    ) : [], [form, draft, values]);
+      { inputHints: { fields: form.fields.filter(field => !folderSource || (field.path !== 'productionBranch' && field.path !== 'providerEnvironment')) } }, draft ?? values, { includeHidden: true },
+    ) : [], [form, draft, values, folderSource]);
   const fields = React.useMemo(
     () => disclosePlatformFields(effectiveFields, values),
     [effectiveFields, values],
@@ -653,9 +657,9 @@ export function DeploymentPlatformTargetEditor(
     [form, draft, fields, cursors, recoveryForm, recoveryDraft, recoveryFields],
   );
   // The Home reads the platform's choices with the chosen token, as it will check and deploy; no Machine is asked.
-  const hostedDeploymentTarget = React.useMemo(() => hosted && hostedCredential && target && !privateDraftRefusal ? {
+  const hostedDeploymentTarget = React.useMemo(() => hosted && hostedCredential && target && !privateDraftRefusal && (newProject || projectSourceId) ? {
     controllerMachineId: null,
-    ...(newProject ? { newProject } : { projectSourceId, ...(environmentId ? { environmentId } : {}) }),
+    ...(newProject ? { newProject } : { projectSourceId: projectSourceId!, ...(environmentId ? { environmentId } : {}) }),
     target: { pluginId: target.pluginId, localId: target.targetId }, hostedCredential,
   } : undefined, [hosted, hostedCredential, target, newProject, projectSourceId, environmentId, privateDraftRefusal]);
   const optionsMachineId = !hosted && props.environment.controllerMachineId
@@ -904,7 +908,8 @@ export function DeploymentPlatformTargetEditor(
     const checkingController = props.environment.controllerMachineId;
     // The Home checks with the chosen token; a Machine checks with the chosen connection.
     const placement = hosted ? hostedDeploymentTarget
-      : selectedCredentialRef && projectSourceId ? { projectSourceId, ...(environmentId ? { environmentId } : {}),
+      : selectedCredentialRef && (projectSourceId || (folderSource && checkingController && !environmentId))
+        ? { ...(projectSourceId ? { projectSourceId } : {}), ...(environmentId ? { environmentId } : {}),
         ...(checkingController ? { controllerMachineId: checkingController } : {}),
         credentialRef: selectedCredentialRef } : null;
     if (!target || !draft || !placement || busy) return;

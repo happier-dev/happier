@@ -117,7 +117,7 @@ export const bundledContentZhHant = {
                 linkThePreparedCloudflarePagesProject: "連結已準備好的 Cloudflare Pages 專案",
                 linkThisExistingCloudflarePagesProjectQuestion: "連結此現有的 Cloudflare Pages 專案？",
                 uploadTheReviewedPreparedCloudflarePagesOutput: "上傳已審核、已準備好的 Cloudflare Pages 輸出",
-                buildAndUploadThisReviewedCommitToQuestion: "建置此已審核的提交並上傳到 Cloudflare Pages？",
+                buildAndUploadThisReviewedCommitToQuestion: "建置已審閱的原始碼並上傳到 Cloudflare Pages？",
                 readWorkersDomainZones: "讀取 Workers 網域區域",
                 readNamedCloudflareTunnelChoices: "讀取已命名的 Cloudflare 通道選項",
                 readCloudflareTargetChoices: "讀取 Cloudflare 目標選項",

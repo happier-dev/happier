@@ -345,6 +345,7 @@ function describeDeployAsk(facts: readonly DeployReviewFact[], context: Readonly
       case 'otherMachine': return [t('newApp.deploy.askOtherMachine', { machine: fact.machineIds.map(context.machineName).join(', ') })];
       case 'controller': return [t('newApp.deploy.askController', { machine: context.machineName(fact.machineId) })];
       case 'delivery': return [t('newApp.deploy.askDelivery')];
+      case 'folder': return [t('projects.deployments.review.folderFiles')];
       case 'repositoryAccess': return [t('newApp.deploy.askRepositoryAccess')];
       case 'providerAccount': {
         const platform = context.platform ?? t('projects.deployments.platformLink.platform');
@@ -822,13 +823,11 @@ export const DeploymentEnvironmentDraft = React.memo(
     // A repository-free Project has only stored definitions; a door may also ask for one in any Project.
     const definitionKind = props.definitionKind ?? (source !== null && source.repository === undefined ? 'compose' : null);
     const storedDefinition = definitionKind !== null;
-    const folderCompose = useDeploymentFolderCompose({ serverId: props.lifetime?.scope.serverId ?? null, machineId: chosen?.id ?? null,
-      folderPath: definitionKind === 'folder' ? folderPath : null, typedPath: typedComposePath });
-    const composePath = typedComposePath ?? folderCompose.foundPath ?? DEFAULT_COMPOSE_PATH;
+    const folderDefinition = definitionKind === 'folder' || copiedDefinition?.kind === 'folder';
     const hasCatalogApp = props.catalogApp != null;
     const definition = React.useMemo<NonNullable<PublishTargetRecommendationInput['definition']>>(() =>
       copiedDefinition
-        ? (copiedDefinition.kind === 'repository' ? copiedDefinition : { kind: 'stored' })
+        ? (copiedDefinition.kind === 'repository' ? copiedDefinition : { kind: copiedDefinition.kind === 'folder' ? 'folder' : 'stored' })
         : (hasCatalogApp ? { from: 'catalogApp' }
         : definitionKind ? { from: definitionKind } : { kind: 'repository' }),
     [copiedDefinition, hasCatalogApp, definitionKind]);
@@ -857,14 +856,14 @@ export const DeploymentEnvironmentDraft = React.memo(
         : chosenPresence === 'online' ? 'available' : 'unavailable',
         accepts: OWN_SERVER_DEPLOYMENT_TARGET_V1.accepts, needs: OWN_SERVER_DEPLOYMENT_TARGET_V1.needs },
         ...platformTargets.map(target => ({ id: target.key, targetClass: 'platform' as const, availability: 'unknown' as const,
-          accepts: target.accepts, needs: target.needs }))],
+          accepts: target.accepts, needs: target.needs, sources: target.sources }))],
       explicitTarget: explicitPlatformTarget,
     });
     const { offeredTargetIds } = recommendation;
     const lastUsedOffered = lastUsedTargetKey !== null && offeredTargetIds.includes(lastUsedTargetKey) ? lastUsedTargetKey : null;
     // Stepped, Where starts with nothing chosen when nothing was used before (lab dt10 where-none) and Continue waits for
     // a pick unless there's only one place. A stored Compose file, image or folder doesn't wait for repository platforms.
-    const platformsPending = props.platformAvailable === true && platforms.state.status !== 'ready' && !storedDefinition;
+    const platformsPending = props.platformAvailable === true && platforms.state.status !== 'ready' && (!storedDefinition || folderDefinition);
     const soleOfferedTarget = !platformsPending && offeredTargetIds.length === 1 ? offeredTargetIds[0] ?? null : null;
     const startingTarget = lastUsedOffered ?? (stepped ? soleOfferedTarget : OWN_SERVER_TARGET);
     // "A machine you have" can't be answered by a person who has none: connecting a server is the choice that continues.
@@ -882,6 +881,9 @@ export const DeploymentEnvironmentDraft = React.memo(
     const whereAccountLines = useDeployWhereAccountLines(props.lifetime ?? null, stepped ? offeredPlatformTargets : NO_PLATFORM_TARGETS,
       platformChosenAccount?.targetKey === platformTarget?.key ? platformChosenAccount : null);
     const onPlatform = explicitPlatformTarget !== undefined || platformTarget !== null;
+    const folderCompose = useDeploymentFolderCompose({ serverId: props.lifetime?.scope.serverId ?? null, machineId: chosen?.id ?? null,
+      folderPath: definitionKind === 'folder' && !onPlatform ? folderPath : null, typedPath: typedComposePath });
+    const composePath = typedComposePath ?? folderCompose.foundPath ?? DEFAULT_COMPOSE_PATH;
     const nativeData = !onPlatform && nativeCopySource?.environment.projectSourceId === sourceId
       ? deploymentCopyRestoreDatabases(nativeCopySource) : [];
     const copyBackup = nativeCopySource?.content?.backup;
@@ -896,7 +898,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     // The Home can also send a platform's deploys itself, with a token the person lets it read: offered on the active
     // Home for the requester's own repository Project (what the Home admits), for the platform's Git integration.
     const { brokerOnly } = useDeploymentCustody(props.lifetime?.scope.serverId ?? '', onPlatform && Boolean(props.lifetime));
-    const platformHomeDeployEligible = onPlatform && !props.copyFrom && !deploymentNeedsMachine(brokerOnly, platformTarget)
+    const platformHomeDeployEligible = onPlatform && !folderDefinition && !props.copyFrom && !deploymentNeedsMachine(brokerOnly, platformTarget)
       && Boolean(props.actions?.createHosted)
       && (hostedNewProject !== null || (source?.repository != null && source.owner?.kind === 'account'
         && source.owner.accountId === props.lifetime?.scope.accountId))
@@ -909,11 +911,13 @@ export const DeploymentEnvironmentDraft = React.memo(
     const homeDeployOffered = platformHomeDeployEligible && homeOffer.kind !== 'unavailable';
     // With no Machine that deploys, the Home is the place; otherwise a Machine deploys, as before, until the person picks the Home.
     const homeDeploys = homeDeployOffered && (deployFromHome || !machines.some(deploysHere));
-    const platformEnvironment = React.useMemo(() => sourceId ? { projectSourceId: sourceId, definition, repositoryBranch: branch,
+    const platformEnvironment = React.useMemo(() => folderDefinition && chosen
+      ? { ...(sourceId ? { projectSourceId: sourceId } : {}), definition, controllerMachineId: chosen.id }
+      : sourceId ? { projectSourceId: sourceId, definition, repositoryBranch: branch,
       ...(homeDeploys ? { controllerMachineId: null } : chosen ? { controllerMachineId: chosen.id } : {}) }
       : homeDeploys ? hostedNewProject && { newProject: hostedNewProject, definition, repositoryBranch: branch, controllerMachineId: null }
         : chosen && pastedNewProject && { newProject: pastedNewProject, definition, repositoryBranch: branch, controllerMachineId: chosen.id },
-    [sourceId, definition, branch, chosen?.id, homeDeploys, hostedNewProject, pastedNewProject]);
+    [sourceId, folderDefinition, definition, branch, chosen?.id, homeDeploys, hostedNewProject, pastedNewProject]);
     // "Looked after by" (lab f-d3/f-d5): the chosen Machine, or the Home's Always-On, with what that costs; its press
     // runs before Create so a refused or pending purchase creates nothing.
     const lookedAfterMachineName = lookedAfterMachineId !== null && chosen ? getMachineDisplayName(chosen, allMachines ?? []) : null;
@@ -1020,7 +1024,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       (props.copyFrom !== undefined && props.copyFrom !== null || props.catalogApp != null || (definitionKind === 'image'
         ? imageName.trim().length > 0 && imagePortValid
         : definitionKind === 'folder'
-        ? folderPath !== null && composePath.trim().length > 0
+        ? folderPath !== null && (onPlatform || composePath.trim().length > 0)
         : storedDefinition
         ? composeDocument.trim().length > 0
         : branch !== null && (onPlatform || (railpack ? railpackBuilder !== null && railpackDraft.overrides !== null : composePath.trim().length > 0))));
@@ -1136,8 +1140,8 @@ export const DeploymentEnvironmentDraft = React.memo(
         if (definitionKind === 'folder' && folderPath !== null && place.kind === 'machine') return {
           from: 'folder' as const,
           workspaceId: await openDeploymentFolderWorkspace(props.lifetime!, { machineId: place.machine.id, path: folderPath }),
-          compose: { path: composePath.trim(), profiles: [], services: [] },
-          ...(folderEnvFiles ? { includeEnvFiles: true as const } : {}),
+          ...(!onPlatform ? { compose: { path: composePath.trim(), profiles: [], services: [] },
+            ...(folderEnvFiles ? { includeEnvFiles: true as const } : {}) } : {}),
         };
         if (storedDefinition) return { from: 'compose' as const, document: composeDocument, profiles: [], services: [] };
         const repository = { from: 'repository' as const, ref: branch! };
@@ -1233,9 +1237,9 @@ export const DeploymentEnvironmentDraft = React.memo(
             }
           }
           const hostedCreate = actions.createHosted;
-          if (place.kind === 'home' && platformEnvironment && branch && hostedCreate) {
-            const hostedProject = 'newProject' in platformEnvironment ? { newProject: platformEnvironment.newProject }
-              : { projectSourceId: platformEnvironment.projectSourceId };
+          if (place.kind === 'home' && (platformEnvironment?.projectSourceId || platformEnvironment?.newProject) && branch && hostedCreate) {
+            const hostedProject = platformEnvironment.newProject ? { newProject: platformEnvironment.newProject }
+              : { projectSourceId: platformEnvironment.projectSourceId! };
             createdNewProject = 'newProject' in hostedProject;
             // The Home places the repository Environment with no Machine; that shape carries no Review to prepare.
             const input = { ...hostedProject, controllerMachineId: null, purpose: 'standard' as const, name: name.trim(),
@@ -2492,7 +2496,8 @@ export const DeploymentEnvironmentDraft = React.memo(
     // Delivery is the code's: chosen on "Your code" (a GitHub repository defaults to Git integration, as the platform
     // create owner seeds it; other code is uploaded), offered only among the place's own methods.
     // The Home deploys only through the platform's Git integration (nothing is uploaded from a Machine).
-    const deliveryMethods = homeDeploys ? HOME_SOURCE_METHODS : onPlatform && platformTarget ? platformTarget.sourceMethods : NO_SOURCE_METHODS;
+    const deliveryMethods = homeDeploys ? HOME_SOURCE_METHODS
+      : onPlatform && platformTarget ? (folderDefinition ? FOLDER_SOURCE_METHODS : platformTarget.sourceMethods) : NO_SOURCE_METHODS;
     const defaultDelivery: DeploymentSourceMethodV1 = resolveDeploymentCreateSourceMethod({
       repository: (source ? readProjectSourceRepositoryIdentityV1(source.repository) : pastedRepositoryIdentity) ?? undefined });
     const delivery = deliveryMethods.length === 0 ? undefined
@@ -2637,6 +2642,7 @@ export const DeploymentEnvironmentDraft = React.memo(
               <Item testID="project-deployments.draft.folder" title={t('newApp.deploy.folder')}
                 detail={folderPath !== null ? folderLabel(folderPath) : t('newApp.deploy.folderChoose')}
                 disabled={chosen === null || setupReadOnly} onPress={() => { void pickFolder(); }} />
+              {!onPlatform ? <>
               <FieldValueItem
                 testID="project-deployments.draft.compose"
                 title={t('projects.deployments.composeFile')}
@@ -2657,6 +2663,7 @@ export const DeploymentEnvironmentDraft = React.memo(
                 rightElement={<Switch testID="project-deployments.draft.folderEnvFiles" value={folderEnvFiles} disabled={setupReadOnly}
                   onValueChange={setFolderEnvFiles} />}
                 onPress={setupReadOnly ? undefined : () => setFolderEnvFiles(current => !current)} showChevron={false} />
+              </> : null}
             </> : storedDefinition ? (
               <Item title={t('projects.deployments.composeFile')} accessoryLayout="stacked" showChevron={false}
                 rightElement={<FieldTextInput testID="project-deployments.draft.composeDocument"
@@ -3201,7 +3208,7 @@ export const DeploymentEnvironmentDraft = React.memo(
           ? <ItemGroup title={t('projects.open.title')} description={stepReview.summary ?? undefined}>{reviewFacts}</ItemGroup>
           // Deploy's review asks in place inside a hairline HappierDecisionBlock ("Deploy with these?", f-d12);
           // technical details wait behind Technical details, and the footer's Deploy answers it.
-          : reviewingDeploy && stepReview && deployAskLine ? (
+          : reviewingDeploy && stepReview && deployAsk && deployAskLine ? (
             <ItemGroup testID="project-deployments.draft.deployReview" surface="none" header="none">
               <View ref={askHostRef} testID="project-deployments.draft.deployAsk.host" style={styles.askHost}>
               <HappierDecisionBlock
@@ -3227,11 +3234,12 @@ export const DeploymentEnvironmentDraft = React.memo(
                     onPress={() => openRailpackSetup(props.lifetime!.scope, askRailpackSetupMachineId)} /> : null}
                   {addAskedVariable ? <TextLinkButton testID="project-deployments.draft.deployAsk.variables"
                     label={t('projects.deployments.databaseConnectOpenVariables')} tone="strong" size="meta" onPress={addAskedVariable} /> : null}
-                  <TextLinkButton testID="project-deployments.draft.deployAsk.details" label={t('approvals.technicalDetails')}
-                    tone="quiet" size="meta" expanded={deployAskOpen} onPress={() => setDeployAskOpen(open => !open)} />
+                  {deployAsk.facts.some(fact => fact.kind === 'folder') ? null : <TextLinkButton testID="project-deployments.draft.deployAsk.details"
+                    label={t('approvals.technicalDetails')} tone="quiet" size="meta" expanded={deployAskOpen}
+                    onPress={() => setDeployAskOpen(open => !open)} />}
                 </View>
               </BareSectionContent>
-              {deployAskOpen ? <>{reviewFacts}{buildImageDigest ? <ItemGroup header="none">
+              {deployAskOpen || deployAsk.facts.some(fact => fact.kind === 'folder') ? <>{reviewFacts}{buildImageDigest ? <ItemGroup header="none">
                 <Item mode="info" title={t('projects.deployments.platformLink.buildImage')} rightElement={buildImageDigest} />
               </ItemGroup> : null}</> : null}
             </ItemGroup>
@@ -3471,6 +3479,7 @@ type HostSetupApply = Readonly<{
 const NO_PRESS = () => {};
 const HANDOFF_DEPLOYING = Object.freeze({ phase: 'deploying' as const, address: null });
 const NO_SOURCE_METHODS: readonly DeploymentSourceMethodV1[] = [];
+const FOLDER_SOURCE_METHODS: readonly DeploymentSourceMethodV1[] = ['upload'];
 const HOME_SOURCE_METHODS: readonly DeploymentSourceMethodV1[] = ['gitIntegration'];
 const hostSetupExecute = createFrontDoorActionExecute();
 

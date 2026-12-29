@@ -62,6 +62,7 @@ export type DeploymentPlatformTarget = Readonly<{
     pluginId: string;
     definitions: NonNullable<PluginPortableReleaseManifestV1['contributes']['inputTypes']>;
   }>;
+  sources?: DeploymentRuntimeTargetV1['sources'];
   accepts?: DeploySuggestionCatalogV1['targets'][number]['accepts'];
   needs?: DeploySuggestionCatalogV1['targets'][number]['needs'];
   /** The plugin's dated plan facts, printed as declared (Protocol DeploymentTargetPlanV1). */
@@ -193,6 +194,7 @@ export function readDeploymentPlatformTargets(
             const promoteAction = promoteRole?.kind === 'plugin' ? parseQualifiedPluginActionId(promoteRole.actionId) : null;
             return normalized?.role === 'runtime' ? {
               ...(normalized.accepts === undefined ? {} : { accepts: normalized.accepts }),
+              ...(normalized.sources === undefined ? {} : { sources: normalized.sources }),
               ...(normalized.needs === undefined ? {} : { needs: normalized.needs }),
               ...(target.plans?.length ? { plans: resolveDeploymentTargetPlansTextV1(target.plans, words) } : {}),
               ...(promoteAction ? { promote: { consequence: readPlatformActionConsequence(actions, promoteAction.localId) } } : {}),

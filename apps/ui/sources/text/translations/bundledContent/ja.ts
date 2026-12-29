@@ -117,7 +117,7 @@ export const bundledContentJa = {
                 linkThePreparedCloudflarePagesProject: "準備済みのCloudflare Pagesプロジェクトをリンク",
                 linkThisExistingCloudflarePagesProjectQuestion: "既存のこのCloudflare Pagesプロジェクトをリンクしますか？",
                 uploadTheReviewedPreparedCloudflarePagesOutput: "確認済みの準備済みCloudflare Pagesの出力をアップロード",
-                buildAndUploadThisReviewedCommitToQuestion: "確認済みのこのコミットをビルドしてCloudflare Pagesにアップロードしますか？",
+                buildAndUploadThisReviewedCommitToQuestion: "確認したソースをビルドして Cloudflare Pages にアップロードしますか？",
                 readWorkersDomainZones: "Workersドメインのゾーンを読み取る",
                 readNamedCloudflareTunnelChoices: "名前付きCloudflareトンネルの選択肢を読み取る",
                 readCloudflareTargetChoices: "Cloudflareの対象の選択肢を読み取る",

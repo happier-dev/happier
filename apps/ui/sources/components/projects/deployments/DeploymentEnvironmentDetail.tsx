@@ -1946,7 +1946,7 @@ export const DeploymentEnvironmentDetail = React.memo(
               {/* Before anything serves, the Environment's agent actions are the next step under the facts. */}
               {arrival.agentActions === 'primary' ? environmentAgentActions : null}
               {/* How it deploys is rarely changed: it follows what serves (or failed) and the next step, never above them (R10 D10). */}
-              {sourceMethod && platform && runtime ? <ItemGroup>
+              {detail.content.definition.kind !== 'folder' && sourceMethod && platform && runtime ? <ItemGroup>
                 <DeploymentSourceMethodChoice methods={platform.sourceMethods} value={sourceMethod}
                   testID="project-deployments.environment.sourceMethod"
                   disabled={!ready || deploying || reviewPending || currentMethodCheck?.outcome === null}

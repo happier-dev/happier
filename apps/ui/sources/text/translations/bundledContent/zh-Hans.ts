@@ -117,7 +117,7 @@ export const bundledContentZhHans = {
                 linkThePreparedCloudflarePagesProject: "关联已准备好的 Cloudflare Pages 项目",
                 linkThisExistingCloudflarePagesProjectQuestion: "关联此现有的 Cloudflare Pages 项目？",
                 uploadTheReviewedPreparedCloudflarePagesOutput: "上传已审核、已准备好的 Cloudflare Pages 输出",
-                buildAndUploadThisReviewedCommitToQuestion: "构建此已审核的提交并上传到 Cloudflare Pages？",
+                buildAndUploadThisReviewedCommitToQuestion: "构建已审阅的源码并上传到 Cloudflare Pages？",
                 readWorkersDomainZones: "读取 Workers 域名区域",
                 readNamedCloudflareTunnelChoices: "读取已命名的 Cloudflare 隧道选项",
                 readCloudflareTargetChoices: "读取 Cloudflare 目标选项",

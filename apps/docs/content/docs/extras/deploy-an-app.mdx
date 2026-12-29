@@ -141,6 +141,18 @@ Development QA exercised the existing-project picker and a signed-in static
 deploy. The project-scoped consent and create-project refusal still need a
 real-team release check.
 
+## Upload a folder without Git
+
+In unreleased 0.3 development, choose **Folder** when you deploy an app, then
+choose **Vercel** or **Cloudflare Pages**. Pick a folder on the connected Machine
+that will upload it and review the file count, size, and exclusions before
+deploying. Happier skips ignored files, Git metadata, environment files, and
+symlinks. **Deploy again** reviews a new copy of the folder.
+
+Folder uploads go to Production. Branches, push triggers, pull request previews,
+and commit links require a repository. You can still roll back to an earlier
+deployment when the platform offers rollback.
+
 ## Upload a site to Cloudflare Pages
 
 In unreleased 0.3 development, Setup can check the Git connection once a Pages
@@ -153,13 +165,13 @@ the project. Return to Happier and link the existing Pages project.
 To create the project in Happier, choose **Cloudflare Pages** and **Upload**. When creating a Pages project in
 Setup, check **Output folder** before continuing. Happier can suggest a folder
 when it finds a single folder containing an `index.html`. If Setup needs a
-folder, enter the path relative to the repository, such as `site`.
+folder, enter the path relative to the source root, such as `site`.
 
 If your app has a build step, enter it in **Build command**, such as
 `npm run build`. Happier suggests it when the `package.json` at the root of the
 repository has a `build` script. Each deploy installs the packages and runs the
 command before it publishes the output folder. Clear the field to publish the
-folder as it is in the repository. A deploy fails if the output folder is
+folder as it is in the source. A deploy fails if the output folder is
 missing or empty; the site that is already serving stays.
 
 When the site is serving, open **Deploy log** on the wizard’s card to read

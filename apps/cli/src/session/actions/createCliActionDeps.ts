@@ -1902,7 +1902,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
       const { checkDeploymentTargetV1, readDeploymentTargetV1 } = await import('@happier-dev/deployments');
       return checkDeploymentTargetV1(input, {
         accountId, inspect, assertCurrent: () => assertDeploymentCredentialCurrent(context),
-        readSource: () => actionDeps.projectSourcesRead!({ serverId: input.serverId, sourceId: input.projectSourceId }, context),
+        readSource: (sourceId) => actionDeps.projectSourcesRead!({ serverId: input.serverId, sourceId }, context),
         async readEnvironment(environmentId) {
           const result = await deploymentStorage(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, { serverId: input.serverId, environmentId }, context);
           return isActionExecuteFailure(result) ? result : DeploymentEnvironmentGetResultV1Schema.parse(result);

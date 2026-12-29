@@ -117,7 +117,7 @@ export const bundledContentRu = {
                 linkThePreparedCloudflarePagesProject: "Связать подготовленный проект Cloudflare Pages",
                 linkThisExistingCloudflarePagesProjectQuestion: "Связать этот существующий проект Cloudflare Pages?",
                 uploadTheReviewedPreparedCloudflarePagesOutput: "Загрузить проверенный подготовленный вывод Cloudflare Pages",
-                buildAndUploadThisReviewedCommitToQuestion: "Собрать и загрузить этот проверенный коммит в Cloudflare Pages?",
+                buildAndUploadThisReviewedCommitToQuestion: "Собрать и загрузить проверенный исходный код в Cloudflare Pages?",
                 readWorkersDomainZones: "Читать зоны доменов Workers",
                 readNamedCloudflareTunnelChoices: "Читать варианты именованных туннелей Cloudflare",
                 readCloudflareTargetChoices: "Читать варианты цели Cloudflare",

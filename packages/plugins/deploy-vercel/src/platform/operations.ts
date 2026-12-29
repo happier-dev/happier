@@ -21,7 +21,7 @@ type ProjectCoordinates = Pick<DeploymentTargetProviderIdentityV1, 'providerAcco
 type Selection = Readonly<{
   providerIdentity: ProjectCoordinates;
   providerEnvironment: VercelEnvironment;
-  repository: Repository;
+  repository?: Repository;
   purpose: 'publish' | 'link';
   sourceMethod?: (DeploymentTargetDeployInputV1 | DeploymentTargetUploadDeployInputV1)['sourceMethod'];
 }>;
@@ -235,12 +235,14 @@ export async function prepareVercelProject(input: Selection, context: VercelPlat
   : Promise<VercelProjectPreparation | DeploymentTargetRoleFailureV1> {
   context.signal.throwIfAborted();
   let environment = input.providerEnvironment.selection;
-  if (input.sourceMethod !== 'upload' && !supportsVercelGitRepository(input.repository)) {
+  const repository = input.repository;
+  const gitRepository = input.sourceMethod === 'upload' ? undefined : repository;
+  if (input.sourceMethod !== 'upload' && (!gitRepository || !supportsVercelGitRepository(gitRepository))) {
     return failure('unsupported_action', 'link');
   }
   let response: HttpResponse;
   try { response = await send(context, endpoint(`/v9/projects/${encodeURIComponent(input.providerIdentity.providerResourceId)}`,
-    input.providerIdentity.providerAccountId), ['read', 'GET'], undefined, 'link', input.repository.kind); }
+    input.providerIdentity.providerAccountId), ['read', 'GET'], undefined, 'link', gitRepository?.kind); }
   catch (error) {
     if (isPluginError(error)) throw error;
     context.signal.throwIfAborted();
@@ -270,13 +272,13 @@ export async function prepareVercelProject(input: Selection, context: VercelPlat
   const productionRead = environment.kind === 'preview' && input.purpose === 'publish'
     ? readVercelProductionDeploymentExists({ providerAccountId: project.accountId, providerResourceId: project.id }, 'link', context)
     : undefined;
-  const linked = input.sourceMethod === 'upload' ? null : readVercelGitLink(link, input.repository);
-  const repositoryRead = linked
+  const linked = gitRepository ? readVercelGitLink(link, gitRepository) : null;
+  const repositoryRead = linked && gitRepository
     // This read is independent of the Production check. Observe rejection now,
     // even when the Production result settles Inspect before we consume it.
     ? Promise.allSettled([send(context,
-      buildVercelSearchRepoUrl(project.accountId, input.repository.kind, linked.repo, linked.namespaceId, linked.installationId),
-      ['read', 'GET'], undefined, 'link', input.repository.kind)] as const)
+      buildVercelSearchRepoUrl(project.accountId, gitRepository.kind, linked.repo, linked.namespaceId, linked.installationId),
+      ['read', 'GET'], undefined, 'link', gitRepository.kind)] as const)
     : undefined;
   let reviewNotice: string | undefined;
   if (productionRead) {
@@ -289,14 +291,14 @@ export async function prepareVercelProject(input: Selection, context: VercelPlat
   }
   const identity = { providerAccountId: project.accountId, providerResourceId: project.id, providerEnvironment: scope(environment) };
   // Upload is admitted against Happier's exact Source, independently of the provider's Git integration.
-  if (input.sourceMethod === 'upload') {
+  if (!gitRepository) {
     reviewNotice = [reviewNotice, 'Vercel builds uploaded source remotely; the controller only materializes and uploads the reviewed files.']
       .filter(Boolean).join(' ');
     return { providerIdentity: identity, providerEnvironment: { kind: 'native', selection: environment }, projectName: project.name, reviewNotice };
   }
   let ready = false;
   if (linked && repositoryRead) {
-    const access = await resolveVercelLinkedRepositoryAccess(project.accountId, input.repository, linked, repositoryRead, context);
+    const access = await resolveVercelLinkedRepositoryAccess(project.accountId, gitRepository, linked, repositoryRead, context);
     if (typeof access !== 'boolean') return access;
     ready = access;
   }
@@ -306,9 +308,9 @@ export async function prepareVercelProject(input: Selection, context: VercelPlat
     providerEnvironment: { kind: 'native', selection: environment }, projectName: project.name,
     ...(reviewNotice ? { reviewNotice } : {}),
     // The provider owns its connection grant; a Vercel team id is not a forge scope.
-    repositoryAccess: ready ? { status: 'ready', repository: input.repository }
-      : { status: 'needsGitAccess', repository: input.repository,
-        grantUrl: vercelGitGrantUrl(input.repository.kind) },
+    repositoryAccess: ready ? { status: 'ready', repository: gitRepository }
+      : { status: 'needsGitAccess', repository: gitRepository,
+        grantUrl: vercelGitGrantUrl(gitRepository.kind) },
     ...(ready && linked ? { gitSource: linked.gitSource,
       ...(gitBranch ? { gitBranch } : {}) } : {}),
   };
@@ -722,13 +724,13 @@ export async function uploadVercelSourceFile(bytes: Uint8Array, sha: string,
 
 /** The files arm starts a remote build and shares Git deployment normalization/recovery. */
 export async function deployVercelFiles(input: UploadSelection & Readonly<{
-  files: readonly VercelUploadedFile[]; sha: string;
+  files: readonly VercelUploadedFile[]; sha?: string;
 }>, context: VercelPlatformContext): Promise<Outcome> {
   // commitRef preserves Vercel's branch-specific Preview environment selection
   // for non-Git uploads; it never asks Vercel to fetch or move the reviewed SHA.
   const branch = input.providerEnvironment.selection.kind === 'preview' ? input.providerEnvironment.selection.gitBranch : undefined;
   return createVercelDeployment(input, { files: input.files,
-    gitMetadata: { commitSha: input.sha, ...(branch ? { commitRef: branch } : {}) } }, context);
+    ...(input.sha ? { gitMetadata: { commitSha: input.sha, ...(branch ? { commitRef: branch } : {}) } } : {}) }, context);
 }
 
 export async function createVercelDeployment(input: UploadSelection, source: Readonly<Record<string, unknown>>, context: VercelPlatformContext,

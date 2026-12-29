@@ -152,7 +152,7 @@ const deploymentTargets = { workers: { statusIntervalMs: cloudflareDeploymentSta
       domains: { read: 'workers-domains-read', add: 'workers-domains-add', verify: 'workers-domains-verify', remove: 'workers-domains-remove' } } },
     pages: { statusIntervalMs: cloudflareDeploymentStatusIntervalMs, role: 'runtime', title: 'Cloudflare Pages', targetKind: 'cloudflare-pages', icon: 'server-outline',
       createResourceField: pagesCreateResourceField,
-      accepts: ['static'], needs: ['repository', 'stateless'], sources: { gitIntegration: cloudflareHostedGitKinds, upload: true },
+      accepts: ['static'], needs: ['stateless'], sources: { gitIntegration: cloudflareHostedGitKinds, upload: true },
       nativeSelectorSchema: pagesSelectorSchema, gitSource: { guarantee: 'branchHead', create: 'branchHead' },
       description: { key: 'bundledPlugins.deployCloudflare.text.staticSites', fallback: 'Static sites' },
       plans: [

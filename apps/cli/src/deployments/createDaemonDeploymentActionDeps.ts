@@ -3318,7 +3318,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                             }
                             if (checkSource) {
                                 const environment = await readDeploymentEnvironmentForHost(selected, { readMetadata: readLinkMetadata, open, assertCurrent });
-                                const sourceRefusal = checkSource(environment.content.definition.kind === 'folder' ? null : readDeploymentDefinitionSourceKindV1(environment.content.definition));
+                                const sourceRefusal = checkSource(readDeploymentDefinitionSourceKindV1(environment.content.definition));
                                 if (sourceRefusal) return failure(sourceRefusal);
                             }
                         }
