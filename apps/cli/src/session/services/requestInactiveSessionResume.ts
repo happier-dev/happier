@@ -346,10 +346,10 @@ export async function requestInactiveSessionResume(params: Readonly<{
       cancelled: params.signal?.aborted === true,
       transport: machineRpcTransport && !params.externalAction ? 'direct' : 'machine_rpc',
     });
-    if (failure.code !== 'timeout') return failure;
     const requestDisposition = readRpcRequestDisposition(error);
-    return { ...failure, failureCause: failure.failureCause
-      ?? projectActionFailureCauseV1(error ?? { code: cause }, `session.resume.${phase}`),
+    return { ...failure,
+      ...(failure.code === 'timeout' && !failure.failureCause
+        ? { failureCause: projectActionFailureCauseV1(error ?? { code: cause }, `session.resume.${phase}`) } : {}),
       ...(requestDisposition ? { requestDisposition } : {}) };
   };
   const refuseSpawn = (response: unknown, fallbackMessage: string, error?: unknown) => {

@@ -2809,13 +2809,11 @@ export async function sendSessionMessage(
     // When the computer has yet to register, the Home's accepted wake can deliver this same message.
     const waitsForPendingActivation = resumeOnRequesterMachine !== null && !resumeResult.ok
       && resumeResult.code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE && enqueueResult.pendingActivationLocalId === localId;
-    if (!resumeResult.ok && !waitsForPendingActivation) {
-      // A person Send without reply observation reports its durable admission.
-      // The issued wake can finish independently of its lost acknowledgement.
-      if (crossesStopHold && !params.wait && !params.replyIntent && resumeResult.code === 'timeout'
-        && resumeResult.requestDisposition === 'outcomeUnknown') {
-        return { ok: true, sessionId, localId, waited: false, admissionResult };
-      }
+    // The issued wake can finish after losing its acknowledgement. Keep observing the admitted input.
+    const wakeOutcomeUnconfirmed = !resumeResult.ok && resumeResult.requestDisposition === 'outcomeUnknown'
+      && (resumeResult.code === 'resume_failed'
+        || (resumeResult.code === 'timeout' && crossesStopHold && !params.wait && !params.replyIntent));
+    if (!resumeResult.ok && !waitsForPendingActivation && !wakeOutcomeUnconfirmed) {
       // This daemon is being replaced or stopped. Home keeps the accepted input, and the next daemon starts its Session.
       if (!params.wait && (resumeResult.code === 'daemon_draining' || resumeResult.code === 'daemon_shutting_down')) {
         return { ok: true, sessionId, localId, waited: false, ...(admissionResult ? { admissionResult } : {}),
