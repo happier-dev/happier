@@ -120,19 +120,19 @@ it('resizes the Android file editor and its key row together above the keyboard'
         const editorFrame = screen.findByType('KeyboardAvoidingView');
         expect(editorFrame.props).toMatchObject({ behavior: 'height', enabled: true, automaticOffset: true });
         expect(editorFrame.findAll((node) => String(node.type) === 'WebView')).toHaveLength(1);
-        const keyFrame = editorFrame.findAll((node) => String(node.type) === 'KeyboardStickyView');
-        expect(keyFrame).toHaveLength(1);
-        expect(keyFrame[0].props.enabled).toBe(false);
-        const padding = () => StyleSheet.flatten(keyFrame[0].props.style)?.paddingBottom ?? 0;
-        expect(padding()).toBe(84);
+        const keyFrames = () => editorFrame.findAll((node) => String(node.type) === 'KeyboardStickyView');
+        expect(keyFrames()).toHaveLength(0);
 
         Object.assign(keyboard, { isVisible: true, height: 480 });
         await screen.update(element());
-        expect(padding()).toBe(0);
+        const [keyFrame] = keyFrames();
+        expect(keyFrames()).toHaveLength(1);
+        expect(keyFrame.props.enabled).toBe(false);
+        expect(StyleSheet.flatten(keyFrame.props.style)?.paddingBottom ?? 0).toBe(0);
 
         Object.assign(keyboard, { isVisible: false, height: 0 });
         await screen.update(element());
-        expect(padding()).toBe(84);
+        expect(keyFrames()).toHaveLength(0);
         await screen.unmount();
     } finally {
         Object.assign(keyboard, { isVisible: false, height: 0 });

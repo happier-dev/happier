@@ -71,14 +71,15 @@ vi.mock('@/modal', async () => {
     return createModalModuleMock().module;
 });
 
-vi.mock('@/sync/domains/state/storage', async () => {
+vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
     const activeOptions = sessionSubagentModuleState.options;
     if (activeOptions.storage) {
         return await activeOptions.storage();
     }
 
     const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
-    return createStorageModuleStub({});
+    const { useSessionListRowAndDetailSelector } = await importOriginal<typeof import('@/sync/domains/state/storage')>();
+    return createStorageModuleStub({ useSessionListRowAndDetailSelector });
 });
 
 export function installSessionSubagentCommonModuleMocks(

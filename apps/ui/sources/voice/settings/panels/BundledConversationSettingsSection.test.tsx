@@ -258,7 +258,7 @@ describe('BundledConversationSettingsSection', () => {
     await flushHookEffects({ frames: 1 });
     await screen.pressByTestIdAsync('settings.voice.visual.summonShare:whole_display');
     await waitForTestEvent(storage.subscribe, () => expect(storage.getState().localSettings.voiceSummonShare).toBe('whole_display'));
-    expect(screen.getTextContent()).toContain('Whole display');
+    await waitForTestEvent(screen.subscribe, () => expect(screen.getTextContent()).toContain('Whole display'));
 
     await screen.pressByTestIdAsync('settings.voice.visual.defaultAccess:use');
     await waitForTestEvent(storage.subscribe, () => expect(storage.getState().localSettings.voiceDefaultAccess).toBe('use'));
@@ -271,13 +271,14 @@ describe('BundledConversationSettingsSection', () => {
     }));
     await screen.unmount();
   });
+  const pictureDestination = 'Picture-capable voice';
   async function connectVoiceForSharing(seesPictures: boolean) {
     const { setVoiceSessionSnapshot, resetVoiceSessionStoreForTests } = await import('@/voice/session/voiceSessionStore');
     const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('@/voice/session/voiceAdapterRegistry');
     const { createLocalConversationVoiceAdapter } = await import('@/voice/adapters/localConversation/localConversationAdapter');
     const { VOICE_AGENT_GLOBAL_SESSION_ID: sessionId } = await import('@/voice/agent/voiceAgentGlobalSessionId');
     const local = createLocalConversationVoiceAdapter();
-    const adapter = seesPictures ? { ...local, resolveVisualTurn: () => ({ nativeDestination: 'Voice' }) } : local;
+    const adapter = seesPictures ? { ...local, resolveVisualTurn: () => ({ nativeDestination: pictureDestination }) } : local;
     registerVoiceAdapters([adapter]);
     disposals.push(resetVoiceSessionStoreForTests, resetVoiceAdapterRegistryForTests);
     setVoiceSessionSnapshot({ adapterId: adapter.id, sessionId, status: 'connected', mode: 'idle', canStop: true },
@@ -387,7 +388,7 @@ describe('BundledConversationSettingsSection', () => {
     await act(() => connectVoiceForSharing(true));
     await screen.pressByTestIdAsync('computer-voice-share');
     await vi.waitFor(() => expect(screen.findHostByTestId(confirmId)).toBeTruthy());
-    expect(screen.getTextContent()).toContain(t('computerUse.picker.voiceShareScreenshots', { agent }));
+    expect(screen.getTextContent()).toContain(t('computerUse.picker.voiceShareScreenshots', { agent: pictureDestination }));
     // Voice only looks unless the person turns this on.
     expect(screen.getTextContent()).toContain(t('computerUse.picker.voiceShareUse'));
     expect(feature.readComputerShare()).toBeNull();

@@ -12,11 +12,6 @@ import { createSessionAgentActivityRowForTest, createUnloadedRunHelperForTest, i
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 installSessionSubagentCommonModuleMocks({
-    storage: async () => {
-        const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
-        const { useSessionListRowAndDetailSelector } = await vi.importActual<typeof import('@/sync/domains/state/storage')>('@/sync/domains/state/storage');
-        return createStorageModuleStub({ useSessionListRowAndDetailSelector });
-    },
     text: async () => {
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
         return createTextModuleMock({ translate: (key: string, values?: Record<string, unknown>) => {
